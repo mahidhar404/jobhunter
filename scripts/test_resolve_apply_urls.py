@@ -1663,5 +1663,195 @@ class TestGoogleCseMultiKey(unittest.TestCase):
         self.assertEqual(args[1].get("reason"), "sibling_resolved_apply_url")
 
 
+class TestIntermediateBoardUnwrap(unittest.TestCase):
+    PULSJOB = (
+        "https://www.pulsjob.com/jobs/machine-learning-engineer-level-5-snap-05446e5a"
+    )
+    NODEFLAIR = (
+        "https://nodeflair.com/jobs/tata-consultancy-services-generative-ai-engineer-544720"
+    )
+    GAMES = (
+        "https://www.gamesjobsdirect.com/job/bytedance/"
+        "machine-learning-engineer-graduate-amlengineorchestration-2027-start/354671"
+    )
+    STERLING_BOARD = "https://www.sterlingapply.com/jobs/data-scientist-rq222918"
+    WORKDAY = (
+        "https://gdit.wd1.myworkdayjobs.com/en-US/External/"
+        "job/Senior-Data-Scientist_RQ222918"
+    )
+    BYTEDANCE_CAREERS = (
+        "https://jobs.bytedance.com/en/position/machine-learning-engineer-graduate/"
+        "7541234567890123456/detail"
+    )
+    SNAP_ASHBY = "https://jobs.ashbyhq.com/snap/05446e5a-aaaa-bbbb-cccc-ddddeeeeffff"
+
+    def test_intermediate_hosts_need_resolution_not_resolved(self):
+        for u in (self.PULSJOB, self.NODEFLAIR, self.GAMES, self.STERLING_BOARD):
+            self.assertTrue(is_aggregator_url(u))
+            self.assertFalse(rau.is_resolved_apply_url(u))
+            self.assertTrue(
+                rau.needs_apply_resolution(
+                    {
+                        "apply_url": u,
+                        "job_url": u,
+                        "company": "Snap",
+                        "title": "ML Engineer",
+                    }
+                )
+            )
+            self.assertFalse(rau.is_acceptable_resolve_target(u))
+            self.assertNotIn(u, rau.filter_candidate_urls([u, JAZZHR_URL]))
+
+    def test_extract_apply_href_from_board_html(self):
+        html = f"""
+        <html><body>
+          <h1>Snap — ML Engineer Level 5</h1>
+          <a class="btn" href="{self.SNAP_ASHBY}">Apply Now</a>
+        </body></html>
+        """
+        dests = rau.extract_apply_destinations_from_board_html(html, self.PULSJOB)
+        self.assertTrue(any(self.SNAP_ASHBY in d for d in dests))
+
+    def test_unwrap_follow_redirect_to_workday(self):
+        def fake_fetch(url: str):
+            self.assertIn("sterlingapply.com", url)
+            return (self.WORKDAY, "<html><title>Workday</title></html>")
+
+        dest = rau.unwrap_intermediate_board_url(
+            self.STERLING_BOARD,
+            company="GDIT",
+            fetch_follow_fn=fake_fetch,
+        )
+        self.assertEqual(dest, self.WORKDAY)
+        self.assertTrue(rau.is_unwrap_destination_url(self.WORKDAY))
+
+    def test_unwrap_apply_href_to_ashby(self):
+        html = f"""
+        <html><body>
+          <a href="{self.SNAP_ASHBY}">Apply on company site</a>
+        </body></html>
+        """
+
+        def fake_fetch(url: str):
+            return (url, html)
+
+        dest = rau.unwrap_intermediate_board_url(
+            self.PULSJOB, company="Snap", fetch_follow_fn=fake_fetch
+        )
+        self.assertEqual(dest, self.SNAP_ASHBY)
+
+    def test_unwrap_bytedance_gamesjobs_to_careers(self):
+        html = f"""
+        <html><body>
+          <a id="apply" href="{self.BYTEDANCE_CAREERS}">Apply</a>
+        </body></html>
+        """
+
+        def fake_fetch(url: str):
+            return (url, html)
+
+        dest = rau.unwrap_intermediate_board_url(
+            self.GAMES, company="ByteDance", fetch_follow_fn=fake_fetch
+        )
+        self.assertEqual(dest, self.BYTEDANCE_CAREERS)
+
+    def test_resolve_job_unwraps_pulsjob_apply_url(self):
+        html = f'<a href="{self.SNAP_ASHBY}">Apply Now</a>'
+
+        def fake_fetch(url: str):
+            return (url, html)
+
+        job = {
+            "id": "snap-ml-pulsjob",
+            "company": "Snap",
+            "title": "Machine Learning Engineer Level 5",
+            "apply_url": self.PULSJOB,
+            "job_url": self.PULSJOB,
+            "status": "discovered",
+        }
+        result = rau.resolve_job(
+            job,
+            write=True,
+            linkedin_session=False,
+            board_fetch_fn=fake_fetch,
+            search_fn=lambda _q: [],
+            board_search_fn=lambda *_a, **_k: [],
+        )
+        self.assertEqual(result.get("confidence"), "high")
+        self.assertEqual(result.get("reason"), "board_unwrap")
+        self.assertEqual(job.get("apply_url"), self.SNAP_ASHBY)
+        self.assertTrue(is_aggregator_url(job.get("job_url") or "") or self.PULSJOB in (
+            job.get("job_url"),
+            job.get("source_url"),
+            *(job.get("alternate_urls") or []),
+        ))
+
+    def test_resolve_job_serp_mirror_unwraps_before_scoring(self):
+        html = f'<a href="{self.BYTEDANCE_CAREERS}">Apply</a>'
+
+        def fake_fetch(url: str):
+            return (url, html)
+
+        job = {
+            "id": "bytedance-grad",
+            "company": "ByteDance",
+            "title": "Machine Learning Engineer Graduate",
+            "apply_url": LINKEDIN_URL,
+            "job_url": LINKEDIN_URL,
+            "status": "discovered",
+            "job_description": "ByteDance AML engine orchestration graduate role. " * 20,
+        }
+        result = rau.resolve_job(
+            job,
+            write=True,
+            linkedin_session=False,
+            board_fetch_fn=fake_fetch,
+            search_fn=lambda _q: [self.GAMES],
+            board_search_fn=lambda *_a, **_k: [],
+            fetch_fn=lambda _u: {
+                "title": "Machine Learning Engineer Graduate",
+                "company": "ByteDance",
+                "description": job["job_description"],
+            },
+        )
+        self.assertEqual(result.get("confidence"), "high")
+        self.assertIn(result.get("reason"), ("board_unwrap", "upgraded", "public_search"))
+        self.assertTrue(
+            "bytedance.com" in (job.get("apply_url") or "")
+            or "ashbyhq" in (job.get("apply_url") or "")
+            or is_known_ats_url(job.get("apply_url") or "")
+            or "bytedance.com" in (result.get("url") or "")
+        )
+        # Never keep gamesjobsdirect as final apply_url
+        self.assertNotIn("gamesjobsdirect", (job.get("apply_url") or ""))
+
+    def test_expand_hits_drops_mirror_keeps_ats(self):
+        html = f'<a href="{self.SNAP_ASHBY}">Apply</a>'
+
+        def fake_fetch(url: str):
+            return (url, html)
+
+        expanded, early = rau.expand_hits_with_board_unwrap(
+            [self.PULSJOB, LINKEDIN_URL],
+            company="Snap",
+            fetch_follow_fn=fake_fetch,
+        )
+        self.assertTrue(any(self.SNAP_ASHBY in u for u in expanded))
+        self.assertFalse(any("pulsjob" in u for u in expanded))
+        self.assertIsNone(early)  # Ashby is fetchable
+
+    def test_expand_hits_workday_as_early(self):
+        def fake_fetch(url: str):
+            return (self.WORKDAY, "<html></html>")
+
+        expanded, early = rau.expand_hits_with_board_unwrap(
+            [self.STERLING_BOARD],
+            company="GDIT",
+            fetch_follow_fn=fake_fetch,
+        )
+        self.assertEqual(early, self.WORKDAY)
+        self.assertEqual(expanded, [])
+
+
 if __name__ == "__main__":
     unittest.main()

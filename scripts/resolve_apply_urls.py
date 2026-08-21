@@ -75,6 +75,7 @@ from apply_urls import (  # noqa: E402
     enrich_listing_urls,
     is_aggregator_url,
     is_ats_or_company_apply,
+    is_intermediate_board_url,
     is_known_ats_url,
     normalize_url,
 )
@@ -110,6 +111,7 @@ _REASON_STATUS = {
     "upgraded": "ok",
     "ats_board_api": "ok",
     "public_search": "ok",
+    "board_unwrap": "ok",
 }
 
 # Terminal outcomes — discovery auto-resolve skips these unless apply_url is
@@ -298,6 +300,284 @@ def is_fetchable_ats_url(url) -> bool:
     return is_acceptable_resolve_target(url)
 
 
+def is_unwrap_destination_url(url) -> bool:
+    """True for a real final apply destination after intermediate-board unwrap.
+
+    Accepts known ATS including Workday/iCIMS (valid apply_url even though we
+    do not fetch their JD HTML for scoring), plus company career job URLs.
+    Never accepts aggregators or intermediate mirrors.
+    """
+    s = str(url or "").strip()
+    if not s or is_aggregator_url(s) or is_intermediate_board_url(s):
+        return False
+    if is_known_ats_url(s):
+        return True
+    return bool(is_ats_or_company_apply(s) and looks_like_job_apply_url(s))
+
+
+_META_REFRESH_RE = re.compile(
+    r'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]+content=["\']?\d+\s*;\s*url=([^"\'>\s]+)',
+    re.I,
+)
+_APPLY_ANCHOR_RE = re.compile(
+    r"""<a\b[^>]*href=["']([^"']+)["'][^>]*>\s*(?:[^<]*\b)?(?:apply(?:\s+now)?|apply\s+on|external\s+apply|continue\s+to\s+application)(?:\b[^<]*)?\s*</a>""",
+    re.I,
+)
+_HREF_APPLY_ATTR_RE = re.compile(
+    r"""href=["'](https?://[^"']+)["'][^>]*(?:apply|external)|(?:apply|external)[^>]*href=["'](https?://[^"']+)["']""",
+    re.I,
+)
+
+
+def _absolutize_url(base: str, href: str) -> str:
+    href = str(href or "").strip()
+    if not href:
+        return ""
+    if href.startswith("http://") or href.startswith("https://"):
+        return href
+    try:
+        from urllib.parse import urljoin
+
+        return urljoin(base, href)
+    except Exception:
+        return href
+
+
+def _http_get_follow(url: str, timeout: int = 15) -> tuple[str, str]:
+    """GET url following redirects. Returns (final_url, html). Raises on error."""
+    hdrs = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"}
+    req = Request(str(url), headers=hdrs)
+    with urlopen(req, timeout=timeout) as resp:
+        final = str(resp.geturl() or url)
+        body = resp.read(512_000).decode("utf-8", errors="replace")
+        return final, body
+
+
+def extract_apply_destinations_from_board_html(html: str, page_url: str) -> list[str]:
+    """Pull Apply / external destinations from an intermediate job-board page."""
+    blob = html or ""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: str) -> None:
+        u = _absolutize_url(page_url, raw)
+        if not u.startswith("http"):
+            return
+        key = normalize_url(u) or u.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(u)
+
+    # Meta refresh → destination
+    for m in _META_REFRESH_RE.finditer(blob):
+        _add(unquote(m.group(1).strip("'\"")))
+
+    # Anchors whose visible text looks like Apply
+    for m in _APPLY_ANCHOR_RE.finditer(blob):
+        _add(m.group(1))
+
+    # href near apply-ish attributes
+    for m in _HREF_APPLY_ATTR_RE.finditer(blob):
+        _add(m.group(1) or m.group(2) or "")
+
+    # Reuse LinkedIn Apply-href HTML parser when available (data-* / nested).
+    try:
+        from linkedin_resolve_apply import (
+            extract_apply_href_candidates_from_html,
+            extract_embedded_apply_urls,
+            http_urls_in_text,
+        )
+    except ImportError:
+        extract_apply_href_candidates_from_html = None  # type: ignore[assignment]
+        extract_embedded_apply_urls = None  # type: ignore[assignment]
+        http_urls_in_text = None  # type: ignore[assignment]
+
+    if extract_apply_href_candidates_from_html:
+        for c in extract_apply_href_candidates_from_html(blob):
+            href = str((c or {}).get("href") or "").strip()
+            label = str((c or {}).get("label") or "").lower()
+            attrs = str((c or {}).get("attrs_blob") or "")
+            if href:
+                _add(href)
+            if attrs and http_urls_in_text:
+                for mined in http_urls_in_text(attrs):
+                    _add(mined)
+            # Prefer apply-labeled controls; still collect others as fallback.
+            if "apply" in label and href:
+                _add(href)
+        if extract_embedded_apply_urls:
+            for u in extract_embedded_apply_urls(blob):
+                _add(u)
+
+    # Last resort: any known-ATS https URL embedded in the page.
+    for m in _HTTP_RE.finditer(blob):
+        raw = m.group(0).rstrip(".,;:!?)")
+        if is_known_ats_url(raw) or (
+            is_ats_or_company_apply(raw) and looks_like_job_apply_url(raw)
+        ):
+            _add(raw)
+
+    return out
+
+
+def pick_unwrap_destination(
+    candidates: list[str],
+    *,
+    company: str = "",
+    board_url: str = "",
+) -> str | None:
+    """Pick best ATS/company destination from unwrap candidates."""
+    company = str(company or "").strip()
+    preferred: list[str] = []
+    other: list[str] = []
+    for raw in candidates or []:
+        u = str(raw or "").strip()
+        if not u or not is_unwrap_destination_url(u):
+            continue
+        # Skip destinations that are still the same intermediate board.
+        if board_url and normalize_url(u) == normalize_url(board_url):
+            continue
+        if is_intermediate_board_url(u):
+            continue
+        company_ok = (
+            not company
+            or company_matches_url(company, u)
+            or company_matches_url(company, board_url)
+            or companies_match(company, _host(u).split(".")[0] if _host(u) else "")
+        )
+        if company_ok:
+            preferred.append(u)
+        else:
+            other.append(u)
+    # Prefer known ATS in the company-ok bucket.
+    for bucket in (preferred, other if not preferred else []):
+        ats = [u for u in bucket if is_known_ats_url(u)]
+        if ats:
+            return ats[0]
+        if bucket:
+            return bucket[0]
+    return None
+
+
+def unwrap_intermediate_board_url(
+    url: str,
+    *,
+    company: str = "",
+    fetch_follow_fn: Callable[[str], tuple[str, str]] | None = None,
+) -> str | None:
+    """Follow HTTP redirects + Apply hrefs on an intermediate board → ATS/company.
+
+    Free path only (stdlib urlopen). Never submits, never CAPTCHA. Returns None
+    when unwrap fails or lands on another mirror/aggregator.
+    """
+    board = str(url or "").strip()
+    if not board or not is_intermediate_board_url(board):
+        return None
+    fetch = fetch_follow_fn or _http_get_follow
+    try:
+        final_url, html = fetch(board)
+    except (URLError, HTTPError, TimeoutError, OSError, ValueError):
+        return None
+    final_url = str(final_url or board).strip()
+    # Redirect already landed on a real ATS / company careers page.
+    if final_url and is_unwrap_destination_url(final_url):
+        picked = pick_unwrap_destination(
+            [final_url], company=company, board_url=board
+        )
+        if picked:
+            return picked
+    candidates = extract_apply_destinations_from_board_html(html or "", final_url or board)
+    if final_url and final_url not in candidates:
+        candidates.insert(0, final_url)
+    return pick_unwrap_destination(candidates, company=company, board_url=board)
+
+
+def try_intermediate_board_unwrap(
+    job: dict,
+    *,
+    fetch_follow_fn: Callable[[str], tuple[str, str]] | None = None,
+) -> dict | None:
+    """If apply/job URL is an intermediate mirror, unwrap to ATS (high confidence)."""
+    if not isinstance(job, dict):
+        return None
+    company = str(job.get("company") or "").strip()
+    for key in ("apply_url", "job_url", "source_url"):
+        u = str(job.get(key) or "").strip()
+        if not is_intermediate_board_url(u):
+            continue
+        dest = unwrap_intermediate_board_url(
+            u, company=company, fetch_follow_fn=fetch_follow_fn
+        )
+        if dest and is_unwrap_destination_url(dest):
+            # Require company signal when we have a company name — avoid GDIT-for-Sterling.
+            if company and not (
+                company_matches_url(company, dest)
+                or company_matches_url(company, u)
+                or companies_match(company, _host(dest).split(".")[0] if _host(dest) else "")
+            ):
+                return {
+                    "confidence": "medium",
+                    "url": dest,
+                    "reason": "board_unwrap",
+                    "method": "board_unwrap",
+                    "score": 0.5,
+                }
+            return {
+                "confidence": "high",
+                "url": dest,
+                "reason": "board_unwrap",
+                "method": "board_unwrap",
+                "score": 1.0,
+            }
+    return None
+
+
+def expand_hits_with_board_unwrap(
+    hits: list[str],
+    *,
+    company: str = "",
+    fetch_follow_fn: Callable[[str], tuple[str, str]] | None = None,
+) -> tuple[list[str], str | None]:
+    """Replace intermediate-board SERP hits with unwrapped ATS URLs.
+
+    Returns ``(expanded_hits, early_destination)``. ``early_destination`` is set
+    when unwrap yields a known ATS (incl. Workday) that filter_candidate_urls
+    would otherwise drop — caller may accept it as a high-confidence result.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    early: str | None = None
+
+    def _push(u: str) -> None:
+        nonlocal early
+        key = normalize_url(u) or u.lower()
+        if not key or key in seen:
+            return
+        seen.add(key)
+        # Workday/iCIMS: valid apply_url but not fetchable for JD scoring.
+        if is_unfetchable_ats(u) and is_known_ats_url(u):
+            if early is None:
+                early = u
+            return
+        out.append(u)
+
+    for raw in hits or []:
+        u = str(raw or "").strip()
+        if not u:
+            continue
+        if is_intermediate_board_url(u):
+            dest = unwrap_intermediate_board_url(
+                u, company=company, fetch_follow_fn=fetch_follow_fn
+            )
+            if dest:
+                _push(dest)
+            # Never keep the mirror as a candidate.
+            continue
+        _push(u)
+    return out, early
+
+
 def filter_candidate_urls(urls) -> list[str]:
     """Keep unique fetchable ATS/company job URLs; drop aggregators and Workday/iCIMS."""
     out: list[str] = []
@@ -305,6 +585,9 @@ def filter_candidate_urls(urls) -> list[str]:
     for raw in urls or []:
         u = str(raw or "").strip()
         if not u or not is_fetchable_ats_url(u):
+            continue
+        # Intermediate mirrors are never final (even if path looks job-shaped).
+        if is_intermediate_board_url(u):
             continue
         key = normalize_url(u) or u.lower()
         if key in seen:
@@ -2322,6 +2605,7 @@ def resolve_job(
     search_fn: Callable[[str], list[str]] | None = None,
     fetch_fn: Callable[[str], dict | None] | None = None,
     board_search_fn: Callable[[str, str], list[str]] | None = None,
+    board_fetch_fn: Callable[[str], tuple[str, str]] | None = None,
     write: bool = False,
     resumes_dir: Path | None = None,
     delay_s: float = 0.0,
@@ -2346,6 +2630,12 @@ def resolve_job(
         return _done({"confidence": "low", "url": None, "reason": "easy_apply", "score": 0.0})
     if not needs_apply_resolution(job):
         return _done({"confidence": "low", "url": None, "reason": "not_needed", "score": 0.0})
+
+    # Intermediate job-board mirrors (pulsjob / nodeflair / …): unwrap Apply /
+    # redirects to real ATS before LinkedIn session or public search.
+    board_result = try_intermediate_board_unwrap(job, fetch_follow_fn=board_fetch_fn)
+    if board_result and str(board_result.get("confidence") or "") == "high" and board_result.get("url"):
+        return _done(board_result)
 
     session_result: dict | None = None
     if linkedin_session:
@@ -2424,6 +2714,33 @@ def resolve_job(
             result = dict(result)
             result["search_attempted"] = True
         return result
+
+    # Unwrap SERP mirrors (pulsjob / gamesjobsdirect / …) → ATS before filtering.
+    early_unwrap: str | None = None
+    if hits:
+        hits, early_unwrap = expand_hits_with_board_unwrap(
+            hits, company=company, fetch_follow_fn=board_fetch_fn
+        )
+        if early_unwrap and is_unwrap_destination_url(early_unwrap):
+            company_ok = (
+                not company
+                or company_matches_url(company, early_unwrap)
+                or companies_match(
+                    company, _host(early_unwrap).split(".")[0] if _host(early_unwrap) else ""
+                )
+            )
+            if company_ok:
+                return _done(
+                    _with_search(
+                        {
+                            "confidence": "high",
+                            "url": early_unwrap,
+                            "reason": "board_unwrap",
+                            "method": "board_unwrap",
+                            "score": 1.0,
+                        }
+                    )
+                )
 
     candidates = prefer_company_relevant_urls(filter_candidate_urls(hits), company)
     if not candidates:

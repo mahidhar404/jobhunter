@@ -17,6 +17,7 @@ from apply_urls import (  # noqa: E402
     enrich_listing_urls,
     is_aggregator_url,
     is_ats_or_company_apply,
+    is_intermediate_board_url,
     is_known_ats_url,
     merge_listing_pair,
     normalize_url,
@@ -90,6 +91,21 @@ class TestUrlClassify(unittest.TestCase):
         self.assertFalse(is_aggregator_url("https://spokeo.na.teamtailor.com/jobs/1"))
         self.assertFalse(is_aggregator_url("https://acme.applytojob.com/apply/abc"))
         self.assertFalse(is_aggregator_url("https://cardfactory.pinpointhq.com/en/postings/abc"))
+
+    def test_intermediate_boards_are_aggregators_not_final(self):
+        pulsjob = "https://www.pulsjob.com/jobs/machine-learning-engineer-level-5-snap-05446e5a"
+        nodeflair = (
+            "https://nodeflair.com/jobs/tata-consultancy-services-generative-ai-engineer-544720"
+        )
+        games = (
+            "https://www.gamesjobsdirect.com/job/bytedance/"
+            "machine-learning-engineer-graduate/354671"
+        )
+        for u in (pulsjob, nodeflair, games):
+            self.assertTrue(is_intermediate_board_url(u), msg=u)
+            self.assertTrue(is_aggregator_url(u), msg=u)
+            self.assertFalse(is_ats_or_company_apply(u), msg=u)
+            self.assertEqual(url_preference_rank(u), RANK_AGGREGATOR)
 
     def test_ats_or_company(self):
         self.assertTrue(is_known_ats_url("https://boards.greenhouse.io/acme/jobs/1"))

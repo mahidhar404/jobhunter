@@ -51,6 +51,21 @@ AGGREGATOR_HOST_HINTS = (
     "jobleads.com",
 )
 
+# Intermediate job-board mirrors: look like careers pages but are not final
+# apply destinations. Resolve must unwrap Apply href / HTTP redirects to a real
+# ATS (Workday / Greenhouse / Ashby / Lever / company careers) before treating
+# them as apply_url. Also counted as aggregators for preference / resolved checks.
+INTERMEDIATE_BOARD_HOST_HINTS = (
+    "pulsjob.com",
+    "nodeflair.com",
+    "gamesjobsdirect.com",
+    "agenticcareers.com",
+    "agenticcareers.io",
+    # Sterling-style apply portals / mirrors that front Workday (not final ATS).
+    "sterlingapply.com",
+    "apply.sterling",
+)
+
 # Known ATS / hosted apply platforms (prefer these over bare company career pages).
 ATS_HOST_HINTS = (
     "greenhouse.io",
@@ -155,11 +170,22 @@ def _host(url: str) -> str:
     return host
 
 
+def is_intermediate_board_url(url) -> bool:
+    """True for job-mirror hosts that must be unwrapped to a real ATS."""
+    host = _host(url)
+    if not host:
+        return False
+    return any(h in host for h in INTERMEDIATE_BOARD_HOST_HINTS)
+
+
 def is_aggregator_url(url) -> bool:
     host = _host(url)
     if not host:
         return False
-    return any(h in host for h in AGGREGATOR_HOST_HINTS)
+    if any(h in host for h in AGGREGATOR_HOST_HINTS):
+        return True
+    # Intermediate mirrors are never final apply_url (unwrap first).
+    return is_intermediate_board_url(url)
 
 
 def is_known_ats_url(url) -> bool:
