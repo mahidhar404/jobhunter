@@ -348,8 +348,11 @@ def ingest_qualified_listings(
     existing_ids = {
         j["id"] for j in data["jobs"] if isinstance(j, dict) and j.get("id")
     }
+    total = len(listings)
 
-    for item in listings:
+    for i, item in enumerate(listings, 1):
+        if i == 1 or i == total or i % 5 == 0:
+            log(f"progress: {i}/{total}")
         company = item.get("company") or ""
         norm = normalize_company(company)
         # Prefer ATS/company apply over LinkedIn/Indeed. Live search for

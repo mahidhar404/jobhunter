@@ -153,6 +153,40 @@ def test_set_discovery_resolve_progress_updates_label() -> None:
         assert status["phase_label"] == "Resolving apply links… 3/10"
         assert status["resolve_done"] == 3
         assert status["resolve_total"] == 10
+        prog = status.get("progress") or {}
+        assert prog.get("resolve_done") == 3
+        assert prog.get("resolve_total") == 10
+        srv._finish_discovery(True)
+
+
+def test_parse_discovery_log_line_write_and_dedup_progress() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        _reset_discovery(ck)
+        assert srv._begin_discovery()
+        srv._set_discovery_phase("tagging")
+        srv._parse_discovery_log_line("progress: 12/53", "write")
+        srv._parse_discovery_log_line("added: 4", "write")
+        srv._parse_discovery_log_line("tombstoned (citizenship_or_greencard): 3", "write")
+        srv._parse_discovery_log_line("skipped (already in jobs.json): 8", "write")
+        status = srv.discovery_status()
+        prog = status.get("progress") or {}
+        assert prog.get("step_done") == 12
+        assert prog.get("step_total") == 53
+        assert prog.get("added") == 4
+        assert prog.get("pruned") == 3
+        assert prog.get("skipped") == 8
+        assert prog.get("by_reason", {}).get("citizenship_or_greencard") == 3
+
+        srv._set_discovery_phase("dedup")
+        srv._parse_discovery_log_line("input: 120 listings across 2 file(s)", "dedup")
+        srv._parse_discovery_log_line("  merged as duplicates: 7", "dedup")
+        srv._parse_discovery_log_line("qualified: 53 -> /tmp/out.json (total 1.2s)", "dedup")
+        status = srv.discovery_status()
+        prog = status.get("progress") or {}
+        assert prog.get("input_listings") == 120
+        assert prog.get("merged") == 7
+        assert prog.get("qualified") == 53
         srv._finish_discovery(True)
 
 
@@ -248,6 +282,7 @@ if __name__ == "__main__":
     test_discovery_phase_labels_include_resolving()
     test_discovery_phase_labels_include_tagging()
     test_set_discovery_resolve_progress_updates_label()
+    test_parse_discovery_log_line_write_and_dedup_progress()
     test_run_discovery_apply_resolve_scopes_to_started_at()
     test_run_scout_calls_apply_resolve_after_dedup()
     test_apply_resolve_backlog_skips_while_discovery_running()

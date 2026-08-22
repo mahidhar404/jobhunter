@@ -556,6 +556,16 @@ _US_FEED_GOT_RE = re.compile(
 )
 _BUILTIN_PROC_RE = re.compile(r"processed (\d+)/(\d+) \((\d+) usable so far\)")
 _WROTE_LISTINGS_RE = re.compile(r"wrote (\d+) listings")
+_WRITE_PROGRESS_RE = re.compile(r"progress:\s*(\d+)/(\d+)")
+_WRITE_ADDED_RE = re.compile(r"\badded:\s*(\d+)\b")
+_WRITE_TOMBSTONE_RE = re.compile(r"tombstoned \(([^)]+)\):\s*(\d+)")
+_WRITE_SKIPPED_RE = re.compile(
+    r"skipped \((already tracked|already in jobs\.json|user-deleted / blocked URL)\):\s*(\d+)"
+)
+_DEDUP_INPUT_RE = re.compile(r"input:\s*(\d+)\s+listings")
+_DEDUP_MERGED_RE = re.compile(r"merged as duplicates:\s*(\d+)")
+_DEDUP_QUALIFIED_RE = re.compile(r"qualified:\s*(\d+)")
+_DEDUP_JOBS_MERGED_RE = re.compile(r"merged (\d+) duplicate")
 _ADZUNA_SKIP_KEYS_RE = re.compile(
     r"disabled/skipped \((adzuna(?:-us)?)\): no Adzuna API keys",
     re.IGNORECASE,
@@ -626,6 +636,9 @@ _discovery_state: dict = {
     "run_id": None,
     "resolve_done": None,
     "resolve_total": None,
+    # Standardized live stats for the dashboard status bar (see
+    # ``_discovery_progress_defaults`` / ``_merge_discovery_progress``).
+    "progress": {},
 }
 # Merge bookkeeping for the active run (also persisted in the checkpoint).
 _discovery_checkpoint_meta: dict = {
@@ -786,12 +799,123 @@ def _running_session_keys() -> set[str]:
     return local_keys | gateway_keys
 
 
+def _discovery_progress_defaults() -> dict:
+    """Canonical progress payload for the yellow status bar during discovery."""
+    return {
+        "step_total": None,
+        "step_done": None,
+        "added": 0,
+        "pruned": 0,
+        "skipped": 0,
+        "merged": 0,
+        "qualified": 0,
+        "input_listings": 0,
+        "resolve_done": 0,
+        "resolve_total": 0,
+        "resolve_upgraded": 0,
+        "resolve_considered": 0,
+        "sources_active": 0,
+        "sources_done": 0,
+        "sources_total": 0,
+        "listings": 0,
+        "detail": "",
+        "by_reason": {},
+    }
+
+
+def _reset_discovery_progress_unlocked(*, jobs_added: int = 0) -> None:
+    _discovery_state["progress"] = _discovery_progress_defaults()
+    if jobs_added:
+        _discovery_state["progress"]["added"] = int(jobs_added)
+
+
+def _reset_discovery_step_progress_unlocked() -> None:
+    """Clear per-step counters when discovery enters a new phase."""
+    prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+    added = int(prog.get("added") or 0)
+    listings = int(prog.get("listings") or 0)
+    sources_active = int(prog.get("sources_active") or 0)
+    sources_done = int(prog.get("sources_done") or 0)
+    sources_total = int(prog.get("sources_total") or 0)
+    _discovery_state["progress"] = _discovery_progress_defaults()
+    prog = _discovery_state["progress"]
+    prog["added"] = added
+    prog["listings"] = listings
+    prog["sources_active"] = sources_active
+    prog["sources_done"] = sources_done
+    prog["sources_total"] = sources_total
+
+
+def _reset_discovery_progress(*, jobs_added: int = 0) -> None:
+    with _discovery_lock:
+        _reset_discovery_progress_unlocked(jobs_added=jobs_added)
+
+
+def _reset_discovery_step_progress() -> None:
+    with _discovery_lock:
+        _reset_discovery_step_progress_unlocked()
+
+
+def _merge_discovery_progress_unlocked(**fields) -> None:
+    prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+    for key, val in fields.items():
+        if key == "by_reason" and isinstance(val, dict):
+            reasons = prog.setdefault("by_reason", {})
+            for reason, count in val.items():
+                reasons[str(reason)] = int(reasons.get(str(reason), 0)) + int(count)
+            continue
+        if key not in prog:
+            continue
+        if key in ("step_total", "step_done", "resolve_total", "resolve_done",
+                   "resolve_upgraded", "resolve_considered", "qualified",
+                   "input_listings", "listings", "sources_active", "sources_done",
+                   "sources_total", "jobs_open"):
+            prog[key] = None if val is None else int(val)
+        elif key == "detail":
+            prog[key] = str(val or "")
+        elif key in ("added", "pruned", "skipped", "merged"):
+            prog[key] = int(prog.get(key) or 0) + int(val or 0)
+        else:
+            prog[key] = val
+
+
+def _merge_discovery_progress(**fields) -> None:
+    with _discovery_lock:
+        _merge_discovery_progress_unlocked(**fields)
+
+
+def _enrich_discovery_progress_from_sources_unlocked() -> None:
+    sources = list(_discovery_state.get("sources") or [])
+    prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+    enabled = [s for s in sources if s.get("enabled")]
+    prog["sources_active"] = sum(
+        1 for s in enabled if s.get("status") == "collecting"
+    )
+    prog["sources_done"] = sum(
+        1 for s in enabled if s.get("status") in ("completed", "skipped")
+    )
+    prog["sources_total"] = len(enabled)
+    prog["listings"] = sum(int(s.get("count") or 0) for s in sources)
+    jobs_added = int(_discovery_checkpoint_meta.get("jobs_added") or 0)
+    if jobs_added > int(prog.get("added") or 0):
+        prog["added"] = jobs_added
+
+
+def _enrich_discovery_progress_from_sources() -> None:
+    with _discovery_lock:
+        _enrich_discovery_progress_from_sources_unlocked()
+
+
 def _set_discovery_phase(phase: str, error: str | None = None, *, label: str | None = None) -> None:
     with _discovery_lock:
+        prev = _discovery_state.get("phase")
         _discovery_state["phase"] = phase
         _discovery_state["phase_label"] = label or DISCOVERY_PHASE_LABELS.get(phase, phase)
         if error is not None:
             _discovery_state["error"] = error
+        if prev != phase:
+            _reset_discovery_step_progress_unlocked()
+            _enrich_discovery_progress_from_sources_unlocked()
 
 
 def _set_discovery_resolve_progress(done: int, total: int) -> None:
@@ -806,6 +930,7 @@ def _set_discovery_resolve_progress(done: int, total: int) -> None:
     with _discovery_lock:
         _discovery_state["resolve_done"] = done
         _discovery_state["resolve_total"] = total
+    _merge_discovery_progress(resolve_done=done, resolve_total=total)
 
 
 def _discovery_abort_requested() -> bool:
@@ -1334,7 +1459,9 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
             "run_id": run_id,
             "resolve_done": None,
             "resolve_total": None,
+            "progress": _discovery_progress_defaults(),
         })
+        _reset_discovery_progress_unlocked(jobs_added=jobs_added)
         _discovery_procs_by_key.clear()
         _discovery_source_aborts.clear()
     _reset_checkpoint_meta(
@@ -1641,8 +1768,12 @@ def enabled_discovery_regions() -> list[str]:
 
 def _discovery_status_in_memory() -> dict:
     with _discovery_lock:
+        _enrich_discovery_progress_from_sources_unlocked()
         state = dict(_discovery_state)
         state["sources"] = [dict(s) for s in (_discovery_state.get("sources") or [])]
+        prog = dict(_discovery_state.get("progress") or _discovery_progress_defaults())
+        prog["by_reason"] = dict(prog.get("by_reason") or {})
+        state["progress"] = prog
         state["source_catalog"] = [
             {
                 "id": sid,
@@ -2411,6 +2542,7 @@ def _parse_discovery_log_line(line: str, mode: str | None) -> None:
                         src["count"] = int(src.get("count") or 0) + n
                         src["detail"] = f"{src['count']} listings"
                         break
+            _enrich_discovery_progress_from_sources()
         return
     if mode == "ats":
         m = _ATS_GOT_RE.search(line)
@@ -2469,6 +2601,46 @@ def _parse_discovery_log_line(line: str, mode: str | None) -> None:
         if m2:
             n = int(m2.group(1))
             _set_source_fields("builtin", status="collecting", count=n, detail=f"{n} listings")
+        return
+    if mode == "write":
+        m = _WRITE_PROGRESS_RE.search(line)
+        if m:
+            done, total = int(m.group(1)), int(m.group(2))
+            _merge_discovery_progress(step_done=done, step_total=total)
+            return
+        m = _WRITE_ADDED_RE.search(line)
+        if m:
+            _merge_discovery_progress(added=int(m.group(1)))
+            return
+        m = _WRITE_TOMBSTONE_RE.search(line)
+        if m:
+            reason, n = m.group(1), int(m.group(2))
+            _merge_discovery_progress(pruned=n, by_reason={reason: n})
+            return
+        m = _WRITE_SKIPPED_RE.search(line)
+        if m:
+            _merge_discovery_progress(skipped=int(m.group(2)))
+            return
+        return
+    if mode == "dedup":
+        m = _DEDUP_INPUT_RE.search(line)
+        if m:
+            _merge_discovery_progress(input_listings=int(m.group(1)))
+            return
+        m = _DEDUP_MERGED_RE.search(line)
+        if m:
+            _merge_discovery_progress(merged=int(m.group(1)))
+            return
+        m = _DEDUP_QUALIFIED_RE.search(line)
+        if m:
+            _merge_discovery_progress(qualified=int(m.group(1)))
+            return
+        return
+    if mode == "dedup_jobs":
+        m = _DEDUP_JOBS_MERGED_RE.search(line)
+        if m:
+            _merge_discovery_progress(merged=int(m.group(1)))
+        return
 
 
 class _LogTail:
@@ -2718,6 +2890,7 @@ def _incremental_merge_listing(listing_path: Path, today: str, skip_file: Path,
         track_key=f"{DISCOVERY_SESSION_KEY}:dedup:{source_tag}",
         allow_abort=True,
         protect_from_abort=True,
+        log_parse_mode="dedup",
     )
     if dedup_exit != 0 or not qualified_file.exists():
         print(f"warn: incremental dedup failed for {source_tag}: exit={dedup_exit} ({dedup_log})")
@@ -2734,6 +2907,7 @@ def _incremental_merge_listing(listing_path: Path, today: str, skip_file: Path,
         track_key=f"{DISCOVERY_SESSION_KEY}:write:{source_tag}",
         allow_abort=True,
         protect_from_abort=True,
+        log_parse_mode="write",
     )
     if write_exit != 0:
         print(f"warn: incremental write failed for {source_tag}: exit={write_exit} ({write_log})")
@@ -2800,6 +2974,13 @@ def _run_discovery_apply_resolve() -> dict | None:
             progress_cb=_set_discovery_resolve_progress,
             abort_cb=_discovery_abort_requested,
         )
+        if summary:
+            _merge_discovery_progress(
+                resolve_considered=int(summary.get("considered") or 0),
+                resolve_upgraded=len(summary.get("upgraded") or []),
+                resolve_done=int(summary.get("considered") or 0),
+                resolve_total=int(summary.get("considered") or 0),
+            )
         print(
             f"discovery apply resolve: considered={summary.get('considered')} "
             f"linkedin={summary.get('linkedin')} other={summary.get('other')} "
@@ -3128,6 +3309,7 @@ def run_scout_scrape_then_dedup() -> None:
                 120,
                 allow_abort=True,
                 protect_from_abort=True,
+                log_parse_mode="dedup_jobs",
             )
 
         # Post-merge: HTTP-resolve LinkedIn/aggregator apply URLs for jobs
@@ -3228,6 +3410,13 @@ def runtime_status() -> dict:
                 "status": "running",
             }
         running_jobs.append(dict(snap))
+        if snap.get("id"):
+            events = get_fill_activity(str(snap["id"]), tail=8)
+            if events:
+                last = events[-1]
+                detail = (last.get("detail") or last.get("event") or "").strip()
+                if detail:
+                    running_jobs[-1]["activity_detail"] = detail[:120]
     disc = _discovery_status_in_memory()
     discovery_running = disc.get("running") or (DISCOVERY_SESSION_KEY in running_keys)
     aj = None

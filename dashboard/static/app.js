@@ -6585,6 +6585,77 @@ function syncDiscoverUI() {
   renderDiscoverPopover(disc);
 }
 
+/** Compact status-bar meta for discovery phases (yellow bar). */
+function formatDiscoveryStatusMeta(disc) {
+  const p = (disc && disc.progress) || {};
+  const phase = (disc && disc.phase) || "";
+  const sources = (disc && disc.sources) || [];
+  const parts = [];
+
+  const num = (v) => (v == null || v === "" ? null : Number(v));
+
+  if (phase === "resolving") {
+    const total = num(p.resolve_total ?? disc.resolve_total);
+    const done = num(p.resolve_done ?? disc.resolve_done);
+    if (total != null && total > 0) parts.push(`${done || 0}/${total} resolved`);
+    else if (num(p.resolve_considered)) parts.push(`${p.resolve_considered} queued`);
+    if (num(p.resolve_upgraded)) parts.push(`${p.resolve_upgraded} upgraded`);
+    return parts.join(" · ");
+  }
+
+  if (phase === "tagging" || phase === "write") {
+    const total = num(p.step_total);
+    const done = num(p.step_done);
+    if (total != null && total > 0) parts.push(`${done || 0}/${total} tagged`);
+    if (num(p.added)) parts.push(`+${p.added} added`);
+    if (num(p.pruned)) parts.push(`${p.pruned} pruned`);
+    if (num(p.skipped)) parts.push(`${p.skipped} skipped`);
+    const reasons = p.by_reason && typeof p.by_reason === "object" ? p.by_reason : {};
+    const top = Object.entries(reasons).sort((a, b) => (b[1] || 0) - (a[1] || 0))[0];
+    if (top && top[1]) parts.push(`${top[1]} ${top[0]}`);
+    return parts.join(" · ");
+  }
+
+  if (phase === "dedup") {
+    if (num(p.input_listings)) parts.push(`${p.input_listings} in`);
+    if (num(p.qualified) != null) parts.push(`${p.qualified} qualified`);
+    if (num(p.merged)) parts.push(`${p.merged} dupes merged`);
+    return parts.join(" · ");
+  }
+
+  if (phase === "dedup_jobs") {
+    if (num(p.merged)) parts.push(`${p.merged} dupes merged`);
+    return parts.join(" · ") || "merging duplicate jobs…";
+  }
+
+  if (phase === "tracker") {
+    if (p.detail) parts.push(String(p.detail));
+    return parts.join(" · ") || "checking tracked companies…";
+  }
+
+  // Scraping / resuming / starting / ATS / scout / builtin / write jobs…
+  const listings = num(p.listings);
+  if (listings == null) {
+    const fallback = sources.reduce((n, s) => n + (s.count || 0), 0);
+    if (fallback) parts.push(`${fallback} listings`);
+  } else if (listings > 0) {
+    parts.push(`${listings} listings`);
+  }
+  const srcTotal = num(p.sources_total);
+  const srcActive = num(p.sources_active);
+  const srcDone = num(p.sources_done);
+  if (srcTotal != null && srcTotal > 0) {
+    parts.push(`${srcActive || 0}/${srcTotal} sources active`);
+    if (srcDone) parts.push(`${srcDone} done`);
+  } else {
+    const collecting = sources.filter(s => s.status === "collecting").length;
+    const enabled = sources.filter(s => s.enabled !== false).length;
+    if (enabled) parts.push(`${collecting}/${enabled} sources active`);
+  }
+  if (num(p.added)) parts.push(`+${p.added} added`);
+  return parts.join(" · ");
+}
+
 function updateStatusBar(runtime) {
   const bar = document.getElementById("status-bar");
   const text = document.getElementById("status-bar-text");
@@ -6597,15 +6668,7 @@ function updateStatusBar(runtime) {
     bar.classList.add("visible", "discovery");
     text.textContent = disc.phase_label
       || (disc.resumed ? "Continuing previous run…" : "Discovering…");
-    if (meta) {
-      if (disc.phase === "resolving" && disc.resolve_total != null) {
-        meta.textContent = `${disc.resolve_done || 0}/${disc.resolve_total} apply links`;
-      } else {
-        const collecting = (disc.sources || []).filter(s => s.status === "collecting").length;
-        const total = (disc.sources || []).reduce((n, s) => n + (s.count || 0), 0);
-        meta.textContent = `${total} listings · ${collecting} source${collecting === 1 ? "" : "s"} active`;
-      }
-    }
+    if (meta) meta.textContent = formatDiscoveryStatusMeta(disc);
     return;
   }
   if (jobs.length) {
@@ -6615,7 +6678,10 @@ function updateStatusBar(runtime) {
     const activity = jobActivityDot(j);
     if (activity) bar.classList.add(`activity-${activity}`);
     text.textContent = `${j.company || "Job"} — ${statusLabel(j.status)}`;
-    if (meta) meta.textContent = jobs.length > 1 ? `+${jobs.length - 1} more` : (j.title || "");
+    if (meta) {
+      if (j.activity_detail) meta.textContent = j.activity_detail;
+      else meta.textContent = jobs.length > 1 ? `+${jobs.length - 1} more` : (j.title || "");
+    }
     return;
   }
   bar.classList.remove("visible", "discovery");
