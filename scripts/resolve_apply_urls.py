@@ -2918,19 +2918,6 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
         pruned = tombstone_unresolved_apply_url(job)
         if pruned:
             pruned_snap = _block_snap_for_job(job)
-        elif (
-            str(job.get("status") or "").strip().lower() == "discovered"
-            and is_resolved_apply_url(str(job.get("apply_url") or "").strip())
-            and (url_changed or res_changed)
-        ):
-            try:
-                from link_liveness import maybe_prune_dead_posting
-
-                closed, _lr = maybe_prune_dead_posting(job, timeout_s=10.0)
-                if closed:
-                    pruned_snap = _block_snap_for_job(job)
-            except Exception:
-                pass
         status_changed = job.get("status") != before_status
         tag_changed = bool(job.get("unresolved_apply_url")) != before_tag
         if (
