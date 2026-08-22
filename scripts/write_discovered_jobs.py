@@ -651,12 +651,34 @@ def ingest_qualified_listings(
                 f"New listing from {', '.join(entry['source_names'])}, "
                 f"posted {date_posted or 'unknown date'}."
             )
+        liveness_pruned = False
+        if not prune_reason:
+            try:
+                import link_liveness as ll
+
+                if ll.job_has_checkable_ats_url(entry):
+                    liveness_pruned, _lr = ll.maybe_prune_dead_posting(
+                        entry, timeout_s=10.0
+                    )
+            except Exception as exc:
+                log(f"warn: link liveness at ingest {job_id}: {exc}")
         if prune_reason:
             entry["status"] = "deleted"
             entry["deleted_reason"] = prune_reason
             entry["deleted_at"] = now
             entry["status_detail"] = f"Pruned at discovery ({prune_reason})."
             skipped_filtered[prune_reason] = skipped_filtered.get(prune_reason, 0) + 1
+            to_block.append({
+                "id": job_id,
+                "company": company,
+                "title": title,
+                "apply_url": apply_url,
+                "job_url": url or apply_url,
+                "alternate_urls": list(entry.get("alternate_urls") or []),
+            })
+        elif liveness_pruned:
+            dead_reason = str(entry.get("deleted_reason") or "dead/404")
+            skipped_filtered[dead_reason] = skipped_filtered.get(dead_reason, 0) + 1
             to_block.append({
                 "id": job_id,
                 "company": company,

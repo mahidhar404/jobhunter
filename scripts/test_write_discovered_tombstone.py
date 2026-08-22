@@ -145,8 +145,7 @@ class TombstoneOnWriteTests(unittest.TestCase):
         self.assertEqual(len(to_block), 1)
         self.assertEqual(to_block[0]["id"], data["jobs"][0]["id"])
 
-    def test_dead_ats_apply_url_not_pruned_at_ingest(self):
-        """Dead ATS links are manual-only — Prune button / link_liveness sweep."""
+    def test_dead_ats_apply_url_pruned_at_ingest(self):
         data = {"jobs": []}
         to_block: list = []
         listing = _listing(
@@ -161,7 +160,10 @@ class TombstoneOnWriteTests(unittest.TestCase):
                 "f88d2bf6-9fe9-4159-a13d-af21b2331c86/apply"
             ),
         )
-        with mock.patch("link_liveness.maybe_prune_dead_posting") as liveness:
+        with mock.patch(
+            "link_liveness.maybe_prune_dead_posting",
+            return_value=(True, mock.Mock(deleted_reason="closed/lever")),
+        ) as liveness:
             stats = wdj.ingest_qualified_listings(
                 [listing],
                 data,
@@ -170,12 +172,13 @@ class TombstoneOnWriteTests(unittest.TestCase):
                 blocked_ids=set(),
                 to_block=to_block,
             )
-        liveness.assert_not_called()
+        liveness.assert_called_once()
         self.assertEqual(stats["added"], 1)
+        self.assertEqual(stats["skipped_filtered"].get("closed/lever"), 1)
         job = data["jobs"][0]
-        self.assertEqual(job["status"], "discovered")
-        self.assertNotIn("deleted_reason", job)
-        self.assertEqual(len(to_block), 0)
+        self.assertEqual(job["status"], "deleted")
+        self.assertEqual(job["deleted_reason"], "closed/lever")
+        self.assertEqual(len(to_block), 1)
 
 
 class StaffingAutoDeleteTests(unittest.TestCase):
