@@ -387,6 +387,54 @@ while debugging. **Reliable-only:** `--reresolve-deleted --reliable-only --write
 are off; Discover resolves inline. Manual CLI still available:
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --write --limit 10 --workers 2`.
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --reliable-only --write --limit 75 --workers 6`.
+
+### Batch SERP reresolve + Nord VPN (manual opt-in only)
+
+Re-resolve **deleted / unresolved_apply_url** jobs via rotating public SERP
+(sequential, one job at a time). Default path: Brave HTML → Bing → DDG only
+(no Google, no VPN). **Not wired into Discover** — run manually when you want.
+
+**Nord + Google smart rotation** (`--nordvpn` or `NORDVPN_SERP=1`):
+
+- Requires local Mac **NordVPN app logged in** + `nordvpn` CLI on PATH
+- Adds **Google CSE** (when `web_keys.json` keys exist) then **Google HTML**
+  (batch-only exception to discovery’s no-google-html policy)
+- On block/CAPTCHA/rate-limit/empty SERP: rotate NordVPN country → retry same
+  backend (up to `NORDVPN_MAX_ROTATIONS`, default 3) → else next backend
+- After `GOOGLE_COOLDOWN_BLOCKS` consecutive Google blocks (default 3), sets
+  `google_cooldown_until` for `GOOGLE_COOLDOWN_MINUTES` (default 45) and skips
+  Google until expired — continues with Brave/Bing/DDG
+- State: `logs/batch_reresolve_serp_state.json` (cooldowns, block counts,
+  last VPN country). Rotations logged to `logs/nordvpn_rotate.log`
+- **Never** solves CAPTCHA; **never** routes LinkedIn HTTP / `li_at` through VPN
+
+| Env var | Default | Purpose |
+|---------|---------|---------|
+| `NORDVPN_SERP` | off | Set `1` to enable (or pass `--nordvpn`) |
+| `NORDVPN_ENABLED` | `1` | Global kill switch — `0` disables all VPN ops |
+| `NORDVPN_COUNTRIES` | US,CA,DE,NL,UK | Comma Nord country names for rotation |
+| `NORDVPN_MAX_ROTATIONS` | `3` | Max VPN switches per backend per query |
+| `GOOGLE_COOLDOWN_BLOCKS` | `3` | Consecutive Google blocks before cooldown |
+| `GOOGLE_COOLDOWN_MINUTES` | `45` | Google circuit-breaker hold duration |
+
+```bash
+# Dry run (no jobs.json writes) — HTML backends only
+.venv/bin/python3 scripts/batch_reresolve_serp.py --batch-size 10
+
+# Persist restores — allow API backends when keys exist
+.venv/bin/python3 scripts/batch_reresolve_serp.py --write --allow-cse --batch-size 20
+
+# Nord + Google smart rotation (requires Nord app + CLI)
+NORDVPN_SERP=1 .venv/bin/python3 scripts/batch_reresolve_serp.py --write --nordvpn \
+  --batch-size 10 --max-batches 3
+
+# Disable VPN globally without removing --nordvpn flag
+NORDVPN_ENABLED=0 .venv/bin/python3 scripts/batch_reresolve_serp.py --write --nordvpn
+
+# Unit tests (mocked — no real VPN in CI)
+python3 scripts/test_nordvpn_serp_batch.py
+```
+
 Separate path: known ATS + company careers apply/listing URLs that 404/410 or
 show closed-page HTML — concrete ``deleted_reason`` (`dead/404`, `closed/lever`,
 `closed/greenhouse`, `closed/ashby`, `closed/smartrecruiters`, …) via
