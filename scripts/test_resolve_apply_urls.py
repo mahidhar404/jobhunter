@@ -13,6 +13,8 @@ import os
 import re
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -1661,6 +1663,65 @@ class TestGoogleCseMultiKey(unittest.TestCase):
         self.assertEqual(summary["upgraded"][0]["url"], sibling_url)
         args, _kw = persist.call_args
         self.assertEqual(args[1].get("reason"), "sibling_resolved_apply_url")
+
+    def test_discovery_search_workers_from_env(self):
+        self.assertEqual(rau.discovery_search_workers_from_env(), 6)
+        with patch.dict(os.environ, {"DISCOVERY_SEARCH_WORKERS": "12"}):
+            self.assertEqual(rau.discovery_search_workers_from_env(), 12)
+        with patch.dict(os.environ, {"DISCOVERY_SEARCH_WORKERS": "999"}):
+            self.assertEqual(rau.discovery_search_workers_from_env(), 24)
+        with patch.dict(os.environ, {"DISCOVERY_SEARCH_WORKERS": "0"}):
+            self.assertEqual(rau.discovery_search_workers_from_env(), 1)
+
+    def test_resolve_discovery_parallel_other_jobs(self):
+        jobs = [
+            {
+                "id": f"agg-{i}",
+                "status": "discovered",
+                "company": f"Co{i}",
+                "title": f"ML Engineer {i}",
+                "apply_url": f"https://weworkremotely.com/remote-jobs/{i}",
+                "job_url": f"https://weworkremotely.com/remote-jobs/{i}",
+                "created_at": "2026-08-20T12:00:00+00:00",
+                "updated_at": "2026-08-20T12:00:00+00:00",
+            }
+            for i in range(4)
+        ]
+        concurrent = {"peak": 0, "cur": 0}
+        lock = threading.Lock()
+
+        def fake_resolve(job_arg, **kw):
+            with lock:
+                concurrent["cur"] += 1
+                concurrent["peak"] = max(concurrent["peak"], concurrent["cur"])
+            time.sleep(0.05)
+            with lock:
+                concurrent["cur"] -= 1
+            return {
+                "confidence": "high",
+                "url": f"https://boards.greenhouse.io/co{job_arg['id'][-1]}/jobs/1",
+                "reason": "public_search",
+                "score": 1.0,
+            }
+
+        with patch.object(rau, "locked_jobs_for_read") as lr, \
+             patch.object(rau, "persist_job_resolution") as persist:
+            @contextlib.contextmanager
+            def _read():
+                yield {"jobs": jobs}
+            lr.return_value = _read()
+            persist.side_effect = lambda jid, scored: {**next(j for j in jobs if j["id"] == jid), **scored}
+            summary = rau.resolve_discovery_apply_urls(
+                since_iso="2026-08-20T11:00:00+00:00",
+                write=True,
+                search_workers=4,
+                http_many_fn=lambda *_a, **_k: [],
+                resolve_job_fn=fake_resolve,
+            )
+        self.assertEqual(summary["other"], 4)
+        self.assertEqual(summary["high"], 4)
+        self.assertGreaterEqual(concurrent["peak"], 2)
+        self.assertEqual(persist.call_count, 4)
 
 
 class TestIntermediateBoardUnwrap(unittest.TestCase):

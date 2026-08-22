@@ -26,9 +26,8 @@ from urllib.parse import urlencode
 from india_scrape_common import (
     ROOT,
     dedup_by_url,
-    fetch_json,
+    fetch_json_many,
     log,
-    polite_sleep,
     write_listings,
 )
 from known_job_urls import filter_out_known_listings, load_skip_urls_file  # noqa: E402
@@ -95,13 +94,9 @@ def normalize_jobs(rows: list) -> list[dict]:
 
 def scrape() -> list[dict]:
     raw: list = []
-    urls = query_urls()
-    for i, url in enumerate(urls):
-        data = fetch_json(url)
+    for _url, data in fetch_json_many(query_urls()):
         if isinstance(data, list):
             raw.extend(data)
-        if i < len(urls) - 1:
-            polite_sleep(REQUEST_DELAY_S)
     jobs = dedup_by_url(normalize_jobs(raw))
     log(f"  got {len(jobs)} relevant results from {SITE}/api")
     return jobs

@@ -37,6 +37,7 @@ content is seeded on resume.
 import argparse
 import html
 import json
+import os
 import re
 import sys
 import threading
@@ -87,8 +88,18 @@ PERSONIO_PROBE_DELAY_S = 0.5
 # avoid rate-limiting on guesses that don't even correspond to a real
 # company yet. A known-good slug's board is a company that's already
 # confirmed to exist, so this is a much gentler load than probing.
-FETCH_WORKERS = 10
+DEFAULT_FETCH_WORKERS = 10
+MAX_FETCH_WORKERS = 32
 INCREMENTAL_SAVE_EVERY = 20
+
+
+def fetch_workers_from_env() -> int:
+    raw = (os.environ.get("SCRAPE_ATS_FETCH_WORKERS") or "").strip()
+    try:
+        n = int(raw) if raw else DEFAULT_FETCH_WORKERS
+    except ValueError:
+        n = DEFAULT_FETCH_WORKERS
+    return max(1, min(MAX_FETCH_WORKERS, n))
 
 
 def log(msg: str, *, err: bool = False) -> None:
@@ -1315,7 +1326,8 @@ def fetch_board_listings(
     def write_partial() -> None:
         out_path.write_text(json.dumps(list(seen.values()), indent=2, default=str))
 
-    with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+    workers = fetch_workers_from_env()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         future_to_task = {pool.submit(SCRAPERS[ats], slug): (ats, slug) for ats, slug in tasks}
         for future in as_completed(future_to_task):
             ats, slug = future_to_task[future]

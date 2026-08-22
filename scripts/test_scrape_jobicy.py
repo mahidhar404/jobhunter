@@ -48,8 +48,11 @@ class JobicyTests(unittest.TestCase):
                 "pubDate": "2026-08-01",
             }],
         }
-        with mock.patch.object(sj, "fetch_json", return_value=payload), \
-             mock.patch.object(sj, "polite_sleep"):
+        with mock.patch.object(
+            sj,
+            "fetch_json_many",
+            return_value=[("https://jobicy.com/api/v2/remote-jobs?count=100", payload)],
+        ):
             jobs = sj.scrape()
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["title"], "Data Scientist")
@@ -84,9 +87,13 @@ class JobicyTests(unittest.TestCase):
                 "companyName": "B",
             }],
         }
-        payloads = [payload_a] + [payload_b] * 10
-        with mock.patch.object(sj, "fetch_json", side_effect=payloads), \
-             mock.patch.object(sj, "polite_sleep"):
+        def fake_many(urls):
+            out = []
+            for i, url in enumerate(urls):
+                out.append((url, payload_a if i == 0 else payload_b))
+            return out
+
+        with mock.patch.object(sj, "fetch_json_many", side_effect=fake_many):
             jobs = sj.scrape()
         titles = {j["title"] for j in jobs}
         self.assertEqual(titles, {"Data Engineer", "ML Engineer"})

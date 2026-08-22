@@ -54,8 +54,11 @@ class NormalizeTests(unittest.TestCase):
                 "date": "2026-08-01",
             },
         ]
-        with mock.patch.object(sr, "fetch_json", return_value=payload), \
-             mock.patch.object(sr, "polite_sleep"):
+        with mock.patch.object(
+            sr,
+            "fetch_json_many",
+            return_value=[("https://remoteok.com/api", payload)],
+        ):
             jobs = sr.scrape()
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["title"], "Data Scientist")
@@ -104,8 +107,10 @@ class NormalizeTests(unittest.TestCase):
                 ]
             return [{"legal": "terms"}]
 
-        with mock.patch.object(sr, "fetch_json", side_effect=fake_fetch), \
-             mock.patch.object(sr, "polite_sleep"):
+        def fake_many(urls):
+            return [(url, fake_fetch(url)) for url in urls]
+
+        with mock.patch.object(sr, "fetch_json_many", side_effect=fake_many):
             jobs = sr.scrape()
         titles = {j["title"] for j in jobs}
         self.assertEqual(titles, {"Machine Learning Engineer", "Data Engineer"})

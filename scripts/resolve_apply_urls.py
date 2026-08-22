@@ -120,6 +120,9 @@ TERMINAL_APPLY_RESOLVE_STATUSES = frozenset({"ok", "easy_apply", "no_external"})
 
 # Default HTTP batch size for post-discover LinkedIn resolve (clamped 1–40).
 DISCOVERY_RESOLVE_HTTP_CONCURRENCY = 36
+# Parallel public-search workers for non-LinkedIn + LinkedIn HTTP misses.
+DISCOVERY_SEARCH_DEFAULT_WORKERS = 6
+DISCOVERY_SEARCH_MAX_WORKERS = 24
 
 # Company careers / job-posting path hints (Greenhouse embeds, /positions/N, …).
 _JOB_APPLY_PATH_RE = re.compile(
@@ -2990,6 +2993,15 @@ def resolve_job_id(
     }
 
 
+def discovery_search_workers_from_env() -> int:
+    raw = (os.environ.get("DISCOVERY_SEARCH_WORKERS") or "").strip()
+    try:
+        n = int(raw) if raw else DISCOVERY_SEARCH_DEFAULT_WORKERS
+    except ValueError:
+        n = DISCOVERY_SEARCH_DEFAULT_WORKERS
+    return max(1, min(DISCOVERY_SEARCH_MAX_WORKERS, n))
+
+
 def resolve_discovery_apply_urls(
     *,
     since_iso: str | None = None,
@@ -2997,6 +3009,7 @@ def resolve_discovery_apply_urls(
     limit: int | None = None,
     write: bool = True,
     concurrency: int | None = None,
+    search_workers: int | None = None,
     progress_cb: Callable[[int, int], None] | None = None,
     abort_cb: Callable[[], bool] | None = None,
     http_many_fn: Callable[..., list[dict]] | None = None,
@@ -3166,10 +3179,18 @@ def resolve_discovery_apply_urls(
 
     resolve_one = resolve_job_fn or resolve_job
     search_jobs = list(linkedin_search_fallback) + list(other_jobs)
-    for job in search_jobs:
-        if abort_cb and abort_cb():
-            summary["aborted"] = True
-            break
+    if abort_cb and abort_cb():
+        summary["aborted"] = True
+        return summary
+
+    search_workers_n = (
+        int(search_workers)
+        if search_workers is not None
+        else discovery_search_workers_from_env()
+    )
+    search_workers_n = max(1, min(DISCOVERY_SEARCH_MAX_WORKERS, search_workers_n))
+
+    def _resolve_search_job(job: dict) -> tuple[str, dict, str | None]:
         jid = str(job.get("id") or "")
         try:
             # Prefer existing ATS URL / same company+title sibling before board+search.
@@ -3180,22 +3201,46 @@ def resolve_discovery_apply_urls(
                     write=False,
                     linkedin_session=False,
                 )
-            if write:
-                persist_job_resolution(jid, result)
+            return jid, result, None
         except Exception as e:
-            result = {
+            return jid, {
                 "confidence": "low",
                 "url": None,
                 "reason": "failed",
                 "message": str(e)[:300],
                 "score": 0.0,
-            }
-            summary["errors"].append({"id": jid, "error": str(e)[:200]})
-            if write:
-                try:
-                    persist_job_resolution(jid, result)
-                except Exception:
-                    pass
+            }, str(e)[:200]
+
+    resolved: list[tuple[str, dict, str | None]] = []
+    if search_workers_n <= 1 or len(search_jobs) <= 1:
+        for job in search_jobs:
+            resolved.append(_resolve_search_job(job))
+    else:
+        with ThreadPoolExecutor(max_workers=search_workers_n) as pool:
+            futs = [pool.submit(_resolve_search_job, job) for job in search_jobs]
+            for fut in as_completed(futs):
+                resolved.append(fut.result())
+
+    # Preserve selection order for deterministic persist / progress.
+    by_jid = {jid: (result, err) for jid, result, err in resolved}
+    for job in search_jobs:
+        if abort_cb and abort_cb():
+            summary["aborted"] = True
+            break
+        jid = str(job.get("id") or "")
+        result, err = by_jid.get(jid, ({
+            "confidence": "low",
+            "url": None,
+            "reason": "failed",
+            "score": 0.0,
+        }, "missing"))
+        if err:
+            summary["errors"].append({"id": jid, "error": err})
+        if write:
+            try:
+                persist_job_resolution(jid, result)
+            except Exception as e:
+                summary["errors"].append({"id": jid, "error": str(e)[:200]})
         _bump(result, jid)
     return summary
 

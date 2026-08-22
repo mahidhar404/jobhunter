@@ -10,6 +10,7 @@ Optional live (one public board fetch per new platform):
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import unittest
@@ -520,6 +521,15 @@ class OrchestrationTests(unittest.TestCase):
         fetch_i = src.index("fetch_board_listings(tasks")
         guess_i = src.index("guessed, probed = guess_new_slugs(")
         self.assertLess(fetch_i, guess_i)
+
+    def test_fetch_workers_from_env(self):
+        self.assertEqual(sa.fetch_workers_from_env(), 10)
+        with mock.patch.dict(os.environ, {"SCRAPE_ATS_FETCH_WORKERS": "16"}):
+            self.assertEqual(sa.fetch_workers_from_env(), 16)
+        with mock.patch.dict(os.environ, {"SCRAPE_ATS_FETCH_WORKERS": "999"}):
+            self.assertEqual(sa.fetch_workers_from_env(), 32)
+        with mock.patch.dict(os.environ, {"SCRAPE_ATS_FETCH_WORKERS": "bad"}):
+            self.assertEqual(sa.fetch_workers_from_env(), 10)
 
     def test_guess_deadline_stops_probes(self):
         tmp = ROOT / "listings" / "_test_guess_deadline.json"

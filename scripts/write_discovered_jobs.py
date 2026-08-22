@@ -23,11 +23,16 @@ prints how many were added vs skipped.
 """
 import argparse
 import json
+import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+
+DEFAULT_WRITE_WORKERS = 8
+MAX_WRITE_WORKERS = 16
 
 ROOT = Path(__file__).parent.parent
 JOBS_FILE = ROOT / "jobs.json"
@@ -287,7 +292,12 @@ def _existing_full_jd(existing: dict) -> str:
     return (existing.get("job_description") or "").strip()
 
 
-def fold_discovered_urls(existing: dict, item: dict) -> None:
+def fold_discovered_urls(
+    existing: dict,
+    item: dict,
+    *,
+    prefetched_description: str | None = None,
+) -> None:
     """Fold every discovered URL onto an existing winner without minting an id."""
     candidate = dict(item)
     if not candidate.get("job_description") and candidate.get("description"):
@@ -295,7 +305,11 @@ def fold_discovered_urls(existing: dict, item: dict) -> None:
     incoming = (candidate.get("job_description") or "").strip()
     existing_text = _existing_full_jd(existing)
     if not incoming or looks_truncated_jd(incoming) or looks_truncated_jd(existing_text):
-        fetched = resolve_listing_description(item)
+        fetched = (
+            prefetched_description
+            if prefetched_description is not None
+            else resolve_listing_description(item)
+        )
         if fetched:
             incoming = fetched
             candidate["job_description"] = incoming
@@ -327,6 +341,145 @@ def log(msg: str) -> None:
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+def write_workers_from_env() -> int:
+    raw = (os.environ.get("WRITE_DISCOVERED_WORKERS") or "").strip()
+    try:
+        n = int(raw) if raw else DEFAULT_WRITE_WORKERS
+    except ValueError:
+        n = DEFAULT_WRITE_WORKERS
+    return max(1, min(MAX_WRITE_WORKERS, n))
+
+
+def _prep_listing_for_ingest(
+    item: dict,
+    *,
+    skip_companies: set,
+    blocked_urls: set,
+    blocked_ids: set,
+) -> dict:
+    """Resolve JD + tag fields for one listing (no jobs.json mutation).
+
+    I/O-heavy ``resolve_listing_description`` runs here so a thread pool can
+    overlap HTTP fetches. Cheap skip checks run first to avoid useless work.
+    """
+    company = item.get("company") or ""
+    norm = normalize_company(company)
+    enriched = enrich_listing_urls(item)
+    item = dict(item)
+    url = enriched.get("job_url") or item.get("job_url") or ""
+    direct_url = item.get("job_url_direct") or ""
+    apply_url = enriched.get("apply_url") or ""
+    if enriched.get("source_url"):
+        item["source_url"] = enriched["source_url"]
+    if enriched.get("alternate_urls"):
+        item["alternate_urls"] = enriched["alternate_urls"]
+    if url:
+        item["job_url"] = url
+    if apply_url:
+        item["apply_url"] = apply_url
+
+    if norm in skip_companies:
+        return {"skip": "tracked", "item": item}
+    base_id = f"{slugify(company)}-{slugify(item.get('title'))}"
+    if base_id in blocked_ids:
+        return {"skip": "blocked", "item": item}
+    blocked_keys: set[str] = set()
+    for u in collect_all_urls(item):
+        if u:
+            blocked_keys.update(block_keys_for_url(u))
+    if blocked_keys & blocked_urls:
+        return {"skip": "blocked", "item": item}
+
+    if not apply_url:
+        apply_url = url or direct_url
+    title = item.get("title") or ""
+    location = item.get("location") or ""
+    full_description = resolve_listing_description(item)
+    prune_reason = auto_delete_reason(
+        title=title,
+        location=location,
+        company=company,
+        description=full_description,
+        url=apply_url or direct_url or url,
+        job_type=item.get("job_type"),
+    )
+    work_mode = detect_work_mode(
+        title=title, location=location, description=full_description
+    )
+    wm_fb = detect_work_mode_fallback(
+        title=title, location=location, description=full_description
+    )
+    sal = extract_salary(title=title, description=full_description)
+    sal_fb = extract_salary_fallback(title=title, description=full_description)
+    inr = extract_inr_salary(title=title, description=full_description)
+    tags = stamp_clearance_us_person_tags(
+        title=title,
+        company=company,
+        location=location,
+        description=full_description,
+        url=apply_url or direct_url or url,
+    )
+    date_posted = _clean_posted_value(item.get("date_posted"))
+    date_posted_fallback = _clean_posted_value(item.get("date_posted_fallback"))
+    if date_posted:
+        date_posted_fallback = None
+    return {
+        "skip": None,
+        "item": item,
+        "company": company,
+        "norm": norm,
+        "url": url,
+        "direct_url": direct_url,
+        "apply_url": apply_url,
+        "title": title,
+        "location": location,
+        "full_description": full_description,
+        "prune_reason": prune_reason,
+        "work_mode": work_mode,
+        "wm_fb": wm_fb,
+        "sal": sal,
+        "sal_fb": sal_fb,
+        "inr": inr,
+        "tags": tags,
+        "date_posted": date_posted,
+        "date_posted_fallback": date_posted_fallback,
+        "enriched": enriched,
+    }
+
+
+def _precompute_listing_preps(
+    listings: list,
+    *,
+    skip_companies: set,
+    blocked_urls: set,
+    blocked_ids: set,
+) -> list[dict]:
+    workers = write_workers_from_env()
+    if workers <= 1 or len(listings) <= 1:
+        return [
+            _prep_listing_for_ingest(
+                item,
+                skip_companies=skip_companies,
+                blocked_urls=blocked_urls,
+                blocked_ids=blocked_ids,
+            )
+            for item in listings
+        ]
+    log(f"parallel prep: {len(listings)} listing(s), workers={workers}")
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(
+            pool.map(
+                lambda item: _prep_listing_for_ingest(
+                    item,
+                    skip_companies=skip_companies,
+                    blocked_urls=blocked_urls,
+                    blocked_ids=blocked_ids,
+                ),
+                listings,
+            )
+        )
+
+
 def ingest_qualified_listings(
     listings: list,
     data: dict,
@@ -349,40 +502,45 @@ def ingest_qualified_listings(
         j["id"] for j in data["jobs"] if isinstance(j, dict) and j.get("id")
     }
     total = len(listings)
+    preps = _precompute_listing_preps(
+        listings,
+        skip_companies=skip_companies,
+        blocked_urls=blocked_urls,
+        blocked_ids=blocked_ids,
+    )
 
-    for i, item in enumerate(listings, 1):
+    for i, prep in enumerate(preps, 1):
         if i == 1 or i == total or i % 5 == 0:
             log(f"progress: {i}/{total}")
-        company = item.get("company") or ""
-        norm = normalize_company(company)
-        # Prefer ATS/company apply over LinkedIn/Indeed. Live search for
-        # offsite ATS links is scripts/resolve_apply_urls.py (not here —
-        # discovery must stay offline-fast and rate-limit friendly).
-        enriched = enrich_listing_urls(item)
-        url = enriched.get("job_url") or item.get("job_url") or ""
-        direct_url = item.get("job_url_direct") or ""
-        apply_url = enriched.get("apply_url") or ""
-
-        if norm in skip_companies:
+        skip = prep.get("skip")
+        if skip == "tracked":
             skipped_tracked += 1
             continue
-        base_id = f"{slugify(company)}-{slugify(item.get('title'))}"
-        if base_id in blocked_ids:
+        if skip == "blocked":
             skipped_blocked += 1
             continue
-        blocked_keys = set()
-        for u in collect_all_urls(item):
-            if u:
-                blocked_keys.update(block_keys_for_url(u))
-        if blocked_keys & blocked_urls:
-            skipped_blocked += 1
-            continue
+
+        item = prep["item"]
+        company = prep["company"]
+        url = prep["url"]
+        direct_url = prep["direct_url"]
+        apply_url = prep["apply_url"]
+        title = prep["title"]
+        location = prep["location"]
+        full_description = prep["full_description"]
+        prune_reason = prep["prune_reason"]
+        enriched = prep["enriched"]
+
         existing_match = find_existing_match(item, data["jobs"])
         upgrading_recovered = bool(
             existing_match and is_recovered_stub(existing_match)
         )
         if existing_match and not upgrading_recovered:
-            fold_discovered_urls(existing_match, item)
+            fold_discovered_urls(
+                existing_match,
+                item,
+                prefetched_description=full_description,
+            )
             stamp_company_key(existing_match)
             skipped_existing += 1
             continue
@@ -401,49 +559,18 @@ def ingest_qualified_listings(
                 continue
         existing_ids.add(job_id)
 
-        # Prefer company/ATS apply; keep aggregator as job_url / source_url.
-        # Never leave apply_url empty when the listing had any URL.
-        if not apply_url:
-            apply_url = url or direct_url
-        date_posted = _clean_posted_value(item.get("date_posted"))
-        date_posted_fallback = _clean_posted_value(item.get("date_posted_fallback"))
-        # Prefer an exact posted date when present; drop redundant fallback.
-        if date_posted:
-            date_posted_fallback = None
-
-        full_description = resolve_listing_description(item)
-        title = item.get("title") or ""
-        location = item.get("location") or ""
-        prune_reason = auto_delete_reason(
-            title=title,
-            location=location,
-            company=company,
-            description=full_description,
-            url=apply_url or direct_url or url,
-            job_type=item.get("job_type"),
-        )
+        date_posted = prep["date_posted"]
+        date_posted_fallback = prep["date_posted_fallback"]
+        work_mode = prep["work_mode"]
+        wm_fb = prep["wm_fb"]
+        sal = prep["sal"]
+        sal_fb = prep["sal_fb"]
+        inr = prep["inr"]
+        tags = prep["tags"]
 
         if full_description:
             write_full_description(job_id, full_description)
 
-        work_mode = detect_work_mode(
-            title=title, location=location, description=full_description
-        )
-        wm_fb = detect_work_mode_fallback(
-            title=title, location=location, description=full_description
-        )
-        sal = extract_salary(title=title, description=full_description)
-        sal_fb = extract_salary_fallback(
-            title=title, description=full_description
-        )
-        inr = extract_inr_salary(title=title, description=full_description)
-        tags = stamp_clearance_us_person_tags(
-            title=title,
-            company=company,
-            location=location,
-            description=full_description,
-            url=apply_url or direct_url or url,
-        )
         now = now_iso()
         # Do not invent date_posted from discovery time — undated stays null;
         # UI shows "—" (never treat created_at as a posted date).
