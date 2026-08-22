@@ -2971,6 +2971,7 @@ def _run_discovery_apply_resolve() -> dict | None:
             since_iso=str(since) if since else None,
             write=True,
             concurrency=20,
+            reliable_only=True,
             progress_cb=_set_discovery_resolve_progress,
             abort_cb=_discovery_abort_requested,
         )
@@ -9482,87 +9483,17 @@ def _backfill_missing_jds_loop() -> None:
 
 
 def _apply_resolve_backlog_loop() -> None:
-    """Rate-limited HTTP resolve for unresolved LinkedIn/aggregator backlog.
+    """Disabled — apply-URL resolution runs inline during Discover only.
 
-    Discover only resolves jobs touched since the run started. This loop
-    drains older unresolved Open rows in small batches (HTTP-only, no CDP),
-    then public-searches pruned Unresolved URL deleted rows (LinkedIn
-    included) until the checkpointed backlog is exhausted. Skips while
-    Discover is running so it never contends for machine load.
+    Policy (2026-08): no background reresolve of open or deleted-unresolved
+    backlog. Discover uses reliable-only resolve (sibling, board unwrap, ATS
+    board API, LinkedIn HTTP); failures tombstone with ``unresolved_apply_url``.
+    Manual CLI ``resolve_apply_urls.py --reresolve-deleted`` remains available.
     """
     _wait_jobs_list_boot()
     while True:
         time.sleep(APPLY_RESOLVE_BACKLOG_INTERVAL_S)
-        if is_session_running(DISCOVERY_SESSION_KEY):
-            continue
-        try:
-            import resolve_apply_urls as rau
-
-            summary = rau.resolve_discovery_apply_urls(
-                since_iso=None,
-                limit=APPLY_RESOLVE_BACKLOG_LIMIT,
-                write=True,
-                concurrency=APPLY_RESOLVE_BACKLOG_CONCURRENCY,
-            )
-            considered = int(summary.get("considered") or 0)
-            if considered:
-                print(
-                    f"apply-resolve backlog: considered={considered} "
-                    f"upgraded={len(summary.get('upgraded') or [])} "
-                    f"high={summary.get('high')}"
-                )
-        except Exception as e:
-            print(f"warn: apply-resolve backlog failed: {e}")
-        if is_session_running(DISCOVERY_SESSION_KEY):
-            continue
-        try:
-            import resolve_apply_urls as rau
-
-            # 1) Free reliable path first: sibling + ATS board (no CSE/HTML).
-            rr_rel = rau.reresolve_unresolved_deleted(
-                limit=APPLY_RESOLVE_RELIABLE_LIMIT,
-                write=True,
-                include_linkedin=True,
-                workers=APPLY_RESOLVE_RELIABLE_WORKERS,
-                reliable_only=True,
-            )
-            rel_considered = int(rr_rel.get("considered") or 0)
-            rel_restored = int(rr_rel.get("restored") or 0)
-            if rel_considered:
-                print(
-                    f"unresolved-deleted reliable: considered={rel_considered} "
-                    f"restored={rel_restored} by={rr_rel.get('restored_by')}"
-                )
-                if rel_restored:
-                    try:
-                        _invalidate_jobs_list_cache()
-                    except Exception:
-                        pass
-            # 2) Checkpointed full resolve (board already tried; CSE skipped
-            # when process-level quota exhausted).
-            rr = rau.reresolve_unresolved_deleted(
-                limit=APPLY_RESOLVE_RERESOLVE_LIMIT,
-                write=True,
-                include_linkedin=True,
-                workers=APPLY_RESOLVE_RERESOLVE_WORKERS,
-                reliable_only=False,
-            )
-            considered = int(rr.get("considered") or 0)
-            restored = int(rr.get("restored") or 0)
-            if considered:
-                print(
-                    f"unresolved-deleted reresolve: considered={considered} "
-                    f"restored={restored} still={rr.get('still_unresolved')} "
-                    f"by={rr.get('restored_by')} "
-                    f"errors={len(rr.get('errors') or [])}"
-                )
-                if restored:
-                    try:
-                        _invalidate_jobs_list_cache()
-                    except Exception:
-                        pass
-        except Exception as e:
-            print(f"warn: unresolved-deleted reresolve failed: {e}")
+        # Intentionally idle — see policy comment above.
 
 
 def _backfill_multi_opening_loop() -> None:
@@ -10266,45 +10197,7 @@ def _startup_reconcile_async() -> None:
             _invalidate_jobs_list_cache()
     except Exception as e:
         print(f"warn: unresolved_apply_url sweep failed: {e}")
-    try:
-        # Kick recovery for pruned Unresolved URL backlog: reliable sibling/board
-        # first, then checkpointed public-search (CSE skipped when exhausted).
-        from resolve_apply_urls import reresolve_unresolved_deleted
-
-        rr_rel = reresolve_unresolved_deleted(
-            limit=APPLY_RESOLVE_RELIABLE_LIMIT,
-            write=True,
-            include_linkedin=True,
-            workers=APPLY_RESOLVE_RELIABLE_WORKERS,
-            reliable_only=True,
-        )
-        rel_restored = int(rr_rel.get("restored") or 0)
-        rel_considered = int(rr_rel.get("considered") or 0)
-        if rel_considered:
-            print(
-                f"startup unresolved-deleted reliable: considered={rel_considered} "
-                f"restored={rel_restored} by={rr_rel.get('restored_by')}"
-            )
-            if rel_restored:
-                _invalidate_jobs_list_cache()
-        rr = reresolve_unresolved_deleted(
-            limit=APPLY_RESOLVE_RERESOLVE_LIMIT,
-            write=True,
-            include_linkedin=True,
-            workers=APPLY_RESOLVE_RERESOLVE_WORKERS,
-            reliable_only=False,
-        )
-        restored = int(rr.get("restored") or 0)
-        considered = int(rr.get("considered") or 0)
-        if considered:
-            print(
-                f"startup unresolved-deleted reresolve: considered={considered} "
-                f"restored={restored} by={rr.get('restored_by')}"
-            )
-            if restored:
-                _invalidate_jobs_list_cache()
-    except Exception as e:
-        print(f"warn: startup unresolved-deleted reresolve failed: {e}")
+    # No startup reresolve of deleted-unresolved backlog — resolve inline at Discover.
     try:
         # Bounded oldest-first ATS dead-link pass (concrete dead/404 labels).
         _run_closed_posting_liveness_once(limit=CLOSED_POSTING_PRUNE_LIMIT)
@@ -10404,11 +10297,7 @@ def main():
         daemon=True,
         name="auto-delete-backfill",
     ).start()
-    threading.Thread(
-        target=_apply_resolve_backlog_loop,
-        daemon=True,
-        name="apply-resolve-backlog",
-    ).start()
+    # apply-resolve backlog thread removed — resolution runs inline at Discover only.
     # PID file for launch_dashboard.sh wait/cleanup (best-effort).
     # Companion files (also under logs/): dashboard_launcher.pid,
     # dashboard_chrome.pid — see launch_dashboard.sh header.

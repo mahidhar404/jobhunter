@@ -1106,7 +1106,8 @@ class TestSearchBeforePrune(unittest.TestCase):
         self.assertEqual(job["apply_resolve_status"], "ok")
         block.assert_not_called()
 
-    def test_discovery_linkedin_miss_searches_before_persist_fail(self):
+    def test_discovery_linkedin_miss_uses_reliable_before_persist_fail(self):
+        """LinkedIn HTTP miss → reliable fallback (no public SERP by default)."""
         job = {
             "id": "li-miss-1",
             "status": "discovered",
@@ -1133,10 +1134,12 @@ class TestSearchBeforePrune(unittest.TestCase):
         def fake_resolve(job_arg, **kw):
             search_called["n"] += 1
             self.assertFalse(kw.get("linkedin_session", True))
+            if kw.get("search_fn") is not None:
+                self.assertEqual(kw["search_fn"]("x"), [])
             return {
                 "confidence": "high",
                 "url": greenhouse,
-                "reason": "public_search",
+                "reason": "ats_board_api",
                 "score": 1.0,
             }
 
@@ -1282,7 +1285,8 @@ class TestSearchBeforePrune(unittest.TestCase):
         self.assertNotIn("unresolved_apply_url", job)
         block.assert_not_called()
 
-    def test_discovery_http_error_searches_before_persist(self):
+    def test_discovery_http_error_uses_reliable_before_persist(self):
+        """http_error LinkedIn miss → reliable fallback, not public SERP."""
         job = {
             "id": "li-http-err",
             "status": "discovered",
@@ -1310,10 +1314,12 @@ class TestSearchBeforePrune(unittest.TestCase):
         def fake_resolve(job_arg, **kw):
             search_called["n"] += 1
             self.assertFalse(kw.get("linkedin_session", True))
+            if kw.get("search_fn") is not None:
+                self.assertEqual(kw["search_fn"]("x"), [])
             return {
                 "confidence": "high",
                 "url": careers,
-                "reason": "public_search",
+                "reason": "ats_board_api",
                 "score": 1.0,
                 "search_attempted": True,
             }
@@ -1722,6 +1728,50 @@ class TestGoogleCseMultiKey(unittest.TestCase):
         self.assertEqual(summary["high"], 4)
         self.assertGreaterEqual(concurrent["peak"], 2)
         self.assertEqual(persist.call_count, 4)
+
+    def test_resolve_discovery_reliable_only_skips_default_search(self):
+        job = {
+            "id": "li-no-serp",
+            "status": "discovered",
+            "company": "Acme",
+            "title": "ML Engineer",
+            "apply_url": LINKEDIN_URL,
+            "job_url": LINKEDIN_URL,
+            "created_at": "2026-08-20T12:00:00+00:00",
+            "updated_at": "2026-08-20T12:00:00+00:00",
+        }
+
+        def fake_http_many(pairs, concurrency=20, **_kw):
+            return [{
+                "id": "li-no-serp",
+                "confidence": "low",
+                "url": None,
+                "reason": "no_external_apply",
+                "method": "linkedin_http",
+                "score": 0.0,
+            }]
+
+        def boom_search(_q):
+            raise AssertionError("reliable_only discovery must not call public search")
+
+        with patch.object(rau, "locked_jobs_for_read") as lr, \
+             patch.object(rau, "persist_job_resolution") as persist, \
+             patch.object(rau, "default_search", side_effect=boom_search), \
+             patch.object(rau, "search_ats_boards", return_value=[]):
+            @contextlib.contextmanager
+            def _read():
+                yield {"jobs": [job]}
+            lr.return_value = _read()
+            persist.return_value = job
+            summary = rau.resolve_discovery_apply_urls(
+                since_iso="2026-08-20T11:00:00+00:00",
+                write=True,
+                http_many_fn=fake_http_many,
+                reliable_only=True,
+            )
+        self.assertTrue(summary.get("reliable_only"))
+        self.assertEqual(summary["considered"], 1)
+        persist.assert_called_once()
 
 
 class TestIntermediateBoardUnwrap(unittest.TestCase):

@@ -52,64 +52,21 @@ def test_discovery_phase_labels_include_tagging() -> None:
     assert "Tagging" in srv.DISCOVERY_PHASE_LABELS["tagging"]
 
 
-def test_apply_resolve_backlog_skips_while_discovery_running() -> None:
-    """Backlog loop must not call resolve when Discover is active."""
-    calls: list[dict] = []
-
-    def fake_resolve(**kwargs):
-        calls.append(kwargs)
-        return {"considered": 0, "upgraded": []}
-
-    with mock.patch.object(srv, "_wait_jobs_list_boot"), \
-         mock.patch.object(srv, "is_session_running", return_value=True), \
-         mock.patch.object(srv, "APPLY_RESOLVE_BACKLOG_INTERVAL_S", 0), \
-         mock.patch(
-             "resolve_apply_urls.resolve_discovery_apply_urls",
-             side_effect=fake_resolve,
-         ), \
-         mock.patch.object(srv.time, "sleep", side_effect=[None, StopIteration]):
-        try:
-            srv._apply_resolve_backlog_loop()
-        except StopIteration:
-            pass
-    assert calls == []
-
-
-def test_apply_resolve_backlog_passes_limit_no_since() -> None:
-    captured: list[dict] = []
+def test_apply_resolve_backlog_loop_is_disabled() -> None:
+    """Backlog loop is idle — no resolve or reresolve calls."""
+    resolve_calls: list[dict] = []
     reresolve_calls: list[dict] = []
 
     def fake_resolve(**kwargs):
-        captured.append(kwargs)
-        return {"considered": 2, "upgraded": [{"id": "x"}], "high": 1}
+        resolve_calls.append(kwargs)
+        return {"considered": 0, "upgraded": []}
 
     def fake_reresolve(**kwargs):
         reresolve_calls.append(kwargs)
-        return {
-            "considered": 3,
-            "restored": 1,
-            "still_unresolved": 2,
-            "errors": [],
-            "restored_by": {"sibling": 1},
-        }
-
-    sleeps = [None, StopIteration]
-
-    def _sleep(_s):
-        nxt = sleeps.pop(0)
-        if nxt is StopIteration:
-            raise StopIteration
-        return None
+        return {"considered": 0, "restored": 0}
 
     with mock.patch.object(srv, "_wait_jobs_list_boot"), \
-         mock.patch.object(srv, "is_session_running", return_value=False), \
          mock.patch.object(srv, "APPLY_RESOLVE_BACKLOG_INTERVAL_S", 0), \
-         mock.patch.object(srv, "APPLY_RESOLVE_BACKLOG_LIMIT", 8), \
-         mock.patch.object(srv, "APPLY_RESOLVE_BACKLOG_CONCURRENCY", 3), \
-         mock.patch.object(srv, "APPLY_RESOLVE_RERESOLVE_LIMIT", 40), \
-         mock.patch.object(srv, "APPLY_RESOLVE_RERESOLVE_WORKERS", 4), \
-         mock.patch.object(srv, "APPLY_RESOLVE_RELIABLE_LIMIT", 80), \
-         mock.patch.object(srv, "APPLY_RESOLVE_RELIABLE_WORKERS", 6), \
          mock.patch(
              "resolve_apply_urls.resolve_discovery_apply_urls",
              side_effect=fake_resolve,
@@ -118,28 +75,13 @@ def test_apply_resolve_backlog_passes_limit_no_since() -> None:
              "resolve_apply_urls.reresolve_unresolved_deleted",
              side_effect=fake_reresolve,
          ), \
-         mock.patch.object(srv, "_invalidate_jobs_list_cache"), \
-         mock.patch.object(srv.time, "sleep", side_effect=_sleep):
+         mock.patch.object(srv.time, "sleep", side_effect=[None, StopIteration]):
         try:
             srv._apply_resolve_backlog_loop()
         except StopIteration:
             pass
-    assert len(captured) == 1
-    assert captured[0].get("since_iso") is None
-    assert captured[0].get("limit") == 8
-    assert captured[0].get("concurrency") == 3
-    assert captured[0].get("write") is True
-    # Reliable-only first, then checkpointed full search.
-    assert len(reresolve_calls) == 2
-    assert reresolve_calls[0].get("reliable_only") is True
-    assert reresolve_calls[0].get("limit") == 80
-    assert reresolve_calls[0].get("workers") == 6
-    assert reresolve_calls[0].get("write") is True
-    assert reresolve_calls[1].get("reliable_only") is False
-    assert reresolve_calls[1].get("include_linkedin") is True
-    assert reresolve_calls[1].get("limit") == 40
-    assert reresolve_calls[1].get("write") is True
-    assert reresolve_calls[1].get("workers") == 4
+    assert resolve_calls == []
+    assert reresolve_calls == []
 
 
 def test_set_discovery_resolve_progress_updates_label() -> None:
@@ -222,6 +164,7 @@ def test_run_discovery_apply_resolve_scopes_to_started_at() -> None:
         assert summary is not None
         assert captured.get("write") is True
         assert captured.get("concurrency") == 20
+        assert captured.get("reliable_only") is True
         assert captured.get("since_iso") == started
         assert callable(captured.get("progress_cb"))
         assert callable(captured.get("abort_cb"))
@@ -285,6 +228,5 @@ if __name__ == "__main__":
     test_parse_discovery_log_line_write_and_dedup_progress()
     test_run_discovery_apply_resolve_scopes_to_started_at()
     test_run_scout_calls_apply_resolve_after_dedup()
-    test_apply_resolve_backlog_skips_while_discovery_running()
-    test_apply_resolve_backlog_passes_limit_no_since()
+    test_apply_resolve_backlog_loop_is_disabled()
     print("OK test_discovery_apply_resolve")

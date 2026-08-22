@@ -12,10 +12,11 @@ link):
      overlap, or company-host job URL). LinkedIn is kept on job_url /
      source_url / alternate_urls.
 
-Discovery / prune order for unresolved aggregators:
-  LinkedIn HTTP href (if LinkedIn) → public company+title search → only then
-  stamp failed/no_external and Unresolved URL prune. Company careers pages
-  (e.g. coinbase.com/careers/positions/…?gh_jid=) count as resolved targets.
+Discovery / prune order for unresolved aggregators (reliable-only, no SERP):
+  existing apply_url / sibling → board unwrap → ATS board API → LinkedIn HTTP
+  (if LinkedIn) → only then stamp failed/no_external and Unresolved URL prune.
+  Public SERP (Brave/Bing/DDG/CSE) is not used during Discover; manual CLI
+  ``--all`` / ``--reresolve-deleted`` may still opt into search.
 
 Public search still never scrapes authenticated LinkedIn for discovery.
 Authenticated LinkedIn is only for apply-URL redirect capture via the dedicated
@@ -50,7 +51,8 @@ Usage:
 Dry-run is the default. --write records medium-confidence candidates without
 overwriting apply_url. Easy Apply / CAPTCHA / profile lock skip public search;
 other LinkedIn misses (http_error, no_external, …) always search before prune.
-Dashboard backlog auto-retries pruned Unresolved URL rows via public search.
+Dashboard does not background-reresolve pruned Unresolved URL rows; resolution
+runs inline at Discover time only (reliable methods above).
 """
 from __future__ import annotations
 
@@ -3014,16 +3016,22 @@ def resolve_discovery_apply_urls(
     abort_cb: Callable[[], bool] | None = None,
     http_many_fn: Callable[..., list[dict]] | None = None,
     resolve_job_fn: Callable[..., dict] | None = None,
+    reliable_only: bool = True,
 ) -> dict:
-    """Post-discover apply-URL resolve: LinkedIn HTTP batch, then other aggregators.
+    """Post-discover apply-URL resolve: reliable pipeline only (no public SERP).
 
-    HTTP-only for LinkedIn (``resolve_linkedin_http_many``). No CDP unless the
-    caller later uses Resolve ATS with ``LINKEDIN_ALLOW_CDP=1``. Other
-    aggregators use public search only (``linkedin_session=False``).
+    Order per job: existing apply_url / sibling → board unwrap → ATS board API
+    → LinkedIn HTTP batch (``resolve_linkedin_http_many``) for LinkedIn rows.
+    LinkedIn HTTP misses fall back to sibling/unwrap/board via ``resolve_job``
+    with ``search_fn`` disabled — never Brave/Bing/DDG/CSE during Discover.
+
+    HTTP-only for LinkedIn. No CDP unless the caller later uses Resolve ATS with
+    ``LINKEDIN_ALLOW_CDP=1``. ``reliable_only=False`` opts into public search
+    (legacy / tests only; Discover always passes ``True``).
 
     Stamps ``apply_resolve_*`` via ``persist_job_resolution`` when write=True.
     ``progress_cb(done, total)`` fires as each job finishes. ``abort_cb`` may
-    stop between batches. ``limit`` caps backlog/continuous batches.
+    stop between batches. ``limit`` caps how many jobs are selected.
     """
     workers = int(concurrency) if concurrency is not None else DISCOVERY_RESOLVE_HTTP_CONCURRENCY
     try:
@@ -3055,6 +3063,7 @@ def resolve_discovery_apply_urls(
         "errors": [],
         "aborted": False,
         "dry_run": not write,
+        "reliable_only": bool(reliable_only),
     }
     if not selected:
         if progress_cb:
@@ -3095,9 +3104,8 @@ def resolve_discovery_apply_urls(
         if progress_cb:
             progress_cb(done, total)
 
-    # LinkedIn HTTP hits that did not upgrade — fall back to public search before
-    # stamping failed/no_external (Unresolved URL prune).
-    linkedin_search_fallback: list[dict] = []
+    # LinkedIn HTTP misses — reliable fallback (sibling/unwrap/board) before prune.
+    linkedin_reliable_fallback: list[dict] = []
     jobs_by_id = {
         str(j.get("id") or ""): j
         for j in selected
@@ -3154,10 +3162,10 @@ def resolve_discovery_apply_urls(
                     summary["errors"].append({"id": jid, "error": str(e)[:200]})
                 _bump(result, jid)
                 continue
-            # Miss → public company+title search before fail/prune.
+            # Miss → sibling/unwrap/board (no public SERP when reliable_only).
             job_snap = jobs_by_id.get(jid)
             if job_snap:
-                linkedin_search_fallback.append(dict(job_snap))
+                linkedin_reliable_fallback.append(dict(job_snap))
             else:
                 try:
                     if write:
@@ -3169,7 +3177,7 @@ def resolve_discovery_apply_urls(
         for jid, _u in linkedin_pairs:
             job_snap = jobs_by_id.get(jid)
             if job_snap:
-                linkedin_search_fallback.append(dict(job_snap))
+                linkedin_reliable_fallback.append(dict(job_snap))
             else:
                 summary["errors"].append({"id": jid, "error": "linkedin_resolve_apply unavailable"})
                 _bump({"confidence": "low", "reason": "browser_error"}, jid)
@@ -3178,7 +3186,8 @@ def resolve_discovery_apply_urls(
         return summary
 
     resolve_one = resolve_job_fn or resolve_job
-    search_jobs = list(linkedin_search_fallback) + list(other_jobs)
+    search_jobs = list(linkedin_reliable_fallback) + list(other_jobs)
+    no_public_search: Callable[[str], list[str]] = lambda _q: []
     if abort_cb and abort_cb():
         summary["aborted"] = True
         return summary
@@ -3193,14 +3202,16 @@ def resolve_discovery_apply_urls(
     def _resolve_search_job(job: dict) -> tuple[str, dict, str | None]:
         jid = str(job.get("id") or "")
         try:
-            # Prefer existing ATS URL / same company+title sibling before board+search.
+            # Prefer existing ATS URL / same company+title sibling before unwrap/board.
             result = try_existing_or_sibling_apply_url(job, all_jobs)
             if result is None:
-                result = resolve_one(
-                    dict(job),
-                    write=False,
-                    linkedin_session=False,
-                )
+                resolve_kwargs: dict = {
+                    "write": False,
+                    "linkedin_session": False,
+                }
+                if reliable_only:
+                    resolve_kwargs["search_fn"] = no_public_search
+                result = resolve_one(dict(job), **resolve_kwargs)
             return jid, result, None
         except Exception as e:
             return jid, {
