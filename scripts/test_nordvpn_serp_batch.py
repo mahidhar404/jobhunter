@@ -21,6 +21,32 @@ class TestNordvpnRotate(unittest.TestCase):
             self.assertFalse(nordvpn_rotate.nordvpn_enabled())
             self.assertFalse(nordvpn_rotate.connect_country("United_States"))
 
+    def test_skip_rotate_mode(self):
+        with patch.dict(os.environ, {"NORDVPN_SKIP_ROTATE": "1"}, clear=False):
+            self.assertEqual(nordvpn_rotate.rotation_mode(), "manual_skip")
+            self.assertTrue(nordvpn_rotate.skip_rotate())
+            rot = nordvpn_rotate.CountryRotator(["United_States"])
+            with patch.object(nordvpn_rotate, "cli_available", return_value=True), patch.object(
+                nordvpn_rotate, "connect_country"
+            ) as connect:
+                self.assertIsNone(rot.rotate())
+            connect.assert_not_called()
+
+    def test_connect_retries_on_transient_ssl(self):
+        proc_fail = MagicMock(returncode=1, stdout="", stderr="Failed to fetch servers: handshake timed out")
+        proc_ok = MagicMock(returncode=0, stdout="Connected", stderr="")
+        with patch.dict(
+            os.environ,
+            {"NORDVPN_CONNECT_RETRIES": "2", "NORDVPN_CONNECT_RETRY_DELAY_S": "0"},
+            clear=False,
+        ), patch.object(nordvpn_rotate, "cli_available", return_value=True), patch.object(
+            nordvpn_rotate, "_run", side_effect=[proc_fail, proc_ok]
+        ) as run, patch.object(nordvpn_rotate, "time") as t:
+            t.sleep = MagicMock()
+            ok = nordvpn_rotate.connect_country("United_States")
+        self.assertTrue(ok)
+        self.assertEqual(run.call_count, 2)
+
     def test_parse_countries_dedupes(self):
         raw = "United_States,Canada,United_States,Germany"
         got = nordvpn_rotate.parse_countries(raw)

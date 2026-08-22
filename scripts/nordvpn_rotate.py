@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,58 @@ def nordvpn_enabled() -> bool:
         "no",
         "off",
     )
+
+
+def skip_rotate() -> bool:
+    """When true, never call CLI connect/disconnect (manual NordVPN.app VPN)."""
+    return os.environ.get("NORDVPN_SKIP_ROTATE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def sudo_cached() -> bool:
+    """True when ``sudo -n true`` succeeds (batch can run wg-quick non-interactively)."""
+    try:
+        proc = subprocess.run(
+            ["sudo", "-n", "true"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def connect_retries() -> int:
+    raw = os.environ.get("NORDVPN_CONNECT_RETRIES", "3").strip()
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 3
+
+
+def connect_retry_delay_s() -> float:
+    raw = os.environ.get("NORDVPN_CONNECT_RETRY_DELAY_S", "5").strip()
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return 5.0
+
+
+def rotation_mode() -> str:
+    """``cli_rotate`` | ``manual_skip`` | ``disabled`` | ``unavailable``."""
+    if not nordvpn_enabled():
+        return "disabled"
+    if skip_rotate():
+        return "manual_skip"
+    if not cli_available():
+        return "unavailable"
+    return "cli_rotate"
 
 
 def parse_countries(raw: str | None = None) -> list[str]:
@@ -200,6 +253,22 @@ def status(*, log_file: Path | None = None) -> dict[str, Any]:
     }
 
 
+def _connect_output_transient(output: str) -> bool:
+    """Best-effort: SSL/API blips from nordvpn-cli-macos are often retryable."""
+    blob = (output or "").lower()
+    needles = (
+        "handshake operation timed out",
+        "failed to fetch servers",
+        "failed to fetch countries",
+        "connecttimeout",
+        "readtimeout",
+        "connection reset",
+        "temporary failure",
+        "name or service not known",
+    )
+    return any(n in blob for n in needles)
+
+
 def connect_country(
     country: str,
     *,
@@ -209,24 +278,44 @@ def connect_country(
     if not nordvpn_enabled():
         _log("connect skipped (NORDVPN_ENABLED=0)", log_file=log_file)
         return False
+    if skip_rotate():
+        _log("connect skipped (NORDVPN_SKIP_ROTATE=1 manual VPN)", log_file=log_file)
+        return False
     if not cli_available():
         _log("connect failed: nordvpn CLI not installed", log_file=log_file)
         return False
     c = normalize_country_for_cli(str(country or "").strip())
     if not c:
         return False
-    try:
-        proc = _run(["connect", c], timeout=180.0)
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as e:
-        _log(f"connect {c} error: {e}", log_file=log_file)
+    attempts = connect_retries()
+    delay_s = connect_retry_delay_s()
+    last_tail = ""
+    for attempt in range(1, attempts + 1):
+        try:
+            proc = _run(["connect", c], timeout=180.0)
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as e:
+            _log(f"connect {c} error attempt={attempt}/{attempts}: {e}", log_file=log_file)
+            if attempt < attempts:
+                time.sleep(delay_s)
+                continue
+            return False
+        ok = proc.returncode == 0
+        last_tail = ((proc.stdout or "") + (proc.stderr or "")).strip().replace("\n", " ")[:240]
+        if ok:
+            _log(f"connected country={c} | {last_tail}", log_file=log_file)
+            return True
+        transient = _connect_output_transient(last_tail)
+        _log(
+            f"connect {c} failed rc={proc.returncode} attempt={attempt}/{attempts}"
+            f" transient={transient} | {last_tail}",
+            log_file=log_file,
+        )
+        if transient and attempt < attempts:
+            time.sleep(delay_s)
+            continue
         return False
-    ok = proc.returncode == 0
-    tail = ((proc.stdout or "") + (proc.stderr or "")).strip().replace("\n", " ")[:200]
-    if ok:
-        _log(f"connected country={c} | {tail}", log_file=log_file)
-    else:
-        _log(f"connect {c} failed rc={proc.returncode} | {tail}", log_file=log_file)
-    return ok
+    _log(f"connect {c} exhausted retries | {last_tail}", log_file=log_file)
+    return False
 
 
 def disconnect(*, log_file: Path | None = None) -> bool:
@@ -271,6 +360,9 @@ class CountryRotator:
             return None
         if not nordvpn_enabled():
             _log("rotate skipped (NORDVPN_ENABLED=0)", log_file=self.log_file)
+            return None
+        if skip_rotate():
+            _log("rotate skipped (NORDVPN_SKIP_ROTATE=1 manual VPN)", log_file=self.log_file)
             return None
         if not cli_available():
             _log("rotate skipped: nordvpn CLI not installed", log_file=self.log_file)

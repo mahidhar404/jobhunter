@@ -403,7 +403,7 @@ def run_one_batch(state: dict, *, write: bool, batch_size: int) -> dict | None:
     skip_cheap = bool(cfg.get("skip_cheap_pass"))
     nordvpn_serp = bool(cfg.get("nordvpn_serp"))
     rotator: nordvpn_rotate.CountryRotator | None = None
-    if nordvpn_serp and nordvpn_rotate.nordvpn_enabled():
+    if nordvpn_serp and nordvpn_rotate.rotation_mode() == "cli_rotate":
         rotator = nordvpn_rotate.CountryRotator(
             start_index=int(state.get("vpn_rotation_idx") or 0),
         )
@@ -558,11 +558,15 @@ def run_all(
     )
     vpn_note = ""
     if nordvpn_serp:
-        vpn_ok = nordvpn_rotate.cli_available() and nordvpn_rotate.nordvpn_enabled()
-        vpn_note = (
-            f" | nordvpn={'on' if vpn_ok else 'requested_but_unavailable'}"
-            f" countries={','.join(nordvpn_rotate.parse_countries())}"
-        )
+        mode = nordvpn_rotate.rotation_mode()
+        vpn_note = f" | nordvpn_mode={mode}"
+        if mode == "cli_rotate":
+            vpn_note += f" sudo_cached={nordvpn_rotate.sudo_cached()}"
+            vpn_note += f" countries={','.join(nordvpn_rotate.parse_countries())}"
+        elif mode == "manual_skip":
+            vpn_note += " (CLI rotation off — use NordVPN.app VPN before batch)"
+        elif mode == "unavailable":
+            vpn_note += " (CLI missing — Google backends only if keys exist)"
         if serp_batch_smart.google_in_cooldown(state):
             vpn_note += f" | google_cooldown_until={state.get('google_cooldown_until')}"
     print(

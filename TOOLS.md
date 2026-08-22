@@ -431,11 +431,45 @@ ISO codes (`US`) for this CLI. Override binary path: `NORDVPN_CLI=/path/to/nordv
 `sudo -v` before starting batch (sudo password for `wg-quick up nordvpn`).
 NordVPN.app can stay installed/logged in — the CLI uses its own Keychain token.
 
+#### Troubleshooting Nord CLI on macOS
+
+| Symptom | Likely cause | Fix |
+|---------|--------------|-----|
+| `Failed to fetch servers: _ssl.c:… handshake operation timed out` | Intermittent TLS to `api.nordvpn.com` (CLI uses `httpx` **10s** timeout) | Retry: `nordvpn connect US`. Verify: `curl -v --max-time 15 https://api.nordvpn.com/v1/servers/countries`. If curl works but CLI fails, retry 2–3× or set `NORDVPN_CONNECT_RETRIES=5 NORDVPN_CONNECT_RETRY_DELAY_S=8` for batch. |
+| `sudo required for wg-quick` / `sudo: a password is required` | WireGuard needs root; no cached sudo | In Terminal: `sudo -v` (enter password), then `nordvpn connect US` smoke test in the **same** session before batch. |
+| Connect picks server then crashes | Same as above — API OK, `wg-quick` blocked | `brew install wireguard-tools`; `sudo -v`; retry connect. |
+| Wrong `nordvpn` binary | NordVPN.app ships `/Applications/NordVPN.app/.../nordvpn` (IKEv2 app CLI) | Ensure `~/.local/bin` is **first** on PATH (pipx WireGuard CLI). Override: `NORDVPN_CLI=$HOME/.local/bin/nordvpn`. |
+| Nord app + WireGuard CLI both connected | Two VPN tunnels fight for routes | Disconnect NordVPN.app before CLI connect (`nordvpn disconnect` for WG; quit app VPN separately). Use one path per batch. |
+| Auto-rotate unreliable | SSL blips or sudo not cached | **Fallback:** connect manually in NordVPN.app, then run batch with `NORDVPN_SKIP_ROTATE=1` — Google/HTML backends use the app VPN IP, but **no country rotation** on block. |
+
+Smoke test (run in Terminal, not Cursor agent shell):
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+curl -s --max-time 15 https://api.nordvpn.com/v1/servers/countries | head -c 120
+sudo -v
+nordvpn connect US
+nordvpn status    # should show Connected + non-AT&T org if rotated
+curl -s https://ipinfo.io/json | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("ip"), d.get("org"))'
+nordvpn disconnect
+```
+
+Manual app VPN fallback (no CLI rotation):
+
+```bash
+# 1. Connect United States (or any) in NordVPN.app GUI
+# 2. Batch uses that IP for SERP; skips wg-quick entirely
+NORDVPN_SKIP_ROTATE=1 NORDVPN_SERP=1 .venv/bin/python3 scripts/batch_reresolve_serp.py --write --nordvpn --batch-size 10
+```
+
 | Env var | Default | Purpose |
 |---------|---------|---------|
 | `NORDVPN_CLI` | (auto) | Explicit path to `nordvpn` binary |
 | `NORDVPN_SERP` | off | Set `1` to enable (or pass `--nordvpn`) |
 | `NORDVPN_ENABLED` | `1` | Global kill switch — `0` disables all VPN ops |
+| `NORDVPN_SKIP_ROTATE` | off | Set `1` when NordVPN.app is already connected — no CLI connect/rotate |
+| `NORDVPN_CONNECT_RETRIES` | `3` | CLI connect retries on transient SSL/API errors |
+| `NORDVPN_CONNECT_RETRY_DELAY_S` | `5` | Seconds between connect retries |
 | `NORDVPN_COUNTRIES` | US,CA,DE,NL,UK | Comma Nord country names for rotation |
 | `NORDVPN_MAX_ROTATIONS` | `3` | Max VPN switches per backend per query |
 | `GOOGLE_COOLDOWN_BLOCKS` | `3` | Consecutive Google blocks before cooldown |
