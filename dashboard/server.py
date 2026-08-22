@@ -7233,9 +7233,9 @@ RECONCILE_INTERVAL_S = 20
 STALE_AFTER_S = 90
 NOTIFY_STATUSES = {"stuck", "blocked_captcha"}
 NOTIFY_INTERVAL_S = 5
-# Prune sweep cadence — cheap (regex over jobs.json) but not free, and new
-# listings only arrive in discovery batches, so minutes is the right order.
-AUTO_DELETE_SWEEP_INTERVAL_S = 300
+# Prune sweep cadence default — manual-only policy (2026-08): user clicks Prune.
+# Interval 0 = off; persisted settings may still enable auto sweep if desired.
+AUTO_DELETE_SWEEP_INTERVAL_S = 0
 _notified_fingerprints: dict[str, str] = {}
 
 
@@ -9180,8 +9180,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             self._send_json({"error": str(e)}, 400)
             return
-        moved = _run_scheduled_prune_once({"reasons": reasons})
-        self._send_json({"ok": True, "moved": moved, "reasons": reasons})
+        summary = _run_prune_once({"reasons": reasons}, manual=True)
+        self._send_json({"ok": True, **summary, "reasons": reasons})
 
     def _handle_prune_settings(self, payload=None):
         try:
@@ -9544,11 +9544,6 @@ def _backfill_missing_jds_loop() -> None:
             print("missing JD backfill: starting background run…")
             _run([python, str(script)], timeout_s=60 * 45)
             print("missing JD backfill: finished")
-            # Wake prune so newly filled disqualifiers don't wait a full interval.
-            try:
-                _run_scheduled_prune_once(load_prune_settings())
-            except Exception as e:
-                print(f"warn: prune after JD backfill failed: {e}")
         except Exception as e:
             print(f"warn: missing JD backfill failed: {e}")
 
@@ -9997,16 +9992,16 @@ def save_prune_settings(payload: dict) -> dict:
     return settings
 
 
-def _auto_delete_sweep_once(reasons: set[str] | None = None) -> int:
+def _auto_delete_sweep_once(reasons: set[str] | None = None) -> tuple[int, dict[str, int]]:
     """Move untouched discovered jobs that match prune rules into Deleted."""
     enabled_reasons = set(PRUNE_REASON_CODES if reasons is None else reasons)
     if not enabled_reasons:
-        return 0
+        return 0, {}
     try:
         from discovery_filters import auto_delete_reason, stamp_clearance_us_person_tags
     except Exception as e:
         print(f"warn: auto_delete_reason import failed: {e}")
-        return 0
+        return 0, {}
     should_prune_unresolved = None
     tombstone_unresolved = None
     if "unresolved_apply_url" in enabled_reasons:
@@ -10022,6 +10017,7 @@ def _auto_delete_sweep_once(reasons: set[str] | None = None) -> int:
             print(f"warn: unresolved_apply_url prune import failed: {e}")
     try:
         moved = 0
+        by_reason: dict[str, int] = {}
         to_block: list[dict] = []
         with _lock:
             with locked_jobs_for_write() as data:
@@ -10084,6 +10080,9 @@ def _auto_delete_sweep_once(reasons: set[str] | None = None) -> int:
                         job["deleted_reason"] = reason
                         job["updated_at"] = now
                     moved += 1
+                    by_reason[str(reason or "unknown")] = (
+                        by_reason.get(str(reason or "unknown"), 0) + 1
+                    )
                     # Snapshot for tombstones AFTER releasing _lock + jobs EX
                     # flock — block_deleted_job takes its own blocked_urls flock
                     # and must not run while we hold the jobs write lock.
@@ -10104,20 +10103,22 @@ def _auto_delete_sweep_once(reasons: set[str] | None = None) -> int:
             except Exception as e:
                 print(f"warn: block on auto-delete {snap.get('id')}: {e}")
         if moved:
-            print(f"auto-delete sweep: moved={moved}")
-        return moved
+            print(
+                f"auto-delete sweep: moved={moved} "
+                f"by_reason={by_reason or {}}"
+            )
+        return moved, by_reason
     except Exception as e:
         print(f"warn: auto-delete sweep failed: {e}")
-        return 0
+        return 0, {}
 
 
 def _backfill_auto_delete_loop() -> None:
-    """Re-sweep prune rules on a timer, not just once at boot.
+    """Disabled — dead-link / filter prune is manual-only (Prune button).
 
-    Jobs keep arriving while the dashboard runs (discovery batches, manual
-    add, JD/location enrichment that fills an empty location field after
-    ingest), and a startup-only pass never sees any of them — non-US
-    listings stayed visible for the whole life of a long-running server.
+    Policy (2026-08): user triggers prune via dashboard Prune button or
+    ``POST /api/prune``. Persisted interval > 0 could re-enable auto sweep
+    here; default interval is 0 (off).
     """
     while True:
         _prune_schedule_wakeup.clear()
@@ -10128,10 +10129,14 @@ def _backfill_auto_delete_loop() -> None:
             continue
         changed = _prune_schedule_wakeup.wait(interval_s)
         if not changed:
-            _run_scheduled_prune_once(settings)
+            _run_prune_once(settings, manual=False)
 
 
-def _run_closed_posting_liveness_once(*, limit: int | None = None) -> int:
+def _run_closed_posting_liveness_once(
+    *,
+    limit: int | None = None,
+    manual: bool = False,
+) -> tuple[int, dict | None]:
     """HTTP-check oldest Open ATS/company URLs; prune clear 404/closed only.
 
     Mixed ATS + company careers (skips pure LinkedIn/aggregators). Soft failures
@@ -10141,42 +10146,103 @@ def _run_closed_posting_liveness_once(*, limit: int | None = None) -> int:
         from link_liveness import sweep_closed_postings
     except Exception as e:
         print(f"warn: link_liveness import failed: {e}")
-        return 0
+        return 0, None
+    batch_limit = CLOSED_POSTING_PRUNE_LIMIT if limit is None else limit
+    skip_recent_s = None if manual else 6 * 3600
     try:
-        summary = sweep_closed_postings(
-            write=True,
-            limit=CLOSED_POSTING_PRUNE_LIMIT if limit is None else limit,
-            batches=CLOSED_POSTING_PRUNE_BATCHES,
-            concurrency=CLOSED_POSTING_PRUNE_CONCURRENCY,
-            timeout_s=CLOSED_POSTING_PRUNE_TIMEOUT_S,
-        )
-        pruned = int(summary.get("pruned") or 0)
-        checked = int(summary.get("checked") or 0)
+        merged: dict = {
+            "considered": 0,
+            "checked": 0,
+            "dead": 0,
+            "alive": 0,
+            "soft_fail": 0,
+            "pruned": 0,
+            "pruned_by_reason": {},
+            "pruned_by_host": {},
+            "checked_by_host": {},
+        }
+        max_passes = 500 if manual else CLOSED_POSTING_PRUNE_BATCHES
+        for _ in range(max(1, int(max_passes))):
+            summary = sweep_closed_postings(
+                write=True,
+                limit=batch_limit,
+                batches=1,
+                concurrency=CLOSED_POSTING_PRUNE_CONCURRENCY,
+                timeout_s=CLOSED_POSTING_PRUNE_TIMEOUT_S,
+                skip_recently_checked_s=skip_recent_s,
+            )
+            for key in (
+                "considered",
+                "checked",
+                "dead",
+                "alive",
+                "soft_fail",
+                "pruned",
+            ):
+                merged[key] = int(merged.get(key) or 0) + int(summary.get(key) or 0)
+            for counter_key in (
+                "pruned_by_reason",
+                "pruned_by_host",
+                "checked_by_host",
+            ):
+                bucket = merged[counter_key]
+                for k, v in (summary.get(counter_key) or {}).items():
+                    bucket[str(k)] = int(bucket.get(str(k), 0)) + int(v or 0)
+            if not manual:
+                break
+            checked = int(summary.get("checked") or 0)
+            if checked == 0 or checked < batch_limit:
+                break
+        pruned = int(merged.get("pruned") or 0)
+        checked = int(merged.get("checked") or 0)
         if checked:
             print(
-                f"closed_posting liveness: checked={checked} "
-                f"dead={summary.get('dead')} soft_fail={summary.get('soft_fail')} "
-                f"pruned={pruned} reasons={summary.get('reasons') or []} "
-                f"by_reason={summary.get('pruned_by_reason') or {}} "
-                f"by_host={summary.get('pruned_by_host') or {}}"
+                f"closed_posting liveness: manual={manual} checked={checked} "
+                f"dead={merged.get('dead')} soft_fail={merged.get('soft_fail')} "
+                f"pruned={pruned} reasons={sorted((merged.get('pruned_by_reason') or {}).keys())} "
+                f"by_reason={merged.get('pruned_by_reason') or {}} "
+                f"by_host={merged.get('pruned_by_host') or {}}"
             )
         if pruned:
             _invalidate_jobs_list_cache()
-        return pruned
+        return pruned, merged if checked else None
     except Exception as e:
         print(f"warn: closed_posting liveness failed: {e}")
-        return 0
+        return 0, None
+
+
+def _run_prune_once(settings: dict, *, manual: bool = False) -> dict:
+    """Run one prune pass with the persisted rule selection.
+
+    ``manual=True`` (Prune button): full closed_posting HTTP sweep (all ATS).
+    Returns moved count plus per-reason breakdown for UI feedback.
+    """
+    reasons = set(settings.get("reasons") or [])
+    local_reasons = reasons - {"closed_posting"}
+    by_reason: dict[str, int] = {}
+    moved = 0
+    closed_posting: dict | None = None
+    if local_reasons:
+        local_moved, local_by = _auto_delete_sweep_once(local_reasons)
+        moved += local_moved
+        by_reason.update(local_by)
+    if "closed_posting" in reasons:
+        closed_moved, closed_posting = _run_closed_posting_liveness_once(
+            manual=manual
+        )
+        moved += closed_moved
+        for k, v in (closed_posting or {}).get("pruned_by_reason", {}).items():
+            by_reason[str(k)] = int(by_reason.get(str(k), 0)) + int(v or 0)
+    return {
+        "moved": moved,
+        "by_reason": by_reason,
+        "closed_posting": closed_posting,
+    }
 
 
 def _run_scheduled_prune_once(settings: dict) -> int:
-    """Run one timer-triggered sweep with the persisted rule selection."""
-    reasons = set(settings.get("reasons") or [])
-    # Local filters first (no HTTP). closed_posting is HTTP — separate path.
-    local_reasons = reasons - {"closed_posting"}
-    moved = _auto_delete_sweep_once(local_reasons) if local_reasons else 0
-    if "closed_posting" in reasons:
-        moved += _run_closed_posting_liveness_once()
-    return moved
+    """Backward-compatible wrapper — returns moved count only."""
+    return int(_run_prune_once(settings, manual=False).get("moved") or 0)
 
 
 def _install_lifecycle_signal_handlers() -> None:
@@ -10282,12 +10348,7 @@ def _startup_reconcile_async() -> None:
             _invalidate_jobs_list_cache()
     except Exception as e:
         print(f"warn: unresolved_apply_url sweep failed: {e}")
-    # No startup reresolve of deleted-unresolved backlog — resolve inline at Discover.
-    try:
-        # Bounded oldest-first ATS dead-link pass (concrete dead/404 labels).
-        _run_closed_posting_liveness_once(limit=CLOSED_POSTING_PRUNE_LIMIT)
-    except Exception as e:
-        print(f"warn: startup closed_posting liveness failed: {e}")
+    # No startup prune / dead-link sweep — manual Prune button only (2026-08).
 
 
 def _wait_jobs_list_boot(timeout: float = 120.0) -> None:
@@ -10377,11 +10438,7 @@ def main():
         daemon=True,
         name="clearance-us-person-backfill",
     ).start()
-    threading.Thread(
-        target=_backfill_auto_delete_loop,
-        daemon=True,
-        name="auto-delete-backfill",
-    ).start()
+    # Auto prune / dead-link sweeps disabled — manual Prune button only (2026-08).
     # apply-resolve backlog thread removed — resolution runs inline at Discover only.
     # PID file for launch_dashboard.sh wait/cleanup (best-effort).
     # Companion files (also under logs/): dashboard_launcher.pid,

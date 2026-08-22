@@ -6234,7 +6234,7 @@ async function loadPruneSettings() {
       el.checked = enabled.has(el.dataset.pruneReason);
     });
     const interval = document.getElementById("prune-interval");
-    if (interval) interval.value = String(data.interval_s ?? 300);
+    if (interval) interval.value = String(data.interval_s ?? 0);
   } catch (e) {
     const feedback = document.getElementById("prune-feedback");
     if (feedback) {
@@ -6245,7 +6245,7 @@ async function loadPruneSettings() {
 }
 
 async function savePruneSettings() {
-  const interval = Number(document.getElementById("prune-interval")?.value ?? 300);
+  const interval = Number(document.getElementById("prune-interval")?.value ?? 0);
   const feedback = document.getElementById("prune-feedback");
   try {
     const res = await fetch("/api/prune/settings", {
@@ -6267,6 +6267,42 @@ async function savePruneSettings() {
   }
 }
 
+function formatPruneFeedback(data) {
+  const moved = Number(data && data.moved) || 0;
+  const byReason = (data && data.by_reason) || {};
+  const parts = [];
+  if (moved > 0) parts.push(`${moved} pruned`);
+  const entries = Object.entries(byReason)
+    .filter(([, n]) => Number(n) > 0)
+    .sort((a, b) => (b[1] || 0) - (a[1] || 0));
+  for (const [reason, n] of entries.slice(0, 8)) {
+    const label = (DELETED_REASON_LABELS[reason] || {}).short || reason;
+    parts.push(`${n} ${label}`);
+  }
+  const closed = data && data.closed_posting;
+  if (closed && Number(closed.checked) > 0 && !entries.length) {
+    parts.push(`${closed.checked} URLs checked`);
+  }
+  return parts.length ? parts.join(" · ") : "0 pruned";
+}
+
+function setPruneStatusBar(active, detail) {
+  const bar = document.getElementById("status-bar");
+  const text = document.getElementById("status-bar-text");
+  const meta = document.getElementById("status-bar-meta");
+  if (!bar || !text) return;
+  if (active) {
+    bar.classList.add("visible", "discovery");
+    bar.classList.remove("activity-ready", "activity-active");
+    text.textContent = "Pruning…";
+    if (meta) meta.textContent = detail || "checking filters and dead links…";
+    return;
+  }
+  if (!(discoveryState && discoveryState.running)) {
+    bar.classList.remove("visible", "discovery");
+  }
+}
+
 async function runPrune() {
   const button = document.getElementById("prune-now-btn");
   const feedback = document.getElementById("prune-feedback");
@@ -6275,6 +6311,7 @@ async function runPrune() {
     feedback.style.color = "var(--text-dim)";
     feedback.textContent = "Pruning…";
   }
+  setPruneStatusBar(true, "filters + dead/404 link checks…");
   try {
     const reasons = selectedPruneReasons();
     const res = await fetch("/api/prune", {
@@ -6286,7 +6323,7 @@ async function runPrune() {
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     if (feedback) {
       feedback.style.color = "var(--green)";
-      feedback.textContent = `${data.moved || 0} pruned`;
+      feedback.textContent = formatPruneFeedback(data);
     }
     await poll();
   } catch (e) {
@@ -6295,6 +6332,7 @@ async function runPrune() {
       feedback.textContent = `Prune failed: ${e}`;
     }
   } finally {
+    setPruneStatusBar(false);
     if (button) button.disabled = false;
   }
 }

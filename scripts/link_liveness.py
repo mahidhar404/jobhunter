@@ -59,6 +59,8 @@ DEAD_APPLY_URL_REASON = "dead_apply_url"
 DEFAULT_TIMEOUT_S = 12.0
 DEFAULT_CONCURRENCY = 6
 DEFAULT_LIMIT = 40
+# Scheduled / startup sweeps may run multiple bounded batches per cycle.
+DEFAULT_SWEEP_BATCHES = 5
 MAX_BODY_BYTES = 64_000
 USER_AGENT = "Mozilla/5.0 (compatible; job-hunter-link-liveness/1.0)"
 
@@ -132,8 +134,9 @@ _CLOSED_HTML_SIGNALS: tuple[tuple[re.Pattern[str], str, str], ...] = (
             r"couldn't find anything here|posting.*(closed|removed)|"
             r"this job posting.*(closed|no longer available)|"
             r"sorry,\s*we couldn.?t find|"
+            r"might have closed|"
             r"<title>\s*not found\s*[–—-]?\s*404|"
-            r"\(404 error\)",
+            r"\(404 error\)|404 error",
             re.I,
         ),
         "closed/lever",
@@ -271,9 +274,10 @@ def job_has_checkable_ats_url(job: dict) -> bool:
     return False
 
 
-def _job_age_sort_key(job: dict) -> tuple:
-    """Oldest-first: prefer exact date_posted, then created_at, then updated_at."""
-    for field in ("date_posted", "created_at", "updated_at", "discovered_at"):
+def _timestamp_from_fields(job: dict, fields: tuple[str, ...]) -> float | None:
+    """Earliest parseable timestamp across ``fields`` (for sweep ordering)."""
+    best: float | None = None
+    for field in fields:
         raw = str(job.get(field) or "").strip()
         if not raw:
             continue
@@ -281,10 +285,38 @@ def _job_age_sort_key(job: dict) -> tuple:
             dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
-            return (0, dt.timestamp())
+            ts = dt.timestamp()
+            best = ts if best is None else min(best, ts)
         except (TypeError, ValueError):
             continue
+    return best
+
+
+def _job_age_sort_key(job: dict) -> tuple:
+    """Oldest-first: prefer exact date_posted, then created_at, then updated_at."""
+    ts = _timestamp_from_fields(
+        job, ("date_posted", "created_at", "updated_at", "discovered_at")
+    )
+    if ts is not None:
+        return (0, ts)
     return (1, 0.0)
+
+
+def _liveness_sweep_sort_key(job: dict) -> tuple:
+    """Unchecked Open jobs first (oldest ingest), then stale rechecks."""
+    checked_raw = str(job.get("link_liveness_at") or "").strip()
+    if not checked_raw:
+        ts = _timestamp_from_fields(
+            job, ("created_at", "date_posted", "updated_at", "discovered_at")
+        )
+        return (0, ts if ts is not None else 0.0)
+    try:
+        dt = datetime.fromisoformat(checked_raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return (1, dt.timestamp())
+    except (TypeError, ValueError):
+        return (0, 0.0)
 
 
 def select_open_ats_jobs(
@@ -294,7 +326,11 @@ def select_open_ats_jobs(
     skip_recently_checked_s: float | None = None,
     host_substr: str | None = None,
 ) -> list[dict]:
-    """Open (discovered) jobs with ATS/company URLs, oldest first, bounded."""
+    """Open (discovered) jobs with ATS/company URLs, sweep-ordered, bounded.
+
+    Never-checked jobs come first (oldest ingest) so backlog clears; rechecks
+    follow by oldest ``link_liveness_at``.
+    """
     now = time.time()
     needle = (host_substr or "").strip().lower() or None
     out: list[dict] = []
@@ -327,7 +363,7 @@ def select_open_ats_jobs(
         if not url:
             continue
         out.append(job)
-    out.sort(key=_job_age_sort_key)
+    out.sort(key=_liveness_sweep_sort_key)
     if limit is not None and limit >= 0:
         out = out[:limit]
     return out
@@ -616,7 +652,7 @@ def _tombstone_url_block(snap: dict | None) -> None:
         pass
 
 
-def _stamp_liveness_checked(job: dict, result: LivenessResult) -> None:
+def stamp_liveness_checked(job: dict, result: LivenessResult) -> None:
     job["link_liveness_at"] = now_iso()
     if result.signal:
         job["link_liveness_signal"] = result.signal
@@ -624,99 +660,134 @@ def _stamp_liveness_checked(job: dict, result: LivenessResult) -> None:
         job["link_liveness_status"] = result.http_status
 
 
+# Backward-compatible alias.
+_stamp_liveness_checked = stamp_liveness_checked
+
+
+def maybe_prune_dead_posting(
+    job: dict,
+    *,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+    fetch: Callable[..., LivenessResult] | None = None,
+) -> tuple[bool, LivenessResult]:
+    """HTTP-check one job; tombstone when clearly dead/closed.
+
+    Returns ``(pruned, result)``. Alive/soft-fail jobs get ``link_liveness_*``
+    stamps when applicable.
+    """
+    result = check_job_liveness(job, timeout_s=timeout_s, fetch=fetch)
+    if tombstone_closed_posting(job, result):
+        return True, result
+    if result.verdict in ("alive", "soft_fail"):
+        stamp_liveness_checked(job, result)
+    return False, result
+
+
 def sweep_closed_postings(
     *,
     write: bool = False,
     limit: int = DEFAULT_LIMIT,
+    batches: int = 1,
     concurrency: int = DEFAULT_CONCURRENCY,
     timeout_s: float = DEFAULT_TIMEOUT_S,
     skip_recently_checked_s: float | None = 6 * 3600,
     host_substr: str | None = None,
     fetch: Callable[..., LivenessResult] | None = None,
 ) -> dict:
-    """Check oldest Open ATS/company jobs; prune clear dead/closed only.
+    """Check Open ATS/company jobs; prune clear dead/closed only.
 
     HTTP runs outside the jobs write lock. Soft failures are stamped with
     ``link_liveness_at`` when write=True so we do not hammer the same URL.
+
+    When ``batches`` > 1, repeats up to that many bounded passes per call
+    (stops early when a pass checks fewer than ``limit`` jobs).
     """
     concurrency = max(1, min(int(concurrency or 1), 12))
     limit = max(0, int(limit or 0))
-    with locked_jobs_for_read() as data:
-        candidates = select_open_ats_jobs(
-            list(data.get("jobs") or []),
-            limit=limit,
-            skip_recently_checked_s=skip_recently_checked_s,
-            host_substr=host_substr,
-        )
-        snaps = [
-            {
-                "id": j.get("id"),
-                "status": j.get("status"),
-                "apply_url": j.get("apply_url"),
-                "job_url": j.get("job_url"),
-            }
-            for j in candidates
-        ]
+    batch_count = max(1, int(batches or 1))
 
     checked = 0
     dead = 0
     soft = 0
     alive = 0
     pruned = 0
-    results_by_id: dict[str, LivenessResult] = {}
+    considered = 0
     pruned_by_reason: Counter[str] = Counter()
     pruned_by_host: Counter[str] = Counter()
     checked_by_host: Counter[str] = Counter()
 
-    def _one(snap: dict) -> tuple[str, LivenessResult]:
-        jid = str(snap.get("id") or "")
-        return jid, check_job_liveness(snap, timeout_s=timeout_s, fetch=fetch)
+    for _batch in range(batch_count):
+        with locked_jobs_for_read() as data:
+            candidates = select_open_ats_jobs(
+                list(data.get("jobs") or []),
+                limit=limit,
+                skip_recently_checked_s=skip_recently_checked_s,
+                host_substr=host_substr,
+            )
+            snaps = [
+                {
+                    "id": j.get("id"),
+                    "status": j.get("status"),
+                    "apply_url": j.get("apply_url"),
+                    "job_url": j.get("job_url"),
+                }
+                for j in candidates
+            ]
 
-    if snaps:
-        with ThreadPoolExecutor(max_workers=concurrency) as pool:
-            futs = [pool.submit(_one, s) for s in snaps]
-            for fut in as_completed(futs):
-                jid, result = fut.result()
-                checked += 1
-                results_by_id[jid] = result
-                host = _url_host(result.url) or "?"
-                checked_by_host[host] += 1
-                if result.verdict == "dead":
-                    dead += 1
-                elif result.verdict == "alive":
-                    alive += 1
-                elif result.verdict == "soft_fail":
-                    soft += 1
+        considered += len(snaps)
+        results_by_id: dict[str, LivenessResult] = {}
 
-    to_block: list[dict] = []
-    if write and results_by_id:
-        with locked_jobs_for_write() as data:
-            for job in data.get("jobs") or []:
-                if not isinstance(job, dict):
-                    continue
-                jid = str(job.get("id") or "")
-                result = results_by_id.get(jid)
-                if result is None:
-                    continue
-                if result.verdict == "dead" and tombstone_closed_posting(job, result):
-                    pruned += 1
-                    reason = str(result.deleted_reason or "dead/404")
-                    pruned_by_reason[reason] += 1
+        def _one(snap: dict) -> tuple[str, LivenessResult]:
+            jid = str(snap.get("id") or "")
+            return jid, check_job_liveness(snap, timeout_s=timeout_s, fetch=fetch)
+
+        if snaps:
+            with ThreadPoolExecutor(max_workers=concurrency) as pool:
+                futs = [pool.submit(_one, s) for s in snaps]
+                for fut in as_completed(futs):
+                    jid, result = fut.result()
+                    checked += 1
+                    results_by_id[jid] = result
+                    host = _url_host(result.url) or "?"
+                    checked_by_host[host] += 1
+                    if result.verdict == "dead":
+                        dead += 1
+                    elif result.verdict == "alive":
+                        alive += 1
+                    elif result.verdict == "soft_fail":
+                        soft += 1
+
+        to_block: list[dict] = []
+        if write and results_by_id:
+            with locked_jobs_for_write() as data:
+                for job in data.get("jobs") or []:
+                    if not isinstance(job, dict):
+                        continue
+                    jid = str(job.get("id") or "")
+                    result = results_by_id.get(jid)
+                    if result is None:
+                        continue
+                    if result.verdict == "dead" and tombstone_closed_posting(job, result):
+                        pruned += 1
+                        reason = str(result.deleted_reason or "dead/404")
+                        pruned_by_reason[reason] += 1
+                        pruned_by_host[_url_host(result.url) or "?"] += 1
+                        to_block.append(_block_snap_for_job(job))
+                    else:
+                        stamp_liveness_checked(job, result)
+            for snap in to_block:
+                _tombstone_url_block(snap)
+        elif results_by_id:
+            for result in results_by_id.values():
+                if result.verdict == "dead" and result.deleted_reason:
+                    pruned_by_reason[str(result.deleted_reason)] += 1
                     pruned_by_host[_url_host(result.url) or "?"] += 1
-                    to_block.append(_block_snap_for_job(job))
-                else:
-                    _stamp_liveness_checked(job, result)
-        for snap in to_block:
-            _tombstone_url_block(snap)
-    elif results_by_id:
-        # Dry-run: count would-prune by reason/host without writing.
-        for result in results_by_id.values():
-            if result.verdict == "dead" and result.deleted_reason:
-                pruned_by_reason[str(result.deleted_reason)] += 1
-                pruned_by_host[_url_host(result.url) or "?"] += 1
+
+        if len(snaps) < limit or not snaps:
+            break
 
     return {
-        "considered": len(snaps),
+        "considered": considered,
         "checked": checked,
         "dead": dead,
         "alive": alive,
@@ -747,11 +818,18 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="Only check URLs containing this host substring (e.g. lever.co)",
     )
+    p.add_argument(
+        "--batches",
+        type=int,
+        default=1,
+        help="Repeat sweep up to N bounded batches (default 1)",
+    )
     args = p.parse_args(argv)
     write = bool(args.write) and not bool(args.dry_run)
     summary = sweep_closed_postings(
         write=write,
         limit=args.limit,
+        batches=max(1, int(args.batches or 1)),
         concurrency=args.concurrency,
         timeout_s=args.timeout,
         skip_recently_checked_s=None if args.recheck else 6 * 3600,

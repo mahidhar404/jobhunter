@@ -369,8 +369,9 @@ sign in. Cold ensure without a URL uses `--no-startup-window`. Batch resolve use
 `LINKEDIN_HTTP_CONCURRENCY=36` default, clamp 1–40; no Chrome tabs on HTTP path —
 never 10-wide CDP). CDP fallback ≤2 only on authwall/miss (`--http-only` skips it).
 Unresolved terminals (`failed` / `no_external` / `easy_apply` with apply_url still
-LinkedIn/aggregator) auto-prune Open jobs to Deleted (`deleted_reason=unresolved_apply_url`)
-and stamp the **Unresolved URL** chip — on resolve write, startup sweep, and scheduled prune.
+LinkedIn/aggregator) get the **Unresolved URL** chip; move them to Deleted only via
+the dashboard **Prune** button when ``unresolved_apply_url`` is checked (not on
+resolve write, startup, or background sweep).
 **Gate:** prune only after public company+title search was attempted (or Easy Apply /
 CAPTCHA / profile lock, which skip search). LinkedIn `http_error` / `browser_error` /
 `no_external` always fall through to search before stamp/prune.
@@ -382,17 +383,18 @@ restores siblings (same company+title already on ATS) and existing good apply_ur
 without search. Prefer `--limit 5..10` smokes — never unbounded `--limit 0` drains
 while debugging. **Reliable-only:** `--reresolve-deleted --reliable-only --write`
 (sibling + board; ignores search checkpoint; no CSE/HTML).
-**Auto recovery:** dashboard apply-resolve backlog + startup run a **reliable-only**
-pass first, then checkpointed `reresolve_unresolved_deleted` (LinkedIn included) so
-pruned Unresolved URL rows keep getting retries without a manual CLI. Manual:
+**Auto recovery disabled (2026-08):** apply-resolve backlog + startup deleted reresolve
+are off; Discover resolves inline. Manual CLI still available:
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --write --limit 10 --workers 2`.
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --reliable-only --write --limit 75 --workers 6`.
 Separate path: known ATS + company careers apply/listing URLs that 404/410 or
-show closed-page HTML prune with concrete reasons (`dead/404`, `closed/lever`,
+show closed-page HTML — concrete ``deleted_reason`` (`dead/404`, `closed/lever`,
 `closed/greenhouse`, `closed/ashby`, `closed/smartrecruiters`, …) via
-`scripts/link_liveness.py` (scheduled prune + startup bounded batch, oldest Open
-first; soft failures / LinkedIn authwalls never prune). Manual:
-`python3 scripts/link_liveness.py --write --limit 40 --concurrency 6`.
+``scripts/link_liveness.py``. **Manual only:** dashboard **Prune** button (checkbox
+**Closed / dead apply URL**) or CLI
+`python3 scripts/link_liveness.py --write --recheck --limit 40 --concurrency 6`.
+No scheduled prune / startup dead-link sweep by default (interval **Off**); soft
+403/429/timeout never prune.
 
 ### Discovery — ATS board scrape (`scrape_ats.py`)
 

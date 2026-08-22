@@ -49,11 +49,12 @@ def test_prune_subset_moves_only_selected_reason() -> None:
             mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
             mock.patch.object(srv, "block_deleted_job", return_value=[]),
         ):
-            moved = srv._auto_delete_sweep_once({"non_us_location"})
+            moved, by_reason = srv._auto_delete_sweep_once({"non_us_location"})
             saved = json.loads(jobs_file.read_text())["jobs"]
 
     by_id = {job["id"]: job for job in saved}
     assert moved == 1
+    assert by_reason == {"non_us_location": 1}
     assert by_id["canada"]["status"] == "deleted"
     assert by_id["canada"]["deleted_reason"] == "non_us_location"
     assert by_id["manager"]["status"] == "discovered"
@@ -104,7 +105,7 @@ def test_anduril_us_person_ts_sweep_prunes_and_tags() -> None:
             mock.patch.object(srv, "RESUMES_DIR", root),
             mock.patch.object(srv, "block_deleted_job", return_value=[]),
         ):
-            moved = srv._auto_delete_sweep_once(
+            moved, _by = srv._auto_delete_sweep_once(
                 {"clearance_or_intel", "citizenship_or_greencard"}
             )
             saved = json.loads(jobs_file.read_text())["jobs"]
@@ -128,7 +129,7 @@ def test_prune_settings_round_trip_and_defaults() -> None:
         settings_file = Path(td) / "prune_settings.json"
         with mock.patch.object(srv, "PRUNE_SETTINGS_FILE", settings_file):
             defaults = srv.load_prune_settings()
-            assert defaults["interval_s"] == 300
+            assert defaults["interval_s"] == 0
             assert set(defaults["reasons"]) == set(srv.PRUNE_REASON_CODES)
 
             saved = srv.save_prune_settings({
@@ -156,7 +157,7 @@ def test_prune_settings_missing_keys_do_not_keyerror() -> None:
             assert srv._run_scheduled_prune_once({}) == 0
             settings_file.write_text(json.dumps({"reasons": ["stale_listing"]}))
             loaded2 = srv.load_prune_settings()
-            assert loaded2["interval_s"] == 300
+            assert loaded2["interval_s"] == 0
             assert loaded2["reasons"] == ["stale_listing"]
 
 
@@ -177,7 +178,7 @@ def test_scheduled_prune_uses_persisted_reason_subset() -> None:
         "interval_s": 900,
         "reasons": ["clearance_or_intel"],
     }
-    with mock.patch.object(srv, "_auto_delete_sweep_once", return_value=4) as sweep:
+    with mock.patch.object(srv, "_auto_delete_sweep_once", return_value=(4, {"clearance_or_intel": 4})) as sweep:
         moved = srv._run_scheduled_prune_once(settings)
 
     assert moved == 4
@@ -203,7 +204,7 @@ def test_prune_uses_persisted_discovery_regions() -> None:
             mock.patch.object(srv, "enabled_discovery_regions", return_value=["us", "india"]),
             mock.patch.object(srv, "block_deleted_job", return_value=[]),
         ):
-            moved = srv._auto_delete_sweep_once({"non_us_location"})
+            moved, _ = srv._auto_delete_sweep_once({"non_us_location"})
             saved = json.loads(jobs_file.read_text())["jobs"][0]
 
     assert moved == 0
@@ -245,7 +246,7 @@ def test_stale_listing_prune_is_optional_and_defaults_on() -> None:
             mock.patch.object(srv, "block_deleted_job", return_value=[]),
         ):
             assert "stale_listing" in srv.load_prune_settings()["reasons"]
-            assert srv._auto_delete_sweep_once({"stale_listing"}) == 1
+            assert srv._auto_delete_sweep_once({"stale_listing"})[0] == 1
             saved = {j["id"]: j for j in json.loads(jobs_file.read_text())["jobs"]}
 
     assert saved["old-role"]["status"] == "deleted"
@@ -278,7 +279,7 @@ def test_stale_does_not_use_created_at() -> None:
             mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
             mock.patch.object(srv, "block_deleted_job", return_value=[]),
         ):
-            moved = srv._auto_delete_sweep_once({"stale_listing"})
+            moved, _ = srv._auto_delete_sweep_once({"stale_listing"})
             saved = {j["id"]: j for j in json.loads(jobs_file.read_text())["jobs"]}
     assert moved == 0
     assert saved["undated-old-discovery"]["status"] == "discovered"
@@ -318,7 +319,7 @@ def test_stale_uses_exact_date_posted_only() -> None:
             mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
             mock.patch.object(srv, "block_deleted_job", return_value=[]),
         ):
-            moved = srv._auto_delete_sweep_once({"stale_listing"})
+            moved, _ = srv._auto_delete_sweep_once({"stale_listing"})
             saved = {j["id"]: j for j in json.loads(jobs_file.read_text())["jobs"]}
 
     assert moved == 1
@@ -381,7 +382,7 @@ def test_approx_stamps_do_not_trigger_prune_sweep() -> None:
             mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
             mock.patch.object(srv, "block_deleted_job", return_value=[]),
         ):
-            moved = srv._auto_delete_sweep_once(
+            moved, _ = srv._auto_delete_sweep_once(
                 {"excessive_yoe", "stale_listing"}
             )
             saved = {
@@ -469,6 +470,71 @@ def test_unresolved_apply_url_chip_in_ui() -> None:
     assert 'data-prune-reason="closed_posting"' in html
     assert ".tag.closed-posting" in html
     assert "dead/404" in js
+    assert "closed/lever" in js
+
+
+def test_manual_prune_wires_closed_posting_liveness() -> None:
+    """Prune button path runs link_liveness with manual=True (full sweep)."""
+    jobs = {
+        "jobs": [
+            {
+                "id": "lever-dead",
+                "title": "Data Engineer",
+                "company": "AnaVation",
+                "status": "discovered",
+                "apply_url": (
+                    "https://jobs.lever.co/anavationllc/"
+                    "a3b73ff5-1556-4963-aef6-39881a5cda0e/apply"
+                ),
+            },
+            {
+                "id": "keep-open",
+                "title": "ML Engineer",
+                "location": "Remote, US",
+                "status": "discovered",
+                "apply_url": "https://example.com/keep",
+            },
+        ]
+    }
+    fake_summary = {
+        "considered": 1,
+        "checked": 1,
+        "dead": 1,
+        "alive": 0,
+        "soft_fail": 0,
+        "pruned": 1,
+        "pruned_by_reason": {"closed/lever": 1},
+        "pruned_by_host": {"jobs.lever.co": 1},
+        "checked_by_host": {"jobs.lever.co": 1},
+    }
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.json"
+        jobs_file.write_text(json.dumps(jobs))
+        with (
+            mock.patch.object(srv, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
+            mock.patch.object(srv, "block_deleted_job", return_value=[]),
+            mock.patch(
+                "link_liveness.sweep_closed_postings",
+                return_value=fake_summary,
+            ) as sweep,
+        ):
+            result = srv._run_prune_once(
+                {"reasons": ["closed_posting"]},
+                manual=True,
+            )
+
+    assert result["moved"] == 1
+    assert result["by_reason"] == {"closed/lever": 1}
+    assert result["closed_posting"]["pruned_by_reason"] == {"closed/lever": 1}
+    sweep.assert_called()
+    assert sweep.call_args.kwargs.get("skip_recently_checked_s") is None
+
+
+def test_app_js_prune_feedback_formats_by_reason() -> None:
+    js = (ROOT / "dashboard" / "static" / "app.js").read_text()
+    assert "function formatPruneFeedback(data)" in js
+    assert "setPruneStatusBar" in js
     assert "closed/lever" in js
 
 

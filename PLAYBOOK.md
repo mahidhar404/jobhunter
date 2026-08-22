@@ -51,25 +51,18 @@ fan out more than that.
 - Discover: scrape → `dedup_listings` → `write_discovered` (tags + prune
   tombstones) → `dedup_jobs` → HTTP apply-URL resolve (this-run jobs)
 - Continuous missing-JD backfill (small batches): fetch JD → re-stamp
-  work_mode / YOE / salary / clearance / us_person → prune+tombstone if
-  newly disqualifying
-- Scheduled prune sweep (persisted reasons + interval), including
-  ``unresolved_apply_url`` (LinkedIn/aggregator apply URL after resolve
-  failed / no_external / easy_apply) with an **Unresolved URL** chip, and
-  ``closed_posting`` (HTTP liveness on known ATS + company careers apply
-  URLs — 404/410 / closed HTML; skips pure LinkedIn/aggregators) with
-  concrete deleted reasons like **dead/404**, **closed/lever**,
-  **closed/greenhouse**, **closed/ashby** (never prune on timeout/429/403)
-- Rate-limited apply-resolve backlog (older unresolved LinkedIn/aggregators;
-  HTTP-only, skips while Discover runs); persist path auto-prunes+tags
-  unresolved outcomes on Open jobs **only after** public company+title
-  search (except Easy Apply / CAPTCHA / profile lock)
-- Same backlog loop + dashboard startup also **re-search pruned**
-  ``unresolved_apply_url`` Deleted rows (LinkedIn included; checkpointed
-  ``logs/reresolve_unresolved_deleted_progress.json``) until exhausted.
-  Each cycle prefers **reliable** sibling + ATS board API restores first
-  (no CSE), then the checkpointed public-search pass (CSE skipped when
-  process-level quota is exhausted)
+  work_mode / YOE / salary / clearance / us_person (no auto-prune afterward)
+- **Manual prune only** (dashboard **Prune** button / ``POST /api/prune``):
+  persisted rule checkboxes (management track, non-US, stale listing,
+  ``unresolved_apply_url``, …) plus optional **Closed / dead apply URL**
+  (HTTP liveness on all known ATS + company careers — concrete
+  ``deleted_reason`` like **dead/404**, **closed/lever**,
+  **closed/greenhouse**, **closed/ashby**; soft 403/429/timeout never
+  prunes). Default automatic sweep interval is **Off** — dead links are
+  not removed in the background.
+- Rate-limited apply-resolve backlog is **disabled**; Discover resolves
+  inline (HTTP-only). Unresolved outcomes get the **Unresolved URL** chip;
+  prune them via the Prune button when ``unresolved_apply_url`` is checked.
 - Background stamp backfills from `jd_full` (YOE / work_mode / salary /
   clearance chips)
 - Posted dates on LinkedIn HTTP resolve via shared `posted_date` helper
