@@ -1327,6 +1327,8 @@ def test_app_js_activity_dot_active_vs_ready():
     fmt_fn = src.split("function formatDiscoveryStatusMeta(", 1)[1].split("\nfunction updateStatusBar", 1)[0]
     assert 'phase === "tagging"' in fmt_fn
     assert 'phase === "resolving"' in fmt_fn
+    assert "joinOrFallback" in fmt_fn
+    assert "resolve_failed" in fmt_fn
 
     group_block = src.split("html = groupEntries.map", 1)[1].split("list.innerHTML", 1)[0]
     assert "jobActivityDot(" in group_block

@@ -2,6 +2,7 @@
 """Discovery triggers post-merge LinkedIn HTTP apply-URL resolve (mocked)."""
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -107,7 +108,8 @@ def test_parse_discovery_log_line_write_and_dedup_progress() -> None:
         _reset_discovery(ck)
         assert srv._begin_discovery()
         srv._set_discovery_phase("tagging")
-        srv._parse_discovery_log_line("progress: 12/53", "write")
+        srv._parse_discovery_log_line("preparing: 53 listings", "write")
+        srv._parse_discovery_log_line("progress: 12/53 added=4 pruned=3 skipped=8", "write")
         srv._parse_discovery_log_line("added: 4", "write")
         srv._parse_discovery_log_line("tombstoned (citizenship_or_greencard): 3", "write")
         srv._parse_discovery_log_line("skipped (already in jobs.json): 8", "write")
@@ -116,9 +118,10 @@ def test_parse_discovery_log_line_write_and_dedup_progress() -> None:
         assert prog.get("step_done") == 12
         assert prog.get("step_total") == 53
         assert prog.get("added") == 4
-        assert prog.get("pruned") == 3
-        assert prog.get("skipped") == 8
+        assert prog.get("pruned") == 6  # 3 from rich progress + 3 tombstone
+        assert prog.get("skipped") == 16  # 8 from rich progress + 8 skipped line
         assert prog.get("by_reason", {}).get("citizenship_or_greencard") == 3
+        assert "left" in (prog.get("detail") or "")
 
         srv._set_discovery_phase("dedup")
         srv._parse_discovery_log_line("input: 120 listings across 2 file(s)", "dedup")
@@ -129,6 +132,22 @@ def test_parse_discovery_log_line_write_and_dedup_progress() -> None:
         assert prog.get("input_listings") == 120
         assert prog.get("merged") == 7
         assert prog.get("qualified") == 53
+        srv._finish_discovery(True)
+
+
+def test_seed_tagging_progress_from_qualified_file() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        qf = Path(td) / "qualified.json"
+        qf.write_text(json.dumps([{"id": "a"}, {"id": "b"}, {"id": "c"}]))
+        _reset_discovery(ck)
+        assert srv._begin_discovery()
+        srv._set_discovery_phase("tagging")
+        srv._seed_tagging_progress(qf)
+        prog = srv.discovery_status().get("progress") or {}
+        assert prog.get("step_total") == 3
+        assert prog.get("step_done") == 0
+        assert "3 listings" in (prog.get("detail") or "")
         srv._finish_discovery(True)
 
 
@@ -226,6 +245,7 @@ if __name__ == "__main__":
     test_discovery_phase_labels_include_tagging()
     test_set_discovery_resolve_progress_updates_label()
     test_parse_discovery_log_line_write_and_dedup_progress()
+    test_seed_tagging_progress_from_qualified_file()
     test_run_discovery_apply_resolve_scopes_to_started_at()
     test_run_scout_calls_apply_resolve_after_dedup()
     test_apply_resolve_backlog_loop_is_disabled()

@@ -502,6 +502,8 @@ def ingest_qualified_listings(
         j["id"] for j in data["jobs"] if isinstance(j, dict) and j.get("id")
     }
     total = len(listings)
+    log(f"preparing: {total} listings")
+    log(f"progress: 0/{total}")
     preps = _precompute_listing_preps(
         listings,
         skip_companies=skip_companies,
@@ -509,15 +511,26 @@ def ingest_qualified_listings(
         blocked_ids=blocked_ids,
     )
 
+    def _emit_progress(i: int) -> None:
+        pruned = sum(skipped_filtered.values())
+        skipped = skipped_tracked + skipped_existing + skipped_blocked
+        log(
+            f"progress: {i}/{total} added={added} pruned={pruned} skipped={skipped}"
+        )
+
+    def _maybe_emit(i: int) -> None:
+        if i == 1 or i == total or i % 2 == 0:
+            _emit_progress(i)
+
     for i, prep in enumerate(preps, 1):
-        if i == 1 or i == total or i % 5 == 0:
-            log(f"progress: {i}/{total}")
         skip = prep.get("skip")
         if skip == "tracked":
             skipped_tracked += 1
+            _maybe_emit(i)
             continue
         if skip == "blocked":
             skipped_blocked += 1
+            _maybe_emit(i)
             continue
 
         item = prep["item"]
@@ -543,9 +556,11 @@ def ingest_qualified_listings(
             )
             stamp_company_key(existing_match)
             skipped_existing += 1
+            _maybe_emit(i)
             continue
         if not existing_match and find_inactive_identity_match(item, data["jobs"]):
             skipped_existing += 1
+            _maybe_emit(i)
             continue
 
         if upgrading_recovered:
@@ -556,6 +571,7 @@ def ingest_qualified_listings(
             )
             if not job_id:
                 skipped_blocked += 1
+                _maybe_emit(i)
                 continue
         existing_ids.add(job_id)
 
@@ -635,12 +651,34 @@ def ingest_qualified_listings(
                 f"New listing from {', '.join(entry['source_names'])}, "
                 f"posted {date_posted or 'unknown date'}."
             )
+        liveness_pruned = False
+        if not prune_reason:
+            try:
+                import link_liveness as ll
+
+                if ll.job_has_checkable_ats_url(entry):
+                    liveness_pruned, _lr = ll.maybe_prune_dead_posting(
+                        entry, timeout_s=10.0
+                    )
+            except Exception as exc:
+                log(f"warn: link liveness at ingest {job_id}: {exc}")
         if prune_reason:
             entry["status"] = "deleted"
             entry["deleted_reason"] = prune_reason
             entry["deleted_at"] = now
             entry["status_detail"] = f"Pruned at discovery ({prune_reason})."
             skipped_filtered[prune_reason] = skipped_filtered.get(prune_reason, 0) + 1
+            to_block.append({
+                "id": job_id,
+                "company": company,
+                "title": title,
+                "apply_url": apply_url,
+                "job_url": url or apply_url,
+                "alternate_urls": list(entry.get("alternate_urls") or []),
+            })
+        elif liveness_pruned:
+            dead_reason = str(entry.get("deleted_reason") or "dead/404")
+            skipped_filtered[dead_reason] = skipped_filtered.get(dead_reason, 0) + 1
             to_block.append({
                 "id": job_id,
                 "company": company,
@@ -664,6 +702,7 @@ def ingest_qualified_listings(
         else:
             data["jobs"].append(entry)
             added += 1
+        _maybe_emit(i)
     soft_link_exact_title_peers(data["jobs"])
     return {
         "added": added,

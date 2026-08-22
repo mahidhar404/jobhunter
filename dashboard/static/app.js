@@ -6593,6 +6593,7 @@ function formatDiscoveryStatusMeta(disc) {
   const parts = [];
 
   const num = (v) => (v == null || v === "" ? null : Number(v));
+  const joinOrFallback = (fallback) => (parts.length ? parts.join(" · ") : fallback);
 
   if (phase === "resolving") {
     const total = num(p.resolve_total ?? disc.resolve_total);
@@ -6600,37 +6601,47 @@ function formatDiscoveryStatusMeta(disc) {
     if (total != null && total > 0) parts.push(`${done || 0}/${total} resolved`);
     else if (num(p.resolve_considered)) parts.push(`${p.resolve_considered} queued`);
     if (num(p.resolve_upgraded)) parts.push(`${p.resolve_upgraded} upgraded`);
-    return parts.join(" · ");
+    const failed = num(p.resolve_failed);
+    if (failed != null && failed > 0) parts.push(`${failed} failed`);
+    const left = total != null && total > 0 ? Math.max(0, total - (done || 0)) : null;
+    if (left != null && left > 0 && (done || 0) > 0) parts.push(`${left} left`);
+    return joinOrFallback("resolving apply links…");
   }
 
   if (phase === "tagging" || phase === "write") {
     const total = num(p.step_total);
     const done = num(p.step_done);
-    if (total != null && total > 0) parts.push(`${done || 0}/${total} tagged`);
+    if (total != null && total >= 0) {
+      parts.push(`${done || 0}/${total} tagged`);
+      const left = Math.max(0, total - (done || 0));
+      if (left > 0) parts.push(`${left} left`);
+    } else if (p.detail) {
+      parts.push(String(p.detail));
+    }
     if (num(p.added)) parts.push(`+${p.added} added`);
     if (num(p.pruned)) parts.push(`${p.pruned} pruned`);
     if (num(p.skipped)) parts.push(`${p.skipped} skipped`);
     const reasons = p.by_reason && typeof p.by_reason === "object" ? p.by_reason : {};
     const top = Object.entries(reasons).sort((a, b) => (b[1] || 0) - (a[1] || 0))[0];
     if (top && top[1]) parts.push(`${top[1]} ${top[0]}`);
-    return parts.join(" · ");
+    return joinOrFallback("tagging listings…");
   }
 
   if (phase === "dedup") {
     if (num(p.input_listings)) parts.push(`${p.input_listings} in`);
     if (num(p.qualified) != null) parts.push(`${p.qualified} qualified`);
     if (num(p.merged)) parts.push(`${p.merged} dupes merged`);
-    return parts.join(" · ");
+    return joinOrFallback("deduplicating listings…");
   }
 
   if (phase === "dedup_jobs") {
     if (num(p.merged)) parts.push(`${p.merged} dupes merged`);
-    return parts.join(" · ") || "merging duplicate jobs…";
+    return joinOrFallback("merging duplicate jobs…");
   }
 
   if (phase === "tracker") {
     if (p.detail) parts.push(String(p.detail));
-    return parts.join(" · ") || "checking tracked companies…";
+    return joinOrFallback("checking tracked companies…");
   }
 
   // Scraping / resuming / starting / ATS / scout / builtin / write jobs…
@@ -6645,15 +6656,17 @@ function formatDiscoveryStatusMeta(disc) {
   const srcActive = num(p.sources_active);
   const srcDone = num(p.sources_done);
   if (srcTotal != null && srcTotal > 0) {
-    parts.push(`${srcActive || 0}/${srcTotal} sources active`);
-    if (srcDone) parts.push(`${srcDone} done`);
+    parts.push(`${srcDone || 0}/${srcTotal} sources`);
+    if (srcActive) parts.push(`${srcActive} active`);
   } else {
     const collecting = sources.filter(s => s.status === "collecting").length;
     const enabled = sources.filter(s => s.enabled !== false).length;
     if (enabled) parts.push(`${collecting}/${enabled} sources active`);
   }
   if (num(p.added)) parts.push(`+${p.added} added`);
-  return parts.join(" · ");
+  return joinOrFallback(phase === "scraping" || phase === "ats" || phase === "scout"
+    ? "scraping sources…"
+    : "discovering…");
 }
 
 function updateStatusBar(runtime) {

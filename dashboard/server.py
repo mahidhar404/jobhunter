@@ -229,6 +229,7 @@ _PRUNE_REASON_ALIASES = {
 }
 # Bounded HTTP liveness batch per scheduled / manual prune (oldest ATS first).
 CLOSED_POSTING_PRUNE_LIMIT = 40
+CLOSED_POSTING_PRUNE_BATCHES = 5
 CLOSED_POSTING_PRUNE_CONCURRENCY = 6
 CLOSED_POSTING_PRUNE_TIMEOUT_S = 12.0
 STALE_LISTING_MAX_AGE_DAYS = 10
@@ -557,6 +558,11 @@ _US_FEED_GOT_RE = re.compile(
 _BUILTIN_PROC_RE = re.compile(r"processed (\d+)/(\d+) \((\d+) usable so far\)")
 _WROTE_LISTINGS_RE = re.compile(r"wrote (\d+) listings")
 _WRITE_PROGRESS_RE = re.compile(r"progress:\s*(\d+)/(\d+)")
+_WRITE_RICH_PROGRESS_RE = re.compile(
+    r"progress:\s*(\d+)/(\d+)"
+    r"(?:\s+added=(\d+))?(?:\s+pruned=(\d+))?(?:\s+skipped=(\d+))?"
+)
+_WRITE_PREPARING_RE = re.compile(r"preparing:\s*(\d+)\s+listings")
 _WRITE_ADDED_RE = re.compile(r"\badded:\s*(\d+)\b")
 _WRITE_TOMBSTONE_RE = re.compile(r"tombstoned \(([^)]+)\):\s*(\d+)")
 _WRITE_SKIPPED_RE = re.compile(
@@ -813,6 +819,7 @@ def _discovery_progress_defaults() -> dict:
         "resolve_done": 0,
         "resolve_total": 0,
         "resolve_upgraded": 0,
+        "resolve_failed": 0,
         "resolve_considered": 0,
         "sources_active": 0,
         "sources_done": 0,
@@ -867,9 +874,9 @@ def _merge_discovery_progress_unlocked(**fields) -> None:
         if key not in prog:
             continue
         if key in ("step_total", "step_done", "resolve_total", "resolve_done",
-                   "resolve_upgraded", "resolve_considered", "qualified",
-                   "input_listings", "listings", "sources_active", "sources_done",
-                   "sources_total", "jobs_open"):
+                   "resolve_upgraded", "resolve_failed", "resolve_considered",
+                   "qualified", "input_listings", "listings", "sources_active",
+                   "sources_done", "sources_total", "jobs_open"):
             prog[key] = None if val is None else int(val)
         elif key == "detail":
             prog[key] = str(val or "")
@@ -904,6 +911,46 @@ def _enrich_discovery_progress_from_sources_unlocked() -> None:
 def _enrich_discovery_progress_from_sources() -> None:
     with _discovery_lock:
         _enrich_discovery_progress_from_sources_unlocked()
+
+
+def _set_discovery_write_progress(
+    *,
+    step_done: int | None = None,
+    step_total: int | None = None,
+    added: int | None = None,
+    pruned: int | None = None,
+    skipped: int | None = None,
+    detail: str | None = None,
+) -> None:
+    """Set (not accumulate) write/tagging counters from live subprocess logs."""
+    with _discovery_lock:
+        prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+        if step_done is not None:
+            prog["step_done"] = int(step_done)
+        if step_total is not None:
+            prog["step_total"] = int(step_total)
+        if added is not None:
+            prog["added"] = int(added)
+        if pruned is not None:
+            prog["pruned"] = int(pruned)
+        if skipped is not None:
+            prog["skipped"] = int(skipped)
+        if detail is not None:
+            prog["detail"] = str(detail)
+
+
+def _seed_tagging_progress(qualified_file: Path) -> None:
+    """Prime step_total before write_discovered_jobs emits its first log line."""
+    try:
+        data = json.loads(qualified_file.read_text())
+        total = len(data) if isinstance(data, list) else 0
+    except Exception:
+        total = 0
+    _set_discovery_write_progress(
+        step_done=0,
+        step_total=total,
+        detail=f"{total} listings to tag" if total else "processing listings…",
+    )
 
 
 def _set_discovery_phase(phase: str, error: str | None = None, *, label: str | None = None) -> None:
@@ -2560,6 +2607,7 @@ def _parse_discovery_log_line(line: str, mode: str | None) -> None:
                         else:
                             src["detail"] = f"{src['count']} listings"
                         break
+            _enrich_discovery_progress_from_sources_unlocked()
         return
     if mode == "india":
         m = _INDIA_GOT_RE.search(line)
@@ -2603,23 +2651,56 @@ def _parse_discovery_log_line(line: str, mode: str | None) -> None:
             _set_source_fields("builtin", status="collecting", count=n, detail=f"{n} listings")
         return
     if mode == "write":
+        m = _WRITE_PREPARING_RE.search(line)
+        if m:
+            n = int(m.group(1))
+            _set_discovery_write_progress(
+                step_done=0,
+                step_total=n,
+                detail=f"preparing {n} listings…",
+            )
+            return
+        m = _WRITE_RICH_PROGRESS_RE.search(line)
+        if m:
+            done, total = int(m.group(1)), int(m.group(2))
+            kwargs: dict = {"step_done": done, "step_total": total}
+            if m.group(3) is not None:
+                kwargs["added"] = int(m.group(3))
+            if m.group(4) is not None:
+                kwargs["pruned"] = int(m.group(4))
+            if m.group(5) is not None:
+                kwargs["skipped"] = int(m.group(5))
+            left = max(0, total - done)
+            kwargs["detail"] = f"{left} left"
+            _set_discovery_write_progress(**kwargs)
+            return
         m = _WRITE_PROGRESS_RE.search(line)
         if m:
             done, total = int(m.group(1)), int(m.group(2))
-            _merge_discovery_progress(step_done=done, step_total=total)
+            _set_discovery_write_progress(
+                step_done=done,
+                step_total=total,
+                detail=f"{max(0, total - done)} left",
+            )
             return
         m = _WRITE_ADDED_RE.search(line)
         if m:
-            _merge_discovery_progress(added=int(m.group(1)))
+            _set_discovery_write_progress(added=int(m.group(1)))
             return
         m = _WRITE_TOMBSTONE_RE.search(line)
         if m:
             reason, n = m.group(1), int(m.group(2))
-            _merge_discovery_progress(pruned=n, by_reason={reason: n})
+            with _discovery_lock:
+                prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+                prog["pruned"] = int(prog.get("pruned") or 0) + n
+                reasons = prog.setdefault("by_reason", {})
+                reasons[str(reason)] = int(reasons.get(str(reason), 0)) + n
             return
         m = _WRITE_SKIPPED_RE.search(line)
         if m:
-            _merge_discovery_progress(skipped=int(m.group(2)))
+            with _discovery_lock:
+                prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+                prog["skipped"] = int(prog.get("skipped") or 0) + int(m.group(2))
             return
         return
     if mode == "dedup":
@@ -2899,6 +2980,7 @@ def _incremental_merge_listing(listing_path: Path, today: str, skip_file: Path,
         return False
     # write_discovered stamps tags + discovery prune tombstones.
     _set_discovery_phase("tagging")
+    _seed_tagging_progress(qualified_file)
     write_exit, write_log = _run_subprocess_step(
         [PYTHON_BIN, "-u", str(ROOT / "scripts" / "write_discovered_jobs.py"),
          str(qualified_file), "--skip-companies", str(skip_file)],
@@ -2976,9 +3058,11 @@ def _run_discovery_apply_resolve() -> dict | None:
             abort_cb=_discovery_abort_requested,
         )
         if summary:
+            errors = summary.get("errors") or []
             _merge_discovery_progress(
                 resolve_considered=int(summary.get("considered") or 0),
                 resolve_upgraded=len(summary.get("upgraded") or []),
+                resolve_failed=len(errors) if isinstance(errors, list) else 0,
                 resolve_done=int(summary.get("considered") or 0),
                 resolve_total=int(summary.get("considered") or 0),
             )
@@ -10062,6 +10146,7 @@ def _run_closed_posting_liveness_once(*, limit: int | None = None) -> int:
         summary = sweep_closed_postings(
             write=True,
             limit=CLOSED_POSTING_PRUNE_LIMIT if limit is None else limit,
+            batches=CLOSED_POSTING_PRUNE_BATCHES,
             concurrency=CLOSED_POSTING_PRUNE_CONCURRENCY,
             timeout_s=CLOSED_POSTING_PRUNE_TIMEOUT_S,
         )
