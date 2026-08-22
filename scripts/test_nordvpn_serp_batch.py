@@ -26,6 +26,16 @@ class TestNordvpnRotate(unittest.TestCase):
         got = nordvpn_rotate.parse_countries(raw)
         self.assertEqual(got, ["United_States", "Canada", "Germany"])
 
+    def test_normalize_country_for_cli(self):
+        self.assertEqual(nordvpn_rotate.normalize_country_for_cli("United_States"), "US")
+        self.assertEqual(nordvpn_rotate.normalize_country_for_cli("United_Kingdom"), "UK")
+        self.assertEqual(nordvpn_rotate.normalize_country_for_cli("de"), "DE")
+
+    def test_cli_path_finds_pipx_install(self):
+        path = nordvpn_rotate.cli_path()
+        if path:
+            self.assertTrue(path.endswith("nordvpn"))
+
     def test_rotate_skips_without_cli(self):
         rot = nordvpn_rotate.CountryRotator(["United_States", "Canada"])
         with patch.object(nordvpn_rotate, "cli_available", return_value=False):

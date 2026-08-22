@@ -396,7 +396,7 @@ Re-resolve **deleted / unresolved_apply_url** jobs via rotating public SERP
 
 **Nord + Google smart rotation** (`--nordvpn` or `NORDVPN_SERP=1`):
 
-- Requires local Mac **NordVPN app logged in** + `nordvpn` CLI on PATH
+- Requires **NordVPN CLI on PATH** (macOS has no official CLI — see install below)
 - Adds **Google CSE** (when `web_keys.json` keys exist) then **Google HTML**
   (batch-only exception to discovery’s no-google-html policy)
 - On block/CAPTCHA/rate-limit/empty SERP: rotate NordVPN country → retry same
@@ -408,8 +408,32 @@ Re-resolve **deleted / unresolved_apply_url** jobs via rotating public SERP
   last VPN country). Rotations logged to `logs/nordvpn_rotate.log`
 - **Never** solves CAPTCHA; **never** routes LinkedIn HTTP / `li_at` through VPN
 
+#### macOS NordVPN CLI install (one-time)
+
+NordVPN.app (App Store / `.pkg`) does **not** ship a terminal `nordvpn` binary.
+Use the maintained WireGuard CLI wrapper:
+
+```bash
+brew install wireguard-tools pipx
+pipx install "git+https://github.com/doublej/nordvpn-cli-macos.git"
+# ~/.local/bin/nordvpn — scripts also check NORDVPN_CLI override
+nordvpn login          # browser OAuth once (separate from NordVPN.app session)
+sudo -v                # cache sudo before batch — wg-quick needs it non-interactively
+nordvpn connect US     # smoke test
+nordvpn status
+nordvpn disconnect
+```
+
+`scripts/nordvpn_rotate.py` maps Linux-style country names (`United_States`) to
+ISO codes (`US`) for this CLI. Override binary path: `NORDVPN_CLI=/path/to/nordvpn`.
+
+**Manual steps if batch connect fails:** run `nordvpn login` in Terminal; run
+`sudo -v` before starting batch (sudo password for `wg-quick up nordvpn`).
+NordVPN.app can stay installed/logged in — the CLI uses its own Keychain token.
+
 | Env var | Default | Purpose |
 |---------|---------|---------|
+| `NORDVPN_CLI` | (auto) | Explicit path to `nordvpn` binary |
 | `NORDVPN_SERP` | off | Set `1` to enable (or pass `--nordvpn`) |
 | `NORDVPN_ENABLED` | `1` | Global kill switch — `0` disables all VPN ops |
 | `NORDVPN_COUNTRIES` | US,CA,DE,NL,UK | Comma Nord country names for rotation |

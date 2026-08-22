@@ -24,6 +24,42 @@ DEFAULT_COUNTRIES = (
     "United_States,Canada,Germany,Netherlands,United_Kingdom"
 )
 
+# Official Linux NordVPN CLI uses underscored names; macOS WireGuard CLI uses ISO codes.
+_COUNTRY_ALIASES: dict[str, str] = {
+    "united_states": "US",
+    "canada": "CA",
+    "germany": "DE",
+    "netherlands": "NL",
+    "united_kingdom": "UK",
+    "france": "FR",
+    "spain": "ES",
+    "italy": "IT",
+    "sweden": "SE",
+    "norway": "NO",
+    "finland": "FI",
+    "denmark": "DK",
+    "switzerland": "CH",
+    "austria": "AT",
+    "belgium": "BE",
+    "ireland": "IE",
+    "poland": "PL",
+    "czech_republic": "CZ",
+    "romania": "RO",
+    "japan": "JP",
+    "singapore": "SG",
+    "australia": "AU",
+    "new_zealand": "NZ",
+    "brazil": "BR",
+    "mexico": "MX",
+    "india": "IN",
+}
+
+_CLI_CANDIDATES = (
+    Path.home() / ".local" / "bin" / "nordvpn",
+    Path("/opt/homebrew/bin/nordvpn"),
+    Path("/usr/local/bin/nordvpn"),
+)
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -57,7 +93,28 @@ def parse_countries(raw: str | None = None) -> list[str]:
     return out
 
 
+def normalize_country_for_cli(country: str) -> str:
+    """Map Nord Linux-style names (United_States) to macOS CLI codes (US)."""
+    raw = str(country or "").strip()
+    if not raw:
+        return raw
+    if len(raw) == 2 and raw.isalpha():
+        return raw.upper()
+    key = raw.lower().replace(" ", "_").replace("-", "_")
+    if key in _COUNTRY_ALIASES:
+        return _COUNTRY_ALIASES[key]
+    return raw
+
+
 def cli_path() -> str | None:
+    override = os.environ.get("NORDVPN_CLI", "").strip()
+    if override:
+        p = Path(override).expanduser()
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    for candidate in _CLI_CANDIDATES:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
     return shutil.which("nordvpn")
 
 
@@ -104,11 +161,19 @@ def status(*, log_file: Path | None = None) -> dict[str, Any]:
 
     raw = (proc.stdout or "") + (proc.stderr or "")
     blob = raw.lower()
-    connected = "status: connected" in blob or "you are connected" in blob
+    first_line = raw.splitlines()[0].strip().lower() if raw.splitlines() else ""
+    connected = (
+        "status: connected" in blob
+        or "you are connected" in blob
+        or first_line == "connected"
+    )
     country = None
     for line in raw.splitlines():
         low = line.lower().strip()
         if low.startswith("country:") or low.startswith("current server:"):
+            country = line.split(":", 1)[-1].strip() or None
+            break
+        if low.startswith("server:"):
             country = line.split(":", 1)[-1].strip() or None
             break
         if low.startswith("hostname:") and "#" in line:
@@ -118,6 +183,14 @@ def status(*, log_file: Path | None = None) -> dict[str, Any]:
                 tail = tail[:-1].strip()
             if tail:
                 country = tail
+        # macOS WireGuard CLI: " IP: 1.2.3.4 (City, US)"
+        if " ip:" in low or low.startswith("ip:"):
+            if "(" in line and ")" in line:
+                loc = line.rsplit("(", 1)[-1].rsplit(")", 1)[0].strip()
+                if "," in loc:
+                    country = loc.rsplit(",", 1)[-1].strip() or country
+                elif loc:
+                    country = loc
     return {
         "enabled": True,
         "connected": connected,
@@ -139,7 +212,7 @@ def connect_country(
     if not cli_available():
         _log("connect failed: nordvpn CLI not installed", log_file=log_file)
         return False
-    c = str(country or "").strip()
+    c = normalize_country_for_cli(str(country or "").strip())
     if not c:
         return False
     try:
