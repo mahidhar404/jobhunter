@@ -469,6 +469,10 @@ def playbook_preamble() -> str:
 
 _lock = threading.Lock()
 _running_procs: dict[str, subprocess.Popen] = {}
+# _running_procs is mutated by fill/discovery threads while status/reconcile
+# paths iterate it — every touchpoint takes this small dedicated lock and
+# iterates only a snapshot.
+_running_procs_lock = threading.Lock()
 # Last job-list metadata keyed by session key. /api/status uses this in-memory
 # snapshot instead of reparsing the multi-megabyte jobs.json on every poll.
 _runtime_job_snapshots: dict[str, dict] = {}
@@ -779,7 +783,9 @@ def _session_running_local(session_key: str) -> bool:
         with _discovery_lock:
             if _discovery_state["running"]:
                 return True
-    if any(k == session_key and p.poll() is None for k, p in _running_procs.items()):
+    with _running_procs_lock:
+        procs_snapshot = list(_running_procs.items())
+    if any(k == session_key and p.poll() is None for k, p in procs_snapshot):
         return True
     try:
         return agent_runner.is_turn_active(session_key)
@@ -800,7 +806,8 @@ def _prewarm_openclaw_browser_async() -> None:
 
 
 def _running_session_keys() -> set[str]:
-    local_keys = {k for k, p in _running_procs.items() if p.poll() is None}
+    with _running_procs_lock:
+        local_keys = {k for k, p in _running_procs.items() if p.poll() is None}
     gateway_keys = gateway_running_session_keys()
     return local_keys | gateway_keys
 
@@ -1919,12 +1926,15 @@ def _kill_all_tracked_child_procs(*, preserve_fill_procs: bool = False) -> None:
     discovery scrapes. Entries are detached from this server (dict cleared).
     """
     if preserve_fill_procs:
-        _running_procs.clear()
+        with _running_procs_lock:
+            _running_procs.clear()
         _kill_all_discovery_procs()
         return
-    # _running_procs is mutated without _lock elsewhere; snapshot then clear.
-    procs = [p for p in list(_running_procs.values()) if p is not None]
-    _running_procs.clear()
+    # _running_procs is mutated from several threads; snapshot under its own
+    # lock, then clear, then kill outside the lock.
+    with _running_procs_lock:
+        procs = [p for p in list(_running_procs.values()) if p is not None]
+        _running_procs.clear()
     for proc in procs:
         _kill_process_tree(proc)
     _kill_all_discovery_procs()
@@ -2126,7 +2136,27 @@ def _fill_hold_browser_active() -> bool:
     run_fill_visible / hybrid_fill / real_job_test, or any Playwright fill
     Chrome-for-Testing main (excludes dashboard UI + OpenClaw PartyRock —
     CHR3-004). PartyRock-alone is never a fill hold.
+
+    Verdict is memoized process-wide for a few seconds: jobs_list.py calls
+    this before its cache-hit check, and each uncached call forks up to five
+    pgrep subprocesses, so bursts of callers must not fork repeatedly.
     """
+    global _fill_hold_memo_verdict, _fill_hold_memo_at
+    now = time.monotonic()
+    if _fill_hold_memo_at is not None and (now - _fill_hold_memo_at) < _FILL_HOLD_MEMO_S:
+        return _fill_hold_memo_verdict
+    verdict = _fill_hold_browser_active_uncached()
+    _fill_hold_memo_verdict = verdict
+    _fill_hold_memo_at = now
+    return verdict
+
+
+_FILL_HOLD_MEMO_S = 3.0
+_fill_hold_memo_verdict = False
+_fill_hold_memo_at: float | None = None
+
+
+def _fill_hold_browser_active_uncached() -> bool:
     try:
         from captcha_pause import captcha_waiting_marker_active
 
@@ -2783,7 +2813,8 @@ def _run_subprocess_step(cmd: list[str], log_name: str, timeout_s: int,
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
-    _running_procs[track_key] = proc
+    with _running_procs_lock:
+        _running_procs[track_key] = proc
     if allow_abort:
         _register_discovery_proc(track_key, proc)
         with _discovery_lock:
@@ -2828,7 +2859,8 @@ def _run_subprocess_step(cmd: list[str], log_name: str, timeout_s: int,
                 continue
         _consume_tail_lines()
     finally:
-        _running_procs.pop(track_key, None)
+        with _running_procs_lock:
+            _running_procs.pop(track_key, None)
         if allow_abort:
             _unregister_discovery_proc(track_key, proc)
             with _discovery_lock:
@@ -3474,7 +3506,11 @@ def runtime_status() -> dict:
     """Dashboard status bar payload: discovery phase + what's actively
     running. Deliberately excludes profile/PII — ids, company, title,
     status only."""
-    local_keys = {k for k, p in _running_procs.items() if p.poll() is None}
+    local_keys: set[str] = set()
+    with _running_procs_lock:
+        for k, p in _running_procs.items():
+            if p.poll() is None:
+                local_keys.add(k)
     try:
         turn_keys = agent_runner.active_turn_keys()
     except Exception as e:
@@ -3561,7 +3597,9 @@ def read_jobs() -> dict:
         fcntl.flock(lockfile, fcntl.LOCK_SH)
         try:
             try:
-                return _parse_jobs_payload(JOBS_FILE.read_text(encoding="utf-8"))
+                data = _parse_jobs_payload(JOBS_FILE.read_text(encoding="utf-8"))
+                _remember_read_jobs_snapshot(data)
+                return data
             except json.JSONDecodeError as e:
                 print(f"warn: jobs.json corrupt ({e})")
         finally:
@@ -3577,6 +3615,50 @@ def read_jobs() -> dict:
         print(f"warn: could not quarantine corrupt jobs.json: {e}")
     print("warn: jobs.json unreadable — using empty job list")
     return {"jobs": []}
+
+
+# mtime-gated snapshot of the last parsed jobs.json, for hot read-only pollers
+# (fill supervisor loop, hard-abort checks). The dedicated lock only protects
+# the (mtime, data) pair — never held across file I/O.
+_jobs_snapshot_lock = threading.Lock()
+_jobs_snapshot: dict = {"mtime_ns": None, "data": None}
+
+
+def _remember_read_jobs_snapshot(data: dict) -> None:
+    try:
+        mtime_ns = JOBS_FILE.stat().st_mtime_ns
+    except OSError:
+        return
+    with _jobs_snapshot_lock:
+        _jobs_snapshot["mtime_ns"] = mtime_ns
+        _jobs_snapshot["data"] = data
+
+
+def read_jobs_cached() -> dict:
+    """Return the last parsed jobs.json without re-reading when unchanged.
+
+    Falls back to a plain ``read_jobs()`` when the mtime changed (or the
+    stat fails / nothing is cached yet), so abort/hold decisions still see
+    fresh status within one loop tick. Writers bump the file mtime via
+    atomic replace, so no explicit invalidation hook is needed.
+    """
+    try:
+        mtime_ns = JOBS_FILE.stat().st_mtime_ns
+    except OSError:
+        mtime_ns = None
+    if mtime_ns is not None:
+        with _jobs_snapshot_lock:
+            cached_data = _jobs_snapshot["data"]
+            if (
+                cached_data is not None
+                and _jobs_snapshot["mtime_ns"] == mtime_ns
+            ):
+                return cached_data
+    data = read_jobs()
+    # read_jobs already recorded the snapshot on success; record here too so
+    # callers that patch JOBS_FILE mid-test still converge on one cache.
+    _remember_read_jobs_snapshot(data)
+    return data
 
 
 # Truncation note written by write_discovered_jobs.trim_description / manual add.
@@ -4448,7 +4530,7 @@ def _job_fill_hard_aborted(job_id: str) -> bool:
     and/or terminal status; handoff checkpoints use full ``_job_fill_aborted``.
     """
     with _lock:
-        data = read_jobs()
+        data = read_jobs_cached()
         job = next((j for j in data.get("jobs") or [] if j.get("id") == job_id), None)
         if job is None:
             return True
@@ -4943,7 +5025,8 @@ def _run_fill_subprocess_streaming(
             bufsize=1,
             start_new_session=True,  # own pgid → shutdown can kill Chrome-for-Testing tree
         )
-        _running_procs[session_key] = proc
+        with _running_procs_lock:
+            _running_procs[session_key] = proc
 
         def _reader() -> None:
             assert proc.stdout is not None
@@ -4986,7 +5069,7 @@ def _run_fill_subprocess_streaming(
                 remaining = deadline - time.monotonic()
                 # Suspend kill-deadline once hold, Ready, OR Pause (indefinite review).
                 with _lock:
-                    data = read_jobs()
+                    data = read_jobs_cached()
                     job = next(
                         (j for j in data.get("jobs") or [] if j.get("id") == job_id),
                         None,
@@ -5013,7 +5096,8 @@ def _run_fill_subprocess_streaming(
                             exit_code = -1
                         break
         finally:
-            _running_procs.pop(session_key, None)
+            with _running_procs_lock:
+                _running_procs.pop(session_key, None)
             reader.join(timeout=5)
             # Drain any last bytes if reader exited early
             if proc.stdout and not proc.stdout.closed:
@@ -7349,6 +7433,7 @@ def notify_stuck_jobs_loop() -> None:
     ones that happen to go through _handle_answer/_handle_start. Seeds
     "already notified" from whatever's already stuck at startup so a server
     restart doesn't re-fire notifications for old, already-seen blockers."""
+    _notify_last_mtime: int | None = None
     try:
         data = read_jobs()
         for job in data.get("jobs", []):
@@ -7359,7 +7444,16 @@ def notify_stuck_jobs_loop() -> None:
     while True:
         time.sleep(NOTIFY_INTERVAL_S)
         try:
+            # Reparsing the multi-MB jobs.json every 5s is wasteful when
+            # nothing wrote it; skip the pass entirely on an unchanged mtime.
+            try:
+                mtime_ns = JOBS_FILE.stat().st_mtime_ns
+            except OSError:
+                mtime_ns = None
+            if mtime_ns is not None and mtime_ns == _notify_last_mtime:
+                continue
             data = read_jobs()
+            _notify_last_mtime = mtime_ns
             still_stuck_ids = set()
             for job in data.get("jobs", []):
                 if job.get("status") not in NOTIFY_STATUSES:
@@ -7402,7 +7496,8 @@ def _force_stuck_orphaned_in_progress(*, ignore_age: bool = False) -> list[str]:
                 if job.get("status") in FILL_ABORT_STATUSES:
                     continue
                 session_key = job.get("session_key")
-                proc = _running_procs.get(session_key) if session_key else None
+                with _running_procs_lock:
+                    proc = _running_procs.get(session_key) if session_key else None
                 if proc is not None and proc.poll() is None:
                     continue
                 if not ignore_age:
@@ -7481,7 +7576,8 @@ def reconcile_loop():
                     if job.get("status") not in IN_PROGRESS_STATUSES:
                         continue
                     session_key = job.get("session_key")
-                    proc = _running_procs.get(session_key)
+                    with _running_procs_lock:
+                        proc = _running_procs.get(session_key)
                     if proc and proc.poll() is None:
                         continue  # genuinely still running (tracked subprocess)
                     # Agent turns run in-process (no Popen); the runner's
@@ -7817,6 +7913,22 @@ def migrate_triage_holding_pen_once() -> dict:
     return counts
 
 
+# Same-origin UI is served from this loopback port; anything else presenting a
+# cross-origin browser Origin on /api/* gets 403. Requests with no Origin
+# header (curl/CLI/same-origin GET navigations) are always allowed.
+DASHBOARD_ALLOWED_ORIGINS = (
+    "http://127.0.0.1:8787",
+    "http://localhost:8787",
+)
+
+
+def _origin_allowed(origin: str | None) -> bool:
+    """Allow no-Origin requests + the dashboard's own loopback origins."""
+    if not origin:
+        return True
+    return origin.strip().rstrip("/") in DASHBOARD_ALLOWED_ORIGINS
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -7827,12 +7939,15 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in parsed.path.split("/") if p]
         # Match GET /api/jobs so probes do not 404 while the list endpoint works.
         if parts == ["api", "jobs"]:
+            hdrs = getattr(self, "headers", None)
+            if hdrs is not None and not _origin_allowed(hdrs.get("Origin")):
+                self._send_json({"error": "origin not allowed"}, 403)
+                return
             body, etag = _cached_jobs_list_response()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("ETag", etag)
-            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             return
         if not parts:
@@ -7859,13 +7974,24 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Expires", "0")
         self.end_headers()
 
+    def _reject_if_origin_blocked(self) -> bool:
+        """Return True after sending 403 when Origin is not allowed."""
+        hdrs = getattr(self, "headers", None)
+        if hdrs is not None and not _origin_allowed(hdrs.get("Origin")):
+            self._send_json({"error": "origin not allowed"}, 403)
+            return True
+        return False
+
     def _send_json(self, obj=None, status=200, *, headers=None, body_bytes=None):
         body = body_bytes if body_bytes is not None else json.dumps(obj).encode()
+        hdrs = getattr(self, "headers", None)
+        if hdrs is not None and not _origin_allowed(hdrs.get("Origin")):
+            body = json.dumps({"error": "origin not allowed"}).encode()
+            status = 403
         self.send_response(status)
         if status != 304:
             self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.end_headers()
@@ -8182,6 +8308,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(body, code)
             return
         if parts == ["api", "shutdown"]:
+            if self._reject_if_origin_blocked():
+                return
             body, code = request_ui_shutdown(
                 str(payload.get("client_id") or "") or None,
                 force=bool(payload.get("force")),
@@ -8189,6 +8317,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(body, code)
             return
         if parts == ["api", "restart"]:
+            if self._reject_if_origin_blocked():
+                return
             body, code = request_ui_restart(
                 str(payload.get("client_id") or "") or None,
             )
@@ -8197,6 +8327,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[0:2] == ["api", "jobs"]:
             route = self._JOB_ACTION_POST.get(parts[3])
             if route is not None:
+                if parts[3] == "start" and self._reject_if_origin_blocked():
+                    return
                 method_name, takes_payload = route
                 handler = getattr(self, method_name)
                 if takes_payload:
@@ -8267,7 +8399,8 @@ class Handler(BaseHTTPRequestHandler):
                             status_detail="Deleted by user from dashboard.",
                         )
             # Kill any in-flight fill/tailor so it cannot undelete at fill-end.
-            proc = _running_procs.get(session_key) if session_key else None
+            with _running_procs_lock:
+                proc = _running_procs.get(session_key) if session_key else None
             _kill_process_tree(proc)
             if session_key:
                 abort_gateway_session(session_key)
@@ -8350,7 +8483,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             status = job.get("status")
             session_key = job.get("session_key")
-            proc = _running_procs.get(session_key) if session_key else None
+            with _running_procs_lock:
+                proc = _running_procs.get(session_key) if session_key else None
             proc_alive = proc is not None and proc.poll() is None
             # UI offers Cancel for in-progress, stuck/CAPTCHA, resume_ready, and Ready.
             cancellable = (
@@ -8371,7 +8505,8 @@ class Handler(BaseHTTPRequestHandler):
             parked_gen = _bump_job_fill_gen_locked(job)
             _park_job_after_cancel(job, origin_status=origin_status)
             resume_kept = bool(job.get("resume_path"))
-        proc = _running_procs.get(session_key) if session_key else None
+        with _running_procs_lock:
+            proc = _running_procs.get(session_key) if session_key else None
         _kill_process_tree(proc)
         if session_key:
             abort_gateway_session(session_key)
@@ -8513,7 +8648,8 @@ class Handler(BaseHTTPRequestHandler):
                 removed_snap = dict(job)
 
         if session_key:
-            proc = _running_procs.get(session_key)
+            with _running_procs_lock:
+                proc = _running_procs.get(session_key)
             _kill_process_tree(proc)
             abort_gateway_session(session_key)
         try:
@@ -8625,7 +8761,8 @@ class Handler(BaseHTTPRequestHandler):
             company, role = job.get("company"), job.get("title")
         # DASH2-006: kill in-flight fill/tailor like Cancel/Delete so Chromium
         # does not keep running after status is already applied.
-        proc = _running_procs.get(session_key) if session_key else None
+        with _running_procs_lock:
+            proc = _running_procs.get(session_key) if session_key else None
         _kill_process_tree(proc)
         if session_key:
             abort_gateway_session(session_key)

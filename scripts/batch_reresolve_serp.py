@@ -6,11 +6,6 @@ Per job (sequential, workers=1):
   2. ``resolve_job`` with rotating HTML backends (Brave HTML → Bing → DDG)
      — no Google browser SERP, no LinkedIn session/CDP
 
-Opt-in NordVPN + Google (manual batch CLI only — not discovery default):
-  ``--nordvpn`` or ``NORDVPN_SERP=1`` enables Google CSE/HTML in rotation,
-  NordVPN country switches on block/CAPTCHA/rate-limit, and Google cooldown
-  circuit breaker. Never solves CAPTCHA; never routes LinkedIn through VPN.
-
 State: logs/batch_reresolve_serp_state.json
 Per-batch: logs/batch_reresolve_serp_batch{N}.json
 
@@ -19,7 +14,6 @@ Usage:
   .venv/bin/python3 scripts/batch_reresolve_serp.py --write --batch-size 20
   .venv/bin/python3 scripts/batch_reresolve_serp.py --write --reset-state
   .venv/bin/python3 scripts/batch_reresolve_serp.py --write --allow-cse
-  NORDVPN_SERP=1 .venv/bin/python3 scripts/batch_reresolve_serp.py --write --nordvpn
 """
 from __future__ import annotations
 
@@ -36,8 +30,6 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import nordvpn_rotate  # noqa: E402
-import serp_batch_smart  # noqa: E402
 from resolve_apply_urls import (  # noqa: E402
     DEFAULT_DELAY_S,
     UNRESOLVED_APPLY_URL_REASON,
@@ -69,17 +61,6 @@ DEFAULT_JOB_DELAY_S = DEFAULT_DELAY_S
 HTML_BACKEND_NAMES = frozenset({"brave_html", "bing", "duckduckgo"})
 
 
-def nordvpn_serp_enabled(*, flag: bool | None = None) -> bool:
-    if flag is not None:
-        return bool(flag)
-    return os.environ.get("NORDVPN_SERP", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-
-
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -104,13 +85,10 @@ def load_state(path: Path) -> dict:
                 "html_only": True,
                 "job_delay_s": DEFAULT_JOB_DELAY_S,
                 "skip_cheap_pass": False,
-                "nordvpn_serp": False,
             },
             "google_cooldown_until": None,
             "google_consecutive_blocks": 0,
             "backend_block_counts": {},
-            "last_vpn_country": None,
-            "vpn_rotation_idx": 0,
             "started_at": now_iso(),
         }
     try:
@@ -128,14 +106,11 @@ def load_state(path: Path) -> dict:
             "html_only": True,
             "job_delay_s": DEFAULT_JOB_DELAY_S,
             "skip_cheap_pass": False,
-            "nordvpn_serp": False,
         },
     )
     data.setdefault("google_cooldown_until", None)
     data.setdefault("google_consecutive_blocks", 0)
     data.setdefault("backend_block_counts", {})
-    data.setdefault("last_vpn_country", None)
-    data.setdefault("vpn_rotation_idx", 0)
     return data
 
 
@@ -145,19 +120,8 @@ def save_state(path: Path, state: dict) -> None:
     path.write_text(json.dumps(state, indent=2, sort_keys=True))
 
 
-def _backend_order(
-    *,
-    html_only: bool,
-    nordvpn_serp: bool = False,
-    state: dict | None = None,
-) -> list[str]:
+def _backend_order(*, html_only: bool) -> list[str]:
     """Return backend names in rotation order."""
-    if nordvpn_serp:
-        return serp_batch_smart.smart_backend_order(
-            html_only=html_only,
-            include_google=True,
-            state=state or {},
-        )
     names = [b["name"] for b in available_search_backends(include_ddg=True)]
     if html_only or _CSE_QUOTA_EXHAUSTED:
         names = [n for n in names if n not in ("google_cse", "brave", "jsearch")]
@@ -233,10 +197,6 @@ def resolve_one_deleted(
     html_only: bool,
     skip_cheap: bool,
     job_delay_s: float,
-    nordvpn_serp: bool = False,
-    state: dict | None = None,
-    rotator: nordvpn_rotate.CountryRotator | None = None,
-    on_state_change: Any | None = None,
 ) -> dict[str, Any]:
     """Resolve a single deleted job; restore on high confidence when write=True."""
     jid = str(job.get("id") or "")
@@ -283,17 +243,7 @@ def resolve_one_deleted(
     snap["status"] = "discovered"
     snap.pop("deleted_reason", None)
     meta: dict[str, Any] = {}
-    if nordvpn_serp:
-        search_fn = serp_batch_smart.make_smart_rotating_search(
-            html_only=html_only,
-            include_google=True,
-            state=state or {},
-            rotator=rotator,
-            meta=meta,
-            on_state_change=on_state_change,
-        )
-    else:
-        search_fn = make_rotating_search(html_only=html_only, meta=meta)
+    search_fn = make_rotating_search(html_only=html_only, meta=meta)
     try:
         result = resolve_job(
             snap,
@@ -319,7 +269,6 @@ def resolve_one_deleted(
             "backend": meta.get("winning_backend") or meta.get("last_backend"),
             "backends_tried": meta.get("backends_tried") or [],
             "blocks": meta.get("blocks") or [],
-            "vpn_rotations": meta.get("vpn_rotations") or [],
         }
     )
 
@@ -401,12 +350,6 @@ def run_one_batch(state: dict, *, write: bool, batch_size: int) -> dict | None:
     html_only = bool(cfg.get("html_only", True))
     job_delay_s = float(cfg.get("job_delay_s") or DEFAULT_JOB_DELAY_S)
     skip_cheap = bool(cfg.get("skip_cheap_pass"))
-    nordvpn_serp = bool(cfg.get("nordvpn_serp"))
-    rotator: nordvpn_rotate.CountryRotator | None = None
-    if nordvpn_serp and nordvpn_rotate.rotation_mode() == "cli_rotate":
-        rotator = nordvpn_rotate.CountryRotator(
-            start_index=int(state.get("vpn_rotation_idx") or 0),
-        )
 
     def _persist_state() -> None:
         save_state(STATE_FILE, state)
@@ -444,10 +387,6 @@ def run_one_batch(state: dict, *, write: bool, batch_size: int) -> dict | None:
             html_only=html_only,
             skip_cheap=skip_cheap,
             job_delay_s=job_delay_s,
-            nordvpn_serp=nordvpn_serp,
-            state=state,
-            rotator=rotator,
-            on_state_change=_persist_state,
         )
         per_job.append(row)
         if row.get("restored"):
@@ -480,15 +419,8 @@ def run_one_batch(state: dict, *, write: bool, batch_size: int) -> dict | None:
             "html_only": html_only,
             "job_delay_s": job_delay_s,
             "skip_cheap_pass": skip_cheap,
-            "nordvpn_serp": nordvpn_serp,
             "cse_quota_exhausted": bool(_CSE_QUOTA_EXHAUSTED),
-            "backend_order": _backend_order(
-                html_only=html_only,
-                nordvpn_serp=nordvpn_serp,
-                state=state,
-            ),
-            "google_in_cooldown": serp_batch_smart.google_in_cooldown(state),
-            "last_vpn_country": state.get("last_vpn_country"),
+            "backend_order": _backend_order(html_only=html_only),
         },
         "lock_errors": lock_errors[:5] or None,
         "per_job": per_job,
@@ -534,7 +466,6 @@ def run_all(
     reset_state: bool,
     html_only: bool,
     job_delay_s: float,
-    nordvpn_serp: bool = False,
 ) -> dict:
     if reset_state and STATE_FILE.is_file():
         STATE_FILE.unlink()
@@ -543,7 +474,6 @@ def run_all(
     state.setdefault("config", {})
     state["config"]["html_only"] = html_only
     state["config"]["job_delay_s"] = job_delay_s
-    state["config"]["nordvpn_serp"] = bool(nordvpn_serp)
 
     total_restored = 0
     batches_run = 0
@@ -551,27 +481,10 @@ def run_all(
     with locked_jobs_for_read() as data:
         start_remaining = count_unresolved(data.get("jobs") or [])
 
-    backends = _backend_order(
-        html_only=html_only,
-        nordvpn_serp=nordvpn_serp,
-        state=state,
-    )
-    vpn_note = ""
-    if nordvpn_serp:
-        mode = nordvpn_rotate.rotation_mode()
-        vpn_note = f" | nordvpn_mode={mode}"
-        if mode == "cli_rotate":
-            vpn_note += f" sudo_cached={nordvpn_rotate.sudo_cached()}"
-            vpn_note += f" countries={','.join(nordvpn_rotate.parse_countries())}"
-        elif mode == "manual_skip":
-            vpn_note += " (CLI rotation off — use NordVPN.app VPN before batch)"
-        elif mode == "unavailable":
-            vpn_note += " (CLI missing — Google backends only if keys exist)"
-        if serp_batch_smart.google_in_cooldown(state):
-            vpn_note += f" | google_cooldown_until={state.get('google_cooldown_until')}"
+    backends = _backend_order(html_only=html_only)
     print(
         f"start unresolved deleted: {start_remaining} | backends: {', '.join(backends)} "
-        f"| cse_exhausted={_CSE_QUOTA_EXHAUSTED} | delay={job_delay_s}s{vpn_note}",
+        f"| cse_exhausted={_CSE_QUOTA_EXHAUSTED} | delay={job_delay_s}s",
         flush=True,
     )
 
@@ -637,14 +550,6 @@ def main() -> int:
         action="store_true",
         help="Skip existing/sibling cheap pass; go straight to resolve_job",
     )
-    ap.add_argument(
-        "--nordvpn",
-        action="store_true",
-        help=(
-            "Opt-in NordVPN + Google smart rotation (also NORDVPN_SERP=1). "
-            "Manual batch only — never discovery default."
-        ),
-    )
     args = ap.parse_args()
     run_all(
         write=bool(args.write),
@@ -653,7 +558,6 @@ def main() -> int:
         reset_state=bool(args.reset_state),
         html_only=not bool(args.allow_cse),
         job_delay_s=max(0.0, float(args.delay)),
-        nordvpn_serp=nordvpn_serp_enabled(flag=bool(args.nordvpn)),
     )
     return 0
 

@@ -1105,8 +1105,26 @@ function statusPriorityIndex(status) {
 let jobs = [];
 let selectedId = null;
 let activityEvents = [];
+/** Map capped at max entries; inserting past the cap evicts the oldest entry. */
+function createLruMap(max) {
+  const limit = Math.max(1, Number(max) || 100);
+  const map = new Map();
+  const evict = () => {
+    while (map.size > limit) map.delete(map.keys().next().value);
+  };
+  return {
+    get: (k) => map.get(k),
+    set(k, v) { map.set(k, v); evict(); return map; },
+    has: (k) => map.has(k),
+    delete: (k) => map.delete(k),
+    clear: () => map.clear(),
+    get size() { return map.size; },
+    keys: () => map.keys(),
+  };
+}
+
 /** Lazy-loaded cleaned JDs: jobId -> { loading, text, error, source } */
-const jdCache = new Map();
+const jdCache = createLruMap(200);
 /** In-flight GET /description promises — dedupe click + prefetch. */
 const jdInflight = new Map();
 /** Cap idle prefetch so we never pull ~6k full JDs. */
@@ -1133,11 +1151,11 @@ let resumeLatexPanelJobId = null;
 /** Job id when the Fast copy panel below the action row is open. */
 let copyKitPanelJobId = null;
 /** jobId -> { loading, error, kit, testMode } */
-const copyKitCache = new Map();
+const copyKitCache = createLruMap(100);
 let copyKitCopiedKey = null;
 let copyKitCopiedTimer = null;
 /** Unsaved editor state survives normal dashboard poll re-renders. */
-const resumeLatexDrafts = new Map();
+const resumeLatexDrafts = createLruMap(100);
 /** Session + localStorage: treat job as having a resume (skip tailor UX only). */
 const TREAT_RESUME_STORAGE_KEY = "jobHunterTreatResumeOnFile";
 function loadTreatResumeOnFile() {
@@ -2485,9 +2503,14 @@ function escapeAttr(s) {
 }
 
 function escapeHtml(s) {
-  const d = document.createElement("div");
-  d.textContent = s == null ? "" : String(s);
-  return d.innerHTML;
+  // Quotes are escaped too: output is interpolated into double-quoted
+  // attributes (href=/value=/title=/data-*) fed with scraped data.
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 /** Private-use sentinels so prune wraps survive escapeHtml + markdown. */
@@ -2767,16 +2790,28 @@ function collectRegexMatchRanges(text, regexes, opts) {
   const yoePruneOnly = !!(opts && opts.yoePruneOnly);
   if (!s || !regexes || !regexes.length) return [];
   const ranges = [];
+  const n = s.length;
   for (const rx of regexes) {
     if (!rx || !rx.source) continue;
     const sticky = new RegExp(rx.source, `${String(rx.flags || "").replace(/[gy]/g, "")}y`);
-    for (let i = 0; i < s.length; i++) {
-      sticky.lastIndex = i;
+    const tagSoft = isYoeTagHighlightRegex(rx);
+    const pruneGate = yoePruneOnly && isYoePruneHighlightRegex(rx);
+    // One left-to-right pass per regex. Rejected matches advance one char so
+    // gate context is re-tested inside them, as the old per-char scan did.
+    let pos = 0;
+    while (pos < n) {
+      sticky.lastIndex = pos;
       const match = sticky.exec(s);
-      if (!match || !match[0]) continue;
-      if (isYoeTagHighlightRegex(rx) && yoeMatchIsSoft(s, i, i + match[0].length)) continue;
-      if (yoePruneOnly && isYoePruneHighlightRegex(rx) && !yoePruneMatchOk(match)) continue;
-      ranges.push([i, i + match[0].length]);
+      if (!match || !match[0]) { pos += 1; continue; }
+      const start = match.index;
+      const end = start + match[0].length;
+      if ((tagSoft && yoeMatchIsSoft(s, start, end))
+        || (pruneGate && !yoePruneMatchOk(match))) {
+        pos += 1;
+        continue;
+      }
+      ranges.push([start, end]);
+      pos = end;
     }
   }
   return mergePruneMatchRanges(ranges);
@@ -4096,6 +4131,24 @@ function isAggregatorHost(url) {
   }
 }
 
+/** Only http(s) URLs may become anchors — scraped data can carry javascript:/data:. */
+function isSafeHref(u) {
+  try {
+    return /^https?:$/.test(new URL(String(u), "https://blank.invalid").protocol);
+  } catch (_) {
+    return false;
+  }
+}
+
+/** Anchor for a scraped URL; unsafe schemes (javascript:, data:) render as plain text. */
+function safeExternalAnchor(url, labelHtml, attrs) {
+  const href = String(url || "");
+  if (!isSafeHref(href)) {
+    return `<span class="cell-muted">${labelHtml}</span>`;
+  }
+  return `<a href="${escapeHtml(href)}"${attrs ? ` ${attrs}` : ""} target="_blank" rel="noopener">${labelHtml}</a>`;
+}
+
 function isEasyApplyJob(job) {
   if (!job) return false;
   if (job.easy_apply === true) return true;
@@ -4483,7 +4536,7 @@ function jdCopyButtonHtml(job) {
   return `<button type="button" class="jd-copy-btn${copied ? " copied" : ""}"
     id="jd-copy-btn"
     title="${escapeAttr(label)}" aria-label="${escapeAttr(label)}"
-    onclick="event.stopPropagation(); copyJobDescription('${jsStringEscape(job.id)}')">
+    onclick="event.stopPropagation(); copyJobDescription('${escapeAttr(jsStringEscape(job.id))}')">
     ${copied ? JD_COPIED_ICON_SVG : JD_COPY_ICON_SVG}
   </button>`;
 }
@@ -4494,7 +4547,7 @@ function jdEditButtonHtml(job) {
   return `<button type="button" class="jd-edit-btn${open ? " open" : ""}"
     id="jd-edit-btn"
     title="Edit job description" aria-label="Edit job description"
-    onclick="event.stopPropagation(); openJdEditor('${jsStringEscape(job.id)}')">
+    onclick="event.stopPropagation(); openJdEditor('${escapeAttr(jsStringEscape(job.id))}')">
     ${APPLY_URL_EDIT_ICON_SVG}
   </button>`;
 }
@@ -4851,7 +4904,7 @@ function idMetaHtml(job, appHref) {
       ? `${appHref} — company ATS apply link not resolved yet (LinkedIn/aggregator)`
       : appHref;
     const hostCls = unresolved ? "meta-host unresolved" : "meta-host";
-    hostHtml = `<span class="apply-url-host"><a class="${hostCls}" href="${escapeHtml(appHref)}" target="_blank" rel="noopener" title="${escapeHtml(hostTitle)}">${escapeHtml(host)}</a>${applyUrlEditBtnHtml(job.id, "Edit apply link")}</span>`;
+    hostHtml = `<span class="apply-url-host">${safeExternalAnchor(appHref, `${escapeHtml(host)}`, `class="${hostCls}" title="${escapeHtml(hostTitle)}"`)}${applyUrlEditBtnHtml(job.id, "Edit apply link")}</span>`;
     if (unresolved && job.id) {
       hostHtml += ` <button type="button" class="linkish resolve-apply-btn"
         title="Resolve company ATS apply URL (LinkedIn profile redirect when signed in; never submits, never CAPTCHA)"
@@ -4898,7 +4951,7 @@ function dossierSourceChipsHtml(job) {
   return `<div class="source-chips">
     <span class="chip-label">Sources</span>
     ${chips.map(c => c.url
-      ? `<a class="source-chip" href="${escapeHtml(c.url)}" target="_blank" rel="noopener" title="${escapeHtml(c.url)}">${escapeHtml(c.label)}</a>`
+      ? safeExternalAnchor(c.url, `${escapeHtml(c.label)}`, `class="source-chip" title="${escapeHtml(c.url)}"`)
       : `<span class="source-chip dead">${escapeHtml(c.label)}</span>`
     ).join("")}
   </div>`;
@@ -6902,7 +6955,11 @@ function trackingSortHeader(key, label) {
 
 function trackingLinkCell(url, label) {
   if (!url) return '<span class="cell-muted">—</span>';
-  return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${escapeHtml(label)}</a>`;
+  return safeExternalAnchor(
+    url,
+    escapeHtml(label),
+    'onclick="event.stopPropagation()"',
+  );
 }
 
 function appliedDateInputValue(job) {

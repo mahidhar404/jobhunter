@@ -111,6 +111,15 @@ RANK_EMPTY = 99
 
 _HTTP_URL_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
 
+# Personio boards have no per-job URL; scrape_ats mints distinct job URLs by
+# appending a "#<positionId>" fragment to the shared careers-page URL. The
+# fragment is the ONLY thing separating sibling roles, so identity/dedup
+# normalization must keep it for these hosts (stripped everywhere else).
+PERSONIO_FRAGMENT_HOST_SUFFIXES = (
+    ".jobs.personio.de",
+    ".jobs.personio.com",
+)
+
 
 def _clean_url(url) -> str:
     if url is None:
@@ -154,7 +163,10 @@ def normalize_url(url) -> str:
         norm_query = "&".join(parts)
     scheme = (p.scheme or "https").lower()
     netloc = host
-    return urlunparse((scheme, netloc, path, "", norm_query, ""))
+    # Personio sibling roles differ only by their "#<positionId>" fragment;
+    # keep it so dedup treats same-company postings as distinct jobs.
+    fragment = p.fragment or "" if host.endswith(PERSONIO_FRAGMENT_HOST_SUFFIXES) else ""
+    return urlunparse((scheme, netloc, path, "", norm_query, fragment))
 
 
 def _host(url: str) -> str:

@@ -20,9 +20,9 @@ downstream — this only controls which geographies JobSpy is queried for.
 import argparse
 import gc
 import json
+import multiprocessing
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from datetime import date, datetime
 from pathlib import Path
 
@@ -67,6 +67,12 @@ SEARCH_TERMS = [
 # a combined call was observed to hang indefinitely on Indeed while LinkedIn
 # scraping ran fine. Each call also gets its own hard timeout so one stuck
 # term/site is skipped instead of hanging the whole run.
+#
+# Each site-call runs in a child PROCESS, not a thread: jobspy calls have
+# been observed hanging past future.result(timeout=...) and threads can
+# neither be killed nor abandoned (the ThreadPoolExecutor shutdown would
+# block forever on the still-running worker, poisoning its slot for every
+# later term). terminate() reaps a hung child for real.
 SITES = ["indeed", "linkedin"]  # zip_recruiter/glassdoor dropped: reliably 403/400 without proxies
 PER_CALL_TIMEOUT_S = 90
 
@@ -110,6 +116,57 @@ def scrape_one(
     if hours_old:
         kwargs["hours_old"] = int(hours_old)
     return scrape_jobs(**kwargs)
+
+
+def _scrape_one_child(site, term, results_wanted, out_queue, *, region, hours_old):
+    """Child-process target: scrape and pass rows back as plain JSON dicts
+    (the pandas DataFrame itself must not cross the pipe)."""
+    try:
+        df = scrape_one(site, term, results_wanted, region=region, hours_old=hours_old)
+        out_queue.put({"rows": df.to_dict(orient="records")})
+    except BaseException as exc:
+        out_queue.put({"error": f"{type(exc).__name__}: {exc}"})
+
+
+_MP_CTX = multiprocessing.get_context("spawn")
+
+
+def _reap_child(proc) -> None:
+    """Hard-stop a child: terminate(), then kill() if it ignores that."""
+    proc.terminate()
+    proc.join(timeout=5)
+    if proc.is_alive():
+        proc.kill()
+        proc.join(timeout=5)
+
+
+def collect_child_result(
+    site: str, term: str, region: str, proc, q
+) -> list[dict]:
+    """Wait PER_CALL_TIMEOUT_S for the child's rows; reap + raise TimeoutError otherwise.
+
+    Threads cannot be killed or abandoned, so a hung jobspy call would wedge
+    its worker slot forever and block pool shutdown at scope exit. A child
+    PROCESS that misses the deadline gets terminated for real: memory is
+    reclaimed, later terms are never poisoned, and process exit never blocks.
+    """
+    try:
+        payload = q.get(timeout=PER_CALL_TIMEOUT_S)
+    except Exception:
+        payload = None
+    if not isinstance(payload, dict):
+        # No result within PER_CALL_TIMEOUT_S (or the child died silently).
+        _reap_child(proc)
+        raise TimeoutError(
+            f"{site}/{term} [{region}] no result after {PER_CALL_TIMEOUT_S}s"
+        )
+    # Result arrived; give the child a moment to exit, then reap it hard.
+    proc.join(timeout=10)
+    if proc.is_alive():
+        _reap_child(proc)
+    if "error" in payload:
+        raise RuntimeError(payload["error"])
+    return payload.get("rows") or []
 
 
 def main() -> None:
@@ -160,71 +217,77 @@ def main() -> None:
     seen_urls: set[str] = set()
     all_listings: list[dict] = []
     skipped_known = 0
-    # max_workers matches len(sites): both sites for one term are
-    # submitted before either is waited on, so indeed+linkedin actually
-    # run concurrently (previously max_workers=1 combined with waiting on
-    # each future immediately meant only one call was ever in flight at a
-    # time regardless of pool size - bumping the worker count alone
-    # wouldn't have changed anything). Terms themselves stay sequential -
-    # a bigger jump in concurrency risks tripping site-side rate limits
-    # this hasn't been tested against.
-    with ThreadPoolExecutor(max_workers=max(1, len(sites))) as pool:
-        for term in SEARCH_TERMS:
-            # US then India (when enabled): separate JobSpy passes, one shared
-            # in-memory list, one file write per term → no US/IN clobber.
-            for region in regions:
-                for site in sites:
-                    log(f"scraping {site}: {term} [{region}]...")
-                futures = {
-                    site: pool.submit(
-                        scrape_one, site, term, args.results_per_term,
-                        region=region, hours_old=args.hours_old,
-                    )
-                    for site in sites
-                }
-                for site, future in futures.items():
-                    call_site_start = time.monotonic()
-                    try:
-                        df = future.result(timeout=PER_CALL_TIMEOUT_S)
-                    except FutureTimeoutError:
-                        log(f"warn: {site}/{term} [{region}] timed out after {PER_CALL_TIMEOUT_S}s, skipping", err=True)
+    # Both sites for one term run concurrently (previously max_workers=1
+    # combined with waiting on each future immediately meant only one call
+    # was ever in flight at a time regardless of pool size). Terms stay
+    # sequential - a bigger jump in concurrency risks tripping site-side
+    # rate limits this hasn't been tested against. Each call is a child
+    # process with its own hard timeout, so at most len(sites) children
+    # exist at once and none can outlive PER_CALL_TIMEOUT_S.
+    for term in SEARCH_TERMS:
+        # US then India (when enabled): separate JobSpy passes, one shared
+        # in-memory list, one file write per term → no US/IN clobber.
+        for region in regions:
+            for site in sites:
+                log(f"scraping {site}: {term} [{region}]...")
+            # One child PROCESS per site; both run concurrently, terms stay
+            # sequential. A hung call is terminated at its hard deadline
+            # instead of poisoning a worker slot for every later term.
+            pending = []
+            for site in sites:
+                q = _MP_CTX.Queue()
+                proc = _MP_CTX.Process(
+                    target=_scrape_one_child,
+                    args=(site, term, args.results_per_term, q),
+                    kwargs={"region": region, "hours_old": args.hours_old},
+                    daemon=True,
+                )
+                pending.append((site, proc, q))
+            for _site, proc, _q in pending:
+                proc.start()
+            for site, proc, q in pending:
+                call_site_start = time.monotonic()
+                try:
+                    rows = collect_child_result(site, term, region, proc, q)
+                except TimeoutError:
+                    log(f"warn: {site}/{term} [{region}] timed out after {PER_CALL_TIMEOUT_S}s, skipping", err=True)
+                    continue
+                except Exception as exc:  # one site/term failing shouldn't kill the whole run
+                    log(f"warn: scrape failed for {site}/{term!r} [{region}]: {exc}", err=True)
+                    continue
+
+                added = 0
+                for row in rows:
+                    url = _cell_str(row.get("job_url"))
+                    if not url or url in seen_urls:
                         continue
-                    except Exception as exc:  # one site/term failing shouldn't kill the whole run
-                        log(f"warn: scrape failed for {site}/{term!r} [{region}]: {exc}", err=True)
+                    direct = _cell_str(row.get("job_url_direct"))
+                    if url_is_known(url, skip_keys) or url_is_known(direct, skip_keys):
+                        skipped_known += 1
                         continue
+                    seen_urls.add(url)
+                    all_listings.append({
+                        "title": _cell_str(row.get("title")),
+                        "company": _cell_str(row.get("company")),
+                        "site": _cell_str(row.get("site")) or site,
+                        "job_url": url,
+                        "job_url_direct": direct,
+                        "description": _cell_str(row.get("description")) or "",
+                        "date_posted": _cell_str(row.get("date_posted")),
+                        "job_type": _cell_str(row.get("job_type")),
+                        "location": _cell_str(row.get("location")),
+                        "search_term": term,
+                    })
+                    added += 1
+                site_elapsed = time.monotonic() - call_site_start
+                log(f"  got {added} new results from {site}/{term} [{region}] in {site_elapsed:.1f}s")
 
-                    added = 0
-                    for _, row in df.iterrows():
-                        url = _cell_str(row.get("job_url"))
-                        if not url or url in seen_urls:
-                            continue
-                        direct = _cell_str(row.get("job_url_direct"))
-                        if url_is_known(url, skip_keys) or url_is_known(direct, skip_keys):
-                            skipped_known += 1
-                            continue
-                        seen_urls.add(url)
-                        all_listings.append({
-                            "title": _cell_str(row.get("title")),
-                            "company": _cell_str(row.get("company")),
-                            "site": _cell_str(row.get("site")) or site,
-                            "job_url": url,
-                            "job_url_direct": direct,
-                            "description": _cell_str(row.get("description")) or "",
-                            "date_posted": _cell_str(row.get("date_posted")),
-                            "job_type": _cell_str(row.get("job_type")),
-                            "location": _cell_str(row.get("location")),
-                            "search_term": term,
-                        })
-                        added += 1
-                    site_elapsed = time.monotonic() - call_site_start
-                    log(f"  got {added} new results from {site}/{term} [{region}] in {site_elapsed:.1f}s")
+        # Flush to disk after each term so partial results survive a crash
+        out_path.write_text(json.dumps(all_listings, indent=2, default=str))
+        log(f"  flushed {len(all_listings)} total listings -> {out_path.name}")
 
-            # Flush to disk after each term so partial results survive a crash
-            out_path.write_text(json.dumps(all_listings, indent=2, default=str))
-            log(f"  flushed {len(all_listings)} total listings -> {out_path.name}")
-
-            # Hint to reclaim DataFrames and scraper memory before next term
-            gc.collect()
+        # Hint to reclaim DataFrames and scraper memory before next term
+        gc.collect()
 
     if skipped_known:
         log(f"skipped {skipped_known} already-known URL(s)")

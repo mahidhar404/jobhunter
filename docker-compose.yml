@@ -34,6 +34,9 @@ services:
       FASTFILL_ALLOW_REAL: "0"
       TEST_MODE: "1"
       # Optional: point the learning path at the db service's Postgres.
+      # NOTE: the app image does NOT ship a Postgres driver — psycopg is commented
+      # out of requirements.txt. Learning-path DB use requires uncommenting it
+      # there first; without it, DATABASE_URL alone raises ImportError at call time.
       DATABASE_URL: "postgresql://${POSTGRES_USER:-jobhunter}:${POSTGRES_PASSWORD:-jobhunter}@db:5432/${POSTGRES_DB:-jobhunter}"
     volumes:
       # Runtime state persists here (jobs.json, listings/, logs/, resumes/,

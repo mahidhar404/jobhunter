@@ -23,6 +23,7 @@ the file should go through here.
 """
 import fcntl
 import json
+import os
 import shutil
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -120,6 +121,24 @@ def _read_jobs_unlocked() -> dict:
     return data
 
 
+def _write_jobs_atomic(data: dict) -> None:
+    """Write via temp file + os.replace so readers never see a truncated
+    jobs.json (a plain write_text truncates in place; a crash mid-write
+    would leave an unparseable file behind)."""
+    tmp = JOBS_FILE.with_suffix(".json.tmp")
+    try:
+        tmp.write_text(
+            json.dumps(data, separators=(",", ":")), encoding="utf-8"
+        )
+        os.replace(tmp, JOBS_FILE)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
 @contextmanager
 def locked_jobs_for_write(*, allow_purge: bool = False):
     """Exclusive lock for a read-modify-write. Blocks until any other
@@ -147,9 +166,7 @@ def locked_jobs_for_write(*, allow_purge: bool = False):
             )
             backup_jobs_file()
             data["revision"] = int(data.get("revision") or 0) + 1
-            JOBS_FILE.write_text(
-                json.dumps(data, separators=(",", ":")), encoding="utf-8"
-            )
+            _write_jobs_atomic(data)
         finally:
             fcntl.flock(lockfile, fcntl.LOCK_UN)
 

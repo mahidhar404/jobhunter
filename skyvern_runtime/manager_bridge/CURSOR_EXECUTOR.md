@@ -12,7 +12,7 @@ When Yogesh says **"Execute manager bridge task"** or similar:
 4. Ack and update status:
 
 ```bash
-cd /Users/job/.openclaw/workspace/job-hunter
+# from repo root
 PY=skyvern_runtime/venv/bin/python
 
 $PY scripts/manager_bridge/ack_task.py TASK-... --update-status
@@ -68,12 +68,12 @@ For complex tasks, Cursor may spawn subagents but **one bridge task = one result
 - Run parallel headed fills (fill CfT cap = 1; exclude UI/PartyRock)
 - Mark DONE without running gates when code changed
 
-## Paths (absolute)
+## Paths (from repo root)
 
 | Item | Path |
 |------|------|
-| Bridge | `/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge` |
-| Inbox | `.../manager_bridge/inbox/` |
-| Outbox | `.../manager_bridge/outbox/` |
-| Ten-unseen log | `/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/real_job_results/TEN_UNSEEN_RUN.md` |
-| Bug status | `/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/real_job_results/BUG_FIX_STATUS.md` |
+| Bridge | `skyvern_runtime/manager_bridge/` |
+| Inbox | `skyvern_runtime/manager_bridge/inbox/` |
+| Outbox | `skyvern_runtime/manager_bridge/outbox/` |
+| Ten-unseen log | `skyvern_runtime/real_job_results/TEN_UNSEEN_RUN.md` |
+| Bug status | `skyvern_runtime/real_job_results/BUG_FIX_STATUS.md` |

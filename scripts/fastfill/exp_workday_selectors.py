@@ -4488,7 +4488,11 @@ async def _click_create_account_enabled(page) -> list[dict]:
 
 
 async def _upsert_web_keys_after_auth(page, values: dict, report: dict | None = None) -> None:
-    """Persist site password after successful create (never log secrets)."""
+    """Persist site password after successful create (never log secrets).
+
+    Dummy/test-mode runs store under the ``dummy:`` namespace so a fresh
+    dummy account can never overwrite possibly-real stored credentials.
+    """
     try:
         from urllib.parse import urlparse as _urlparse
 
@@ -4501,6 +4505,9 @@ async def _upsert_web_keys_after_auth(page, values: dict, report: dict | None = 
         email = str(values.get(EMAIL) or "").strip()
         if not pw:
             return
+        test_mode = True
+        if isinstance(report, dict):
+            test_mode = bool(report.get("test_mode", report.get("dummy", True)))
         upsert(
             host,
             company=company_from_host(host),
@@ -4508,9 +4515,11 @@ async def _upsert_web_keys_after_auth(page, values: dict, report: dict | None = 
             password=pw,
             job_id=(report or {}).get("job_id"),
             source="fastfill",
+            namespace="dummy" if test_mode else "real",
         )
         if isinstance(report, dict):
             report["web_keys_upserted"] = True
+            report["web_keys_namespace"] = "dummy" if test_mode else "real"
     except Exception as e:
         if isinstance(report, dict):
             report.setdefault("errors", []).append({"web_keys_upsert": str(e)[:120]})

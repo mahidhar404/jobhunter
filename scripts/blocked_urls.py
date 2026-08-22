@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -104,6 +105,22 @@ def _read_unlocked() -> dict:
         "tombstones": slim,
         "updated_at": raw.get("updated_at"),
     }
+
+
+def _write_blocked_atomic(data: dict) -> None:
+    """Write via temp file + os.replace so readers never see a truncated
+    blocked_urls.json (a plain write_text truncates in place; a crash
+    mid-write would leave an unparseable file behind)."""
+    tmp = BLOCKED_URLS_FILE.with_suffix(".json.tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp, BLOCKED_URLS_FILE)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def load_blocked_url_set() -> set[str]:
@@ -269,7 +286,7 @@ def block_deleted_jobs_batch(
         try:
             data = _read_unlocked()
             all_keys = _merge_block_payloads(data, payloads)
-            BLOCKED_URLS_FILE.write_text(json.dumps(data, indent=2) + "\n")
+            _write_blocked_atomic(data)
             # Dedupe return while preserving order.
             seen: set[str] = set()
             out: list[str] = []
@@ -344,7 +361,7 @@ def unblock_job(job: dict | None) -> dict:
             data["ids"] = sorted(id_set)
             data["tombstones"] = keep_tombs
             data["updated_at"] = _now_iso()
-            BLOCKED_URLS_FILE.write_text(json.dumps(data, indent=2) + "\n")
+            _write_blocked_atomic(data)
             return {
                 "urls": removed_urls,
                 "ids": removed_ids,

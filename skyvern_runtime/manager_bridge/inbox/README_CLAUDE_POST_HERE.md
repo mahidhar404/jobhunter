@@ -3,7 +3,7 @@
 Inbox is **empty**. Post new work with:
 
 ```bash
-cd /Users/job/.openclaw/workspace/job-hunter
+# from repo root
 PY=skyvern_runtime/venv/bin/python
 
 $PY scripts/manager_bridge/post_task.py \

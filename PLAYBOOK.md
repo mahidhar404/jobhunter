@@ -488,7 +488,7 @@ Rules:
 You have unrestricted shell exec - no allowlist, nothing to approve. Prefer
 your two standard tools by full path for consistency:
 
-- Python (your venv): `/Users/job/.openclaw/workspace/job-hunter/.venv/bin/python3 <script> <args>`
+- Python (your venv): `/Users/job/Projects/job-hunter/.venv/bin/python3 <script> <args>`
 - LaTeX compiler: `/opt/homebrew/bin/tectonic <file>.tex`
 
 But any command you need is available - use your judgment. This is a trust

@@ -1,7 +1,7 @@
 # Manager bridge — STATUS
 
 **Updated:** 2026-07-31T11:10:24Z  
-**Bridge:** `/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge`
+**Bridge:** `skyvern_runtime/manager_bridge/` (from repo root)
 
 ## Queue snapshot
 

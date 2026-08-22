@@ -110,11 +110,13 @@ def cached_jobs_list_response(
 
     Cache key is the mtime observed *before* ``read_jobs``. If the file
     changes during the read, we retry once so we never store a stale body
-    under a newer mtime (TOCTOU).
+    under a newer mtime (TOCTOU). When the stamp matches the cached
+    snapshot we return immediately without calling ``fill_hold_active``;
+    the probe runs only on a cache miss, and its verdict stays part of the
+    cache key/body/ETag.
     """
     target = cache if cache is not None else _jobs_list_cache
     cache_lock = lock or _jobs_list_cache_lock
-    fill_hold = fill_hold_active()
     last_data: dict | None = None
     last_mtime = -1
 
@@ -128,10 +130,15 @@ def cached_jobs_list_response(
             if (
                 cached_body is not None
                 and target.get("mtime") == mtime
-                and target.get("fill_hold") == fill_hold
+                and target.get("fill_hold") is not None
             ):
+                # Cheap hit: stored verdict already shaped this body/ETag,
+                # so skip the fill-hold probe entirely. A hold flip surfaces
+                # on the next real stamp change; memoized probing upstream
+                # bounds how stale that verdict can be.
                 return cached_body, str(target["etag"])
 
+        fill_hold = fill_hold_active()
         data = read_jobs()
         last_data = data
         last_mtime = mtime
@@ -153,7 +160,7 @@ def cached_jobs_list_response(
             if (
                 cached_body is not None
                 and target.get("mtime") == mtime
-                and target.get("fill_hold") == fill_hold
+                and target.get("fill_hold") is not None
             ):
                 return cached_body, str(target["etag"])
             target.update(

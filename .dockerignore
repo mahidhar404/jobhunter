@@ -66,6 +66,8 @@ private/
 partyrock_chrome_profile/
 dashboard_chrome_profile/
 dashboard_ui_profile/
+job_hunter_fill_profiles/
+linkedin_resolve_profile/
 
 # --- Skyvern runtime: heavy + its own env/secrets/artifacts (own image if used) ---
 skyvern_runtime/venv/

@@ -67,7 +67,7 @@ Measured on CfT 149: `--disable-infobars` reclaims the full 56px banner; **`--te
 
 **PID files** (all under `logs/`, gitignored): `dashboard_server.pid`, `dashboard_launcher.pid`, `dashboard_chrome.pid`. KeepAlive LaunchAgent (`com.jobhunter.dashboard-server`) stays unloaded / `KeepAlive=false`.
 
-**Latest-code guarantee (click icon → this tree).** The applet baked-in ROOT is `/Users/job/.openclaw/workspace/job-hunter` (`osadecompile ~/Desktop/'Job Hunter Dashboard.app'/Contents/Resources/Scripts/main.scpt`), `launch_dashboard.sh` resolves ROOT script-relative, and `server.py` uses `ROOT=__file__.parent.parent` — so a click always runs *this* workspace. Fills spawn a **fresh subprocess** `ROOT/.venv` or `skyvern_runtime/venv` python running `ROOT/scripts/fastfill/fast_fill.py` with `cwd=ROOT`, so **uncommitted `scripts/fastfill/` edits are picked up on the very next fill** (no rebuild/restart needed). Only `dashboard/server.py` + `dashboard/static/` changes need a server restart — the long-lived server does not hot-reload, and clicking the icon while it's already running only **focuses** the UI (`on reopen` → `--focus-ui`). To load new server/static code use the header **Refresh (↻)** (`/api/restart`) or fully Quit then reopen the icon. Launched via Finder the applet inherits your login PATH (Homebrew `python3` 3.14); the server is stdlib-only so the restricted-PATH `/usr/bin/python3` (3.9) also works — either way fills use the absolute venv paths.
+**Latest-code guarantee (click icon → this tree).** The applet baked-in ROOT is `/Users/job/Projects/job-hunter` (`osadecompile ~/Desktop/'Job Hunter Dashboard.app'/Contents/Resources/Scripts/main.scpt`), `launch_dashboard.sh` resolves ROOT script-relative, and `server.py` uses `ROOT=__file__.parent.parent` — so a click always runs *this* workspace. Fills spawn a **fresh subprocess** `ROOT/.venv` or `skyvern_runtime/venv` python running `ROOT/scripts/fastfill/fast_fill.py` with `cwd=ROOT`, so **uncommitted `scripts/fastfill/` edits are picked up on the very next fill** (no rebuild/restart needed). Only `dashboard/server.py` + `dashboard/static/` changes need a server restart — the long-lived server does not hot-reload, and clicking the icon while it's already running only **focuses** the UI (`on reopen` → `--focus-ui`). To load new server/static code use the header **Refresh (↻)** (`/api/restart`) or fully Quit then reopen the icon. Launched via Finder the applet inherits your login PATH (Homebrew `python3` 3.14); the server is stdlib-only so the restricted-PATH `/usr/bin/python3` (3.9) also works — either way fills use the absolute venv paths.
 
 **Stale-lock recovery.** If a launcher is killed uncleanly (e.g. reaped mid-launch) it can leave `logs/dashboard_launcher.lockdir`; the next click then thinks another instance is live and just focuses/exits without starting. Fix: `rm -rf logs/dashboard_launcher.lockdir` then click again. Also note Cursor/VS Code may auto-forward `:8787` on IPv6 `[::1]` — harmless (the server binds IPv4 `127.0.0.1:8787` and the UI opens the IPv4 URL).
 
@@ -388,109 +388,25 @@ are off; Discover resolves inline. Manual CLI still available:
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --write --limit 10 --workers 2`.
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --reliable-only --write --limit 75 --workers 6`.
 
-### Batch SERP reresolve + Nord VPN (manual opt-in only)
+### Batch SERP reresolve (manual only)
 
 Re-resolve **deleted / unresolved_apply_url** jobs via rotating public SERP
 (sequential, one job at a time). Default path: Brave HTML → Bing → DDG only
-(no Google, no VPN). **Not wired into Discover** — run manually when you want.
+(no Google browser HTML). **Not wired into Discover** — run manually when you want.
 
-**Nord + Google smart rotation** (`--nordvpn` or `NORDVPN_SERP=1`):
-
-- Requires **NordVPN CLI on PATH** (macOS has no official CLI — see install below)
-- Adds **Google CSE** (when `web_keys.json` keys exist) then **Google HTML**
-  (batch-only exception to discovery’s no-google-html policy)
-- On block/CAPTCHA/rate-limit/empty SERP: rotate NordVPN country → retry same
-  backend (up to `NORDVPN_MAX_ROTATIONS`, default 3) → else next backend
-- After `GOOGLE_COOLDOWN_BLOCKS` consecutive Google blocks (default 3), sets
-  `google_cooldown_until` for `GOOGLE_COOLDOWN_MINUTES` (default 45) and skips
-  Google until expired — continues with Brave/Bing/DDG
-- State: `logs/batch_reresolve_serp_state.json` (cooldowns, block counts,
-  last VPN country). Rotations logged to `logs/nordvpn_rotate.log`
-- **Never** solves CAPTCHA; **never** routes LinkedIn HTTP / `li_at` through VPN
-
-#### macOS NordVPN CLI install (one-time)
-
-NordVPN.app (App Store / `.pkg`) does **not** ship a terminal `nordvpn` binary.
-Use the maintained WireGuard CLI wrapper:
-
-```bash
-brew install wireguard-tools pipx
-pipx install "git+https://github.com/doublej/nordvpn-cli-macos.git"
-# ~/.local/bin/nordvpn — scripts also check NORDVPN_CLI override
-nordvpn login          # browser OAuth once (separate from NordVPN.app session)
-sudo -v                # cache sudo before batch — wg-quick needs it non-interactively
-nordvpn connect US     # smoke test
-nordvpn status
-nordvpn disconnect
-```
-
-`scripts/nordvpn_rotate.py` maps Linux-style country names (`United_States`) to
-ISO codes (`US`) for this CLI. Override binary path: `NORDVPN_CLI=/path/to/nordvpn`.
-
-**Manual steps if batch connect fails:** run `nordvpn login` in Terminal; run
-`sudo -v` before starting batch (sudo password for `wg-quick up nordvpn`).
-NordVPN.app can stay installed/logged in — the CLI uses its own Keychain token.
-
-#### Troubleshooting Nord CLI on macOS
-
-| Symptom | Likely cause | Fix |
-|---------|--------------|-----|
-| `Failed to fetch servers: _ssl.c:… handshake operation timed out` | Intermittent TLS to `api.nordvpn.com` (CLI uses `httpx` **10s** timeout) | Retry: `nordvpn connect US`. Verify: `curl -v --max-time 15 https://api.nordvpn.com/v1/servers/countries`. If curl works but CLI fails, retry 2–3× or set `NORDVPN_CONNECT_RETRIES=5 NORDVPN_CONNECT_RETRY_DELAY_S=8` for batch. |
-| `sudo required for wg-quick` / `sudo: a password is required` | WireGuard needs root; no cached sudo | In Terminal: `sudo -v` (enter password), then `nordvpn connect US` smoke test in the **same** session before batch. |
-| Connect picks server then crashes | Same as above — API OK, `wg-quick` blocked | `brew install wireguard-tools`; `sudo -v`; retry connect. |
-| Wrong `nordvpn` binary | NordVPN.app ships `/Applications/NordVPN.app/.../nordvpn` (IKEv2 app CLI) | Ensure `~/.local/bin` is **first** on PATH (pipx WireGuard CLI). Override: `NORDVPN_CLI=$HOME/.local/bin/nordvpn`. |
-| Nord app + WireGuard CLI both connected | Two VPN tunnels fight for routes | Disconnect NordVPN.app before CLI connect (`nordvpn disconnect` for WG; quit app VPN separately). Use one path per batch. |
-| Auto-rotate unreliable | SSL blips or sudo not cached | **Fallback:** connect manually in NordVPN.app, then run batch with `NORDVPN_SKIP_ROTATE=1` — Google/HTML backends use the app VPN IP, but **no country rotation** on block. |
-
-Smoke test (run in Terminal, not Cursor agent shell):
-
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-curl -s --max-time 15 https://api.nordvpn.com/v1/servers/countries | head -c 120
-sudo -v
-nordvpn connect US
-nordvpn status    # should show Connected + non-AT&T org if rotated
-curl -s https://ipinfo.io/json | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("ip"), d.get("org"))'
-nordvpn disconnect
-```
-
-Manual app VPN fallback (no CLI rotation):
-
-```bash
-# 1. Connect United States (or any) in NordVPN.app GUI
-# 2. Batch uses that IP for SERP; skips wg-quick entirely
-NORDVPN_SKIP_ROTATE=1 NORDVPN_SERP=1 .venv/bin/python3 scripts/batch_reresolve_serp.py --write --nordvpn --batch-size 10
-```
-
-| Env var | Default | Purpose |
-|---------|---------|---------|
-| `NORDVPN_CLI` | (auto) | Explicit path to `nordvpn` binary |
-| `NORDVPN_SERP` | off | Set `1` to enable (or pass `--nordvpn`) |
-| `NORDVPN_ENABLED` | `1` | Global kill switch — `0` disables all VPN ops |
-| `NORDVPN_SKIP_ROTATE` | off | Set `1` when NordVPN.app is already connected — no CLI connect/rotate |
-| `NORDVPN_CONNECT_RETRIES` | `3` | CLI connect retries on transient SSL/API errors |
-| `NORDVPN_CONNECT_RETRY_DELAY_S` | `5` | Seconds between connect retries |
-| `NORDVPN_COUNTRIES` | US,CA,DE,NL,UK | Comma Nord country names for rotation |
-| `NORDVPN_MAX_ROTATIONS` | `3` | Max VPN switches per backend per query |
-| `GOOGLE_COOLDOWN_BLOCKS` | `3` | Consecutive Google blocks before cooldown |
-| `GOOGLE_COOLDOWN_MINUTES` | `45` | Google circuit-breaker hold duration |
+- State: `logs/batch_reresolve_serp_state.json`
+- Per-batch reports: `logs/batch_reresolve_serp_batch{N}.json`
+- **Never** solves CAPTCHA; **never** uses LinkedIn session/CDP
 
 ```bash
 # Dry run (no jobs.json writes) — HTML backends only
 .venv/bin/python3 scripts/batch_reresolve_serp.py --batch-size 10
 
-# Persist restores — allow API backends when keys exist
+# Persist restores — allow Google CSE / Brave API / JSearch when keys exist
 .venv/bin/python3 scripts/batch_reresolve_serp.py --write --allow-cse --batch-size 20
 
-# Nord + Google smart rotation (requires Nord app + CLI)
-NORDVPN_SERP=1 .venv/bin/python3 scripts/batch_reresolve_serp.py --write --nordvpn \
-  --batch-size 10 --max-batches 3
-
-# Disable VPN globally without removing --nordvpn flag
-NORDVPN_ENABLED=0 .venv/bin/python3 scripts/batch_reresolve_serp.py --write --nordvpn
-
-# Unit tests (mocked — no real VPN in CI)
-python3 scripts/test_nordvpn_serp_batch.py
+# Reset session state and start fresh
+.venv/bin/python3 scripts/batch_reresolve_serp.py --write --reset-state --batch-size 20
 ```
 
 Separate path: known ATS + company careers apply/listing URLs that 404/410 or
@@ -593,7 +509,7 @@ File-based task queue for fastfill improvement — no APIs.
 | Heartbeat | `scripts/manager_bridge/heartbeat.py` |
 
 ```bash
-cd /Users/job/.openclaw/workspace/job-hunter
+# from repo root
 PY=skyvern_runtime/venv/bin/python
 $PY scripts/manager_bridge/list_inbox.py
 $PY scripts/manager_bridge/heartbeat.py --check-gates --check-chrome

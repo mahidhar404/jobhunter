@@ -480,19 +480,43 @@ def _precompute_listing_preps(
         )
 
 
-def ingest_qualified_listings(
+def _prepare_listings_phase(
     listings: list,
-    data: dict,
     *,
     skip_companies: set,
     blocked_urls: set,
     blocked_ids: set,
+) -> list[dict]:
+    """Phase 1: JD fetches (incl. Playwright) + cheap skip checks.
+
+    Must run WITHOUT the jobs.json write lock held - it can take minutes
+    of network I/O, which would freeze every dashboard read/update behind
+    the lock for the whole prep window.
+    """
+    total = len(listings)
+    log(f"preparing: {total} listings")
+    log(f"progress: 0/{total}")
+    return _precompute_listing_preps(
+        listings,
+        skip_companies=skip_companies,
+        blocked_urls=blocked_urls,
+        blocked_ids=blocked_ids,
+    )
+
+
+def _ingest_prepared(
+    preps: list[dict],
+    data: dict,
+    *,
+    blocked_ids: set,
     to_block: list | None = None,
 ) -> dict:
-    """Append listings onto ``data['jobs']``. Prune hits become status=deleted.
+    """Phase 2: in-memory ingest of prepared listings onto ``data['jobs']``.
 
-    Mutates ``data`` in place. ``to_block`` collects snapshots for
-    ``block_deleted_job`` after the jobs write lock is released.
+    Pure CPU/memory work over already-fetched preps - safe to run while
+    holding the jobs.json write lock. Prune hits become status=deleted;
+    ``to_block`` collects snapshots for ``block_deleted_job`` after the
+    lock is released.
     """
     added = upgraded = skipped_tracked = skipped_existing = skipped_blocked = 0
     skipped_filtered: dict[str, int] = {}
@@ -501,15 +525,7 @@ def ingest_qualified_listings(
     existing_ids = {
         j["id"] for j in data["jobs"] if isinstance(j, dict) and j.get("id")
     }
-    total = len(listings)
-    log(f"preparing: {total} listings")
-    log(f"progress: 0/{total}")
-    preps = _precompute_listing_preps(
-        listings,
-        skip_companies=skip_companies,
-        blocked_urls=blocked_urls,
-        blocked_ids=blocked_ids,
-    )
+    total = len(preps)
 
     def _emit_progress(i: int) -> None:
         pruned = sum(skipped_filtered.values())
@@ -692,6 +708,35 @@ def ingest_qualified_listings(
     }
 
 
+def ingest_qualified_listings(
+    listings: list,
+    data: dict,
+    *,
+    skip_companies: set,
+    blocked_urls: set,
+    blocked_ids: set,
+    to_block: list | None = None,
+) -> dict:
+    """Prep + ingest in one call.
+
+    Kept for tests and scripts that pass their own ``data`` dict; main()
+    no longer uses it - there, prep (network) runs BEFORE
+    locked_jobs_for_write and only _ingest_prepared holds the lock.
+    """
+    preps = _prepare_listings_phase(
+        listings,
+        skip_companies=skip_companies,
+        blocked_urls=blocked_urls,
+        blocked_ids=blocked_ids,
+    )
+    return _ingest_prepared(
+        preps,
+        data,
+        blocked_ids=blocked_ids,
+        to_block=to_block,
+    )
+
+
 def main() -> None:
     run_start = time.monotonic()
     parser = argparse.ArgumentParser()
@@ -710,12 +755,20 @@ def main() -> None:
     blocked_urls = load_blocked_url_set()
     blocked_ids = load_blocked_id_set()
     to_block: list[dict] = []
+    # Phase 1 (no jobs.json lock): JD fetches incl. Playwright can take
+    # minutes; holding the write lock through them froze every other
+    # reader/writer for that whole window.
+    preps = _prepare_listings_phase(
+        listings,
+        skip_companies=skip_companies,
+        blocked_urls=blocked_urls,
+        blocked_ids=blocked_ids,
+    )
+    # Phase 2 (lock held): in-memory ingest only - no network, fast.
     with locked_jobs_for_write() as data:
-        stats = ingest_qualified_listings(
-            listings,
+        stats = _ingest_prepared(
+            preps,
             data,
-            skip_companies=skip_companies,
-            blocked_urls=blocked_urls,
             blocked_ids=blocked_ids,
             to_block=to_block,
         )

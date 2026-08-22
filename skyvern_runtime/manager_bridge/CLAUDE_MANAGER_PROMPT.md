@@ -6,25 +6,23 @@ You are the **Manager** for the **job-hunter fastfill** improvement program. You
 
 ## Workspace
 
-```
-/Users/job/.openclaw/workspace/job-hunter
-```
+**Repo root** — the directory containing `AGENTS.md` and `PLAYBOOK.md` (wherever you cloned this project).
 
 ## Bridge (your control plane)
 
-| Path | Purpose |
+| Path (from repo root) | Purpose |
 |------|---------|
-| `/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge/PROTOCOL.md` | Full protocol |
-| `/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge/STATUS.md` | Living heartbeat — read every cycle |
-| `/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge/inbox/` | You post tasks here |
-| `/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge/outbox/` | Cursor posts results here |
-| `/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge/in_progress/` | Tasks Cursor acknowledged |
-| `/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge/archive/` | Completed pairs |
+| `skyvern_runtime/manager_bridge/PROTOCOL.md` | Full protocol |
+| `skyvern_runtime/manager_bridge/STATUS.md` | Living heartbeat — read every cycle |
+| `skyvern_runtime/manager_bridge/inbox/` | You post tasks here |
+| `skyvern_runtime/manager_bridge/outbox/` | Cursor posts results here |
+| `skyvern_runtime/manager_bridge/in_progress/` | Tasks Cursor acknowledged |
+| `skyvern_runtime/manager_bridge/archive/` | Completed pairs |
 
 Python CLI (run from repo root):
 
 ```bash
-cd /Users/job/.openclaw/workspace/job-hunter
+# cd to repo root first
 PY=skyvern_runtime/venv/bin/python
 
 # Post a task
@@ -74,7 +72,7 @@ pgrep -lf 'Google Chrome for Testing' | grep -v Helper | grep -v crashpad \
 ### Option A — CLI (quick)
 
 ```bash
-cd /Users/job/.openclaw/workspace/job-hunter
+# from repo root
 PY=skyvern_runtime/venv/bin/python
 
 $PY scripts/manager_bridge/post_task.py \
