@@ -5681,6 +5681,7 @@ function bindOpsChrome() {
   document.getElementById("clear-filters-btn")?.addEventListener("click", clearFilters);
   document.getElementById("filters-popover-clear")?.addEventListener("click", clearFilters);
   document.getElementById("filters-today")?.addEventListener("click", applyTodayFilterPreset);
+  document.getElementById("export-pdf-btn")?.addEventListener("click", () => { exportJobsPdf(); });
 
   // Hover/focus-within shows add-URL panel; click pins for touch/keyboard.
   document.getElementById("add-job-btn")?.addEventListener("click", e => {
@@ -6256,6 +6257,41 @@ async function deleteJob(jobId) {
   lastJobsJSON = JSON.stringify(jobs);
   render();
   await poll();
+}
+
+async function exportJobsPdf() {
+  const btn = document.getElementById("export-pdf-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const payload = {
+      queue,
+      ...captureFilterState(),
+    };
+    const res = await fetch("/api/jobs/export/pdf", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      alert(data.error || `Export failed (${res.status})`);
+      return;
+    }
+    const blob = await res.blob();
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `job-hunter-export-${stamp}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    alert(`Export failed: ${e && e.message ? e.message : e}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function emptyDeleted() {

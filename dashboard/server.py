@@ -81,6 +81,10 @@ from jobs_list import (  # noqa: E402
     slim_job_for_list as _slim_job_for_list_impl,
 )
 from jd_search import search_jobs_jd_tokens as _search_jobs_jd_tokens_impl  # noqa: E402
+from jobs_export import (  # noqa: E402
+    build_jobs_export_pdf,
+    filter_jobs_for_export,
+)
 from apply_urls import is_aggregator_url, normalize_url  # noqa: E402
 from blocked_urls import (  # noqa: E402
     block_deleted_job,
@@ -9446,6 +9450,11 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "jobs", "empty-deleted"]:
             self._handle_empty_deleted()
             return
+        if parts == ["api", "jobs", "export", "pdf"]:
+            if self._reject_if_origin_blocked():
+                return
+            self._handle_jobs_export_pdf(payload)
+            return
         if parts == ["api", "prune"]:
             self._handle_prune(payload)
             return
@@ -10475,6 +10484,55 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": str(e)}, 400)
             return
         self._send_json({"ok": True, **settings})
+
+    def _handle_jobs_export_pdf(self, payload):
+        """POST /api/jobs/export/pdf — filtered job listing as PDF."""
+        filters = payload if isinstance(payload, dict) else {}
+        try:
+            data = read_jobs()
+            job_list = list(data.get("jobs") or [])
+        except Exception as e:
+            self._send_json({"error": f"read jobs failed: {e}"}, 500)
+            return
+
+        def _jd_text(job: dict) -> str:
+            raw, _src = load_raw_job_description(job)
+            if not raw:
+                return ""
+            return sanitize_job_description_for_display(raw)
+
+        def _search_tokens(tokens: list[str], jobs: list[dict]) -> dict[str, list[str]]:
+            return search_jobs_jd_tokens(tokens, jobs=jobs)
+
+        regions = tuple(enabled_discovery_regions())
+        matched = filter_jobs_for_export(
+            job_list,
+            filters,
+            enabled_regions=regions,
+            jd_loader=_jd_text,
+            search_jd_tokens=_search_tokens,
+            is_aggregator=is_aggregator_url,
+        )
+        try:
+            pdf_bytes = build_jobs_export_pdf(
+                matched,
+                filters=filters,
+                jd_loader=_jd_text,
+                is_aggregator=is_aggregator_url,
+            )
+        except Exception as e:
+            self._send_json({"error": f"pdf build failed: {e}"}, 500)
+            return
+
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+        filename = f"job-hunter-export-{stamp}.pdf"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Length", str(len(pdf_bytes)))
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("X-Export-Count", str(len(matched)))
+        self.end_headers()
+        self.wfile.write(pdf_bytes)
 
     def _handle_empty_deleted(self):
         """Hard-purge status=deleted jobs; keep URL tombstones for dedup.

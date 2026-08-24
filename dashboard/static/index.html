@@ -637,6 +637,26 @@
   }
   .empty-deleted-btn.visible { display: flex; }
   .empty-deleted-btn:hover { background: #5a202030; }
+  .export-pdf-btn {
+    flex: 0 0 auto;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--cyan-dim);
+    border: 1px solid var(--blue-edge);
+    color: var(--cyan);
+    padding: 6px 10px;
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    cursor: pointer;
+    font-family: var(--mono);
+    border-radius: var(--radius-sm);
+    white-space: nowrap;
+  }
+  .export-pdf-btn:hover { filter: brightness(1.08); }
+  .export-pdf-btn:disabled { opacity: 0.45; cursor: not-allowed; }
   #queue-pane.deleted-theme .list-filters,
   #queue-pane.deleted-theme .empty-deleted-btn.visible {
     flex: 1 1 50%;
@@ -3029,6 +3049,7 @@
       </div>
     </div>
       <button type="button" class="empty-deleted-btn" id="empty-deleted-btn" onclick="emptyDeleted()">Empty deleted</button>
+      <button type="button" class="export-pdf-btn" id="export-pdf-btn" title="Export filtered jobs to PDF">Export PDF</button>
     </div>
     <div class="list-search">
       <input id="search" type="search" placeholder="Search… or company: x jd: y" autocomplete="off" tabindex="2"

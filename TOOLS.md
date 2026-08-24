@@ -592,6 +592,12 @@ curl -sS http://127.0.0.1:8787/api/discover | python3 -c \
 Heavy JD grep is `/api/jobs/search` only (bare tokens). Incomplete-JD / tag
 backfill runs in background threads after boot — never blocks first paint.
 
+**Export PDF:** Ops sidebar **Export PDF** (filters toolbar) POSTs current queue +
+list filters to `POST /api/jobs/export/pdf` (origin-checked). Page 1 is a
+landscape summary table (company, title, location, mode, posted, source, pay,
+YOE, clickable apply link, status) — no JDs. Page 2+ is one portrait detail
+page per job (full fields + description, truncated at 6k chars).
+
 **Hard-refresh UI:** Cmd+Shift+R on the OmniDex window after server restart;
 `index.html` injects `?v=<build_id>` on `/app.js` and `/job_sort.js`.
 Posted age / Today filter read only `date_posted` or `date_posted_fallback`
