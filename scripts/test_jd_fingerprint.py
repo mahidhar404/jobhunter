@@ -17,6 +17,9 @@ from apply_urls import merge_listing_pair  # noqa: E402
 from dedup_jobs import (  # noqa: E402
     _merge_active_jobs,
     duplicate_reason,
+    is_applied,
+    merge_applied_into_winner,
+    pick_winner,
     should_merge,
     soft_link_exact_title_peers,
 )
@@ -292,6 +295,102 @@ class TestListingsFingerprintPass(unittest.TestCase):
         kept, merged = deduplicate_candidates([a, b])
         self.assertEqual(len(kept), 2)
         self.assertEqual(merged, 0)
+
+
+class TestAppliedMergePromotion(unittest.TestCase):
+    def test_is_applied_by_status_or_applied_at(self):
+        self.assertTrue(is_applied({"status": "applied"}))
+        self.assertTrue(is_applied({"status": "discovered", "applied_at": "2026-08-01"}))
+        self.assertFalse(is_applied({"status": "discovered"}))
+
+    def test_pick_winner_prefers_discovered_over_applied_for_canonical_id(self):
+        applied = {
+            "id": "applied-row",
+            "status": "applied",
+            "applied_at": "2026-08-10",
+            "job_description": "short",
+            "created_at": "2026-08-20",
+            "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
+        }
+        discovered = {
+            "id": "discovered-row",
+            "status": "discovered",
+            "job_description": "x" * 5000,
+            "created_at": "2026-06-01",
+            "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
+        }
+        winner, loser = pick_winner(applied, discovered)
+        self.assertEqual(winner["id"], "discovered-row")
+        self.assertEqual(loser["id"], "applied-row")
+
+    def test_merge_applied_into_winner_promotes_loser_fields(self):
+        winner = {
+            "id": "winner",
+            "status": "discovered",
+            "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
+        }
+        loser = {
+            "id": "loser",
+            "status": "applied",
+            "applied_at": "2026-08-19T13:30:20+00:00",
+            "applied_address": "123 Main St",
+            "status_detail": "Marked as applied by user from dashboard.",
+            "resume_path": "resumes/loser/resume.pdf",
+        }
+        merge_applied_into_winner(winner, loser)
+        self.assertEqual(winner["status"], "applied")
+        self.assertEqual(winner["applied_at"], "2026-08-19T13:30:20+00:00")
+        self.assertEqual(winner["applied_address"], "123 Main St")
+        self.assertEqual(winner["resume_path"], "resumes/loser/resume.pdf")
+
+    def test_merge_applied_keeps_winner_applied_at_when_both_applied(self):
+        winner = {
+            "id": "winner",
+            "status": "applied",
+            "applied_at": "2026-08-20T12:00:00+00:00",
+        }
+        loser = {
+            "id": "loser",
+            "status": "applied",
+            "applied_at": "2026-08-10T12:00:00+00:00",
+            "applied_address": "742 Evergreen Terrace",
+        }
+        merge_applied_into_winner(winner, loser)
+        self.assertEqual(winner["applied_at"], "2026-08-20T12:00:00+00:00")
+        self.assertEqual(winner["applied_address"], "742 Evergreen Terrace")
+
+    def test_merge_active_jobs_promotes_applied_loser_to_winner(self):
+        winner_seed = {
+            "id": "acme-ds-live",
+            "company": "Acme",
+            "title": "Data Scientist",
+            "status": "discovered",
+            "created_at": "2026-06-01",
+            "job_description": "x" * 500,
+            "apply_url": "https://boards.greenhouse.io/acme/jobs/111",
+        }
+        loser_seed = {
+            "id": "acme-ds-applied",
+            "company": "Acme",
+            "title": "Data Scientist",
+            "status": "applied",
+            "applied_at": "2026-08-18T11:37:26+00:00",
+            "applied_address": "742 Maple Avenue",
+            "created_at": "2026-08-01",
+            "job_description": "y" * 100,
+            "apply_url": "https://job-boards.greenhouse.io/acme/jobs/111",
+        }
+        jobs = [dict(winner_seed), dict(loser_seed)]
+        by_id = {j["id"]: j for j in jobs}
+        merged = _merge_active_jobs(jobs, by_id)
+        self.assertEqual(merged, 1)
+        live = by_id["acme-ds-live"]
+        applied = by_id["acme-ds-applied"]
+        self.assertEqual(live["status"], "applied")
+        self.assertEqual(live["applied_at"], "2026-08-18T11:37:26+00:00")
+        self.assertEqual(live["applied_address"], "742 Maple Avenue")
+        self.assertEqual(applied["status"], "deleted")
+        self.assertEqual(applied["duplicate_of"], "acme-ds-live")
 
 
 if __name__ == "__main__":

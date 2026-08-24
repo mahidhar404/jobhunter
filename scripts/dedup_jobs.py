@@ -54,9 +54,48 @@ INACTIVE = frozenset({
     "cancelled",
 })
 
+# Applied workflow fields folded onto the winner when either side is applied.
+APPLIED_MERGE_FIELDS = (
+    "status_detail",
+    "applied_at",
+    "applied_address",
+    "timeline",
+    "resume_path",
+    "resume_by_company_path",
+    "file_id",
+    "qa_log",
+)
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def is_applied(job: dict) -> bool:
+    """True when the job represents a submitted application."""
+    return job.get("status") == "applied" or bool(job.get("applied_at"))
+
+
+def merge_applied_into_winner(winner: dict, loser: dict) -> None:
+    """Promote applied workflow state onto winner before soft-deleting loser."""
+    w_applied = is_applied(winner)
+    l_applied = is_applied(loser)
+    if not w_applied and not l_applied:
+        return
+    if l_applied and not w_applied:
+        winner["status"] = "applied"
+        for key in APPLIED_MERGE_FIELDS:
+            if loser.get(key) is not None:
+                winner[key] = loser[key]
+    elif w_applied and l_applied:
+        winner["status"] = "applied"
+        for key in APPLIED_MERGE_FIELDS:
+            if key == "applied_at":
+                continue
+            if winner.get(key) is None and loser.get(key) is not None:
+                winner[key] = loser[key]
+    else:
+        winner["status"] = "applied"
 
 
 def job_urls(job: dict) -> list[str]:
@@ -370,6 +409,7 @@ def _backfill_freshness_from_deleted_dupes(
         # fold_urls also promotes freshness + fresher equal-rank apply; safe to re-run
         # because loser is already deleted and URLs are idempotently folded.
         fold_urls_into_winner(winner, job)
+        merge_applied_into_winner(winner, job)
         if not job.get("merged_from"):
             job["merged_from"] = wid
         if not job.get("duplicate_of"):
@@ -424,6 +464,7 @@ def _merge_active_jobs(jobs: list[dict], by_id: dict, dry_run: bool = False) -> 
                 kept[match_idx] = item
                 continue
             fold_urls_into_winner(winner, loser)
+            merge_applied_into_winner(winner, loser)
             loser_rec = by_id.get(loser["id"], loser)
             if not _is_merged_away(loser_rec):
                 mark_loser_merged(
