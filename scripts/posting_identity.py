@@ -71,6 +71,44 @@ def posting_identity_for_url(url: str) -> tuple[str | None, str | None]:
         if posting_id:
             return f"{host}:{posting_id}", f"workday:{org}"
 
+    # jobs.smartrecruiters.com/{org}/{id} or {id}-{slug-title}
+    if host.endswith("smartrecruiters.com") and len(path) >= 2:
+        org = lower[0]
+        raw_id = lower[1]
+        posting_id = ""
+        if raw_id.isdigit():
+            posting_id = raw_id
+        else:
+            # API postingUrl often appends a title slug: 3743990014651061-ml-engineer
+            m = re.match(r"^(\d{6,})(?:-|$)", raw_id)
+            if m:
+                posting_id = m.group(1)
+        if posting_id:
+            return f"jobs.smartrecruiters.com:{posting_id}", f"smartrecruiters:{org}"
+
+    # apply.workable.com/j/{SHORTCODE}[/apply] or /{slug}/j/{SHORTCODE}/
+    if host.endswith("workable.com"):
+        posting_id = ""
+        org = ""
+        if "j" in lower:
+            idx = lower.index("j")
+            if idx + 1 < len(lower):
+                cand = path[idx + 1]  # preserve case from original path
+                if re.fullmatch(r"[A-Za-z0-9]{6,20}", cand or ""):
+                    posting_id = cand.lower()
+            if idx >= 1:
+                org = lower[idx - 1]
+        if posting_id:
+            return f"apply.workable.com:{posting_id}", (
+                f"workable:{org}" if org and org != "j" else None
+            )
+
+    # ats.rippling.com/{org}/jobs/{uuid}
+    if host.endswith("rippling.com") and len(path) >= 3:
+        org = lower[0]
+        if lower[1] == "jobs" and _UUID_RE.fullmatch(lower[2]):
+            return f"ats.rippling.com:{lower[2]}", f"rippling:{org}"
+
     return None, None
 
 

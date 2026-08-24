@@ -108,6 +108,8 @@ _REASON_STATUS = {
     "no_external_apply": "no_external",
     "not_needed": "skipped",
     "medium_no_overwrite": "skipped",
+    "not_logged_in": "skipped",
+    "authwall": "skipped",
     "linkedin_apply_href": "ok",
     "linkedin_external_redirect": "ok",
     "upgraded": "ok",
@@ -163,9 +165,12 @@ _ATS_BOARD_MAX_PROBES = 12
 
 # LinkedIn HTTP/session outcomes that are terminal — do not fall back to search.
 _LINKEDIN_TERMINAL_NO_SEARCH = frozenset(
-    {"easy_apply", "blocked_captcha", "profile_in_use"}
+    {"easy_apply", "blocked_captcha", "profile_in_use", "not_logged_in", "authwall"}
 )
+# Login/authwall: terminal skip — persist message, never prune/tombstone.
+_LINKEDIN_LOGIN_SKIP_REASONS = frozenset({"not_logged_in", "authwall"})
 # May soft-delete without a public-search attempt (search cannot help).
+# Intentionally excludes not_logged_in/authwall (user must login; keep Open).
 _PRUNE_OK_WITHOUT_SEARCH_REASONS = frozenset(
     {"easy_apply", "blocked_captcha", "profile_in_use"}
 )
@@ -778,6 +783,39 @@ def fetch_ats_board_postings(ats: str, slug: str) -> list[dict]:
             _ATS_BOARD_CACHE[cache_key] = []
         return []
 
+    # SmartRecruiters caps at 100 per page — paginate via offset.
+    pages: list[dict | list] = [data]
+    if ats_key == "smartrecruiters" and isinstance(data, dict):
+        offset = 100
+        total = int(data.get("totalFound") or 0)
+        while offset < total and offset < 2000:
+            page_url = (
+                f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
+                f"?limit=100&offset={offset}"
+            )
+            page = _http_get_json(page_url)
+            if not isinstance(page, dict):
+                break
+            content = page.get("content") or []
+            if not content:
+                break
+            pages.append(page)
+            if len(content) < 100:
+                break
+            offset += 100
+
+    for page_data in pages:
+        _append_board_postings(ats_key, slug, page_data, postings)
+
+    with _ATS_BOARD_CACHE_LOCK:
+        _ATS_BOARD_CACHE[cache_key] = list(postings)
+    return list(postings)
+
+
+def _append_board_postings(
+    ats_key: str, slug: str, data: dict | list, postings: list[dict]
+) -> None:
+    """Parse one board JSON payload into ``postings`` (mutates list)."""
     if ats_key == "ashby" and isinstance(data, dict):
         for job in data.get("jobs") or []:
             if not isinstance(job, dict):
@@ -838,10 +876,6 @@ def fetch_ats_board_postings(ats: str, slug: str) -> list[dict]:
                     job_url = slug_url
             if job_url and title:
                 postings.append({"title": title, "url": job_url, "company": slug})
-
-    with _ATS_BOARD_CACHE_LOCK:
-        _ATS_BOARD_CACHE[cache_key] = list(postings)
-    return list(postings)
 
 
 def search_ats_boards(
@@ -1427,6 +1461,8 @@ def should_prune_unresolved_apply_url(job: dict) -> bool:
     Never prune LinkedIn/aggregator misses (http_error, no_external, failed, …)
     until public company+title search was attempted — except Easy Apply /
     CAPTCHA / profile lock, where search is intentionally skipped.
+
+    ``not_logged_in`` / ``authwall`` never prune (login required; keep Open).
     """
     if not isinstance(job, dict):
         return False
@@ -1436,6 +1472,8 @@ def should_prune_unresolved_apply_url(job: dict) -> bool:
         return False
     resolve_status = str(job.get("apply_resolve_status") or "").strip().lower()
     reason = str(job.get("apply_resolve_reason") or "").strip().lower()
+    if reason in _LINKEDIN_LOGIN_SKIP_REASONS:
+        return False
     if resolve_status == "easy_apply" or reason in _PRUNE_OK_WITHOUT_SEARCH_REASONS:
         return True
     if resolve_status in UNRESOLVED_APPLY_RESOLVE_STATUSES:
@@ -2750,8 +2788,8 @@ def resolve_job(
     candidates = prefer_company_relevant_urls(filter_candidate_urls(hits), company)
     if not candidates:
         # Prefer LinkedIn session's not_logged_in / no_external message over bare
-        # no_ats_host when we already tried the profile path — but only after
-        # search was attempted (so prune gate sees search_attempted).
+        # no_ats_host when we already tried the profile path. Login/authwall must
+        # NOT stamp search_attempted (would falsely open the prune gate).
         if session_result and session_result.get("reason") in (
             "not_logged_in",
             "no_external_apply",
@@ -2761,6 +2799,9 @@ def resolve_job(
             "failed",
             "authwall",
         ):
+            reason = str(session_result.get("reason") or "")
+            if reason in _LINKEDIN_LOGIN_SKIP_REASONS:
+                return _done(dict(session_result))
             return _done(_with_search(session_result))
         return _done(
             _with_search(

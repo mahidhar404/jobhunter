@@ -31,6 +31,7 @@ from jobspy import scrape_jobs
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discovery_filters import enabled_regions_from_env, normalize_regions  # noqa: E402
 from known_job_urls import load_skip_urls_file, url_is_known  # noqa: E402
+from apply_urls import normalize_url  # noqa: E402
 
 # JobSpy query params per enabled region. Keep in sync with
 # discovery_filters region ids. LinkedIn India is brittle/low-priority
@@ -217,6 +218,7 @@ def main() -> None:
     seen_urls: set[str] = set()
     all_listings: list[dict] = []
     skipped_known = 0
+    soft_fail_count = 0  # timeouts / exceptions — empty+soft-fail → exit 2
     # Both sites for one term run concurrently (previously max_workers=1
     # combined with waiting on each future immediately meant only one call
     # was ever in flight at a time regardless of pool size). Terms stay
@@ -250,22 +252,27 @@ def main() -> None:
                 try:
                     rows = collect_child_result(site, term, region, proc, q)
                 except TimeoutError:
+                    soft_fail_count += 1
                     log(f"warn: {site}/{term} [{region}] timed out after {PER_CALL_TIMEOUT_S}s, skipping", err=True)
                     continue
                 except Exception as exc:  # one site/term failing shouldn't kill the whole run
+                    soft_fail_count += 1
                     log(f"warn: scrape failed for {site}/{term!r} [{region}]: {exc}", err=True)
                     continue
 
                 added = 0
                 for row in rows:
                     url = _cell_str(row.get("job_url"))
-                    if not url or url in seen_urls:
+                    if not url:
+                        continue
+                    url_key = normalize_url(url) or url
+                    if url_key in seen_urls:
                         continue
                     direct = _cell_str(row.get("job_url_direct"))
                     if url_is_known(url, skip_keys) or url_is_known(direct, skip_keys):
                         skipped_known += 1
                         continue
-                    seen_urls.add(url)
+                    seen_urls.add(url_key)
                     all_listings.append({
                         "title": _cell_str(row.get("title")),
                         "company": _cell_str(row.get("company")),
@@ -292,6 +299,15 @@ def main() -> None:
     if skipped_known:
         log(f"skipped {skipped_known} already-known URL(s)")
     log(f"done: {len(all_listings)} listings -> {out_path} (total {time.monotonic() - run_start:.1f}s)")
+    # 0 listings after timeouts/errors is not a successful complete — exit 2
+    # so discovery marks the source failed and resume will re-run it.
+    # Clean empty (all known / genuinely no hits, no errors) stays exit 0.
+    if not all_listings and soft_fail_count > 0:
+        log(
+            f"soft-fail: 0 listings after {soft_fail_count} timeout/error(s)",
+            err=True,
+        )
+        sys.exit(2)
 
 
 if __name__ == "__main__":

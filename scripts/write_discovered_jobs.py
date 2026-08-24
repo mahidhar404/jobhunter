@@ -15,7 +15,11 @@ tracker (application_tracker.xlsx, via scripts/tracker.py list-companies)
 passed here as --skip-companies.
 
 Usage:
-  python3 write_discovered_jobs.py QUALIFIED_FILE [--skip-companies PATH]
+  python3 write_discovered_jobs.py QUALIFIED_FILE [QUALIFIED_FILE ...] [--skip-companies PATH]
+
+Accepts one or more qualified JSON arrays (concatenated in order). Discovery
+phase-batch merge feeds every source's qualified file into a single call so
+only one jobs.json lock is held for the whole batch.
 
 Appends one new jobs.json entry per qualifying listing (skipping any
 company in --skip-companies or already present in jobs.json by URL) and
@@ -73,6 +77,7 @@ from discovery_filters import (  # noqa: E402
     stamp_clearance_us_person_tags,
 )
 from jd_quality import looks_truncated_jd  # noqa: E402
+from posted_date import apply_discovered_posted_fallback  # noqa: E402
 DESCRIPTION_PREVIEW_CHARS = 500
 _NULLISH_POSTED = frozenset({"nan", "nat", "none", "null", ""})
 
@@ -350,6 +355,21 @@ def write_workers_from_env() -> int:
     return max(1, min(MAX_WRITE_WORKERS, n))
 
 
+def _item_blocked_by_sets(
+    item: dict, *, blocked_urls: set, blocked_ids: set
+) -> bool:
+    """True when URL keys or base id hit the user-delete blocklist."""
+    company = item.get("company") or ""
+    base_id = f"{slugify(company)}-{slugify(item.get('title'))}"
+    if base_id in blocked_ids:
+        return True
+    blocked_keys: set[str] = set()
+    for u in collect_all_urls(item):
+        if u:
+            blocked_keys.update(block_keys_for_url(u))
+    return bool(blocked_keys & blocked_urls)
+
+
 def _prep_listing_for_ingest(
     item: dict,
     *,
@@ -509,6 +529,7 @@ def _ingest_prepared(
     data: dict,
     *,
     blocked_ids: set,
+    blocked_urls: set | None = None,
     to_block: list | None = None,
 ) -> dict:
     """Phase 2: in-memory ingest of prepared listings onto ``data['jobs']``.
@@ -517,6 +538,9 @@ def _ingest_prepared(
     holding the jobs.json write lock. Prune hits become status=deleted;
     ``to_block`` collects snapshots for ``block_deleted_job`` after the
     lock is released.
+
+    When ``blocked_urls`` is set (fresh reload under the write lock), re-check
+    each prep so hard-deletes mid-prep are not re-minted.
     """
     added = upgraded = skipped_tracked = skipped_existing = skipped_blocked = 0
     skipped_filtered: dict[str, int] = {}
@@ -550,6 +574,14 @@ def _ingest_prepared(
             continue
 
         item = prep["item"]
+        # Fresh blocklist under write lock — catch deletes that landed during prep.
+        if blocked_urls is not None and _item_blocked_by_sets(
+            item, blocked_urls=blocked_urls, blocked_ids=blocked_ids
+        ):
+            skipped_blocked += 1
+            _maybe_emit(i)
+            continue
+
         company = prep["company"]
         url = prep["url"]
         direct_url = prep["direct_url"]
@@ -604,8 +636,9 @@ def _ingest_prepared(
             write_full_description(job_id, full_description)
 
         now = now_iso()
-        # Do not invent date_posted from discovery time — undated stays null;
-        # UI shows "—" (never treat created_at as a posted date).
+        # When the source has no posting date, use discovery day as approximate
+        # posted date (date_posted_fallback → "~Nd" in the list). Exact source
+        # dates still win when present.
 
         entry = {
             "id": job_id,
@@ -650,6 +683,15 @@ def _ingest_prepared(
             "updated_at": now,
             "qa_log": [],
         }
+        apply_discovered_posted_fallback(entry)
+        posted_for_detail = (
+            entry.get("date_posted")
+            or entry.get("date_posted_fallback")
+            or "unknown date"
+        )
+        entry["status_detail"] = (
+            f"New listing from {item.get('site')}, posted {posted_for_detail}."
+        )
         stamp_company_key(entry)
         if enriched.get("source_url"):
             entry["source_url"] = enriched["source_url"]
@@ -665,7 +707,7 @@ def _ingest_prepared(
         if entry.get("source_names") and len(entry["source_names"]) > 1:
             entry["status_detail"] = (
                 f"New listing from {', '.join(entry['source_names'])}, "
-                f"posted {date_posted or 'unknown date'}."
+                f"posted {posted_for_detail}."
             )
         if prune_reason:
             entry["status"] = "deleted"
@@ -695,7 +737,9 @@ def _ingest_prepared(
             upgraded += 1
         else:
             data["jobs"].append(entry)
-            added += 1
+            # Prune tombstones are not "added" — keep counters separate for UI.
+            if not prune_reason:
+                added += 1
         _maybe_emit(i)
     soft_link_exact_title_peers(data["jobs"])
     return {
@@ -733,19 +777,41 @@ def ingest_qualified_listings(
         preps,
         data,
         blocked_ids=blocked_ids,
+        blocked_urls=blocked_urls,
         to_block=to_block,
     )
+
+
+def load_qualified_listings(paths: list[Path]) -> list:
+    """Load and concatenate one or more qualified JSON arrays."""
+    listings: list = []
+    for path in paths:
+        raw = json.loads(path.read_text())
+        if not isinstance(raw, list):
+            raise SystemExit(f"expected JSON array in {path}")
+        listings.extend(raw)
+    return listings
 
 
 def main() -> None:
     run_start = time.monotonic()
     parser = argparse.ArgumentParser()
-    parser.add_argument("qualified_file")
+    parser.add_argument(
+        "qualified_files",
+        nargs="+",
+        help="One or more qualified listing JSON arrays (concatenated)",
+    )
     parser.add_argument("--skip-companies", default=None,
                          help="JSON file: array of company names already tracked (scripts/tracker.py list-companies)")
     args = parser.parse_args()
 
-    listings = json.loads(Path(args.qualified_file).read_text())
+    paths = [Path(p) for p in args.qualified_files]
+    for path in paths:
+        if not path.exists():
+            raise SystemExit(f"qualified file not found: {path}")
+    listings = load_qualified_listings(paths)
+    if len(paths) > 1:
+        log(f"loaded: {len(listings)} listings from {len(paths)} qualified file(s)")
 
     skip_companies = set()
     if args.skip_companies and Path(args.skip_companies).exists():
@@ -765,11 +831,18 @@ def main() -> None:
         blocked_ids=blocked_ids,
     )
     # Phase 2 (lock held): in-memory ingest only - no network, fast.
+    # When data/jobs.db is populated (or JOBS_STORE=sqlite), locked_jobs_for_write
+    # uses SQLite WAL transactions + row upserts instead of rewriting jobs.json.
     with locked_jobs_for_write() as data:
+        # Reload blocklist under the write lock so hard-deletes during prep
+        # (minutes of JD fetches) are not re-minted.
+        blocked_urls = load_blocked_url_set()
+        blocked_ids = load_blocked_id_set()
         stats = _ingest_prepared(
             preps,
             data,
             blocked_ids=blocked_ids,
+            blocked_urls=blocked_urls,
             to_block=to_block,
         )
     for snap in to_block:

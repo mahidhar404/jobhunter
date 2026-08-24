@@ -28,7 +28,16 @@ from apply_urls import is_aggregator_url, is_known_ats_url  # noqa: E402
 from jd_fingerprint import jd_fingerprint, normalize_jd_text  # noqa: E402
 
 # Public-search unit tests stay offline — never launch LinkedIn CfT profile.
-rau.try_linkedin_session_resolve = lambda *a, **k: None  # type: ignore[assignment]
+# Restore in tearDownModule so other test modules see the real signature.
+_ORIG_TRY_LINKEDIN_SESSION = rau.try_linkedin_session_resolve
+
+
+def setUpModule() -> None:
+    rau.try_linkedin_session_resolve = lambda *a, **k: None  # type: ignore[assignment]
+
+
+def tearDownModule() -> None:
+    rau.try_linkedin_session_resolve = _ORIG_TRY_LINKEDIN_SESSION
 
 
 LINKEDIN_URL = "https://www.linkedin.com/jobs/view/4452248501"
@@ -707,7 +716,7 @@ class TestApplyResolvePersistence(unittest.TestCase):
             rau.classify_apply_resolve_status(
                 {"confidence": "low", "reason": "not_logged_in"}
             ),
-            "failed",
+            "skipped",
         )
         self.assertEqual(
             rau.classify_apply_resolve_status(
@@ -957,6 +966,34 @@ class TestApplyResolvePersistence(unittest.TestCase):
 
         # Idempotent: already deleted → no re-prune
         self.assertFalse(rau.should_prune_unresolved_apply_url(failed))
+
+    def test_not_logged_in_and_authwall_never_prune(self):
+        not_logged = _emed_job(
+            id="u-login",
+            status="discovered",
+            apply_resolve_status="skipped",
+            apply_resolve_reason="not_logged_in",
+            apply_resolve_message="Open LinkedIn resolve browser first",
+            apply_resolve_search_attempted=True,  # even if falsely stamped
+        )
+        authwall = _emed_job(
+            id="u-auth",
+            status="discovered",
+            apply_resolve_status="skipped",
+            apply_resolve_reason="authwall",
+        )
+        self.assertFalse(rau.should_prune_unresolved_apply_url(not_logged))
+        self.assertFalse(rau.should_prune_unresolved_apply_url(authwall))
+        self.assertFalse(rau.tombstone_unresolved_apply_url(not_logged))
+        self.assertEqual(not_logged["status"], "discovered")
+        self.assertEqual(
+            rau.classify_apply_resolve_status(
+                {"confidence": "low", "reason": "not_logged_in"}
+            ),
+            "skipped",
+        )
+        self.assertIn("not_logged_in", rau._LINKEDIN_TERMINAL_NO_SEARCH)
+        self.assertIn("authwall", rau._LINKEDIN_TERMINAL_NO_SEARCH)
 
     def test_persist_prunes_unresolved_and_tags(self):
         job = _emed_job(id="persist-unresolved", status="discovered")
@@ -1539,6 +1576,17 @@ class TestGoogleCseMultiKey(unittest.TestCase):
             finally:
                 rau._CSE_QUOTA_EXHAUSTED = False
         self.assertNotIn("google_cse", names)
+        self.assertIn("brave_html", names)
+
+    def test_available_search_backends_omits_firecrawl(self):
+        """Firecrawl was removed — backends must not include it even if keyed."""
+        with patch.object(
+            rau,
+            "load_search_keys",
+            return_value={"firecrawl": "fc-dummy", "brave": None, "jsearch": None},
+        ):
+            names = [b["name"] for b in rau.available_search_backends()]
+        self.assertNotIn("firecrawl", names)
         self.assertIn("brave_html", names)
 
     def test_default_search_skips_cse_http_when_exhausted(self):

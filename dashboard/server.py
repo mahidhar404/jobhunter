@@ -98,8 +98,10 @@ from jobs_lock import (  # noqa: E402
     jobs_list_count,
     locked_jobs_for_write as _jl_locked_jobs_for_write,
     refuse_jobs_collapse,
+    use_jobs_db as _jl_use_jobs_db,
 )
 import jobs_lock as _jobs_lock_mod  # noqa: E402
+import jobs_db as _jobs_db_mod  # noqa: E402
 from text_normalize import stamp_company_key, backfill_company_keys  # noqa: E402
 from adaptive_recency import (  # noqa: E402
     ADAPTIVE_DAYS_CAP,
@@ -119,9 +121,19 @@ JOBS_FILE = ROOT / "jobs.json"
 # vice versa). _lock still serializes this process's own threads; this
 # additionally guards against every other process that touches the file.
 JOBS_LOCK_FILE = JOBS_FILE.with_suffix(".json.lock")
+# SQLite store (data/jobs.db) — preferred when populated; see TOOLS.md.
+JOBS_DB_FILE = _jobs_db_mod.DEFAULT_DB_PATH
 # Keep module paths aligned so flock + RMW hit the same files as scripts/.
 _jobs_lock_mod.JOBS_FILE = JOBS_FILE
 _jobs_lock_mod.LOCK_FILE = JOBS_LOCK_FILE
+_jobs_db_mod.set_db_path(JOBS_DB_FILE)
+
+
+def jobs_cache_stamp_path() -> Path:
+    """mtime gate for /api/jobs list cache (DB file when SQLite is active)."""
+    if _jl_use_jobs_db():
+        return Path(_jobs_db_mod.get_db_path())
+    return JOBS_FILE
 PROFILE_FILE = ROOT / "profile.json"
 STATIC_DIR = Path(__file__).parent / "static"
 DASHBOARD_PORT_FILE = ROOT / "logs" / "dashboard_port"
@@ -1426,10 +1438,51 @@ def _hydrate_discovery_resume_banner() -> None:
     )
 
 
+def _discovery_unmerged_nonempty_paths(
+    *,
+    date: str | None = None,
+    merged_paths: set[str] | None = None,
+    enabled_ids: set[str] | None = None,
+) -> list[str]:
+    """Nonempty listing files that still need ingest (not in ``merged_paths``).
+
+    Used to avoid reporting Discover success / clearing the checkpoint when
+    scrape finished but ``write_discovered_jobs`` never ingested qualified
+    listings (merge/write failure).
+    """
+    day = date or _discovery_checkpoint_meta.get("date") or _today_local_iso()
+    merged = set(
+        merged_paths
+        if merged_paths is not None
+        else (_discovery_checkpoint_meta.get("merged_paths") or ())
+    )
+    if enabled_ids is None:
+        with _discovery_lock:
+            enabled_ids = {
+                str(s.get("id") or "")
+                for s in (_discovery_state.get("sources") or [])
+                if s.get("enabled") and s.get("id")
+            }
+    out: list[str] = []
+    for sid in sorted(enabled_ids):
+        try:
+            listing = _source_listing_path(str(day), sid)
+        except ValueError:
+            continue
+        key = str(listing)
+        if key in merged:
+            continue
+        if _listing_file_nonempty(listing):
+            out.append(key)
+    return out
+
+
 def _discovery_run_fully_complete() -> bool:
     """True when every enabled source finished successfully or was skipped.
 
     ``failed`` / ``stopped`` keep the checkpoint so Discover can resume.
+    Completed sources with ``count > 0`` must also appear in ``merged_paths``
+    (nonempty scrape that never ingested → incomplete resume).
     """
     with _discovery_lock:
         sources = list(_discovery_state.get("sources") or [])
@@ -1438,6 +1491,22 @@ def _discovery_run_fully_complete() -> bool:
         return True
     for src in enabled_rows:
         if src.get("status") not in ("completed", "skipped"):
+            return False
+    merged = set(_discovery_checkpoint_meta.get("merged_paths") or ())
+    date = _discovery_checkpoint_meta.get("date") or _today_local_iso()
+    for src in enabled_rows:
+        if src.get("status") != "completed":
+            continue
+        if int(src.get("count") or 0) <= 0:
+            continue
+        sid = str(src.get("id") or "")
+        if not sid:
+            continue
+        try:
+            listing = _source_listing_path(str(date), sid)
+        except ValueError:
+            continue
+        if str(listing) not in merged:
             return False
     return True
 
@@ -2988,11 +3057,22 @@ def _feed_scrape_cmd(
     return cmd
 
 
-def _incremental_merge_listing(listing_path: Path, today: str, skip_file: Path,
-                               source_tag: str) -> bool:
-    """Dedup one source listing and merge into jobs.json. Returns True on write success."""
+def _discovery_incremental_merge_enabled() -> bool:
+    """Opt-in mid-scrape per-source merge. Default is phase-batch (faster).
+
+    Set ``JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1`` to merge each source as it
+    finishes (jobs appear sooner in the UI; more jobs.json lock contention).
+    """
+    v = (os.environ.get("JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE") or "").strip().lower()
+    return v in ("1", "true", "yes", "on")
+
+
+def _dedup_listing_to_qualified(
+    listing_path: Path, today: str, source_tag: str,
+) -> Path | None:
+    """Run ``dedup_listings`` for one source. Return qualified path or None on failure."""
     if not _listing_file_nonempty(listing_path):
-        return False
+        return None
     qualified_file = LISTINGS_DIR / f"{today}-qualified-{source_tag}.json"
     _set_discovery_phase("dedup")
     dedup_exit, dedup_log = _run_subprocess_step(
@@ -3006,25 +3086,57 @@ def _incremental_merge_listing(listing_path: Path, today: str, skip_file: Path,
         log_parse_mode="dedup",
     )
     if dedup_exit != 0 or not qualified_file.exists():
-        print(f"warn: incremental dedup failed for {source_tag}: exit={dedup_exit} ({dedup_log})")
-        return False
-    if not _listing_file_nonempty(qualified_file):
-        return False
-    # write_discovered stamps tags + discovery prune tombstones.
+        print(f"warn: dedup failed for {source_tag}: exit={dedup_exit} ({dedup_log})")
+        return None
+    return qualified_file
+
+
+def _write_discovered_qualified_files(
+    qualified_files: list[Path],
+    skip_file: Path,
+    *,
+    write_tag: str,
+    timeout_s: int | None = None,
+) -> bool:
+    """One ``write_discovered_jobs`` ingest for the given qualified arrays."""
+    nonempty = [p for p in qualified_files if _listing_file_nonempty(p)]
+    if not nonempty:
+        return True
     _set_discovery_phase("tagging")
-    _seed_tagging_progress(qualified_file)
+    total = 0
+    for path in nonempty:
+        try:
+            data = json.loads(path.read_text())
+            if isinstance(data, list):
+                total += len(data)
+        except Exception:
+            pass
+    _set_discovery_write_progress(
+        step_done=0,
+        step_total=total,
+        detail=(
+            f"{total} listings to tag ({len(nonempty)} file(s))"
+            if total else "processing listings…"
+        ),
+    )
+    if timeout_s is None:
+        timeout_s = min(5400, max(300, 180 * len(nonempty)))
+    cmd = [
+        PYTHON_BIN, "-u", str(ROOT / "scripts" / "write_discovered_jobs.py"),
+        *[str(p) for p in nonempty],
+        "--skip-companies", str(skip_file),
+    ]
     write_exit, write_log = _run_subprocess_step(
-        [PYTHON_BIN, "-u", str(ROOT / "scripts" / "write_discovered_jobs.py"),
-         str(qualified_file), "--skip-companies", str(skip_file)],
-        f"write_discovered_jobs_{source_tag}.log",
-        180,
-        track_key=f"{DISCOVERY_SESSION_KEY}:write:{source_tag}",
+        cmd,
+        f"write_discovered_jobs_{write_tag}.log",
+        timeout_s,
+        track_key=f"{DISCOVERY_SESSION_KEY}:write:{write_tag}",
         allow_abort=True,
         protect_from_abort=True,
         log_parse_mode="write",
     )
     if write_exit != 0:
-        print(f"warn: incremental write failed for {source_tag}: exit={write_exit} ({write_log})")
+        print(f"warn: write_discovered failed for {write_tag}: exit={write_exit} ({write_log})")
         return False
     added = _parse_jobs_added_from_log(write_log)
     if added:
@@ -3034,10 +3146,125 @@ def _incremental_merge_listing(listing_path: Path, today: str, skip_file: Path,
     return True
 
 
+def _incremental_merge_listing(listing_path: Path, today: str, skip_file: Path,
+                               source_tag: str) -> bool:
+    """Dedup one source listing and merge into jobs.json (opt-in mid-scrape path).
+
+    Returns True on write success, or when dedup produced an empty qualified
+    set (nothing to ingest). Used when ``JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE``
+    is on; default discovery uses ``_batch_merge_listings`` instead.
+    """
+    qualified_file = _dedup_listing_to_qualified(listing_path, today, source_tag)
+    if qualified_file is None:
+        return False
+    if not _listing_file_nonempty(qualified_file):
+        return True
+    return _write_discovered_qualified_files(
+        [qualified_file], skip_file, write_tag=source_tag, timeout_s=180,
+    )
+
+
+def _batch_merge_listings(
+    items: list[tuple[str, Path]],
+    today: str,
+    skip_file: Path,
+    *,
+    phase_tag: str,
+) -> list[Path]:
+    """Parallel ``dedup_listings`` + one ``write_discovered_jobs`` for a phase.
+
+    Returns listing paths that are safe to mark merged (dedup ok; write ok when
+    there was anything to ingest). Does not update ``merged_paths`` itself.
+    """
+    pending = [(sid, listing) for sid, listing in items if _listing_file_nonempty(listing)]
+    if not pending:
+        return []
+
+    qualified_ok: list[tuple[Path, Path]] = []  # (listing, qualified)
+
+    def _dedup_one(sid: str, listing: Path) -> tuple[Path, Path | None]:
+        tag = _source_qualified_tag(sid)
+        return listing, _dedup_listing_to_qualified(listing, today, tag)
+
+    workers = max(1, len(pending))
+    print(
+        f"discovery merge [{phase_tag}]: parallel dedup "
+        f"{len(pending)} listing(s), workers={workers}"
+    )
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(_dedup_one, sid, listing) for sid, listing in pending]
+        for fut in concurrent.futures.as_completed(futs):
+            listing, qualified = fut.result()
+            if qualified is not None:
+                qualified_ok.append((listing, qualified))
+
+    if not qualified_ok:
+        return []
+
+    to_write = [q for _, q in qualified_ok if _listing_file_nonempty(q)]
+    empty_only = [listing for listing, q in qualified_ok if not _listing_file_nonempty(q)]
+    if to_write:
+        print(
+            f"discovery merge [{phase_tag}]: single write_discovered "
+            f"({len(to_write)} qualified file(s))"
+        )
+        if not _write_discovered_qualified_files(
+            to_write, skip_file, write_tag=phase_tag,
+        ):
+            # Write failed — do not mark paths that still need ingest.
+            return list(empty_only)
+
+    return [listing for listing, _ in qualified_ok]
+
+
+def _listing_total_count(path: Path) -> int:
+    """Count list items in a listing JSON file (0 if missing/invalid)."""
+    if not path.exists():
+        return 0
+    try:
+        data = json.loads(path.read_text())
+    except Exception:
+        return 0
+    return len(data) if isinstance(data, list) else 0
+
+
+# Soft-fail log signals: empty listing + these → mark source failed so resume
+# re-runs (Indeed ReadTimeout, scout exit-2 soft-fail line, etc.).
+_SOFT_FAIL_LOG_RE = re.compile(
+    r"(?i)(?:soft-fail:|timed out after|ReadTimeout|warn:\s*scrape failed|"
+    r"ConnectionError|ConnectTimeout|MaxRetryError)"
+)
+
+
+def discovery_log_has_soft_fail(log_path: Path | None) -> bool:
+    """True when a scrape log shows timeout/error soft-fail signals."""
+    if not log_path:
+        return False
+    try:
+        if not log_path.exists():
+            return False
+        # Tail only — logs can be large; failures are near the end.
+        raw = log_path.read_bytes()
+        text = raw[-80_000:].decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(_SOFT_FAIL_LOG_RE.search(text))
+
+
 def _finalize_discovery_source(
-    source_id: str, exit_code: int, listing_path: Path, *, aborted: bool,
+    source_id: str,
+    exit_code: int,
+    listing_path: Path,
+    *,
+    aborted: bool,
+    log_path: Path | None = None,
 ) -> None:
-    """Mark one catalog source done/failed/stopped from its exit code + listing file."""
+    """Mark one catalog source done/failed/stopped from its exit code + listing file.
+
+    Soft-fail rule: 0 listings AND (non-zero exit or timeout/error log
+    signals) → ``failed`` (not ``completed``) so resume re-runs the source.
+    Clean empty (e.g. RemoteOK all-known, no errors) stays ``completed``.
+    """
     if aborted:
         if listing_path.exists():
             _apply_site_counts(
@@ -3057,6 +3284,21 @@ def _finalize_discovery_source(
             detail=ADZUNA_MISSING_KEYS_DETAIL,
         )
         return
+
+    total = _listing_total_count(listing_path)
+    soft_fail = (
+        exit_code not in (0, DISCOVERY_ABORT_EXIT)
+        or discovery_log_has_soft_fail(log_path)
+    )
+    if total == 0 and soft_fail:
+        detail = "Soft-fail (0 listings)"
+        if exit_code not in (0, DISCOVERY_ABORT_EXIT):
+            detail = f"Soft-fail (exit {exit_code}, 0 listings)"
+        _set_source_fields(
+            source_id, status="failed", count=0, detail=detail,
+        )
+        return
+
     if listing_path.exists():
         _apply_site_counts(_count_listings_by_site(listing_path), (source_id,))
     elif exit_code != 0:
@@ -3129,9 +3371,12 @@ def run_scout_scrape_then_dedup() -> None:
     involvement end to end. The agent only gets pulled in if one of these
     steps actually fails and needs a human-judgment fix.
 
-    Each enabled catalog source runs as its own subprocess. As each finishes
-    (or is aborted with a partial listing file), that file is deduped and
-    merged into jobs.json. A final dedup_jobs pass runs if any writes landed.
+    Each enabled catalog source runs as its own subprocess. Scrapes run in two
+    phases (PRE_ATS then ATS). After each phase, listings are deduped in
+    parallel and merged with **one** ``write_discovered_jobs`` call (phase-batch;
+    default). Mid-scrape per-source merge is opt-in via
+    ``JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1`` (jobs appear sooner; more lock
+    contention). A final ``dedup_jobs`` pass runs if any writes landed.
     Global abort still flushes completed/partial listing files before finish.
 
     Resume: if ``logs/discovery_checkpoint.json`` has leftover work for
@@ -3148,6 +3393,11 @@ def run_scout_scrape_then_dedup() -> None:
         regions = enabled_discovery_regions()
         os.environ["JOBHUNTER_DISCOVERY_REGIONS"] = ",".join(regions)
         print(f"discovery regions: {', '.join(regions)}")
+        incremental_merge = _discovery_incremental_merge_enabled()
+        print(
+            "discovery merge mode: "
+            + ("incremental (per-source)" if incremental_merge else "phase-batch (default)")
+        )
         LISTINGS_DIR.mkdir(parents=True, exist_ok=True)
         with _discovery_lock:
             resumed = bool(_discovery_state.get("resumed"))
@@ -3281,9 +3531,16 @@ def run_scout_scrape_then_dedup() -> None:
                             break
 
         _set_discovery_phase("resuming" if resumed else "scraping")
-        if source_jobs:
+        # Only the upcoming scrape batch is marked collecting (ATS stays
+        # pending until the ATS phase). See ``_run_source_batch``.
+        if pre_ats_jobs:
             _update_discovery_sources(
-                tuple(sid for sid, *_ in source_jobs),
+                tuple(sid for sid, *_ in pre_ats_jobs),
+                status="collecting",
+                detail="Continuing…" if resumed else "Starting…")
+        elif ats_jobs:
+            _update_discovery_sources(
+                tuple(sid for sid, *_ in ats_jobs),
                 status="collecting",
                 detail="Continuing…" if resumed else "Starting…")
         _flush_discovery_checkpoint("running")
@@ -3314,12 +3571,38 @@ def run_scout_scrape_then_dedup() -> None:
                 f"{err} Check for a bug in tracker.py and fix it.",
                 timeout_s=600,
             )
+            _mark_incomplete_sources_stopped()
             _flush_discovery_checkpoint("incomplete")
             _finish_discovery(False, err)
             return
 
         _set_discovery_phase("scraping")
         scrape_results: dict[str, tuple[int, Path, Path]] = {}
+
+        def _rebuild_skip_urls() -> None:
+            """Refresh known-URL skip set after a phase merge (incremental)."""
+            nonlocal skip_urls_file
+            if skip_urls_file is None:
+                return
+            try:
+                from known_job_urls import (  # noqa: E402
+                    load_known_url_keys,
+                    write_skip_urls_file,
+                )
+                listing_paths = []
+                for sid in enabled:
+                    try:
+                        listing_paths.append(_source_listing_path(today, sid))
+                    except ValueError:
+                        pass
+                known = load_known_url_keys(extra_listing_paths=listing_paths)
+                write_skip_urls_file(skip_urls_file, known)
+                print(
+                    f"discovery skip-urls: rebuilt {len(known)} known key(s) "
+                    f"-> {skip_urls_file}"
+                )
+            except Exception as e:
+                print(f"warn: rebuilding discovery skip-urls failed: {e}")
 
         def _note_merge(listing: Path) -> None:
             nonlocal merges_ok
@@ -3332,6 +3615,7 @@ def run_scout_scrape_then_dedup() -> None:
             _discovery_checkpoint_meta["merges_ok"] = merges_ok
 
         def _try_merge(sid: str, listing: Path) -> bool:
+            """Single-source merge (incremental mode)."""
             key = str(listing)
             if key in merged_paths:
                 return False
@@ -3344,17 +3628,49 @@ def run_scout_scrape_then_dedup() -> None:
                 return True
             return False
 
+        def _merge_pending(
+            pairs: list[tuple[str, Path]], *, phase_tag: str,
+        ) -> list[Path]:
+            """Phase-batch: parallel dedup + one write; mark merged_paths.
+
+            Returns listing paths newly marked merged this call.
+            """
+            pending: list[tuple[str, Path]] = []
+            for sid, listing in pairs:
+                key = str(listing)
+                if key in merged_paths:
+                    continue
+                if not _listing_file_nonempty(listing):
+                    continue
+                pending.append((sid, listing))
+            if not pending:
+                return []
+            if incremental_merge and len(pending) == 1:
+                ok = _try_merge(pending[0][0], pending[0][1])
+                return [pending[0][1]] if ok else []
+            merged = _batch_merge_listings(
+                pending, today, skip_file, phase_tag=phase_tag,
+            )
+            for listing in merged:
+                _note_merge(listing)
+            if merged:
+                _flush_discovery_checkpoint("running")
+            return list(merged)
+
         # Completed-but-unmerged leftovers (crash between finalize and merge).
+        resume_completed: list[tuple[str, Path]] = []
         for sid in skip_ids:
             try:
-                _try_merge(sid, _source_listing_path(today, sid))
+                resume_completed.append((sid, _source_listing_path(today, sid)))
             except ValueError:
                 pass
+        _merge_pending(resume_completed, phase_tag="resume_completed")
 
         # Before re-scraping incomplete sources: merge leftover partials, then
         # drop those paths from merged_paths so the post-scrape listing merges.
-        for sid, listing, *_ in source_jobs:
-            _try_merge(sid, listing)
+        resume_partials = [(sid, listing) for sid, listing, *_ in source_jobs]
+        _merge_pending(resume_partials, phase_tag="resume_partials")
+        for sid, listing in resume_partials:
             merged_paths.discard(str(listing))
         _discovery_checkpoint_meta["merged_paths"] = set(merged_paths)
         _discovery_checkpoint_meta["merges_ok"] = merges_ok
@@ -3378,8 +3694,17 @@ def run_scout_scrape_then_dedup() -> None:
         ) -> None:
             if not batch:
                 return
+            phase_tag = phase_label or "pre_ats"
             if phase_label:
                 _set_discovery_phase("ats" if phase_label == "ats" else "scraping")
+            # Only this batch is collecting; other enabled sources stay pending
+            # until their phase (e.g. ATS after pre-ATS).
+            _update_discovery_sources(
+                tuple(sid for sid, *_ in batch),
+                status="collecting",
+                detail="Continuing…" if resumed else "Starting…",
+                only_if_status=("pending", "stopped"),
+            )
             workers = max(1, len(batch))
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = [
@@ -3396,29 +3721,50 @@ def run_scout_scrape_then_dedup() -> None:
                         or _source_abort_requested(sid)
                         or code == DISCOVERY_ABORT_EXIT
                     )
-                    _finalize_discovery_source(sid, code, listing, aborted=aborted)
-                    _try_merge(sid, listing)
+                    _finalize_discovery_source(
+                        sid, code, listing, aborted=aborted, log_path=log or None,
+                    )
+                    if incremental_merge:
+                        _try_merge(sid, listing)
                     _flush_discovery_checkpoint("running")
+            # Phase-end batch merge (default). Also catch-up after incremental.
+            _merge_pending(
+                [(sid, listing) for sid, listing, *_ in batch],
+                phase_tag=phase_tag,
+            )
 
         if pre_ats_jobs:
             _run_source_batch(pre_ats_jobs)
+            # After pre-ATS merge, refresh skip-urls so ATS scrapers see
+            # newly ingested apply URLs from scout/feeds.
+            _rebuild_skip_urls()
         if ats_jobs and not _discovery_abort_requested():
             _run_source_batch(ats_jobs, phase_label="ats")
 
         # After all sources settle: still merge any leftover partial files
         # (global abort must not skip flushing completed/partial listings).
+        final_pairs: list[tuple[str, Path]] = []
         for sid, listing, *_ in source_jobs:
             if sid not in scrape_results:
                 _finalize_discovery_source(
                     sid, DISCOVERY_ABORT_EXIT, listing,
                     aborted=True)
-            _try_merge(sid, listing)
+            final_pairs.append((sid, listing))
+        _merge_pending(final_pairs, phase_tag="final")
 
         _mark_incomplete_sources_stopped()
         aborted = _discovery_abort_requested()
-        _flush_discovery_checkpoint("incomplete" if aborted else "running")
+        unmerged = _discovery_unmerged_nonempty_paths(
+            date=today,
+            merged_paths=merged_paths,
+            enabled_ids=enabled,
+        )
+        _flush_discovery_checkpoint(
+            "incomplete" if (aborted or unmerged) else "running"
+        )
 
-        if merges_ok > 0:
+        # Only run post-merge steps when ingest succeeded for nonempty listings.
+        if merges_ok > 0 and not unmerged:
             _set_discovery_phase("dedup_jobs")
             _run_subprocess_step(
                 [PYTHON_BIN, "-u", str(ROOT / "scripts" / "dedup_jobs.py")],
@@ -3431,8 +3777,15 @@ def run_scout_scrape_then_dedup() -> None:
 
         # Post-merge: HTTP-resolve LinkedIn/aggregator apply URLs for jobs
         # touched this run. After listings are in jobs.json so scrape stays fast.
-        if not aborted:
+        if not aborted and not unmerged:
             _run_discovery_apply_resolve()
+
+        if unmerged and not aborted:
+            _finish_discovery(
+                False,
+                f"Merge incomplete: {len(unmerged)} listing(s) not ingested",
+            )
+            return
 
         if aborted:
             if merges_ok > 0:
@@ -3590,6 +3943,11 @@ def _recover_jobs_json_from_backup() -> dict | None:
 
 
 def read_jobs() -> dict:
+    # Prefer SQLite when enabled/populated (JOBS_STORE=auto|sqlite).
+    if _jl_use_jobs_db():
+        data = _jobs_db_mod.load_all_as_dict()
+        _remember_read_jobs_snapshot(data)
+        return data
     if not JOBS_FILE.exists():
         return {"jobs": []}
     JOBS_LOCK_FILE.touch(exist_ok=True)
@@ -3617,7 +3975,7 @@ def read_jobs() -> dict:
     return {"jobs": []}
 
 
-# mtime-gated snapshot of the last parsed jobs.json, for hot read-only pollers
+# mtime-gated snapshot of the last parsed jobs store, for hot read-only pollers
 # (fill supervisor loop, hard-abort checks). The dedicated lock only protects
 # the (mtime, data) pair — never held across file I/O.
 _jobs_snapshot_lock = threading.Lock()
@@ -3626,7 +3984,7 @@ _jobs_snapshot: dict = {"mtime_ns": None, "data": None}
 
 def _remember_read_jobs_snapshot(data: dict) -> None:
     try:
-        mtime_ns = JOBS_FILE.stat().st_mtime_ns
+        mtime_ns = jobs_cache_stamp_path().stat().st_mtime_ns
     except OSError:
         return
     with _jobs_snapshot_lock:
@@ -3635,15 +3993,15 @@ def _remember_read_jobs_snapshot(data: dict) -> None:
 
 
 def read_jobs_cached() -> dict:
-    """Return the last parsed jobs.json without re-reading when unchanged.
+    """Return the last parsed jobs store without re-reading when unchanged.
 
-    Falls back to a plain ``read_jobs()`` when the mtime changed (or the
+    Falls back to a plain ``read_jobs()`` when the stamp mtime changed (or the
     stat fails / nothing is cached yet), so abort/hold decisions still see
-    fresh status within one loop tick. Writers bump the file mtime via
-    atomic replace, so no explicit invalidation hook is needed.
+    fresh status within one loop tick. Writers bump SQLite/JSON mtime, so no
+    explicit invalidation hook is needed.
     """
     try:
-        mtime_ns = JOBS_FILE.stat().st_mtime_ns
+        mtime_ns = jobs_cache_stamp_path().stat().st_mtime_ns
     except OSError:
         mtime_ns = None
     if mtime_ns is not None:
@@ -4059,7 +4417,7 @@ def _cached_jobs_list_response() -> tuple[bytes, str]:
     block first paint.
     """
     return _cached_jobs_list_response_impl(
-        jobs_file=JOBS_FILE,
+        jobs_file=jobs_cache_stamp_path(),
         read_jobs=read_jobs,
         fill_hold_active=_fill_hold_browser_active,
         build_response=lambda data, hold: jobs_list_response(data, fill_hold=hold),

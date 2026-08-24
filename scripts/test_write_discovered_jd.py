@@ -2,6 +2,7 @@
 """write_discovered_jobs must not persist empty JD when the apply URL can be fetched."""
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -135,7 +136,7 @@ class PostedDateAndDescriptionHardeningTests(unittest.TestCase):
         self._extract_patch.start()
         self.addCleanup(self._extract_patch.stop)
 
-    def test_nan_date_posted_not_invented_as_now(self):
+    def test_nan_date_posted_uses_discovered_fallback(self):
         data = {"jobs": []}
         listing = {
             "company": "Acme",
@@ -161,9 +162,10 @@ class PostedDateAndDescriptionHardeningTests(unittest.TestCase):
         )
         job = data["jobs"][0]
         self.assertIsNone(job.get("date_posted"))
-        self.assertIsNone(job.get("date_posted_fallback"))
         self.assertTrue(job.get("created_at"))
-        self.assertIn("unknown date", job.get("status_detail") or "")
+        self.assertEqual(job.get("date_posted_fallback"), job["created_at"][:10])
+        self.assertEqual(job.get("date_posted_source"), "discovered_at")
+        self.assertIn(job["created_at"][:10], job.get("status_detail") or "")
 
     def test_nat_and_none_strings_cleaned(self):
         self.assertIsNone(wdj._clean_posted_value("NaT"))
@@ -206,10 +208,86 @@ class PostedDateAndDescriptionHardeningTests(unittest.TestCase):
             blocked_ids=set(),
             to_block=[],
         )
-        self.assertEqual(stats["added"], 1)
+        self.assertEqual(stats["added"], 0)  # prune tombstones are not "added"
         self.assertEqual(stats["skipped_filtered"].get("contract"), 1)
         self.assertEqual(data["jobs"][0]["status"], "deleted")
         self.assertEqual(data["jobs"][0]["deleted_reason"], "contract")
+
+
+class BlocklistReloadUnderLockTests(unittest.TestCase):
+    def test_ingest_rechecks_blocklist_before_mint(self):
+        """Hard-delete mid-prep: fresh blocked_urls under lock skips mint."""
+        listing = {
+            "company": "Acme Corp",
+            "title": "ML Engineer",
+            "site": "indeed",
+            "job_url": "https://www.indeed.com/viewjob?jk=blocked123",
+            "apply_url": "https://www.indeed.com/viewjob?jk=blocked123",
+            "description": (
+                "Build ML systems. Requirements\n" + ("Experience with Python. " * 40)
+            ),
+            "date_posted": "2026-08-18",
+            "job_type": "fulltime",
+            "location": "Remote, US",
+        }
+        data = {"jobs": []}
+        # Prep as if URL was not blocked during phase 1.
+        prep = {
+            "item": listing,
+            "company": "Acme Corp",
+            "url": listing["job_url"],
+            "direct_url": "",
+            "apply_url": listing["apply_url"],
+            "title": "ML Engineer",
+            "location": "Remote, US",
+            "full_description": listing["description"],
+            "prune_reason": None,
+            "enriched": {},
+            "date_posted": "2026-08-18",
+            "date_posted_fallback": None,
+            "work_mode": "remote",
+            "wm_fb": "unknown",
+            "sal": None,
+            "sal_fb": None,
+            "inr": None,
+            "tags": {"clearance": False, "us_person": False},
+        }
+        from blocked_urls import block_keys_for_url
+
+        blocked_urls = set(block_keys_for_url(listing["job_url"]))
+        stats = wdj._ingest_prepared(
+            [prep],
+            data,
+            blocked_ids=set(),
+            blocked_urls=blocked_urls,
+            to_block=[],
+        )
+        self.assertEqual(stats["skipped_blocked"], 1)
+        self.assertEqual(stats["added"], 0)
+        self.assertEqual(data["jobs"], [])
+
+
+class LoadQualifiedListingsTests(unittest.TestCase):
+    def test_concatenates_multiple_files(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            a = Path(td) / "a.json"
+            b = Path(td) / "b.json"
+            a.write_text(json.dumps([{"id": 1}, {"id": 2}]))
+            b.write_text(json.dumps([{"id": 3}]))
+            out = wdj.load_qualified_listings([a, b])
+            self.assertEqual([x["id"] for x in out], [1, 2, 3])
+
+    def test_single_file_unchanged(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            a = Path(td) / "a.json"
+            a.write_text(json.dumps([{"company": "Acme"}]))
+            out = wdj.load_qualified_listings([a])
+            self.assertEqual(len(out), 1)
+            self.assertEqual(out[0]["company"], "Acme")
 
 
 if __name__ == "__main__":

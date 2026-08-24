@@ -143,7 +143,8 @@ class PaginationDefaultsTests(unittest.TestCase):
             sa.scrape("id", "key", country="us",
                       results_per_term=50, max_pages=1, max_days=7)
         self.assertTrue(calls)
-        self.assertIn("max_days=7", calls[0])
+        self.assertIn("max_days_old=7", calls[0])
+        self.assertNotIn("max_days=7", calls[0])
 
 
 if __name__ == "__main__":

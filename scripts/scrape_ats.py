@@ -54,6 +54,19 @@ from urllib.error import URLError, HTTPError
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from known_job_urls import load_skip_urls_file, url_is_known  # noqa: E402
+from posting_identity import posting_identity_for_url  # noqa: E402
+
+
+def _with_posting_key(row: dict) -> dict:
+    """Stamp posting_key from URL when identity parser recognizes the board."""
+    if row.get("posting_key"):
+        return row
+    for u in (row.get("job_url_direct"), row.get("job_url"), row.get("apply_url")):
+        key, _org = posting_identity_for_url(u or "")
+        if key:
+            row["posting_key"] = key
+            break
+    return row
 
 REGISTRY_FILE = ROOT / "ats_companies.json"
 # Populated in main() from --skip-urls / jobs already on disk.
@@ -217,8 +230,25 @@ def clean_html_content(raw: str) -> str:
 
 
 def fetch_html(url: str) -> str | None:
-    """Plain HTML GET for boards that only expose JD text in the page
-    (Breezy ld+json). Returns None on hard miss / transport failure."""
+    """HTML GET for boards that only expose JD text in the page (Breezy ld+json).
+
+    Prefer Scrapling chrome-TLS (+ Stealthy/Dynamic on thin/challenge) when
+    installed; else urllib. Never solves CAPTCHA. Returns None on hard miss.
+    """
+    try:
+        from scrapling_fetch import fetch_html_scrapling, scrapling_available
+
+        if scrapling_available():
+            html = fetch_html_scrapling(
+                url,
+                escalate=True,
+                log=lambda m: log(f"scrapling: {m}", err=True),
+            )
+            if html:
+                return html
+    except ImportError:
+        pass
+
     req = Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; job-hunter-agent/1.0)",
         "Accept": "text/html,application/xhtml+xml",
@@ -702,19 +732,36 @@ def scrape_greenhouse(slug: str) -> list[dict]:
         job_url = job.get("absolute_url")
         if _skip_if_known(job_url):
             continue
-        out.append({
+        out.append(_with_posting_key({
             "title": title,
             "company": slug,
             "site": "greenhouse",
             "job_url": job_url,
             "job_url_direct": job_url,
             "description": clean_html_content(job.get("content")),
-            "date_posted": (job.get("updated_at") or "")[:10] or None,
+            # Prefer first-published over updated_at (bumps on edits).
+            "date_posted": (
+                (job.get("first_published") or job.get("updated_at") or "")[:10]
+                or None
+            ),
             "job_type": "fulltime",
             "location": (job.get("location") or {}).get("name"),
             "search_term": "ats:greenhouse",
-        })
+        }))
     return out
+
+
+def _lever_date_posted(job: dict) -> str | None:
+    """Lever postings expose ``createdAt`` as ms epoch (sometimes ISO string)."""
+    created = job.get("createdAt")
+    if isinstance(created, (int, float)) and created:
+        try:
+            return datetime.utcfromtimestamp(created / 1000).strftime("%Y-%m-%d")
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(created, str) and created.strip():
+        return created.strip()[:10]
+    return None
 
 
 def scrape_lever(slug: str) -> list[dict]:
@@ -731,18 +778,18 @@ def scrape_lever(slug: str) -> list[dict]:
         if _skip_if_known(job_url or apply_url):
             continue
         cat = job.get("categories") or {}
-        out.append({
+        out.append(_with_posting_key({
             "title": title,
             "company": slug,
             "site": "lever",
             "job_url": job_url,
             "job_url_direct": apply_url or job_url,
             "description": lever_compose_description(job),
-            "date_posted": None,
+            "date_posted": _lever_date_posted(job),
             "job_type": "fulltime",
             "location": cat.get("location"),
             "search_term": "ats:lever",
-        })
+        }))
     return out
 
 
@@ -758,7 +805,7 @@ def scrape_ashby(slug: str) -> list[dict]:
         job_url = job.get("jobUrl") or job.get("applyUrl")
         if _skip_if_known(job_url):
             continue
-        out.append({
+        out.append(_with_posting_key({
             "title": title,
             "company": slug,
             "site": "ashby",
@@ -769,7 +816,7 @@ def scrape_ashby(slug: str) -> list[dict]:
             "job_type": "fulltime",
             "location": job.get("location"),
             "search_term": "ats:ashby",
-        })
+        }))
     return out
 
 
@@ -892,7 +939,7 @@ def scrape_smartrecruiters(slug: str) -> list[dict]:
                     if isinstance(company, dict) and company.get("name"):
                         company_name = company["name"]
                     job_url = detail.get("postingUrl") or job_url
-            out.append({
+            out.append(_with_posting_key({
                 "title": title,
                 "company": company_name,
                 "site": "smartrecruiters",
@@ -903,7 +950,7 @@ def scrape_smartrecruiters(slug: str) -> list[dict]:
                 "job_type": "fulltime",
                 "location": location or None,
                 "search_term": "ats:smartrecruiters",
-            })
+            }))
         if len(content) < 100 or offset + 100 >= int(data.get("totalFound") or 0):
             break
         offset += 100
@@ -945,7 +992,7 @@ def scrape_workable(slug: str) -> list[dict]:
             )
             if isinstance(detail, dict):
                 description = workable_compose_description(detail)
-        out.append({
+        out.append(_with_posting_key({
             "title": title,
             "company": company_name,
             "site": "workable",
@@ -956,7 +1003,7 @@ def scrape_workable(slug: str) -> list[dict]:
             "job_type": "fulltime",
             "location": location or None,
             "search_term": "ats:workable",
-        })
+        }))
     return out
 
 
@@ -1004,7 +1051,7 @@ def scrape_rippling(slug: str) -> list[dict]:
                         date_posted = datetime.utcfromtimestamp(created / 1000).strftime("%Y-%m-%d")
                     except (OverflowError, OSError, ValueError):
                         date_posted = None
-        out.append({
+        out.append(_with_posting_key({
             "title": title,
             "company": company_name,
             "site": "rippling",
@@ -1015,7 +1062,7 @@ def scrape_rippling(slug: str) -> list[dict]:
             "job_type": "fulltime",
             "location": loc.get("label") if isinstance(loc, dict) else None,
             "search_term": "ats:rippling",
-        })
+        }))
     return out
 
 
@@ -1233,8 +1280,14 @@ def scrape_pinpoint(slug: str) -> list[dict]:
         if isinstance(loc, dict):
             location = loc.get("name") or None
         description = pinpoint_compose_description(item)
-        deadline = item.get("deadline_at") or ""
-        date_posted = deadline[:10] if isinstance(deadline, str) and deadline else None
+        # Prefer created/published — deadline_at is application close, not post date.
+        created = (
+            item.get("created_at")
+            or item.get("published_at")
+            or item.get("updated_at")
+            or ""
+        )
+        date_posted = created[:10] if isinstance(created, str) and created else None
         out.append({
             "title": title,
             "company": company,
@@ -1322,9 +1375,12 @@ def fetch_board_listings(
     if not tasks:
         return
     completed = 0
+    seen_lock = threading.Lock()
 
     def write_partial() -> None:
-        out_path.write_text(json.dumps(list(seen.values()), indent=2, default=str))
+        with seen_lock:
+            snapshot = list(seen.values())
+        out_path.write_text(json.dumps(snapshot, indent=2, default=str))
 
     workers = fetch_workers_from_env()
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1336,24 +1392,30 @@ def fetch_board_listings(
             except Exception as exc:
                 log(f"warn: fetch failed for {ats}/{slug}: {exc}", err=True)
                 continue
-            for j in jobs:
-                # Keyed by url+title, not url alone - Personio has no
-                # per-job URL, so every job at one company shares the same
-                # careers-page link, and url-only dedup would collapse
-                # them into a single entry.
-                url = j.get("job_url")
-                # Scrapers already skip known URLs before detail fetches;
-                # keep a safety net here without re-counting.
-                if _is_known_job_url(url):
-                    continue
-                key = f"{url}|{j.get('title')}"
-                if url and key not in seen:
-                    seen[key] = j
-            completed += 1
-            log(f"  got {len(jobs)} relevant results from {ats}/{slug} ({completed}/{len(tasks)} done)")
-            if completed % INCREMENTAL_SAVE_EVERY == 0:
+            with seen_lock:
+                for j in jobs:
+                    # Keyed by url+title, not url alone - Personio has no
+                    # per-job URL, so every job at one company shares the same
+                    # careers-page link, and url-only dedup would collapse
+                    # them into a single entry.
+                    url = j.get("job_url")
+                    # Scrapers already skip known URLs before detail fetches;
+                    # keep a safety net here without re-counting.
+                    if _is_known_job_url(url):
+                        continue
+                    key = f"{url}|{j.get('title')}"
+                    if url and key not in seen:
+                        seen[key] = j
+                completed += 1
+                done_n = completed
+                total_n = len(tasks)
+                got_n = len(jobs)
+            log(f"  got {got_n} relevant results from {ats}/{slug} ({done_n}/{total_n} done)")
+            if done_n % INCREMENTAL_SAVE_EVERY == 0:
                 write_partial()
-    out_path.write_text(json.dumps(list(seen.values()), indent=2, default=str))
+    with seen_lock:
+        final = list(seen.values())
+    out_path.write_text(json.dumps(final, indent=2, default=str))
 
 
 SCRAPERS = {

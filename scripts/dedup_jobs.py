@@ -507,10 +507,10 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.dry_run:
-        import json
-        from pathlib import Path as P
-        data = json.loads((P(__file__).parent.parent / "jobs.json").read_text())
-        jobs = data.get("jobs") or []
+        from jobs_lock import locked_jobs_for_read
+
+        with locked_jobs_for_read() as data:
+            jobs = list(data.get("jobs") or [])
         by_id = {j["id"]: j for j in jobs if j.get("id")}
         active = [j for j in jobs if not _is_merged_away(j)]
         merged_pairs = _merge_active_jobs(jobs, by_id, dry_run=True)

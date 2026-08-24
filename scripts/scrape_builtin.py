@@ -229,12 +229,64 @@ def adaptive_sleep(*, search: bool = False) -> None:
     time.sleep(delay)
 
 
+def _fetch_html_scrapling_http(url: str) -> tuple[str | None, bool]:
+    """Scrapling Fetcher (chrome TLS) with the same 429 retry/pacing as urllib.
+
+    Returns (html_or_None, hit_429). Soft-skips when Scrapling is missing/disabled.
+    """
+    try:
+        from scrapling_fetch import fetch_http_scrapling, scrapling_available
+    except ImportError:
+        return None, False
+    if not scrapling_available():
+        return None, False
+
+    saw_429 = False
+    for attempt in range(MAX_429_RETRIES + 1):
+        result = fetch_http_scrapling(
+            url,
+            timeout=20.0,
+            log=lambda m: log(f"scrapling: {m}", err=True),
+        )
+        if result.ok and result.html:
+            _note_fetch_success()
+            return result.html, False
+        if result.usable and result.html:
+            # Thin SPA shell — return it so fetch_html can escalate to browser
+            # without wasting another urllib round-trip on the same shell.
+            return result.html, False
+        if result.status == 429:
+            saw_429 = True
+            _bump_delay_after_429()
+            if attempt < MAX_429_RETRIES:
+                wait_s = RETRY_BACKOFF_S[attempt]
+                log(
+                    f"warn: scrapling 429 for {url}, retrying in {wait_s}s "
+                    f"(attempt {attempt + 1}/{MAX_429_RETRIES})",
+                    err=True,
+                )
+                time.sleep(wait_s)
+                continue
+            log(f"warn: scrapling HTTP 429 exhausted for {url}", err=True)
+            return None, True
+        if result.status in (404, 410):
+            return None, False
+        # Soft miss (challenge / empty / other) — fall through to urllib.
+        return None, False
+    return None, saw_429
+
+
 def _fetch_html_http(url: str) -> tuple[str | None, bool]:
     """HTTP-only fetch. Returns (html_or_None, hit_429).
 
+    Prefer Scrapling chrome-TLS impersonation when installed; else urllib.
     hit_429 is True when we exhausted retries specifically due to 429s
-    (Playwright fallback is appropriate). Other failures leave hit_429 False.
+    (browser fallback is appropriate). Other failures leave hit_429 False.
     """
+    html, hit_429 = _fetch_html_scrapling_http(url)
+    if html is not None or hit_429:
+        return html, hit_429
+
     saw_429 = False
     for attempt in range(MAX_429_RETRIES + 1):
         req = Request(url, headers={"User-Agent": USER_AGENT})
@@ -266,24 +318,63 @@ def _fetch_html_http(url: str) -> tuple[str | None, bool]:
     return None, saw_429
 
 
-def fetch_html(url: str) -> str | None:
-    """HTTP first; after exhausted 429s, one headless Playwright attempt.
+def _http_needs_browser(html: str | None, *, hit_429: bool) -> bool:
+    """Escalate to Stealthy/Dynamic/PW on 429, challenge wall, or thin SPA shell."""
+    if hit_429:
+        return True
+    if html is None:
+        return False
+    try:
+        from pw_fetch_html import is_thin_spa_shell, looks_like_challenge_page
+    except ImportError:
+        return False
+    if looks_like_challenge_page(html):
+        return True
+    if is_thin_spa_shell(html):
+        return True
+    return False
 
-    Returns None for a genuine failure (404, malformed, PW miss) - callers
-    treat that as "skip this URL", not as a crash.
+
+def fetch_html(url: str) -> str | None:
+    """HTTP first; escalate Scrapling browser then Playwright on soft miss.
+
+    Escalates when HTTP is 429-exhausted, a challenge wall, or a thin SPA shell
+    (Ashby/Workable-style). CAPTCHA solving stays off unless
+    JOBHUNTER_SCRAPLING_SOLVE_CF=1.
     """
     global _pw_fallback_hits
     html, hit_429 = _fetch_html_http(url)
-    if html is not None:
+    if html is not None and not _http_needs_browser(html, hit_429=hit_429):
         return html
-    if not hit_429:
+    if html is None and not hit_429 and not _http_needs_browser(html, hit_429=False):
+        # Hard miss (404 / transport) — do not burn a browser launch.
         return None
+
+    reason = "429" if hit_429 else ("thin/challenge" if html else "http-miss")
+    try:
+        from scrapling_fetch import fetch_browser_scrapling, scrapling_available
+
+        if scrapling_available():
+            log(f"scrapling browser fallback ({reason}): {url}")
+            browser = fetch_browser_scrapling(
+                url,
+                log=lambda m: log(f"scrapling: {m}", err=True),
+            )
+            if browser.usable and browser.html:
+                _pw_fallback_hits += 1
+                _note_fetch_success()
+                log(f"scrapling browser fallback ok for {url}")
+                return browser.html
+    except ImportError:
+        pass
+
     try:
         from pw_fetch_html import fetch_html_playwright
     except ImportError:
         log("warn: pw_fetch_html unavailable; cannot Playwright-fallback", err=True)
-        return None
-    log(f"pw fallback after 429: {url}")
+        # Soft keep thin HTTP shell if that is all we have.
+        return html
+    log(f"pw fallback ({reason}): {url}")
     pw_html = fetch_html_playwright(url, log=lambda m: log(f"pw_fetch: {m}", err=True))
     if pw_html:
         _pw_fallback_hits += 1
@@ -291,7 +382,7 @@ def fetch_html(url: str) -> str | None:
         log(f"pw fallback ok for {url}")
         return pw_html
     log(f"warn: pw fallback failed for {url}", err=True)
-    return None
+    return html  # prefer thin shell over total miss
 
 
 def extract_job_urls(search_html: str) -> list[str]:
@@ -410,7 +501,8 @@ def collect_job_urls(
     Pages up to max_pages_per_term (hard ceiling). For each term, stops early
     after CONSECUTIVE_EMPTY_PAGES_STOP consecutive pages that add no new job
     URLs (empty page or only duplicates already seen this run). Fetch failure
-    still aborts that term immediately."""
+    counts toward consecutive_empty (retry next page) instead of aborting the
+    whole term."""
     days = normalize_days_since_updated(days_since_updated)
     search_terms = list(terms) if terms is not None else list(SEARCH_TERMS)
     urls: dict[str, str] = {}
@@ -420,7 +512,18 @@ def collect_job_urls(
             search_url = build_search_url(term, page, days_since_updated=days)
             html = fetch_html(search_url)
             if not html:
-                break  # fetch failure - abort this term
+                consecutive_empty += 1
+                log(
+                    f"  {term!r} page {page}: fetch failed "
+                    f"(consecutive_empty={consecutive_empty})"
+                )
+                if consecutive_empty >= CONSECUTIVE_EMPTY_PAGES_STOP:
+                    log(
+                        f"  {term!r}: early-stop after {consecutive_empty} consecutive "
+                        f"empty/failed pages"
+                    )
+                    break
+                continue
             found = extract_job_urls(html)
             new = 0
             for path in found:

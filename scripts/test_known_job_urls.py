@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from known_job_urls import (  # noqa: E402
     filter_out_known_listings,
+    load_jobs_url_keys,
     load_known_url_keys,
     load_skip_urls_file,
     url_is_known,
@@ -71,6 +73,62 @@ class KnownJobUrlsTests(unittest.TestCase):
         self.assertEqual(skipped, 1)
         self.assertEqual(len(kept), 1)
         self.assertEqual(kept[0]["title"], "New")
+
+    def test_load_jobs_url_keys_prefers_sqlite_store(self) -> None:
+        """When jobs_db is active, skip keys come from locked read — not stale JSON."""
+        import jobs_db
+        import jobs_lock
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            db_path = td_path / "jobs.db"
+            stale_json = td_path / "jobs.json"
+            stale_json.write_text(json.dumps({
+                "jobs": [{
+                    "id": "stale",
+                    "job_url": "https://example.com/stale-only",
+                }]
+            }))
+            prev_path = jobs_db.get_db_path()
+            prev_store = os.environ.get("JOBS_STORE")
+            prev_jobs_file = jobs_lock.JOBS_FILE
+            try:
+                jobs_db.set_db_path(db_path)
+                os.environ["JOBS_STORE"] = "sqlite"
+                jobs_lock.JOBS_FILE = stale_json
+                jobs_db.init_db(db_path)
+                jobs_db.upsert_job(
+                    {
+                        "id": "live",
+                        "company": "Acme",
+                        "title": "ML Engineer",
+                        "status": "discovered",
+                        "job_url": "https://boards.greenhouse.io/acme/jobs/999",
+                        "apply_url": "https://boards.greenhouse.io/acme/jobs/999",
+                        "posting_key": "greenhouse.io:999",
+                    },
+                    path=db_path,
+                )
+                keys = load_jobs_url_keys()  # no jobs_path → store path
+                self.assertTrue(
+                    url_is_known("https://boards.greenhouse.io/acme/jobs/999", keys)
+                )
+                self.assertFalse(
+                    url_is_known("https://example.com/stale-only", keys)
+                )
+                self.assertIn("posting:greenhouse.io:999", keys)
+                # Explicit JSON path still reads that file (fixture / offline).
+                json_keys = load_jobs_url_keys(jobs_path=stale_json)
+                self.assertTrue(
+                    url_is_known("https://example.com/stale-only", json_keys)
+                )
+            finally:
+                jobs_db.set_db_path(prev_path)
+                jobs_lock.JOBS_FILE = prev_jobs_file
+                if prev_store is None:
+                    os.environ.pop("JOBS_STORE", None)
+                else:
+                    os.environ["JOBS_STORE"] = prev_store
 
 
 if __name__ == "__main__":

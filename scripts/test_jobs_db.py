@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/jobs_db.py (temp DB; no real jobs.json writes)."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+import jobs_db  # noqa: E402
+import jobs_lock  # noqa: E402
+
+
+class JobsDbTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmpdir.name) / "jobs.db"
+        self.json_path = Path(self._tmpdir.name) / "jobs.json"
+        jobs_db.set_db_path(self.db_path)
+        self._prev_store = os.environ.get("JOBS_STORE")
+        os.environ["JOBS_STORE"] = "sqlite"
+        jobs_lock.JOBS_FILE = self.json_path
+        jobs_lock.LOCK_FILE = self.json_path.with_suffix(".json.lock")
+
+    def tearDown(self) -> None:
+        if self._prev_store is None:
+            os.environ.pop("JOBS_STORE", None)
+        else:
+            os.environ["JOBS_STORE"] = self._prev_store
+        jobs_db.set_db_path(jobs_db.DEFAULT_DB_PATH)
+        self._tmpdir.cleanup()
+
+    def test_init_and_empty(self) -> None:
+        jobs_db.init_db(self.db_path)
+        self.assertTrue(self.db_path.is_file())
+        self.assertEqual(jobs_db.job_count(self.db_path), 0)
+        self.assertEqual(jobs_db.get_revision(self.db_path), 0)
+        self.assertEqual(jobs_db.list_stamps(path=self.db_path), [])
+
+    def test_upsert_get_and_list_stamps(self) -> None:
+        jobs_db.init_db(self.db_path)
+        job = {
+            "id": "acme-ml-engineer",
+            "company": "Acme",
+            "title": "ML Engineer",
+            "status": "discovered",
+            "date_posted": "2026-08-01",
+            "date_posted_fallback": None,
+            "date_posted_source": "source",
+            "created_at": "2026-08-01T00:00:00+00:00",
+            "updated_at": "2026-08-01T00:00:00+00:00",
+            "apply_url": "https://example.com/apply",
+            "job_url": "https://example.com/job",
+            "source_names": ["greenhouse"],
+            "job_description": "Build models.",
+        }
+        jobs_db.upsert_job(job, path=self.db_path)
+        self.assertEqual(jobs_db.job_count(self.db_path), 1)
+        got = jobs_db.get_job("acme-ml-engineer", path=self.db_path)
+        assert got is not None
+        self.assertEqual(got["title"], "ML Engineer")
+        self.assertEqual(got["source_names"], ["greenhouse"])
+        stamps = jobs_db.list_stamps(path=self.db_path)
+        self.assertEqual(len(stamps), 1)
+        self.assertEqual(stamps[0]["id"], "acme-ml-engineer")
+
+        job["status"] = "ready"
+        job["title"] = "Senior ML Engineer"
+        jobs_db.upsert_job(job, path=self.db_path)
+        got2 = jobs_db.get_job("acme-ml-engineer", path=self.db_path)
+        assert got2 is not None
+        self.assertEqual(got2["status"], "ready")
+        self.assertEqual(got2["title"], "Senior ML Engineer")
+        self.assertEqual(jobs_db.job_count(self.db_path), 1)
+
+    def test_update_job_fields(self) -> None:
+        jobs_db.init_db(self.db_path)
+        jobs_db.upsert_job(
+            {
+                "id": "x-1",
+                "company": "X",
+                "title": "T",
+                "status": "discovered",
+                "created_at": "2026-08-01T00:00:00+00:00",
+                "updated_at": "2026-08-01T00:00:00+00:00",
+            },
+            path=self.db_path,
+        )
+        updated = jobs_db.update_job_fields(
+            "x-1",
+            {"status": "ready", "date_posted_fallback": "2026-08-02"},
+            path=self.db_path,
+        )
+        assert updated is not None
+        self.assertEqual(updated["status"], "ready")
+        self.assertEqual(updated["date_posted_fallback"], "2026-08-02")
+        self.assertIsNotNone(updated.get("updated_at"))
+
+    def test_import_export_roundtrip(self) -> None:
+        payload = {
+            "revision": 42,
+            "jobs": [
+                {
+                    "id": "a-1",
+                    "company": "A",
+                    "title": "One",
+                    "status": "discovered",
+                    "created_at": "2026-08-01T00:00:00+00:00",
+                    "updated_at": "2026-08-01T00:00:00+00:00",
+                },
+                {
+                    "id": "b-2",
+                    "company": "B",
+                    "title": "Two",
+                    "status": "deleted",
+                    "created_at": "2026-08-02T00:00:00+00:00",
+                    "updated_at": "2026-08-02T00:00:00+00:00",
+                },
+            ],
+        }
+        self.json_path.write_text(json.dumps(payload), encoding="utf-8")
+        stats = jobs_db.import_from_jobs_json(self.json_path, path=self.db_path)
+        self.assertEqual(stats["imported"], 2)
+        self.assertEqual(jobs_db.job_count(self.db_path), 2)
+        self.assertEqual(jobs_db.get_revision(self.db_path), 42)
+
+        out = Path(self._tmpdir.name) / "out.json"
+        exp = jobs_db.export_to_jobs_json(out, path=self.db_path)
+        self.assertEqual(exp["exported"], 2)
+        loaded = json.loads(out.read_text(encoding="utf-8"))
+        ids = {j["id"] for j in loaded["jobs"]}
+        self.assertEqual(ids, {"a-1", "b-2"})
+        self.assertEqual(loaded["revision"], 42)
+
+    def test_batch_upsert(self) -> None:
+        jobs_db.init_db(self.db_path)
+        batch = [
+            {
+                "id": f"job-{i}",
+                "company": "C",
+                "title": f"T{i}",
+                "status": "discovered",
+                "created_at": "2026-08-01T00:00:00+00:00",
+                "updated_at": "2026-08-01T00:00:00+00:00",
+            }
+            for i in range(25)
+        ]
+        n = jobs_db.upsert_jobs_batch(batch, path=self.db_path)
+        self.assertEqual(n, 25)
+        self.assertEqual(jobs_db.job_count(self.db_path), 25)
+
+    def test_locked_jobs_for_write_uses_sqlite(self) -> None:
+        jobs_db.init_db(self.db_path)
+        jobs_db.upsert_job(
+            {
+                "id": "lock-1",
+                "company": "L",
+                "title": "Old",
+                "status": "discovered",
+                "created_at": "2026-08-01T00:00:00+00:00",
+                "updated_at": "2026-08-01T00:00:00+00:00",
+            },
+            path=self.db_path,
+        )
+        self.assertTrue(jobs_db.use_jobs_db(self.db_path))
+        with jobs_lock.locked_jobs_for_write() as data:
+            job = next(j for j in data["jobs"] if j["id"] == "lock-1")
+            job["title"] = "New"
+            data["jobs"].append(
+                {
+                    "id": "lock-2",
+                    "company": "L",
+                    "title": "Added",
+                    "status": "discovered",
+                    "created_at": "2026-08-03T00:00:00+00:00",
+                    "updated_at": "2026-08-03T00:00:00+00:00",
+                }
+            )
+        self.assertEqual(jobs_db.job_count(self.db_path), 2)
+        got = jobs_db.get_job("lock-1", path=self.db_path)
+        assert got is not None
+        self.assertEqual(got["title"], "New")
+        self.assertIsNotNone(jobs_db.get_job("lock-2", path=self.db_path))
+
+    def test_auto_mode_requires_populated_db(self) -> None:
+        os.environ["JOBS_STORE"] = "auto"
+        jobs_db.init_db(self.db_path)
+        self.assertFalse(jobs_db.use_jobs_db(self.db_path))
+        jobs_db.upsert_job(
+            {
+                "id": "auto-1",
+                "company": "A",
+                "title": "T",
+                "status": "discovered",
+                "created_at": "2026-08-01T00:00:00+00:00",
+                "updated_at": "2026-08-01T00:00:00+00:00",
+            },
+            path=self.db_path,
+        )
+        self.assertTrue(jobs_db.use_jobs_db(self.db_path))
+
+
+if __name__ == "__main__":
+    unittest.main()

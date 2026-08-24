@@ -8,12 +8,24 @@
    drift apart again.
 
    Honesty rule: only real listing dates count — ``date_posted`` (exact) or
-   ``date_posted_fallback`` (relative → "~"). Never invent a posted date from
-   ``created_at`` (discovery time). Undated → null / "—". */
+   ``date_posted_fallback`` (relative / discovery-day → "~"). Never invent a
+   posted date from ``created_at`` at display time. Undated → null / "—".
+
+   ``~`` marks uncertainty: any ``date_posted_fallback``, or
+   ``date_posted_source`` of ``discovered_at`` (even if a stale client only
+   has the fallback day). Exact source ``date_posted`` never gets ``~``. */
 (function (root) {
+  /** True when the resolved day is approximate (show "~" in age / Posted). */
+  function isPostedApprox(job) {
+    if (!job) return false;
+    if (job.date_posted != null && job.date_posted !== "") return false;
+    if (job.date_posted_fallback != null && job.date_posted_fallback !== "") return true;
+    return String(job.date_posted_source || "") === "discovered_at";
+  }
+
   /** Resolved posted date: { time, iso, approx }; time is null when unknown.
    *  date_posted is the exact date from the source; date_posted_fallback is
-   *  derived from a relative "Posted N Days Ago" string and renders with "~". */
+   *  derived (relative "Posted N Days Ago", discovery day, etc.) → "~". */
   function jobPostedDisplay(job) {
     const exact = job && job.date_posted;
     if (exact != null && exact !== "") {
@@ -75,11 +87,13 @@
   function postedAgeLabel(job, now) {
     const days = postedAgeDays(job, now);
     if (days == null) return "—";
-    return (jobPostedDisplay(job).approx ? "~" : "") + days + "d";
+    const approx = jobPostedDisplay(job).approx || isPostedApprox(job);
+    return (approx ? "~" : "") + days + "d";
   }
 
   const api = {
     jobPostedDisplay,
+    isPostedApprox,
     datePostedTime,
     datePostedSortKey,
     jobRecencyTime,

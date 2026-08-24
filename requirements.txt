@@ -34,6 +34,14 @@ trafilatura==2.1.0         # scripts/extract_job_posting.py (JD text extraction)
 # pdfplumber                 # scripts/fastfill/resume_parser.py — nicer PDF text extraction; falls back to pypdf if absent (guarded import).
 # psycopg[binary]            # scripts/fastfill/learning.py — reads the Skyvern Postgres DB (function-local import; only used by the learn-from-Skyvern path).
 #
+# scrapling[fetchers]        # scripts/scrapling_fetch.py — chrome-TLS HTTP + Stealthy/Dynamic browser
+#                            # for scrape_builtin / extract_job_posting / scrape_ats HTML.
+#                            # After pip install:
+#                            #   .venv/bin/scrapling install
+#                            #   .venv/bin/playwright install chromium   # if 1.62+ mismatch
+#                            # CAPTCHA solving stays OFF unless JOBHUNTER_SCRAPLING_SOLVE_CF=1.
+#                            # Note: scrapling may pull a newer playwright; pin carefully.
+#
 # Fastfill LLM/ML stack (Instructor, sentence-transformers, optional Langfuse /
 # DeepEval / DSPy) lives in skyvern_runtime/venv (CPython 3.12), NOT here:
 #   skyvern_runtime/venv/bin/python -m pip install -r skyvern_runtime/requirements-fastfill.txt

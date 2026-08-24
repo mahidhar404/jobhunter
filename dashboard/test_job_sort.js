@@ -57,6 +57,23 @@ assert.strictEqual(
   ),
   "~3d",
 );
+assert.strictEqual(
+  postedAgeLabel(
+    {
+      date_posted_fallback: "2026-08-15",
+      date_posted_source: "discovered_at",
+    },
+    Date.parse("2026-08-18T12:00:00Z"),
+  ),
+  "~3d",
+);
+assert.strictEqual(
+  postedAgeLabel(
+    { date_posted: "2026-08-15" },
+    Date.parse("2026-08-18T12:00:00Z"),
+  ),
+  "3d",
+);
 
 // Equal posted dates fall back to updated_at/created_at, newest first.
 assert.deepStrictEqual(

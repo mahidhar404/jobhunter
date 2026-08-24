@@ -428,7 +428,13 @@ Scrapers get `logs/discovery_skip_urls.json` so known jobs.json/blocked URLs
 (and posting_keys) are not re-fetched; Built In / ATS detail platforms skip
 per-URL detail GETs, scout/feeds drop known rows after the bulk list.
 `run_scout_scrape_then_dedup` runs `scripts/scrape_ats.py`
-after scout. **Per-platform timeout is 1800s** (300s was killing Greenhouse/
+after scout. **Merge (phase-batch, default):** after PRE_ATS scrapes finish
+(and again after ATS), each source listing is `dedup_listings`'d in parallel,
+then **one** `write_discovered_jobs` call ingests all qualified files (single
+`jobs.json` lock). Mid-scrape per-source merge is opt-in via
+`JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1` (jobs show up sooner in the UI; more
+lock contention). Final `dedup_jobs` + apply-URL resolve unchanged.
+**Per-platform timeout is 1800s** (300s was killing Greenhouse/
 Ashby mid-fetch). Known slugs are fetched first; `--max-guesses` (default 80)
 runs afterward with `--guess-budget-s` (default 180) so guessing cannot steal
 the whole budget. **Still excluded:** Workday/iCIMS (never scrape / never CAPTCHA).
@@ -489,8 +495,28 @@ keys, no crash — do not invent credentials). Built In stays US-only. Ops
 parsed display-only (never prunes). Full notes + Wave B backlog:
 `ats_notes/INDIA_DISCOVERY.md`.
 
-### Discovery — Built In + JD extract
-`scripts/scrape_builtin.py` uses adaptive HTTP pacing (delay grows on 429, cools on success) and a **headless Playwright** HTML fallback only after 429 retries are exhausted (`scripts/pw_fetch_html.py`). `scripts/extract_job_posting.py` (manual-add / missing-JD backfill) adds the same Playwright tier when HTTP HTML is missing or too thin. Never used for Workday/iCIMS/LinkedIn; never solves CAPTCHA.
+### Discovery — Built In + JD extract + ATS HTML
+`scripts/scrape_builtin.py` uses adaptive HTTP pacing (delay grows on 429, cools on success). HTML fetch order: optional **Scrapling** chrome-TLS (`scripts/scrapling_fetch.py`) → urllib → on 429 / challenge wall / thin SPA shell, Scrapling Dynamic then Stealthy → headless Playwright (`scripts/pw_fetch_html.py`). `scripts/extract_job_posting.py` and `scripts/scrape_ats.py` HTML GETs use the same Scrapling cascade when installed. Board scrape never uses Scrapling for Workday/iCIMS; LinkedIn **apply-URL resolve** (`linkedin_resolve_apply.http_fetch_linkedin_job`) optionally tries Scrapling chrome-TLS with `li_at` cookies first, then soft-falls back to `requests` (disable with `JOBHUNTER_SCRAPLING_LINKEDIN=0`). Never solves CAPTCHA (`JOBHUNTER_SCRAPLING_SOLVE_CF` defaults OFF).
+
+Challenge detection ignores cosmetic `.grecaptcha-badge` / recaptcha script noise so Ashby/Workable boards are not false-positived.
+
+Optional install (fail soft if missing)::
+
+```bash
+.venv/bin/python3 -m pip install "scrapling[fetchers]"
+.venv/bin/scrapling install          # browsers for Stealthy/Dynamic
+.venv/bin/playwright install chromium  # if Dynamic complains after a playwright bump
+```
+
+Disable Scrapling with `JOBHUNTER_SCRAPLING=0`.
+
+Side-by-side fetch bench (same ~8 boards)::
+
+```bash
+unset PLAYWRIGHT_BROWSERS_PATH   # or point at ~/Library/Caches/ms-playwright
+.venv/bin/python3 scripts/bench_scrapling_fetch.py
+# writes scripts/scrapling_bench_results.json
+```
 
 ## Manager bridge (Claude Manager ↔ Cursor Executor)
 
@@ -544,8 +570,20 @@ backfill runs in background threads after boot — never blocks first paint.
 **Hard-refresh UI:** Cmd+Shift+R on the OmniDex window after server restart;
 `index.html` injects `?v=<build_id>` on `/app.js` and `/job_sort.js`.
 Posted age / Today filter read only `date_posted` or `date_posted_fallback`
-(never `created_at`); undated rows show `—`. After pulling posted-date UI
-fixes, hard-refresh so `job_sort.js` reloads.
+(never `created_at`); undated rows show `—`. Approximate fallbacks (including
+`date_posted_source=discovered_at` from discovery-day backfill) render as
+`~Nd` in the sidebar / Age column; exact source `date_posted` has no tilde.
+After pulling posted-date UI fixes, hard-refresh so `job_sort.js` reloads.
+
+**Posted-date honesty:** a one-shot `backfill_missing_posted_dates.py` filled
+~3924 rows from `discovered_at`/`created_at` → `date_posted_fallback` (not a
+live site scrape). To upgrade Built In / Lever from the real page or API:
+
+```bash
+.venv/bin/python scripts/recover_posted_dates_from_sources.py --dry-run --limit 20
+.venv/bin/python scripts/recover_posted_dates_from_sources.py --sources lever
+.venv/bin/python scripts/recover_posted_dates_from_sources.py --sources builtin --limit 200
+```
 
 **Focused tests:**
 
@@ -560,6 +598,73 @@ node dashboard/test_job_sort.js
 node dashboard/test_posted_date_filter.js
 node dashboard/test_list_search.js
 ```
+
+## Jobs SQLite store (`data/jobs.db`)
+
+Source of truth for job records when enabled — WAL SQLite instead of rewriting
+monolithic `jobs.json` on every merge/status update. `jobs.json` stays as an
+export/backup (never delete it until exports are verified).
+
+| Path | Role |
+|------|------|
+| `data/jobs.db` | Primary store (WAL: `data/jobs.db-wal`, `data/jobs.db-shm`) |
+| `jobs.json` | Legacy / backup export |
+| `scripts/jobs_db.py` | init / import / export / status + library API |
+| `scripts/jobs_lock.py` | Dual-mode RMW: SQLite transactions or JSON flock |
+
+**Enable (auto after import):**
+
+```bash
+# One-time import (stamp count should match jobs.json)
+.venv/bin/python3 scripts/jobs_db.py import
+.venv/bin/python3 scripts/jobs_db.py status
+
+# Force modes (default JOBS_STORE=auto)
+export JOBS_STORE=sqlite   # always use DB
+export JOBS_STORE=json     # force legacy JSON
+export JOBS_STORE=auto     # use DB only if populated (default)
+
+# Optional: rewrite jobs.json after every DB write (usually leave off)
+export JOBS_JSON_EXPORT=1
+
+# On-demand backup export
+.venv/bin/python3 scripts/jobs_db.py export
+# or: .venv/bin/python3 scripts/jobs_db.py export --out /tmp/jobs-backup.json
+```
+
+Wired callers: `write_discovered_jobs` ingest (via `locked_jobs_for_write`),
+dashboard `read_jobs` / `/api/jobs` cache stamp, `update_job.py` / `get_job.py`.
+Discovery skip-URL sets (`known_job_urls.load_jobs_url_keys`) and
+`dedup_listings` existing-URL checks also read via `locked_jobs_for_read()`
+when the DB is active — no export required for accurate skip sets.
+Tests: `.venv/bin/python3 scripts/test_jobs_db.py`.
+
+**Expected speedup:** single-field / posted-date backfills update one row (ms)
+instead of parse+rewrite of a ~12MB JSON under flock; discovery phase-2 merges
+upsert only changed/new ids in one transaction instead of serializing the full
+file. Concurrent readers use WAL and no longer block on a full-file rewrite.
+
+### Discovery soft-fail vs clean empty
+
+Scout/Indeed (and finalize logic in `dashboard/server.py`): **0 listings** plus
+timeout/error signals (`ReadTimeout`, `soft-fail:` log line, non-zero exit)
+marks the source **`failed`** (not `completed`) so Discover resume re-runs it.
+Clean empty (e.g. RemoteOK all-known, no soft-fail) stays **`completed`**.
+
+### Discovery merge / LinkedIn resolve (2026-08-24)
+
+- **Merge incomplete ≠ success:** if nonempty listing files never ingested
+  (`write_discovered_jobs` failed or qualified never written), Discover finishes
+  **failed/partial**, keeps `logs/discovery_checkpoint.json`, and does **not**
+  clear the resume banner. Click Discover again to retry merge.
+- **LinkedIn `not_logged_in` / authwall:** under reliable-only resolve these are
+  terminal skips (persist login message) — they do **not** set
+  `search_attempted` or prune/tombstone the Open job. Open the LinkedIn resolve
+  browser (`./open_linkedin_resolve.sh`) and re-run resolve.
+- **Skip-URLs:** rebuilt after the pre-ATS phase merge so ATS scrapers see newly
+  ingested scout/feed URLs in the same Discover run.
+- **`added` counter:** discovery prune tombstones are logged under
+  `tombstoned (…)` only — they no longer inflate `added: N` / jobs-added UI.
 
 ## Related
 

@@ -130,6 +130,24 @@ def _is_lever_apply_url(url: str) -> bool:
 
 
 def fetch_html(url: str) -> str | None:
+    """HTTP fetch: Scrapling chrome-TLS when available, else urllib.
+
+    Returns thin SPA shells so the browser tier can hydrate them. Hard
+    challenge walls / 4xx return None (or fall through to urllib).
+    """
+    try:
+        from scrapling_fetch import fetch_http_scrapling, scrapling_available
+
+        if scrapling_available():
+            result = fetch_http_scrapling(url, timeout=20.0)
+            if result.status in (404, 410):
+                return None
+            if result.usable and result.html:
+                return result.html
+            if result.challenge or (result.status is not None and result.status >= 400):
+                pass  # fall through to urllib
+    except ImportError:
+        pass
     req = Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urlopen(req, timeout=20) as resp:
@@ -521,23 +539,42 @@ def extract(url: str, *, allow_playwright: bool = True) -> dict | None:
             if parsed:
                 return parsed
 
-    # Tier 4: headless Chromium. Never Workday/iCIMS/LinkedIn. Never Lever
-    # /apply (JS challenge blob); posting URL is tried instead.
+    # Tier 4: Scrapling browser (optional) then headless Chromium.
+    # Never Workday/iCIMS/LinkedIn. Never Lever /apply (JS challenge blob);
+    # posting URL is tried instead. CAPTCHA solving stays off by default.
     if not allow_playwright:
         return None
+    pw_fetch = None
     try:
-        from pw_fetch_html import fetch_html_playwright
+        from pw_fetch_html import fetch_html_playwright as pw_fetch
     except ImportError:
-        print("pw_fetch_html unavailable", file=sys.stderr)
+        pw_fetch = None
+    scrapling_browser = None
+    try:
+        from scrapling_fetch import fetch_browser_scrapling, scrapling_available
+
+        if scrapling_available():
+            scrapling_browser = fetch_browser_scrapling
+    except ImportError:
+        scrapling_browser = None
+    if pw_fetch is None and scrapling_browser is None:
+        print("browser fetch unavailable", file=sys.stderr)
         return None
     for cand in candidates:
         if _url_unreachable(cand) or _is_lever_apply_url(cand):
             continue
-        print(f"playwright extract fallback: {cand}", file=sys.stderr)
-        pw_html = fetch_html_playwright(cand)
-        if not pw_html:
+        html = None
+        if scrapling_browser is not None:
+            print(f"scrapling extract fallback: {cand}", file=sys.stderr)
+            result = scrapling_browser(cand)
+            if result.usable and result.html:
+                html = result.html
+        if not html and pw_fetch is not None:
+            print(f"playwright extract fallback: {cand}", file=sys.stderr)
+            html = pw_fetch(cand)
+        if not html:
             continue
-        parsed = _parse_html_tiers(cand, pw_html)
+        parsed = _parse_html_tiers(cand, html)
         if parsed:
             return parsed
     return None

@@ -110,6 +110,47 @@ RELEVANT_KEYWORDS = [
 # merge_listing_pair (URL quality + site), not a local ATS_SOURCE_RANK table.
 
 
+def load_existing_job_urls(*, jobs_path: Path | None = None) -> set[str]:
+    """Normalized URL set from the active jobs store (SQLite or JSON).
+
+    Prefer ``locked_jobs_for_read()`` when SQLite is SoT so discovery dedup
+    does not rely on a stale ``jobs.json`` export.
+    """
+    jobs: list = []
+    if jobs_path is not None:
+        if jobs_path.exists():
+            try:
+                jobs = json.loads(jobs_path.read_text()).get("jobs") or []
+            except (json.JSONDecodeError, OSError):
+                jobs = []
+    else:
+        try:
+            from jobs_lock import locked_jobs_for_read, use_jobs_db
+            if use_jobs_db():
+                with locked_jobs_for_read() as data:
+                    raw = data.get("jobs") if isinstance(data, dict) else None
+                    jobs = list(raw) if isinstance(raw, list) else []
+            elif JOBS_FILE.exists():
+                jobs = json.loads(JOBS_FILE.read_text()).get("jobs") or []
+        except Exception:
+            if JOBS_FILE.exists():
+                try:
+                    jobs = json.loads(JOBS_FILE.read_text()).get("jobs") or []
+                except (json.JSONDecodeError, OSError):
+                    jobs = []
+    existing: set[str] = set()
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        for f in ("job_url", "apply_url", "source_url"):
+            if job.get(f):
+                existing.add(normalize_url(job[f]) or job[f])
+        for u in job.get("alternate_urls") or []:
+            if u:
+                existing.add(normalize_url(u) or u)
+    return existing
+
+
 def is_relevant(title) -> bool:
     t = str(title or "").lower()
     return any(kw in t for kw in RELEVANT_KEYWORDS)
@@ -212,15 +253,7 @@ def main() -> None:
         if p.exists():
             all_listings.extend(json.loads(p.read_text()))
 
-    existing_urls = set()
-    if JOBS_FILE.exists():
-        for job in json.loads(JOBS_FILE.read_text()).get("jobs", []):
-            for f in ("job_url", "apply_url", "source_url"):
-                if job.get(f):
-                    existing_urls.add(normalize_url(job[f]) or job[f])
-            for u in job.get("alternate_urls") or []:
-                if u:
-                    existing_urls.add(normalize_url(u) or u)
+    existing_urls = load_existing_job_urls()
     # User-deleted apply links must never re-enter the qualified set.
     blocked_urls = load_blocked_url_set()
 

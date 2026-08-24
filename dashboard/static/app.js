@@ -3918,7 +3918,12 @@ function renderJobRow(job, { nested = false, showCompany = true } = {}) {
       ${outcome && (bucket === "stuck" || bucket === "ready")
         ? `<div class="outcome">${escapeHtml(outcome)}</div>` : ""}
     </div>
-    <div class="age">${postedAgeLabel(job)}</div>
+    <div class="age" title="${escapeHtml((() => {
+      const { iso, approx } = jobPostedDisplay(job);
+      if (!iso) return "Posted date unknown";
+      const day = formatDate(iso) || iso;
+      return approx ? `Approximate posted date (~${day})` : `Posted ${day}`;
+    })())}">${escapeHtml(postedAgeLabel(job))}</div>
   </div>`;
 }
 

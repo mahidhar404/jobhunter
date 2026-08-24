@@ -865,6 +865,9 @@
     font-size: 10px;
     color: var(--text-mute);
     padding-top: 2px;
+    white-space: nowrap; /* keep "~7d" tilde visible; don't clip */
+    min-width: 2.5em;
+    text-align: right;
   }
   /* Expanded group-by children: continuous orange left rail (matches Stuck/Progress). */
   .group-children {

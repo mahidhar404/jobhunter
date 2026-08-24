@@ -4,6 +4,8 @@
 Fast path: decrypt ``li_at`` (+ LinkedIn cookies) from
 ``linkedin_resolve_profile`` Chromium cookie DB, HTTP GET the job URL, parse
 ``companyApplyUrl`` / Apply hrefs / ``/safety/go/?url=`` (no Playwright tab).
+HTTP prefers optional Scrapling chrome-TLS (``scrapling_fetch``) then soft-falls
+back to ``requests``; never enables CAPTCHA solve.
 
 Fallback: long-lived Chrome-for-Testing + CDP (``:18801``), background tab,
 ``domcontentloaded`` only — concurrency ≤2 (env ``LINKEDIN_RESOLVE_CONCURRENCY``,
@@ -662,6 +664,68 @@ def decide_from_http_html(
     return decision
 
 
+def scrapling_linkedin_http_enabled() -> bool:
+    """Opt-out via ``JOBHUNTER_SCRAPLING_LINKEDIN=0``; also respects ``JOBHUNTER_SCRAPLING``."""
+    flag = (os.environ.get("JOBHUNTER_SCRAPLING_LINKEDIN") or "1").strip().lower()
+    if flag in ("0", "false", "no", "off"):
+        return False
+    try:
+        from scrapling_fetch import scrapling_available
+
+        return scrapling_available()
+    except ImportError:
+        return False
+
+
+def _http_fetch_linkedin_via_scrapling(
+    job_url: str,
+    *,
+    jar: dict[str, str],
+    headers: dict[str, str],
+    timeout_s: float,
+) -> dict | None:
+    """Chrome-TLS GET with cookies. Returns None to soft-fall back to requests.
+
+    Never logs cookie values. Does not escalate to Stealthy/Dynamic (no CF solve).
+    """
+    try:
+        from scrapling_fetch import fetch_http_scrapling
+    except ImportError:
+        return None
+
+    def _quiet(_msg: str) -> None:
+        return None
+
+    try:
+        result = fetch_http_scrapling(
+            job_url,
+            timeout=timeout_s,
+            cookies=dict(jar),
+            headers=dict(headers),
+            log=_quiet,
+        )
+    except Exception:
+        return None
+    if not result.html:
+        return None
+    status = int(result.status or 200)
+    if status >= 400:
+        return None
+    html = str(result.html)
+    final = str(result.url or job_url)
+    text = _http_page_text_snippet(html)
+    authwall = page_looks_like_signin_wall(text, final)
+    return {
+        "ok": status == 200 and not authwall,
+        "html": html,
+        "final_url": final,
+        "status_code": status,
+        "authwall": authwall,
+        "error": None if status == 200 else f"http_{status}",
+        "backend": "scrapling_http",
+    }
+
+
 def http_fetch_linkedin_job(
     job_url: str,
     *,
@@ -672,8 +736,9 @@ def http_fetch_linkedin_job(
 ) -> dict:
     """GET LinkedIn job HTML with profile cookies. Never logs cookie values.
 
-    Pass a shared ``requests.Session`` (from ``build_linkedin_http_session``)
-    for parallel batch resolve — cookies loaded once.
+    Prefers Scrapling chrome-TLS when available, then soft-falls back to
+    ``requests`` (shared ``session`` from ``build_linkedin_http_session`` for
+    parallel batch resolve — cookies loaded once).
     """
     import requests
 
@@ -687,6 +752,7 @@ def http_fetch_linkedin_job(
             "status_code": 0,
             "error": "no_li_at_cookie",
             "authwall": True,
+            "backend": "none",
         }
     headers = {
         "User-Agent": BROWSER_UA,
@@ -694,6 +760,15 @@ def http_fetch_linkedin_job(
         "Accept-Language": "en-US,en;q=0.9",
         "csrf-token": str(jar.get("JSESSIONID") or "").strip('"'),
     }
+    if scrapling_linkedin_http_enabled():
+        scraped = _http_fetch_linkedin_via_scrapling(
+            job_url,
+            jar=jar,
+            headers=headers,
+            timeout_s=timeout_s,
+        )
+        if scraped is not None:
+            return scraped
     try:
         if session is not None:
             resp = session.get(
@@ -718,6 +793,7 @@ def http_fetch_linkedin_job(
             "status_code": 0,
             "error": str(e)[:300],
             "authwall": False,
+            "backend": "requests",
         }
     html = resp.text or ""
     final = str(resp.url or job_url)
@@ -730,6 +806,7 @@ def http_fetch_linkedin_job(
         "status_code": int(resp.status_code),
         "authwall": authwall,
         "error": None if resp.status_code == 200 else f"http_{resp.status_code}",
+        "backend": "requests",
     }
 
 
@@ -775,6 +852,7 @@ def resolve_via_http(
         session=session,
         timeout_s=timeout_s,
     )
+    backend = fetched.get("backend") or "none"
     if fetched.get("authwall"):
         # Never spin on authwall — tell the user to login; CDP rarely helps.
         no_cookie = fetched.get("error") == "no_li_at_cookie"
@@ -787,6 +865,7 @@ def resolve_via_http(
             "needs_cdp": False if no_cookie else True,
             "message": login_required_message(),
             "captcha": False,
+            "fetch_backend": backend,
         }
     if not fetched.get("ok") or not fetched.get("html"):
         return {
@@ -798,6 +877,7 @@ def resolve_via_http(
             "needs_cdp": True,
             "message": str(fetched.get("error") or "http_fetch_failed")[:300],
             "captcha": False,
+            "fetch_backend": backend,
         }
     decision = decide_from_http_html(
         job_url=job_url,
@@ -813,6 +893,7 @@ def resolve_via_http(
         needs_cdp = False
     decision["needs_cdp"] = needs_cdp
     decision.pop("needs_browser", None)
+    decision["fetch_backend"] = backend
     return decision
 
 
@@ -825,7 +906,8 @@ def resolve_linkedin_http_many(
 ) -> list[dict]:
     """Parallel HTTP resolve for ``[(job_id, linkedin_url), ...]``.
 
-    Shared cookie Session. No Playwright. Concurrency from
+    Per-thread ``requests.Session`` (cookies loaded once). Sharing one Session
+    across ~36 workers is not thread-safe. No Playwright. Concurrency from
     ``LINKEDIN_HTTP_CONCURRENCY`` (default 20, max 40).
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -834,7 +916,12 @@ def resolve_linkedin_http_many(
     workers = clamp_http_concurrency(
         concurrency if concurrency is not None else http_concurrency_from_env()
     )
-    sess, cookies = build_linkedin_http_session(profile)
+    # Cookie jar once; each worker gets its own Session.
+    _probe_sess, cookies = build_linkedin_http_session(profile)
+    try:
+        _probe_sess.close()
+    except Exception:
+        pass
     if not cookies.get("li_at"):
         return [
             {
@@ -850,6 +937,18 @@ def resolve_linkedin_http_many(
         ]
 
     out_by_id: dict[str, dict] = {}
+    thread_local = threading.local()
+    sessions_lock = threading.Lock()
+    owned_sessions: list[Any] = []
+
+    def _thread_session() -> Any:
+        sess = getattr(thread_local, "session", None)
+        if sess is None:
+            sess, _jar = build_linkedin_http_session(profile, cookies=cookies)
+            thread_local.session = sess
+            with sessions_lock:
+                owned_sessions.append(sess)
+        return sess
 
     def _one(pair: tuple[str, str]) -> dict:
         jid, url = pair
@@ -858,7 +957,7 @@ def resolve_linkedin_http_many(
                 url,
                 profile_dir=profile,
                 cookies=cookies,
-                session=sess,
+                session=_thread_session(),
                 timeout_s=timeout_s,
             )
         except Exception as e:
@@ -892,10 +991,11 @@ def resolve_linkedin_http_many(
                     "needs_cdp": True,
                     "score": 0.0,
                 }
-    try:
-        sess.close()
-    except Exception:
-        pass
+    for sess in owned_sessions:
+        try:
+            sess.close()
+        except Exception:
+            pass
     return [out_by_id[jid] for jid, _u in job_urls if jid in out_by_id]
 
 

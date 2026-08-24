@@ -163,7 +163,8 @@ def scrape(
                 f"&content-type=application/json"
             )
             if max_days:
-                params += f"&max_days={int(max_days)}"
+                # Adzuna API name is max_days_old (not max_days) — wrong name → HTTP 400.
+                params += f"&max_days_old={int(max_days)}"
             data = fetch_json(f"{api_base}/{page}?{params}")
             rows = normalize_results(data, search_term=term, country=country)
             if not rows:
@@ -191,7 +192,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--max-days", type=int, default=None,
-        help="Adzuna max_days recency filter (adaptive Discover window).",
+        help="Recency window in days (sent as Adzuna max_days_old).",
     )
     parser.add_argument(
         "--skip-urls", default=None,
