@@ -383,16 +383,16 @@ restores siblings (same company+title already on ATS) and existing good apply_ur
 without search. Prefer `--limit 5..10` smokes — never unbounded `--limit 0` drains
 while debugging. **Reliable-only:** `--reresolve-deleted --reliable-only --write`
 (sibling + board; ignores search checkpoint; no CSE/HTML).
-**Auto recovery (2026-08-24):** on dashboard startup a background thread reads
-`logs/discovery_checkpoint.json` and either **auto-resumes Discover** (leftover
-sources) or runs the **completion pipeline** (merge → dedup_jobs → missing-JD
-backfill → apply resolve → tag sweep → rule-based prune). Checkpoint clears only
-when scrape **and** all completion phases finish. **While dashboard is running,**
-a second daemon re-checks every **30 min** by default
-(`JOBHUNTER_DISCOVERY_MAINTENANCE_INTERVAL_SEC`, set `0` to disable); it skips
-when Discover is actively scraping/completing and exposes
-`maintenance_last_run` on `/api/discover` status. Headless (dashboard closed):
-`.venv/bin/python3 scripts/discovery_complete.py --quiet` — optional cron:
+**Auto recovery (2026-08-24, updated):** post-Discover completion still runs
+automatically when a scrape finishes (merge → dedup_jobs → missing-JD backfill →
+apply resolve → tag sweep → rule-based prune). **Startup recovery** and
+**periodic maintenance** are **off by default** — use the Discover popover
+**Cleanup** button to run the same idempotent pipeline on demand. Power users:
+`JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE=1` re-enables startup auto-resume +
+completion and the periodic loop (`JOBHUNTER_DISCOVERY_MAINTENANCE_INTERVAL_SEC`,
+default 1800; set `0` to disable interval while keeping startup). Checkpoint
+clears only when scrape **and** all completion phases finish. Headless (dashboard
+closed): `.venv/bin/python3 scripts/discovery_complete.py --quiet` — optional cron:
 `*/30 * * * * cd /path/to/job-hunter && .venv/bin/python3 scripts/discovery_complete.py --quiet`.
 Headless with scrape resume:
 `.venv/bin/python3 scripts/discovery_complete.py` (`--resume-scrape` or
@@ -401,9 +401,10 @@ auto prune is rule-based only. Apply-resolve backlog + startup deleted reresolve
 remain off; completion runs reliable-only resolve inline. Manual CLI still available:
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --write --limit 10 --workers 2`.
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --reliable-only --write --limit 75 --workers 6`.
-Dashboard **Discover popover → Resolve links** runs the same reliable-only pipeline
-(`POST /api/discover/resolve-links`) on all open LinkedIn/aggregator jobs in a
-background thread; disabled while Discover scrape is running.
+Dashboard **Discover popover → Resolve links** runs reliable-only resolve on open
+jobs (`POST /api/discover/resolve-links`); disabled while Discover scrape or
+Cleanup is running. **Discover popover → Cleanup** runs the full completion
+pipeline on demand (`POST /api/discover/cleanup`); skips when already clean.
 
 ### Batch SERP reresolve (manual only)
 

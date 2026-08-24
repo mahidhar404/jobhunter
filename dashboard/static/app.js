@@ -6401,7 +6401,7 @@ async function runResolveLinks() {
   const btn = document.getElementById("resolve-links-btn");
   const feedback = document.getElementById("resolve-links-feedback");
   if (discoveryState && discoveryState.running) {
-    if (discoveryState.resolve_only) return;
+    if (discoveryState.resolve_only || discoveryState.cleanup_only) return;
     alert("Can't resolve links while discovery is running.");
     return;
   }
@@ -6459,6 +6459,56 @@ function formatResolveLinksFeedback(disc) {
     if (failed > 0) parts.push(`${failed} errors`);
     return parts.join(" · ");
   }
+  return "";
+}
+
+async function runCleanup() {
+  const btn = document.getElementById("cleanup-btn");
+  const feedback = document.getElementById("resolve-links-feedback");
+  if (discoveryState && discoveryState.running) {
+    if (discoveryState.cleanup_only) return;
+    alert("Can't run cleanup while discovery is running.");
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (feedback) {
+    feedback.style.color = "var(--text-dim)";
+    feedback.textContent = "Starting cleanup…";
+  }
+  try {
+    const { ok, data } = await apiPost("/api/discover/cleanup", {}, {
+      failLabel: "Cleanup",
+      alertOnError: true,
+    });
+    if (!ok) {
+      if (feedback) {
+        feedback.style.color = "var(--red)";
+        feedback.textContent = (data && data.error) || "Cleanup failed";
+      }
+      return;
+    }
+    if (data.discovery) discoveryState = data.discovery;
+    syncDiscoverUI();
+    await pollStatus();
+    await poll();
+  } catch (e) {
+    if (feedback) {
+      feedback.style.color = "var(--red)";
+      feedback.textContent = `Cleanup failed: ${e}`;
+    }
+  } finally {
+    syncDiscoverUI();
+  }
+}
+
+function formatCleanupFeedback(disc) {
+  if (!disc) return "";
+  if (disc.running && disc.cleanup_only) {
+    const label = disc.phase_label || "Cleaning up…";
+    return label.endsWith("…") ? label : `${label}…`;
+  }
+  const summary = String(disc.last_summary || "");
+  if (/already clean|cleanup finished/i.test(summary)) return summary;
   return "";
 }
 
@@ -6526,6 +6576,10 @@ async function addJobByUrl() {
 async function runDiscover(fresh = false) {
   const btn = document.getElementById("discover-btn");
   if (discoveryState && discoveryState.running) return;
+  if (discoveryState && (discoveryState.cleanup_only || discoveryState.resolve_only)) {
+    alert("Can't start discovery while cleanup or resolve is running.");
+    return;
+  }
   const sources = enabledDiscoverySourceIds();
   if (!sources.length) {
     alert("Enable at least one discovery source (hover Discover).");
@@ -6651,12 +6705,15 @@ function renderDiscoverPopover(disc) {
     : DISCOVERY_SOURCE_CATALOG;
   const running = !!(disc && disc.running);
   const resolveOnly = !!(disc && disc.resolve_only);
-  const discoverRunning = running && !resolveOnly;
+  const cleanupOnly = !!(disc && disc.cleanup_only);
+  const discoverRunning = running && !resolveOnly && !cleanupOnly;
   const hasRun = runSources.length > 0;
   const phase = running
-    ? (disc.phase_label || (resolveOnly
-      ? "Resolving apply links…"
-      : (disc.resumed ? "Continuing previous run…" : "Discovering…")))
+    ? (disc.phase_label || (cleanupOnly
+      ? "Cleaning up…"
+      : (resolveOnly
+        ? "Resolving apply links…"
+        : (disc.resumed ? "Continuing previous run…" : "Discovering…"))))
     : (disc && disc.resume_available
       ? (disc.error || "Incomplete — click Discover to continue")
       : (hasRun
@@ -6751,11 +6808,17 @@ function renderDiscoverPopover(disc) {
     ${rows}
     <div class="pop-actions">
       <div class="resolve-links-feedback" id="resolve-links-feedback" aria-live="polite">${
-        escapeHtml(formatResolveLinksFeedback(disc) || "")
+        escapeHtml(formatCleanupFeedback(disc) || formatResolveLinksFeedback(disc) || "")
       }</div>
       <span style="flex:1;color:var(--text-dim);font-size:11px;min-width:8em">${
         hasRun || running ? `${total} collected` : "Choices saved locally"
       }</span>
+      <button type="button" class="cleanup-btn${cleanupOnly ? " running" : ""}"
+        id="cleanup-btn" onclick="runCleanup()"
+        title="Merge leftover listings, dedupe jobs, backfill missing JDs/tags, resolve apply URLs, and rule-based prune — only what's still needed"
+        ${running ? "disabled" : ""}>${
+          cleanupOnly ? "Cleaning up…" : "Cleanup"
+        }</button>
       <button type="button" class="resolve-links-btn${resolveOnly ? " running" : ""}"
         id="resolve-links-btn" onclick="runResolveLinks()"
         title="Resolve LinkedIn/aggregator apply URLs to ATS (sibling, board unwrap, LinkedIn HTTP — no public search)"
@@ -6771,6 +6834,9 @@ function renderDiscoverPopover(disc) {
       ${resolveOnly && disc.can_abort !== false
         ? `<button type="button" onclick="abortDiscover()" style="color:var(--red);border-color:#e0555555">Abort resolve</button>`
         : ""}
+      ${cleanupOnly && disc.can_abort !== false
+        ? `<button type="button" onclick="abortDiscover()" style="color:var(--red);border-color:#e0555555">Abort cleanup</button>`
+        : ""}
     </div>`;
 }
 
@@ -6780,10 +6846,11 @@ function syncDiscoverUI() {
   const disc = discoveryState;
   const running = !!(disc && disc.running);
   const resolveOnly = !!(disc && disc.resolve_only);
-  const discoverRunning = running && !resolveOnly;
+  const cleanupOnly = !!(disc && disc.cleanup_only);
+  const discoverRunning = running && !resolveOnly && !cleanupOnly;
   if (btn) {
     const wasRunning = btn.classList.contains("running");
-    btn.disabled = resolveOnly;
+    btn.disabled = resolveOnly || cleanupOnly;
     if (discoverRunning) {
       btn.classList.add("running");
       if (!wasRunning) btn.innerHTML = DISCOVER_RADAR_SVG;
@@ -6792,8 +6859,9 @@ function syncDiscoverUI() {
     } else {
       btn.classList.remove("running");
       if (wasRunning || !btn.querySelector(".radar-idle")) btn.innerHTML = DISCOVER_RADAR_IDLE_SVG;
-      btn.setAttribute("aria-label", resolveOnly ? "Discovery (resolve in progress)" : "Start discovery");
-      btn.dataset.tooltip = resolveOnly ? "Resolve links in progress" : "Start discovery";
+      const busyLabel = cleanupOnly ? "Cleanup in progress" : "Resolve links in progress";
+      btn.setAttribute("aria-label", resolveOnly || cleanupOnly ? busyLabel : "Start discovery");
+      btn.dataset.tooltip = resolveOnly || cleanupOnly ? busyLabel : "Start discovery";
     }
   }
   if (wrap) wrap.classList.toggle("discovering", discoverRunning);

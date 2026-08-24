@@ -117,6 +117,7 @@ from adaptive_recency import (  # noqa: E402
 )
 from jd_quality import looks_truncated_jd  # noqa: E402
 from discovery_complete import (  # noqa: E402
+    cleanup_needs_work,
     AUTO_PRUNE_REASONS,
     COMPLETION_PHASES,
     CHECKPOINT_VERSION,
@@ -678,6 +679,8 @@ _discovery_state: dict = {
     "resolve_total": None,
     # Standalone POST /api/discover/resolve-links (not a full Discover scrape).
     "resolve_only": False,
+    # Standalone POST /api/discover/cleanup (manual completion pipeline).
+    "cleanup_only": False,
     # Standardized live stats for the dashboard status bar (see
     # ``_discovery_progress_defaults`` / ``_merge_discovery_progress``).
     "progress": {},
@@ -699,7 +702,15 @@ _discovery_maintenance_lock = threading.Lock()
 _discovery_maintenance_last_run: str | None = None
 
 
+def _discovery_auto_maintenance_enabled() -> bool:
+    """Startup recovery + periodic maintenance (off by default)."""
+    v = (os.environ.get("JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE") or "").strip().lower()
+    return v in ("1", "true", "yes", "on")
+
+
 def _discovery_maintenance_interval_s() -> int:
+    if not _discovery_auto_maintenance_enabled():
+        return 0
     raw = (os.environ.get("JOBHUNTER_DISCOVERY_MAINTENANCE_INTERVAL_SEC") or "1800").strip()
     try:
         return max(0, int(raw))
@@ -2075,6 +2086,7 @@ def discovery_status() -> dict:
         state["adzuna_keys_detail"] = None
     state["maintenance_last_run"] = _discovery_maintenance_last_run
     state["maintenance_interval_s"] = _discovery_maintenance_interval_s()
+    state["auto_maintenance_enabled"] = _discovery_auto_maintenance_enabled()
     return state
 
 
@@ -3609,6 +3621,120 @@ def _run_resolve_links_standalone(*, limit: int | None = None) -> None:
         _finish_resolve_links(False, error=str(e))
 
 
+def _begin_cleanup() -> bool:
+    """Mark a manual cleanup pass running. Returns False if busy."""
+    with _discovery_lock:
+        if _discovery_state.get("running"):
+            return False
+        last_finished = (
+            _discovery_state.get("last_finished_at") or _discovery_state.get("finished_at")
+        )
+        _discovery_state.update({
+            "running": True,
+            "phase": "completing",
+            "phase_label": DISCOVERY_PHASE_LABELS["completing"],
+            "started_at": now_iso(),
+            "finished_at": None,
+            "last_finished_at": last_finished,
+            "ok": None,
+            "error": None,
+            "sources": [],
+            "enabled_sources": list(DISCOVERY_SOURCE_IDS),
+            "can_abort": True,
+            "abort_requested": False,
+            "resumed": False,
+            "resume_available": False,
+            "run_id": now_iso(),
+            "resolve_only": False,
+            "cleanup_only": True,
+            "progress": _discovery_progress_defaults(),
+        })
+        _reset_discovery_progress_unlocked()
+    return True
+
+
+def _finish_cleanup(
+    ok: bool,
+    *,
+    already_clean: bool = False,
+    error: str | None = None,
+) -> None:
+    """Clear discovery running state after manual cleanup."""
+    if already_clean:
+        finished = now_iso()
+        with _discovery_lock:
+            _discovery_state.update({
+                "running": False,
+                "phase": None,
+                "phase_label": None,
+                "finished_at": finished,
+                "last_finished_at": finished,
+                "ok": True,
+                "error": None,
+                "last_outcome": "success",
+                "last_summary": "Already clean",
+                "can_abort": False,
+                "abort_requested": False,
+                "cleanup_only": False,
+                "resolve_only": False,
+            })
+        print("cleanup: already clean")
+        return
+    if error:
+        with _discovery_lock:
+            _discovery_state["error"] = error
+    _finish_completion_recovery_run(ok=ok, trigger="cleanup")
+    with _discovery_lock:
+        _discovery_state["cleanup_only"] = False
+        _discovery_state["resolve_only"] = False
+        if ok and not _discovery_state.get("last_summary"):
+            _discovery_state["last_summary"] = "Cleanup finished"
+
+
+def _run_cleanup_manual() -> None:
+    """Background worker for POST /api/discover/cleanup."""
+    try:
+        checkpoint = _load_discovery_checkpoint()
+        today = _today_local_iso()
+        if checkpoint and checkpoint.get("date") != today:
+            checkpoint = None
+        enabled = _prepare_checkpoint_meta_from_disk(checkpoint, today=today)
+        merged_paths = set(_discovery_checkpoint_meta.get("merged_paths") or ())
+        ck_date = str(_discovery_checkpoint_meta.get("date") or today)
+        jobs = read_jobs().get("jobs") or []
+        if not cleanup_needs_work(
+            checkpoint=checkpoint,
+            listings_dir=LISTINGS_DIR,
+            today=ck_date,
+            merged_paths=merged_paths,
+            enabled_ids=enabled,
+            jobs=jobs,
+        ):
+            _finish_cleanup(True, already_clean=True)
+            return
+        comp = default_completion()
+        orphans = scan_orphan_listings(
+            LISTINGS_DIR,
+            date=ck_date,
+            merged_paths=merged_paths,
+            enabled_ids=enabled,
+        )
+        if not orphans:
+            comp = mark_phase_done(comp, "merge")
+        merges_ok = max(1, int(_discovery_checkpoint_meta.get("merges_ok") or 0))
+        _reset_checkpoint_meta(
+            date=ck_date,
+            merged_paths=merged_paths,
+            merges_ok=merges_ok,
+            completion=comp,
+        )
+        ok = _run_discovery_completion_pipeline(today=ck_date, merges_ok=merges_ok)
+        _finish_cleanup(ok)
+    except Exception as e:
+        print(f"warn: cleanup failed: {e}")
+        _finish_cleanup(False, error=str(e))
+
+
 def _begin_completion_only(*, resumed: bool = True) -> bool:
     """Mark discovery running for post-scrape completion (no scrape)."""
     with _discovery_lock:
@@ -3989,6 +4115,7 @@ def _finish_completion_recovery_run(*, ok: bool, trigger: str) -> None:
             summary = {
                 "startup": "Completed on startup",
                 "maintenance": "Completed (maintenance)",
+                "cleanup": "Cleanup finished",
             }.get(trigger, f"Completed ({trigger})")
             _discovery_state["last_summary"] = summary
             _discovery_state["resume_available"] = False
@@ -4066,6 +4193,8 @@ def _discovery_maintenance_loop() -> None:
 
 def _startup_discovery_recovery() -> None:
     """On dashboard startup: auto-resume scrape or run completion pipeline."""
+    if not _discovery_auto_maintenance_enabled():
+        return
     global _discovery_recovery_started
     time.sleep(0.75)  # let HTTP bind; do not block listen()
     with _discovery_recovery_lock:
@@ -9475,6 +9604,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._handle_discover_resolve_links(payload)
             return
+        if parts == ["api", "discover", "cleanup"]:
+            if self._reject_if_origin_blocked():
+                return
+            self._handle_discover_cleanup(payload)
+            return
         if parts == ["api", "cron", "toggle"]:
             self._handle_cron_toggle(payload)
             return
@@ -10393,6 +10527,22 @@ class Handler(BaseHTTPRequestHandler):
         # Default: always continue from checkpoint. Explicit fresh=true
         # clears leftover progress and starts a new incremental pass.
         fresh = bool(payload.get("fresh") or payload.get("force_fresh"))
+        with _discovery_lock:
+            cleanup_only = bool(_discovery_state.get("cleanup_only"))
+            resolve_only = bool(_discovery_state.get("resolve_only"))
+            busy = bool(_discovery_state.get("running"))
+        if busy and cleanup_only:
+            self._send_json(
+                {"error": "cleanup is already running", "discovery": discovery_status()},
+                409,
+            )
+            return
+        if busy and resolve_only:
+            self._send_json(
+                {"error": "resolve links is already running", "discovery": discovery_status()},
+                409,
+            )
+            return
         if is_session_running(DISCOVERY_SESSION_KEY) or not _begin_discovery(enabled, fresh=fresh):
             self._send_json({"error": "discovery is already running", "discovery": discovery_status()}, 409)
             return
@@ -10430,10 +10580,13 @@ class Handler(BaseHTTPRequestHandler):
         with _discovery_lock:
             busy = bool(_discovery_state.get("running"))
             resolve_only = bool(_discovery_state.get("resolve_only"))
+            cleanup_only = bool(_discovery_state.get("cleanup_only"))
         if busy:
             msg = (
                 "resolve links is already running"
                 if resolve_only
+                else "cleanup is already running"
+                if cleanup_only
                 else "discovery is already running"
             )
             self._send_json({"error": msg, "discovery": discovery_status()}, 409)
@@ -10464,6 +10617,37 @@ class Handler(BaseHTTPRequestHandler):
             "ok": True,
             "started": True,
             "reliable_only": True,
+            "discovery": discovery_status(),
+        })
+
+    def _handle_discover_cleanup(self, payload=None):
+        with _discovery_lock:
+            busy = bool(_discovery_state.get("running"))
+            resolve_only = bool(_discovery_state.get("resolve_only"))
+            cleanup_only = bool(_discovery_state.get("cleanup_only"))
+        if busy:
+            if cleanup_only:
+                msg = "cleanup is already running"
+            elif resolve_only:
+                msg = "resolve links is already running"
+            else:
+                msg = "discovery is already running"
+            self._send_json({"error": msg, "discovery": discovery_status()}, 409)
+            return
+        if not _begin_cleanup():
+            self._send_json(
+                {"error": "cleanup is already running", "discovery": discovery_status()},
+                409,
+            )
+            return
+        threading.Thread(
+            target=_run_cleanup_manual,
+            daemon=True,
+            name="discovery-cleanup",
+        ).start()
+        self._send_json({
+            "ok": True,
+            "started": True,
             "discovery": discovery_status(),
         })
 
@@ -11736,16 +11920,22 @@ def main():
         daemon=True,
         name="startup-reconcile",
     ).start()
-    threading.Thread(
-        target=_startup_discovery_recovery,
-        daemon=True,
-        name="discovery-startup-recovery",
-    ).start()
-    threading.Thread(
-        target=_discovery_maintenance_loop,
-        daemon=True,
-        name="discovery-maintenance",
-    ).start()
+    if _discovery_auto_maintenance_enabled():
+        threading.Thread(
+            target=_startup_discovery_recovery,
+            daemon=True,
+            name="discovery-startup-recovery",
+        ).start()
+        threading.Thread(
+            target=_discovery_maintenance_loop,
+            daemon=True,
+            name="discovery-maintenance",
+        ).start()
+    else:
+        print(
+            "discovery auto-maintenance: disabled "
+            "(set JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE=1 to enable startup/periodic completion)"
+        )
     threading.Thread(target=reconcile_loop, daemon=True).start()
     threading.Thread(target=notify_stuck_jobs_loop, daemon=True).start()
     # OpenClaw-free daily discovery scheduler (replaces `openclaw cron`). POSTs

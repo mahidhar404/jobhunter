@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -127,12 +128,13 @@ def test_startup_triggers_completion_only() -> None:
                 srv._mark_completion_phase_done(phase)
             return True
 
-        with mock.patch.object(srv.time, "sleep", lambda _s: None):
-            with mock.patch.object(srv, "_run_discovery_completion_pipeline", side_effect=fake_pipeline):
-                with mock.patch.object(srv, "run_scout_scrape_then_dedup") as mock_scrape:
-                    srv._discovery_recovery_started = False
-                    srv._startup_discovery_recovery()
-                    mock_scrape.assert_not_called()
+        with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE": "1"}):
+            with mock.patch.object(srv.time, "sleep", lambda _s: None):
+                with mock.patch.object(srv, "_run_discovery_completion_pipeline", side_effect=fake_pipeline):
+                    with mock.patch.object(srv, "run_scout_scrape_then_dedup") as mock_scrape:
+                        srv._discovery_recovery_started = False
+                        srv._startup_discovery_recovery()
+                        mock_scrape.assert_not_called()
         assert pipeline_calls, "expected completion pipeline on startup"
 
 
@@ -180,10 +182,11 @@ def test_startup_auto_resumes_scrape() -> None:
             started.append(True)
             return True
 
-        with mock.patch.object(srv.time, "sleep", lambda _s: None):
-            with mock.patch.object(srv, "_begin_discovery", side_effect=fake_begin):
-                with mock.patch.object(srv, "run_scout_scrape_then_dedup") as mock_scrape:
-                    srv._startup_discovery_recovery()
+        with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE": "1"}):
+            with mock.patch.object(srv.time, "sleep", lambda _s: None):
+                with mock.patch.object(srv, "_begin_discovery", side_effect=fake_begin):
+                    with mock.patch.object(srv, "run_scout_scrape_then_dedup") as mock_scrape:
+                        srv._startup_discovery_recovery()
         assert started
         mock_scrape.assert_called_once()
 

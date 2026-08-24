@@ -240,6 +240,50 @@ def maintenance_needs_work(
     return False
 
 
+def cleanup_needs_work(
+    *,
+    checkpoint: dict | None,
+    listings_dir: Path,
+    today: str,
+    merged_paths: Iterable[str] | None = None,
+    enabled_ids: Iterable[str] | None = None,
+    jobs: Iterable[dict] | None = None,
+) -> bool:
+    """True when manual Cleanup should run (live scan; checkpoint optional).
+
+    Extends ``maintenance_needs_work`` with open jobs missing JDs or needing
+    apply-url resolve. Tag/prune sweeps are cheap and idempotent — not pre-checked.
+    """
+    if maintenance_needs_work(
+        checkpoint=checkpoint,
+        listings_dir=listings_dir,
+        today=today,
+        merged_paths=merged_paths,
+        enabled_ids=enabled_ids,
+    ):
+        return True
+    for job in jobs or ():
+        if not isinstance(job, dict):
+            continue
+        if str(job.get("status") or "").strip().lower() == "deleted":
+            continue
+        try:
+            from backfill_missing_jds import needs_jd  # noqa: WPS433
+
+            if needs_jd(job):
+                return True
+        except ImportError:
+            pass
+        try:
+            from resolve_apply_urls import should_auto_resolve_job  # noqa: WPS433
+
+            if should_auto_resolve_job(job):
+                return True
+        except ImportError:
+            pass
+    return False
+
+
 def main() -> int:
     import argparse
     import sys
