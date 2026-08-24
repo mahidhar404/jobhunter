@@ -8986,6 +8986,8 @@ _PROGRESS_CANCEL_ORIGINS = frozenset(
 )
 _STUCK_CANCEL_ORIGINS = frozenset({"stuck", "blocked_captcha"})
 _READY_CANCEL_ORIGINS = frozenset({"ready_for_review"})
+# Live Cancel on In Progress / Stuck demotes to Open (``discovered``); Ready stays Ready.
+_CANCEL_TO_OPEN_ORIGINS = _PROGRESS_CANCEL_ORIGINS | _STUCK_CANCEL_ORIGINS
 
 
 def _clear_job_run_markers_locked(job: dict) -> None:
@@ -8996,30 +8998,22 @@ def _clear_job_run_markers_locked(job: dict) -> None:
 
 
 def _park_job_after_cancel(job: dict, *, origin_status: str | None = None) -> None:
-    """Abort the run but keep the job in its OmniDex queue bucket.
+    """Abort the run and park the job in the correct OmniDex queue bucket.
 
-    In Progress → ``resume_ready`` (parked, not a live thread).
-    Stuck / CAPTCHA → stay stuck / blocked_captcha.
+    In Progress / Stuck / CAPTCHA → Open (``discovered``) so Fill can retry.
     Ready → stay ``ready_for_review``.
-    Never demotes to Open (``discovered``).
 
     Caller must already hold ``_lock``.
     """
     origin = (origin_status or job.get("status") or "").strip()
+    if origin in _CANCEL_TO_OPEN_ORIGINS:
+        _reset_job_to_open_after_cancel(job)
+        return
     resume_path = job.get("resume_path")
     now = now_iso()
-    if origin in _STUCK_CANCEL_ORIGINS:
-        job["status"] = origin
-        if origin == "blocked_captcha":
-            job["status_detail"] = "Run cancelled by user — still on CAPTCHA hold."
-        else:
-            job["status_detail"] = "Run cancelled by user — still stuck."
-    elif origin in _READY_CANCEL_ORIGINS:
+    if origin in _READY_CANCEL_ORIGINS:
         job["status"] = "ready_for_review"
         job["status_detail"] = "Run cancelled by user — still Ready for review."
-    elif origin in _PROGRESS_CANCEL_ORIGINS:
-        job["status"] = "resume_ready"
-        job["status_detail"] = "Cancelled by user — run stopped. Fill when you want."
     else:
         job["status_detail"] = "Cancelled by user — run stopped."
     job["updated_at"] = now
@@ -9037,10 +9031,9 @@ def _park_job_after_cancel(job: dict, *, origin_status: str | None = None) -> No
 
 
 def _reset_job_to_open_after_cancel(job: dict) -> None:
-    """Legacy cancelled → Open (migration only). Keep resume_path / disk resume.
+    """Move a job to Open (``discovered``) after Cancel or legacy migration.
 
-    Caller must already hold ``_lock``. Live Cancel clicks use
-    ``_park_job_after_cancel`` instead so In Progress / Stuck / Ready stay put.
+    Keeps resume_path / disk resume. Caller must already hold ``_lock``.
     """
     resume_path = job.get("resume_path")
     now = now_iso()
@@ -9720,11 +9713,11 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json({"ok": True})
 
     def _handle_cancel(self, job_id):
-        """Abort in-flight fill/tailor (or stuck/Ready/CAPTCHA) without leaving the queue.
+        """Abort in-flight fill/tailor (or stuck/Ready/CAPTCHA).
 
         Stops subprocesses, wipes fill claim/profiles, and bumps fill_gen so stale
-        pipeline threads cannot clobber the parked status. Keeps the job in
-        In Progress (``resume_ready``), Stuck, or Ready — never demotes to Open.
+        pipeline threads cannot clobber the post-cancel status. In Progress / Stuck /
+        CAPTCHA → Open (``discovered``); Ready stays ``ready_for_review``.
         """
         with self._locked_job(job_id) as (data, job):
             if job is None:
@@ -10708,7 +10701,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": f"pdf build failed: {e}"}, 500)
             return
 
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+        stamp = datetime.now().strftime("%Y-%m-%d-%H%M")
         filename = f"job-hunter-export-{stamp}.pdf"
         self.send_response(200)
         self.send_header("Content-Type", "application/pdf")

@@ -142,7 +142,7 @@ def test_api_jobs_export_pdf_route():
         captured["body"] = body
 
     handler.send_response = lambda code: captured.setdefault("status", code)
-    handler.send_header = lambda *a, **k: None
+    handler.send_header = lambda k, v: captured.setdefault("headers", {}).update({k: v})
     handler.end_headers = lambda: None
     handler.wfile = mock.Mock(write=_write)
 
@@ -165,3 +165,6 @@ def test_api_jobs_export_pdf_route():
     assert captured.get("status") == 200
     body = captured.get("body") or b""
     assert body.startswith(b"%PDF")
+    cd = (captured.get("headers") or {}).get("Content-Disposition", "")
+    assert 'attachment; filename="job-hunter-export-' in cd
+    assert cd.endswith('.pdf"')

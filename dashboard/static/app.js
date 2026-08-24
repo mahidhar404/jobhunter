@@ -6134,8 +6134,15 @@ function applyMarkedAppliedLocally(jobId) {
 }
 
 async function cancelJob(jobId) {
-  await apiPost(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {}, { failLabel: "Cancel" });
+  const { ok, data } = await apiPost(
+    `/api/jobs/${encodeURIComponent(jobId)}/cancel`,
+    {},
+    { failLabel: "Cancel" },
+  );
   await poll();
+  if (ok && data && data.status === "discovered") {
+    surfaceOpenJob(jobId);
+  }
 }
 
 async function skipJob(jobId, reason) {
@@ -6259,6 +6266,25 @@ async function deleteJob(jobId) {
   await poll();
 }
 
+function parseContentDispositionFilename(header) {
+  if (!header) return null;
+  const utf8 = /filename\*=UTF-8''([^;\s]+)/i.exec(header);
+  if (utf8) {
+    try { return decodeURIComponent(utf8[1]); } catch (_) { return utf8[1]; }
+  }
+  const quoted = /filename="([^"]+)"/i.exec(header);
+  if (quoted) return quoted[1];
+  const plain = /filename=([^;\s]+)/i.exec(header);
+  if (plain) return plain[1];
+  return null;
+}
+
+function exportPdfFallbackFilename() {
+  const d = new Date();
+  const pad = n => String(n).padStart(2, "0");
+  return `job-hunter-export-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.pdf`;
+}
+
 async function exportJobsPdf() {
   const btn = document.getElementById("export-pdf-btn");
   if (btn) btn.disabled = true;
@@ -6278,11 +6304,12 @@ async function exportJobsPdf() {
       return;
     }
     const blob = await res.blob();
-    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    const filename = parseContentDispositionFilename(res.headers.get("Content-Disposition"))
+      || exportPdfFallbackFilename();
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `job-hunter-export-${stamp}.pdf`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();

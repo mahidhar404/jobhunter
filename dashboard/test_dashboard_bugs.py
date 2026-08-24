@@ -277,13 +277,14 @@ def test_dashboard_uses_conventional_resume_display_name_everywhere():
     assert "resumeDisplayName(job)" in src.split("function renderResumePanel", 1)[1]
 
 
-def test_app_js_cancel_stays_on_current_tab():
-    """Cancel must not jump the dossier to Open after abort."""
+def test_app_js_cancel_surfaces_open_after_abort():
+    """Cancel on In Progress / Stuck returns job to Open and keeps dossier selected."""
     src = APP_JS.read_text(encoding="utf-8")
     fn = src.split("async function cancelJob(jobId)", 1)[1].split(
         "\nasync function skipJob", 1
     )[0]
-    assert "surfaceOpenJob" not in fn
+    assert "surfaceOpenJob" in fn
+    assert 'data.status === "discovered"' in fn
     assert "await poll()" in fn
 
 
@@ -1225,6 +1226,14 @@ def test_deleted_toolbar_filters_and_empty_deleted_side_by_side():
     )
     assert "Empty deleted" in html
     assert html.count('id="empty-deleted-btn"') == 1
+    assert 'class="filters-popover-export"' in html
+    assert html.count('id="export-pdf-btn"') == 1
+    assert re.search(
+        r'id="filters-popover"[\s\S]*id="export-pdf-btn"[\s\S]*</div>\s*</div>\s*</div>\s*'
+        r'<button type="button" class="empty-deleted-btn"',
+        html,
+    )
+    assert "export-pdf-btn" not in html.split('class="list-filters-toolbar"')[1].split('id="filters-popover"')[0]
     assert "flex: 1 1 50%" in html
     empty_fn = src.split("async function emptyDeleted()", 1)[1].split(
         "\nasync function ", 1
@@ -1456,8 +1465,7 @@ def test_cancel_bumps_fill_gen():
     ), mock.patch.object(handler, "_send_json"):
         handler._handle_cancel("run-cancel")
     assert jobs["jobs"][0]["fill_gen"] == 4
-    assert jobs["jobs"][0]["status"] != "discovered"
-    assert jobs["jobs"][0]["status"] == "resume_ready"
+    assert jobs["jobs"][0]["status"] == "discovered"
 
 
 def test_stale_fill_gen_blocks_pipeline_patch():
@@ -1841,7 +1849,7 @@ if __name__ == "__main__":
     test_app_js_concurrent_fill_no_global_busy_gate()
     test_app_js_start_fill_mode_no_false_skip_without_pdf()
     test_app_js_escapes_question_and_cancel_gate()
-    test_app_js_cancel_stays_on_current_tab()
+    test_app_js_cancel_surfaces_open_after_abort()
     test_app_js_uses_js_string_escape_on_detail_actions()
     test_restore_handler_accepts_deleted_in_source()
     test_delete_kills_running_proc_in_source()
