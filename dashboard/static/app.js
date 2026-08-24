@@ -6669,7 +6669,7 @@ let lastRuntimeJSON = null;
 
 function sourceStatusLabel(s) {
   return ({ pending: "pending", collecting: "collecting", completed: "done",
-    stopped: "stopped", failed: "failed", skipped: "off" })[s] || s || "pending";
+    merged: "merged", stopped: "stopped", failed: "failed", skipped: "off" })[s] || s || "pending";
 }
 
 function formatDiscoverAge(iso) {
@@ -6789,7 +6789,11 @@ function renderDiscoverPopover(disc) {
     const forcedOff = indiaOnly && !indiaOn;
     const on = !forcedOff && enabledMap[c.id] !== false;
     const live = byId[c.id];
-    const st = forcedOff ? "skipped" : (live ? (live.status || "pending") : (on ? "idle" : "skipped"));
+    const completionOnly = discoverRunning && disc && disc.phase === "completing";
+    let st = forcedOff ? "skipped" : (live ? (live.status || "pending") : (on ? "idle" : "skipped"));
+    if (completionOnly && live && (live.status === "completed" || live.status === "merged")) {
+      st = live.status;
+    }
     let count = "—";
     if (st === "collecting") count = (live && live.count != null) ? live.count : 0;
     else if (live && live.count != null) count = live.count;
@@ -6904,6 +6908,14 @@ function formatDiscoveryStatusMeta(disc) {
 
   const num = (v) => (v == null || v === "" ? null : Number(v));
   const joinOrFallback = (fallback) => (parts.length ? parts.join(" · ") : fallback);
+  const etaHint = (done, total) => {
+    const d = num(done);
+    const t = num(total);
+    if (d == null || t == null || t <= 0 || d <= 0 || d >= t) return null;
+    const left = t - d;
+    if (left <= 3) return `${left} left`;
+    return `~${left} left`;
+  };
 
   if (phase === "resolving") {
     const total = num(p.resolve_total ?? disc.resolve_total);
@@ -6913,18 +6925,18 @@ function formatDiscoveryStatusMeta(disc) {
     if (num(p.resolve_upgraded)) parts.push(`${p.resolve_upgraded} upgraded`);
     const failed = num(p.resolve_failed);
     if (failed != null && failed > 0) parts.push(`${failed} failed`);
-    const left = total != null && total > 0 ? Math.max(0, total - (done || 0)) : null;
-    if (left != null && left > 0 && (done || 0) > 0) parts.push(`${left} left`);
+    const eta = etaHint(done, total);
+    if (eta) parts.push(eta);
     return joinOrFallback("resolving apply links…");
   }
 
-  if (phase === "tagging" || phase === "write") {
+  if (phase === "write") {
     const total = num(p.step_total);
     const done = num(p.step_done);
     if (total != null && total >= 0) {
-      parts.push(`${done || 0}/${total} tagged`);
-      const left = Math.max(0, total - (done || 0));
-      if (left > 0) parts.push(`${left} left`);
+      parts.push(`${done || 0}/${total} written`);
+      const eta = etaHint(done, total);
+      if (eta) parts.push(eta);
     } else if (p.detail) {
       parts.push(String(p.detail));
     }
@@ -6934,7 +6946,39 @@ function formatDiscoveryStatusMeta(disc) {
     const reasons = p.by_reason && typeof p.by_reason === "object" ? p.by_reason : {};
     const top = Object.entries(reasons).sort((a, b) => (b[1] || 0) - (a[1] || 0))[0];
     if (top && top[1]) parts.push(`${top[1]} ${top[0]}`);
-    return joinOrFallback("tagging listings…");
+    return joinOrFallback("writing jobs…");
+  }
+
+  if (phase === "tagging" || phase === "tag") {
+    const total = num(p.step_total);
+    const done = num(p.step_done);
+    if (total != null && total >= 0) {
+      parts.push(`${done || 0}/${total} tagged`);
+      const eta = etaHint(done, total);
+      if (eta) parts.push(eta);
+    } else if (p.detail) {
+      parts.push(String(p.detail));
+    }
+    if (num(p.added)) parts.push(`+${p.added} added`);
+    if (num(p.pruned)) parts.push(`${p.pruned} pruned`);
+    if (num(p.skipped)) parts.push(`${p.skipped} skipped`);
+    const reasons = p.by_reason && typeof p.by_reason === "object" ? p.by_reason : {};
+    const top = Object.entries(reasons).sort((a, b) => (b[1] || 0) - (a[1] || 0))[0];
+    if (top && top[1]) parts.push(`${top[1]} ${top[0]}`);
+    return joinOrFallback(phase === "tag" ? "tagging jobs…" : "tagging listings…");
+  }
+
+  if (phase === "backfill_jd") {
+    return joinOrFallback("backfilling missing JDs…");
+  }
+
+  if (phase === "prune") {
+    if (num(p.pruned)) parts.push(`${p.pruned} pruned`);
+    return joinOrFallback("pruning disqualified jobs…");
+  }
+
+  if (phase === "completing" && disc.completion_subphase && disc.completion_subphase !== "completing") {
+    parts.push(disc.completion_subphase.replace(/_/g, " "));
   }
 
   if (phase === "dedup") {
@@ -6989,10 +7033,17 @@ function updateStatusBar(runtime) {
   bar.classList.remove("activity-ready", "activity-active");
   if (disc && disc.running) {
     bar.classList.add("visible", "discovery");
-    text.textContent = disc.phase_label
+    let label = disc.phase_label
       || (disc.resolve_only
         ? "Resolving apply links…"
         : (disc.resumed ? "Continuing previous run…" : "Discovering…"));
+    if (disc.resumed && disc.last_interruption && disc.last_interruption.detail) {
+      const kind = disc.last_interruption.kind || "";
+      if (kind === "write_timeout" || kind === "shutdown" || kind === "incomplete") {
+        label = `Resuming after interrupted ${disc.completion_subphase || disc.phase || "run"}…`;
+      }
+    }
+    text.textContent = label;
     if (meta) meta.textContent = formatDiscoveryStatusMeta(disc);
     return;
   }

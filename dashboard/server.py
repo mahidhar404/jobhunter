@@ -681,6 +681,10 @@ _discovery_state: dict = {
     "resolve_only": False,
     # Standalone POST /api/discover/cleanup (manual completion pipeline).
     "cleanup_only": False,
+    # Current post-scrape completion step (merge, dedup_jobs, resolve, …).
+    "completion_subphase": None,
+    # Prior crash/abort detail for resume banner (also persisted in checkpoint).
+    "last_interruption": None,
     # Standardized live stats for the dashboard status bar (see
     # ``_discovery_progress_defaults`` / ``_merge_discovery_progress``).
     "progress": {},
@@ -799,8 +803,15 @@ DISCOVERY_PHASE_LABELS = {
     "aborting": "Aborting discovery…",
 }
 
+# Phases that belong to the post-scrape completion pipeline.
+_DISCOVERY_COMPLETION_PHASES = frozenset({
+    "completing", "write", "dedup_jobs", "backfill_jd", "resolving", "tag", "prune",
+})
+
 # Statuses that mean the run still has leftover work.
 _DISCOVERY_SOURCE_INCOMPLETE = frozenset({"pending", "collecting", "stopped"})
+# Statuses that mean scrape+merge finished for a source (safe to skip on resume).
+_DISCOVERY_SOURCE_DONE = frozenset({"completed", "merged", "skipped"})
 
 
 def gateway_running_session_keys() -> set[str]:
@@ -971,7 +982,7 @@ def _enrich_discovery_progress_from_sources_unlocked() -> None:
         1 for s in enabled if s.get("status") == "collecting"
     )
     prog["sources_done"] = sum(
-        1 for s in enabled if s.get("status") in ("completed", "skipped")
+        1 for s in enabled if s.get("status") in _DISCOVERY_SOURCE_DONE
     )
     prog["sources_total"] = len(enabled)
     prog["listings"] = sum(int(s.get("count") or 0) for s in sources)
@@ -1030,6 +1041,10 @@ def _set_discovery_phase(phase: str, error: str | None = None, *, label: str | N
         prev = _discovery_state.get("phase")
         _discovery_state["phase"] = phase
         _discovery_state["phase_label"] = label or DISCOVERY_PHASE_LABELS.get(phase, phase)
+        if phase in _DISCOVERY_COMPLETION_PHASES:
+            _discovery_state["completion_subphase"] = phase
+        elif phase not in ("resuming", "scraping", "starting", "dedup", "tracker", "tagging"):
+            _discovery_state["completion_subphase"] = None
         if error is not None:
             _discovery_state["error"] = error
         if prev != phase:
@@ -1221,7 +1236,7 @@ def _discovery_compute_outcome(
         sources = [dict(s) for s in (_discovery_state.get("sources") or [])]
         jobs_added = int(_discovery_checkpoint_meta.get("jobs_added") or 0)
     enabled = [s for s in sources if s.get("enabled")]
-    completed = sum(1 for s in enabled if s.get("status") in ("completed", "skipped"))
+    completed = sum(1 for s in enabled if s.get("status") in _DISCOVERY_SOURCE_DONE)
     failed = sum(1 for s in enabled if s.get("status") == "failed")
     incomplete = sum(
         1 for s in enabled
@@ -1364,6 +1379,141 @@ def _checkpoint_needs_completion(checkpoint: dict | None) -> bool:
     return needs_completion(checkpoint)
 
 
+def _discovery_effective_started_at(*, state: dict | None = None) -> str | None:
+    """Best-effort run start time for UI runtime (checkpoint, run_id, or session)."""
+    s = state if state is not None else _discovery_state
+    started = s.get("started_at")
+    if started:
+        return str(started)
+    run_id = s.get("run_id") or _discovery_checkpoint_meta.get("run_id")
+    if run_id:
+        return str(run_id)
+    ck = _load_discovery_checkpoint()
+    if ck:
+        ck_started = ck.get("started_at") or ck.get("run_id")
+        if ck_started:
+            return str(ck_started)
+    return None
+
+
+def _record_last_interruption(
+    *,
+    kind: str,
+    detail: str,
+    phase: str | None = None,
+    exit_code: int | None = None,
+) -> None:
+    """Remember why the last discovery run stopped mid-pipeline."""
+    rec = {
+        "at": now_iso(),
+        "kind": kind,
+        "detail": detail,
+        "phase": phase,
+        "exit_code": exit_code,
+    }
+    with _discovery_lock:
+        _discovery_state["last_interruption"] = rec
+
+
+def _sync_live_source_merge_status(*, date: str | None = None) -> None:
+    """Mark live source rows merged when their listing path is in merged_paths."""
+    with _discovery_lock:
+        phase = _discovery_state.get("phase") or ""
+    if phase not in _DISCOVERY_COMPLETION_PHASES:
+        return
+    day = date or _discovery_checkpoint_meta.get("date") or _today_local_iso()
+    merged = set(_discovery_checkpoint_meta.get("merged_paths") or ())
+    if not merged:
+        return
+    with _discovery_lock:
+        for src in _discovery_state.get("sources") or []:
+            if not src.get("enabled"):
+                continue
+            sid = src.get("id")
+            if not sid:
+                continue
+            try:
+                listing = str(_source_listing_path(str(day), sid))
+            except ValueError:
+                continue
+            if listing not in merged:
+                continue
+            if src.get("status") in ("completed", "collecting", "pending", "stopped", "merged"):
+                n = int(src.get("count") or 0)
+                src["status"] = "merged"
+                if "merged" not in (src.get("detail") or "").lower():
+                    src["detail"] = f"{n} listings · merged" if n else "Merged"
+
+
+def _sources_from_checkpoint(
+    checkpoint: dict,
+    enabled: set[str],
+    *,
+    scrape_done: bool = False,
+    date: str | None = None,
+    merged_paths: set[str] | None = None,
+) -> list[dict]:
+    """Build UI source rows from a checkpoint, applying current enabled set."""
+    rows = _empty_discovery_sources(enabled)
+    prior = checkpoint.get("sources") or {}
+    if not isinstance(prior, dict):
+        prior = {}
+    day = date or checkpoint.get("date") or _today_local_iso()
+    merged_set = (
+        merged_paths
+        if merged_paths is not None
+        else set(checkpoint.get("merged_paths") or [])
+    )
+    for src in rows:
+        sid = src["id"]
+        if not src.get("enabled"):
+            continue
+        info = prior.get(sid)
+        if not isinstance(info, dict):
+            info = {}
+        st = info.get("status") or "pending"
+        n = int(info.get("count") or 0)
+        listing = str(info.get("listing_path") or "")
+        if not listing:
+            try:
+                listing = str(_source_listing_path(str(day), sid))
+            except ValueError:
+                listing = ""
+        is_merged = bool(info.get("merged")) or bool(listing and listing in merged_set)
+
+        if scrape_done and st in ("pending", "collecting"):
+            if is_merged:
+                st = "merged"
+            elif listing and _listing_file_nonempty(Path(listing)):
+                st = "completed"
+            elif n > 0:
+                st = "completed"
+            else:
+                st = "skipped"
+
+        if st == "merged" or (st == "completed" and is_merged and scrape_done):
+            src["status"] = "merged"
+            src["count"] = n
+            src["detail"] = info.get("detail") or (
+                f"{n} listings · merged" if n else "Merged"
+            )
+        elif st == "completed":
+            src["status"] = "completed"
+            src["count"] = n
+            src["detail"] = info.get("detail") or (f"{n} listings" if n else "Done")
+        elif st == "skipped":
+            src["status"] = "skipped"
+            src["count"] = n
+            src["detail"] = info.get("detail") or "No listings"
+        elif st in ("stopped", "failed", "collecting", "pending"):
+            src["status"] = "stopped" if st == "collecting" else st
+            src["count"] = n
+            src["detail"] = info.get("detail") or (
+                "Interrupted" if st in ("collecting", "pending", "stopped") else ""
+            )
+    return rows
+
+
 def _flush_discovery_checkpoint(status: str = "running") -> None:
     """Persist per-source progress so a crash/quit can resume later.
 
@@ -1371,11 +1521,14 @@ def _flush_discovery_checkpoint(status: str = "running") -> None:
     running and status is still 'running' (idle banner uses incomplete).
     """
     try:
+        _sync_live_source_merge_status()
         with _discovery_lock:
             running = bool(_discovery_state.get("running"))
             sources_live = [dict(s) for s in (_discovery_state.get("sources") or [])]
             enabled = list(_discovery_state.get("enabled_sources") or DISCOVERY_SOURCE_IDS)
-            started_at = _discovery_state.get("started_at")
+            started_at = _discovery_effective_started_at(state=_discovery_state)
+            if started_at and not _discovery_state.get("started_at"):
+                _discovery_state["started_at"] = started_at
             run_id = (
                 _discovery_state.get("run_id")
                 or _discovery_checkpoint_meta.get("run_id")
@@ -1386,6 +1539,7 @@ def _flush_discovery_checkpoint(status: str = "running") -> None:
             merged_paths = sorted(_discovery_checkpoint_meta.get("merged_paths") or [])
             merges_ok = int(_discovery_checkpoint_meta.get("merges_ok") or 0)
             completion = _checkpoint_completion()
+            last_interruption = _discovery_state.get("last_interruption")
             if not running and status == "running":
                 # Only mark incomplete from an active flush path.
                 status = "incomplete"
@@ -1421,37 +1575,11 @@ def _flush_discovery_checkpoint(status: str = "running") -> None:
             "jobs_added": int(_discovery_checkpoint_meta.get("jobs_added") or 0),
             "completion": completion,
         }
+        if last_interruption:
+            payload["last_interruption"] = last_interruption
         _atomic_write_json(DISCOVERY_CHECKPOINT_FILE, payload)
     except Exception as e:
         print(f"warn: flush discovery_checkpoint failed: {e}")
-
-
-def _sources_from_checkpoint(checkpoint: dict, enabled: set[str]) -> list[dict]:
-    """Build UI source rows from a checkpoint, applying current enabled set."""
-    rows = _empty_discovery_sources(enabled)
-    prior = checkpoint.get("sources") or {}
-    if not isinstance(prior, dict):
-        return rows
-    for src in rows:
-        sid = src["id"]
-        if not src.get("enabled"):
-            continue
-        info = prior.get(sid)
-        if not isinstance(info, dict):
-            continue
-        st = info.get("status") or "pending"
-        if st == "completed":
-            n = int(info.get("count") or 0)
-            src["status"] = "completed"
-            src["count"] = n
-            src["detail"] = info.get("detail") or (f"{n} listings" if n else "Done")
-        elif st in ("stopped", "failed", "collecting", "pending"):
-            src["status"] = "stopped" if st == "collecting" else st
-            src["count"] = int(info.get("count") or 0)
-            src["detail"] = info.get("detail") or (
-                "Interrupted" if st in ("collecting", "pending") else ""
-            )
-    return rows
 
 
 def _hydrate_discovery_resume_banner() -> None:
@@ -1484,10 +1612,19 @@ def _hydrate_discovery_resume_banner() -> None:
         if changed:
             checkpoint["status"] = "incomplete"
             checkpoint["updated_at"] = now_iso()
+            _record_last_interruption(
+                kind="shutdown",
+                detail="Discovery stopped mid-run (dashboard closed or process died)",
+                phase=checkpoint.get("status"),
+            )
             try:
                 _atomic_write_json(DISCOVERY_CHECKPOINT_FILE, checkpoint)
             except Exception as e:
                 print(f"warn: normalize discovery_checkpoint failed: {e}")
+    last_intr = checkpoint.get("last_interruption")
+    if isinstance(last_intr, dict):
+        with _discovery_lock:
+            _discovery_state["last_interruption"] = last_intr
     enabled_raw = checkpoint.get("enabled_sources")
     if isinstance(enabled_raw, list) and enabled_raw:
         enabled = {sid for sid in enabled_raw if sid in DISCOVERY_SOURCE_IDS}
@@ -1496,7 +1633,13 @@ def _hydrate_discovery_resume_banner() -> None:
     if not _checkpoint_has_leftover(checkpoint, enabled):
         if _checkpoint_needs_completion(checkpoint):
             # Scrape finished — surface completion resume, not a full re-scrape.
-            rows = _sources_from_checkpoint(checkpoint, enabled)
+            rows = _sources_from_checkpoint(
+                checkpoint,
+                enabled,
+                scrape_done=True,
+                date=checkpoint.get("date"),
+                merged_paths=set(checkpoint.get("merged_paths") or []),
+            )
             completion = _load_checkpoint_completion(checkpoint)
             next_phase = next_incomplete_phase(completion) or "completing"
             with _discovery_lock:
@@ -1506,7 +1649,7 @@ def _hydrate_discovery_resume_banner() -> None:
                     "running": False,
                     "phase": None,
                     "phase_label": None,
-                    "started_at": checkpoint.get("started_at"),
+                    "started_at": checkpoint.get("started_at") or checkpoint.get("run_id"),
                     "finished_at": None,
                     "last_finished_at": _discovery_state.get("last_finished_at"),
                     "ok": False,
@@ -1618,12 +1761,12 @@ def _discovery_run_fully_complete() -> bool:
     enabled_rows = [s for s in sources if s.get("enabled")]
     if enabled_rows:
         for src in enabled_rows:
-            if src.get("status") not in ("completed", "skipped"):
+            if src.get("status") not in _DISCOVERY_SOURCE_DONE:
                 return False
         merged = set(_discovery_checkpoint_meta.get("merged_paths") or ())
         date = _discovery_checkpoint_meta.get("date") or _today_local_iso()
         for src in enabled_rows:
-            if src.get("status") != "completed":
+            if src.get("status") not in ("completed", "merged"):
                 continue
             if int(src.get("count") or 0) <= 0:
                 continue
@@ -1682,7 +1825,13 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
         last_summary = _discovery_state.get("last_summary")
         last_jobs_added = _discovery_state.get("last_jobs_added")
         if resuming and checkpoint:
-            sources = _sources_from_checkpoint(checkpoint, enabled_ids)
+            sources = _sources_from_checkpoint(
+                checkpoint,
+                enabled_ids,
+                scrape_done=not scrape_leftover,
+                date=checkpoint.get("date"),
+                merged_paths=set(checkpoint.get("merged_paths") or []),
+            )
             if scrape_leftover:
                 # Mark leftover enabled sources pending so the UI shows work ahead;
                 # completed ones keep their counts from the checkpoint.
@@ -1795,6 +1944,14 @@ def _finish_discovery(ok: bool, error: str | None = None) -> None:
         _clear_discovery_checkpoint()
         _reset_checkpoint_meta()
     else:
+        if not aborted:
+            with _discovery_lock:
+                phase = _discovery_state.get("phase")
+            _record_last_interruption(
+                kind="incomplete",
+                detail=error or "Discovery incomplete — will resume on reopen",
+                phase=phase,
+            )
         _flush_discovery_checkpoint("incomplete")
         with _discovery_lock:
             if not _discovery_state.get("error"):
@@ -2063,6 +2220,9 @@ def _discovery_status_in_memory() -> dict:
         # Always surface a stable last-run field for the Discover button.
         if not state.get("last_finished_at") and state.get("finished_at"):
             state["last_finished_at"] = state["finished_at"]
+        effective_started = _discovery_effective_started_at(state=state)
+        if effective_started:
+            state["started_at"] = effective_started
         state["resume_available"] = bool(state.get("resume_available"))
         state["resumed"] = bool(state.get("resumed"))
         return state
@@ -3091,6 +3251,16 @@ def _run_subprocess_step(cmd: list[str], log_name: str, timeout_s: int,
                     _discovery_protect_proc = False
         log_file.close()
     _log_timing(log_name.removesuffix(".log"), time.monotonic() - step_start, f"exit={exit_code}")
+    if allow_abort and exit_code in (-1, -15) and protect_from_abort:
+        kind = "write_timeout" if exit_code == -1 else "shutdown"
+        detail = (
+            "Write step timed out — will resume on reopen"
+            if exit_code == -1
+            else "Write interrupted (SIGTERM) — will resume on reopen"
+        )
+        with _discovery_lock:
+            phase = _discovery_state.get("phase")
+        _record_last_interruption(kind=kind, detail=detail, phase=phase, exit_code=exit_code)
     return exit_code, log_path
 
 
@@ -3256,7 +3426,7 @@ def _write_discovered_qualified_files(
     nonempty = [p for p in qualified_files if _listing_file_nonempty(p)]
     if not nonempty:
         return True
-    _set_discovery_phase("tagging")
+    _set_discovery_phase("write")
     total = 0
     for path in nonempty:
         try:
@@ -3269,7 +3439,7 @@ def _write_discovered_qualified_files(
         step_done=0,
         step_total=total,
         detail=(
-            f"{total} listings to tag ({len(nonempty)} file(s))"
+            f"{total} listings to write ({len(nonempty)} file(s))"
             if total else "processing listings…"
         ),
     )
@@ -3737,6 +3907,30 @@ def _run_cleanup_manual() -> None:
 
 def _begin_completion_only(*, resumed: bool = True) -> bool:
     """Mark discovery running for post-scrape completion (no scrape)."""
+    checkpoint = _load_discovery_checkpoint()
+    today = _today_local_iso()
+    enabled = set(DISCOVERY_SOURCE_IDS)
+    if checkpoint:
+        enabled_raw = checkpoint.get("enabled_sources")
+        if isinstance(enabled_raw, list) and enabled_raw:
+            enabled = {sid for sid in enabled_raw if sid in DISCOVERY_SOURCE_IDS}
+        run_id = checkpoint.get("run_id") or now_iso()
+        started_at = checkpoint.get("started_at") or run_id
+        jobs_added = int(checkpoint.get("jobs_added") or 0)
+        sources = _sources_from_checkpoint(
+            checkpoint,
+            enabled,
+            scrape_done=True,
+            date=checkpoint.get("date") or today,
+            merged_paths=set(checkpoint.get("merged_paths") or []),
+        )
+        last_intr = checkpoint.get("last_interruption")
+    else:
+        run_id = now_iso()
+        started_at = run_id
+        jobs_added = int(_discovery_checkpoint_meta.get("jobs_added") or 0)
+        sources = _empty_discovery_sources(enabled)
+        last_intr = None
     with _discovery_lock:
         if _discovery_state.get("running"):
             return False
@@ -3745,6 +3939,7 @@ def _begin_completion_only(*, resumed: bool = True) -> bool:
             "running": True,
             "phase": "completing",
             "phase_label": DISCOVERY_PHASE_LABELS["completing"],
+            "started_at": started_at,
             "finished_at": None,
             "last_finished_at": last_finished,
             "ok": None,
@@ -3753,8 +3948,14 @@ def _begin_completion_only(*, resumed: bool = True) -> bool:
             "abort_requested": False,
             "resumed": resumed,
             "resume_available": False,
+            "run_id": run_id,
+            "sources": sources,
+            "enabled_sources": sorted(enabled, key=lambda s: DISCOVERY_SOURCE_IDS.index(s)),
+            "completion_subphase": "completing",
+            "last_interruption": last_intr if isinstance(last_intr, dict) else _discovery_state.get("last_interruption"),
             "progress": _discovery_progress_defaults(),
         })
+        _reset_discovery_progress_unlocked(jobs_added=jobs_added)
     _flush_discovery_checkpoint("completing")
     return True
 
@@ -4085,12 +4286,28 @@ def _prepare_checkpoint_meta_from_disk(checkpoint: dict | None, *, today: str) -
             completion=_load_checkpoint_completion(checkpoint),
         )
         if checkpoint.get("sources"):
-            rows = _sources_from_checkpoint(checkpoint, enabled)
+            scrape_done = not scrape_work_remaining(checkpoint, enabled)
+            rows = _sources_from_checkpoint(
+                checkpoint,
+                enabled,
+                scrape_done=scrape_done,
+                date=checkpoint.get("date") or today,
+                merged_paths=set(checkpoint.get("merged_paths") or []),
+            )
             with _discovery_lock:
                 _discovery_state["sources"] = rows
                 _discovery_state["enabled_sources"] = sorted(
                     enabled, key=lambda s: DISCOVERY_SOURCE_IDS.index(s),
                 )
+                if not _discovery_state.get("started_at"):
+                    _discovery_state["started_at"] = (
+                        checkpoint.get("started_at") or checkpoint.get("run_id")
+                    )
+                if not _discovery_state.get("run_id"):
+                    _discovery_state["run_id"] = checkpoint.get("run_id")
+                last_intr = checkpoint.get("last_interruption")
+                if isinstance(last_intr, dict):
+                    _discovery_state["last_interruption"] = last_intr
     else:
         _reset_checkpoint_meta(date=today, merged_paths=set(), merges_ok=0)
     return enabled
@@ -4290,7 +4507,7 @@ def run_scout_scrape_then_dedup() -> None:
             sources_snap = [dict(s) for s in (_discovery_state.get("sources") or [])]
         skip_ids = {
             s["id"] for s in sources_snap
-            if s.get("enabled") and s.get("status") == "completed"
+            if s.get("enabled") and s.get("status") in _DISCOVERY_SOURCE_DONE
         }
         merged_paths: set[str] = set(_discovery_checkpoint_meta.get("merged_paths") or ())
         merges_ok = int(_discovery_checkpoint_meta.get("merges_ok") or 0)
@@ -4406,7 +4623,7 @@ def run_scout_scrape_then_dedup() -> None:
             for sid in skip_ids:
                 with _discovery_lock:
                     for src in _discovery_state.get("sources") or []:
-                        if src.get("id") == sid and src.get("status") == "completed":
+                        if src.get("id") == sid and src.get("status") in ("completed", "merged"):
                             detail = src.get("detail") or ""
                             if "already done" not in detail.lower():
                                 n = int(src.get("count") or 0)

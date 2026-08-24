@@ -443,7 +443,12 @@ No scheduled prune / startup dead-link sweep by default (interval **Off**); soft
 Dashboard **Discover** continues from `logs/discovery_checkpoint.json` by default
 (completed sources skipped; **Fresh run** in the popover clears the checkpoint).
 **Reopen dashboard:** incomplete same-day checkpoint auto-resumes in the background
-(scrape or completion-only — status bar shows *Resuming…* / *Completing…*).
+(scrape or completion-only — status bar shows *Resuming…* / *Completing…*; if the
+prior run stopped mid-write, *Resuming after interrupted write…* with
+`last_interruption` in `/api/status`). During completion-only recovery, Discover
+popover sources show **merged** / **done** (not pending). `write_discovered_jobs`
+ingest uses phase **Writing jobs…** (`write`); tag/prune are separate completion
+steps. `started_at` in status falls back to checkpoint `run_id` when missing.
 Checkpoint v2 tracks completion phases (`merge`, `dedup_jobs`, `backfill_jd`,
 `resolve`, `tag`, `prune`); cleared only when all are done.
 Last outcome (`success`/`failed`/`interrupted`/`partial`) lives in

@@ -194,9 +194,12 @@ def test_run_discovery_apply_resolve_scopes_to_started_at() -> None:
 
 
 def test_run_scout_calls_apply_resolve_after_dedup() -> None:
-    """run_scout_scrape_then_dedup invokes resolve after merge when not aborted."""
+    """run_scout_scrape_then_dedup invokes resolve via completion pipeline when not aborted."""
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        listings.mkdir()
+        srv.LISTINGS_DIR = listings
         _reset_discovery(ck)
         calls: list[str] = []
 
@@ -204,7 +207,10 @@ def test_run_scout_calls_apply_resolve_after_dedup() -> None:
             calls.append("resolve")
             return {"considered": 1}
 
-        # Minimal stub: skip real scrapes by enabling nothing and short-circuiting.
+        def fake_pipeline(**kwargs):
+            fake_resolve()
+            return True
+
         with mock.patch.object(srv, "_discovery_enabled_set", return_value=set()), \
              mock.patch.object(srv, "resolve_discovery_recency", return_value={
                  "days": 7,
@@ -214,15 +220,13 @@ def test_run_scout_calls_apply_resolve_after_dedup() -> None:
                  "jobs_gap_days": None,
              }), \
              mock.patch.object(srv, "enabled_discovery_regions", return_value=["us"]), \
-             mock.patch.object(srv, "_run_subprocess_step", return_value=(0, Path("/dev/null"))), \
-             mock.patch.object(srv, "_run_discovery_apply_resolve", side_effect=fake_resolve), \
+             mock.patch.object(srv, "_run_discovery_completion_pipeline", side_effect=fake_pipeline), \
              mock.patch.object(srv, "_finish_discovery") as finish, \
              mock.patch.object(srv, "_listing_file_nonempty", return_value=False), \
              mock.patch.object(srv, "_flush_discovery_checkpoint"), \
              mock.patch("known_job_urls.load_known_url_keys", return_value=set()), \
              mock.patch("known_job_urls.write_skip_urls_file"):
             assert srv._begin_discovery(set())
-            # Tracker step needs skip file to exist — create it via side effect
             skip = ROOT / "logs" / "tracked-companies-skip.json"
             skip.parent.mkdir(parents=True, exist_ok=True)
             skip.write_text("[]")

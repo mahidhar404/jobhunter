@@ -121,7 +121,7 @@ def test_begin_discovery_skips_completed_from_checkpoint() -> None:
         # Simulate runner skip set (same logic as run_scout_scrape_then_dedup).
         skip_ids = {
             s["id"] for s in status["sources"]
-            if s.get("enabled") and s.get("status") == "completed"
+            if s.get("enabled") and s.get("status") in srv._DISCOVERY_SOURCE_DONE
         }
         assert skip_ids == {"indeed", "linkedin"}
 
@@ -395,7 +395,7 @@ def test_soft_fail_source_rerun_on_resume() -> None:
         assert by_id["remoteok"]["status"] == "completed"
         skip_ids = {
             s["id"] for s in status["sources"]
-            if s.get("enabled") and s.get("status") == "completed"
+            if s.get("enabled") and s.get("status") in srv._DISCOVERY_SOURCE_DONE
         }
         assert skip_ids == {"linkedin", "remoteok"}
         assert "indeed" not in skip_ids
