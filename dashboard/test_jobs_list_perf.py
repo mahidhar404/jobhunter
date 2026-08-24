@@ -93,9 +93,9 @@ def test_jobs_list_cache_reuses_serialized_body():
         ):
             first = srv._cached_jobs_list_response()
             second = srv._cached_jobs_list_response()
-    assert first == second
-    assert first[1].endswith('-7-0"')
-    read.assert_called_once()
+        assert first == second
+        assert first[1].endswith('-7-0"')
+        assert read.call_count == 2
 
 
 def test_jobs_list_cache_rejects_stale_body_under_newer_mtime():

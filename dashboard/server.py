@@ -5072,16 +5072,17 @@ def read_jobs() -> dict:
 # (fill supervisor loop, hard-abort checks). The dedicated lock only protects
 # the (mtime, data) pair — never held across file I/O.
 _jobs_snapshot_lock = threading.Lock()
-_jobs_snapshot: dict = {"mtime_ns": None, "data": None}
+_jobs_snapshot: dict = {"mtime_ns": None, "revision": None, "data": None}
 
 
 def _remember_read_jobs_snapshot(data: dict) -> None:
     try:
         mtime_ns = jobs_cache_stamp_path().stat().st_mtime_ns
     except OSError:
-        return
+        mtime_ns = None
     with _jobs_snapshot_lock:
         _jobs_snapshot["mtime_ns"] = mtime_ns
+        _jobs_snapshot["revision"] = int(data.get("revision") or 0)
         _jobs_snapshot["data"] = data
 
 
@@ -5097,6 +5098,22 @@ def read_jobs_cached() -> dict:
         mtime_ns = jobs_cache_stamp_path().stat().st_mtime_ns
     except OSError:
         mtime_ns = None
+    if _jl_use_jobs_db():
+        try:
+            rev = int(_jobs_db_mod.get_revision() or 0)
+        except (TypeError, ValueError):
+            rev = None
+        if rev is not None:
+            with _jobs_snapshot_lock:
+                cached_data = _jobs_snapshot["data"]
+                if (
+                    cached_data is not None
+                    and _jobs_snapshot.get("revision") == rev
+                ):
+                    return cached_data
+            data = read_jobs()
+            _remember_read_jobs_snapshot(data)
+            return data
     if mtime_ns is not None:
         with _jobs_snapshot_lock:
             cached_data = _jobs_snapshot["data"]
@@ -5500,6 +5517,10 @@ def jobs_list_response(data: dict, *, fill_hold: bool | None = None) -> dict:
 
 def _invalidate_jobs_list_cache() -> None:
     _invalidate_jobs_list_cache_impl(cache=_jobs_list_cache, lock=_jobs_list_cache_lock)
+    with _jobs_snapshot_lock:
+        _jobs_snapshot["mtime_ns"] = None
+        _jobs_snapshot["data"] = None
+        _jobs_snapshot["revision"] = None
 
 
 def _cached_jobs_list_response() -> tuple[bytes, str]:
@@ -9366,11 +9387,25 @@ DASHBOARD_ALLOWED_ORIGINS = (
 )
 
 
+def _dashboard_loopback_origins() -> frozenset[str]:
+    """Loopback origins for the bound dashboard port (CSRF guard)."""
+    port = int(_dashboard_bound_port)
+    origins = {
+        f"http://127.0.0.1:{port}",
+        f"http://localhost:{port}",
+    }
+    origins.update(DASHBOARD_ALLOWED_ORIGINS)
+    host = (os.environ.get("JOBHUNTER_DASHBOARD_HOST") or "127.0.0.1").strip()
+    if host and host not in ("0.0.0.0", "::"):
+        origins.add(f"http://{host}:{port}")
+    return frozenset(origins)
+
+
 def _origin_allowed(origin: str | None) -> bool:
     """Allow no-Origin requests + the dashboard's own loopback origins."""
     if not origin:
         return True
-    return origin.strip().rstrip("/") in DASHBOARD_ALLOWED_ORIGINS
+    return origin.strip().rstrip("/") in _dashboard_loopback_origins()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -9829,6 +9864,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------- DELETE
     def do_DELETE(self):
+        if self._reject_if_origin_blocked():
+            return
         parsed = urlparse(self.path)
         parts = [p for p in parsed.path.split("/") if p]
         if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "resume":

@@ -16,6 +16,7 @@ from typing import Any
 _jobs_list_cache_lock = threading.Lock()
 _jobs_list_cache: dict[str, Any] = {
     "mtime": None,
+    "revision": None,
     "body_bytes": None,
     "etag": None,
     "fill_hold": None,
@@ -26,7 +27,13 @@ def invalidate_jobs_list_cache(cache: dict | None = None, lock: threading.Lock |
     target = cache if cache is not None else _jobs_list_cache
     with lock or _jobs_list_cache_lock:
         target.update(
-            {"mtime": None, "body_bytes": None, "etag": None, "fill_hold": None}
+            {
+                "mtime": None,
+                "revision": None,
+                "body_bytes": None,
+                "etag": None,
+                "fill_hold": None,
+            }
         )
 
 
@@ -108,38 +115,33 @@ def cached_jobs_list_response(
 ) -> tuple[bytes, str]:
     """Build or reuse the slim /api/jobs body. Never takes a global jobs lock.
 
-    Cache key is the mtime observed *before* ``read_jobs``. If the file
-    changes during the read, we retry once so we never store a stale body
-    under a newer mtime (TOCTOU). When the stamp matches the cached
-    snapshot we return immediately without calling ``fill_hold_active``;
-    the probe runs only on a cache miss, and its verdict stays part of the
-    cache key/body/ETag.
+    Cache key is store ``revision`` + fill-hold verdict (mtime is kept for
+    TOCTOU retry only). SQLite WAL commits often leave ``jobs.db`` mtime
+    unchanged, so revision is the reliable stamp for list freshness.
     """
     target = cache if cache is not None else _jobs_list_cache
     cache_lock = lock or _jobs_list_cache_lock
     last_data: dict | None = None
     last_mtime = -1
+    fill_hold = fill_hold_active()
 
     for _attempt in range(2):
         try:
             mtime = jobs_file.stat().st_mtime_ns
         except OSError:
             mtime = -1
+
+        data = read_jobs()
+        revision = int(data.get("revision") or 0)
         with cache_lock:
             cached_body = target.get("body_bytes")
             if (
                 cached_body is not None
-                and target.get("mtime") == mtime
-                and target.get("fill_hold") is not None
+                and target.get("revision") == revision
+                and target.get("fill_hold") == fill_hold
             ):
-                # Cheap hit: stored verdict already shaped this body/ETag,
-                # so skip the fill-hold probe entirely. A hold flip surfaces
-                # on the next real stamp change; memoized probing upstream
-                # bounds how stale that verdict can be.
                 return cached_body, str(target["etag"])
 
-        fill_hold = fill_hold_active()
-        data = read_jobs()
         last_data = data
         last_mtime = mtime
         try:
@@ -150,7 +152,6 @@ def cached_jobs_list_response(
             # Writer landed mid-read — retry with a fresh snapshot.
             continue
 
-        revision = int(data.get("revision") or 0)
         body = json.dumps(
             build_response(data, fill_hold), separators=(",", ":")
         ).encode()
@@ -159,12 +160,18 @@ def cached_jobs_list_response(
             cached_body = target.get("body_bytes")
             if (
                 cached_body is not None
-                and target.get("mtime") == mtime
-                and target.get("fill_hold") is not None
+                and target.get("revision") == revision
+                and target.get("fill_hold") == fill_hold
             ):
                 return cached_body, str(target["etag"])
             target.update(
-                {"mtime": mtime, "body_bytes": body, "etag": etag, "fill_hold": fill_hold}
+                {
+                    "mtime": mtime,
+                    "revision": revision,
+                    "body_bytes": body,
+                    "etag": etag,
+                    "fill_hold": fill_hold,
+                }
             )
         return body, etag
 

@@ -5978,6 +5978,20 @@ function invalidateJobsListCache() {
   lastJobsEtag = null;
 }
 
+/** Non-blocking toast in #toast-host (errors, quick confirmations). */
+function showToast(message, { kind = "err", title = null, ms = 5200 } = {}) {
+  const host = document.getElementById("toast-host");
+  if (!host || !message) return;
+  const el = document.createElement("div");
+  el.className = `toast ${kind === "ok" ? "ok" : "err"}`;
+  const body = escapeHtml(String(message));
+  el.innerHTML = title
+    ? `<div class="toast-title">${escapeHtml(title)}</div><div class="toast-body">${body}</div>`
+    : `<div class="toast-body">${body}</div>`;
+  host.appendChild(el);
+  window.setTimeout(() => el.remove(), ms);
+}
+
 async function startJob(jobId, opts = {}) {
   const testMode = testModeEnabled;
   if (testMode) {
@@ -6251,8 +6265,21 @@ async function deleteJob(jobId) {
     ? "Delete this applied job from tracking?\n\nIt moves to Deleted (soft). URL tombstones still block rediscovery."
     : "Move to Deleted?";
   if (!confirm(msg)) return;
-  const { ok } = await apiPost(`/api/jobs/${encodeURIComponent(jobId)}`, undefined, { method: "DELETE", failLabel: "Delete" });
-  if (!ok) return;
+  const { ok, data } = await apiPost(
+    `/api/jobs/${encodeURIComponent(jobId)}`,
+    undefined,
+    { method: "DELETE", failLabel: "Delete", alertOnError: false },
+  );
+  if (!ok) {
+    showToast(
+      data?.error || "Delete failed — job was not moved to Deleted.",
+      { title: "Delete failed" },
+    );
+    invalidateJobsListCache();
+    await poll();
+    return;
+  }
+  invalidateJobsListCache();
   const j = jobs.find(x => x.id === jobId);
   if (j) {
     j.status = "deleted";
@@ -6261,9 +6288,9 @@ async function deleteJob(jobId) {
     j.updated_at = j.deleted_at;
   }
   if (selectedId === jobId && queue !== "deleted") selectedId = null;
-  lastJobsJSON = JSON.stringify(jobs);
   render();
   await poll();
+  surfaceDeletedJob(jobId);
 }
 
 function parseContentDispositionFilename(header) {
