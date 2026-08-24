@@ -322,6 +322,7 @@ def fold_urls_into_winner(winner: dict, loser: dict) -> None:
         winner["sources"] = sources
     # Freshness last so is_fresher() above still sees pre-merge dates.
     merge_freshness_into_winner(winner, loser)
+    merge_applied_into_winner(winner, loser)
 
 
 def mark_loser_merged(

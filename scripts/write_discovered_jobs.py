@@ -66,6 +66,7 @@ from posting_identity import posting_key  # noqa: E402
 from multi_opening import detect_multi_opening  # noqa: E402
 from discovery_filters import (  # noqa: E402
     auto_delete_reason,
+    region_for_job,
     detect_work_mode,
     detect_work_mode_fallback,
     extract_inr_salary,
@@ -73,7 +74,6 @@ from discovery_filters import (  # noqa: E402
     extract_min_required_yoe_fallback,
     extract_salary,
     extract_salary_fallback,
-    region_for_location,
     stamp_clearance_us_person_tags,
 )
 from jd_quality import looks_truncated_jd  # noqa: E402
@@ -663,7 +663,11 @@ def _ingest_prepared(
             ),
             "work_mode": work_mode,
             "work_mode_fallback": wm_fb if work_mode == "unknown" and wm_fb != "unknown" else None,
-            "region": region_for_location(location),
+            "region": region_for_job(
+                title=title,
+                location=location,
+                description=full_description,
+            ),
             "salary_min": (sal or {}).get("min"),
             "salary_max": (sal or {}).get("max"),
             "salary_min_fallback": (sal_fb or {}).get("min"),
@@ -729,6 +733,16 @@ def _ingest_prepared(
                 "resume_path": existing_match.get("resume_path"),
                 "qa_log": existing_match.get("qa_log"),
             }
+            from dedup_jobs import is_applied
+
+            if is_applied(existing_match):
+                preserved.update({
+                    "status": existing_match.get("status"),
+                    "applied_at": existing_match.get("applied_at"),
+                    "applied_address": existing_match.get("applied_address"),
+                    "applied_via": existing_match.get("applied_via"),
+                    "applied_notes": existing_match.get("applied_notes"),
+                })
             existing_match.update(entry)
             for field, value in preserved.items():
                 if value not in (None, [], ""):
@@ -737,9 +751,8 @@ def _ingest_prepared(
             upgraded += 1
         else:
             data["jobs"].append(entry)
-            # Prune tombstones are not "added" — keep counters separate for UI.
-            if not prune_reason:
-                added += 1
+            # Tombstones are new rows in the store — count as added (UI/log).
+            added += 1
         _maybe_emit(i)
     soft_link_exact_title_peers(data["jobs"])
     return {

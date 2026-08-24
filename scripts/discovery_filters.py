@@ -403,6 +403,46 @@ def region_for_location(location: str | None, regions=None) -> str:
     return "unknown"
 
 
+# Conservative JD-only geo (explicit country/region requirement language).
+_JD_INDIA_ONLY_RE = re.compile(
+    r"(?:"
+    r"(?:must|required)\s+(?:be\s+)?(?:located|based|residing)\s+(?:in|within)\s+india\b"
+    r"|(?:only|exclusively)\s+(?:for\s+)?(?:candidates\s+)?(?:in|from)\s+india\b"
+    r"|india[\s\-]+only\b"
+    r"|(?:open|available)\s+(?:to|for)\s+(?:candidates\s+)?(?:in|from)\s+india\b"
+    r")",
+    re.I,
+)
+_JD_US_ONLY_RE = re.compile(
+    r"(?:"
+    r"(?:must|required)\s+(?:be\s+)?(?:located|based|residing)\s+(?:in|within)\s+(?:the\s+)?(?:united\s+states|u\.?s\.?(?:\s+a\.?)?)\b"
+    r"|(?:only|exclusively)\s+(?:for\s+)?(?:candidates\s+)?(?:in|from)\s+(?:the\s+)?(?:united\s+states|u\.?s\.?(?:\s+a\.?)?)\b"
+    r"|(?:u\.?s\.?\s+only|united\s+states\s+only)\b"
+    r")",
+    re.I,
+)
+
+
+def region_for_job(
+    *,
+    title: str | None = None,
+    location: str | None = None,
+    description: str | None = None,
+) -> str:
+    """Region stamp from location first, then conservative JD-only geo cues."""
+    loc_region = region_for_location(location)
+    if loc_region in ("india", "us"):
+        return loc_region
+    blob = str(description or "").strip()
+    if not blob:
+        return loc_region
+    if _JD_INDIA_ONLY_RE.search(blob):
+        return "india"
+    if _JD_US_ONLY_RE.search(blob):
+        return "us"
+    return loc_region
+
+
 def _location_tail_country(loc: str) -> tuple[str | None, list[str]]:
     """Split "City, Region, cc" into (country code | None, leading segments).
 

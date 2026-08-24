@@ -3484,7 +3484,7 @@ def _incremental_merge_listing(listing_path: Path, today: str, skip_file: Path,
     if not _listing_file_nonempty(qualified_file):
         return True
     return _write_discovered_qualified_files(
-        [qualified_file], skip_file, write_tag=source_tag, timeout_s=180,
+        [qualified_file], skip_file, write_tag=source_tag,
     )
 
 
@@ -3614,12 +3614,22 @@ def _finalize_discovery_source(
         exit_code not in (0, DISCOVERY_ABORT_EXIT)
         or discovery_log_has_soft_fail(log_path)
     )
-    if total == 0 and soft_fail:
-        detail = "Soft-fail (0 listings)"
+    if soft_fail:
+        if total == 0:
+            detail = "Soft-fail (0 listings)"
+            if exit_code not in (0, DISCOVERY_ABORT_EXIT):
+                detail = f"Soft-fail (exit {exit_code}, 0 listings)"
+            _set_source_fields(
+                source_id, status="failed", count=0, detail=detail,
+            )
+            return
+        # Partial listings after timeout/errors — do not mark completed; resume
+        # should re-run the source instead of skipping it as done.
+        detail = f"Soft-fail (partial, {total} listing(s))"
         if exit_code not in (0, DISCOVERY_ABORT_EXIT):
-            detail = f"Soft-fail (exit {exit_code}, 0 listings)"
+            detail = f"Soft-fail (exit {exit_code}, {total} listing(s))"
         _set_source_fields(
-            source_id, status="failed", count=0, detail=detail,
+            source_id, status="failed", count=total, detail=detail,
         )
         return
 
@@ -5545,13 +5555,18 @@ def _cached_jobs_list_response() -> tuple[bytes, str]:
 
 
 def write_jobs(data: dict, *, allow_purge: bool = False) -> None:
-    """Write jobs.json under EX flock with collapse protection.
+    """Write jobs store under exclusive lock with collapse protection.
 
     Prefer ``locked_jobs_for_write()`` for read-modify-write so discovery
     adds cannot be wiped by a stale snapshot. This helper remains for
     callers that already hold a fresh locked dict; it still refuses empty
     or dramatic collapses unless ``allow_purge=True`` (empty-deleted).
     """
+    if _jl_use_jobs_db():
+        new_jobs = data.get("jobs") if isinstance(data.get("jobs"), list) else []
+        with locked_jobs_for_write(allow_purge=allow_purge) as locked:
+            locked["jobs"][:] = new_jobs
+        return
     JOBS_LOCK_FILE.touch(exist_ok=True)
     with open(JOBS_LOCK_FILE, "r+") as lockfile:
         fcntl.flock(lockfile, fcntl.LOCK_EX)
@@ -9880,24 +9895,23 @@ class Handler(BaseHTTPRequestHandler):
             removed = None
             blocked = []
             session_key = None
-            with _lock:
-                with locked_jobs_for_write() as data:
-                    for j in data["jobs"]:
-                        if j.get("id") == job_id:
-                            removed = j
-                            break
-                    if removed is None:
-                        self._send_json({"error": "not found"}, 404)
-                        return
-                    session_key = removed.get("session_key")
-                    # Soft-delete: keep row for Deleted trash view; block URLs now.
-                    if removed.get("status") != "deleted":
-                        _bump_job_fill_gen_locked(removed)
-                        _mark_job_soft_deleted(
-                            removed,
-                            deleted_reason="user",
-                            status_detail="Deleted by user from dashboard.",
-                        )
+            with locked_jobs_for_write() as data:
+                for j in data["jobs"]:
+                    if j.get("id") == job_id:
+                        removed = j
+                        break
+                if removed is None:
+                    self._send_json({"error": "not found"}, 404)
+                    return
+                session_key = removed.get("session_key")
+                # Soft-delete: keep row for Deleted trash view; block URLs now.
+                if removed.get("status") != "deleted":
+                    _bump_job_fill_gen_locked(removed)
+                    _mark_job_soft_deleted(
+                        removed,
+                        deleted_reason="user",
+                        status_detail="Deleted by user from dashboard.",
+                    )
             # Kill any in-flight fill/tailor so it cannot undelete at fill-end.
             with _running_procs_lock:
                 proc = _running_procs.get(session_key) if session_key else None
