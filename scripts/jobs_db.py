@@ -317,6 +317,13 @@ def _payload_from_row(row: sqlite3.Row | tuple) -> dict:
 
 
 @contextmanager
+def write_serial() -> Iterator[None]:
+    """Serialize in-process read-modify-write callers (same as JSON flock scope)."""
+    with _write_lock:
+        yield
+
+
+@contextmanager
 def transaction(path: Path | None = None, *, immediate: bool = True) -> Iterator[sqlite3.Connection]:
     """Exclusive (BEGIN IMMEDIATE) or deferred write transaction."""
     p = Path(path) if path is not None else _db_path

@@ -175,48 +175,27 @@ def locked_jobs_for_write(*, allow_purge: bool = False):
         # Ensure schema exists when JOBS_STORE=sqlite with empty file.
         if not jdb.db_file_exists():
             jdb.init_db()
-        with jdb.transaction() as conn:
-            # Hold SQLite write lock for the whole mutate window so concurrent
-            # RMW callers serialize the same way flock did for JSON.
-            revision = int(jdb.get_meta(conn, "revision", "0") or 0)
-            rows = conn.execute(
-                "SELECT payload_json FROM jobs ORDER BY created_at DESC, id ASC"
-            ).fetchall()
-            jobs = [jdb._payload_from_row(r) for r in rows]
-            data = {"jobs": jobs, "revision": revision}
-            on_disk_n = len(jobs)
-            before = jdb.fingerprint_jobs(jobs)
+        # Read + mutate outside BEGIN IMMEDIATE; apply_rmw_diff holds the write
+        # lock only for the short upsert/delete window (avoids blocking GET /
+        # delete pollers for the whole caller yield, including subprocess gaps).
+        with jdb.write_serial():
+            data = jdb.load_all_as_dict()
+            on_disk_n = len(data.get("jobs") or [])
+            before = jdb.fingerprint_jobs(data["jobs"])
             yield data
             refuse_jobs_collapse(
                 on_disk_n, jobs_list_count(data), allow_purge=allow_purge
             )
-            after_jobs = data.get("jobs") if isinstance(data.get("jobs"), list) else []
+            after_jobs = (
+                data.get("jobs") if isinstance(data.get("jobs"), list) else []
+            )
             after_fp = jdb.fingerprint_jobs(after_jobs)
             if after_fp == before:
                 return
-            # Apply diff on the same connection (already in a transaction).
-            to_upsert = [
-                j
-                for j in after_jobs
-                if j.get("id") and before.get(str(j["id"])) != after_fp.get(str(j["id"]))
-            ]
-            to_delete = sorted(set(before) - set(after_fp))
-            if to_upsert:
-                conn.executemany(
-                    jdb._UPSERT_SQL,
-                    [jdb._row_tuple(j) for j in to_upsert],
-                )
-            for i in range(0, len(to_delete), 400):
-                chunk = to_delete[i : i + 400]
-                if not chunk:
-                    continue
-                placeholders = ",".join("?" * len(chunk))
-                conn.execute(
-                    f"DELETE FROM jobs WHERE id IN ({placeholders})",
-                    chunk,
-                )
-            new_rev = jdb.bump_revision(conn)
-            data["revision"] = new_rev
+            result = jdb.apply_rmw_diff(
+                before, after_jobs, allow_purge=allow_purge
+            )
+            data["revision"] = result["revision"]
         maybe_export_jobs_json()
         return
 
