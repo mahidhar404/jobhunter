@@ -1594,6 +1594,7 @@ const DISCOVERY_SOURCE_CATALOG = [
   { id: "remotive", label: "Remotive" },
   { id: "jobicy", label: "Jobicy" },
   { id: "rss_feeds", label: "RSS feeds" },
+  { id: "expresskaam", label: "Expresskaam", recency: true },
   { id: "adzuna_us", label: "Adzuna (US)", recency: true },
   { id: "internshala", label: "Internshala", india_only: true },
   { id: "hirist", label: "Hirist", india_only: true },

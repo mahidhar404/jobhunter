@@ -32,6 +32,7 @@ DISCOVERY_SOURCE_DEFS: list[tuple[str, str]] = [
     ("remotive", "Remotive"),
     ("jobicy", "Jobicy"),
     ("rss_feeds", "RSS feeds"),
+    ("expresskaam", "Expresskaam"),
     ("adzuna_us", "Adzuna (US)"),
     # India-only sources — only run when the India region is enabled.
     ("internshala", "Internshala"),
@@ -48,10 +49,13 @@ ATS_SOURCE_IDS = (
 )
 US_FEED_SOURCE_IDS = ("remoteok", "remotive", "jobicy", "rss_feeds", "adzuna_us")
 INDIA_ONLY_SOURCE_IDS = ("internshala", "hirist", "cutshort", "adzuna")
-RECENCY_SOURCE_IDS = ("indeed", "linkedin", "builtin", "adzuna_us", "adzuna")
+RECENCY_SOURCE_IDS = (
+    "indeed", "linkedin", "builtin", "expresskaam", "adzuna_us", "adzuna",
+)
 PRE_ATS_SOURCE_IDS = (
     *SCOUT_SOURCE_IDS,
     "builtin",
+    "expresskaam",
     *US_FEED_SOURCE_IDS,
     *INDIA_ONLY_SOURCE_IDS,
 )
@@ -62,6 +66,8 @@ INDIA_SOURCE_SCRIPTS = {
     "cutshort": ROOT / "scripts" / "scrape_cutshort.py",
     "adzuna": ROOT / "scripts" / "scrape_adzuna.py",
 }
+EXPRESSKAAM_SCRIPT = ROOT / "scripts" / "scrape_expresskaam.py"
+
 US_FEED_SOURCE_SCRIPTS = {
     "remoteok": ROOT / "scripts" / "scrape_remoteok.py",
     "remotive": ROOT / "scripts" / "scrape_remotive.py",

@@ -26,7 +26,7 @@ def _isolated_settings():
 
 def test_recency_capable_sources_are_date_filtered() -> None:
     assert set(srv.RECENCY_SOURCE_IDS) == {
-        "indeed", "linkedin", "builtin", "adzuna_us", "adzuna",
+        "indeed", "linkedin", "builtin", "expresskaam", "adzuna_us", "adzuna",
     }
     for sid in srv.ATS_SOURCE_IDS:
         assert sid not in srv.RECENCY_SOURCE_IDS
@@ -178,6 +178,7 @@ def test_discovery_status_exposes_source_days_and_catalog_recency() -> None:
     assert by_id["indeed"]["recency"] is True
     assert by_id["greenhouse"]["recency"] is False
     assert by_id["remoteok"]["recency"] is False
+    assert by_id["expresskaam"]["recency"] is True
     assert by_id["builtin"]["recency"] is True
 
 

@@ -15,7 +15,7 @@ def test_new_discovery_sources_in_catalog() -> None:
     ids = set(srv.DISCOVERY_SOURCE_IDS)
     for sid in (
         "teamtailor", "jazzhr", "pinpoint",
-        "remoteok", "remotive", "jobicy", "rss_feeds", "adzuna_us",
+        "remoteok", "remotive", "jobicy", "rss_feeds", "expresskaam", "adzuna_us",
     ):
         assert sid in ids, f"missing {sid} in DISCOVERY_SOURCE_DEFS"
 
@@ -37,6 +37,7 @@ def test_listing_paths_for_new_sources() -> None:
     assert srv._source_listing_path(today, "remotive").name == f"{today}-remotive.json"
     assert srv._source_listing_path(today, "jobicy").name == f"{today}-jobicy.json"
     assert srv._source_listing_path(today, "rss_feeds").name == f"{today}-rss_feeds.json"
+    assert srv._source_listing_path(today, "expresskaam").name == f"{today}-expresskaam.json"
     assert srv._source_listing_path(today, "teamtailor").name == f"{today}-ats-teamtailor.json"
     assert srv._source_listing_path(today, "jazzhr").name == f"{today}-ats-jazzhr.json"
     assert srv._source_listing_path(today, "pinpoint").name == f"{today}-ats-pinpoint.json"
@@ -45,14 +46,40 @@ def test_listing_paths_for_new_sources() -> None:
 def test_pre_ats_includes_feeds_not_ats() -> None:
     pre = set(srv.PRE_ATS_SOURCE_IDS)
     ats = set(srv.ATS_SOURCE_IDS)
-    for sid in ("remoteok", "remotive", "jobicy", "rss_feeds", "adzuna_us"):
+    for sid in ("remoteok", "remotive", "jobicy", "rss_feeds", "expresskaam", "adzuna_us"):
         assert sid in pre and sid not in ats
+    assert "expresskaam" in pre
     assert "greenhouse" not in pre and "greenhouse" in ats
 
 
 def test_us_feed_scripts_exist() -> None:
     for sid, path in srv.US_FEED_SOURCE_SCRIPTS.items():
         assert path.is_file(), f"missing scraper for {sid}: {path}"
+
+
+def test_expresskaam_script_exists() -> None:
+    assert srv.EXPRESSKAAM_SCRIPT.is_file()
+
+
+def test_expresskaam_scrape_cmd_includes_filters_and_days() -> None:
+    listing = Path("/tmp/fake-expresskaam.json")
+    cmd = srv._expresskaam_scrape_cmd(listing, skip_urls_file=None, days=7)
+    assert str(srv.EXPRESSKAAM_SCRIPT) in cmd
+    assert "--country" in cmd and "United States" in cmd
+    assert "--job-category" in cmd and "Technology" in cmd
+    assert "--days" in cmd and "7" in cmd
+    assert "--out" in cmd and str(listing) in cmd
+
+
+def test_expresskaam_parse_wrote_listings_log_line() -> None:
+    srv._discovery_state["sources"] = srv._empty_discovery_sources({"expresskaam"})
+    srv._parse_discovery_log_line(
+        "wrote 42 listings -> /tmp/listings/2026-08-24-expresskaam.json",
+        "expresskaam",
+    )
+    row = next(s for s in srv._discovery_state["sources"] if s["id"] == "expresskaam")
+    assert row["count"] == 42
+    assert row["status"] == "collecting"
 
 
 def test_js_catalog_matches_server_defs() -> None:
@@ -89,6 +116,9 @@ if __name__ == "__main__":
     test_us_feed_sources_not_india_only()
     test_listing_paths_for_new_sources()
     test_pre_ats_includes_feeds_not_ats()
+    test_expresskaam_script_exists()
+    test_expresskaam_scrape_cmd_includes_filters_and_days()
+    test_expresskaam_parse_wrote_listings_log_line()
     test_us_feed_scripts_exist()
     test_js_catalog_matches_server_defs()
     test_us_feed_log_lines_map_to_source_ids()

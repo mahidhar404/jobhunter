@@ -123,6 +123,8 @@ def source_listing_path(listings_dir: Path, day: str, source_id: str) -> Path:
         return listings_dir / f"{day}-jobicy.json"
     if source_id == "rss_feeds":
         return listings_dir / f"{day}-rss_feeds.json"
+    if source_id == "expresskaam":
+        return listings_dir / f"{day}-expresskaam.json"
     return listings_dir / f"{day}-{source_id}.json"
 
 

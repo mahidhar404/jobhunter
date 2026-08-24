@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expresskaam (expresskaam.com) job scraper — experiment, not wired into Discover.
+"""Expresskaam (expresskaam.com) job scraper — wired into Discover (PRE_ATS phase).
 
 The public SPA at https://www.expresskaam.com/ is a thin shell; job rows come
 from a JSON API at https://api.expresskaam.com (reverse-engineered from the

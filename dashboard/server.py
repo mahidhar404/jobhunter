@@ -71,6 +71,7 @@ from discovery_sources import (  # noqa: E402
     US_FEED_LOG_LABEL_TO_ID,
     US_FEED_SOURCE_IDS,
     US_FEED_SOURCE_SCRIPTS,
+    EXPRESSKAAM_SCRIPT,
     adzuna_api_keys_present,
     adzuna_source_health,
 )
@@ -573,6 +574,7 @@ FILL_ABORT_EXIT = -3
 # Polite per-source delays mean these run a few minutes at most.
 INDIA_SOURCE_TIMEOUT_S = 600
 US_FEED_SOURCE_TIMEOUT_S = 600
+EXPRESSKAAM_SOURCE_TIMEOUT_S = 600
 _SCOUT_GOT_RE = re.compile(r"got (\d+) new results from (indeed|linkedin)/")
 _ATS_GOT_RE = re.compile(
     r"got (\d+) relevant results from ("
@@ -3064,6 +3066,14 @@ def _parse_discovery_log_line(line: str, mode: str | None) -> None:
             n = int(m2.group(1))
             _set_source_fields("builtin", status="collecting", count=n, detail=f"{n} listings")
         return
+    if mode == "expresskaam":
+        m = _WROTE_LISTINGS_RE.search(line)
+        if m:
+            n = int(m.group(1))
+            _set_source_fields(
+                "expresskaam", status="collecting", count=n, detail=f"{n} listings",
+            )
+        return
     if mode == "write":
         m = _WRITE_PREPARING_RE.search(line)
         if m:
@@ -3305,6 +3315,8 @@ def _source_listing_path(today: str, source_id: str) -> Path:
         return LISTINGS_DIR / f"{today}-jobicy.json"
     if source_id == "rss_feeds":
         return LISTINGS_DIR / f"{today}-rss_feeds.json"
+    if source_id == "expresskaam":
+        return LISTINGS_DIR / f"{today}-expresskaam.json"
     if source_id in INDIA_ONLY_SOURCE_IDS:
         return LISTINGS_DIR / f"{today}-{source_id}.json"
     raise ValueError(f"unknown discovery source: {source_id}")
@@ -3388,6 +3400,31 @@ def _feed_scrape_cmd(
     listing: Path, script: Path, *, skip_urls_file: Path | None = None,
 ) -> list[str]:
     cmd = [PYTHON_BIN, "-u", str(script), "--out", str(listing)]
+    if skip_urls_file is not None:
+        cmd.extend(["--skip-urls", str(skip_urls_file)])
+    return cmd
+
+
+def _expresskaam_scrape_cmd(
+    listing: Path,
+    *,
+    skip_urls_file: Path | None,
+    days: int = 7,
+) -> list[str]:
+    days = normalize_source_days(days)
+    cmd = [
+        PYTHON_BIN,
+        "-u",
+        str(EXPRESSKAAM_SCRIPT),
+        "--out",
+        str(listing),
+        "--country",
+        "United States",
+        "--job-category",
+        "Technology",
+        "--days",
+        str(days),
+    ]
     if skip_urls_file is not None:
         cmd.extend(["--skip-urls", str(skip_urls_file)])
     return cmd
@@ -4561,6 +4598,7 @@ def run_scout_scrape_then_dedup() -> None:
             f"indeed={recency['source_days']['indeed']}, "
             f"linkedin={recency['source_days']['linkedin']}, "
             f"adzuna_us={recency['source_days']['adzuna_us']}, "
+            f"expresskaam={recency['source_days']['expresskaam']}, "
             f"adzuna={recency['source_days']['adzuna']}, "
             f"last_success={recency['last_successful_discover_at'] or 'never'}, "
             f"jobs_gap={recency['jobs_gap_days']})"
@@ -4590,6 +4628,16 @@ def run_scout_scrape_then_dedup() -> None:
             )
             pre_ats_jobs.append(
                 ("builtin", listing, cmd, 5400, "scrape_builtin.log", "builtin"))
+        if "expresskaam" in enabled and "expresskaam" not in skip_ids:
+            listing = _source_listing_path(today, "expresskaam")
+            cmd = _expresskaam_scrape_cmd(
+                listing,
+                skip_urls_file=skip_urls_file,
+                days=recency["source_days"]["expresskaam"],
+            )
+            pre_ats_jobs.append(
+                ("expresskaam", listing, cmd, EXPRESSKAAM_SOURCE_TIMEOUT_S,
+                 "scrape_expresskaam.log", "expresskaam"))
         for sid in US_FEED_SOURCE_IDS:
             if sid not in enabled or sid in skip_ids:
                 continue

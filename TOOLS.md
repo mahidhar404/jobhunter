@@ -504,15 +504,12 @@ client-side. All still title-filter via `RELEVANT_KEYWORDS`.
 Adzuna US (`scrape_adzuna.py --country us`): 50 results/page × 3 pages/term;
 **0 listings without API keys** (never invent keys).
 
-### Experiments (not wired into Discover)
-
-**Expresskaam** (`scripts/scrape_expresskaam.py`): public JSON API at
-`api.expresskaam.com` (SPA shell only on www). Default filters mirror the site:
-**USA** (`--country`, accepts US/United States), **Technology** job type
-(`--job-category`), **last 7 days** (`--days`). Paginates with 1s delay;
-urllib only (no browser). Relevance via `listing_relevance.py`. Output:
-`listings/expresskaam-<date>.json`. No descriptions on listing rows beyond what
-the API returns; apply URL is the external ATS link.
+**Expresskaam** (`scrape_expresskaam.py`, PRE_ATS with scout/builtin/feeds):
+public JSON API at `api.expresskaam.com`. Default filters: **USA**
+(`--country United States`), **Technology** (`--job-category`), **last 7 days**
+(`--days`, adaptive/pinnable like Built In). Paginates ~100/page with 1s delay;
+urllib only. Relevance via `listing_relevance.py`. Listing path:
+`listings/<date>-expresskaam.json`. Apply URL is the external ATS link.
 
 | Platform | Endpoint pattern |
 |----------|------------------|
