@@ -14,8 +14,11 @@ sys.path.insert(0, str(ROOT / "dashboard"))
 import server as srv  # noqa: E402
 
 
-def _reset(tmp_checkpoint: Path) -> None:
+def _reset(tmp_checkpoint: Path, tmp_listings: Path | None = None) -> None:
     srv.DISCOVERY_CHECKPOINT_FILE = tmp_checkpoint
+    if tmp_listings is not None:
+        srv.LISTINGS_DIR = tmp_listings
+        tmp_listings.mkdir(parents=True, exist_ok=True)
     if tmp_checkpoint.exists():
         tmp_checkpoint.unlink()
     with srv._discovery_lock:
@@ -93,7 +96,8 @@ def _write_incomplete_checkpoint(
 def test_begin_discovery_skips_completed_from_checkpoint() -> None:
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
-        _reset(ck)
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
         completed = ["indeed", "linkedin"]
         leftover = ["greenhouse", "builtin"]
         _write_incomplete_checkpoint(ck, completed=completed, leftover=leftover)
@@ -144,7 +148,8 @@ def test_begin_discovery_skips_completed_from_checkpoint() -> None:
 def test_hydrate_resume_banner_and_clear_on_full_finish() -> None:
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
-        _reset(ck)
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
         _write_incomplete_checkpoint(
             ck, completed=["indeed"], leftover=["linkedin"],
         )
@@ -166,6 +171,8 @@ def test_hydrate_resume_banner_and_clear_on_full_finish() -> None:
                     src["detail"] = "done"
             srv._discovery_state["abort_requested"] = False
         srv._discovery_checkpoint_meta["merged_paths"] = set()
+        for phase in srv.COMPLETION_PHASES:
+            srv._mark_completion_phase_done(phase)
         srv._finish_discovery(True)
         assert not ck.exists()
         final = srv.discovery_status()
@@ -176,7 +183,8 @@ def test_hydrate_resume_banner_and_clear_on_full_finish() -> None:
 def test_fresh_begin_clears_checkpoint() -> None:
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
-        _reset(ck)
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
         _write_incomplete_checkpoint(
             ck, completed=["indeed"], leftover=["linkedin"],
         )
@@ -224,7 +232,8 @@ def test_runner_skips_completed_sources(monkeypatch_style: bool = True) -> None:
     """Integration-ish: run_scout_scrape_then_dedup only schedules leftover sources."""
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
-        _reset(ck)
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
         completed = ["indeed", "greenhouse"]
         leftover = ["linkedin"]
         _write_incomplete_checkpoint(ck, completed=completed, leftover=leftover)
@@ -255,7 +264,10 @@ def test_runner_skips_completed_sources(monkeypatch_style: bool = True) -> None:
                         with mock.patch.object(
                             srv, "_run_discovery_apply_resolve", return_value=None,
                         ):
-                            srv.run_scout_scrape_then_dedup()
+                            with mock.patch.object(
+                                srv, "_run_discovery_completion_pipeline", return_value=True,
+                            ):
+                                srv.run_scout_scrape_then_dedup()
 
         scrape_cmds = [
             c for c in ran_cmds
@@ -277,7 +289,8 @@ def test_soft_fail_zero_listings_marks_failed_not_completed() -> None:
     """0 listings + timeout/error log → failed (resume will re-run)."""
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
-        _reset(ck)
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
         listing = Path(td) / "indeed.json"
         listing.write_text("[]\n")
         log_path = Path(td) / "scout_indeed.log"
@@ -304,7 +317,8 @@ def test_clean_zero_listings_still_completed() -> None:
     """Legitimately empty (no soft-fail signals) stays completed — e.g. all-known."""
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
-        _reset(ck)
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
         listing = Path(td) / "remoteok.json"
         listing.write_text("[]\n")
         log_path = Path(td) / "scrape_remoteok.log"
@@ -326,7 +340,8 @@ def test_soft_fail_source_rerun_on_resume() -> None:
     """Failed soft-fail source is not in skip_ids; completed ones still are."""
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
-        _reset(ck)
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
         today = srv._today_local_iso()
         payload = {
             "version": 1,

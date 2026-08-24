@@ -112,6 +112,19 @@ from adaptive_recency import (  # noqa: E402
     snap_builtin_days,
 )
 from jd_quality import looks_truncated_jd  # noqa: E402
+from discovery_complete import (  # noqa: E402
+    AUTO_PRUNE_REASONS,
+    COMPLETION_PHASES,
+    CHECKPOINT_VERSION,
+    completion_all_done,
+    default_completion,
+    mark_phase_done,
+    needs_completion,
+    next_incomplete_phase,
+    normalize_completion,
+    scan_orphan_listings,
+    scrape_work_remaining,
+)
 
 JOBS_FILE = ROOT / "jobs.json"
 # Same lock file scripts/jobs_lock.py uses - update_job.py and
@@ -669,7 +682,14 @@ _discovery_checkpoint_meta: dict = {
     "merged_paths": set(),
     "merges_ok": 0,
     "jobs_added": 0,
+    "completion": default_completion(),
 }
+# Serialize startup auto-resume vs manual Discover clicks.
+_discovery_recovery_lock = threading.Lock()
+_discovery_recovery_started = False
+# Bounded missing-JD batches during completion / startup recovery.
+COMPLETION_BACKFILL_JD_LIMIT = 20
+COMPLETION_BACKFILL_JD_MAX_BATCHES = 5
 # Active discovery procs keyed by track_key (per-source: …:src:{id}).
 _discovery_procs_by_key: dict[str, subprocess.Popen] = {}
 # Per-source aborts (do not set global abort_requested / do not finish discovery).
@@ -742,6 +762,10 @@ DISCOVERY_PHASE_LABELS = {
     "tagging": "Tagging & pruning jobs…",
     "dedup_jobs": "Merging duplicate jobs…",
     "resolving": "Resolving apply links…",
+    "completing": "Completing discovery…",
+    "backfill_jd": "Backfilling missing job descriptions…",
+    "tag": "Tagging jobs from descriptions…",
+    "prune": "Pruning disqualified jobs…",
     "agent_recovery": "Agent recovering from error…",
     "aborting": "Aborting discovery…",
 }
@@ -1261,12 +1285,54 @@ def _reset_checkpoint_meta(
     merged_paths: set[str] | None = None,
     merges_ok: int = 0,
     jobs_added: int = 0,
+    completion: dict[str, bool] | None = None,
 ) -> None:
     _discovery_checkpoint_meta["run_id"] = run_id
     _discovery_checkpoint_meta["date"] = date
     _discovery_checkpoint_meta["merged_paths"] = set(merged_paths or ())
     _discovery_checkpoint_meta["merges_ok"] = int(merges_ok or 0)
     _discovery_checkpoint_meta["jobs_added"] = int(jobs_added or 0)
+    if completion is not None:
+        _discovery_checkpoint_meta["completion"] = normalize_completion(completion)
+
+
+def _checkpoint_completion() -> dict[str, bool]:
+    return normalize_completion(_discovery_checkpoint_meta.get("completion"))
+
+
+def _mark_completion_phase_done(phase: str) -> None:
+    _discovery_checkpoint_meta["completion"] = mark_phase_done(
+        _checkpoint_completion(), phase,
+    )
+
+
+def _sync_completion_merge_phase(*, date: str | None = None) -> None:
+    """Mark merge done when no nonempty unmerged listings remain."""
+    day = date or _discovery_checkpoint_meta.get("date") or _today_local_iso()
+    merged = set(_discovery_checkpoint_meta.get("merged_paths") or ())
+    orphans = scan_orphan_listings(
+        LISTINGS_DIR,
+        date=str(day),
+        merged_paths=merged,
+        enabled_ids=_discovery_enabled_set(),
+    )
+    unmerged = _discovery_unmerged_nonempty_paths(date=str(day), merged_paths=merged)
+    if not orphans and not unmerged:
+        _mark_completion_phase_done("merge")
+
+
+def _load_checkpoint_completion(checkpoint: dict | None) -> dict[str, bool]:
+    if not checkpoint:
+        return default_completion()
+    return normalize_completion(checkpoint.get("completion"))
+
+
+def _checkpoint_needs_completion(checkpoint: dict | None) -> bool:
+    if not checkpoint:
+        return False
+    if scrape_work_remaining(checkpoint):
+        return False
+    return needs_completion(checkpoint)
 
 
 def _flush_discovery_checkpoint(status: str = "running") -> None:
@@ -1290,6 +1356,7 @@ def _flush_discovery_checkpoint(status: str = "running") -> None:
             date = _discovery_checkpoint_meta.get("date") or _today_local_iso()
             merged_paths = sorted(_discovery_checkpoint_meta.get("merged_paths") or [])
             merges_ok = int(_discovery_checkpoint_meta.get("merges_ok") or 0)
+            completion = _checkpoint_completion()
             if not running and status == "running":
                 # Only mark incomplete from an active flush path.
                 status = "incomplete"
@@ -1312,7 +1379,7 @@ def _flush_discovery_checkpoint(status: str = "running") -> None:
                 "merged": listing in merged_paths if listing else False,
             }
         payload = {
-            "version": 1,
+            "version": CHECKPOINT_VERSION,
             "run_id": run_id,
             "date": date,
             "started_at": started_at,
@@ -1323,6 +1390,7 @@ def _flush_discovery_checkpoint(status: str = "running") -> None:
             "merged_paths": merged_paths,
             "merges_ok": merges_ok,
             "jobs_added": int(_discovery_checkpoint_meta.get("jobs_added") or 0),
+            "completion": completion,
         }
         _atomic_write_json(DISCOVERY_CHECKPOINT_FILE, payload)
     except Exception as e:
@@ -1397,6 +1465,43 @@ def _hydrate_discovery_resume_banner() -> None:
     else:
         enabled = set(DISCOVERY_SOURCE_IDS)
     if not _checkpoint_has_leftover(checkpoint, enabled):
+        if _checkpoint_needs_completion(checkpoint):
+            # Scrape finished — surface completion resume, not a full re-scrape.
+            rows = _sources_from_checkpoint(checkpoint, enabled)
+            completion = _load_checkpoint_completion(checkpoint)
+            next_phase = next_incomplete_phase(completion) or "completing"
+            with _discovery_lock:
+                if _discovery_state.get("running"):
+                    return
+                _discovery_state.update({
+                    "running": False,
+                    "phase": None,
+                    "phase_label": None,
+                    "started_at": checkpoint.get("started_at"),
+                    "finished_at": None,
+                    "last_finished_at": _discovery_state.get("last_finished_at"),
+                    "ok": False,
+                    "error": "Completing previous run…",
+                    "last_outcome": "interrupted",
+                    "last_summary": f"Will finish {next_phase.replace('_', ' ')}",
+                    "last_jobs_added": checkpoint.get("jobs_added"),
+                    "sources": rows,
+                    "enabled_sources": sorted(enabled, key=lambda s: DISCOVERY_SOURCE_IDS.index(s)),
+                    "can_abort": False,
+                    "abort_requested": False,
+                    "resumed": True,
+                    "resume_available": True,
+                    "run_id": checkpoint.get("run_id"),
+                })
+            _reset_checkpoint_meta(
+                run_id=checkpoint.get("run_id"),
+                date=checkpoint.get("date"),
+                merged_paths=set(checkpoint.get("merged_paths") or []),
+                merges_ok=int(checkpoint.get("merges_ok") or 0),
+                jobs_added=int(checkpoint.get("jobs_added") or 0),
+                completion=completion,
+            )
+            return
         _clear_discovery_checkpoint()
         return
     rows = _sources_from_checkpoint(checkpoint, enabled)
@@ -1478,37 +1583,43 @@ def _discovery_unmerged_nonempty_paths(
 
 
 def _discovery_run_fully_complete() -> bool:
-    """True when every enabled source finished successfully or was skipped.
-
-    ``failed`` / ``stopped`` keep the checkpoint so Discover can resume.
-    Completed sources with ``count > 0`` must also appear in ``merged_paths``
-    (nonempty scrape that never ingested → incomplete resume).
-    """
+    """True when sources, merges, and completion phases are all done."""
     with _discovery_lock:
         sources = list(_discovery_state.get("sources") or [])
     enabled_rows = [s for s in sources if s.get("enabled")]
-    if not enabled_rows:
-        return True
-    for src in enabled_rows:
-        if src.get("status") not in ("completed", "skipped"):
-            return False
+    if enabled_rows:
+        for src in enabled_rows:
+            if src.get("status") not in ("completed", "skipped"):
+                return False
+        merged = set(_discovery_checkpoint_meta.get("merged_paths") or ())
+        date = _discovery_checkpoint_meta.get("date") or _today_local_iso()
+        for src in enabled_rows:
+            if src.get("status") != "completed":
+                continue
+            if int(src.get("count") or 0) <= 0:
+                continue
+            sid = str(src.get("id") or "")
+            if not sid:
+                continue
+            try:
+                listing = _source_listing_path(str(date), sid)
+            except ValueError:
+                continue
+            if str(listing) not in merged:
+                return False
+    if not completion_all_done(_checkpoint_completion()):
+        return False
+    day = _discovery_checkpoint_meta.get("date") or _today_local_iso()
     merged = set(_discovery_checkpoint_meta.get("merged_paths") or ())
-    date = _discovery_checkpoint_meta.get("date") or _today_local_iso()
-    for src in enabled_rows:
-        if src.get("status") != "completed":
-            continue
-        if int(src.get("count") or 0) <= 0:
-            continue
-        sid = str(src.get("id") or "")
-        if not sid:
-            continue
-        try:
-            listing = _source_listing_path(str(date), sid)
-        except ValueError:
-            continue
-        if str(listing) not in merged:
-            return False
-    return True
+    if _discovery_unmerged_nonempty_paths(date=str(day), merged_paths=merged):
+        return False
+    orphans = scan_orphan_listings(
+        LISTINGS_DIR,
+        date=str(day),
+        merged_paths=merged,
+        enabled_ids=_discovery_enabled_set(),
+    )
+    return not orphans
 
 
 def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) -> bool:
@@ -1523,9 +1634,15 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
         _clear_discovery_checkpoint()
         checkpoint = None
         resuming = False
+        scrape_leftover = False
+        completion_leftover = False
     else:
         checkpoint = _load_discovery_checkpoint()
-        resuming = _checkpoint_has_leftover(checkpoint, enabled_ids)
+        scrape_leftover = _checkpoint_has_leftover(checkpoint, enabled_ids)
+        completion_leftover = bool(
+            checkpoint and not scrape_leftover and _checkpoint_needs_completion(checkpoint)
+        )
+        resuming = scrape_leftover or completion_leftover
     with _discovery_lock:
         if _discovery_state["running"]:
             return False
@@ -1537,21 +1654,25 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
         last_jobs_added = _discovery_state.get("last_jobs_added")
         if resuming and checkpoint:
             sources = _sources_from_checkpoint(checkpoint, enabled_ids)
-            # Mark leftover enabled sources pending so the UI shows work ahead;
-            # completed ones keep their counts from the checkpoint.
-            for src in sources:
-                if not src.get("enabled"):
-                    continue
-                if src.get("status") in _DISCOVERY_SOURCE_INCOMPLETE or src.get("status") == "failed":
-                    src["status"] = "pending"
-                    src["detail"] = "Continuing…"
+            if scrape_leftover:
+                # Mark leftover enabled sources pending so the UI shows work ahead;
+                # completed ones keep their counts from the checkpoint.
+                for src in sources:
+                    if not src.get("enabled"):
+                        continue
+                    if src.get("status") in _DISCOVERY_SOURCE_INCOMPLETE or src.get("status") == "failed":
+                        src["status"] = "pending"
+                        src["detail"] = "Continuing…"
+                phase = "resuming"
+            else:
+                phase = "completing"
             run_id = checkpoint.get("run_id") or now_iso()
             started_at = checkpoint.get("started_at") or now_iso()
-            phase = "resuming"
             merged_paths = set(checkpoint.get("merged_paths") or [])
             merges_ok = int(checkpoint.get("merges_ok") or 0)
             jobs_added = int(checkpoint.get("jobs_added") or 0)
             date = checkpoint.get("date") or _today_local_iso()
+            completion = _load_checkpoint_completion(checkpoint)
         else:
             sources = _empty_discovery_sources(enabled_ids)
             run_id = now_iso()
@@ -1561,6 +1682,7 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
             merges_ok = 0
             jobs_added = 0
             date = _today_local_iso()
+            completion = default_completion()
         _discovery_state.update({
             "running": True,
             "phase": phase,
@@ -1589,7 +1711,7 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
         _discovery_source_aborts.clear()
     _reset_checkpoint_meta(
         run_id=run_id, date=date, merged_paths=merged_paths, merges_ok=merges_ok,
-        jobs_added=jobs_added,
+        jobs_added=jobs_added, completion=completion,
     )
     _flush_discovery_checkpoint("running")
     return True
@@ -3352,6 +3474,426 @@ def _run_discovery_apply_resolve() -> dict | None:
         return None
 
 
+def _begin_completion_only(*, resumed: bool = True) -> bool:
+    """Mark discovery running for post-scrape completion (no scrape)."""
+    with _discovery_lock:
+        if _discovery_state.get("running"):
+            return False
+        last_finished = _discovery_state.get("last_finished_at") or _discovery_state.get("finished_at")
+        _discovery_state.update({
+            "running": True,
+            "phase": "completing",
+            "phase_label": DISCOVERY_PHASE_LABELS["completing"],
+            "finished_at": None,
+            "last_finished_at": last_finished,
+            "ok": None,
+            "error": None,
+            "can_abort": True,
+            "abort_requested": False,
+            "resumed": resumed,
+            "resume_available": False,
+            "progress": _discovery_progress_defaults(),
+        })
+    _flush_discovery_checkpoint("completing")
+    return True
+
+
+def _run_completion_backfill_jd(*, limit: int | None = None) -> bool:
+    """Bounded missing-JD backfill batches. Returns True when nothing left."""
+    script = ROOT / "scripts" / "backfill_missing_jds.py"
+    if not script.is_file():
+        return True
+    batch_limit = int(limit or COMPLETION_BACKFILL_JD_LIMIT)
+    max_batches = COMPLETION_BACKFILL_JD_MAX_BATCHES
+    for batch in range(max_batches):
+        if _discovery_abort_requested():
+            return False
+        _set_discovery_phase("backfill_jd")
+        exit_code, _log = _run_subprocess_step(
+            [
+                PYTHON_BIN, "-u", str(script),
+                "--force", "--limit", str(batch_limit),
+            ],
+            f"backfill_missing_jds_completion_{batch}.log",
+            60 * 10,
+            allow_abort=True,
+            protect_from_abort=True,
+        )
+        if exit_code != 0:
+            print(f"warn: completion backfill_jd batch {batch} exit={exit_code}")
+            return False
+    return True
+
+
+def _run_completion_tag_sweep() -> None:
+    """One pass: stamp yoe/wm/clearance/salary from on-disk JD for open jobs."""
+    _set_discovery_phase("tag")
+    try:
+        _backfill_yoe_work_mode_once()
+        _backfill_clearance_us_person_once()
+        _backfill_salary_once()
+    except Exception as e:
+        print(f"warn: completion tag sweep failed: {e}")
+
+
+def _backfill_yoe_work_mode_once() -> None:
+    try:
+        from discovery_filters import (
+            detect_work_mode,
+            detect_work_mode_fallback,
+            extract_min_required_yoe,
+            extract_min_required_yoe_fallback,
+        )
+    except Exception as e:
+        print(f"warn: discovery_filters import failed: {e}")
+        return
+    changed = 0
+    with _lock:
+        with locked_jobs_for_write() as data:
+            for job in data.get("jobs") or []:
+                if job.get("status") != "discovered":
+                    continue
+                desc = _job_desc_for_backfill(job)
+                if not desc:
+                    continue
+                title = job.get("title") or ""
+                location = job.get("location") or ""
+                touched = False
+                if "work_mode" not in job or (
+                    job.get("work_mode") == "unknown" and _has_jd_full_for_backfill(job)
+                ):
+                    mode = detect_work_mode(title=title, location=location, description=desc)
+                    if mode != job.get("work_mode"):
+                        job["work_mode"] = mode
+                        touched = True
+                if "min_yoe" not in job or (
+                    job.get("min_yoe") is None and _has_jd_full_for_backfill(job)
+                ):
+                    yoe = extract_min_required_yoe(title=title, description=desc)
+                    if yoe != job.get("min_yoe"):
+                        job["min_yoe"] = yoe
+                        touched = True
+                if "min_yoe_fallback" not in job and job.get("min_yoe") is None:
+                    yoe_fb = extract_min_required_yoe_fallback(title=title, description=desc)
+                    if yoe_fb != job.get("min_yoe_fallback"):
+                        job["min_yoe_fallback"] = yoe_fb
+                        touched = True
+                if "work_mode_fallback" not in job and job.get("work_mode") == "unknown":
+                    mode_fb = detect_work_mode_fallback(
+                        title=title, location=location, description=desc,
+                    )
+                    if mode_fb != job.get("work_mode_fallback"):
+                        job["work_mode_fallback"] = mode_fb
+                        touched = True
+                if touched:
+                    job["updated_at"] = now_iso()
+                    changed += 1
+    if changed:
+        _invalidate_jobs_list_cache()
+        print(f"completion tag sweep: yoe/wm changed={changed}")
+
+
+def _backfill_clearance_us_person_once() -> None:
+    try:
+        from discovery_filters import stamp_clearance_us_person_tags
+    except Exception as e:
+        print(f"warn: stamp_clearance_us_person_tags import failed: {e}")
+        return
+    changed = 0
+    with _lock:
+        with locked_jobs_for_write() as data:
+            for job in data.get("jobs") or []:
+                if job.get("status") != "discovered":
+                    continue
+                desc = _job_desc_for_backfill(job)
+                if not desc and not _has_jd_full_for_backfill(job):
+                    continue
+                tags = stamp_clearance_us_person_tags(
+                    title=job.get("title"),
+                    company=job.get("company"),
+                    location=job.get("location"),
+                    description=desc,
+                    url=job.get("apply_url") or job.get("job_url"),
+                )
+                prev = (job.get("clearance"), job.get("us_person"))
+                if prev != (tags["clearance"], tags["us_person"]):
+                    job["clearance"] = tags["clearance"]
+                    job["us_person"] = tags["us_person"]
+                    job["updated_at"] = now_iso()
+                    changed += 1
+    if changed:
+        _invalidate_jobs_list_cache()
+        print(f"completion tag sweep: clearance/us_person changed={changed}")
+
+
+def _backfill_salary_once() -> None:
+    try:
+        from discovery_filters import extract_salary, extract_salary_fallback
+    except Exception as e:
+        print(f"warn: salary extract import failed: {e}")
+        return
+    changed = 0
+    with _lock:
+        with locked_jobs_for_write() as data:
+            for job in data.get("jobs") or []:
+                if job.get("status") != "discovered":
+                    continue
+                desc = _job_desc_for_backfill(job)
+                if not desc:
+                    continue
+                touched = False
+                if "salary" not in job:
+                    sal = extract_salary(description=desc)
+                    if sal:
+                        job["salary"] = sal
+                        touched = True
+                if "salary_fallback" not in job and not job.get("salary"):
+                    sal_fb = extract_salary_fallback(description=desc)
+                    if sal_fb:
+                        job["salary_fallback"] = sal_fb
+                        touched = True
+                if touched:
+                    job["updated_at"] = now_iso()
+                    changed += 1
+    if changed:
+        _invalidate_jobs_list_cache()
+        print(f"completion tag sweep: salary changed={changed}")
+
+
+def _run_completion_prune() -> None:
+    """Rule-based prune only — no HTTP closed-posting sweep on auto paths."""
+    _set_discovery_phase("prune")
+    moved, by_reason = _auto_delete_sweep_once(set(AUTO_PRUNE_REASONS))
+    if moved:
+        print(f"completion prune: moved={moved} by_reason={by_reason or {}}")
+
+
+def _merge_orphan_listings(
+    pairs: list[tuple[str, Path]],
+    *,
+    today: str,
+    skip_file: Path,
+) -> bool:
+    """Merge orphan/unmerged listing files; update merged_paths on success."""
+    if not pairs:
+        _sync_completion_merge_phase(date=today)
+        return True
+    merged_listings = _batch_merge_listings(
+        pairs, today, skip_file, phase_tag="orphan_recovery",
+    )
+    merged_paths = set(_discovery_checkpoint_meta.get("merged_paths") or ())
+    merges_ok = int(_discovery_checkpoint_meta.get("merges_ok") or 0)
+    for listing in merged_listings:
+        key = str(listing)
+        if key not in merged_paths:
+            merged_paths.add(key)
+            merges_ok += 1
+    _discovery_checkpoint_meta["merged_paths"] = merged_paths
+    _discovery_checkpoint_meta["merges_ok"] = merges_ok
+    _flush_discovery_checkpoint("completing")
+    _sync_completion_merge_phase(date=today)
+    return bool(merged_listings) or not pairs
+
+
+def _run_discovery_completion_pipeline(
+    *,
+    from_phase: str | None = None,
+    skip_file: Path | None = None,
+    today: str | None = None,
+    merges_ok: int | None = None,
+) -> bool:
+    """Idempotent post-scrape pipeline: merge → dedup → backfill → resolve → tag → prune."""
+    day = today or _discovery_checkpoint_meta.get("date") or _today_local_iso()
+    if merges_ok is None:
+        merges_ok = int(_discovery_checkpoint_meta.get("merges_ok") or 0)
+    completion = _checkpoint_completion()
+    start_idx = 0
+    if from_phase and from_phase in COMPLETION_PHASES:
+        start_idx = COMPLETION_PHASES.index(from_phase)
+
+    for phase in COMPLETION_PHASES[start_idx:]:
+        if _discovery_abort_requested():
+            _flush_discovery_checkpoint("incomplete")
+            return False
+        if completion.get(phase):
+            continue
+
+        if phase == "merge":
+            _set_discovery_phase("write")
+            merged_paths = set(_discovery_checkpoint_meta.get("merged_paths") or ())
+            orphans = scan_orphan_listings(
+                LISTINGS_DIR,
+                date=str(day),
+                merged_paths=merged_paths,
+                enabled_ids=_discovery_enabled_set(),
+            )
+            unmerged = _discovery_unmerged_nonempty_paths(
+                date=str(day), merged_paths=merged_paths,
+            )
+            pending: list[tuple[str, Path]] = list(orphans)
+            for path_str in unmerged:
+                path = Path(path_str)
+                sid = path.name.replace(f"{day}-", "").replace(".json", "")
+                if path_str not in {str(p) for _, p in pending}:
+                    pending.append((sid, path))
+            if pending:
+                if skip_file is None:
+                    skip_file = ROOT / "logs" / "tracked-companies-skip.json"
+                    if not skip_file.exists():
+                        tracker_exit, _ = _run_subprocess_step(
+                            [PYTHON_BIN, "-u", str(ROOT / "scripts" / "tracker.py"),
+                             "list-companies", "--out", str(skip_file)],
+                            "tracker_list_completion.log", 30,
+                            allow_abort=True,
+                        )
+                        if tracker_exit != 0 or not skip_file.exists():
+                            print("warn: completion merge skipped — tracker failed")
+                            _flush_discovery_checkpoint("incomplete")
+                            return False
+                if not _merge_orphan_listings(pending, today=str(day), skip_file=skip_file):
+                    _flush_discovery_checkpoint("incomplete")
+                    return False
+            else:
+                _sync_completion_merge_phase(date=str(day))
+            completion = _checkpoint_completion()
+
+        elif phase == "dedup_jobs":
+            if merges_ok <= 0:
+                _mark_completion_phase_done("dedup_jobs")
+                completion = _checkpoint_completion()
+                continue
+            _set_discovery_phase("dedup_jobs")
+            exit_code, _ = _run_subprocess_step(
+                [PYTHON_BIN, "-u", str(ROOT / "scripts" / "dedup_jobs.py")],
+                "dedup_jobs.log",
+                120,
+                allow_abort=True,
+                protect_from_abort=True,
+                log_parse_mode="dedup_jobs",
+            )
+            if exit_code != 0 and not _discovery_abort_requested():
+                _flush_discovery_checkpoint("incomplete")
+                return False
+
+        elif phase == "backfill_jd":
+            if not _run_completion_backfill_jd():
+                if _discovery_abort_requested():
+                    _flush_discovery_checkpoint("incomplete")
+                    return False
+
+        elif phase == "resolve":
+            _set_discovery_phase("resolving")
+            _run_discovery_apply_resolve()
+
+        elif phase == "tag":
+            _run_completion_tag_sweep()
+
+        elif phase == "prune":
+            _run_completion_prune()
+
+        _mark_completion_phase_done(phase)
+        completion = _checkpoint_completion()
+        _flush_discovery_checkpoint("completing")
+
+    return completion_all_done(completion)
+
+
+def _startup_discovery_recovery() -> None:
+    """On dashboard startup: auto-resume scrape or run completion pipeline."""
+    global _discovery_recovery_started
+    time.sleep(0.75)  # let HTTP bind; do not block listen()
+    with _discovery_recovery_lock:
+        if _discovery_recovery_started:
+            return
+        _discovery_recovery_started = True
+    try:
+        checkpoint = _load_discovery_checkpoint()
+        today = _today_local_iso()
+        if checkpoint and checkpoint.get("date") != today:
+            checkpoint = None
+
+        enabled: set[str] = set(DISCOVERY_SOURCE_IDS)
+        if checkpoint:
+            enabled_raw = checkpoint.get("enabled_sources")
+            if isinstance(enabled_raw, list) and enabled_raw:
+                enabled = {sid for sid in enabled_raw if sid in DISCOVERY_SOURCE_IDS}
+            _reset_checkpoint_meta(
+                run_id=checkpoint.get("run_id"),
+                date=checkpoint.get("date") or today,
+                merged_paths=set(checkpoint.get("merged_paths") or []),
+                merges_ok=int(checkpoint.get("merges_ok") or 0),
+                jobs_added=int(checkpoint.get("jobs_added") or 0),
+                completion=_load_checkpoint_completion(checkpoint),
+            )
+            if checkpoint.get("sources"):
+                rows = _sources_from_checkpoint(checkpoint, enabled)
+                with _discovery_lock:
+                    _discovery_state["sources"] = rows
+                    _discovery_state["enabled_sources"] = sorted(
+                        enabled, key=lambda s: DISCOVERY_SOURCE_IDS.index(s),
+                    )
+
+        merged_paths = set(_discovery_checkpoint_meta.get("merged_paths") or ())
+        ck_date = str(_discovery_checkpoint_meta.get("date") or today)
+        orphans = scan_orphan_listings(
+            LISTINGS_DIR,
+            date=ck_date,
+            merged_paths=merged_paths,
+            enabled_ids=enabled,
+        )
+
+        if checkpoint and scrape_work_remaining(checkpoint, enabled):
+            print("startup recovery: auto-resuming discovery scrape…")
+            with _discovery_lock:
+                _discovery_state["error"] = "Auto-resuming previous run…"
+            if _begin_discovery(enabled):
+                threading.Thread(
+                    target=run_scout_scrape_then_dedup,
+                    daemon=True,
+                    name="discovery-auto-resume",
+                ).start()
+            return
+
+        needs_work = bool(orphans) or (
+            checkpoint is not None and _checkpoint_needs_completion(checkpoint)
+        )
+        if not needs_work:
+            return
+
+        print("startup recovery: running completion pipeline…")
+        with _discovery_lock:
+            _discovery_state["error"] = "Completing previous run…"
+        if not _begin_completion_only(resumed=True):
+            return
+        ok = _run_discovery_completion_pipeline()
+        with _discovery_lock:
+            _discovery_state["running"] = False
+            _discovery_state["phase"] = None
+            _discovery_state["phase_label"] = None
+            _discovery_state["finished_at"] = now_iso()
+            _discovery_state["last_finished_at"] = _discovery_state["finished_at"]
+            _discovery_state["resumed"] = False
+        if ok and _discovery_run_fully_complete():
+            _clear_discovery_checkpoint()
+            _reset_checkpoint_meta()
+            with _discovery_lock:
+                _discovery_state["ok"] = True
+                _discovery_state["error"] = None
+                _discovery_state["last_outcome"] = "success"
+                _discovery_state["last_summary"] = "Completed on startup"
+                _discovery_state["resume_available"] = False
+        else:
+            _flush_discovery_checkpoint("incomplete")
+            with _discovery_lock:
+                _discovery_state["ok"] = False
+                _discovery_state["resume_available"] = True
+                if not _discovery_state.get("error"):
+                    _discovery_state["error"] = "Incomplete — resuming on reopen"
+    except Exception as e:
+        print(f"warn: startup discovery recovery failed: {e}")
+        _flush_discovery_checkpoint("incomplete")
+
+
 def run_scout_scrape_then_dedup() -> None:
     """Scraping, dedup/qualify filtering, the already-tracked-company check,
     and the jobs.json write are all pure mechanical work with no judgment
@@ -3387,6 +3929,17 @@ def run_scout_scrape_then_dedup() -> None:
     try:
         today = _today_local_iso()
         enabled = _discovery_enabled_set()
+        checkpoint = _load_discovery_checkpoint()
+        if (
+            checkpoint
+            and checkpoint.get("date") == today
+            and not _checkpoint_has_leftover(checkpoint, enabled)
+            and _checkpoint_needs_completion(checkpoint)
+        ):
+            print("discovery: scrape complete — running completion pipeline only")
+            ok = _run_discovery_completion_pipeline()
+            _finish_discovery(ok)
+            return
         # Propagate enabled regions (US default, India opt-in) to every
         # discovery child (scout / scrape_ats / scrape_builtin / dedup /
         # write) via env — they inherit os.environ (no env= on Popen).
@@ -3763,23 +4316,6 @@ def run_scout_scrape_then_dedup() -> None:
             "incomplete" if (aborted or unmerged) else "running"
         )
 
-        # Only run post-merge steps when ingest succeeded for nonempty listings.
-        if merges_ok > 0 and not unmerged:
-            _set_discovery_phase("dedup_jobs")
-            _run_subprocess_step(
-                [PYTHON_BIN, "-u", str(ROOT / "scripts" / "dedup_jobs.py")],
-                "dedup_jobs.log",
-                120,
-                allow_abort=True,
-                protect_from_abort=True,
-                log_parse_mode="dedup_jobs",
-            )
-
-        # Post-merge: HTTP-resolve LinkedIn/aggregator apply URLs for jobs
-        # touched this run. After listings are in jobs.json so scrape stays fast.
-        if not aborted and not unmerged:
-            _run_discovery_apply_resolve()
-
         if unmerged and not aborted:
             _finish_discovery(
                 False,
@@ -3789,11 +4325,18 @@ def run_scout_scrape_then_dedup() -> None:
 
         if aborted:
             if merges_ok > 0:
-                _finish_discovery(True)
-            else:
-                _finish_discovery(False, "Aborted by user")
+                _sync_completion_merge_phase(date=today)
+                _run_discovery_completion_pipeline(
+                    skip_file=skip_file, today=today, merges_ok=merges_ok,
+                )
+            _finish_discovery(merges_ok > 0, "Aborted by user" if merges_ok <= 0 else None)
             return
 
+        _sync_completion_merge_phase(date=today)
+        if not unmerged:
+            _run_discovery_completion_pipeline(
+                skip_file=skip_file, today=today, merges_ok=merges_ok,
+            )
         _finish_discovery(True)
     except Exception as e:
         if _discovery_abort_requested():
@@ -10843,7 +11386,7 @@ def _startup_reconcile_async() -> None:
             _invalidate_jobs_list_cache()
     except Exception as e:
         print(f"warn: unresolved_apply_url sweep failed: {e}")
-    # No startup prune / dead-link sweep — manual Prune button only (2026-08).
+    # No startup HTTP closed-posting prune — rule-based only in completion pipeline.
 
 
 def _wait_jobs_list_boot(timeout: float = 120.0) -> None:
@@ -10887,6 +11430,11 @@ def main():
         target=_startup_reconcile_async,
         daemon=True,
         name="startup-reconcile",
+    ).start()
+    threading.Thread(
+        target=_startup_discovery_recovery,
+        daemon=True,
+        name="discovery-startup-recovery",
     ).start()
     threading.Thread(target=reconcile_loop, daemon=True).start()
     threading.Thread(target=notify_stuck_jobs_loop, daemon=True).start()
@@ -10933,8 +11481,8 @@ def main():
         daemon=True,
         name="clearance-us-person-backfill",
     ).start()
-    # Auto prune / dead-link sweeps disabled — manual Prune button only (2026-08).
-    # apply-resolve backlog thread removed — resolution runs inline at Discover only.
+    # Auto prune on startup/completion pipeline; manual Prune still runs full HTTP sweep.
+    # apply-resolve backlog thread removed — resolution runs in completion pipeline.
     # PID file for launch_dashboard.sh wait/cleanup (best-effort).
     # Companion files (also under logs/): dashboard_launcher.pid,
     # dashboard_chrome.pid — see launch_dashboard.sh header.

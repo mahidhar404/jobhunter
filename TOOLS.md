@@ -383,8 +383,15 @@ restores siblings (same company+title already on ATS) and existing good apply_ur
 without search. Prefer `--limit 5..10` smokes — never unbounded `--limit 0` drains
 while debugging. **Reliable-only:** `--reresolve-deleted --reliable-only --write`
 (sibling + board; ignores search checkpoint; no CSE/HTML).
-**Auto recovery disabled (2026-08):** apply-resolve backlog + startup deleted reresolve
-are off; Discover resolves inline. Manual CLI still available:
+**Auto recovery (2026-08-24):** on dashboard startup a background thread reads
+`logs/discovery_checkpoint.json` and either **auto-resumes Discover** (leftover
+sources) or runs the **completion pipeline** (merge → dedup_jobs → missing-JD
+backfill → apply resolve → tag sweep → rule-based prune). Checkpoint clears only
+when scrape **and** all completion phases finish. Headless:
+`.venv/bin/python3 scripts/discovery_complete.py` (`--resume-scrape` or
+`--from-phase dedup_jobs`). Manual **Prune** still runs full HTTP closed-posting;
+auto prune is rule-based only. Apply-resolve backlog + startup deleted reresolve
+remain off; completion runs reliable-only resolve inline. Manual CLI still available:
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --write --limit 10 --workers 2`.
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --reliable-only --write --limit 75 --workers 6`.
 
@@ -422,6 +429,10 @@ No scheduled prune / startup dead-link sweep by default (interval **Off**); soft
 
 Dashboard **Discover** continues from `logs/discovery_checkpoint.json` by default
 (completed sources skipped; **Fresh run** in the popover clears the checkpoint).
+**Reopen dashboard:** incomplete same-day checkpoint auto-resumes in the background
+(scrape or completion-only — status bar shows *Resuming…* / *Completing…*).
+Checkpoint v2 tracks completion phases (`merge`, `dedup_jobs`, `backfill_jd`,
+`resolve`, `tag`, `prune`); cleared only when all are done.
 Last outcome (`success`/`failed`/`interrupted`/`partial`) lives in
 `dashboard/discovery_last_run.json` and shows in the Discover popover.
 Scrapers get `logs/discovery_skip_urls.json` so known jobs.json/blocked URLs
@@ -433,7 +444,11 @@ after scout. **Merge (phase-batch, default):** after PRE_ATS scrapes finish
 then **one** `write_discovered_jobs` call ingests all qualified files (single
 `jobs.json` lock). Mid-scrape per-source merge is opt-in via
 `JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1` (jobs show up sooner in the UI; more
-lock contention). Final `dedup_jobs` + apply-URL resolve unchanged.
+lock contention). Post-scrape **completion pipeline** (also on startup when
+scrape already finished): `dedup_jobs` → bounded `backfill_missing_jds.py`
+→ reliable-only apply resolve → tag sweep (yoe/wm/clearance/salary from JD) →
+rule-based prune (no HTTP closed-posting). Orphan `listings/*.json` files are
+merged on startup if found.
 **Per-platform timeout is 1800s** (300s was killing Greenhouse/
 Ashby mid-fetch). Known slugs are fetched first; `--max-guesses` (default 80)
 runs afterward with `--guess-budget-s` (default 180) so guessing cannot steal
@@ -651,8 +666,11 @@ timeout/error signals (`ReadTimeout`, `soft-fail:` log line, non-zero exit)
 marks the source **`failed`** (not `completed`) so Discover resume re-runs it.
 Clean empty (e.g. RemoteOK all-known, no soft-fail) stays **`completed`**.
 
-### Discovery merge / LinkedIn resolve (2026-08-24)
+### Discovery merge / LinkedIn resolve / startup completion (2026-08-24)
 
+- **Startup recovery:** dashboard `main()` starts `discovery-startup-recovery` thread.
+  Leftover scrape → auto-resume Discover; scrape done → completion pipeline only;
+  unmerged `listings/` JSON → merge then complete. Idempotent — safe across reopens.
 - **Merge incomplete ≠ success:** if nonempty listing files never ingested
   (`write_discovered_jobs` failed or qualified never written), Discover finishes
   **failed/partial**, keeps `logs/discovery_checkpoint.json`, and does **not**
