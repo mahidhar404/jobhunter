@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Triage redesign: Cancel parks in-queue, Skip→Deleted, duplicate merge (no Skipped pen)."""
+"""Triage redesign: Cancel resets In Progress/Stuck to Open, Skip→Deleted, duplicate merge."""
 from __future__ import annotations
 
 import importlib.util
@@ -302,7 +302,7 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
     def setUp(self):
         self.srv = _load_server()
 
-    def test_park_filling_with_resume_stays_progress(self):
+    def test_park_filling_with_resume_returns_open(self):
         job = {
             "id": "c1",
             "status": "filling",
@@ -313,15 +313,14 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
             "timeline": [],
         }
         self.srv._park_job_after_cancel(job, origin_status="filling")
-        self.assertEqual(job["status"], "resume_ready")
-        self.assertNotEqual(job["status"], "discovered")
+        self.assertEqual(job["status"], "discovered")
         self.assertEqual(job["resume_path"], "/tmp/dummy_resume.pdf")
         self.assertIsNone(job["question"])
         self.assertIsNone(job["pending_command"])
         self.assertNotIn("ready_announced", job)
-        self.assertNotIn("Open", job["status_detail"])
+        self.assertIn("Open", job["status_detail"])
 
-    def test_handle_cancel_filling_stays_progress_not_open(self):
+    def test_handle_cancel_filling_returns_open(self):
         job, payload, queue_bucket = _run_cancel(
             self.srv,
             {
@@ -335,14 +334,13 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
             },
         )
         self.assertTrue(payload.get("ok"))
-        self.assertNotEqual(job["status"], "discovered")
-        self.assertEqual(job["status"], "resume_ready")
-        self.assertEqual(queue_bucket(job["status"]), "progress")
+        self.assertEqual(job["status"], "discovered")
+        self.assertEqual(queue_bucket(job["status"]), "open")
         self.assertTrue(job.get("resume_path"))
-        self.assertEqual(payload.get("status"), "resume_ready")
+        self.assertEqual(payload.get("status"), "discovered")
         self.assertTrue(payload.get("resume_kept"))
 
-    def test_handle_cancel_tailoring_without_resume_stays_progress(self):
+    def test_handle_cancel_tailoring_without_resume_returns_open(self):
         job, payload, queue_bucket = _run_cancel(
             self.srv,
             {
@@ -355,11 +353,11 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
             },
         )
         self.assertTrue(payload.get("ok"))
-        self.assertNotEqual(job["status"], "discovered")
-        self.assertEqual(queue_bucket(job["status"]), "progress")
+        self.assertEqual(job["status"], "discovered")
+        self.assertEqual(queue_bucket(job["status"]), "open")
         self.assertNotIn(job["status"], self.srv.IN_PROGRESS_STATUSES)
 
-    def test_handle_cancel_resume_ready_stays_progress(self):
+    def test_handle_cancel_resume_ready_returns_open(self):
         job, payload, queue_bucket = _run_cancel(
             self.srv,
             {
@@ -373,10 +371,10 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
             },
         )
         self.assertTrue(payload.get("ok"))
-        self.assertEqual(job["status"], "resume_ready")
-        self.assertEqual(queue_bucket(job["status"]), "progress")
+        self.assertEqual(job["status"], "discovered")
+        self.assertEqual(queue_bucket(job["status"]), "open")
 
-    def test_handle_cancel_stuck_stays_stuck(self):
+    def test_handle_cancel_stuck_returns_open(self):
         job, payload, queue_bucket = _run_cancel(
             self.srv,
             {
@@ -391,13 +389,12 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
             },
         )
         self.assertTrue(payload.get("ok"))
-        self.assertEqual(job["status"], "stuck")
-        self.assertEqual(queue_bucket(job["status"]), "stuck")
-        self.assertNotEqual(job["status"], "discovered")
+        self.assertEqual(job["status"], "discovered")
+        self.assertEqual(queue_bucket(job["status"]), "open")
         self.assertTrue(job.get("resume_path"))
         self.assertIsNone(job.get("question"))
         self.assertIn("cancel", (job.get("status_detail") or "").lower())
-        self.assertEqual(payload.get("status"), "stuck")
+        self.assertEqual(payload.get("status"), "discovered")
 
     def test_handle_cancel_ready_stays_ready(self):
         job, payload, queue_bucket = _run_cancel(
@@ -418,7 +415,7 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
         self.assertNotEqual(job["status"], "discovered")
         self.assertEqual(payload.get("status"), "ready_for_review")
 
-    def test_handle_cancel_captcha_stays_stuck_bucket(self):
+    def test_handle_cancel_captcha_returns_open(self):
         job, payload, queue_bucket = _run_cancel(
             self.srv,
             {
@@ -432,9 +429,8 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
             },
         )
         self.assertTrue(payload.get("ok"))
-        self.assertEqual(job["status"], "blocked_captcha")
-        self.assertEqual(queue_bucket(job["status"]), "stuck")
-        self.assertNotEqual(job["status"], "discovered")
+        self.assertEqual(job["status"], "discovered")
+        self.assertEqual(queue_bucket(job["status"]), "open")
 
     def test_handle_skip_soft_deletes(self):
         srv = self.srv

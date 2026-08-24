@@ -71,6 +71,8 @@ Measured on CfT 149: `--disable-infobars` reclaims the full 56px banner; **`--te
 
 **Stale-lock recovery.** If a launcher is killed uncleanly (e.g. reaped mid-launch) it can leave `logs/dashboard_launcher.lockdir`; the next click then thinks another instance is live and just focuses/exits without starting. Fix: `rm -rf logs/dashboard_launcher.lockdir` then click again. Also note Cursor/VS Code may auto-forward `:8787` on IPv6 `[::1]` — harmless (the server binds IPv4 `127.0.0.1:8787` and the UI opens the IPv4 URL).
 
+**Cancel → Open (2026-08-24).** Dossier **Cancel** on In Progress / Stuck / CAPTCHA (`POST /api/jobs/{id}/cancel`) kills fill/agent, bumps `fill_gen`, and sets status `discovered` (Open queue; resume kept). Ready-for-review Cancel keeps the job in Ready.
+
 **Process inventory (quit kills these):**
 
 | Process | How identified |
