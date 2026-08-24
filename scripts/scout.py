@@ -3,24 +3,14 @@
 
 Usage: python3 scout.py [--out PATH] [--regions us,india]
 
-Writes a JSON array of listings (deduped by job_url) to --out
-(default: ../listings/<date>.json), each with title/company/site/job_url/
-description/date_posted/job_type/location.
-
-Region-aware: US discovery is the default; India is opt-in. When India is
-enabled it runs an extra JobSpy pass with location="India" /
-country_indeed="india". Both passes accumulate into the SAME --out file
-in one process (written once per term), so US and India results never
-clobber each other and the dashboard's per-source listing path / status
-counting stays unchanged. Regions come from --regions or, when omitted, the
-JOBHUNTER_DISCOVERY_REGIONS env var the dashboard sets (US-only default).
-The discovery region gate (discovery_filters) still keeps/drops by location
-downstream — this only controls which geographies JobSpy is queried for.
+Default ``--results-per-term`` is 60 (was 40). Override via
+``JOBHUNTER_SCOUT_RESULTS_PER_TERM`` or the CLI flag.
 """
 import argparse
 import gc
 import json
 import multiprocessing
+import os
 import sys
 import time
 from datetime import date, datetime
@@ -62,7 +52,11 @@ SEARCH_TERMS = [
     "analytics engineer",
     "ai research scientist",
     "ml platform engineer",
+    "staff machine learning engineer",
+    "applied machine learning",
 ]
+
+DEFAULT_RESULTS_PER_TERM = 60
 
 # Scraped one site at a time (not a single combined site_name=[...] call) -
 # a combined call was observed to hang indefinitely on Indeed while LinkedIn
@@ -173,7 +167,11 @@ def collect_child_result(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default=None)
-    parser.add_argument("--results-per-term", type=int, default=40)
+    parser.add_argument(
+        "--results-per-term",
+        type=int,
+        default=int(os.environ.get("JOBHUNTER_SCOUT_RESULTS_PER_TERM", DEFAULT_RESULTS_PER_TERM)),
+    )
     parser.add_argument(
         "--sites", nargs="+", choices=SITES, default=None,
         help="Subset of JobSpy sites to scrape (default: all).",

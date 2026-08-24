@@ -457,7 +457,19 @@ Scrapers get `logs/discovery_skip_urls.json` so known jobs.json/blocked URLs
 (and posting_keys) are not re-fetched; Built In / ATS detail platforms skip
 per-URL detail GETs, scout/feeds drop known rows after the bulk list.
 `run_scout_scrape_then_dedup` runs `scripts/scrape_ats.py`
-after scout. **Merge (phase-batch, default):** after PRE_ATS scrapes finish
+after scout. **Listing relevance** (`scripts/listing_relevance.py`): a row
+passes dedup when a data/AI/ML keyword hits the **title OR the first ~500
+chars of the description** (conservative; avoids generic "Software Engineer"
+FPs). Offline replay + recall: `scripts/eval_discovery_filters.py`
+(`--compare-title-only`, `--scout-cap N`, `--listings-glob`). **Scout cap:**
+default `--results-per-term` is **60** (was 40); override with env
+`JOBHUNTER_SCOUT_RESULTS_PER_TERM` (dashboard passes it to scout). Tradeoff:
+higher cap → more LinkedIn/Indeed rows per term (better recall on long-tail
+titles, more scrape time + dedup noise); lower cap → faster runs but
+`scout_not_fetched` drops on eval. Two extra US search terms:
+`staff machine learning engineer`, `applied machine learning`. Dedup skip
+counts surface live in discovery status `progress.by_reason`.
+**Merge (phase-batch, default):** after PRE_ATS scrapes finish
 (and again after ATS), each source listing is `dedup_listings`'d in parallel,
 then **one** `write_discovered_jobs` call ingests all qualified files (single
 `jobs.json` lock). Mid-scrape per-source merge is opt-in via

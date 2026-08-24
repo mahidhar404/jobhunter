@@ -606,6 +606,7 @@ _WRITE_SKIPPED_RE = re.compile(
 _DEDUP_INPUT_RE = re.compile(r"input:\s*(\d+)\s+listings")
 _DEDUP_MERGED_RE = re.compile(r"merged as duplicates:\s*(\d+)")
 _DEDUP_QUALIFIED_RE = re.compile(r"qualified:\s*(\d+)")
+_DEDUP_SKIPPED_RE = re.compile(r"skipped \(([^)]+)\):\s*(\d+)")
 _DEDUP_JOBS_MERGED_RE = re.compile(r"merged (\d+) duplicate")
 _ADZUNA_SKIP_KEYS_RE = re.compile(
     r"disabled/skipped \((adzuna(?:-us)?)\): no Adzuna API keys",
@@ -3129,6 +3130,14 @@ def _parse_discovery_log_line(line: str, mode: str | None) -> None:
         if m:
             _merge_discovery_progress(qualified=int(m.group(1)))
             return
+        m = _DEDUP_SKIPPED_RE.search(line)
+        if m:
+            reason, n = m.group(1), int(m.group(2))
+            with _discovery_lock:
+                prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+                reasons = prog.setdefault("by_reason", {})
+                reasons[str(reason)] = int(reasons.get(str(reason), 0)) + n
+            return
         return
     if mode == "dedup_jobs":
         m = _DEDUP_JOBS_MERGED_RE.search(line)
@@ -3317,6 +3326,9 @@ def _scout_scrape_cmd(
         cmd.extend(["--hours-old", str(int(hours_old))])
     if skip_urls_file is not None:
         cmd.extend(["--skip-urls", str(skip_urls_file)])
+    rpt = (os.environ.get("JOBHUNTER_SCOUT_RESULTS_PER_TERM") or "").strip()
+    if rpt.isdigit():
+        cmd.extend(["--results-per-term", rpt])
     return cmd
 
 

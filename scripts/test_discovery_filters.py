@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/discovery_filters.py."""
+"""Tests for scripts/discovery_filters.py and listing relevance."""
 from discovery_filters import (
     auto_delete_reason,
     detect_work_mode,
@@ -25,6 +25,36 @@ from discovery_filters import (
     should_keep_listing,
     stamp_clearance_us_person_tags,
 )
+from listing_relevance import is_relevant, is_relevant_listing  # noqa: E402
+
+
+def test_listing_relevance_title_only():
+    assert is_relevant("Senior Machine Learning Engineer")
+    assert not is_relevant("Software Engineer")
+    assert is_relevant_listing("Software Engineer", "We build ML platforms.", title_only=True) is False
+    assert is_relevant_listing("Software Engineer", "We build ML platforms.") is True
+
+
+def test_listing_relevance_description_head():
+    jd = "Looking for a strong engineer. " + ("x" * 400) + " machine learning pipeline."
+    assert is_relevant_listing("Software Engineer", jd) is True
+    far_ml = ("x" * 600) + " machine learning"
+    assert is_relevant_listing("Software Engineer", far_ml) is False
+
+
+def test_listing_relevance_synonyms():
+    assert is_relevant_listing("Member of Technical Staff", "")
+    assert is_relevant_listing("Applied ML Engineer", "")
+    assert is_relevant_listing(
+        "Staff Engineer",
+        "Work on our data platform and ML training stack.",
+    )
+    assert is_relevant_listing("Staff Engineer", "Build payment APIs.") is False
+    assert is_relevant_listing(
+        "MTS",
+        "Deep learning model deployment for perception.",
+    )
+    assert is_relevant_listing("MTS", "Enterprise SaaS integrations.") is False
 
 
 def test_senior_engineer_keeps():
@@ -1312,4 +1342,7 @@ if __name__ == "__main__":
     test_contract_job_type_prunes_fulltime_keeps()
     test_preferred_greencard_and_approx_yoe_do_not_prune()
     test_anduril_us_person_and_ts_eligibility_prunes_and_tags()
+    test_listing_relevance_title_only()
+    test_listing_relevance_description_head()
+    test_listing_relevance_synonyms()
     print("ok")
