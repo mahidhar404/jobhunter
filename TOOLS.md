@@ -387,7 +387,14 @@ while debugging. **Reliable-only:** `--reresolve-deleted --reliable-only --write
 `logs/discovery_checkpoint.json` and either **auto-resumes Discover** (leftover
 sources) or runs the **completion pipeline** (merge → dedup_jobs → missing-JD
 backfill → apply resolve → tag sweep → rule-based prune). Checkpoint clears only
-when scrape **and** all completion phases finish. Headless:
+when scrape **and** all completion phases finish. **While dashboard is running,**
+a second daemon re-checks every **30 min** by default
+(`JOBHUNTER_DISCOVERY_MAINTENANCE_INTERVAL_SEC`, set `0` to disable); it skips
+when Discover is actively scraping/completing and exposes
+`maintenance_last_run` on `/api/discover` status. Headless (dashboard closed):
+`.venv/bin/python3 scripts/discovery_complete.py --quiet` — optional cron:
+`*/30 * * * * cd /path/to/job-hunter && .venv/bin/python3 scripts/discovery_complete.py --quiet`.
+Headless with scrape resume:
 `.venv/bin/python3 scripts/discovery_complete.py` (`--resume-scrape` or
 `--from-phase dedup_jobs`). Manual **Prune** still runs full HTTP closed-posting;
 auto prune is rule-based only. Apply-resolve backlog + startup deleted reresolve

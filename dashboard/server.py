@@ -118,6 +118,7 @@ from discovery_complete import (  # noqa: E402
     CHECKPOINT_VERSION,
     completion_all_done,
     default_completion,
+    maintenance_needs_work,
     mark_phase_done,
     needs_completion,
     next_incomplete_phase,
@@ -687,6 +688,17 @@ _discovery_checkpoint_meta: dict = {
 # Serialize startup auto-resume vs manual Discover clicks.
 _discovery_recovery_lock = threading.Lock()
 _discovery_recovery_started = False
+# Periodic completion maintenance (merge/dedup/backfill/resolve/tag/prune).
+_discovery_maintenance_lock = threading.Lock()
+_discovery_maintenance_last_run: str | None = None
+
+
+def _discovery_maintenance_interval_s() -> int:
+    raw = (os.environ.get("JOBHUNTER_DISCOVERY_MAINTENANCE_INTERVAL_SEC") or "1800").strip()
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 1800
 # Bounded missing-JD batches during completion / startup recovery.
 COMPLETION_BACKFILL_JD_LIMIT = 20
 COMPLETION_BACKFILL_JD_MAX_BATCHES = 5
@@ -2055,6 +2067,8 @@ def discovery_status() -> dict:
     else:
         state["adzuna_keys_configured"] = True
         state["adzuna_keys_detail"] = None
+    state["maintenance_last_run"] = _discovery_maintenance_last_run
+    state["maintenance_interval_s"] = _discovery_maintenance_interval_s()
     return state
 
 
@@ -3798,6 +3812,137 @@ def _run_discovery_completion_pipeline(
     return completion_all_done(completion)
 
 
+def _discovery_actively_running() -> bool:
+    """True when Discover scrape or completion pipeline is in progress."""
+    if is_session_running(DISCOVERY_SESSION_KEY):
+        return True
+    with _discovery_lock:
+        if _discovery_state.get("running"):
+            return True
+    return len(_discovery_current_procs) > 0
+
+
+def _prepare_checkpoint_meta_from_disk(checkpoint: dict | None, *, today: str) -> set[str]:
+    """Hydrate in-memory checkpoint meta from disk; return enabled source ids."""
+    enabled: set[str] = set(DISCOVERY_SOURCE_IDS)
+    if checkpoint:
+        enabled_raw = checkpoint.get("enabled_sources")
+        if isinstance(enabled_raw, list) and enabled_raw:
+            enabled = {sid for sid in enabled_raw if sid in DISCOVERY_SOURCE_IDS}
+        _reset_checkpoint_meta(
+            run_id=checkpoint.get("run_id"),
+            date=checkpoint.get("date") or today,
+            merged_paths=set(checkpoint.get("merged_paths") or []),
+            merges_ok=int(checkpoint.get("merges_ok") or 0),
+            jobs_added=int(checkpoint.get("jobs_added") or 0),
+            completion=_load_checkpoint_completion(checkpoint),
+        )
+        if checkpoint.get("sources"):
+            rows = _sources_from_checkpoint(checkpoint, enabled)
+            with _discovery_lock:
+                _discovery_state["sources"] = rows
+                _discovery_state["enabled_sources"] = sorted(
+                    enabled, key=lambda s: DISCOVERY_SOURCE_IDS.index(s),
+                )
+    else:
+        _reset_checkpoint_meta(date=today, merged_paths=set(), merges_ok=0)
+    return enabled
+
+
+def _finish_completion_recovery_run(*, ok: bool, trigger: str) -> None:
+    """Clear discovery running state after a completion-only pipeline pass."""
+    with _discovery_lock:
+        _discovery_state["running"] = False
+        _discovery_state["phase"] = None
+        _discovery_state["phase_label"] = None
+        _discovery_state["finished_at"] = now_iso()
+        _discovery_state["last_finished_at"] = _discovery_state["finished_at"]
+        _discovery_state["resumed"] = False
+    if ok and _discovery_run_fully_complete():
+        _clear_discovery_checkpoint()
+        _reset_checkpoint_meta()
+        with _discovery_lock:
+            _discovery_state["ok"] = True
+            _discovery_state["error"] = None
+            _discovery_state["last_outcome"] = "success"
+            summary = {
+                "startup": "Completed on startup",
+                "maintenance": "Completed (maintenance)",
+            }.get(trigger, f"Completed ({trigger})")
+            _discovery_state["last_summary"] = summary
+            _discovery_state["resume_available"] = False
+    else:
+        _flush_discovery_checkpoint("incomplete")
+        with _discovery_lock:
+            _discovery_state["ok"] = False
+            _discovery_state["resume_available"] = True
+            if not _discovery_state.get("error"):
+                _discovery_state["error"] = "Incomplete — resuming on reopen"
+
+
+def _run_completion_recovery(*, trigger: str = "startup") -> bool:
+    """Run completion pipeline when orphans or incomplete phases remain."""
+    checkpoint = _load_discovery_checkpoint()
+    today = _today_local_iso()
+    if checkpoint and checkpoint.get("date") != today:
+        checkpoint = None
+
+    enabled = _prepare_checkpoint_meta_from_disk(checkpoint, today=today)
+    merged_paths = set(_discovery_checkpoint_meta.get("merged_paths") or ())
+    ck_date = str(_discovery_checkpoint_meta.get("date") or today)
+
+    if not maintenance_needs_work(
+        checkpoint=checkpoint,
+        listings_dir=LISTINGS_DIR,
+        today=ck_date,
+        merged_paths=merged_paths,
+        enabled_ids=enabled,
+    ):
+        return False
+
+    print(f"{trigger}: running completion pipeline…")
+    with _discovery_lock:
+        _discovery_state["error"] = "Completing previous run…"
+    if not _begin_completion_only(resumed=True):
+        return False
+    ok = _run_discovery_completion_pipeline()
+    _finish_completion_recovery_run(ok=ok, trigger=trigger)
+    return True
+
+
+def _run_discovery_maintenance_once() -> bool:
+    """One periodic maintenance pass. Returns True when pipeline ran."""
+    global _discovery_maintenance_last_run
+    _discovery_maintenance_last_run = now_iso()
+    if _discovery_actively_running():
+        print("discovery maintenance: skipped — discovery active")
+        return False
+    with _discovery_maintenance_lock:
+        if _discovery_actively_running():
+            return False
+        try:
+            ran = _run_completion_recovery(trigger="maintenance")
+            if ran:
+                print("discovery maintenance: completion pipeline finished")
+            return ran
+        except Exception as e:
+            print(f"warn: discovery maintenance failed: {e}")
+            return False
+
+
+def _discovery_maintenance_loop() -> None:
+    """While dashboard is up: periodically finish missed completion phases."""
+    _wait_jobs_list_boot()
+    interval_s = _discovery_maintenance_interval_s()
+    if interval_s <= 0:
+        print("discovery maintenance: disabled (interval <= 0)")
+        return
+    print(f"discovery maintenance: every {interval_s}s while dashboard is up")
+    while True:
+        time.sleep(interval_s)
+        _run_discovery_maintenance_once()
+
+
 def _startup_discovery_recovery() -> None:
     """On dashboard startup: auto-resume scrape or run completion pipeline."""
     global _discovery_recovery_started
@@ -3812,35 +3957,7 @@ def _startup_discovery_recovery() -> None:
         if checkpoint and checkpoint.get("date") != today:
             checkpoint = None
 
-        enabled: set[str] = set(DISCOVERY_SOURCE_IDS)
-        if checkpoint:
-            enabled_raw = checkpoint.get("enabled_sources")
-            if isinstance(enabled_raw, list) and enabled_raw:
-                enabled = {sid for sid in enabled_raw if sid in DISCOVERY_SOURCE_IDS}
-            _reset_checkpoint_meta(
-                run_id=checkpoint.get("run_id"),
-                date=checkpoint.get("date") or today,
-                merged_paths=set(checkpoint.get("merged_paths") or []),
-                merges_ok=int(checkpoint.get("merges_ok") or 0),
-                jobs_added=int(checkpoint.get("jobs_added") or 0),
-                completion=_load_checkpoint_completion(checkpoint),
-            )
-            if checkpoint.get("sources"):
-                rows = _sources_from_checkpoint(checkpoint, enabled)
-                with _discovery_lock:
-                    _discovery_state["sources"] = rows
-                    _discovery_state["enabled_sources"] = sorted(
-                        enabled, key=lambda s: DISCOVERY_SOURCE_IDS.index(s),
-                    )
-
-        merged_paths = set(_discovery_checkpoint_meta.get("merged_paths") or ())
-        ck_date = str(_discovery_checkpoint_meta.get("date") or today)
-        orphans = scan_orphan_listings(
-            LISTINGS_DIR,
-            date=ck_date,
-            merged_paths=merged_paths,
-            enabled_ids=enabled,
-        )
+        enabled = _prepare_checkpoint_meta_from_disk(checkpoint, today=today)
 
         if checkpoint and scrape_work_remaining(checkpoint, enabled):
             print("startup recovery: auto-resuming discovery scrape…")
@@ -3854,41 +3971,7 @@ def _startup_discovery_recovery() -> None:
                 ).start()
             return
 
-        needs_work = bool(orphans) or (
-            checkpoint is not None and _checkpoint_needs_completion(checkpoint)
-        )
-        if not needs_work:
-            return
-
-        print("startup recovery: running completion pipeline…")
-        with _discovery_lock:
-            _discovery_state["error"] = "Completing previous run…"
-        if not _begin_completion_only(resumed=True):
-            return
-        ok = _run_discovery_completion_pipeline()
-        with _discovery_lock:
-            _discovery_state["running"] = False
-            _discovery_state["phase"] = None
-            _discovery_state["phase_label"] = None
-            _discovery_state["finished_at"] = now_iso()
-            _discovery_state["last_finished_at"] = _discovery_state["finished_at"]
-            _discovery_state["resumed"] = False
-        if ok and _discovery_run_fully_complete():
-            _clear_discovery_checkpoint()
-            _reset_checkpoint_meta()
-            with _discovery_lock:
-                _discovery_state["ok"] = True
-                _discovery_state["error"] = None
-                _discovery_state["last_outcome"] = "success"
-                _discovery_state["last_summary"] = "Completed on startup"
-                _discovery_state["resume_available"] = False
-        else:
-            _flush_discovery_checkpoint("incomplete")
-            with _discovery_lock:
-                _discovery_state["ok"] = False
-                _discovery_state["resume_available"] = True
-                if not _discovery_state.get("error"):
-                    _discovery_state["error"] = "Incomplete — resuming on reopen"
+        _run_completion_recovery(trigger="startup")
     except Exception as e:
         print(f"warn: startup discovery recovery failed: {e}")
         _flush_discovery_checkpoint("incomplete")
@@ -11435,6 +11518,11 @@ def main():
         target=_startup_discovery_recovery,
         daemon=True,
         name="discovery-startup-recovery",
+    ).start()
+    threading.Thread(
+        target=_discovery_maintenance_loop,
+        daemon=True,
+        name="discovery-maintenance",
     ).start()
     threading.Thread(target=reconcile_loop, daemon=True).start()
     threading.Thread(target=notify_stuck_jobs_loop, daemon=True).start()

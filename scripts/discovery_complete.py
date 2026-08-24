@@ -212,6 +212,34 @@ def needs_completion(checkpoint: dict | None) -> bool:
     return not completion_all_done(completion)
 
 
+def maintenance_needs_work(
+    *,
+    checkpoint: dict | None,
+    listings_dir: Path,
+    today: str,
+    merged_paths: Iterable[str] | None = None,
+    enabled_ids: Iterable[str] | None = None,
+) -> bool:
+    """True when post-scrape completion work remains (not active source scrape).
+
+    Used by dashboard periodic maintenance and headless ``discovery_complete.py``.
+    Does not trigger scrape resume — only merge/dedup/backfill/resolve/tag/prune.
+    """
+    if checkpoint and scrape_work_remaining(checkpoint, enabled_ids):
+        return False
+    orphans = scan_orphan_listings(
+        listings_dir,
+        date=today,
+        merged_paths=merged_paths,
+        enabled_ids=enabled_ids,
+    )
+    if orphans:
+        return True
+    if checkpoint is not None and needs_completion(checkpoint):
+        return True
+    return False
+
+
 def main() -> int:
     import argparse
     import sys
@@ -235,10 +263,20 @@ def main() -> int:
         action="store_true",
         help="Resume full scrape if checkpoint has leftover sources.",
     )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Suppress non-error log noise (for cron).",
+    )
     args = parser.parse_args()
 
     sys.path.insert(0, str(ROOT / "dashboard"))
     import server as srv  # noqa: E402
+
+    if args.quiet:
+        import logging
+
+        logging.getLogger().setLevel(logging.ERROR)
 
     srv.DISCOVERY_CHECKPOINT_FILE = args.checkpoint
     ck = srv._load_discovery_checkpoint()
