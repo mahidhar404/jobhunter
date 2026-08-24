@@ -50,7 +50,9 @@ def test_write_jobs_bumps_revision_and_writes_compact_json():
         data = {"revision": 4, "jobs": [{"id": "one", "status": "discovered"}]}
         with mock.patch.object(srv, "JOBS_FILE", jobs_file), mock.patch.object(
             srv, "JOBS_LOCK_FILE", lock_file
-        ), mock.patch.object(srv, "backup_jobs_file"):
+        ), mock.patch.object(srv, "backup_jobs_file"), mock.patch.object(
+            srv, "_jl_use_jobs_db", return_value=False
+        ):
             srv.write_jobs(data)
         raw = jobs_file.read_text(encoding="utf-8")
         assert data["revision"] == 5
@@ -236,7 +238,9 @@ def test_write_jobs_refuses_empty_collapse(tmp_path=None):
         )
         with mock.patch.object(srv, "JOBS_FILE", jobs_file), mock.patch.object(
             srv, "JOBS_LOCK_FILE", lock_file
-        ), mock.patch.object(srv, "backup_jobs_file"):
+        ), mock.patch.object(srv, "backup_jobs_file"), mock.patch.object(
+            srv, "_jl_use_jobs_db", return_value=False
+        ):
             try:
                 srv.write_jobs({"revision": 1, "jobs": []})
             except srv.JobsWriteRefused:
@@ -252,6 +256,7 @@ def test_app_js_start_failure_forces_poll_resync():
     source = (Path(__file__).resolve().parent / "static" / "app.js").read_text()
     assert "function invalidateJobsListCache()" in source
     assert "lastJobsJSON = null" in source
+    assert "lastJobsRevision = null" in source
     assert "lastJobsEtag = null" in source
     # Failed Start / empty-deleted must invalidate before poll (avoid sticky 304).
     assert "invalidateJobsListCache(); // force poll to drop optimistic status" in source

@@ -17,6 +17,7 @@ from discovery_filters import (
     location_matches_regions,
     normalize_regions,
     region_for_location,
+    region_for_job,
     requires_excessive_experience,
     requires_security_clearance,
     requires_us_citizen_or_greencard,
@@ -1091,6 +1092,24 @@ def test_region_for_location():
     assert region_for_location("London") == "unknown"
 
 
+def test_region_for_job_jd_only_geo():
+    assert region_for_job(
+        title="Data Scientist",
+        location="Remote",
+        description="Must be located in India. Build ML systems.",
+    ) == "india"
+    assert region_for_job(
+        title="Engineer",
+        location="Remote",
+        description="Candidates must be based in the United States.",
+    ) == "us"
+    assert region_for_job(
+        title="Engineer",
+        location="Remote",
+        description="Fully remote role.",
+    ) == "unknown"
+
+
 def test_region_aware_auto_delete():
     # India OFF (US-only default) → India dropped as today
     assert auto_delete_reason(
@@ -1285,6 +1304,7 @@ if __name__ == "__main__":
     test_normalize_regions()
     test_location_matches_regions()
     test_region_for_location()
+    test_region_for_job_jd_only_geo()
     test_region_aware_auto_delete()
     test_yoe_fallback_does_not_prune()
     test_approx_yoe_never_prunes_via_auto_delete_reason()

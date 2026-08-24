@@ -313,6 +313,32 @@ def test_soft_fail_zero_listings_marks_failed_not_completed() -> None:
         assert srv.discovery_status()["resume_available"] is True
 
 
+def test_soft_fail_partial_listings_marks_failed_not_completed() -> None:
+    """Partial listings + timeout/error → failed so resume re-runs the source."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        listing = Path(td) / "indeed.json"
+        listing.write_text(
+            json.dumps([{"company": "Acme", "title": "ML Engineer"}]),
+            encoding="utf-8",
+        )
+        log_path = Path(td) / "scout_indeed.log"
+        log_path.write_text(
+            "[05:44:56] soft-fail: 1 listing(s) after 2 timeout/error(s)\n",
+            encoding="utf-8",
+        )
+        assert srv._begin_discovery({"indeed", "linkedin"})
+        srv._finalize_discovery_source(
+            "indeed", -1, listing, aborted=False, log_path=log_path,
+        )
+        by_id = {s["id"]: s for s in srv.discovery_status()["sources"]}
+        assert by_id["indeed"]["status"] == "failed"
+        assert "Soft-fail" in (by_id["indeed"].get("detail") or "")
+        assert by_id["indeed"]["count"] == 1
+
+
 def test_clean_zero_listings_still_completed() -> None:
     """Legitimately empty (no soft-fail signals) stays completed — e.g. all-known."""
     with tempfile.TemporaryDirectory() as td:

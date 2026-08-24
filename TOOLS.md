@@ -678,6 +678,14 @@ Discovery skip-URL sets (`known_job_urls.load_jobs_url_keys`) and
 when the DB is active — no export required for accurate skip sets.
 Tests: `.venv/bin/python3 scripts/test_jobs_db.py`.
 
+**Locking (2026-08-24):** SQLite RMW reads the full snapshot without
+`BEGIN IMMEDIATE`, mutates in memory, then applies a short diff transaction
+(`apply_rmw_diff`) so GET `/api/jobs`, delete, and skip are not blocked for
+the whole ingest window. In-process writers still serialize via `write_serial()`.
+`/api/jobs` list responses include top-level `revision`; the UI poll skips a
+full 7k-job merge/render when `revision` and `fill_hold_active` are unchanged
+(304 ETag still preferred).
+
 **Expected speedup:** single-field / posted-date backfills update one row (ms)
 instead of parse+rewrite of a ~12MB JSON under flock; discovery phase-2 merges
 upsert only changed/new ids in one transaction instead of serializing the full
@@ -688,6 +696,8 @@ file. Concurrent readers use WAL and no longer block on a full-file rewrite.
 Scout/Indeed (and finalize logic in `dashboard/server.py`): **0 listings** plus
 timeout/error signals (`ReadTimeout`, `soft-fail:` log line, non-zero exit)
 marks the source **`failed`** (not `completed`) so Discover resume re-runs it.
+**Partial listings** with the same soft-fail signals also mark **`failed`**
+(incomplete scrape — resume re-runs instead of treating the source as done).
 Clean empty (e.g. RemoteOK all-known, no soft-fail) stays **`completed`**.
 
 ### Discovery merge / LinkedIn resolve / startup completion (2026-08-24)
@@ -705,8 +715,11 @@ Clean empty (e.g. RemoteOK all-known, no soft-fail) stays **`completed`**.
   browser (`./open_linkedin_resolve.sh`) and re-run resolve.
 - **Skip-URLs:** rebuilt after the pre-ATS phase merge so ATS scrapers see newly
   ingested scout/feed URLs in the same Discover run.
-- **`added` counter:** discovery prune tombstones are logged under
-  `tombstoned (…)` only — they no longer inflate `added: N` / jobs-added UI.
+- **Prune tombstones at ingest:** written as `status=deleted` rows; `added` counts
+  new tombstones; `skipped_filtered` tracks the prune reason (UI/log).
+- **Region stamp:** `region_for_job()` uses location first, then conservative
+  JD-only geo cues (`India only`, `must be located in the United States`, etc.).
+  Open auto-hide uses the stamped `region` when present (matches Ops filter).
 
 ## Related
 

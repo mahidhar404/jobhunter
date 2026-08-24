@@ -102,6 +102,7 @@ def jobs_list_response(
     return {
         "jobs": out_jobs,
         "fill_hold_active": bool(fill_hold),
+        "revision": int(data.get("revision") or 0),
     }
 
 

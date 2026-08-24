@@ -1034,7 +1034,7 @@ def test_read_jobs_recovers_corrupt_json(tmp_path):
     )
     with mock.patch.object(srv, "JOBS_FILE", jobs_file), mock.patch.object(
         srv, "JOBS_LOCK_FILE", tmp_path / "jobs.json.lock"
-    ):
+    ), mock.patch.object(srv, "_jl_use_jobs_db", return_value=False):
         data = srv.read_jobs()
     assert data["jobs"][0]["id"] == "ok"
     assert jobs_file.read_text(encoding="utf-8").startswith("{")
@@ -1047,7 +1047,7 @@ def test_read_jobs_empty_when_corrupt_and_no_backup(tmp_path):
     jobs_file.write_text("{broken", encoding="utf-8")
     with mock.patch.object(srv, "JOBS_FILE", jobs_file), mock.patch.object(
         srv, "JOBS_LOCK_FILE", tmp_path / "jobs.json.lock"
-    ):
+    ), mock.patch.object(srv, "_jl_use_jobs_db", return_value=False):
         data = srv.read_jobs()
     assert data == {"jobs": []}
 

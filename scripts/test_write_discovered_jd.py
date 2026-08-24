@@ -208,7 +208,7 @@ class PostedDateAndDescriptionHardeningTests(unittest.TestCase):
             blocked_ids=set(),
             to_block=[],
         )
-        self.assertEqual(stats["added"], 0)  # prune tombstones are not "added"
+        self.assertEqual(stats["added"], 1)  # tombstone is a new row in the store
         self.assertEqual(stats["skipped_filtered"].get("contract"), 1)
         self.assertEqual(data["jobs"][0]["status"], "deleted")
         self.assertEqual(data["jobs"][0]["deleted_reason"], "contract")

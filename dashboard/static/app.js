@@ -920,6 +920,14 @@ function mergeJobsPreservingListTags(incoming) {
     }
     if (!out.clearance && prev.clearance) out.clearance = true;
     if (!out.us_person && prev.us_person) out.us_person = true;
+    const prevRegion = prev.region != null ? String(prev.region).trim() : "";
+    const outRegion = out.region != null ? String(out.region).trim() : "";
+    if (
+      (outRegion === "" || outRegion === "unknown")
+      && (prevRegion === "us" || prevRegion === "india")
+    ) {
+      out.region = prev.region;
+    }
     return out;
   });
 }
@@ -1079,6 +1087,15 @@ function isNeedsUrlListing(job) {
   return src === "recovered" && !applicationHref(job);
 }
 
+function jobMatchesEnabledRegions(job) {
+  const regs = getEnabledRegions();
+  if (!regs.length) return false;
+  const stamped = job && job.region != null ? String(job.region).trim() : "";
+  if (stampedApproxPrefix(stamped)) return true;
+  if (stamped === "us" || stamped === "india") return regs.includes(stamped);
+  return locationMatchesRegions(job && job.location, regs);
+}
+
 function isHiddenUntouchedListing(job) {
   // Only ever applies to a job that's still exactly where discovery left
   // it - never to anything already started, stuck, reviewed, or applied.
@@ -1089,7 +1106,7 @@ function isHiddenUntouchedListing(job) {
   return job.status === "discovered" && (
     isExcludedTitle(job.title)
     || isStaleListing(job)
-    || !locationMatchesRegions(job.location, getEnabledRegions())
+    || !jobMatchesEnabledRegions(job)
     || jobRequiresClearance(job)
     || jobRequiresExcessiveYoe(job)
     || jobRequiresCitizenOrGc(job)
@@ -6001,6 +6018,7 @@ function applyFillStartLocally(jobId, { skipPartyrock, testMode }) {
 /** Drop list ETag + JSON cache so the next poll must fetch a body (not 304). */
 function invalidateJobsListCache() {
   lastJobsJSON = null;
+  lastJobsRevision = null;
   lastJobsEtag = null;
 }
 
@@ -7146,6 +7164,7 @@ async function loadActivity() {
 }
 
 let lastJobsJSON = null;
+let lastJobsRevision = null;
 
 let _pollSeq = 0;
 let lastJobsEtag = null;
@@ -7618,14 +7637,27 @@ async function poll() {
     lastPollAt = Date.now();
     _pollFailCount = 0;
     const hold = !!data.fill_hold_active;
+    const rev = data.revision != null ? Number(data.revision) : null;
+    if (
+      rev != null
+      && rev === lastJobsRevision
+      && hold === fillHoldActive
+      && lastJobsJSON != null
+    ) {
+      setSyncState("live");
+      syncPollTimers();
+      return;
+    }
     const newJobsJSON = JSON.stringify(data.jobs || []);
     if (newJobsJSON === lastJobsJSON && hold === fillHoldActive) {
+      if (rev != null) lastJobsRevision = rev;
       setSyncState("live");
       syncPollTimers();
       return;
     }
     fillHoldActive = hold;
     lastJobsJSON = newJobsJSON;
+    if (rev != null) lastJobsRevision = rev;
     jobs = mergeJobsPreservingListTags(data.jobs || []);
     restampAllFromJdCache();
     checkReadyForReviewAnnouncements(jobs);
@@ -7633,6 +7665,7 @@ async function poll() {
     // Keep unsaved inline edits intact if another job changes during polling.
     if (editingAppliedId || editingApplyUrlId) {
       setSyncState("live");
+      if (typeof syncListSelection === "function") syncListSelection();
       return;
     }
     render();
