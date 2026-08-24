@@ -5530,6 +5530,9 @@ def _cached_jobs_list_response() -> tuple[bytes, str]:
     around cache get/set so JD backfill threads that hold ``_lock`` cannot
     block first paint.
     """
+    get_revision = None
+    if _jl_use_jobs_db():
+        get_revision = lambda: int(_jobs_db_mod.get_revision() or 0)
     return _cached_jobs_list_response_impl(
         jobs_file=jobs_cache_stamp_path(),
         read_jobs=read_jobs,
@@ -5537,6 +5540,7 @@ def _cached_jobs_list_response() -> tuple[bytes, str]:
         build_response=lambda data, hold: jobs_list_response(data, fill_hold=hold),
         cache=_jobs_list_cache,
         lock=_jobs_list_cache_lock,
+        get_revision=get_revision,
     )
 
 

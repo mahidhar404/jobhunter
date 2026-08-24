@@ -88,10 +88,11 @@ class FakeDeleteHandler:
 def test_jobs_list_cache_refreshes_on_revision_when_mtime_unchanged():
     """SQLite WAL updates bump revision without changing jobs.db mtime."""
     reads = {"n": 0}
+    rev_state = {"v": 1}
 
     def _read():
         reads["n"] += 1
-        rev = 2 if reads["n"] > 1 else 1
+        rev = rev_state["v"]
         status = "deleted" if rev == 2 else "discovered"
         return {
             "revision": rev,
@@ -108,8 +109,7 @@ def test_jobs_list_cache_refreshes_on_revision_when_mtime_unchanged():
     jobs_file = Path(tempfile.mkdtemp()) / "jobs.db"
     jobs_file.write_bytes(b"sqlite-placeholder")
     fixed_mtime = jobs_file.stat().st_mtime_ns
-
-    body1, _ = jl.cached_jobs_list_response(
+    kwargs = dict(
         jobs_file=jobs_file,
         read_jobs=_read,
         fill_hold_active=lambda: False,
@@ -118,20 +118,15 @@ def test_jobs_list_cache_refreshes_on_revision_when_mtime_unchanged():
             "fill_hold_active": fh,
         },
         cache=cache,
+        get_revision=lambda: rev_state["v"],
     )
+
+    body1, _ = jl.cached_jobs_list_response(**kwargs)
     assert json.loads(body1.decode())["jobs"][0]["status"] == "discovered"
     assert cache.get("revision") == 1
 
-    body2, _ = jl.cached_jobs_list_response(
-        jobs_file=jobs_file,
-        read_jobs=_read,
-        fill_hold_active=lambda: False,
-        build_response=lambda data, fh: {
-            "jobs": data.get("jobs") or [],
-            "fill_hold_active": fh,
-        },
-        cache=cache,
-    )
+    rev_state["v"] = 2
+    body2, _ = jl.cached_jobs_list_response(**kwargs)
     assert reads["n"] == 2
     assert json.loads(body2.decode())["jobs"][0]["status"] == "deleted"
     assert cache.get("revision") == 2

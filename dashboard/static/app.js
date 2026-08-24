@@ -3317,18 +3317,44 @@ function renderStats() {
   if (emptyBtn) emptyBtn.classList.toggle("visible", queue === "deleted");
 
   if (lastPollAt) {
-    const ago = Math.max(0, Math.floor((Date.now() - lastPollAt) / 1000));
-    setSyncState(ago < 10 ? "live" : "stale");
+    updateSyncAgeIndicator();
   }
+}
+
+let _syncState = "live";
+let _pollInFlight = false;
+let _pollFailCount = 0;
+const STALE_SYNC_SEC_IDLE = 15;
+const STALE_SYNC_SEC_ACTIVE = 30;
+
+/** Recompute amber stale from last successful poll; never downgrade error or in-flight polls. */
+function updateSyncAgeIndicator() {
+  if (_syncState === "error" || _pollInFlight) return;
+  if (!lastPollAt) return;
+  const ago = Math.max(0, Math.floor((Date.now() - lastPollAt) / 1000));
+  const active = hasActivePipelineJobs(jobs) || !!(discoveryState && discoveryState.running);
+  const threshold = active ? STALE_SYNC_SEC_ACTIVE : STALE_SYNC_SEC_IDLE;
+  applySyncDotUI(ago < threshold ? "live" : "stale");
 }
 
 /** Header sync dot: green when polling is healthy, amber when stale, red on failure. */
 function setSyncState(state) {
+  _syncState = state;
+  applySyncDotUI(state);
+}
+
+function applySyncDotUI(state) {
   const dot = document.getElementById("sync-dot");
   if (!dot) return;
   dot.classList.toggle("warn", state === "stale");
   dot.classList.toggle("err", state === "error");
-  dot.title = state === "error" ? "Sync error" : state === "stale" ? "Sync stale" : "Sync live";
+  dot.title = state === "error"
+    ? "Sync error"
+    : state === "stale"
+      ? "Sync stale"
+      : _pollInFlight
+        ? "Syncing…"
+        : "Sync live";
   showConnectionBanner(state === "error");
 }
 
@@ -7128,9 +7154,13 @@ const POLL_JOBS_MS_ACTIVE = 3000;
 const POLL_JOBS_MS_IDLE = 10000;
 const POLL_STATUS_MS_ACTIVE = 1500;
 const POLL_STATUS_MS_IDLE = 5000;
+const POLL_JOBS_TIMEOUT_MS_IDLE = 45000;
+const POLL_JOBS_TIMEOUT_MS_ACTIVE = 90000;
+const POLL_BACKOFF_MAX_MS = 60000;
 
 let _jobsPollTimer = null;
 let _statusPollTimer = null;
+let _pollBackoffTimer = null;
 /** null = not yet scheduled; true/false = active vs idle cadence */
 let _pollTimersActive = null;
 
@@ -7157,6 +7187,10 @@ function syncPollTimers(forceActive) {
   _pollTimersActive = active;
   if (_jobsPollTimer != null) clearInterval(_jobsPollTimer);
   if (_statusPollTimer != null) clearInterval(_statusPollTimer);
+  if (_pollBackoffTimer != null) {
+    clearTimeout(_pollBackoffTimer);
+    _pollBackoffTimer = null;
+  }
   _jobsPollTimer = setInterval(
     poll,
     active ? POLL_JOBS_MS_ACTIVE : POLL_JOBS_MS_IDLE,
@@ -7548,21 +7582,29 @@ function checkReadyForReviewAnnouncements(jobList) {
 }
 
 async function poll() {
+  if (_pollInFlight) return;
+  _pollInFlight = true;
+  applySyncDotUI(_syncState === "error" ? "error" : "live");
   const seq = ++_pollSeq;
+  const active = hasActivePipelineJobs(jobs) || !!(discoveryState && discoveryState.running);
+  const timeoutMs = active ? POLL_JOBS_TIMEOUT_MS_ACTIVE : POLL_JOBS_TIMEOUT_MS_IDLE;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const headers = {};
     if (lastJobsEtag) headers["If-None-Match"] = lastJobsEtag;
-    let res = await fetch("/api/jobs", { headers });
+    let res = await fetch("/api/jobs", { headers, signal: controller.signal });
     if (seq !== _pollSeq) return;
     if (res.status === 304) {
       // A forced refresh (failed Start, empty-deleted) clears lastJobsJSON so
       // we must not keep optimistic/partial local jobs behind a 304.
       if (lastJobsJSON == null) {
         lastJobsEtag = null;
-        res = await fetch("/api/jobs");
+        res = await fetch("/api/jobs", { signal: controller.signal });
         if (seq !== _pollSeq) return;
       } else {
         lastPollAt = Date.now();
+        _pollFailCount = 0;
         setSyncState("live");
         syncPollTimers();
         return;
@@ -7574,6 +7616,7 @@ async function poll() {
     const data = await res.json();
     if (seq !== _pollSeq) return;
     lastPollAt = Date.now();
+    _pollFailCount = 0;
     const hold = !!data.fill_hold_active;
     const newJobsJSON = JSON.stringify(data.jobs || []);
     if (newJobsJSON === lastJobsJSON && hold === fillHoldActive) {
@@ -7594,8 +7637,25 @@ async function poll() {
     }
     render();
   } catch (e) {
+    if (seq !== _pollSeq) return;
     console.error("poll failed", e);
+    _pollFailCount = Math.min(_pollFailCount + 1, 6);
     setSyncState("error");
+    const backoffMs = Math.min(
+      POLL_BACKOFF_MAX_MS,
+      (active ? POLL_JOBS_MS_ACTIVE : POLL_JOBS_MS_IDLE) * (2 ** (_pollFailCount - 1)),
+    );
+    if (_pollBackoffTimer != null) clearTimeout(_pollBackoffTimer);
+    _pollBackoffTimer = setTimeout(() => {
+      _pollBackoffTimer = null;
+      poll();
+    }, backoffMs);
+  } finally {
+    clearTimeout(timeoutId);
+    if (seq === _pollSeq) {
+      _pollInFlight = false;
+      updateSyncAgeIndicator();
+    }
   }
 }
 

@@ -1089,7 +1089,7 @@ def test_app_js_start_failure_invalidates_etag_not_just_json():
     assert start_fn.count("invalidateJobsListCache()") >= 2
     poll_fn = src.split("async function poll()", 1)[1].split("\nfunction openUtil(", 1)[0]
     assert "if (lastJobsJSON == null)" in poll_fn
-    assert 'await fetch("/api/jobs")' in poll_fn
+    assert 'fetch("/api/jobs"' in poll_fn
 
 
 def test_app_js_optimistic_fill_restores_fast_poll():

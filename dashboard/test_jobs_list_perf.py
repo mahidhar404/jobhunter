@@ -79,6 +79,57 @@ def test_runtime_status_does_not_read_jobs():
     assert status["running_jobs"][0]["company"] == "Example"
 
 
+def test_jobs_list_cache_hit_skips_read_jobs_when_revision_unchanged():
+    """Hot 304 pollers must not load all jobs when revision is unchanged."""
+    import jobs_list as jl
+
+    reads = {"n": 0}
+
+    def _read():
+        reads["n"] += 1
+        return {"revision": 12, "jobs": [{"id": "a", "status": "discovered"}]}
+
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.db"
+        jobs_file.write_text("{}", encoding="utf-8")
+        cache: dict = {
+            "mtime": None,
+            "revision": None,
+            "body_bytes": None,
+            "etag": None,
+            "fill_hold": None,
+        }
+        build = lambda data, fh: {
+            "jobs": data.get("jobs") or [],
+            "fill_hold_active": fh,
+        }
+        kwargs = dict(
+            jobs_file=jobs_file,
+            read_jobs=_read,
+            fill_hold_active=lambda: False,
+            build_response=build,
+            cache=cache,
+            get_revision=lambda: 12,
+        )
+        jl.cached_jobs_list_response(**kwargs)
+        assert reads["n"] == 1
+        jl.cached_jobs_list_response(**kwargs)
+        assert reads["n"] == 1, "cache hit must not call read_jobs again"
+
+
+def test_app_js_poll_inflight_and_sync_state():
+    """Poll must not pile up or falsely show stale/error during slow responses."""
+    source = (Path(__file__).resolve().parent / "static" / "app.js").read_text()
+    poll_fn = source.split("async function poll()", 1)[1].split(
+        "\n// ------------------------------------------------------------ Utility pane", 1
+    )[0]
+    assert "_pollInFlight" in poll_fn
+    assert "controller.abort()" in poll_fn
+    assert "updateSyncAgeIndicator" in source
+    assert "_syncState" in source
+    assert "STALE_SYNC_SEC_ACTIVE" in source
+
+
 def test_jobs_list_cache_reuses_serialized_body():
     srv = _load_server()
     with tempfile.TemporaryDirectory() as td:
@@ -206,7 +257,7 @@ def test_app_js_start_failure_forces_poll_resync():
     assert "invalidateJobsListCache(); // force poll to drop optimistic status" in source
     # 304 with a forced refresh must refetch a body, not keep optimistic local jobs.
     assert "if (lastJobsJSON == null)" in source
-    assert 'res = await fetch("/api/jobs")' in source
+    assert 'fetch("/api/jobs"' in source
 
 
 def test_jobs_get_returns_304_for_matching_etag():

@@ -14,6 +14,7 @@ from typing import Any
 
 
 _jobs_list_cache_lock = threading.Lock()
+_jobs_list_build_lock = threading.Lock()
 _jobs_list_cache: dict[str, Any] = {
     "mtime": None,
     "revision": None,
@@ -104,6 +105,26 @@ def jobs_list_response(
     }
 
 
+def _cache_hit(
+    target: dict[str, Any],
+    *,
+    mtime: int,
+    revision: int | None,
+    fill_hold: bool,
+    use_revision_key: bool,
+) -> tuple[bytes, str] | None:
+    cached_body = target.get("body_bytes")
+    if cached_body is None or target.get("fill_hold") != fill_hold:
+        return None
+    if use_revision_key:
+        if revision is not None and target.get("revision") == revision:
+            return cached_body, str(target["etag"])
+        return None
+    if target.get("mtime") == mtime:
+        return cached_body, str(target["etag"])
+    return None
+
+
 def cached_jobs_list_response(
     *,
     jobs_file: Path,
@@ -112,15 +133,21 @@ def cached_jobs_list_response(
     build_response: Callable[[dict, bool], dict],
     cache: dict | None = None,
     lock: threading.Lock | None = None,
+    get_revision: Callable[[], int] | None = None,
 ) -> tuple[bytes, str]:
     """Build or reuse the slim /api/jobs body. Never takes a global jobs lock.
 
     Cache key is store ``revision`` + fill-hold verdict (mtime is kept for
-    TOCTOU retry only). SQLite WAL commits often leave ``jobs.db`` mtime
-    unchanged, so revision is the reliable stamp for list freshness.
+    TOCTOU retry and JSON-mode fast hits). SQLite WAL commits often leave
+    ``jobs.db`` mtime unchanged, so revision is the reliable stamp for list
+    freshness.
+
+    When ``get_revision`` is provided (SQLite), a cache hit avoids
+    ``read_jobs()`` entirely — critical for 7k+ job pollers.
     """
     target = cache if cache is not None else _jobs_list_cache
     cache_lock = lock or _jobs_list_cache_lock
+    use_revision_key = get_revision is not None
     last_data: dict | None = None
     last_mtime = -1
     fill_hold = fill_hold_active()
@@ -131,49 +158,66 @@ def cached_jobs_list_response(
         except OSError:
             mtime = -1
 
-        data = read_jobs()
-        revision = int(data.get("revision") or 0)
+        revision_hint = get_revision() if get_revision is not None else None
         with cache_lock:
-            cached_body = target.get("body_bytes")
-            if (
-                cached_body is not None
-                and target.get("revision") == revision
-                and target.get("fill_hold") == fill_hold
-            ):
-                return cached_body, str(target["etag"])
-
-        last_data = data
-        last_mtime = mtime
-        try:
-            mtime_after = jobs_file.stat().st_mtime_ns
-        except OSError:
-            mtime_after = -1
-        if mtime_after != mtime:
-            # Writer landed mid-read — retry with a fresh snapshot.
-            continue
-
-        body = json.dumps(
-            build_response(data, fill_hold), separators=(",", ":")
-        ).encode()
-        etag = f'"{mtime:x}-{revision:x}-{1 if fill_hold else 0}"'
-        with cache_lock:
-            cached_body = target.get("body_bytes")
-            if (
-                cached_body is not None
-                and target.get("revision") == revision
-                and target.get("fill_hold") == fill_hold
-            ):
-                return cached_body, str(target["etag"])
-            target.update(
-                {
-                    "mtime": mtime,
-                    "revision": revision,
-                    "body_bytes": body,
-                    "etag": etag,
-                    "fill_hold": fill_hold,
-                }
+            hit = _cache_hit(
+                target,
+                mtime=mtime,
+                revision=revision_hint,
+                fill_hold=fill_hold,
+                use_revision_key=use_revision_key,
             )
-        return body, etag
+            if hit is not None:
+                return hit
+
+        with _jobs_list_build_lock:
+            with cache_lock:
+                hit = _cache_hit(
+                    target,
+                    mtime=mtime,
+                    revision=revision_hint,
+                    fill_hold=fill_hold,
+                    use_revision_key=use_revision_key,
+                )
+                if hit is not None:
+                    return hit
+
+            data = read_jobs()
+            revision = int(data.get("revision") or 0)
+            last_data = data
+            last_mtime = mtime
+            try:
+                mtime_after = jobs_file.stat().st_mtime_ns
+            except OSError:
+                mtime_after = -1
+            if mtime_after != mtime:
+                # Writer landed mid-read — retry with a fresh snapshot.
+                continue
+
+            body = json.dumps(
+                build_response(data, fill_hold), separators=(",", ":")
+            ).encode()
+            etag = f'"{mtime:x}-{revision:x}-{1 if fill_hold else 0}"'
+            with cache_lock:
+                hit = _cache_hit(
+                    target,
+                    mtime=mtime,
+                    revision=revision,
+                    fill_hold=fill_hold,
+                    use_revision_key=use_revision_key,
+                )
+                if hit is not None:
+                    return hit
+                target.update(
+                    {
+                        "mtime": mtime,
+                        "revision": revision,
+                        "body_bytes": body,
+                        "etag": etag,
+                        "fill_hold": fill_hold,
+                    }
+                )
+            return body, etag
 
     # Unstable mtime after retry: return a correct body for this request
     # without poisoning the cache under a mismatched key.
