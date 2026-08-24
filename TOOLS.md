@@ -401,6 +401,9 @@ auto prune is rule-based only. Apply-resolve backlog + startup deleted reresolve
 remain off; completion runs reliable-only resolve inline. Manual CLI still available:
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --write --limit 10 --workers 2`.
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --reliable-only --write --limit 75 --workers 6`.
+Dashboard **Discover popover → Resolve links** runs the same reliable-only pipeline
+(`POST /api/discover/resolve-links`) on all open LinkedIn/aggregator jobs in a
+background thread; disabled while Discover scrape is running.
 
 ### Batch SERP reresolve (manual only)
 

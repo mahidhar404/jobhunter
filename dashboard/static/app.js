@@ -6361,6 +6361,71 @@ function setPruneStatusBar(active, detail) {
   }
 }
 
+async function runResolveLinks() {
+  const btn = document.getElementById("resolve-links-btn");
+  const feedback = document.getElementById("resolve-links-feedback");
+  if (discoveryState && discoveryState.running) {
+    if (discoveryState.resolve_only) return;
+    alert("Can't resolve links while discovery is running.");
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (feedback) {
+    feedback.style.color = "var(--text-dim)";
+    feedback.textContent = "Starting resolve…";
+  }
+  try {
+    const { ok, data } = await apiPost("/api/discover/resolve-links", {}, {
+      failLabel: "Resolve links",
+      alertOnError: true,
+    });
+    if (!ok) {
+      if (feedback) {
+        feedback.style.color = "var(--red)";
+        feedback.textContent = (data && data.error) || "Resolve failed";
+      }
+      return;
+    }
+    if (data.discovery) discoveryState = data.discovery;
+    syncDiscoverUI();
+    await pollStatus();
+    await poll();
+  } catch (e) {
+    if (feedback) {
+      feedback.style.color = "var(--red)";
+      feedback.textContent = `Resolve failed: ${e}`;
+    }
+  } finally {
+    syncDiscoverUI();
+  }
+}
+
+function formatResolveLinksFeedback(disc) {
+  if (!disc) return "";
+  const p = disc.progress || {};
+  const considered = Number(p.resolve_considered ?? disc.resolve_total ?? 0);
+  const upgraded = Number(p.resolve_upgraded ?? 0);
+  const failed = Number(p.resolve_failed ?? 0);
+  if (disc.running && disc.resolve_only) {
+    const done = Number(p.resolve_done ?? disc.resolve_done ?? 0);
+    const total = Number(p.resolve_total ?? disc.resolve_total ?? 0);
+    if (total > 0) {
+      return `Resolving… ${done}/${total}${upgraded ? ` · ${upgraded} upgraded` : ""}`;
+    }
+    return "Resolving LinkedIn/aggregator apply URLs…";
+  }
+  const summary = String(disc.last_summary || "");
+  if (summary && /upgraded|unresolved apply|Resolve aborted/i.test(summary)) {
+    return summary;
+  }
+  if (considered > 0 || upgraded > 0) {
+    const parts = [`${upgraded} upgraded / ${considered} considered`];
+    if (failed > 0) parts.push(`${failed} errors`);
+    return parts.join(" · ");
+  }
+  return "";
+}
+
 async function runPrune() {
   const button = document.getElementById("prune-now-btn");
   const feedback = document.getElementById("prune-feedback");
@@ -6549,9 +6614,13 @@ function renderDiscoverPopover(disc) {
     ? disc.source_catalog
     : DISCOVERY_SOURCE_CATALOG;
   const running = !!(disc && disc.running);
+  const resolveOnly = !!(disc && disc.resolve_only);
+  const discoverRunning = running && !resolveOnly;
   const hasRun = runSources.length > 0;
   const phase = running
-    ? (disc.phase_label || (disc.resumed ? "Continuing previous run…" : "Discovering…"))
+    ? (disc.phase_label || (resolveOnly
+      ? "Resolving apply links…"
+      : (disc.resumed ? "Continuing previous run…" : "Discovering…")))
     : (disc && disc.resume_available
       ? (disc.error || "Incomplete — click Discover to continue")
       : (hasRun
@@ -6645,14 +6714,26 @@ function renderDiscoverPopover(disc) {
     ${lastRun ? `<div class="pop-hint discover-last-run" style="margin:0 0 8px">${escapeHtml(lastRun)}</div>` : ""}
     ${rows}
     <div class="pop-actions">
-      <span style="flex:1;color:var(--text-dim);font-size:11px">${
+      <div class="resolve-links-feedback" id="resolve-links-feedback" aria-live="polite">${
+        escapeHtml(formatResolveLinksFeedback(disc) || "")
+      }</div>
+      <span style="flex:1;color:var(--text-dim);font-size:11px;min-width:8em">${
         hasRun || running ? `${total} collected` : "Choices saved locally"
       }</span>
-      ${!running
+      <button type="button" class="resolve-links-btn${resolveOnly ? " running" : ""}"
+        id="resolve-links-btn" onclick="runResolveLinks()"
+        title="Resolve LinkedIn/aggregator apply URLs to ATS (sibling, board unwrap, LinkedIn HTTP — no public search)"
+        ${running ? "disabled" : ""}>${
+          resolveOnly ? "Resolving…" : "Resolve links"
+        }</button>
+      ${!discoverRunning
         ? `<button type="button" onclick="runDiscover(true)" title="Clear checkpoint and start a new pass (still skips known URLs)">Fresh run</button>`
         : ""}
-      ${running && disc.can_abort !== false
+      ${discoverRunning && disc.can_abort !== false
         ? `<button type="button" onclick="abortDiscover()" style="color:var(--red);border-color:#e0555555">Abort all</button>`
+        : ""}
+      ${resolveOnly && disc.can_abort !== false
+        ? `<button type="button" onclick="abortDiscover()" style="color:var(--red);border-color:#e0555555">Abort resolve</button>`
         : ""}
     </div>`;
 }
@@ -6662,10 +6743,12 @@ function syncDiscoverUI() {
   const wrap = document.getElementById("discover-wrap");
   const disc = discoveryState;
   const running = !!(disc && disc.running);
+  const resolveOnly = !!(disc && disc.resolve_only);
+  const discoverRunning = running && !resolveOnly;
   if (btn) {
     const wasRunning = btn.classList.contains("running");
-    btn.disabled = false;
-    if (running) {
+    btn.disabled = resolveOnly;
+    if (discoverRunning) {
       btn.classList.add("running");
       if (!wasRunning) btn.innerHTML = DISCOVER_RADAR_SVG;
       btn.dataset.tooltip = "Abort discovery (stop)";
@@ -6673,11 +6756,11 @@ function syncDiscoverUI() {
     } else {
       btn.classList.remove("running");
       if (wasRunning || !btn.querySelector(".radar-idle")) btn.innerHTML = DISCOVER_RADAR_IDLE_SVG;
-      btn.setAttribute("aria-label", "Start discovery");
-      btn.dataset.tooltip = "Start discovery";
+      btn.setAttribute("aria-label", resolveOnly ? "Discovery (resolve in progress)" : "Start discovery");
+      btn.dataset.tooltip = resolveOnly ? "Resolve links in progress" : "Start discovery";
     }
   }
-  if (wrap) wrap.classList.toggle("discovering", running);
+  if (wrap) wrap.classList.toggle("discovering", discoverRunning);
   renderDiscoverPopover(disc);
 }
 
@@ -6776,7 +6859,9 @@ function updateStatusBar(runtime) {
   if (disc && disc.running) {
     bar.classList.add("visible", "discovery");
     text.textContent = disc.phase_label
-      || (disc.resumed ? "Continuing previous run…" : "Discovering…");
+      || (disc.resolve_only
+        ? "Resolving apply links…"
+        : (disc.resumed ? "Continuing previous run…" : "Discovering…"));
     if (meta) meta.textContent = formatDiscoveryStatusMeta(disc);
     return;
   }
@@ -6850,7 +6935,9 @@ function hasActivePipelineJobs(list) {
 
 /** Slow /api/jobs + /api/status when nothing is in progress/stuck/ready. */
 function syncPollTimers(forceActive) {
-  const active = forceActive != null ? !!forceActive : hasActivePipelineJobs(jobs);
+  const active = forceActive != null
+    ? !!forceActive
+    : hasActivePipelineJobs(jobs) || !!(discoveryState && discoveryState.running);
   if (
     _pollTimersActive === active
     && _jobsPollTimer != null

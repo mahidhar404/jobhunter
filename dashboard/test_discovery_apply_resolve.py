@@ -240,6 +240,61 @@ def test_run_scout_calls_apply_resolve_after_dedup() -> None:
         assert finish.call_args[0][0] is True
 
 
+def test_begin_resolve_links_sets_resolve_only() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        _reset_discovery(ck)
+        assert srv._begin_resolve_links()
+        st = srv.discovery_status()
+        assert st["running"] is True
+        assert st["resolve_only"] is True
+        assert st["phase"] == "resolving"
+        srv._finish_resolve_links(True, summary={"considered": 0, "upgraded": []})
+
+
+def test_resolve_links_standalone_uses_full_backlog() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        _reset_discovery(ck)
+        captured: dict = {}
+
+        def fake_resolve(**kwargs):
+            captured.update(kwargs)
+            if kwargs.get("progress_cb"):
+                kwargs["progress_cb"](1, 3)
+            return {"considered": 3, "upgraded": [{"id": "a", "url": "https://x"}], "errors": []}
+
+        import resolve_apply_urls as rau
+
+        assert srv._begin_resolve_links()
+        with mock.patch.object(rau, "resolve_discovery_apply_urls", side_effect=fake_resolve):
+            srv._run_resolve_links_standalone()
+        assert captured.get("since_iso") is None
+        assert captured.get("reliable_only") is True
+        assert captured.get("write") is True
+        st = srv.discovery_status()
+        assert st["running"] is False
+        assert st["resolve_only"] is False
+        assert "3" in (st.get("last_summary") or "")
+
+
+def test_resolve_links_blocks_when_discovery_running() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        _reset_discovery(ck)
+        assert srv._begin_discovery(set())
+        assert not srv._begin_resolve_links()
+        srv._finish_discovery(True)
+
+
+def test_ui_exposes_resolve_links_button():
+    app_js = ROOT / "dashboard" / "static" / "app.js"
+    src = app_js.read_text(encoding="utf-8")
+    assert "runResolveLinks" in src
+    assert "/api/discover/resolve-links" in src
+    assert "Resolve links" in src
+
+
 if __name__ == "__main__":
     test_discovery_phase_labels_include_resolving()
     test_discovery_phase_labels_include_tagging()
@@ -249,4 +304,8 @@ if __name__ == "__main__":
     test_run_discovery_apply_resolve_scopes_to_started_at()
     test_run_scout_calls_apply_resolve_after_dedup()
     test_apply_resolve_backlog_loop_is_disabled()
+    test_begin_resolve_links_sets_resolve_only()
+    test_resolve_links_standalone_uses_full_backlog()
+    test_resolve_links_blocks_when_discovery_running()
+    test_ui_exposes_resolve_links_button()
     print("OK test_discovery_apply_resolve")

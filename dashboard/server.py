@@ -672,6 +672,8 @@ _discovery_state: dict = {
     "run_id": None,
     "resolve_done": None,
     "resolve_total": None,
+    # Standalone POST /api/discover/resolve-links (not a full Discover scrape).
+    "resolve_only": False,
     # Standardized live stats for the dashboard status bar (see
     # ``_discovery_progress_defaults`` / ``_merge_discovery_progress``).
     "progress": {},
@@ -3486,6 +3488,121 @@ def _run_discovery_apply_resolve() -> dict | None:
     except Exception as e:
         print(f"warn: discovery apply resolve failed: {e}")
         return None
+
+
+def _format_resolve_links_summary(summary: dict | None) -> str:
+    if not summary:
+        return "Resolve finished"
+    considered = int(summary.get("considered") or 0)
+    upgraded = len(summary.get("upgraded") or [])
+    if summary.get("aborted"):
+        return f"Resolve aborted · {upgraded} upgraded / {considered} considered"
+    errors = summary.get("errors") or []
+    err_n = len(errors) if isinstance(errors, list) else 0
+    if err_n:
+        return f"{upgraded} upgraded / {considered} considered · {err_n} errors"
+    if considered <= 0:
+        return "No unresolved apply URLs"
+    return f"{upgraded} upgraded / {considered} considered"
+
+
+def _begin_resolve_links() -> bool:
+    """Mark a standalone resolve-links pass running. Returns False if busy."""
+    with _discovery_lock:
+        if _discovery_state["running"]:
+            return False
+        last_finished = (
+            _discovery_state.get("last_finished_at") or _discovery_state.get("finished_at")
+        )
+        _discovery_state.update({
+            "running": True,
+            "phase": "resolving",
+            "phase_label": DISCOVERY_PHASE_LABELS["resolving"],
+            "started_at": now_iso(),
+            "finished_at": None,
+            "last_finished_at": last_finished,
+            "ok": None,
+            "error": None,
+            "sources": [],
+            "enabled_sources": list(DISCOVERY_SOURCE_IDS),
+            "can_abort": True,
+            "abort_requested": False,
+            "resumed": False,
+            "resume_available": False,
+            "run_id": now_iso(),
+            "resolve_done": 0,
+            "resolve_total": 0,
+            "resolve_only": True,
+            "progress": _discovery_progress_defaults(),
+        })
+        _reset_discovery_progress_unlocked()
+    return True
+
+
+def _finish_resolve_links(
+    ok: bool,
+    *,
+    error: str | None = None,
+    summary: dict | None = None,
+) -> None:
+    finished = now_iso()
+    aborted = _discovery_abort_requested() or (
+        isinstance(error, str) and "abort" in error.lower()
+    )
+    outcome = "success" if ok and not aborted else ("interrupted" if aborted else "failed")
+    summary_text = _format_resolve_links_summary(summary)
+    with _discovery_lock:
+        _discovery_state.update({
+            "running": False,
+            "phase": None,
+            "phase_label": None,
+            "finished_at": finished,
+            "last_finished_at": finished,
+            "ok": ok and not aborted,
+            "error": error,
+            "last_outcome": outcome,
+            "last_summary": summary_text,
+            "can_abort": False,
+            "abort_requested": False,
+            "resolve_only": False,
+        })
+    print(f"resolve links: outcome={outcome} {summary_text}")
+
+
+def _run_resolve_links_standalone(*, limit: int | None = None) -> None:
+    """Background worker for POST /api/discover/resolve-links."""
+    try:
+        import resolve_apply_urls as rau
+    except ImportError as e:
+        _finish_resolve_links(False, error=f"resolve unavailable: {e}")
+        return
+    _set_discovery_resolve_progress(0, 0)
+    try:
+        summary = rau.resolve_discovery_apply_urls(
+            since_iso=None,
+            limit=limit,
+            write=True,
+            concurrency=20,
+            reliable_only=True,
+            progress_cb=_set_discovery_resolve_progress,
+            abort_cb=_discovery_abort_requested,
+        )
+        aborted = bool((summary or {}).get("aborted"))
+        errors = (summary or {}).get("errors") or []
+        err_n = len(errors) if isinstance(errors, list) else 0
+        ok = not aborted and err_n == 0
+        if summary:
+            _merge_discovery_progress(
+                resolve_considered=int(summary.get("considered") or 0),
+                resolve_upgraded=len(summary.get("upgraded") or []),
+                resolve_failed=err_n,
+                resolve_done=int(summary.get("considered") or 0),
+                resolve_total=int(summary.get("considered") or 0),
+            )
+        _finish_resolve_links(ok, summary=summary, error="aborted" if aborted else None)
+    except Exception as e:
+        print(f"warn: resolve links failed: {e}")
+        _finish_resolve_links(False, error=str(e))
 
 
 def _begin_completion_only(*, resumed: bool = True) -> bool:
@@ -9344,6 +9461,11 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "discover", "abort"]:
             self._handle_discover_abort(payload)
             return
+        if parts == ["api", "discover", "resolve-links"]:
+            if self._reject_if_origin_blocked():
+                return
+            self._handle_discover_resolve_links(payload)
+            return
         if parts == ["api", "cron", "toggle"]:
             self._handle_cron_toggle(payload)
             return
@@ -10293,6 +10415,48 @@ class Handler(BaseHTTPRequestHandler):
             source_id = str(source_id).strip() or None
         body, code = request_discovery_abort(source_id)
         self._send_json(body, code)
+
+    def _handle_discover_resolve_links(self, payload=None):
+        payload = payload if isinstance(payload, dict) else {}
+        with _discovery_lock:
+            busy = bool(_discovery_state.get("running"))
+            resolve_only = bool(_discovery_state.get("resolve_only"))
+        if busy:
+            msg = (
+                "resolve links is already running"
+                if resolve_only
+                else "discovery is already running"
+            )
+            self._send_json({"error": msg, "discovery": discovery_status()}, 409)
+            return
+        limit_raw = payload.get("limit")
+        limit: int | None = None
+        if limit_raw is not None:
+            try:
+                limit = int(limit_raw)
+            except (TypeError, ValueError):
+                self._send_json({"error": "limit must be an integer"}, 400)
+                return
+            if limit <= 0:
+                limit = None
+        if not _begin_resolve_links():
+            self._send_json(
+                {"error": "resolve links is already running", "discovery": discovery_status()},
+                409,
+            )
+            return
+        threading.Thread(
+            target=_run_resolve_links_standalone,
+            kwargs={"limit": limit},
+            daemon=True,
+            name="resolve-links",
+        ).start()
+        self._send_json({
+            "ok": True,
+            "started": True,
+            "reliable_only": True,
+            "discovery": discovery_status(),
+        })
 
     def _handle_prune(self, payload=None):
         payload = payload if isinstance(payload, dict) else {}
