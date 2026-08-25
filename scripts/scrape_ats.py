@@ -106,6 +106,39 @@ MAX_FETCH_WORKERS = 32
 INCREMENTAL_SAVE_EVERY = 20
 
 
+
+def ats_fetch_mode() -> str:
+    """full (default) = all registry slugs; hot = allowlist ∪ seed-extracted only.
+
+    After public-directory import, HOT Discover must not crawl 10k boards.
+    Set JOBHUNTER_ATS_FETCH_MODE=hot (daily) or full (COLD nightly).
+    Allowlist file: logs/ats_hot_allowlist.json (written by import_public_ats_slugs).
+    """
+    raw = (os.environ.get("JOBHUNTER_ATS_FETCH_MODE") or "full").strip().lower()
+    return "hot" if raw in ("hot", "delta", "allowlist") else "full"
+
+
+def load_hot_allowlist() -> dict[str, set[str]]:
+    path = ROOT / "logs" / "ats_hot_allowlist.json"
+    out: dict[str, set[str]] = {}
+    if not path.exists():
+        return out
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return out
+    slugs = data.get("slugs") if isinstance(data, dict) else None
+    if not isinstance(slugs, dict):
+        return out
+    for ats, rows in slugs.items():
+        if not isinstance(rows, list):
+            continue
+        out.setdefault(ats, set()).update(
+            str(s).strip().lower() for s in rows if s
+        )
+    return out
+
+
 def fetch_workers_from_env() -> int:
     raw = (os.environ.get("SCRAPE_ATS_FETCH_WORKERS") or "").strip()
     try:
@@ -1468,6 +1501,8 @@ def main() -> None:
 
     registry = load_registry()
     seed_paths = [Path(p) for p in args.seed_from] if args.seed_from else sorted((ROOT / "listings").glob("*.json"))
+    # Snapshot before URL extract so HOT mode can include only new seeds.
+    pre_extract = {ats: set(registry.get(ats) or []) for ats in platforms}
     # Phase: extract — listing URLs only; never Workday.
     added = extract_slugs(seed_paths, registry)
     if added:
@@ -1482,7 +1517,30 @@ def main() -> None:
 
     seen = _seed_seen_from_out(out_path)
     known_before = {ats: set(registry.get(ats) or []) for ats in platforms}
-    tasks = [(ats, slug) for ats in platforms for slug in registry.get(ats, [])]
+    mode = ats_fetch_mode()
+    allow = load_hot_allowlist() if mode == "hot" else {}
+    tasks: list[tuple[str, str]] = []
+    for ats in platforms:
+        for slug in registry.get(ats, []):
+            if mode != "hot":
+                tasks.append((ats, slug))
+                continue
+            # HOT: pre-import allowlist ∪ URL-extracted this run (not full directory).
+            if slug in allow.get(ats, set()) or slug not in pre_extract.get(ats, set()):
+                tasks.append((ats, slug))
+    if mode == "hot":
+        full_n = sum(len(registry.get(ats) or []) for ats in platforms)
+        log(
+            f"HOT fetch mode: {len(tasks)}/{full_n} board(s) "
+            f"(allowlist ∪ URL seeds; set JOBHUNTER_ATS_FETCH_MODE=full for COLD)"
+        )
+        if not any(allow.values()) and full_n > len(tasks):
+            log(
+                "warn: ats_hot_allowlist.json empty/missing — HOT only fetches "
+                "URL-extracted seeds this run; run import_public_ats_slugs once "
+                "to snapshot the baseline allowlist",
+                err=True,
+            )
     # Phase: fetch_known — spend the timeout on boards we already have.
     fetch_board_listings(tasks, seen, out_path)
 

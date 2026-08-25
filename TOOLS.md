@@ -438,6 +438,42 @@ show closed-page HTML — concrete ``deleted_reason`` (`dead/404`, `closed/lever
 No scheduled prune / startup dead-link sweep by default (interval **Off**); soft
 403/429/timeout never prune.
 
+### Coverage doctrine (HOT / COLD)
+
+**Not literal every US job.** Target = approach “no *relevant* USA AI/ML/DS/DE
+full-time direct-apply role left behind” (PLAYBOOK scope). 100% of all USA
+postings is impossible (Workday/iCIMS CAPTCHA, private boards, unpublished
+reqs). For **Greenhouse / Lever / Ashby public boards**, public slug
+directories are the primary web-scout path — not optional curation.
+
+**P0 coverage lever — public ATS slug directories** (ingest + probe, then
+board-fetch). Free defaults:
+
+| Source | What | Script |
+|--------|------|--------|
+| **LastRound DataHub** | ~9,935 GH/Lever/Ashby (`ats_vendor`, `board_slug`, …) | `scripts/import_public_ats_slugs.py --sources lastround` |
+| **open-jobs contributed-slugs** | Community `ats,slug` lines (CC0) | `--sources openjobs_contributed` |
+| **open-jobs slugs.json** | Large multi-ATS map (opt-in; probe required) | `--sources openjobs_slugs_json` |
+
+Paid Fantastic.jobs / RapidAPI is **not** on the default path (`--allow-paid`
+only after Yogesh approves spend). Always `--probe` before trusting new rows;
+429 → retry queue, never `tried_and_failed`. Ghost 404s are dropped, not
+blacklisted from directories.
+
+**Speed implication:** importing ~10k slugs must **not** make daily Discover
+fetch every board. Split:
+
+| Track | Cadence | ATS fetch set |
+|-------|---------|----------------|
+| **HOT** | Daily Discover | `logs/ats_hot_allowlist.json` (pre-import baseline) ∪ URL seeds from PRE_ATS ∪ same-run catch-up; `--no-guess`; stamp-first merge |
+| **COLD** | Nightly / continuous | Full `ats_companies.json` board fetch + relevance filter; drain probe queue; resolve backlog |
+
+Shared state: SQLite WAL (`data/jobs.db`); rebuild skip-urls after HOT merges;
+atomic registry writes; never use `JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE` for
+“speed.” Integration: import expands registry → HOT stays delta-fast → COLD
+realizes directory coverage → speed-ceiling work (parallel completion,
+PRE∥ATS, write chunking) applies to both tracks without blocking import.
+
 ### Discovery — ATS board scrape (`scrape_ats.py`)
 
 Dashboard **Discover** continues from `logs/discovery_checkpoint.json` by default
