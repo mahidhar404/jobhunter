@@ -3,17 +3,23 @@
 
 Free sources (default):
   - LastRound AI ATS Company Directory on DataHub (~9,935 GH/Lever/Ashby)
-    CSV: ats_vendor, company_name, board_slug, last_crawled
+    CSV: ats_vendor, company_name, board_slug, last_crawled  (CC BY 4.0)
   - elliottdehn/open-jobs ``contributed-slugs.txt`` (``ats,slug`` lines, CC0)
-  - optional: open-jobs ``slugs.json`` (large multi-ATS; opt-in)
+  - optional: open-jobs ``slugs.json`` (large multi-ATS; opt-in; CC0)
+  - optional: kalil0321/ats-scrapers ``ats-companies/*.csv`` (MIT)
+  - optional: Feashliaa/job-board-aggregator ``data/*_companies.json`` (MIT)
 
 Paid RapidAPI / Fantastic.jobs is NEVER default — requires ``--allow-paid``.
+
+Local cache (preferred after scout):
+  ``data/ats_slug_imports/`` — pass ``--cache-dir`` or rely on defaults when
+  files exist so dry-runs stay offline.
 
 Workflow:
   1. Snapshot current registry → ``logs/ats_hot_allowlist.json`` (once) so HOT
      Discover can keep fetching the pre-expansion baseline + URL seeds.
   2. Collect candidate (platform, slug) pairs from chosen sources.
-  3. Dedupe vs existing registry; skip already-known.
+  3. Dedupe vs existing registry (case-insensitive); skip already-known.
   4. Optional ``--probe`` against live board APIs (gentle concurrency).
      - live → commit candidate
      - 404/ghost → drop (do NOT write tried_and_failed for directory ghosts)
@@ -22,10 +28,10 @@ Workflow:
 
 Examples:
   .venv/bin/python3 scripts/import_public_ats_slugs.py --dry-run
+  .venv/bin/python3 scripts/import_public_ats_slugs.py --dry-run \\
+      --sources lastround,openjobs_slugs_json,kalil,feashliaa --cache-dir data/ats_slug_imports
   .venv/bin/python3 scripts/import_public_ats_slugs.py --sources lastround \\
       --platforms greenhouse lever ashby --probe --workers 6 --commit
-  .venv/bin/python3 scripts/import_public_ats_slugs.py --sources lastround,openjobs_contributed \\
-      --probe --max-new 500 --commit
 """
 from __future__ import annotations
 
@@ -45,6 +51,7 @@ REGISTRY_FILE = ROOT / "ats_companies.json"
 HOT_ALLOWLIST_FILE = LOGS / "ats_hot_allowlist.json"
 PROBE_QUEUE_FILE = LOGS / "ats_slug_probe_queue.json"
 IMPORT_LOG_FILE = LOGS / "ats_slug_import_log.json"
+DEFAULT_CACHE_DIR = ROOT / "data" / "ats_slug_imports"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scrape_ats as sa  # noqa: E402
@@ -59,11 +66,24 @@ OPENJOBS_CONTRIBUTED_URL = (
 OPENJOBS_SLUGS_JSON_URL = (
     "https://raw.githubusercontent.com/elliottdehn/open-jobs/main/slugs.json"
 )
+KALIL_CSV_BASE = (
+    "https://raw.githubusercontent.com/kalil0321/ats-scrapers/main/ats-companies"
+)
+FEASHLIAA_JSON_BASE = (
+    "https://raw.githubusercontent.com/Feashliaa/job-board-aggregator/main/data"
+)
 
 # Platforms we can actually board-scrape today (matches scrape_ats.SLUG_PATTERNS).
 SUPPORTED = frozenset(sa.SLUG_PATTERNS.keys())
 # LastRound only publishes these three.
 LASTROUND_PLATFORMS = frozenset({"greenhouse", "lever", "ashby"})
+# Feashliaa publishes company JSON lists for these (subset we care about).
+FEASHLIAA_FILES = {
+    "greenhouse": "greenhouse_companies.json",
+    "lever": "lever_companies.json",
+    "ashby": "ashby_companies.json",
+    "bamboohr": "bamboohr_companies.json",
+}
 
 
 def log(msg: str) -> None:
@@ -97,6 +117,19 @@ def _normalize_platform(raw: str) -> str | None:
     return p if p in SUPPORTED else None
 
 
+def _resolve_path(explicit: Path | None, cache_dir: Path | None, *names: str) -> Path | None:
+    """Prefer explicit path, then first existing name under cache_dir."""
+    if explicit is not None:
+        return explicit
+    if cache_dir is None:
+        return None
+    for name in names:
+        p = cache_dir / name
+        if p.exists():
+            return p
+    return None
+
+
 def snapshot_hot_allowlist(registry: dict) -> None:
     """Preserve pre-expansion baseline for HOT Discover delta-fetch."""
     LOGS.mkdir(parents=True, exist_ok=True)
@@ -109,7 +142,7 @@ def snapshot_hot_allowlist(registry: dict) -> None:
             "HOT fetch should use this ∪ URL-extracted seeds; COLD uses full registry."
         ),
         "slugs": {
-            ats: sorted(set(registry.get(ats) or []))
+            ats: sorted({_normalize_slug(s) for s in (registry.get(ats) or []) if s})
             for ats in sorted(SUPPORTED)
         },
     }
@@ -121,6 +154,7 @@ def load_lastround(path: Path | None) -> list[tuple[str, str, str]]:
     """Return (platform, slug, source_tag) from LastRound CSV."""
     if path:
         raw = path.read_bytes()
+        log(f"loading LastRound from cache: {path}")
     else:
         log(f"fetching LastRound CSV: {LASTROUND_CSV_URL}")
         raw = _http_get(LASTROUND_CSV_URL)
@@ -139,6 +173,7 @@ def load_lastround(path: Path | None) -> list[tuple[str, str, str]]:
 def load_openjobs_contributed(path: Path | None) -> list[tuple[str, str, str]]:
     if path:
         text = path.read_text(encoding="utf-8", errors="replace")
+        log(f"loading open-jobs contributed from cache: {path}")
     else:
         log(f"fetching open-jobs contributed-slugs: {OPENJOBS_CONTRIBUTED_URL}")
         text = _http_get(OPENJOBS_CONTRIBUTED_URL).decode("utf-8", errors="replace")
@@ -154,7 +189,6 @@ def load_openjobs_contributed(path: Path | None) -> list[tuple[str, str, str]]:
         slug = _normalize_slug(slug_raw)
         if not plat or not slug:
             continue
-        # Skip Workday/etc. we do not board-scrape
         out.append((plat, slug, "openjobs_contributed"))
     return out
 
@@ -162,6 +196,7 @@ def load_openjobs_contributed(path: Path | None) -> list[tuple[str, str, str]]:
 def load_openjobs_slugs_json(path: Path | None) -> list[tuple[str, str, str]]:
     if path:
         data = json.loads(path.read_text(encoding="utf-8"))
+        log(f"loading open-jobs slugs.json from cache: {path}")
     else:
         log(f"fetching open-jobs slugs.json: {OPENJOBS_SLUGS_JSON_URL}")
         data = json.loads(_http_get(OPENJOBS_SLUGS_JSON_URL).decode("utf-8"))
@@ -177,6 +212,67 @@ def load_openjobs_slugs_json(path: Path | None) -> list[tuple[str, str, str]]:
             slug = _normalize_slug(str(s))
             if slug:
                 out.append((plat, slug, "openjobs_slugs_json"))
+    return out
+
+
+def load_kalil(cache_dir: Path | None, platforms: set[str]) -> list[tuple[str, str, str]]:
+    """Load kalil0321/ats-scrapers CSVs (name,slug,url)."""
+    out: list[tuple[str, str, str]] = []
+    for plat in sorted(platforms):
+        if plat not in SUPPORTED:
+            continue
+        local = None
+        if cache_dir is not None:
+            cand = cache_dir / "kalil-ats-companies" / f"{plat}.csv"
+            if cand.exists():
+                local = cand
+        if local:
+            text = local.read_text(encoding="utf-8", errors="replace")
+            log(f"loading kalil {plat} from cache: {local}")
+        else:
+            url = f"{KALIL_CSV_BASE}/{plat}.csv"
+            log(f"fetching kalil CSV: {url}")
+            try:
+                text = _http_get(url).decode("utf-8", errors="replace")
+            except Exception as exc:  # noqa: BLE001 — soft-skip missing ATS file
+                log(f"  skip kalil/{plat}: {exc}")
+                continue
+        for row in csv.DictReader(text.splitlines()):
+            slug = _normalize_slug(row.get("slug") or "")
+            if not slug:
+                # legacy two-column: treat url/name as slug fallback carefully
+                slug = _normalize_slug(row.get("url") or "")
+                if "/" in slug:
+                    slug = ""
+            if slug:
+                out.append((plat, slug, "kalil"))
+    return out
+
+
+def load_feashliaa(cache_dir: Path | None, platforms: set[str]) -> list[tuple[str, str, str]]:
+    """Load Feashliaa company JSON lists (plain slug arrays)."""
+    out: list[tuple[str, str, str]] = []
+    for plat, fname in FEASHLIAA_FILES.items():
+        if plat not in platforms:
+            continue
+        local = None
+        if cache_dir is not None:
+            cand = cache_dir / "feashliaa" / fname
+            if cand.exists():
+                local = cand
+        if local:
+            data = json.loads(local.read_text(encoding="utf-8"))
+            log(f"loading Feashliaa {plat} from cache: {local}")
+        else:
+            url = f"{FEASHLIAA_JSON_BASE}/{fname}"
+            log(f"fetching Feashliaa JSON: {url}")
+            data = json.loads(_http_get(url).decode("utf-8"))
+        if not isinstance(data, list):
+            continue
+        for s in data:
+            slug = _normalize_slug(str(s))
+            if slug:
+                out.append((plat, slug, "feashliaa"))
     return out
 
 
@@ -196,13 +292,22 @@ def main() -> int:
     parser.add_argument(
         "--sources",
         default="lastround,openjobs_contributed",
-        help="Comma list: lastround, openjobs_contributed, openjobs_slugs_json",
+        help=(
+            "Comma list: lastround, openjobs_contributed, openjobs_slugs_json, "
+            "kalil, feashliaa"
+        ),
     )
     parser.add_argument(
         "--platforms",
         nargs="+",
         default=None,
         help=f"Limit platforms (default: all supported). Choices: {sorted(SUPPORTED)}",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help=f"Local scout cache (default if present: {DEFAULT_CACHE_DIR})",
     )
     parser.add_argument("--lastround-csv", type=Path, default=None)
     parser.add_argument("--openjobs-contributed", type=Path, default=None)
@@ -227,13 +332,20 @@ def main() -> int:
     if args.include_paid_fantastic and not args.allow_paid:
         raise SystemExit(
             "Fantastic.jobs / RapidAPI is paid. Pass --allow-paid only after Yogesh "
-            "approves spend. Default path stays free (LastRound + open-jobs)."
+            "approves spend. Default path stays free (LastRound + open-jobs + kalil + Feashliaa)."
         )
     if args.include_paid_fantastic:
         raise SystemExit("Paid Fantastic.jobs ingest not implemented yet (cost gate).")
 
     if not args.dry_run and not args.commit:
         raise SystemExit("Pass --dry-run or --commit (refusing accidental no-op).")
+
+    cache_dir = args.cache_dir
+    if cache_dir is None and DEFAULT_CACHE_DIR.is_dir():
+        cache_dir = DEFAULT_CACHE_DIR
+    if cache_dir is not None:
+        cache_dir = cache_dir.resolve()
+        log(f"cache-dir: {cache_dir}")
 
     sources = {s.strip() for s in args.sources.split(",") if s.strip()}
     platform_filter = set(args.platforms) if args.platforms else set(SUPPORTED)
@@ -247,11 +359,30 @@ def main() -> int:
 
     candidates: list[tuple[str, str, str]] = []
     if "lastround" in sources:
-        candidates.extend(load_lastround(args.lastround_csv))
+        path = _resolve_path(
+            args.lastround_csv,
+            cache_dir,
+            "lastroundai-ats-company-directory-2026-08.csv",
+        )
+        candidates.extend(load_lastround(path))
     if "openjobs_contributed" in sources:
-        candidates.extend(load_openjobs_contributed(args.openjobs_contributed))
+        path = _resolve_path(
+            args.openjobs_contributed,
+            cache_dir,
+            "open-jobs-contributed-slugs.txt",
+        )
+        candidates.extend(load_openjobs_contributed(path))
     if "openjobs_slugs_json" in sources:
-        candidates.extend(load_openjobs_slugs_json(args.openjobs_slugs_json))
+        path = _resolve_path(
+            args.openjobs_slugs_json,
+            cache_dir,
+            "open-jobs-slugs.json",
+        )
+        candidates.extend(load_openjobs_slugs_json(path))
+    if "kalil" in sources:
+        candidates.extend(load_kalil(cache_dir, platform_filter))
+    if "feashliaa" in sources:
+        candidates.extend(load_feashliaa(cache_dir, platform_filter))
 
     # Dedupe candidates; keep first source tag
     seen: set[tuple[str, str]] = set()
@@ -265,24 +396,37 @@ def main() -> int:
         seen.add(key)
         unique.append((plat, slug, src))
 
-    known = {ats: set(registry.get(ats) or []) for ats in SUPPORTED}
+    known = {
+        ats: {_normalize_slug(s) for s in (registry.get(ats) or []) if s}
+        for ats in SUPPORTED
+    }
     tried = {
-        ats: set((registry.get("tried_and_failed") or {}).get(ats) or [])
+        ats: {_normalize_slug(s) for s in ((registry.get("tried_and_failed") or {}).get(ats) or []) if s}
         for ats in SUPPORTED
     }
 
     new_pairs = [(p, s, src) for p, s, src in unique if s not in known[p]]
     already = len(unique) - len(new_pairs)
+    in_failed = sum(1 for p, s, _ in new_pairs if s in tried[p])
+    new_excl_failed = [(p, s, src) for p, s, src in new_pairs if s not in tried[p]]
     log(
         f"candidates={len(unique)} already_known={already} new={len(new_pairs)} "
+        f"new_excl_tried_and_failed={len(new_excl_failed)} overlap_tried_and_failed={in_failed} "
         f"sources={sorted(sources)} platforms={sorted(platform_filter)}"
     )
 
-    by_plat: dict[str, int] = {}
-    for p, _, _ in new_pairs:
-        by_plat[p] = by_plat.get(p, 0) + 1
+    by_plat: dict[str, dict[str, int]] = {}
+    for p, s, _ in new_pairs:
+        bucket = by_plat.setdefault(p, {"new": 0, "in_failed": 0})
+        bucket["new"] += 1
+        if s in tried[p]:
+            bucket["in_failed"] += 1
     for p in sorted(by_plat):
-        log(f"  new {p}: {by_plat[p]}")
+        b = by_plat[p]
+        log(
+            f"  new {p}: {b['new']} "
+            f"(excl_failed={b['new'] - b['in_failed']}, in_failed={b['in_failed']})"
+        )
 
     to_process = new_pairs
     if args.max_new and args.max_new > 0:
@@ -349,10 +493,6 @@ def main() -> int:
             except json.JSONDecodeError:
                 queue = []
         pending_keys = {(p, s) for p, s, *_ in live}
-        # Re-queue only transient from this run
-        # (rebuild from to_process - live - ghosts approximated via status map)
-        # Simpler: append all to_process not in live and not counted only as ghost —
-        # we don't have per-slug ghost set; re-probe full to_process minus live.
         live_keys = {(p, s) for p, s, _ in live}
         for p, s, src in to_process:
             if (p, s) in live_keys:
@@ -368,7 +508,13 @@ def main() -> int:
             qseen.add(key)  # type: ignore[arg-type]
             qclean.append(item)
         PROBE_QUEUE_FILE.write_text(
-            json.dumps({"updated_at": datetime.now(timezone.utc).isoformat(), "pending": qclean}, indent=2)
+            json.dumps(
+                {
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                    "pending": qclean,
+                },
+                indent=2,
+            )
             + "\n"
         )
         log(f"wrote probe retry queue ({len(qclean)}) → {PROBE_QUEUE_FILE}")
@@ -378,8 +524,10 @@ def main() -> int:
 
     added = 0
     for p, s, _src in live:
-        if s not in registry[p]:
-            registry[p].append(s)
+        # store normalized lowercase for consistency
+        existing = {_normalize_slug(x) for x in (registry.get(p) or [])}
+        if s not in existing:
+            registry.setdefault(p, []).append(s)
             added += 1
     # Write cleaned tried_and_failed (resurrections)
     taf = registry.setdefault("tried_and_failed", {})
@@ -387,7 +535,7 @@ def main() -> int:
         taf[ats] = sorted(tried[ats])
 
     for ats in SUPPORTED:
-        registry[ats] = sorted(set(registry.get(ats) or []))
+        registry[ats] = sorted({_normalize_slug(s) for s in (registry.get(ats) or []) if s})
 
     sa.save_registry(registry)
     log(f"committed {added} new slug(s) → {REGISTRY_FILE}")
@@ -401,6 +549,7 @@ def main() -> int:
                 "probed": bool(args.probe),
                 "candidates": len(unique),
                 "new_seen": len(new_pairs),
+                "new_excl_tried_and_failed": len(new_excl_failed),
                 "committed": added,
                 "ghosts": ghosts,
                 "transient": transient,

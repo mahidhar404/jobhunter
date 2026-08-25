@@ -1,0 +1,482 @@
+{
+  "computed_at": "2026-08-25T14:19:11.141249+00:00",
+  "registry_known_total": 1552,
+  "registry_known_by_ats": {
+    "ashby": 453,
+    "bamboohr": 65,
+    "breezy": 51,
+    "greenhouse": 347,
+    "jazzhr": 115,
+    "lever": 165,
+    "personio": 9,
+    "pinpoint": 15,
+    "recruitee": 13,
+    "rippling": 77,
+    "smartrecruiters": 121,
+    "teamtailor": 6,
+    "workable": 115
+  },
+  "registry_tried_and_failed_total": 9336,
+  "source_sizes": {
+    "lastround": {
+      "ashby": 2856,
+      "greenhouse": 4966,
+      "lever": 2113
+    },
+    "openjobs_slugs_json": {
+      "paylocity": 10513,
+      "greenhouse": 8144,
+      "workable": 6902,
+      "paycom": 6889,
+      "personio": 5368,
+      "breezy": 4227,
+      "workday": 3830,
+      "ashby": 3741,
+      "lever": 3597,
+      "recruitee": 3287,
+      "dayforce": 2885,
+      "smartrecruiters": 1453,
+      "gohire": 1017,
+      "crelate": 500,
+      "pinpoint": 489,
+      "comeet": 456,
+      "recruiterbox": 310,
+      "icims": 137,
+      "eightfold": 135,
+      "oraclecloud": 116,
+      "jobscore": 106,
+      "taleo": 22,
+      "jobvite": 18,
+      "ukg": 6,
+      "successfactors": 3
+    },
+    "kalil": {
+      "greenhouse": 6031,
+      "bamboohr": 5632,
+      "workable": 4752,
+      "ashby": 3448,
+      "smartrecruiters": 2747,
+      "jazzhr": 2689,
+      "personio": 2463,
+      "lever": 2402,
+      "rippling": 1923,
+      "teamtailor": 1464,
+      "breezy": 1384,
+      "recruitee": 1164,
+      "pinpoint": 406
+    },
+    "feashliaa": {
+      "greenhouse": 8333,
+      "bamboohr": 11316,
+      "lever": 4368,
+      "ashby": 3161
+    }
+  },
+  "overlap": {
+    "lastround": {
+      "ashby": {
+        "source": 2856,
+        "already_known": 288,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 2568
+      },
+      "bamboohr": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "breezy": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "greenhouse": {
+        "source": 4966,
+        "already_known": 293,
+        "in_tried_and_failed": 2,
+        "new_excl_failed": 4671
+      },
+      "jazzhr": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "lever": {
+        "source": 2113,
+        "already_known": 148,
+        "in_tried_and_failed": 4,
+        "new_excl_failed": 1962
+      },
+      "personio": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "pinpoint": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "recruitee": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "rippling": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "smartrecruiters": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "teamtailor": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "workable": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      }
+    },
+    "openjobs_slugs_json": {
+      "ashby": {
+        "source": 3741,
+        "already_known": 288,
+        "in_tried_and_failed": 3,
+        "new_excl_failed": 3450
+      },
+      "bamboohr": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "breezy": {
+        "source": 4227,
+        "already_known": 29,
+        "in_tried_and_failed": 1,
+        "new_excl_failed": 4197
+      },
+      "greenhouse": {
+        "source": 8144,
+        "already_known": 314,
+        "in_tried_and_failed": 28,
+        "new_excl_failed": 7802
+      },
+      "jazzhr": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "lever": {
+        "source": 3597,
+        "already_known": 152,
+        "in_tried_and_failed": 16,
+        "new_excl_failed": 3431
+      },
+      "personio": {
+        "source": 5368,
+        "already_known": 2,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 5366
+      },
+      "pinpoint": {
+        "source": 489,
+        "already_known": 11,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 478
+      },
+      "recruitee": {
+        "source": 3287,
+        "already_known": 8,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 3279
+      },
+      "rippling": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "smartrecruiters": {
+        "source": 1453,
+        "already_known": 69,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 1384
+      },
+      "teamtailor": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "workable": {
+        "source": 6902,
+        "already_known": 48,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 6854
+      }
+    },
+    "kalil": {
+      "ashby": {
+        "source": 3448,
+        "already_known": 328,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 3120
+      },
+      "bamboohr": {
+        "source": 5632,
+        "already_known": 34,
+        "in_tried_and_failed": 1,
+        "new_excl_failed": 5597
+      },
+      "breezy": {
+        "source": 1384,
+        "already_known": 19,
+        "in_tried_and_failed": 2,
+        "new_excl_failed": 1363
+      },
+      "greenhouse": {
+        "source": 6031,
+        "already_known": 324,
+        "in_tried_and_failed": 2,
+        "new_excl_failed": 5705
+      },
+      "jazzhr": {
+        "source": 2689,
+        "already_known": 70,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 2619
+      },
+      "lever": {
+        "source": 2402,
+        "already_known": 158,
+        "in_tried_and_failed": 5,
+        "new_excl_failed": 2241
+      },
+      "personio": {
+        "source": 2463,
+        "already_known": 6,
+        "in_tried_and_failed": 1,
+        "new_excl_failed": 2456
+      },
+      "pinpoint": {
+        "source": 406,
+        "already_known": 7,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 399
+      },
+      "recruitee": {
+        "source": 1164,
+        "already_known": 4,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 1160
+      },
+      "rippling": {
+        "source": 1923,
+        "already_known": 52,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 1871
+      },
+      "smartrecruiters": {
+        "source": 2747,
+        "already_known": 79,
+        "in_tried_and_failed": 22,
+        "new_excl_failed": 2646
+      },
+      "teamtailor": {
+        "source": 1464,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 1464
+      },
+      "workable": {
+        "source": 4752,
+        "already_known": 46,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 4706
+      }
+    },
+    "feashliaa": {
+      "ashby": {
+        "source": 3161,
+        "already_known": 259,
+        "in_tried_and_failed": 3,
+        "new_excl_failed": 2899
+      },
+      "bamboohr": {
+        "source": 11316,
+        "already_known": 40,
+        "in_tried_and_failed": 3,
+        "new_excl_failed": 11273
+      },
+      "breezy": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "greenhouse": {
+        "source": 8333,
+        "already_known": 311,
+        "in_tried_and_failed": 32,
+        "new_excl_failed": 7990
+      },
+      "jazzhr": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "lever": {
+        "source": 4368,
+        "already_known": 150,
+        "in_tried_and_failed": 25,
+        "new_excl_failed": 4195
+      },
+      "personio": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "pinpoint": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "recruitee": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "rippling": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "smartrecruiters": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "teamtailor": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      },
+      "workable": {
+        "source": 0,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 0
+      }
+    },
+    "union_all": {
+      "ashby": {
+        "source": 4611,
+        "already_known": 349,
+        "in_tried_and_failed": 3,
+        "new_excl_failed": 4259
+      },
+      "bamboohr": {
+        "source": 14846,
+        "already_known": 55,
+        "in_tried_and_failed": 4,
+        "new_excl_failed": 14787
+      },
+      "breezy": {
+        "source": 4655,
+        "already_known": 32,
+        "in_tried_and_failed": 3,
+        "new_excl_failed": 4620
+      },
+      "greenhouse": {
+        "source": 10273,
+        "already_known": 332,
+        "in_tried_and_failed": 33,
+        "new_excl_failed": 9908
+      },
+      "jazzhr": {
+        "source": 2689,
+        "already_known": 70,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 2619
+      },
+      "lever": {
+        "source": 4985,
+        "already_known": 161,
+        "in_tried_and_failed": 25,
+        "new_excl_failed": 4801
+      },
+      "personio": {
+        "source": 6529,
+        "already_known": 7,
+        "in_tried_and_failed": 1,
+        "new_excl_failed": 6521
+      },
+      "pinpoint": {
+        "source": 635,
+        "already_known": 11,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 624
+      },
+      "recruitee": {
+        "source": 3542,
+        "already_known": 8,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 3534
+      },
+      "rippling": {
+        "source": 1923,
+        "already_known": 52,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 1871
+      },
+      "smartrecruiters": {
+        "source": 3421,
+        "already_known": 84,
+        "in_tried_and_failed": 22,
+        "new_excl_failed": 3315
+      },
+      "teamtailor": {
+        "source": 1464,
+        "already_known": 0,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 1464
+      },
+      "workable": {
+        "source": 8572,
+        "already_known": 53,
+        "in_tried_and_failed": 0,
+        "new_excl_failed": 8519
+      }
+    }
+  },
+  "headlines": {
+    "lastround_new_gh_lever_ashby": 9201,
+    "union_new_gh_lever_ashby": 18968,
+    "union_new_all_registry_platforms": 66842
+  }
+}

@@ -451,14 +451,18 @@ board-fetch). Free defaults:
 
 | Source | What | Script |
 |--------|------|--------|
-| **LastRound DataHub** | ~9,935 GH/Lever/Ashby (`ats_vendor`, `board_slug`, …) | `scripts/import_public_ats_slugs.py --sources lastround` |
+| **LastRound DataHub** | ~9,935 GH/Lever/Ashby (`ats_vendor`, `board_slug`, …) CC BY 4.0 | `scripts/import_public_ats_slugs.py --sources lastround` |
 | **open-jobs contributed-slugs** | Community `ats,slug` lines (CC0) | `--sources openjobs_contributed` |
-| **open-jobs slugs.json** | Large multi-ATS map (opt-in; probe required) | `--sources openjobs_slugs_json` |
+| **open-jobs slugs.json** | ~64k multi-ATS map (opt-in; probe required) CC0 | `--sources openjobs_slugs_json` |
+| **kalil ats-scrapers CSVs** | MIT `ats-companies/*.csv` (many ATS) | `--sources kalil` |
+| **Feashliaa company JSON** | MIT Common-Crawl-derived slug arrays | `--sources feashliaa` |
 
-Paid Fantastic.jobs / RapidAPI is **not** on the default path (`--allow-paid`
-only after Yogesh approves spend). Always `--probe` before trusting new rows;
-429 → retry queue, never `tried_and_failed`. Ghost 404s are dropped, not
-blacklisted from directories.
+Scout cache + exact overlap: `data/ats_slug_imports/` (`INVENTORY.md`,
+`OVERLAP_SUMMARY.json`). Prefer `--cache-dir data/ats_slug_imports` for offline
+dry-runs. Paid Fantastic.jobs / RapidAPI is **not** on the default path
+(`--allow-paid` only after Yogesh approves spend). Always `--probe` before
+trusting new rows; 429 → retry queue, never `tried_and_failed`. Ghost 404s are
+dropped, not blacklisted from directories.
 
 **Speed implication:** importing ~10k slugs must **not** make daily Discover
 fetch every board. Split:
@@ -473,6 +477,32 @@ atomic registry writes; never use `JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE` for
 “speed.” Integration: import expands registry → HOT stays delta-fast → COLD
 realizes directory coverage → speed-ceiling work (parallel completion,
 PRE∥ATS, write chunking) applies to both tracks without blocking import.
+
+### Speed ceiling (Discover + Cleanup)
+
+Full plan: `docs/superpowers/plans/2026-08-25-discover-cleanup-speed-ceiling.md`.
+
+**Do not hang the box:** ThreadingHTTPServer + GIL (keep `/api/jobs` stamp+ETag
+only), short SQLite write windows, JobSpy `PER_CALL_TIMEOUT_S=90`, Built In
+**sequential** detail (`FETCH_DELAY_S≥1.2`, never parallel), Personio probe
+delay + HOT `--no-guess`, ATS JSON workers ≤16–20 (HTML/Personio lower), write
+Playwright semaphore ≤2, one cleanup flight idle-gated vs Discover.
+
+**HOT daily env (safe ceiling):**
+
+```bash
+export JOBHUNTER_ATS_FETCH_MODE=hot
+export JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1
+export SCRAPE_ATS_FETCH_WORKERS=16
+export WRITE_DISCOVERED_WORKERS=16
+# optional once wired: WRITE_DISCOVERED_STAMP_FIRST=1
+# never for speed: JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1
+```
+
+Dashboard must pass `--no-guess` when HOT (wiring gap until Task 1 in the plan).
+Snapshot `logs/ats_hot_allowlist.json` before expanding registry to ~10k.
+Cleanup: prefer idle queue (plan §4) over blocking `discovery.running` for long
+tag/backfill; auto-maintenance stays off unless explicitly enabled.
 
 ### Discovery — ATS board scrape (`scrape_ats.py`)
 
