@@ -35,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-DEFAULT_WRITE_WORKERS = 8
+DEFAULT_WRITE_WORKERS = 12
 MAX_WRITE_WORKERS = 16
 
 ROOT = Path(__file__).parent.parent

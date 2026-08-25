@@ -472,12 +472,22 @@ counts surface live in discovery status `progress.by_reason`.
 **Merge (phase-batch, default):** after PRE_ATS scrapes finish
 (and again after ATS), each source listing is `dedup_listings`'d in parallel,
 then **one** `write_discovered_jobs` call ingests all qualified files (single
-`jobs.json` lock). Mid-scrape per-source merge is opt-in via
+`jobs.json` / SQLite lock). Mid-scrape per-source merge is opt-in via
 `JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1` (jobs show up sooner in the UI; more
-lock contention). Post-scrape **completion pipeline** (also on startup when
-scrape already finished): `dedup_jobs` → bounded `backfill_missing_jds.py`
-→ reliable-only apply resolve → tag sweep (yoe/wm/clearance/salary from JD) →
-rule-based prune (no HTTP closed-posting). Orphan `listings/*.json` files are
+lock contention). **Source scrape parallelism:** within PRE_ATS (and within
+ATS) every enabled source runs in a `ThreadPoolExecutor` sized to the batch
+(`workers=len(batch)` — not artificially capped). ATS waits for PRE_ATS by
+default so `scrape_ats` can seed board slugs from today's aggregator listing
+URLs (same-run sibling roles). Opt-in overlap:
+`JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1` starts ATS alongside PRE_ATS,
+then runs a seed catch-up that extracts new slugs from today's PRE listings
+and fetches only those boards. **`write_discovered_jobs` workers:** default
+**12** (`WRITE_DISCOVERED_WORKERS`, max 16). Post-scrape **completion
+pipeline** (also on startup when scrape already finished): `dedup_jobs` →
+**`backfill_jd` ‖ `resolve`** (parallel by default; short SQLite write locks)
+→ tag sweep (yoe/wm/clearance/salary from JD) → rule-based prune (no HTTP
+closed-posting). Force serial completion with
+`JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1`. Orphan `listings/*.json` files are
 merged on startup if found.
 **Per-platform timeout is 1800s** (300s was killing Greenhouse/
 Ashby mid-fetch). Known slugs are fetched first; `--max-guesses` (default 80)

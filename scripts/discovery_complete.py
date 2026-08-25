@@ -3,6 +3,10 @@
 
 Shared by dashboard startup recovery and ``scripts/discovery_complete.py`` CLI.
 Checkpoint ``completion`` tracks which phases finished so reopen can resume safely.
+
+By default the dashboard runs ``backfill_jd`` and ``resolve`` concurrently after
+``dedup_jobs`` (short SQLite write locks). Set
+``JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1`` to force serial order.
 """
 from __future__ import annotations
 

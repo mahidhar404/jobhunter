@@ -3440,6 +3440,104 @@ def _discovery_incremental_merge_enabled() -> bool:
     return v in ("1", "true", "yes", "on")
 
 
+def _discovery_serial_completion_enabled() -> bool:
+    """Force serial completion phases (backfill then resolve). Default is parallel.
+
+    Set ``JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1`` to restore the old order
+    (backfill_jd → resolve → tag → prune) when diagnosing lock contention.
+    """
+    v = (os.environ.get("JOBHUNTER_DISCOVERY_SERIAL_COMPLETION") or "").strip().lower()
+    return v in ("1", "true", "yes", "on")
+
+
+def _discovery_parallel_ats_with_pre_enabled() -> bool:
+    """Opt-in: start ATS boards overlapping PRE_ATS scrapes.
+
+    Default keeps ATS after PRE_ATS so same-run slug seeding from aggregator
+    listing URLs works. When enabled, ATS starts alongside PRE_ATS; a post-batch
+    seed catch-up extracts new board slugs from today's PRE listings and fetches
+    only those newly discovered boards (see ``_ats_seed_catchup_from_pre``).
+    Set ``JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1``.
+    """
+    v = (os.environ.get("JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE") or "").strip().lower()
+    return v in ("1", "true", "yes", "on")
+
+
+def _ats_seed_catchup_from_pre(
+    today: str,
+    *,
+    ats_source_ids: list[str] | tuple[str, ...],
+    skip_urls_file: Path | None = None,
+) -> int:
+    """Extract new ATS board slugs from today's PRE_ATS listings and fetch them.
+
+    Used after ``JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE`` so same-run slug
+    seeding still lands (boards that only appeared in today's scout/feed URLs).
+    Returns the number of newly discovered slugs that were queued for fetch.
+    """
+    if not ats_source_ids:
+        return 0
+    try:
+        import scrape_ats as ats  # noqa: WPS433
+    except ImportError as e:
+        print(f"warn: ATS seed catch-up unavailable: {e}")
+        return 0
+
+    seed_paths: list[Path] = []
+    for sid in PRE_ATS_SOURCE_IDS:
+        try:
+            path = _source_listing_path(today, sid)
+        except ValueError:
+            continue
+        if path.is_file():
+            seed_paths.append(path)
+    if not seed_paths:
+        return 0
+
+    registry = ats.load_registry()
+    before = {
+        sid: set(registry.get(sid) or [])
+        for sid in ats_source_ids
+        if sid in ats.SLUG_PATTERNS
+    }
+    added = ats.extract_slugs(seed_paths, registry)
+    if not added:
+        return 0
+    ats.save_registry(registry)
+    print(
+        f"discovery ATS seed catch-up: {added} new slug(s) from "
+        f"{len(seed_paths)} PRE_ATS listing file(s)"
+    )
+
+    # Ensure scrapers honor skip-urls during catch-up fetches.
+    ats._SKIP_URL_KEYS = ats.load_skip_urls_file(skip_urls_file) if skip_urls_file else set()
+    ats._SKIPPED_KNOWN = 0
+
+    queued = 0
+    for sid in ats_source_ids:
+        if sid not in ats.SCRAPERS:
+            continue
+        new_slugs = [
+            slug for slug in (registry.get(sid) or [])
+            if slug not in before.get(sid, set())
+        ]
+        if not new_slugs:
+            continue
+        listing = _source_listing_path(today, sid)
+        seen = ats._seed_seen_from_out(listing)
+        tasks = [(sid, slug) for slug in new_slugs]
+        queued += len(tasks)
+        print(
+            f"discovery ATS seed catch-up: fetching {len(tasks)} new "
+            f"{sid} board(s) -> {listing.name}"
+        )
+        try:
+            ats.fetch_board_listings(tasks, seen, listing)
+        except Exception as e:
+            print(f"warn: ATS seed catch-up fetch failed for {sid}: {e}")
+    return queued
+
+
 def _dedup_listing_to_qualified(
     listing_path: Path, today: str, source_tag: str,
 ) -> Path | None:
@@ -4297,10 +4395,57 @@ def _run_discovery_completion_pipeline(
                 return False
 
         elif phase == "backfill_jd":
-            if not _run_completion_backfill_jd():
-                if _discovery_abort_requested():
+            # Overlap JD backfill with apply-URL resolve when both remain.
+            # Short SQLite write locks (ae10d56) make this safe; set
+            # JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1 to force serial order.
+            run_resolve_parallel = (
+                not _discovery_serial_completion_enabled()
+                and not completion.get("resolve")
+            )
+            if run_resolve_parallel:
+                print("completion: parallel backfill_jd + resolve")
+                _set_discovery_phase(
+                    "backfill_jd",
+                    label="Backfilling JDs + resolving apply links…",
+                )
+                bf_ok = False
+                resolve_err: Exception | None = None
+
+                def _bf_worker() -> None:
+                    nonlocal bf_ok
+                    bf_ok = _run_completion_backfill_jd()
+
+                def _resolve_worker() -> None:
+                    nonlocal resolve_err
+                    try:
+                        _set_discovery_phase("resolving")
+                        _run_discovery_apply_resolve()
+                    except Exception as e:  # pragma: no cover - logged below
+                        resolve_err = e
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    f_bf = pool.submit(_bf_worker)
+                    f_res = pool.submit(_resolve_worker)
+                    f_bf.result()
+                    f_res.result()
+                if resolve_err is not None:
+                    print(f"warn: parallel resolve failed: {resolve_err}")
+                # Resolve ran (success or soft-fail); mark done so resume
+                # does not re-run it when only backfill needs retry.
+                _mark_completion_phase_done("resolve")
+                completion = _checkpoint_completion()
+                _flush_discovery_checkpoint("completing")
+                if not bf_ok:
+                    if _discovery_abort_requested():
+                        _flush_discovery_checkpoint("incomplete")
+                        return False
                     _flush_discovery_checkpoint("incomplete")
                     return False
+            else:
+                if not _run_completion_backfill_jd():
+                    if _discovery_abort_requested():
+                        _flush_discovery_checkpoint("incomplete")
+                        return False
 
         elif phase == "resolve":
             _set_discovery_phase("resolving")
@@ -4503,6 +4648,60 @@ def _startup_discovery_recovery() -> None:
         _flush_discovery_checkpoint("incomplete")
 
 
+def _run_discovery_scrape_phases(
+    pre_ats_jobs: list,
+    ats_jobs: list,
+    *,
+    run_source_batch,
+    rebuild_skip_urls,
+    today: str,
+    skip_urls_file: Path | None,
+) -> None:
+    """Run PRE_ATS then ATS (default), or overlap when opt-in env is set.
+
+    Default order preserves same-run ATS slug seeding from aggregator URLs.
+    ``JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1`` overlaps phases and runs
+    ``_ats_seed_catchup_from_pre`` afterward so newly seen board slugs still
+    get fetched in this run.
+    """
+    parallel_ats = _discovery_parallel_ats_with_pre_enabled()
+    if parallel_ats and pre_ats_jobs and ats_jobs and not _discovery_abort_requested():
+        print(
+            "discovery: PARALLEL_ATS_WITH_PRE — ATS overlapping PRE_ATS "
+            f"({len(pre_ats_jobs)} pre + {len(ats_jobs)} ats); "
+            "seed catch-up after both finish"
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_pre = pool.submit(run_source_batch, pre_ats_jobs)
+            f_ats = pool.submit(
+                run_source_batch, ats_jobs, phase_label="ats",
+            )
+            f_pre.result()
+            rebuild_skip_urls()
+            f_ats.result()
+        if not _discovery_abort_requested():
+            _ats_seed_catchup_from_pre(
+                today,
+                ats_source_ids=[sid for sid, *_ in ats_jobs],
+                skip_urls_file=skip_urls_file,
+            )
+        return
+
+    if parallel_ats and (pre_ats_jobs or ats_jobs):
+        print(
+            "discovery: PARALLEL_ATS_WITH_PRE ignored "
+            "(need both PRE_ATS and ATS batches); using default order"
+        )
+    if pre_ats_jobs:
+        run_source_batch(pre_ats_jobs)
+        # After pre-ATS merge, refresh skip-urls so ATS scrapers see
+        # newly ingested apply URLs from scout/feeds.
+        rebuild_skip_urls()
+    if ats_jobs and not _discovery_abort_requested():
+        run_source_batch(ats_jobs, phase_label="ats")
+
+
+
 def run_scout_scrape_then_dedup() -> None:
     """Scraping, dedup/qualify filtering, the already-tracked-company check,
     and the jobs.json write are all pure mechanical work with no judgment
@@ -4523,11 +4722,16 @@ def run_scout_scrape_then_dedup() -> None:
     steps actually fails and needs a human-judgment fix.
 
     Each enabled catalog source runs as its own subprocess. Scrapes run in two
-    phases (PRE_ATS then ATS). After each phase, listings are deduped in
-    parallel and merged with **one** ``write_discovered_jobs`` call (phase-batch;
-    default). Mid-scrape per-source merge is opt-in via
+    phases (PRE_ATS then ATS by default — ATS waits so ``scrape_ats`` can seed
+    board slugs from today's aggregator listing URLs). Within each phase every
+    enabled source runs in a ThreadPool sized to the batch (fully parallel).
+    Opt-in ``JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1`` overlaps the phases
+    and runs a post-batch slug seed catch-up. After each phase, listings are
+    deduped in parallel and merged with **one** ``write_discovered_jobs`` call
+    (phase-batch; default). Mid-scrape per-source merge is opt-in via
     ``JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1`` (jobs appear sooner; more lock
-    contention). A final ``dedup_jobs`` pass runs if any writes landed.
+    contention). Completion runs ``backfill_jd`` ‖ ``resolve`` then tag → prune
+    (``JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1`` restores serial).
     Global abort still flushes completed/partial listing files before finish.
 
     Resume: if ``logs/discovery_checkpoint.json`` has leftover work for
@@ -4906,13 +5110,14 @@ def run_scout_scrape_then_dedup() -> None:
                 phase_tag=phase_tag,
             )
 
-        if pre_ats_jobs:
-            _run_source_batch(pre_ats_jobs)
-            # After pre-ATS merge, refresh skip-urls so ATS scrapers see
-            # newly ingested apply URLs from scout/feeds.
-            _rebuild_skip_urls()
-        if ats_jobs and not _discovery_abort_requested():
-            _run_source_batch(ats_jobs, phase_label="ats")
+        _run_discovery_scrape_phases(
+            pre_ats_jobs,
+            ats_jobs,
+            run_source_batch=_run_source_batch,
+            rebuild_skip_urls=_rebuild_skip_urls,
+            today=today,
+            skip_urls_file=skip_urls_file,
+        )
 
         # After all sources settle: still merge any leftover partial files
         # (global abort must not skip flushing completed/partial listings).
