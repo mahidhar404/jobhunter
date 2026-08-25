@@ -858,12 +858,17 @@ start_dashboard_server() {
   # (header × / last window close / Cmd+Q → /api/shutdown) is the primary
   # stop path; idle heartbeat stall does not shut the server down.
   /usr/bin/env JOBHUNTER_DASHBOARD_PORT="${DASHBOARD_PORT}" \
+    JOBS_STORE="${JOBS_STORE:-sqlite}" \
+    JOBHUNTER_ATS_FETCH_MODE="${JOBHUNTER_ATS_FETCH_MODE:-hot}" \
+    JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE="${JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE:-1}" \
+    SCRAPE_ATS_FETCH_WORKERS="${SCRAPE_ATS_FETCH_WORKERS:-16}" \
+    WRITE_DISCOVERED_WORKERS="${WRITE_DISCOVERED_WORKERS:-16}" \
     "${py_bin}" "$DASHBOARD_DIR/server.py" >> "$LOG_FILE" 2>&1 &
   SERVER_PID=$!
   STARTED_BY_US=1
   disown "$SERVER_PID" 2>/dev/null || true
   echo "$SERVER_PID" > "$PID_FILE"
-  echo "started dashboard server pid=$SERVER_PID on :${DASHBOARD_PORT}"
+  echo "started dashboard server pid=$SERVER_PID on :${DASHBOARD_PORT} (ATS_FETCH_MODE=${JOBHUNTER_ATS_FETCH_MODE:-hot})"
 
   local _
   for _ in $(seq 1 40); do

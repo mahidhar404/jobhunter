@@ -290,5 +290,18 @@ class LoadQualifiedListingsTests(unittest.TestCase):
             self.assertEqual(out[0]["company"], "Acme")
 
 
+class JobIdSafetyTests(unittest.TestCase):
+    def test_job_id_base_caps_pathological_titles(self):
+        long_title = "Consultant " + ("digital transformation genai " * 40)
+        jid = wdj.job_id_base("Wavestone", long_title)
+        self.assertLessEqual(len(jid), wdj.MAX_JOB_ID_LEN)
+        self.assertTrue(jid.startswith("wavestone-"))
+
+    def test_write_full_description_swallows_oserror(self):
+        with mock.patch.object(wdj.Path, "mkdir", side_effect=OSError(63, "File name too long")):
+            # Must not raise — merge batches survive one bad path.
+            wdj.write_full_description("x" * 300, "jd text")
+
+
 if __name__ == "__main__":
     unittest.main()

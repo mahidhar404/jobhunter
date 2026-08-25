@@ -2,6 +2,7 @@
 """Adaptive recency + ATS timeout wiring on the dashboard."""
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -22,7 +23,11 @@ def test_ats_timeout_raised() -> None:
 
 def test_ats_cmd_guess_after_fetch_budget() -> None:
     listing = Path("/tmp/fake-ats.json")
-    cmd = srv._ats_scrape_cmd(listing, "greenhouse", skip_urls_file=None)
+    with mock.patch.dict(os.environ, {
+        "JOBHUNTER_ATS_FETCH_MODE": "full",
+        "JOBHUNTER_ATS_NO_GUESS": "",
+    }, clear=False):
+        cmd = srv._ats_scrape_cmd(listing, "greenhouse", skip_urls_file=None)
     joined = " ".join(cmd)
     assert "scrape_ats.py" in joined
     assert "--guess-budget-s" in cmd
@@ -30,6 +35,25 @@ def test_ats_cmd_guess_after_fetch_budget() -> None:
     assert "--max-guesses" in cmd
     # Guessing is not the first phase; timeout lives in the dashboard wrapper.
     assert "--no-guess" not in cmd
+
+
+def test_ats_cmd_no_guess_when_hot() -> None:
+    listing = Path("/tmp/fake-ats.json")
+    with mock.patch.dict(os.environ, {"JOBHUNTER_ATS_FETCH_MODE": "hot"}, clear=False):
+        cmd = srv._ats_scrape_cmd(listing, "greenhouse", skip_urls_file=None)
+    assert "--no-guess" in cmd
+    assert "--max-guesses" not in cmd
+
+
+def test_ats_cmd_no_guess_env_override() -> None:
+    listing = Path("/tmp/fake-ats.json")
+    with mock.patch.dict(os.environ, {
+        "JOBHUNTER_ATS_FETCH_MODE": "full",
+        "JOBHUNTER_ATS_NO_GUESS": "1",
+    }, clear=False):
+        cmd = srv._ats_scrape_cmd(listing, "lever", skip_urls_file=None)
+    assert "--no-guess" in cmd
+    assert "--max-guesses" not in cmd
 
 
 def test_scout_cmd_hours_old() -> None:
@@ -76,6 +100,8 @@ def test_resolve_recency_widens_after_gap() -> None:
 if __name__ == "__main__":
     test_ats_timeout_raised()
     test_ats_cmd_guess_after_fetch_budget()
+    test_ats_cmd_no_guess_when_hot()
+    test_ats_cmd_no_guess_env_override()
     test_scout_cmd_hours_old()
     test_resolve_recency_floor_when_success_today()
     test_resolve_recency_widens_after_gap()

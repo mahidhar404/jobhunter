@@ -96,6 +96,49 @@ def test_batch_merge_skips_write_mark_when_write_fails() -> None:
         assert merged == []
 
 
+def test_batch_merge_partial_success_on_chunk_retry() -> None:
+    """One failed qualified file must not strand siblings in the same phase."""
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        listing_a = td_path / "a.json"
+        listing_b = td_path / "b.json"
+        listing_a.write_text(json.dumps([{"title": "A", "company": "Acme"}]))
+        listing_b.write_text(json.dumps([{"title": "B", "company": "Beta"}]))
+        qa = td_path / "qa.json"
+        qb = td_path / "qb.json"
+        qa.write_text(json.dumps([{"title": "A"}]))
+        qb.write_text(json.dumps([{"title": "B"}]))
+        skip = td_path / "skip.json"
+        skip.write_text("[]")
+
+        def fake_dedup(listing_path, today, source_tag):
+            return qa if source_tag == "indeed" else qb
+
+        def fake_write(qualified_files, skip_file, *, write_tag, timeout_s=None):
+            # Fail only when writing both together; succeed per-file.
+            if len(qualified_files) > 1:
+                return False
+            return True
+
+        with mock.patch.dict(os.environ, {"JOBHUNTER_MERGE_WRITE_CHUNK": "8"}):
+            with mock.patch.object(srv, "_dedup_listing_to_qualified", side_effect=fake_dedup):
+                with mock.patch.object(
+                    srv, "_write_discovered_qualified_files", side_effect=fake_write,
+                ):
+                    with mock.patch.object(srv, "_listing_file_nonempty", return_value=True):
+                        with mock.patch.object(
+                            srv, "_source_qualified_tag",
+                            side_effect=lambda sid: sid,
+                        ):
+                            merged = srv._batch_merge_listings(
+                                [("indeed", listing_a), ("linkedin", listing_b)],
+                                "2099-01-01",
+                                skip,
+                                phase_tag="ats",
+                            )
+        assert set(merged) == {listing_a, listing_b}
+
+
 def test_unmerged_nonempty_blocks_fully_complete() -> None:
     """Nonempty listing not in merged_paths → not fully complete (keep checkpoint)."""
     with tempfile.TemporaryDirectory() as td:
@@ -151,5 +194,6 @@ if __name__ == "__main__":
     test_discovery_incremental_merge_flag_defaults_off()
     test_batch_merge_parallel_dedup_single_write()
     test_batch_merge_skips_write_mark_when_write_fails()
+    test_batch_merge_partial_success_on_chunk_retry()
     test_unmerged_nonempty_blocks_fully_complete()
     print("ok: discovery phase-batch merge tests passed")

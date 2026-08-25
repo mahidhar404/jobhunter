@@ -133,12 +133,22 @@ def trim_description(full_text: str) -> str:
     return full_text[:cut] + " … [full text in resumes/<id>/jd_full.txt]"
 
 
+# macOS/APFS NAME_MAX is 255; leave headroom for ``-<n>`` suffixes and
+# ``jd_full.txt``. Unbounded title slugs previously crashed ingest with
+# ``OSError: [Errno 63] File name too long`` and stranded entire merge batches.
+MAX_JOB_ID_LEN = 180
+
+
 def write_full_description(job_id: str, full_text: str) -> None:
     if not isinstance(full_text, str):
         full_text = "" if full_text is None else str(full_text)
     job_dir = RESUMES_DIR / job_id
-    job_dir.mkdir(parents=True, exist_ok=True)
-    (job_dir / "jd_full.txt").write_text(full_text)
+    try:
+        job_dir.mkdir(parents=True, exist_ok=True)
+        (job_dir / "jd_full.txt").write_text(full_text)
+    except OSError as e:
+        # Never fail the whole merge batch on one pathological title/path.
+        log(f"warn: jd_full write failed for {job_id[:96]}: {e}")
 
 
 def slugify(text) -> str:
@@ -146,11 +156,23 @@ def slugify(text) -> str:
     return text or "job"
 
 
+def job_id_base(company, title) -> str:
+    """Stable ``company-title`` id capped for filesystem path safety."""
+    import hashlib
+
+    raw = f"{slugify(company)}-{slugify(title)}"
+    if len(raw) <= MAX_JOB_ID_LEN:
+        return raw
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
+    keep = MAX_JOB_ID_LEN - 1 - len(digest)
+    return f"{raw[:keep].rstrip('-')}-{digest}"
+
+
 def generated_job_id(
     item: dict, *, existing_ids: set[str], blocked_ids: set[str]
 ) -> str | None:
     """Choose a new id without bypassing a user-delete tombstone."""
-    base_id = f"{slugify(item.get('company'))}-{slugify(item.get('title'))}"
+    base_id = job_id_base(item.get("company"), item.get("title"))
     if base_id in blocked_ids:
         return None
     job_id = base_id
@@ -360,7 +382,7 @@ def _item_blocked_by_sets(
 ) -> bool:
     """True when URL keys or base id hit the user-delete blocklist."""
     company = item.get("company") or ""
-    base_id = f"{slugify(company)}-{slugify(item.get('title'))}"
+    base_id = job_id_base(company, item.get("title"))
     if base_id in blocked_ids:
         return True
     blocked_keys: set[str] = set()
@@ -400,7 +422,7 @@ def _prep_listing_for_ingest(
 
     if norm in skip_companies:
         return {"skip": "tracked", "item": item}
-    base_id = f"{slugify(company)}-{slugify(item.get('title'))}"
+    base_id = job_id_base(company, item.get("title"))
     if base_id in blocked_ids:
         return {"skip": "blocked", "item": item}
     blocked_keys: set[str] = set()

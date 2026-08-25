@@ -499,9 +499,19 @@ export WRITE_DISCOVERED_WORKERS=16
 # never for speed: JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1
 ```
 
-Dashboard must pass `--no-guess` when HOT (wiring gap until Task 1 in the plan).
-Snapshot `logs/ats_hot_allowlist.json` before expanding registry to ~10k.
-Cleanup: prefer idle queue (plan §4) over blocking `discovery.running` for long
+`dashboard/launch_dashboard.sh` defaults the above when unset (`FETCH_MODE=hot`,
+PRE∥ATS, workers=16, `JOBS_STORE=sqlite`). Override per shell for COLD
+(`JOBHUNTER_ATS_FETCH_MODE=full`). Dashboard Discover passes `--no-guess` when
+HOT (or when `JOBHUNTER_ATS_NO_GUESS=1`). Snapshot allowlist before expanding
+registry:
+
+```bash
+.venv/bin/python3 scripts/import_public_ats_slugs.py --snapshot-only
+```
+
+(Discover also auto-snapshots if HOT and the file is missing.) Master plan:
+`docs/superpowers/plans/2026-08-25-coverage-speed-master.md`. Cleanup: prefer
+idle queue (speed-ceiling §4) over blocking `discovery.running` for long
 tag/backfill; auto-maintenance stays off unless explicitly enabled.
 
 ### Discovery — ATS board scrape (`scrape_ats.py`)

@@ -318,6 +318,11 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Report only; no writes")
     parser.add_argument("--commit", action="store_true", help="Write ats_companies.json")
     parser.add_argument(
+        "--snapshot-only",
+        action="store_true",
+        help="Only write logs/ats_hot_allowlist.json from current registry (if missing), then exit",
+    )
+    parser.add_argument(
         "--allow-paid",
         action="store_true",
         help="Required to enable any paid RapidAPI path (none implemented yet)",
@@ -329,6 +334,17 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.snapshot_only:
+        registry = sa.load_registry()
+        if HOT_ALLOWLIST_FILE.exists():
+            log(f"HOT allowlist already present → {HOT_ALLOWLIST_FILE}")
+            return 0
+        snapshot_hot_allowlist(registry)
+        if not HOT_ALLOWLIST_FILE.exists():
+            raise SystemExit(f"failed to write {HOT_ALLOWLIST_FILE}")
+        log(f"snapshot-only done → {HOT_ALLOWLIST_FILE}")
+        return 0
+
     if args.include_paid_fantastic and not args.allow_paid:
         raise SystemExit(
             "Fantastic.jobs / RapidAPI is paid. Pass --allow-paid only after Yogesh "
@@ -338,7 +354,7 @@ def main() -> int:
         raise SystemExit("Paid Fantastic.jobs ingest not implemented yet (cost gate).")
 
     if not args.dry_run and not args.commit:
-        raise SystemExit("Pass --dry-run or --commit (refusing accidental no-op).")
+        raise SystemExit("Pass --dry-run, --commit, or --snapshot-only (refusing accidental no-op).")
 
     cache_dir = args.cache_dir
     if cache_dir is None and DEFAULT_CACHE_DIR.is_dir():

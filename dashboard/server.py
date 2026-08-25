@@ -3344,11 +3344,53 @@ def _scout_scrape_cmd(
     return cmd
 
 
+def _ats_fetch_mode() -> str:
+    """Mirror scrape_ats.ats_fetch_mode for dashboard command wiring."""
+    raw = (os.environ.get("JOBHUNTER_ATS_FETCH_MODE") or "full").strip().lower()
+    return "hot" if raw in ("hot", "delta", "allowlist") else "full"
+
+
+def _ats_no_guess_enabled() -> bool:
+    """HOT Discover skips slug guesses; or force via JOBHUNTER_ATS_NO_GUESS=1."""
+    if _ats_fetch_mode() == "hot":
+        return True
+    v = (os.environ.get("JOBHUNTER_ATS_NO_GUESS") or "").strip().lower()
+    return v in ("1", "true", "yes", "on")
+
+
+def _ensure_hot_allowlist_snapshot() -> None:
+    """If HOT mode and allowlist missing, snapshot current registry once."""
+    if _ats_fetch_mode() != "hot":
+        return
+    allow = ROOT / "logs" / "ats_hot_allowlist.json"
+    if allow.exists():
+        return
+    try:
+        scripts_dir = str(ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import import_public_ats_slugs as import_slugs  # type: ignore
+        import scrape_ats as sa  # type: ignore
+
+        import_slugs.snapshot_hot_allowlist(sa.load_registry())
+        print(f"discovery: wrote missing HOT allowlist → {allow}")
+    except Exception as e:
+        print(
+            f"warn: JOBHUNTER_ATS_FETCH_MODE=hot but {allow} missing "
+            f"and snapshot failed: {e}"
+        )
+
+
 def _ats_scrape_cmd(listing: Path, source_id: str, *, skip_urls_file: Path | None) -> list[str]:
     cmd = [PYTHON_BIN, "-u", str(ROOT / "scripts" / "scrape_ats.py"),
-           "--platforms", source_id, "--out", str(listing),
-           "--max-guesses", str(ATS_MAX_GUESSES),
-           "--guess-budget-s", str(ATS_GUESS_BUDGET_S)]
+           "--platforms", source_id, "--out", str(listing)]
+    if _ats_no_guess_enabled():
+        cmd.append("--no-guess")
+    else:
+        cmd.extend([
+            "--max-guesses", str(ATS_MAX_GUESSES),
+            "--guess-budget-s", str(ATS_GUESS_BUDGET_S),
+        ])
     if skip_urls_file is not None:
         cmd.extend(["--skip-urls", str(skip_urls_file)])
     return cmd
@@ -3646,6 +3688,9 @@ def _batch_merge_listings(
 
     Returns listing paths that are safe to mark merged (dedup ok; write ok when
     there was anything to ingest). Does not update ``merged_paths`` itself.
+
+    Writes are chunked so one pathological job / timeout cannot strand an
+    entire ATS phase (seen as ``Merge incomplete: N listing(s)``).
     """
     pending = [(sid, listing) for sid, listing in items if _listing_file_nonempty(listing)]
     if not pending:
@@ -3674,18 +3719,38 @@ def _batch_merge_listings(
 
     to_write = [q for _, q in qualified_ok if _listing_file_nonempty(q)]
     empty_only = [listing for listing, q in qualified_ok if not _listing_file_nonempty(q)]
-    if to_write:
-        print(
-            f"discovery merge [{phase_tag}]: single write_discovered "
-            f"({len(to_write)} qualified file(s))"
-        )
-        if not _write_discovered_qualified_files(
-            to_write, skip_file, write_tag=phase_tag,
-        ):
-            # Write failed — do not mark paths that still need ingest.
-            return list(empty_only)
+    if not to_write:
+        return list(empty_only)
 
-    return [listing for listing, _ in qualified_ok]
+    q_to_listing = {
+        q: listing for listing, q in qualified_ok if _listing_file_nonempty(q)
+    }
+    try:
+        chunk_n = int((os.environ.get("JOBHUNTER_MERGE_WRITE_CHUNK") or "4").strip() or "4")
+    except ValueError:
+        chunk_n = 4
+    chunk_n = max(1, min(16, chunk_n))
+    chunks = [to_write[i : i + chunk_n] for i in range(0, len(to_write), chunk_n)]
+    succeeded: list[Path] = list(empty_only)
+    for idx, chunk in enumerate(chunks):
+        tag = phase_tag if len(chunks) == 1 else f"{phase_tag}_w{idx}"
+        print(
+            f"discovery merge [{tag}]: write_discovered "
+            f"({len(chunk)} qualified file(s))"
+        )
+        if _write_discovered_qualified_files(chunk, skip_file, write_tag=tag):
+            for q in chunk:
+                succeeded.append(q_to_listing[q])
+            continue
+        # Chunk failed — retry one file at a time so good boards still merge.
+        print(f"warn: merge chunk [{tag}] failed — retrying per file")
+        for q in chunk:
+            one_tag = f"{tag}_{q.stem[-40:]}"
+            if _write_discovered_qualified_files([q], skip_file, write_tag=one_tag):
+                succeeded.append(q_to_listing[q])
+            else:
+                print(f"warn: merge write failed for {q.name}; leaving unmerged")
+    return succeeded
 
 
 def _listing_total_count(path: Path) -> int:
@@ -4741,6 +4806,7 @@ def run_scout_scrape_then_dedup() -> None:
     JDs are not re-fetched."""
     try:
         today = _today_local_iso()
+        _ensure_hot_allowlist_snapshot()
         enabled = _discovery_enabled_set()
         checkpoint = _load_discovery_checkpoint()
         if (
@@ -5142,10 +5208,31 @@ def run_scout_scrape_then_dedup() -> None:
         )
 
         if unmerged and not aborted:
-            _finish_discovery(
-                False,
-                f"Merge incomplete: {len(unmerged)} listing(s) not ingested",
+            # P0: do not strand listings after a single fat write failure —
+            # completion merge uses the same chunked path and can recover.
+            print(
+                f"warn: Merge incomplete after scrape "
+                f"({len(unmerged)} listing(s)) — retrying via completion merge"
             )
+            _run_discovery_completion_pipeline(
+                from_phase="merge",
+                skip_file=skip_file,
+                today=today,
+                merges_ok=merges_ok,
+            )
+            merged_paths = set(_discovery_checkpoint_meta.get("merged_paths") or ())
+            unmerged = _discovery_unmerged_nonempty_paths(
+                date=today,
+                merged_paths=merged_paths,
+                enabled_ids=enabled,
+            )
+            if unmerged:
+                _finish_discovery(
+                    False,
+                    f"Merge incomplete: {len(unmerged)} listing(s) not ingested",
+                )
+                return
+            _finish_discovery(True)
             return
 
         if aborted:
