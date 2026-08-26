@@ -23,6 +23,22 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import scrape_ats as sa  # noqa: E402
 
 
+class RegistryNormalizeTests(unittest.TestCase):
+    def test_normalize_registry_slugs_dedupes_case_insensitive(self):
+        reg = {
+            "ashby": ["Acme", "acme", "Beta"],
+            "lever": ["Foo", "foo"],
+            "tried_and_failed": {"ashby": ["Ghost", "ghost"]},
+        }
+        for ats in sa.SLUG_PATTERNS:
+            reg.setdefault(ats, [])
+            reg["tried_and_failed"].setdefault(ats, [])
+        out = sa.normalize_registry_slugs(reg)
+        self.assertEqual(out["ashby"], ["acme", "beta"])
+        self.assertEqual(out["lever"], ["foo"])
+        self.assertEqual(out["tried_and_failed"]["ashby"], ["ghost"])
+
+
 class SlugPatternTests(unittest.TestCase):
     def test_workable_skips_job_shortlinks(self):
         pat = sa.SLUG_PATTERNS["workable"]
@@ -50,7 +66,7 @@ class SlugPatternTests(unittest.TestCase):
             reg["tried_and_failed"] = {ats: [] for ats in sa.SLUG_PATTERNS}
             added = sa.extract_slugs([tmp], reg)
             self.assertGreaterEqual(added, 5)
-            self.assertIn("AbbVie", reg["smartrecruiters"])
+            self.assertIn("abbvie", reg["smartrecruiters"])
             self.assertIn("node", reg["workable"])
             self.assertIn("tensorlake", reg["rippling"])
             self.assertIn("cruisebound", reg["breezy"])
@@ -58,6 +74,50 @@ class SlugPatternTests(unittest.TestCase):
             self.assertIn("spokeo.na.teamtailor.com", reg["teamtailor"])
             self.assertIn("emedlabsllc", reg["jazzhr"])
             self.assertIn("cardfactory", reg["pinpoint"])
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+
+
+class HotTaskSelectionTests(unittest.TestCase):
+    def test_select_hot_tasks_allowlist_case_insensitive(self):
+        platforms = ["greenhouse", "lever"]
+        registry = {
+            "greenhouse": ["Acme", "OtherCo"],
+            "lever": ["Zoox"],
+        }
+        allow = {
+            "greenhouse": {"acme"},
+            "lever": {"zoox"},
+        }
+        pre_extract = {
+            "greenhouse": {"acme", "otherco"},
+            "lever": {"zoox"},
+        }
+        tasks = sa.select_hot_tasks(platforms, registry, allow, pre_extract)
+        self.assertEqual(set(tasks), {("greenhouse", "Acme"), ("lever", "Zoox")})
+
+    def test_select_hot_tasks_includes_newly_extracted_slugs(self):
+        platforms = ["ashby"]
+        registry = {"ashby": ["Known", "FreshSeed"]}
+        allow: dict[str, set[str]] = {"ashby": set()}
+        pre_extract = {"ashby": {"known"}}
+        tasks = sa.select_hot_tasks(platforms, registry, allow, pre_extract)
+        self.assertEqual(tasks, [("ashby", "FreshSeed")])
+
+    def test_extract_slugs_lowercases_and_dedupes_case(self):
+        listings = [
+            {"apply_url": "https://jobs.lever.co/Acme/abc"},
+            {"apply_url": "https://jobs.lever.co/acme/def"},
+        ]
+        tmp = ROOT / "listings" / "_test_hot_slug_case.json"
+        tmp.write_text(json.dumps(listings))
+        try:
+            reg = {ats: [] for ats in sa.SLUG_PATTERNS}
+            reg["tried_and_failed"] = {ats: [] for ats in sa.SLUG_PATTERNS}
+            added = sa.extract_slugs([tmp], reg)
+            self.assertEqual(added, 1)
+            self.assertEqual(reg["lever"], ["acme"])
         finally:
             if tmp.exists():
                 tmp.unlink()
@@ -523,13 +583,45 @@ class OrchestrationTests(unittest.TestCase):
         self.assertLess(fetch_i, guess_i)
 
     def test_fetch_workers_from_env(self):
-        self.assertEqual(sa.fetch_workers_from_env(), 10)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SCRAPE_ATS_FETCH_WORKERS", None)
+            self.assertEqual(sa.fetch_workers_from_env(), 10)
         with mock.patch.dict(os.environ, {"SCRAPE_ATS_FETCH_WORKERS": "16"}):
             self.assertEqual(sa.fetch_workers_from_env(), 16)
         with mock.patch.dict(os.environ, {"SCRAPE_ATS_FETCH_WORKERS": "999"}):
             self.assertEqual(sa.fetch_workers_from_env(), 32)
         with mock.patch.dict(os.environ, {"SCRAPE_ATS_FETCH_WORKERS": "bad"}):
             self.assertEqual(sa.fetch_workers_from_env(), 10)
+
+    def test_effective_fetch_workers_per_platform_class(self):
+        self.assertEqual(sa.effective_fetch_workers("json", 16), 16)
+        self.assertEqual(sa.effective_fetch_workers("json", 24), 16)
+        self.assertEqual(sa.effective_fetch_workers("html", 16), 6)
+        self.assertEqual(sa.effective_fetch_workers("html", 4), 4)
+        self.assertEqual(sa.effective_fetch_workers("personio", 16), 4)
+        self.assertEqual(sa.effective_fetch_workers("personio", 2), 2)
+        self.assertEqual(sa.effective_fetch_workers("workable", 16), 4)
+        self.assertEqual(sa.effective_fetch_workers("workable", 2), 2)
+
+    def test_group_fetch_tasks_by_worker_class(self):
+        tasks = [
+            ("greenhouse", "acme"),
+            ("bamboohr", "peer"),
+            ("personio", "tensor"),
+            ("jazzhr", "emed"),
+            ("workable", "node"),
+        ]
+        groups = sa._group_fetch_tasks(tasks)
+        self.assertEqual(groups["json"], [("greenhouse", "acme")])
+        self.assertEqual(groups["html"], [("bamboohr", "peer"), ("jazzhr", "emed")])
+        self.assertEqual(groups["personio"], [("personio", "tensor")])
+        self.assertEqual(groups["workable"], [("workable", "node")])
+
+    def test_ats_fetch_worker_class(self):
+        self.assertEqual(sa.ats_fetch_worker_class("greenhouse"), "json")
+        self.assertEqual(sa.ats_fetch_worker_class("bamboohr"), "html")
+        self.assertEqual(sa.ats_fetch_worker_class("personio"), "personio")
+        self.assertEqual(sa.ats_fetch_worker_class("workable"), "workable")
 
     def test_guess_deadline_stops_probes(self):
         tmp = ROOT / "listings" / "_test_guess_deadline.json"

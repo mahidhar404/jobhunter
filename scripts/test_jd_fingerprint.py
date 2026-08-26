@@ -323,6 +323,27 @@ class TestAppliedMergePromotion(unittest.TestCase):
         self.assertEqual(winner["id"], "discovered-row")
         self.assertEqual(loser["id"], "applied-row")
 
+    def test_pick_winner_prefers_fresher_over_longer_older_jd(self):
+        older = {
+            "id": "older",
+            "status": "discovered",
+            "job_description": "x" * 5000,
+            "date_posted": "2026-01-01",
+            "created_at": "2026-01-02",
+            "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
+        }
+        fresher = {
+            "id": "fresher",
+            "status": "discovered",
+            "job_description": "short intro",
+            "date_posted": "2026-08-20",
+            "created_at": "2026-08-21",
+            "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
+        }
+        winner, loser = pick_winner(older, fresher)
+        self.assertEqual(winner["id"], "fresher")
+        self.assertEqual(loser["id"], "older")
+
     def test_merge_applied_into_winner_promotes_loser_fields(self):
         winner = {
             "id": "winner",

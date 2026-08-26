@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -84,6 +84,7 @@ from jobs_list import (  # noqa: E402
 from jd_search import search_jobs_jd_tokens as _search_jobs_jd_tokens_impl  # noqa: E402
 from jobs_export import (  # noqa: E402
     build_jobs_export_pdf,
+    build_jobs_export_xlsx,
     filter_jobs_for_export,
 )
 from apply_urls import is_aggregator_url, normalize_url  # noqa: E402
@@ -124,14 +125,21 @@ from discovery_complete import (  # noqa: E402
     CHECKPOINT_VERSION,
     completion_all_done,
     default_completion,
+    discovery_backfill_jd_enabled,
     maintenance_needs_work,
     mark_phase_done,
     needs_completion,
     next_incomplete_phase,
     normalize_completion,
     scan_orphan_listings,
+    scout_missing_regions,
     scrape_work_remaining,
 )
+
+
+def _discovery_backfill_jd_enabled() -> bool:
+    """Server wrapper — default off; opt-in via JOBHUNTER_DISCOVERY_BACKFILL_JD=1."""
+    return discovery_backfill_jd_enabled()
 
 JOBS_FILE = ROOT / "jobs.json"
 # Same lock file scripts/jobs_lock.py uses - update_job.py and
@@ -241,6 +249,10 @@ SOURCE_DAYS_MAX = 10
 SOURCE_DAYS_DEFAULT = 7
 BUILTIN_SUPPORTED_DAYS = tuple(range(SOURCE_DAYS_MIN, SOURCE_DAYS_MAX + 1))
 BUILTIN_DEFAULT_DAYS = SOURCE_DAYS_DEFAULT
+# Incomplete checkpoints older than this are cleared on hydrate (not resumable).
+CHECKPOINT_MAX_AGE_DAYS = 7
+# Auto-abort when the same discovery phase shows no progress this long.
+DISCOVERY_HUNG_PHASE_S = 20 * 60
 PRUNE_SETTINGS_FILE = ROOT / "logs" / "prune_settings.json"
 PRUNE_REASON_CODES = (
     "management_track",
@@ -273,6 +285,9 @@ SCOUT_TIMEOUT_S = 1500  # raised alongside SEARCH_TERMS growing from 6 to 14 ter
 # slug-guessing ran first. Known slugs fetch first; guesses use leftover budget.
 ATS_SOURCE_TIMEOUT_S = 1800
 ATS_GUESS_BUDGET_S = 180
+# Post-merge dedup can run long on large SQLite stores; legacy 120s caused false incompletes.
+DEDUP_JOBS_TIMEOUT_S = 600
+DEDUP_LISTINGS_TIMEOUT_S = 180
 ATS_MAX_GUESSES = 80
 TAILOR_SCRIPT = ROOT / "scripts" / "tailor_resume.py"
 RESUMES_DIR = ROOT / "resumes"
@@ -636,12 +651,17 @@ def _empty_discovery_sources(enabled: set[str] | None = None) -> list[dict]:
 def _parse_enabled_sources(payload: dict | None) -> set[str] | None:
     """Return enabled source ids from a discover POST body, or None for all.
 
-    Accepts ``sources`` as a list of ids, or ``enabled_sources`` as a
-    ``{id: bool}`` map. Unknown ids are ignored. Empty selection is an error
-    at the handler (not here) — None means "caller omitted → default all".
+    Accepts ``sources`` as a list of ids, ``enabled_sources`` as a list or
+    ``{id: bool}`` map, or ``discover_sources`` as a ``{id: bool}`` map.
+    Unknown ids are ignored. Empty selection is an error at the handler (not
+    here) — None means "caller omitted → use persisted settings or default all".
     """
     if not isinstance(payload, dict):
         return None
+    if "discover_sources" in payload:
+        raw = payload.get("discover_sources")
+        if isinstance(raw, dict):
+            return {sid for sid in DISCOVERY_SOURCE_IDS if raw.get(sid, False)}
     if "enabled_sources" in payload:
         raw = payload.get("enabled_sources")
         if isinstance(raw, dict):
@@ -688,6 +708,8 @@ _discovery_state: dict = {
     "completion_subphase": None,
     # Prior crash/abort detail for resume banner (also persisted in checkpoint).
     "last_interruption": None,
+    # ISO timestamp when the current phase started (hung detection).
+    "phase_entered_at": None,
     # Standardized live stats for the dashboard status bar (see
     # ``_discovery_progress_defaults`` / ``_merge_discovery_progress``).
     "progress": {},
@@ -845,6 +867,8 @@ def is_session_running(session_key: str) -> bool:
         with _discovery_lock:
             if _discovery_state["running"]:
                 return True
+            # Stale agent turn keys must not block Discover after reopen.
+            return False
     return session_key in _running_session_keys()
 
 
@@ -994,6 +1018,46 @@ def _enrich_discovery_progress_from_sources_unlocked() -> None:
         prog["added"] = jobs_added
 
 
+def _discovery_logs_dir() -> Path:
+    return ROOT / "logs"
+
+
+def _latest_discovery_log(mode: str) -> Path | None:
+    """Best-effort newest log for a scrape/dedup mode (tests + stale-log guard)."""
+    logs = _discovery_logs_dir()
+    if not logs.is_dir():
+        return None
+    pattern = f"*{mode}*.log"
+    try:
+        candidates = sorted(
+            logs.glob(pattern),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return None
+    return candidates[0] if candidates else None
+
+
+def _enrich_discovery_progress_from_logs_unlocked() -> None:
+    """Fill dedup counters from disk logs only when memory has none yet."""
+    phase = _discovery_state.get("phase")
+    if phase != "dedup":
+        return
+    prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+    if int(prog.get("qualified") or 0) > 0 or int(prog.get("input_listings") or 0) > 0:
+        return
+    log_path = _latest_discovery_log("dedup")
+    if not log_path or not log_path.is_file():
+        return
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    for line in text.splitlines():
+        _parse_discovery_log_line(line, "dedup")
+
+
 def _enrich_discovery_progress_from_sources() -> None:
     with _discovery_lock:
         _enrich_discovery_progress_from_sources_unlocked()
@@ -1051,6 +1115,7 @@ def _set_discovery_phase(phase: str, error: str | None = None, *, label: str | N
         if error is not None:
             _discovery_state["error"] = error
         if prev != phase:
+            _discovery_state["phase_entered_at"] = now_iso()
             _reset_discovery_step_progress_unlocked()
             _enrich_discovery_progress_from_sources_unlocked()
 
@@ -1302,27 +1367,83 @@ def _today_local_iso() -> str:
     return datetime.now(timezone.utc).astimezone().date().isoformat()
 
 
-def _checkpoint_has_leftover(checkpoint: dict | None, enabled: set[str] | None = None) -> bool:
-    """True if checkpoint is an incomplete same-day run with work left."""
+def _discovery_run_date() -> str:
+    """Listing/checkpoint day for the active or resumable run."""
+    ck_date = _discovery_checkpoint_meta.get("date")
+    if isinstance(ck_date, str) and ck_date.strip():
+        return ck_date.strip()
+    ck = _load_discovery_checkpoint()
+    if ck and isinstance(ck.get("date"), str) and ck.get("date").strip():
+        return str(ck["date"]).strip()
+    return _today_local_iso()
+
+
+def _checkpoint_still_resumable(checkpoint: dict | None) -> bool:
+    """True when an incomplete checkpoint may be resumed (within age cap)."""
+    if not checkpoint or not isinstance(checkpoint, dict):
+        return False
+    if checkpoint.get("status") not in ("running", "incomplete", "completing"):
+        return False
+    ck_date = checkpoint.get("date")
+    if not isinstance(ck_date, str) or not ck_date.strip():
+        return False
+    try:
+        ck_day = (
+            datetime.fromisoformat(ck_date).date()
+            if "T" in ck_date
+            else date.fromisoformat(ck_date)
+        )
+    except ValueError:
+        return False
+    today = datetime.now(timezone.utc).astimezone().date()
+    age = (today - ck_day).days
+    return 0 <= age <= CHECKPOINT_MAX_AGE_DAYS
+
+
+def _checkpoint_scout_region_gaps(
+    checkpoint: dict | None,
+    enabled: set[str],
+    *,
+    regions: list[str] | None = None,
+) -> dict[str, list[str]]:
+    """Scout sources missing enabled regions (e.g. US after India-only run)."""
     if not checkpoint:
-        return False
-    if checkpoint.get("status") not in ("running", "incomplete"):
-        return False
-    if checkpoint.get("date") != _today_local_iso():
-        return False
+        return {}
+    region_list = list(regions) if regions is not None else enabled_discovery_regions()
     sources = checkpoint.get("sources") or {}
-    if not isinstance(sources, dict) or not sources:
-        return False
-    enabled = set(DISCOVERY_SOURCE_IDS) if enabled is None else set(enabled)
+    if not isinstance(sources, dict):
+        return {}
+    logs_dir = _discovery_logs_dir()
+    out: dict[str, list[str]] = {}
     for sid in enabled:
-        info = sources.get(sid) or {}
-        st = info.get("status") or "pending"
-        if st in _DISCOVERY_SOURCE_INCOMPLETE or st == "failed":
-            return True
-        # Enabled now but missing from prior run → leftover.
-        if sid not in sources:
-            return True
-    return False
+        if sid not in SCOUT_SOURCE_IDS:
+            continue
+        info = sources.get(sid)
+        if not isinstance(info, dict):
+            info = {}
+        missing = scout_missing_regions(
+            sid,
+            info,
+            region_list,
+            log_path=(logs_dir / f"scout_{sid}.log") if logs_dir else None,
+        )
+        if missing:
+            out[sid] = missing
+    return out
+
+
+def _checkpoint_has_leftover(checkpoint: dict | None, enabled: set[str] | None = None) -> bool:
+    """True if checkpoint has incomplete scrape work (incl. cross-day resume)."""
+    if not _checkpoint_still_resumable(checkpoint):
+        return False
+    enabled_set = set(DISCOVERY_SOURCE_IDS) if enabled is None else set(enabled)
+    regions = enabled_discovery_regions()
+    return scrape_work_remaining(
+        checkpoint,
+        enabled_set,
+        enabled_regions=regions,
+        logs_dir=_discovery_logs_dir(),
+    )
 
 
 def _reset_checkpoint_meta(
@@ -1594,8 +1715,7 @@ def _hydrate_discovery_resume_banner() -> None:
     checkpoint = _load_discovery_checkpoint()
     if not checkpoint:
         return
-    if checkpoint.get("date") != _today_local_iso():
-        # Stale day — drop so tomorrow starts clean.
+    if not _checkpoint_still_resumable(checkpoint):
         _clear_discovery_checkpoint()
         return
     if checkpoint.get("status") not in ("running", "incomplete"):
@@ -1715,6 +1835,7 @@ def _hydrate_discovery_resume_banner() -> None:
         merged_paths=set(checkpoint.get("merged_paths") or []),
         merges_ok=int(checkpoint.get("merges_ok") or 0),
         jobs_added=int(checkpoint.get("jobs_added") or 0),
+        completion=_load_checkpoint_completion(checkpoint),
     )
 
 
@@ -1805,6 +1926,7 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
     skips already-known URLs at scrape/write time).
     """
     enabled_ids = set(DISCOVERY_SOURCE_IDS) if enabled is None else (set(enabled) & set(DISCOVERY_SOURCE_IDS))
+    region_gaps: dict[str, list[str]] = {}
     if fresh:
         _clear_discovery_checkpoint()
         checkpoint = None
@@ -1818,6 +1940,8 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
             checkpoint and not scrape_leftover and _checkpoint_needs_completion(checkpoint)
         )
         resuming = scrape_leftover or completion_leftover
+        if resuming and checkpoint:
+            region_gaps = _checkpoint_scout_region_gaps(checkpoint, enabled_ids)
     with _discovery_lock:
         if _discovery_state["running"]:
             return False
@@ -1840,6 +1964,11 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
                 # completed ones keep their counts from the checkpoint.
                 for src in sources:
                     if not src.get("enabled"):
+                        continue
+                    sid = src.get("id") or ""
+                    if sid in region_gaps:
+                        src["status"] = "pending"
+                        src["detail"] = f"Region gap: {', '.join(region_gaps[sid])}"
                         continue
                     if src.get("status") in _DISCOVERY_SOURCE_INCOMPLETE or src.get("status") == "failed":
                         src["status"] = "pending"
@@ -1918,10 +2047,16 @@ def _finish_discovery(ok: bool, error: str | None = None) -> None:
     )
     jobs_added = int(_discovery_checkpoint_meta.get("jobs_added") or 0)
     with _discovery_lock:
+        last_phase = (
+            _discovery_state.get("phase")
+            or _discovery_state.get("completion_subphase")
+        )
         _discovery_state.update({
             "running": False,
             "phase": None,
             "phase_label": None,
+            "completion_subphase": None,
+            "phase_entered_at": None,
             "finished_at": finished,
             "last_finished_at": finished,
             "ok": ok,
@@ -1948,12 +2083,10 @@ def _finish_discovery(ok: bool, error: str | None = None) -> None:
         _reset_checkpoint_meta()
     else:
         if not aborted:
-            with _discovery_lock:
-                phase = _discovery_state.get("phase")
             _record_last_interruption(
                 kind="incomplete",
                 detail=error or "Discovery incomplete — will resume on reopen",
-                phase=phase,
+                phase=last_phase,
             )
         _flush_discovery_checkpoint("incomplete")
         with _discovery_lock:
@@ -1978,6 +2111,17 @@ def normalize_source_days(value, *, default: int = SOURCE_DAYS_DEFAULT) -> int:
     return days
 
 
+def normalize_default_days(value) -> int | None:
+    """Blanket recency for all filterable sources (None = adaptive)."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v in ("", "auto", "adaptive"):
+            return None
+    return normalize_source_days(value)
+
+
 def _clamp_source_days(value, *, default: int = SOURCE_DAYS_DEFAULT) -> int:
     """Load-time clamp for corrupt / legacy values (e.g. Built In's old 30)."""
     if value is None:
@@ -1998,6 +2142,9 @@ def normalize_source_days_map(raw, *, current: dict | None = None) -> dict:
         raise ValueError("source_days must be an object")
     for sid, val in raw.items():
         if sid not in RECENCY_SOURCE_IDS:
+            continue
+        if val is None:
+            out.pop(sid, None)
             continue
         out[sid] = normalize_source_days(val)
     return {sid: out[sid] for sid in RECENCY_SOURCE_IDS if sid in out}
@@ -2056,6 +2203,9 @@ def load_discovery_settings() -> dict:
         "discover_india": False,
         "last_successful_discover_at": None,
         "source_days": {},
+        "discover_sources": None,
+        "ats_fetch_mode": "hot",
+        "default_days": None,
     }
     with _discovery_settings_lock:
         try:
@@ -2069,23 +2219,83 @@ def load_discovery_settings() -> dict:
     last_ok = raw.get("last_successful_discover_at")
     if not isinstance(last_ok, str) or not last_ok.strip():
         last_ok = None
+    discover_sources_raw = raw.get("discover_sources")
+    if isinstance(discover_sources_raw, dict):
+        discover_sources = _normalize_discover_sources_map(discover_sources_raw)
+    else:
+        discover_sources = None
+    try:
+        default_days = normalize_default_days(raw.get("default_days"))
+    except ValueError:
+        default_days = None
     return {
         "builtin_days_since_updated": days,
         "discover_us": _coerce_bool(raw.get("discover_us"), True),
         "discover_india": _coerce_bool(raw.get("discover_india"), False),
         "last_successful_discover_at": last_ok,
         "source_days": source_days,
+        "discover_sources": discover_sources,
+        "ats_fetch_mode": _normalize_ats_fetch_mode(raw.get("ats_fetch_mode", "hot")),
+        "default_days": default_days,
     }
+
+
+def _default_discover_sources_map(*, enabled: bool = False) -> dict[str, bool]:
+    return {sid: enabled for sid in DISCOVERY_SOURCE_IDS}
+
+
+def _normalize_discover_sources_map(raw: dict) -> dict[str, bool]:
+    out = _default_discover_sources_map(enabled=False)
+    for sid in DISCOVERY_SOURCE_IDS:
+        if sid in raw:
+            out[sid] = _coerce_bool(raw[sid], False)
+    for sid in INDIA_ONLY_SOURCE_IDS:
+        if sid not in raw:
+            out[sid] = False
+    return out
+
+
+def _normalize_ats_fetch_mode(raw) -> str:
+    v = (str(raw or "hot")).strip().lower()
+    if v in ("hot", "delta", "allowlist"):
+        return "hot"
+    if v in ("full", "cold"):
+        return "full"
+    return "hot"
+
+
+def enabled_sources_from_settings() -> set[str]:
+    """Enabled catalog ids from persisted discover_sources (or all when unset)."""
+    s = load_discovery_settings()
+    ds = s.get("discover_sources")
+    if not isinstance(ds, dict):
+        return set(DISCOVERY_SOURCE_IDS)
+    enabled = {sid for sid, on in ds.items() if on and sid in DISCOVERY_SOURCE_IDS}
+    regions = enabled_discovery_regions()
+    if "india" not in regions:
+        enabled -= set(INDIA_ONLY_SOURCE_IDS)
+    return enabled if enabled else set(DISCOVERY_SOURCE_IDS)
+
+
+def _apply_dashboard_env_defaults() -> None:
+    """Sync persisted discovery settings into child-process env defaults."""
+    settings = load_discovery_settings()
+    os.environ["JOBHUNTER_ATS_FETCH_MODE"] = settings.get("ats_fetch_mode") or "hot"
 
 
 def save_discovery_settings(payload: dict) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("expected a JSON object")
     current = load_discovery_settings()
-    source_days = normalize_source_days_map(
-        payload.get("source_days") if "source_days" in payload else None,
-        current=current.get("source_days") or {},
-    )
+    if payload.get("clear_source_day_overrides"):
+        source_days: dict[str, int] = {}
+    elif payload.get("apply_default_days_to_all"):
+        source_days = {}
+    else:
+        source_days = normalize_source_days_map(
+            payload.get("source_days") if "source_days" in payload else None,
+            current=current.get("source_days") or {},
+        )
     if "builtin_days_since_updated" in payload:
         source_days["builtin"] = normalize_builtin_days_since_updated(
             payload.get("builtin_days_since_updated")
@@ -2106,12 +2316,37 @@ def save_discovery_settings(payload: dict) -> dict:
     if "last_successful_discover_at" in payload:
         raw_ok = payload.get("last_successful_discover_at")
         last_ok = raw_ok.strip() if isinstance(raw_ok, str) and raw_ok.strip() else None
+    discover_sources = current.get("discover_sources")
+    if "discover_sources" in payload:
+        raw_ds = payload.get("discover_sources")
+        if isinstance(raw_ds, dict):
+            merged = dict(discover_sources) if isinstance(discover_sources, dict) else _default_discover_sources_map(enabled=False)
+            for sid in DISCOVERY_SOURCE_IDS:
+                if sid in raw_ds:
+                    merged[sid] = _coerce_bool(raw_ds[sid], False)
+            discover_sources = _normalize_discover_sources_map(merged)
+            if not any(discover_sources.values()):
+                discover_sources["linkedin"] = True
+    ats_fetch_mode = (
+        _normalize_ats_fetch_mode(payload.get("ats_fetch_mode"))
+        if "ats_fetch_mode" in payload
+        else current.get("ats_fetch_mode", "hot")
+    )
+    default_days = current.get("default_days")
+    if "default_days" in payload:
+        try:
+            default_days = normalize_default_days(payload.get("default_days"))
+        except ValueError as e:
+            raise ValueError(str(e)) from None
     settings = {
         "builtin_days_since_updated": days,
         "discover_us": discover_us,
         "discover_india": discover_india,
         "last_successful_discover_at": last_ok,
         "source_days": source_days,
+        "discover_sources": discover_sources,
+        "ats_fetch_mode": ats_fetch_mode,
+        "default_days": default_days,
     }
     with _discovery_settings_lock:
         DISCOVERY_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -2120,6 +2355,7 @@ def save_discovery_settings(payload: dict) -> dict:
         )
         tmp.write_text(json.dumps(settings, indent=2) + "\n")
         tmp.replace(DISCOVERY_SETTINGS_FILE)
+    os.environ["JOBHUNTER_ATS_FETCH_MODE"] = ats_fetch_mode
     return settings
 
 
@@ -2154,6 +2390,7 @@ def _last_successful_discover_at() -> str | None:
 
 def resolve_discovery_recency(*, now: datetime | None = None) -> dict:
     """Adaptive lookback for this Discover pass (floor 7, cap 10, N+1)."""
+    settings = load_discovery_settings()
     last_s = _last_successful_discover_at()
     last_dt = parse_iso_datetime(last_s)
     jobs_gap = None
@@ -2161,18 +2398,29 @@ def resolve_discovery_recency(*, now: datetime | None = None) -> dict:
         jobs_gap = newest_job_age_days_from_file(JOBS_FILE, now=now)
     days = adaptive_recency_days(last_dt, now=now, jobs_gap_days=jobs_gap)
     days = max(SOURCE_DAYS_MIN, min(SOURCE_DAYS_MAX, int(days)))
-    pinned = load_discovery_settings().get("source_days") or {}
+    pinned = settings.get("source_days") or {}
+    blanket = settings.get("default_days")
     source_days: dict[str, int] = {}
     source_hours: dict[str, int] = {}
     for sid in RECENCY_SOURCE_IDS:
-        chosen = int(pinned[sid]) if sid in pinned else int(days)
+        if sid in pinned:
+            chosen = int(pinned[sid])
+        elif blanket is not None:
+            chosen = int(blanket)
+        else:
+            chosen = int(days)
         source_days[sid] = chosen
         source_hours[sid] = chosen * 24
     builtin = snap_builtin_days(source_days["builtin"])
+    if blanket is not None and not pinned:
+        hours_old = int(blanket) * 24
+    else:
+        hours_old = int(days) * 24
     return {
         "days": int(days),
+        "default_days": blanket,
         "builtin_days": int(builtin),
-        "hours_old": int(days) * 24,
+        "hours_old": hours_old,
         "source_days": source_days,
         "source_hours": source_hours,
         "last_successful_discover_at": last_s,
@@ -2201,8 +2449,10 @@ def enabled_discovery_regions() -> list[str]:
 
 
 def _discovery_status_in_memory() -> dict:
+    _maybe_abort_hung_discovery()
     with _discovery_lock:
         _enrich_discovery_progress_from_sources_unlocked()
+        _enrich_discovery_progress_from_logs_unlocked()
         state = dict(_discovery_state)
         state["sources"] = [dict(s) for s in (_discovery_state.get("sources") or [])]
         prog = dict(_discovery_state.get("progress") or _discovery_progress_defaults())
@@ -2233,7 +2483,11 @@ def _discovery_status_in_memory() -> dict:
 
 def discovery_status() -> dict:
     state = _discovery_status_in_memory()
-    state.update(load_discovery_settings())
+    settings = load_discovery_settings()
+    state.update(settings)
+    discover_sources = settings.get("discover_sources")
+    state["discover_sources_set"] = isinstance(discover_sources, dict)
+    state["ats_hot_mode"] = (settings.get("ats_fetch_mode") or "hot") == "hot"
     last_ok = _last_successful_discover_at()
     state["last_successful_discover_at"] = last_ok
     state["adaptive_recency_days"] = adaptive_recency_days(
@@ -2251,6 +2505,28 @@ def discovery_status() -> dict:
     state["maintenance_interval_s"] = _discovery_maintenance_interval_s()
     state["auto_maintenance_enabled"] = _discovery_auto_maintenance_enabled()
     return state
+
+
+def _maybe_abort_hung_discovery() -> None:
+    """Abort when the same phase has shown no progress beyond the hung threshold."""
+    with _discovery_lock:
+        if not _discovery_state.get("running"):
+            return
+        phase = _discovery_state.get("phase")
+        entered = _discovery_state.get("phase_entered_at")
+        if not phase or not entered or phase in ("aborting", None):
+            return
+    entered_dt = parse_iso_datetime(str(entered))
+    if not entered_dt:
+        return
+    elapsed = (datetime.now(timezone.utc) - entered_dt).total_seconds()
+    if elapsed < DISCOVERY_HUNG_PHASE_S:
+        return
+    print(
+        f"discovery: hung in phase {phase} for {elapsed:.0f}s "
+        f"(>{DISCOVERY_HUNG_PHASE_S}s) — requesting abort"
+    )
+    request_discovery_abort()
 
 
 def _kill_process_tree(proc: subprocess.Popen | None) -> None:
@@ -2771,7 +3047,7 @@ def request_ui_shutdown(client_id: str | None = None, *, force: bool = False) ->
     Removes this client (if given). Shuts down only when no live clients remain
     (or force=True). Other open tabs keep the stack alive.
     """
-    if not ui_lifecycle_enabled() and not force:
+    if not ui_lifecycle_enabled():
         return {"ok": True, "shutdown": False, "enabled": False, "reason": "lifecycle disabled"}, 200
     cid = (client_id or "").strip()
     with _ui_lock:
@@ -2869,9 +3145,21 @@ def request_ui_restart(client_id: str | None = None) -> tuple[dict, int]:
     server after exit *without* opening a new Chrome window (UI reloads in
     place). If no launcher is waiting, spawns `launch_dashboard.sh --restart`
     as a fallback. Forces cleanup even when other tabs are open.
+
+    Deferred while discovery is running — aborting mid-scrape is worse than
+    waiting for the current pass to finish.
     """
     global _restart_requested
     cid = (client_id or "").strip() or None
+    if _discovery_state.get("running"):
+        return {
+            "ok": False,
+            "restart": False,
+            "shutdown": False,
+            "deferred": True,
+            "error": "discovery is running — refresh deferred until discovery finishes",
+            "discovery": discovery_status(),
+        }, 409
     _restart_requested = True
     try:
         _write_restart_flag()
@@ -3331,6 +3619,7 @@ def _source_qualified_tag(source_id: str) -> str:
 def _scout_scrape_cmd(
     listing: Path, source_id: str, *, hours_old: int | None,
     skip_urls_file: Path | None = None,
+    regions: list[str] | None = None,
 ) -> list[str]:
     cmd = [PYTHON_BIN, "-u", str(SCOUT_SCRIPT),
            "--sites", source_id, "--out", str(listing)]
@@ -3338,6 +3627,8 @@ def _scout_scrape_cmd(
         cmd.extend(["--hours-old", str(int(hours_old))])
     if skip_urls_file is not None:
         cmd.extend(["--skip-urls", str(skip_urls_file)])
+    if regions:
+        cmd.extend(["--regions", ",".join(regions)])
     rpt = (os.environ.get("JOBHUNTER_SCOUT_RESULTS_PER_TERM") or "").strip()
     if rpt.isdigit():
         cmd.extend(["--results-per-term", rpt])
@@ -3346,8 +3637,10 @@ def _scout_scrape_cmd(
 
 def _ats_fetch_mode() -> str:
     """Mirror scrape_ats.ats_fetch_mode for dashboard command wiring."""
-    raw = (os.environ.get("JOBHUNTER_ATS_FETCH_MODE") or "full").strip().lower()
-    return "hot" if raw in ("hot", "delta", "allowlist") else "full"
+    raw = (os.environ.get("JOBHUNTER_ATS_FETCH_MODE") or "").strip()
+    if raw:
+        return _normalize_ats_fetch_mode(raw)
+    return _normalize_ats_fetch_mode(load_discovery_settings().get("ats_fetch_mode", "hot"))
 
 
 def _ats_no_guess_enabled() -> bool:
@@ -3592,7 +3885,7 @@ def _dedup_listing_to_qualified(
         [PYTHON_BIN, "-u", str(ROOT / "scripts" / "dedup_listings.py"),
          str(listing_path), "--out", str(qualified_file)],
         f"dedup_listings_{source_tag}.log",
-        120,
+        DEDUP_LISTINGS_TIMEOUT_S,
         track_key=f"{DISCOVERY_SESSION_KEY}:dedup:{source_tag}",
         allow_abort=True,
         protect_from_abort=True,
@@ -3656,6 +3949,13 @@ def _write_discovered_qualified_files(
         _discovery_checkpoint_meta["jobs_added"] = (
             int(_discovery_checkpoint_meta.get("jobs_added") or 0) + added
         )
+    with _discovery_lock:
+        still_collecting = any(
+            s.get("enabled") and s.get("status") == "collecting"
+            for s in (_discovery_state.get("sources") or [])
+        )
+    if still_collecting:
+        _set_discovery_phase("scout")
     return True
 
 
@@ -3768,6 +4068,7 @@ def _listing_total_count(path: Path) -> int:
 # re-runs (Indeed ReadTimeout, scout exit-2 soft-fail line, etc.).
 _SOFT_FAIL_LOG_RE = re.compile(
     r"(?i)(?:soft-fail:|timed out after|ReadTimeout|warn:\s*scrape failed|"
+    r"warn:\s*fetch_json failed|fetch_json failed|rate-limited/transient|"
     r"ConnectionError|ConnectTimeout|MaxRetryError)"
 )
 
@@ -4088,7 +4389,7 @@ def _run_cleanup_manual() -> None:
     try:
         checkpoint = _load_discovery_checkpoint()
         today = _today_local_iso()
-        if checkpoint and checkpoint.get("date") != today:
+        if checkpoint and not _checkpoint_still_resumable(checkpoint):
             checkpoint = None
         enabled = _prepare_checkpoint_meta_from_disk(checkpoint, today=today)
         merged_paths = set(_discovery_checkpoint_meta.get("merged_paths") or ())
@@ -4298,11 +4599,25 @@ def _backfill_clearance_us_person_once() -> None:
                     location=job.get("location"),
                     description=desc,
                     url=job.get("apply_url") or job.get("job_url"),
+                    job_type=job.get("job_type"),
                 )
-                prev = (job.get("clearance"), job.get("us_person"))
-                if prev != (tags["clearance"], tags["us_person"]):
+                prev = (
+                    job.get("clearance"),
+                    job.get("us_person"),
+                    job.get("staffing_agency"),
+                    job.get("c2c"),
+                )
+                new = (
+                    tags["clearance"],
+                    tags["us_person"],
+                    tags["staffing_agency"],
+                    tags["c2c"],
+                )
+                if prev != new:
                     job["clearance"] = tags["clearance"]
                     job["us_person"] = tags["us_person"]
+                    job["staffing_agency"] = tags["staffing_agency"]
+                    job["c2c"] = tags["c2c"]
                     job["updated_at"] = now_iso()
                     changed += 1
     if changed:
@@ -4391,6 +4706,7 @@ def _run_discovery_completion_pipeline(
     if merges_ok is None:
         merges_ok = int(_discovery_checkpoint_meta.get("merges_ok") or 0)
     completion = _checkpoint_completion()
+    overall_ok = True
     start_idx = 0
     if from_phase and from_phase in COMPLETION_PHASES:
         start_idx = COMPLETION_PHASES.index(from_phase)
@@ -4450,7 +4766,7 @@ def _run_discovery_completion_pipeline(
             exit_code, _ = _run_subprocess_step(
                 [PYTHON_BIN, "-u", str(ROOT / "scripts" / "dedup_jobs.py")],
                 "dedup_jobs.log",
-                120,
+                DEDUP_JOBS_TIMEOUT_S,
                 allow_abort=True,
                 protect_from_abort=True,
                 log_parse_mode="dedup_jobs",
@@ -4460,6 +4776,10 @@ def _run_discovery_completion_pipeline(
                 return False
 
         elif phase == "backfill_jd":
+            if not _discovery_backfill_jd_enabled():
+                _mark_completion_phase_done("backfill_jd")
+                completion = _checkpoint_completion()
+                continue
             # Overlap JD backfill with apply-URL resolve when both remain.
             # Short SQLite write locks (ae10d56) make this safe; set
             # JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1 to force serial order.
@@ -4474,6 +4794,7 @@ def _run_discovery_completion_pipeline(
                     label="Backfilling JDs + resolving apply links…",
                 )
                 bf_ok = False
+                resolve_result: dict | None = None
                 resolve_err: Exception | None = None
 
                 def _bf_worker() -> None:
@@ -4481,10 +4802,10 @@ def _run_discovery_completion_pipeline(
                     bf_ok = _run_completion_backfill_jd()
 
                 def _resolve_worker() -> None:
-                    nonlocal resolve_err
+                    nonlocal resolve_result, resolve_err
                     try:
                         _set_discovery_phase("resolving")
-                        _run_discovery_apply_resolve()
+                        resolve_result = _run_discovery_apply_resolve()
                     except Exception as e:  # pragma: no cover - logged below
                         resolve_err = e
 
@@ -4493,10 +4814,14 @@ def _run_discovery_completion_pipeline(
                     f_res = pool.submit(_resolve_worker)
                     f_bf.result()
                     f_res.result()
-                if resolve_err is not None:
-                    print(f"warn: parallel resolve failed: {resolve_err}")
-                # Resolve ran (success or soft-fail); mark done so resume
-                # does not re-run it when only backfill needs retry.
+                resolve_failed = resolve_err is not None or (
+                    isinstance(resolve_result, dict) and resolve_result.get("error")
+                )
+                if resolve_failed:
+                    if resolve_err is not None:
+                        print(f"warn: parallel resolve failed: {resolve_err}")
+                    _flush_discovery_checkpoint("incomplete")
+                    return False
                 _mark_completion_phase_done("resolve")
                 completion = _checkpoint_completion()
                 _flush_discovery_checkpoint("completing")
@@ -4504,13 +4829,20 @@ def _run_discovery_completion_pipeline(
                     if _discovery_abort_requested():
                         _flush_discovery_checkpoint("incomplete")
                         return False
+                    overall_ok = False
                     _flush_discovery_checkpoint("incomplete")
-                    return False
+                    completion = _checkpoint_completion()
+                    continue
             else:
-                if not _run_completion_backfill_jd():
+                bf_ok = _run_completion_backfill_jd()
+                if not bf_ok:
                     if _discovery_abort_requested():
                         _flush_discovery_checkpoint("incomplete")
                         return False
+                    overall_ok = False
+                    _flush_discovery_checkpoint("incomplete")
+                    completion = _checkpoint_completion()
+                    continue
 
         elif phase == "resolve":
             _set_discovery_phase("resolving")
@@ -4526,7 +4858,7 @@ def _run_discovery_completion_pipeline(
         completion = _checkpoint_completion()
         _flush_discovery_checkpoint("completing")
 
-    return completion_all_done(completion)
+    return overall_ok and completion_all_done(completion)
 
 
 def _discovery_actively_running() -> bool:
@@ -4618,7 +4950,7 @@ def _run_completion_recovery(*, trigger: str = "startup") -> bool:
     """Run completion pipeline when orphans or incomplete phases remain."""
     checkpoint = _load_discovery_checkpoint()
     today = _today_local_iso()
-    if checkpoint and checkpoint.get("date") != today:
+    if checkpoint and not _checkpoint_still_resumable(checkpoint):
         checkpoint = None
 
     enabled = _prepare_checkpoint_meta_from_disk(checkpoint, today=today)
@@ -4690,12 +5022,12 @@ def _startup_discovery_recovery() -> None:
     try:
         checkpoint = _load_discovery_checkpoint()
         today = _today_local_iso()
-        if checkpoint and checkpoint.get("date") != today:
+        if checkpoint and not _checkpoint_still_resumable(checkpoint):
             checkpoint = None
 
         enabled = _prepare_checkpoint_meta_from_disk(checkpoint, today=today)
 
-        if checkpoint and scrape_work_remaining(checkpoint, enabled):
+        if checkpoint and _checkpoint_has_leftover(checkpoint, enabled):
             print("startup recovery: auto-resuming discovery scrape…")
             with _discovery_lock:
                 _discovery_state["error"] = "Auto-resuming previous run…"
@@ -4805,13 +5137,13 @@ def run_scout_scrape_then_dedup() -> None:
     shared skip-urls file (jobs.json + blocked + prior listings) so known
     JDs are not re-fetched."""
     try:
-        today = _today_local_iso()
+        today = _discovery_run_date()
         _ensure_hot_allowlist_snapshot()
         enabled = _discovery_enabled_set()
         checkpoint = _load_discovery_checkpoint()
         if (
             checkpoint
-            and checkpoint.get("date") == today
+            and _checkpoint_still_resumable(checkpoint)
             and not _checkpoint_has_leftover(checkpoint, enabled)
             and _checkpoint_needs_completion(checkpoint)
         ):
@@ -4879,13 +5211,16 @@ def run_scout_scrape_then_dedup() -> None:
         # fetch (same-run slug discovery, not next-run).
         pre_ats_jobs: list[tuple[str, Path, list[str], int, str, str]] = []
         ats_jobs: list[tuple[str, Path, list[str], int, str, str]] = []
+        region_gaps = _checkpoint_scout_region_gaps(checkpoint, enabled, regions=regions) if checkpoint else {}
         for sid in SCOUT_SOURCE_IDS:
             if sid not in enabled or sid in skip_ids:
                 continue
             listing = _source_listing_path(today, sid)
+            scout_regions = region_gaps.get(sid) or regions
             cmd = _scout_scrape_cmd(
                 listing, sid, hours_old=recency["source_hours"][sid],
                 skip_urls_file=skip_urls_file,
+                regions=scout_regions,
             )
             pre_ats_jobs.append(
                 (sid, listing, cmd, SCOUT_TIMEOUT_S, f"scout_{sid}.log", "scout"))
@@ -5347,7 +5682,7 @@ def runtime_status() -> dict:
                 if detail:
                     running_jobs[-1]["activity_detail"] = detail[:120]
     disc = _discovery_status_in_memory()
-    discovery_running = disc.get("running") or (DISCOVERY_SESSION_KEY in running_keys)
+    discovery_running = bool(disc.get("running"))
     aj = None
     if running_jobs:
         aj = running_jobs[0]
@@ -5786,10 +6121,13 @@ def apply_list_tag_stamps_from_jd(out: dict, description: str) -> None:
         location=location,
         description=normalized_description,
         url=url,
+        job_type=out.get("job_type"),
     )
     # Full JD is chip source of truth (preview often drops ITAR / TS).
     out["clearance"] = bool(tags["clearance"])
     out["us_person"] = bool(tags["us_person"])
+    out["staffing_agency"] = bool(tags["staffing_agency"])
+    out["c2c"] = bool(tags["c2c"])
 
 
 def persist_job_description(job: dict, description: str) -> Path:
@@ -5971,12 +6309,32 @@ _load_discovery_last_run()
 _hydrate_discovery_resume_banner()
 
 
+_ORPHAN_STUCK_DETAIL_MARKER = (
+    "No running fill/tailor process — in-progress status was orphaned"
+)
+
+
+def _is_orphan_stuck_job(job: dict) -> bool:
+    """True when reconcile marked a local pipeline orphan (not agent-blocked)."""
+    if (job.get("status") or "") != "stuck":
+        return False
+    return _ORPHAN_STUCK_DETAIL_MARKER in str(job.get("status_detail") or "")
+
+
 def submit_job_answer(job_id: str, answer: str) -> bool:
     """Shared by the dashboard's own Send-answer button and the desktop
-    answer dialog (see _send_answer_dialog) - both need to log the
-    question/answer pair, flip status back to resuming, and kick off the
-    agent turn with the answer as its new message. Returns False if the
-    job doesn't exist."""
+    answer dialog (see _send_answer_dialog).
+
+    Normal stuck jobs resume the agent turn with the answer. Orphan stuck
+    jobs (no live fill/tailor proc after restart/crash) Retry → re-queue
+    ``run_tailor_then_fill`` from ``last_start_options``; Skip → Open.
+
+    Returns False if the job doesn't exist."""
+    answer_l = (answer or "").strip().lower()
+    retry_kwargs: dict | None = None
+    session_key: str | None = None
+    orphan_skip = False
+
     with _lock:
         with locked_jobs_for_write() as data:
             job = next((j for j in data["jobs"] if j["id"] == job_id), None)
@@ -5986,10 +6344,91 @@ def submit_job_answer(job_id: str, answer: str) -> bool:
                 {"question": job.get("question"), "answer": answer, "ts": now_iso()}
             )
             job["question"] = None
-            job["status"] = "resuming"
             job["updated_at"] = now_iso()
-            session_key = job["session_key"]
-    threading.Thread(target=run_agent_message, args=(session_key, answer), daemon=True).start()
+
+            if _is_orphan_stuck_job(job):
+                if answer_l in ("skip", "cancel"):
+                    job["status"] = "discovered"
+                    job["status_detail"] = "Open"
+                    orphan_skip = True
+                elif answer_l == "retry":
+                    opts = dict(job.get("last_start_options") or {})
+                    test_mode = bool(opts.get("test_mode", True))
+                    resume_only = bool(opts.get("resume_only", False))
+                    force_partyrock = bool(opts.get("force_partyrock", False))
+                    skip_partyrock = bool(opts.get("skip_partyrock", False))
+                    fill_options = dict(opts)
+
+                    job_dir = RESUMES_DIR / job_id
+                    tex_path = job_dir / "resume.tex"
+                    pdf_path = job_dir / "resume.pdf"
+                    if tex_path.is_file() and not pdf_path.is_file():
+                        force_partyrock = False
+                        skip_partyrock = False
+                        fill_options["compile_only"] = True
+
+                    prior_restore = _dummy_restore_status("discovered")
+                    fill_run_gen = _bump_job_fill_gen_locked(job)
+
+                    if fill_options.get("compile_only"):
+                        job["status"] = "tailoring"
+                        job["status_detail"] = (
+                            f"{_fill_mode_prefix(test_mode)} Orphan retry — "
+                            "compiling resume.tex (PartyRock skipped)."
+                        )
+                    elif skip_partyrock:
+                        job["status"] = "navigating"
+                        job["status_detail"] = (
+                            f"{_fill_mode_prefix(test_mode)} Orphan retry — "
+                            "PartyRock skipped; resuming pipeline."
+                        )
+                    else:
+                        job["status"] = "tailoring"
+                        job["status_detail"] = (
+                            "Orphan retry — generate resume only (no fill)."
+                            if resume_only
+                            else "Orphan retry — resuming tailor/fill pipeline."
+                        )
+
+                    retry_kwargs = {
+                        "test_mode": test_mode,
+                        "skip_partyrock": skip_partyrock,
+                        "force_partyrock": force_partyrock,
+                        "restore_status": prior_restore,
+                        "fill_options": fill_options,
+                        "fill_run_gen": fill_run_gen,
+                        "resume_only": resume_only,
+                    }
+                else:
+                    job["status"] = "resuming"
+                    session_key = job.get("session_key")
+            else:
+                job["status"] = "resuming"
+                session_key = job.get("session_key")
+
+    if orphan_skip:
+        return True
+    if retry_kwargs is not None:
+        clear_fill_activity(job_id)
+        append_fill_activity(
+            job_id,
+            event="start",
+            detail="Orphan retry — re-queued tailor/fill pipeline.",
+            persist=True,
+        )
+        threading.Thread(
+            target=run_tailor_then_fill,
+            args=(job_id,),
+            kwargs=retry_kwargs,
+            daemon=True,
+        ).start()
+        return True
+    if session_key:
+        threading.Thread(
+            target=run_agent_message,
+            args=(session_key, answer),
+            daemon=True,
+        ).start()
     return True
 
 
@@ -8415,6 +8854,9 @@ def _run_tailor_then_fill_body(
 ) -> None:
     fill_restore = _dummy_restore_status(restore_status or "discovered")
     resume_only = bool(resume_only) or _parse_resume_only(fill_options)
+    # Generate-resume-only always re-runs PartyRock even if a PDF exists.
+    if resume_only:
+        force_partyrock = True
     # Skip PartyRock when a resume is already on disk (upload or prior tailor),
     # or when Test Mode explicitly bypasses PartyRock — unless the dashboard
     # requested force_partyrock (Tailor + fill / regenerate / generate-only).
@@ -8602,6 +9044,84 @@ def _run_tailor_then_fill_body(
                     job["resume_path"] = str(resume_pdf.relative_to(ROOT))
                     sync_job_resume_on_disk(job)
                     job["updated_at"] = now_iso()
+    elif (
+        (fill_options or {}).get("compile_only")
+        and resume_tex.exists()
+        and not resume_pdf.exists()
+    ):
+        append_fill_activity(
+            job_id,
+            event="resume",
+            detail=(
+                "Orphan retry: resume.tex on disk — compiling to PDF "
+                "(PartyRock skipped)."
+            ),
+            persist=True,
+        )
+        pipeline_milestone(
+            job_id,
+            event="pdf",
+            detail="Orphan retry: compiling resume.tex (PartyRock skipped)…",
+            status="tailoring",
+            status_detail="Compiling resume.tex to PDF (PartyRock skipped)…",
+        )
+        if _pipeline_stop_if_aborted(job_id, "compile-only (before PDF compile)"):
+            return
+        compile_exit, compile_log = _run_subprocess_step(
+            [TECTONIC_BIN, str(resume_tex)],
+            f"tectonic_{job_id}.log", 120, track_key=session_key,
+            activity_job_id=job_id,
+        )
+        compile_ok = compile_exit == 0 and resume_pdf.exists()
+        _persist_compiled_resume_after_tectonic(
+            job_id,
+            resume_pdf=resume_pdf,
+            compile_ok=compile_ok,
+            compile_exit=compile_exit,
+            compile_log=compile_log,
+            resume_only=resume_only,
+        )
+        if not compile_ok:
+            if _pipeline_stop_if_aborted(job_id, "compile-only PDF failure"):
+                return
+            if not _job_fill_aborted(job_id):
+                log_name = Path(compile_log).name if compile_log else "tectonic.log"
+                _patch_job(
+                    job_id,
+                    status="stuck",
+                    status_detail=(
+                        f"resume.tex was produced but tectonic failed to compile it "
+                        f"(exit {compile_exit}, see {log_name})."
+                    ),
+                    question=(
+                        f"Could not compile {resume_tex}. Check the log, fix LaTeX, Retry."
+                    ),
+                )
+            return
+        if _pipeline_stop_if_aborted(job_id, "compile-only (before page-fit)"):
+            return
+        pipeline_milestone(
+            job_id,
+            event="pdf",
+            detail="Fitting resume within two pages…",
+            status_detail="Fitting resume within two pages…",
+        )
+        fit_exit, fit_log = _run_subprocess_step(
+            [PYTHON_BIN, "-u", str(ROOT / "scripts" / "fit_resume_pages.py"), str(resume_tex)],
+            f"fit_pages_{job_id}.log", 90, track_key=session_key,
+            activity_job_id=job_id,
+        )
+        if fit_exit != 0:
+            append_fill_activity(
+                job_id,
+                event="pdf",
+                detail=f"Page-fit best-effort exit={fit_exit} (continuing). See {fit_log.name}",
+            )
+            print(f"warn: fit_resume_pages.py exit={fit_exit} for {job_id} - see {fit_log}")
+        else:
+            append_fill_activity(
+                job_id, event="pdf", detail="Resume PDF ready (≤2 pages or best effort).",
+            )
     else:
         # Each run opens its own PartyRock CDP tab (partyrock_tabs.py); parallel
         # tailor across jobs is allowed. The tab closes after resume collection.
@@ -9930,6 +10450,7 @@ class Handler(BaseHTTPRequestHandler):
         "resume-latex": ("_handle_resume_latex_save", True),
         "start": ("_handle_start", True),
         "resolve-apply": ("_handle_resolve_apply", True),
+        "fetch-jd": ("_handle_fetch_jd", True),
     }
 
     # ---------------------------------------------------------------- GET
@@ -10199,6 +10720,11 @@ class Handler(BaseHTTPRequestHandler):
             if self._reject_if_origin_blocked():
                 return
             self._handle_jobs_export_pdf(payload)
+            return
+        if parts == ["api", "jobs", "export", "xlsx"]:
+            if self._reject_if_origin_blocked():
+                return
+            self._handle_jobs_export_xlsx(payload)
             return
         if parts == ["api", "prune"]:
             self._handle_prune(payload)
@@ -10712,6 +11238,67 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send_json(out)
 
+    def _handle_fetch_jd(self, job_id, payload=None):
+        """Fetch full JD from apply URL (API/HTML extract; never submit, never CAPTCHA)."""
+        payload = payload or {}
+        force = bool(payload.get("force"))
+        try:
+            import backfill_missing_jds as bfm
+        except ImportError as e:
+            self._send_json({"error": f"fetch unavailable: {e}"}, 500)
+            return
+        with _lock:
+            data = read_jobs()
+            job = Handler._job(self, data, job_id)
+            if job is None:
+                self._send_json({"error": "not found"}, 404)
+                return
+            snap = dict(job)
+        fetch_timeout_s = 85
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(bfm.fetch_jd_for_job_record, snap, force=force)
+            try:
+                out = future.result(timeout=fetch_timeout_s)
+            except concurrent.futures.TimeoutError:
+                self._send_json(
+                    {
+                        "ok": False,
+                        "reason": "timeout",
+                        "message": (
+                            "Fetch JD timed out — try again or paste the JD manually."
+                        ),
+                    },
+                    504,
+                )
+                return
+        if out.get("skipped"):
+            self._send_json({**out, "job": slim_job_for_list(snap)})
+            return
+        if not out.get("ok"):
+            reason = str(out.get("reason") or "")
+            code = 404 if reason == "missing job id" else 400
+            self._send_json(out, code)
+            return
+        text = (out.get("text") or "").strip()
+        with self._locked_job(job_id) as (_data, job):
+            if job is None:
+                self._send_json({"error": "not found"}, 404)
+                return
+            bfm.write_full_description(job_id, text)
+            bfm.apply_jd_fields(job, text)
+            job["updated_at"] = now_iso()
+            response_job = slim_job_for_list(job)
+            cleaned = sanitize_job_description_for_display(text)
+        _invalidate_jobs_list_cache()
+        self._send_json({
+            "ok": True,
+            "method": out.get("method"),
+            "chars": out.get("chars"),
+            "job_description": cleaned,
+            "source": "jd_full.txt",
+            "job": response_job,
+        })
+
     def _handle_apply_url_edit(self, job_id, payload):
         try:
             apply_url = _validated_apply_url((payload or {}).get("apply_url"))
@@ -11113,13 +11700,14 @@ class Handler(BaseHTTPRequestHandler):
         # file-locked across processes now, see scripts/jobs_lock.py).
         payload = payload if isinstance(payload, dict) else {}
         parsed = _parse_enabled_sources(payload)
-        enabled = set(DISCOVERY_SOURCE_IDS) if parsed is None else parsed
-        # Persist any region toggles / Built In days included in the POST so a
-        # discovery kicked off from the popover uses the just-picked regions.
+        enabled = enabled_sources_from_settings() if parsed is None else parsed
+        # Persist any region toggles / Built In days / source toggles in POST.
         settings_patch = {
             k: payload[k]
-            for k in ("builtin_days_since_updated", "discover_us", "discover_india",
-                      "source_days")
+            for k in (
+                "builtin_days_since_updated", "discover_us", "discover_india",
+                "source_days", "discover_sources", "ats_fetch_mode",
+            )
             if k in payload
         }
         if settings_patch:
@@ -11286,15 +11874,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send_json({"ok": True, **settings})
 
-    def _handle_jobs_export_pdf(self, payload):
-        """POST /api/jobs/export/pdf — filtered job listing as PDF."""
-        filters = payload if isinstance(payload, dict) else {}
-        try:
-            data = read_jobs()
-            job_list = list(data.get("jobs") or [])
-        except Exception as e:
-            self._send_json({"error": f"read jobs failed: {e}"}, 500)
-            return
+    def _jobs_export_context(self):
+        """Shared JD loader + region config for filtered exports."""
 
         def _jd_text(job: dict) -> str:
             raw, _src = load_raw_job_description(job)
@@ -11306,6 +11887,17 @@ class Handler(BaseHTTPRequestHandler):
             return search_jobs_jd_tokens(tokens, jobs=jobs)
 
         regions = tuple(enabled_discovery_regions())
+        return _jd_text, _search_tokens, regions
+
+    def _matched_jobs_for_export(self, payload):
+        filters = payload if isinstance(payload, dict) else {}
+        try:
+            data = read_jobs()
+            job_list = list(data.get("jobs") or [])
+        except Exception as e:
+            self._send_json({"error": f"read jobs failed: {e}"}, 500)
+            return None
+        _jd_text, _search_tokens, regions = self._jobs_export_context()
         matched = filter_jobs_for_export(
             job_list,
             filters,
@@ -11314,6 +11906,15 @@ class Handler(BaseHTTPRequestHandler):
             search_jd_tokens=_search_tokens,
             is_aggregator=is_aggregator_url,
         )
+        return _jd_text, matched
+
+    def _handle_jobs_export_pdf(self, payload):
+        """POST /api/jobs/export/pdf — filtered job listing as PDF."""
+        ctx = self._matched_jobs_for_export(payload)
+        if not ctx:
+            return
+        _jd_text, matched = ctx
+        filters = payload if isinstance(payload, dict) else {}
         try:
             pdf_bytes = build_jobs_export_pdf(
                 matched,
@@ -11334,6 +11935,37 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Export-Count", str(len(matched)))
         self.end_headers()
         self.wfile.write(pdf_bytes)
+
+    def _handle_jobs_export_xlsx(self, payload):
+        """POST /api/jobs/export/xlsx — filtered job listing as Excel."""
+        ctx = self._matched_jobs_for_export(payload)
+        if not ctx:
+            return
+        _jd_text, matched = ctx
+        filters = payload if isinstance(payload, dict) else {}
+        try:
+            xlsx_bytes = build_jobs_export_xlsx(
+                matched,
+                filters=filters,
+                jd_loader=_jd_text,
+                is_aggregator=is_aggregator_url,
+            )
+        except Exception as e:
+            self._send_json({"error": f"xlsx build failed: {e}"}, 500)
+            return
+
+        stamp = datetime.now().strftime("%Y-%m-%d-%H%M")
+        filename = f"job-hunter-export-{stamp}.xlsx"
+        self.send_response(200)
+        self.send_header(
+            "Content-Type",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        self.send_header("Content-Length", str(len(xlsx_bytes)))
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("X-Export-Count", str(len(matched)))
+        self.end_headers()
+        self.wfile.write(xlsx_bytes)
 
     def _handle_empty_deleted(self):
         """Hard-purge status=deleted jobs; keep URL tombstones for dedup.
@@ -11490,6 +12122,12 @@ class Handler(BaseHTTPRequestHandler):
                         f"({pr_mode}): {pr_url}"
                     )
             fill_run_gen = _bump_job_fill_gen_locked(job)
+            job["last_start_options"] = {
+                "test_mode": test_mode,
+                "skip_partyrock": skip_partyrock,
+                "force_partyrock": force_partyrock,
+                "resume_only": resume_only,
+            }
             job["updated_at"] = now_iso()
             _append_timeline_locked(
                 job,
@@ -11655,7 +12293,11 @@ def _backfill_missing_jds_loop() -> None:
     First run (no marker): full pass via ``backfill_missing_jds.py``.
     After marker: continuous low-priority ``--force --limit N`` batches so
     new incomplete JDs still get filled without hanging the machine.
+
+    Default off — use per-job Fetch JD or set JOBHUNTER_DISCOVERY_BACKFILL_JD=1.
     """
+    if not _discovery_backfill_jd_enabled():
+        return
     _wait_jobs_list_boot()
     script = ROOT / "scripts" / "backfill_missing_jds.py"
     if not script.is_file():
@@ -12525,6 +13167,7 @@ def _prewarm_jobs_list_cache() -> None:
 
 def main():
     global _http_server
+    _apply_dashboard_env_defaults()
     # Do NOT start OpenClaw/PartyRock CDP or Chrome-for-Testing here —
     # only dashboard UI Chrome is opened by launch_dashboard.sh. PartyRock
     # CDP starts on demand via _ensure_openclaw_managed_browser() when a

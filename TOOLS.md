@@ -59,7 +59,11 @@ Measured on CfT 149: `--disable-infobars` reclaims the full 56px banner; **`--te
 
 **Quit dialogs:** clean quit (shell exit 0) and Dock Cmd+Q (shell killed by signal) are silent. Only real non-zero launcher failures show an alert — the applet must not pop “exited with status 0”. Launcher is single-instance (`logs/dashboard_launcher.lockdir`); double-click / `--restart` while already running exits 0 without tearing down Chrome — it **focuses** the existing UI via System Events (PID). Dock click while the applet is running hits AppleScript `on reopen` → `launch_dashboard.sh --focus-ui`. Never use `tell application "Google Chrome for Testing" to activate` for focus (Launch Services blank windows); see `ats_notes/DASHBOARD_DOCK_ICON.md`.
 
-**Quit / header X / last window close → stack stops:** `/api/shutdown` kills tracked discovery/fill/agent process groups, then JH-associated browsers (Chrome-for-Testing form-fill, `partyrock_chrome_profile`, OpenClaw PartyRock CDP at `~/.openclaw/browser/openclaw/user-data` / `:18800`). Server exits; launcher also kills those plus the dashboard UI window (`dashboard_ui_profile` / legacy `dashboard_chrome_profile` / `--app=:8787`), then the Dock applet exits. Daily Chrome is never touched. **Idle heartbeat stall does not quit** — heartbeats only track connected tabs; explicit Quit / window close / Cmd+Q / `/api/shutdown` still stop the stack.
+**Quit / header X / last window close:** when `JOB_HUNTER_UI_LIFECYCLE=1` (default without a dashboard password), `/api/shutdown` stops the server and the launcher tears down JH browsers. When a password is configured for Tailscale/phone (or `JOB_HUNTER_UI_LIFECYCLE=0`), **closing the UI does not stop the server** — phone access stays up; HxH click only opens/focuses the window and exits. Stop the headless server with LaunchAgent unload / kill the `server.py` pid if needed.
+
+**Auth readiness:** with password auth ON, unauthenticated `GET /` is `login.html` (no `ops-shell`). The launcher treats login **or** ops-shell as “server up” so it does not kill a healthy `:8787` and hang with a Dock icon and no window.
+
+**AppleScript detach:** HxH/`do shell script` (and some IDE shells) SIGTERM the launcher process group when the script exits. `nohup` is not enough (only ignores SIGHUP). `launch_dashboard.sh` therefore spawns `server.py` with `subprocess.Popen(..., start_new_session=True)` so phone/Tailscale access survives after the Desktop applet opens the UI and returns.
 
 **Refresh (↻) → `/api/restart`:** server relaunch; **keeps the dashboard UI window**, the OpenClaw PartyRock CDP browser (never counted/killed as fill CfT — CHR3-003), and (CHR2-003 / CHR3-001/002) any live fill CfT CAPTCHA/Ready hold **plus** the fill/agent process groups waiting on that hold. `serve_forever` finally honors `preserve_fill_cft`. Legacy `partyrock_chrome_profile` leftovers are still cleared. UI reloads in place (does not `window.close()` / does not spawn a second app window).
 
@@ -451,6 +455,7 @@ board-fetch). Free defaults:
 
 | Source | What | Script |
 |--------|------|--------|
+| **Slugscout (desktop P0)** | Pre-verified live boards (`ats_slugs_AI_ML_DS_USA.csv`, `ats_slugs_all_live_boards.csv`) | `--sources slugscout_ai` / `slugscout_live` |
 | **LastRound DataHub** | ~9,935 GH/Lever/Ashby (`ats_vendor`, `board_slug`, …) CC BY 4.0 | `scripts/import_public_ats_slugs.py --sources lastround` |
 | **open-jobs contributed-slugs** | Community `ats,slug` lines (CC0) | `--sources openjobs_contributed` |
 | **open-jobs slugs.json** | ~64k multi-ATS map (opt-in; probe required) CC0 | `--sources openjobs_slugs_json` |
@@ -458,18 +463,21 @@ board-fetch). Free defaults:
 | **Feashliaa company JSON** | MIT Common-Crawl-derived slug arrays | `--sources feashliaa` |
 
 Scout cache + exact overlap: `data/ats_slug_imports/` (`INVENTORY.md`,
-`OVERLAP_SUMMARY.json`). Prefer `--cache-dir data/ats_slug_imports` for offline
-dry-runs. Paid Fantastic.jobs / RapidAPI is **not** on the default path
-(`--allow-paid` only after Yogesh approves spend). Always `--probe` before
-trusting new rows; 429 → retry queue, never `tried_and_failed`. Ghost 404s are
-dropped, not blacklisted from directories.
+`OVERLAP_SUMMARY.json`; slugscout CSVs under `slugscout/`). Prefer
+`--cache-dir data/ats_slug_imports` for offline dry-runs. Paid Fantastic.jobs
+/ RapidAPI is **out of scope** (`--allow-paid` only after Yogesh approves spend).
+Always `--probe` before trusting new rows (slugscout pre-verified → probe skipped);
+429 → retry queue, never `tried_and_failed`. Ghost 404s are dropped, not
+blacklisted from directories.
+
+**Coverage metric:** boards **fetched** + **Open jobs** — not registry size alone.
 
 **Speed implication:** importing ~10k slugs must **not** make daily Discover
 fetch every board. Split:
 
 | Track | Cadence | ATS fetch set |
 |-------|---------|----------------|
-| **HOT** | Daily Discover | `logs/ats_hot_allowlist.json` (pre-import baseline) ∪ URL seeds from PRE_ATS ∪ same-run catch-up; `--no-guess`; stamp-first merge |
+| **HOT** | Daily Discover | `logs/ats_hot_allowlist.json` (~1552 baseline; **never re-snapshot** after expand) ∪ URL seeds ∪ catch-up; `--no-guess`; stamp-first merge |
 | **COLD** | Nightly / continuous | Full `ats_companies.json` board fetch + relevance filter; drain probe queue; resolve backlog |
 
 Shared state: SQLite WAL (`data/jobs.db`); rebuild skip-urls after HOT merges;
@@ -491,28 +499,52 @@ Playwright semaphore ≤2, one cleanup flight idle-gated vs Discover.
 **HOT daily env (safe ceiling):**
 
 ```bash
+# HOT daily (via launcher — defaults below when unset)
+./dashboard/launch_dashboard.sh
+
 export JOBHUNTER_ATS_FETCH_MODE=hot
 export JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1
 export SCRAPE_ATS_FETCH_WORKERS=16
 export WRITE_DISCOVERED_WORKERS=16
-# optional once wired: WRITE_DISCOVERED_STAMP_FIRST=1
+export WRITE_DISCOVERED_STAMP_FIRST=1
 # never for speed: JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1
 ```
 
-`dashboard/launch_dashboard.sh` defaults the above when unset (`FETCH_MODE=hot`,
-PRE∥ATS, workers=16, `JOBS_STORE=sqlite`). Override per shell for COLD
+`launch_dashboard.sh` sets the above when unset (`FETCH_MODE=hot`, PRE∥ATS,
+workers=16, stamp-first=1, `JOBS_STORE=sqlite`). Override per shell for COLD
 (`JOBHUNTER_ATS_FETCH_MODE=full`). Dashboard Discover passes `--no-guess` when
-HOT (or when `JOBHUNTER_ATS_NO_GUESS=1`). Snapshot allowlist before expanding
-registry:
+HOT (or when `JOBHUNTER_ATS_NO_GUESS=1`). Snapshot allowlist **once** before
+expanding registry (Discover auto-snapshots if HOT and file missing; never
+re-snapshot after expand):
 
 ```bash
 .venv/bin/python3 scripts/import_public_ats_slugs.py --snapshot-only
 ```
 
-(Discover also auto-snapshots if HOT and the file is missing.) Master plan:
-`docs/superpowers/plans/2026-08-25-coverage-speed-master.md`. Cleanup: prefer
-idle queue (speed-ceiling §4) over blocking `discovery.running` for long
-tag/backfill; auto-maintenance stays off unless explicitly enabled.
+**Slugscout dry-run** (P0 corpus, no registry write):
+
+```bash
+.venv/bin/python3 scripts/import_public_ats_slugs.py --dry-run \
+  --sources slugscout_ai --cache-dir data/ats_slug_imports
+```
+
+**Refresh tier1** after copying updated slugscout CSVs (5226 AI boards → ~3973 supported tier1 slugs as of 2026-08-25; gaps: Workday sampling, Workable IP block, JS platforms, UKG not in scrape_ats yet):
+
+```bash
+.venv/bin/python3 scripts/import_public_ats_slugs.py --refresh-tier1 \
+  --cache-dir data/ats_slug_imports
+```
+
+**COLD tier1 shard** (`logs/ats_cold_tier1.json` ~3973 slugs; `ats_cold_shard_fetch.py`):
+
+```bash
+JOBHUNTER_ATS_FETCH_MODE=full JOBHUNTER_ATS_COLD_TIER1_ONLY=1 JOBHUNTER_ATS_COLD_SHARD=0/5 \
+  .venv/bin/python3 scripts/ats_cold_shard_fetch.py --shard 0/5 --tier1-only
+```
+
+Master plan: `docs/superpowers/plans/2026-08-25-coverage-speed-master.md`.
+Cleanup: queue-when-busy partial (`cleanup_pending`); full idle gate pending;
+auto-maintenance stays off unless explicitly enabled.
 
 ### Discovery — ATS board scrape (`scrape_ats.py`)
 
@@ -560,11 +592,16 @@ then runs a seed catch-up that extracts new slugs from today's PRE listings
 and fetches only those boards. **`write_discovered_jobs` workers:** default
 **12** (`WRITE_DISCOVERED_WORKERS`, max 16). Post-scrape **completion
 pipeline** (also on startup when scrape already finished): `dedup_jobs` →
-**`backfill_jd` ‖ `resolve`** (parallel by default; short SQLite write locks)
-→ tag sweep (yoe/wm/clearance/salary from JD) → rule-based prune (no HTTP
-closed-posting). Force serial completion with
-`JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1`. Orphan `listings/*.json` files are
-merged on startup if found.
+**`resolve`** → tag sweep (yoe/wm/clearance/salary from JD when present) →
+rule-based prune (no HTTP closed-posting). **Automatic JD backfill is off by
+default** — use per-job **Fetch JD** (`POST /api/jobs/{id}/fetch-jd`). Opt in to
+batch backfill with `JOBHUNTER_DISCOVERY_BACKFILL_JD=1` (then **`backfill_jd` ‖
+`resolve`** parallel by default; short SQLite write locks). Force serial
+completion with `JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1`. Background
+`backfill_missing_jds.py` drip (every 5 min) is also gated by
+`JOBHUNTER_DISCOVERY_BACKFILL_JD=1`. LinkedIn batch resolve stays off unless
+`JOBHUNTER_DISCOVERY_RESOLVE_LINKEDIN=1` (manual **Resolve ATS** per job).
+Orphan `listings/*.json` files are merged on startup if found.
 **Per-platform timeout is 1800s** (300s was killing Greenhouse/
 Ashby mid-fetch). Known slugs are fetched first; `--max-guesses` (default 80)
 runs afterward with `--guess-budget-s` (default 180) so guessing cannot steal
@@ -687,13 +724,74 @@ Yogesh: paste `CLAUDE_MANAGER_PROMPT.md` into Claude Code as Manager; tell Curso
 must not hop to `:8788` while the UI window stays on `:8787`. Opt-in hop only
 via `JOBHUNTER_ALLOW_PORT_HOP=1` or an explicit `JOBHUNTER_DASHBOARD_PORT`.
 
+### Tailscale phone access (Phase 1)
+
+Reach the Mac dashboard from an Android phone on the same Tailscale account
+without exposing port 8787 to the public internet.
+
+**Password (required for any non-loopback bind):**
+
+```bash
+# Option A — env (session / launchd / shell before starting dashboard)
+export JOBHUNTER_DASHBOARD_PASSWORD='pick-a-strong-password'
+
+# Option B — local file (gitignored; never commit)
+umask 077
+printf '%s\n' 'pick-a-strong-password' > logs/dashboard_password
+```
+
+When a password is set:
+- **Localhost** (`http://127.0.0.1:8787` / `http://localhost:8787` from a
+  loopback client): no login — full **owner** access.
+- **Tailscale / LAN / phone**: login required. Owner password → full access;
+  guest password (`logs/dashboard_guest_password` or
+  `JOBHUNTER_DASHBOARD_GUEST_PASSWORD`) → **view-only** (Open jobs, filters,
+  JD, apply links). Mutating APIs return 403 for guests.
+
+```bash
+# Guest password (gitignored; chmod 600)
+umask 077
+printf '%s\n' 'pick-a-guest-password' > logs/dashboard_guest_password
+chmod 600 logs/dashboard_guest_password
+```
+
+Machine clients: `Authorization: Bearer <owner-or-guest-password>` (no idle
+cookie). Session cookie carries role `owner` | `guest`, `SameSite=Lax`,
+`Path=/`, `Secure` only on HTTPS. **Idle timeout:** 30 minutes without an
+authenticated page/API hit → next request gets login again (sliding window;
+polls/clicks refresh). Localhost bypass is unchanged (no login, no idle).
+
+**Bind options (pick one):**
+
+1. **Preferred:** keep `JOBHUNTER_DASHBOARD_HOST=127.0.0.1` and use
+   [Tailscale Serve](https://tailscale.com/kb/1242/tailscale-serve) to publish
+   `:8787` onto the tailnet (HTTPS + MagicDNS if configured).
+2. **Direct:** set password first, then bind the Tailscale IP or all interfaces:
+   `JOBHUNTER_DASHBOARD_HOST=100.x.y.z` or `0.0.0.0`. The server **refuses**
+   open bind without a password.
+
+Origin allowlist includes Tailscale CGNAT `100.64.0.0/10` so POSTs from
+`http://100.x.y.z:8787` on the phone are not CSRF-blocked.
+
+**Mac + Android checklist:**
+
+1. Install Tailscale on Mac and Android; sign in with the **same** account.
+2. Both devices show **Connected**.
+3. On Mac: `tailscale ip -4` (or Tailscale menu → IP) → note `100.x.y.z`.
+4. Set dashboard password (above); restart dashboard.
+5. If not using Serve: `export JOBHUNTER_DASHBOARD_HOST=0.0.0.0` (or the
+   Tailscale IP) and restart — only after password is set.
+6. On phone browser: open `http://100.x.y.z:8787/` → sign in with the password.
+
 ```bash
 curl -sS http://127.0.0.1:8787/api/build | python3 -m json.tool
 # expect build_id + port 8787
 curl -sS -D- -o /dev/null http://127.0.0.1:8787/ | head -20
 # expect X-JH-Build and Cache-Control on HTML
+# With password set, unauthenticated /api/jobs is 401; after login cookie or:
+# curl -sS -H "Authorization: Bearer $JOBHUNTER_DASHBOARD_PASSWORD" http://127.0.0.1:8787/api/jobs
 time curl -sS -o /dev/null -w '%{http_code} %{time_total}\n' http://127.0.0.1:8787/api/jobs
-# expect 200 and well under ~1s after warm cache
+# expect 200 and well under ~1s after warm cache (or 401 if auth on and no cookie)
 # API search takes bare tokens (UI fielded search uses `jd: python` and strips
 # prefixes client-side before calling this endpoint).
 curl -sS 'http://127.0.0.1:8787/api/jobs/search?q=python' | head -c 200

@@ -30,6 +30,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -37,6 +38,8 @@ from pathlib import Path
 
 DEFAULT_WRITE_WORKERS = 12
 MAX_WRITE_WORKERS = 16
+_PLAYWRIGHT_SEMAPHORE = threading.Semaphore(2)
+_STAMP_FIRST_LOGGED = False
 
 ROOT = Path(__file__).parent.parent
 JOBS_FILE = ROOT / "jobs.json"
@@ -44,7 +47,7 @@ RESUMES_DIR = ROOT / "resumes"
 
 sys.path.insert(0, str(Path(__file__).parent))
 from jobs_lock import locked_jobs_for_write
-from apply_urls import collect_all_urls, enrich_listing_urls  # noqa: E402
+from apply_urls import collect_all_urls, enrich_listing_urls, normalize_url  # noqa: E402
 from extract_job_posting import extract as extract_posting, jd_fetch_urls  # noqa: E402
 from text_normalize import (  # noqa: E402
     normalize_company,
@@ -58,7 +61,6 @@ from blocked_urls import (  # noqa: E402
     load_blocked_url_set,
 )
 from dedup_jobs import (  # noqa: E402
-    exact_url_overlap,
     fold_urls_into_winner,
     soft_link_exact_title_peers,
 )
@@ -78,6 +80,12 @@ from discovery_filters import (  # noqa: E402
 )
 from jd_quality import looks_truncated_jd  # noqa: E402
 from posted_date import apply_discovered_posted_fallback  # noqa: E402
+from ats_hot_allowlist_promote import (  # noqa: E402
+    _extract_pairs_from_url,
+    log_promotions,
+    promote_on_hit_enabled,
+    promote_slugs,
+)
 DESCRIPTION_PREVIEW_CHARS = 500
 _NULLISH_POSTED = frozenset({"nan", "nat", "none", "null", ""})
 
@@ -206,52 +214,161 @@ def _is_active_match_candidate(job: dict) -> bool:
     return str(job.get("status") or "").lower() not in _INACTIVE_MATCH_STATUSES
 
 
+def _normalized_url_keys(record: dict) -> set[str]:
+    return {normalize_url(u) for u in collect_all_urls(record) if normalize_url(u)}
+
+
+class _JobIdentityIndex:
+    """O(1) identity lookups preserving first-in-jobs-list match order."""
+
+    def __init__(self, jobs: list[dict]) -> None:
+        self._order: dict[int, int] = {}
+        self._active_by_posting_key: dict[str, dict] = {}
+        self._active_by_url: dict[str, dict] = {}
+        self._active_recovered_stub: dict[tuple[str, str], dict] = {}
+        self._inactive_by_posting_key: dict[str, dict] = {}
+        self._inactive_by_url: dict[str, dict] = {}
+        for i, job in enumerate(jobs):
+            if isinstance(job, dict):
+                self._register(job, i)
+
+    def _register(self, job: dict, index: int) -> None:
+        self._order[id(job)] = index
+        if _is_active_match_candidate(job):
+            pk = posting_key(job)
+            if pk and pk not in self._active_by_posting_key:
+                self._active_by_posting_key[pk] = job
+            for url in _normalized_url_keys(job):
+                if url not in self._active_by_url:
+                    self._active_by_url[url] = job
+            if is_recovered_stub(job):
+                company = normalize_company(job.get("company"))
+                title = normalize_title(job.get("title"))
+                if company and title:
+                    key = (company, title)
+                    if key not in self._active_recovered_stub:
+                        self._active_recovered_stub[key] = job
+        else:
+            pk = posting_key(job)
+            if pk and pk not in self._inactive_by_posting_key:
+                self._inactive_by_posting_key[pk] = job
+            for url in _normalized_url_keys(job):
+                if url not in self._inactive_by_url:
+                    self._inactive_by_url[url] = job
+
+    def register_new(self, job: dict, index: int) -> None:
+        """Register a job appended during ingest (first-wins for each key)."""
+        self._register(job, index)
+
+    def refresh_job_keys(self, job: dict) -> None:
+        """After an in-place upgrade, index any new posting/url keys."""
+        index = self._order.get(id(job))
+        if index is not None:
+            self._register(job, index)
+
+    def _earliest(self, *candidates: dict | None) -> dict | None:
+        best: dict | None = None
+        best_i: int | None = None
+        for job in candidates:
+            if job is None:
+                continue
+            i = self._order.get(id(job))
+            if i is None:
+                continue
+            if best_i is None or i < best_i:
+                best = job
+                best_i = i
+        return best
+
+    def find_existing_match(self, item: dict) -> dict | None:
+        item_key = posting_key(item)
+        url_jobs = [self._active_by_url.get(u) for u in _normalized_url_keys(item)]
+        match = self._earliest(
+            self._active_by_posting_key.get(item_key) if item_key else None,
+            *url_jobs,
+        )
+        if match:
+            return match
+        company = normalize_company(item.get("company"))
+        title = normalize_title(item.get("title"))
+        if company and title:
+            stub = self._active_recovered_stub.get((company, title))
+            if stub and is_recovered_stub(stub):
+                return stub
+        return None
+
+    def find_inactive_identity_match(self, item: dict) -> dict | None:
+        item_key = posting_key(item)
+        url_jobs = [self._inactive_by_url.get(u) for u in _normalized_url_keys(item)]
+        return self._earliest(
+            self._inactive_by_posting_key.get(item_key) if item_key else None,
+            *url_jobs,
+        )
+
+
 def find_existing_match(item: dict, jobs: list[dict]) -> dict | None:
     """Match posting key/URL first, then an URL-less recovered exact-title stub.
 
     Inactive/deleted rows are ignored so a soft-delete (or host-variant
     posting_key twin) cannot swallow rediscovery or upgrade the wrong stub.
     """
-    item_key = posting_key(item)
-    for job in jobs:
-        if not _is_active_match_candidate(job):
-            continue
-        if item_key and item_key == posting_key(job):
-            return job
-        if exact_url_overlap(item, job):
-            return job
-    company = normalize_company(item.get("company"))
-    title = normalize_title(item.get("title"))
-    if company and title:
-        for job in jobs:
-            if not _is_active_match_candidate(job):
-                continue
-            if (
-                is_recovered_stub(job)
-                and normalize_company(job.get("company")) == company
-                and normalize_title(job.get("title")) == title
-            ):
-                return job
-    return None
+    return _JobIdentityIndex(jobs).find_existing_match(item)
 
 
 def find_inactive_identity_match(item: dict, jobs: list[dict]) -> dict | None:
     """Match deleted/inactive rows by posting key or URL so we don't mint copies."""
-    item_key = posting_key(item)
-    for job in jobs:
-        if _is_active_match_candidate(job):
-            continue
-        if item_key and item_key == posting_key(job):
-            return job
-        if exact_url_overlap(item, job):
-            return job
-    return None
+    return _JobIdentityIndex(jobs).find_inactive_identity_match(item)
+
+
+def _listing_slug_pairs(item: dict) -> list[tuple[str, str]]:
+    seen: set[tuple[str, str]] = set()
+    pairs: list[tuple[str, str]] = []
+    for field in ("apply_url", "job_url", "job_url_direct"):
+        url = item.get(field) or ""
+        for ats, slug in _extract_pairs_from_url(url):
+            key = (ats, slug)
+            if key in seen:
+                continue
+            seen.add(key)
+            pairs.append(key)
+    return pairs
+
+
+def _batch_promote_listings(items: list[dict]) -> None:
+    if not promote_on_hit_enabled() or not items:
+        return
+    seen: set[tuple[str, str]] = set()
+    pairs: list[tuple[str, str]] = []
+    for item in items:
+        for key in _listing_slug_pairs(item):
+            if key in seen:
+                continue
+            seen.add(key)
+            pairs.append(key)
+    added = promote_slugs(pairs)
+    if added:
+        log_promotions(added)
 
 
 UNREACHABLE_URL_RE = re.compile(
     r"myworkdayjobs\.com|myworkdaysite\.com|\.icims\.com|linkedin\.com",
     re.I,
 )
+
+
+def stamp_first_enabled() -> bool:
+    raw = (os.environ.get("WRITE_DISCOVERED_STAMP_FIRST") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def _maybe_log_stamp_first() -> None:
+    global _STAMP_FIRST_LOGGED
+    if stamp_first_enabled() and not _STAMP_FIRST_LOGGED:
+        _STAMP_FIRST_LOGGED = True
+        log(
+            "stamp-first: skipping Playwright JD extracts in prep "
+            "(WRITE_DISCOVERED_STAMP_FIRST)"
+        )
 
 
 def _listing_urls(item: dict) -> list[str]:
@@ -264,6 +381,8 @@ def _listing_urls(item: dict) -> list[str]:
 
 
 def _fetch_description_from_urls(item: dict) -> str:
+    stamp_first = stamp_first_enabled()
+    best = ""
     for url in _listing_urls(item):
         if UNREACHABLE_URL_RE.search(url or ""):
             continue
@@ -275,23 +394,24 @@ def _fetch_description_from_urls(item: dict) -> str:
         desc = ((result or {}).get("description") or "").strip()
         if desc and not looks_truncated_jd(desc):
             return desc
-        if desc:
-            kept = desc
-        else:
-            kept = ""
+        if desc and (not best or len(desc) > len(best)):
+            best = desc
+        if stamp_first:
+            continue
         try:
-            result = extract_posting(url, allow_playwright=True)
+            with _PLAYWRIGHT_SEMAPHORE:
+                result = extract_posting(url, allow_playwright=True)
         except Exception as exc:  # noqa: BLE001
             log(f"warn: JD playwright extract failed for {url}: {exc}")
             result = None
         desc = ((result or {}).get("description") or "").strip()
-        if desc and (not kept or len(desc) > len(kept)):
-            kept = desc
-        if kept and not looks_truncated_jd(kept):
-            return kept
-        if kept:
-            return kept
-    return ""
+        if desc and (not best or len(desc) > len(best)):
+            best = desc
+        if best and not looks_truncated_jd(best):
+            return best
+    if best and not looks_truncated_jd(best):
+        return best
+    return best
 
 
 def resolve_listing_description(item: dict) -> str:
@@ -354,6 +474,9 @@ def fold_discovered_urls(
         job_id = existing.get("id")
         if job_id:
             write_full_description(str(job_id), incoming)
+    # Keep list stamps honest after fold (preview ≠ complete JD).
+    best_text = incoming if should_write and incoming else _existing_full_jd(existing)
+    existing["jd_incomplete"] = looks_truncated_jd(best_text or "")
     key = posting_key(existing) or posting_key(candidate)
     if key:
         existing["posting_key"] = key
@@ -460,6 +583,7 @@ def _prep_listing_for_ingest(
         location=location,
         description=full_description,
         url=apply_url or direct_url or url,
+        job_type=item.get("job_type"),
     )
     date_posted = _clean_posted_value(item.get("date_posted"))
     date_posted_fallback = _clean_posted_value(item.get("date_posted_fallback"))
@@ -536,6 +660,7 @@ def _prepare_listings_phase(
     the lock for the whole prep window.
     """
     total = len(listings)
+    _maybe_log_stamp_first()
     log(f"preparing: {total} listings")
     log(f"progress: 0/{total}")
     return _precompute_listing_preps(
@@ -571,6 +696,8 @@ def _ingest_prepared(
     existing_ids = {
         j["id"] for j in data["jobs"] if isinstance(j, dict) and j.get("id")
     }
+    identity_index = _JobIdentityIndex(data["jobs"])
+    promote_items: list[dict] = []
     total = len(preps)
 
     def _emit_progress(i: int) -> None:
@@ -614,7 +741,7 @@ def _ingest_prepared(
         prune_reason = prep["prune_reason"]
         enriched = prep["enriched"]
 
-        existing_match = find_existing_match(item, data["jobs"])
+        existing_match = identity_index.find_existing_match(item)
         upgrading_recovered = bool(
             existing_match and is_recovered_stub(existing_match)
         )
@@ -628,7 +755,7 @@ def _ingest_prepared(
             skipped_existing += 1
             _maybe_emit(i)
             continue
-        if not existing_match and find_inactive_identity_match(item, data["jobs"]):
+        if not existing_match and identity_index.find_inactive_identity_match(item):
             skipped_existing += 1
             _maybe_emit(i)
             continue
@@ -699,6 +826,11 @@ def _ingest_prepared(
             "salary_inr_max_lpa": (inr or {}).get("max_lpa"),
             "clearance": tags["clearance"],
             "us_person": tags["us_person"],
+            "staffing_agency": tags["staffing_agency"],
+            "c2c": tags["c2c"],
+            # Dual stamp: preview may be non-empty while still truncated.
+            # List uses has_description (preview present) + jd_incomplete.
+            "jd_incomplete": looks_truncated_jd(full_description or ""),
             "status": "discovered",
             "status_detail": f"New listing from {item.get('site')}, posted {date_posted or 'unknown date'}.",
             "question": None,
@@ -730,6 +862,8 @@ def _ingest_prepared(
             entry["source_names"] = [str(item.get("site"))]
         if isinstance(item.get("sources"), list) and item.get("sources"):
             entry["sources"] = item["sources"]
+        if item.get("job_type"):
+            entry["job_type"] = str(item.get("job_type"))
         if entry.get("source_names") and len(entry["source_names"]) > 1:
             entry["status_detail"] = (
                 f"New listing from {', '.join(entry['source_names'])}, "
@@ -770,12 +904,17 @@ def _ingest_prepared(
                 if value not in (None, [], ""):
                     existing_match[field] = value
             existing_match["needs_url"] = False
+            identity_index.refresh_job_keys(existing_match)
             upgraded += 1
         else:
             data["jobs"].append(entry)
+            identity_index.register_new(entry, len(data["jobs"]) - 1)
             # Tombstones are new rows in the store — count as added (UI/log).
             added += 1
+            if entry.get("status") != "deleted":
+                promote_items.append(item)
         _maybe_emit(i)
+    _batch_promote_listings(promote_items)
     soft_link_exact_title_peers(data["jobs"])
     return {
         "added": added,

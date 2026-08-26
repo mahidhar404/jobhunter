@@ -99,6 +99,20 @@ def test_ui_exposes_resolve_ats_action():
     assert "no external apply" in src
 
 
+def test_ui_resolve_apply_shows_in_progress_state():
+    src = APP_JS.read_text(encoding="utf-8")
+    assert "resolveApplyInflight" in src
+    assert "resolveApplyButtonHtml" in src
+    assert "Resolving…" in src
+    assert "resolveApplyResultFeedback" in src
+    assert "showToast" in src
+    idx = src.index("async function resolveApplyUrl")
+    block = src[idx:idx + 2200]
+    assert "resolveApplyInflight.add" in block
+    assert "renderDossier()" in block
+    assert "alertOnError: false" in block
+
+
 def test_ui_mentions_linkedin_login_hint():
     src = APP_JS.read_text(encoding="utf-8")
     assert "Open LinkedIn resolve browser first" in src

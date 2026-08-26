@@ -198,10 +198,79 @@ def test_write_discovered_uses_write_phase() -> None:
         srv._finish_discovery(True)
 
 
+def test_write_phase_restores_scrape_when_sources_collecting() -> None:
+    """Mid-scrape ATS merge must not leave UI on write while PRE_ATS still runs."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        assert srv._begin_discovery()
+        with srv._discovery_lock:
+            srv._discovery_state["sources"] = [
+                {"id": "linkedin", "label": "LinkedIn", "status": "collecting", "enabled": True, "count": 50},
+                {"id": "greenhouse", "label": "Greenhouse", "status": "merged", "enabled": True, "count": 10},
+            ]
+        qf = Path(td) / "qualified.json"
+        qf.write_text('[{"job_url": "https://example.com/j/1"}]\n')
+        skip = Path(td) / "skip.json"
+        skip.write_text("[]\n")
+        with mock.patch.object(srv, "_run_subprocess_step", return_value=(0, Path(td) / "w.log")):
+            srv._write_discovered_qualified_files([qf], skip, write_tag="ats")
+        status = srv.discovery_status()
+        assert status["phase"] == "scout"
+        assert status["phase_label"] == "Scouting Indeed/LinkedIn…"
+        assert status["completion_subphase"] is None
+        srv._finish_discovery(True)
+
+
+def test_dedup_progress_not_overwritten_by_stale_logs() -> None:
+    """Live-log enrichment must not clobber dedup counters already in memory."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        logs = Path(td) / "logs"
+        logs.mkdir(parents=True)
+        _reset(ck, Path(td) / "listings")
+        # Stale dedup log on disk (would overwrite if enrichment used _needs_step).
+        (logs / "dedup_listings_stale.log").write_text(
+            "qualified: 272 -> /tmp/big.json (total 9.1s)\n",
+            encoding="utf-8",
+        )
+        assert srv._begin_discovery()
+        srv._set_discovery_phase("dedup")
+        srv._parse_discovery_log_line("input: 120 listings across 2 file(s)", "dedup")
+        srv._parse_discovery_log_line("  merged as duplicates: 7", "dedup")
+        srv._parse_discovery_log_line("qualified: 53 -> /tmp/out.json (total 1.2s)", "dedup")
+        with mock.patch.object(srv, "_latest_discovery_log", return_value=logs / "dedup_listings_stale.log"):
+            status = srv.discovery_status()
+        prog = status.get("progress") or {}
+        assert prog.get("qualified") == 53
+        assert prog.get("input_listings") == 120
+        assert prog.get("merged") == 7
+        srv._finish_discovery(True)
+
+
+def test_incomplete_finish_records_last_phase() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        _reset(ck, Path(td) / "listings")
+        assert srv._begin_discovery()
+        srv._set_discovery_phase("dedup_jobs")
+        srv._mark_incomplete_sources_stopped()
+        srv._finish_discovery(False, "test incomplete")
+        ck_data = json.loads(ck.read_text())
+        intr = ck_data.get("last_interruption") or {}
+        assert intr.get("phase") == "dedup_jobs"
+        st = srv.discovery_status()
+        assert st.get("completion_subphase") is None
+
+
 if __name__ == "__main__":
     test_completion_only_sources_not_pending()
     test_started_at_falls_back_to_run_id()
     test_write_phase_label_not_tagging()
     test_checkpoint_sync_persists_completion_and_interruption()
     test_write_discovered_uses_write_phase()
+    test_write_phase_restores_scrape_when_sources_collecting()
+    test_dedup_progress_not_overwritten_by_stale_logs()
+    test_incomplete_finish_records_last_phase()
     print("ok: discovery status tests passed")

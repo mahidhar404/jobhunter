@@ -11,6 +11,9 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from fpdf import FPDF
+from openpyxl import Workbook
+from openpyxl.styles import Font
+from openpyxl.utils import get_column_letter
 
 from discovery_filters import (  # noqa: E402
     MAX_ACCEPTABLE_MIN_YOE,
@@ -20,7 +23,9 @@ from discovery_filters import (  # noqa: E402
     extract_min_required_yoe_fallback,
     extract_salary,
     extract_salary_fallback,
+    is_clearly_non_us_location,
     is_excluded_title,
+    is_india_location,
     location_matches_regions,
     region_for_location,
     requires_excessive_experience,
@@ -92,6 +97,35 @@ def job_posted_display(job: dict) -> dict[str, Any]:
         if t is not None:
             return {"time": t, "iso": fb, "approx": True}
     return {"time": None, "iso": None, "approx": False}
+
+
+def posted_age_days(job: dict, *, now_ms: int | None = None) -> int | None:
+    """Whole local calendar days since posted (matches job_sort.js postedAgeDays).
+
+    Date-only stamps and evening local time must not flip to ``1d`` while the
+    posting is still dated today — continuous UTC age disagreed with the UI
+    age column and with Nd list filters.
+    """
+    posted = job_posted_display(job)
+    t = posted.get("time")
+    if t is None:
+        return None
+    iso = str(posted.get("iso") or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", iso):
+        from datetime import date as _date
+
+        posted_day = _date.fromisoformat(iso)
+        if now_ms is None:
+            ref_day = datetime.now().astimezone().date()
+        else:
+            ref_day = datetime.fromtimestamp(now_ms / 1000).astimezone().date()
+        return max(0, (ref_day - posted_day).days)
+    if now_ms is None:
+        ref = datetime.now().astimezone()
+    else:
+        ref = datetime.fromtimestamp(now_ms / 1000).astimezone()
+    posted_dt = datetime.fromtimestamp(int(t) / 1000).astimezone()
+    return max(0, (ref.date() - posted_dt.date()).days)
 
 
 def _job_description_text(job: dict, jd_loader: Callable[[dict], str] | None) -> str:
@@ -291,6 +325,103 @@ def application_href(job: dict, *, is_aggregator: Callable[[str], bool]) -> str:
     return candidates[0] if candidates else ""
 
 
+def is_easy_apply_job(job: dict) -> bool:
+    if job.get("easy_apply") is True:
+        return True
+    if job.get("deleted_reason") == "easy_apply":
+        return True
+    if job.get("status") == "skipped_easy_apply":
+        return True
+    kind = str(job.get("apply_kind") or "").strip().lower().replace("-", "_")
+    if kind == "easy_apply":
+        return True
+    detail = str(job.get("status_detail") or "").lower()
+    status = str(job.get("status") or "")
+    if "easy apply" in detail and status in ("deleted", "skipped_easy_apply"):
+        return True
+    return False
+
+
+def apply_url_needs_resolution(job: dict, *, is_aggregator: Callable[[str], bool]) -> bool:
+    if not job or is_easy_apply_job(job):
+        return False
+    href = application_href(job, is_aggregator=is_aggregator)
+    if not href or not is_aggregator(href):
+        return False
+    res = job.get("apply_url_resolution")
+    if (
+        isinstance(res, dict)
+        and res.get("confidence") == "high"
+        and res.get("url")
+        and not is_aggregator(str(res.get("url")))
+    ):
+        return False
+    return True
+
+
+def job_has_description(job: dict, jd_loader: Callable[[dict], str] | None = None) -> bool:
+    if job.get("has_description") is True:
+        return True
+    text = _job_description_text(job, jd_loader)
+    return bool(str(text or "").strip())
+
+
+def _normalize_deleted_reason_code(code: str) -> str:
+    key = str(code or "").strip().lower()
+    if not key:
+        return ""
+    aliases = {
+        "clearance": "clearance_or_intel",
+        "seniority": "management_track",
+        "non_us": "non_us_location",
+        "manual": "user",
+        "apply_resolve_failed": "unresolved_apply_url",
+        "dead_apply_url": "closed_posting",
+    }
+    return aliases.get(key, key)
+
+
+def deleted_reason_codes(job: dict) -> list[str]:
+    raw = job.get("deleted_reason")
+    if raw is None or raw == "":
+        raw = job.get("deleted_reasons")
+    if raw is None or raw == "":
+        return []
+    parts = (
+        [str(c).strip() for c in raw if str(c).strip()]
+        if isinstance(raw, list)
+        else [p.strip() for p in re.split(r"[,|;]+", str(raw)) if p.strip()]
+    )
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in parts:
+        norm = _normalize_deleted_reason_code(part)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        out.append(norm)
+    return out
+
+
+def _is_closed_posting_reason_key(key: str) -> bool:
+    k = str(key or "").strip().lower()
+    if not k:
+        return False
+    if k in ("closed_posting", "dead_apply_url", "dead_link"):
+        return True
+    return bool(re.match(r"^(dead|closed)/", k))
+
+
+def job_is_closed_or_dead(job: dict) -> bool:
+    if job.get("closed_posting"):
+        return True
+    for code in deleted_reason_codes(job):
+        if _is_closed_posting_reason_key(code):
+            return True
+    dr = str(job.get("deleted_reason") or "")
+    return bool(re.match(r"^(dead|closed)/", dr))
+
+
 def queue_bucket(status: str) -> str:
     if status in LEGACY_SKIPPED_STATUSES or status == "deleted":
         return "deleted"
@@ -318,12 +449,12 @@ def is_needs_url_listing(job: dict, *, is_aggregator: Callable[[str], bool]) -> 
 
 def is_stale_listing(job: dict, *, now_ms: int | None = None) -> bool:
     posted = job_posted_display(job)
-    t = posted.get("time")
-    if t is None or posted.get("approx"):
+    if posted.get("time") is None or posted.get("approx"):
         return False
-    now = now_ms if now_ms is not None else int(datetime.now(tz=timezone.utc).timestamp() * 1000)
-    age_days = (now - int(t)) / 86400000
-    return age_days > STALE_LISTING_MAX_AGE_DAYS
+    days = posted_age_days(job, now_ms=now_ms)
+    if days is None:
+        return False
+    return days > STALE_LISTING_MAX_AGE_DAYS
 
 
 def is_hidden_untouched_listing(
@@ -362,11 +493,55 @@ def _list_filter_unsure_passes(unknown: bool, approx: bool) -> bool:
     return bool(unknown or approx)
 
 
+_APPLY_FILTER_VALUES = frozenset({
+    "has_url",
+    "missing_url",
+    "unresolved_url",
+    "resolved_ats",
+    "aggregator_url",
+    "easy_apply",
+    "needs_url",
+})
+_FLAGS_FILTER_VALUES = frozenset({
+    "multi_opening",
+    "multi_source",
+    "no_jd",
+    "has_jd",
+    "stale",
+    "closed_dead",
+    "clearance",
+    "us_person",
+    "staffing_agency",
+    "c2c",
+})
+
+
+def _resolve_apply_filter(filters: dict[str, str]) -> str:
+    apply = filters.get("apply") or ""
+    if apply:
+        return apply
+    extras = filters.get("extras") or ""
+    if extras in _APPLY_FILTER_VALUES:
+        return extras
+    return ""
+
+
+def _resolve_flags_filter(filters: dict[str, str]) -> str:
+    flags = filters.get("flags") or ""
+    if flags:
+        return flags
+    extras = filters.get("extras") or ""
+    if extras in _FLAGS_FILTER_VALUES:
+        return extras
+    return ""
+
+
 def _normalize_filters(payload: dict | None) -> dict[str, str]:
     src = payload if isinstance(payload, dict) else {}
     keys = (
         "search", "source", "sort", "mode", "yoe", "date",
-        "salary", "extras", "region", "queue",
+        "salary", "extras", "apply", "postedAccuracy", "flags",
+        "deletedReason", "region", "queue",
     )
     out: dict[str, str] = {}
     for k in keys:
@@ -486,6 +661,10 @@ def job_search_slim_haystack(job: dict, jd_loader: Callable[[dict], str] | None 
         parts.append("clearance")
     if job.get("us_person"):
         parts.extend(["us person", "us_person"])
+    if job.get("staffing_agency"):
+        parts.extend(["staffing agency", "staffing_agency"])
+    if job.get("c2c"):
+        parts.extend(["c2c", "contract"])
     if job.get("unresolved_apply_url"):
         parts.extend(["unresolved url", "unresolved_apply_url"])
     if job.get("closed_posting") or job.get("closed_posting_label"):
@@ -579,7 +758,10 @@ def job_matches_list_filters(
     yoe = filters.get("yoe") or ""
     date = filters.get("date") or ""
     salary = filters.get("salary") or ""
-    extras = filters.get("extras") or ""
+    apply = _resolve_apply_filter(filters)
+    posted_accuracy = filters.get("postedAccuracy") or ""
+    flags = _resolve_flags_filter(filters)
+    deleted_reason = filters.get("deletedReason") or ""
     region = filters.get("region") or ""
     source = filters.get("source") or ""
 
@@ -616,6 +798,8 @@ def job_matches_list_filters(
             return False
         elif yoe == "le6" and ymin is not None and ymin > 6:
             return False
+        elif yoe == "lt5" and ymin is not None and ymin >= 5:
+            return False
 
     if date:
         posted = job_posted_display(job)
@@ -623,8 +807,9 @@ def job_matches_list_filters(
         unknown = t is None
         approx = posted.get("approx", False)
         if not _list_filter_unsure_passes(unknown, approx):
-            now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)
-            age_days = (now_ms - int(t)) / 86400000
+            age_days = posted_age_days(job)
+            if age_days is None:
+                return False
             if date == "older":
                 if age_days <= 30:
                     return False
@@ -632,6 +817,20 @@ def job_matches_list_filters(
                 m = re.match(r"^(\d+)d$", date)
                 if m and age_days > int(m.group(1)):
                     return False
+
+    if posted_accuracy:
+        posted_acc = job_posted_display(job)
+        t_acc = posted_acc.get("time")
+        approx_acc = posted_acc.get("approx", False)
+        if posted_accuracy == "exact":
+            if t_acc is None or approx_acc:
+                return False
+        elif posted_accuracy == "approx":
+            if t_acc is None or not approx_acc:
+                return False
+        elif posted_accuracy == "unknown":
+            if t_acc is not None:
+                return False
 
     if salary:
         s = job_salary_display(job, jd_loader)
@@ -654,18 +853,73 @@ def job_matches_list_filters(
         elif salary == "le120" and smin is not None and smin > 120_000:
             return False
 
-    if extras:
+    apply_key = apply
+    if apply_key:
         href = application_href(job, is_aggregator=is_aggregator)
-        if extras == "has_url" and not href:
+        if apply_key == "has_url" and not href:
             return False
-        if extras == "missing_url" and href:
+        if apply_key == "missing_url" and href:
             return False
-        if extras == "multi_opening" and not job.get("multi_opening"):
+        if apply_key == "unresolved_url" and not (
+            job.get("unresolved_apply_url")
+            or apply_url_needs_resolution(job, is_aggregator=is_aggregator)
+        ):
             return False
-        if extras == "multi_source" and len(job_source_names(job)) <= 1:
+        if apply_key == "resolved_ats" and not (
+            href and not is_aggregator(href) and not is_easy_apply_job(job)
+        ):
             return False
-        if extras == "no_jd" and job.get("jd_incomplete") is not True:
+        if apply_key == "aggregator_url" and not (
+            href and is_aggregator(href) and not is_easy_apply_job(job)
+        ):
             return False
+        if apply_key == "easy_apply" and not is_easy_apply_job(job):
+            return False
+        if apply_key == "needs_url" and not is_needs_url_listing(
+            job, is_aggregator=is_aggregator
+        ):
+            return False
+
+    flags_key = flags
+    if flags_key:
+        if flags_key == "multi_opening" and not job.get("multi_opening"):
+            return False
+        if flags_key == "multi_source" and len(job_source_names(job)) <= 1:
+            return False
+        if flags_key == "no_jd" and not (
+            job.get("jd_incomplete") is True
+            or not job_has_description(job, jd_loader)
+        ):
+            return False
+        if flags_key == "has_jd" and not job_has_description(job, jd_loader):
+            return False
+        if flags_key == "stale" and not is_stale_listing(job):
+            return False
+        if flags_key == "closed_dead" and not job_is_closed_or_dead(job):
+            return False
+        if flags_key == "clearance" and not job.get("clearance"):
+            return False
+        if flags_key == "us_person" and not job.get("us_person"):
+            return False
+        if flags_key == "staffing_agency" and not job.get("staffing_agency"):
+            return False
+        if flags_key == "c2c" and not job.get("c2c"):
+            return False
+
+    if deleted_reason:
+        codes = deleted_reason_codes(job)
+        if deleted_reason == "__none__":
+            if codes:
+                return False
+        elif _is_closed_posting_reason_key(deleted_reason) or _is_closed_posting_reason_key(
+            _normalize_deleted_reason_code(deleted_reason)
+        ):
+            if not job_is_closed_or_dead(job):
+                return False
+        else:
+            want = _normalize_deleted_reason_code(deleted_reason)
+            if want not in codes and deleted_reason not in codes:
+                return False
 
     if region:
         stamped = str(job.get("region") or "").strip()
@@ -683,10 +937,15 @@ def job_matches_list_filters(
                 if r in ("us", "india"):
                     if r != region:
                         return False
-                elif region == "us" and r != "us":
-                    from discovery_filters import is_clearly_non_us_location
-
+                elif region == "us":
+                    # Match app.js jobMatchesRegion: exclude clearly non-US.
                     if is_clearly_non_us_location(loc):
+                        return False
+                elif region == "india":
+                    # Match app.js: india OR not-clearly-non-US (inclusive unknown).
+                    if not (
+                        is_india_location(loc) or not is_clearly_non_us_location(loc)
+                    ):
                         return False
 
     if source:
@@ -894,6 +1153,10 @@ def _job_tags(job: dict) -> list[str]:
         tags.append("Clearance")
     if job.get("us_person"):
         tags.append("US Person")
+    if job.get("staffing_agency"):
+        tags.append("Staffing agency")
+    if job.get("c2c"):
+        tags.append("C2C")
     if job.get("multi_opening"):
         tags.append("Multi-opening")
     if job.get("unresolved_apply_url"):
@@ -1070,4 +1333,83 @@ def build_jobs_export_pdf(
 
     buf = io.BytesIO()
     pdf.output(buf)
+    return buf.getvalue()
+
+
+_EXCEL_HEADERS: tuple[str, ...] = (
+    "Company",
+    "Title",
+    "Location",
+    "Mode",
+    "Posted",
+    "Source",
+    "Pay",
+    "YOE",
+    "Apply URL",
+    "Status",
+    "Job ID",
+    "Tags",
+    "Description",
+)
+
+
+def build_jobs_export_xlsx(
+    jobs: list[dict],
+    *,
+    filters: dict | None = None,
+    jd_loader: Callable[[dict], str] | None = None,
+    is_aggregator: Callable[[str], bool],
+    generated_at: datetime | None = None,
+) -> bytes:
+    when = generated_at or datetime.now(tz=timezone.utc)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Jobs"
+
+    ws.append(["Job Hunter — filtered export"])
+    ws.append([f"Generated {when.strftime('%Y-%m-%d %H:%M UTC')} · {len(jobs)} job(s)"])
+    norm = _normalize_filters(filters)
+    active = [f"{k}={v}" for k, v in norm.items() if v and k not in ("sort",)]
+    if active:
+        ws.append(["Filters: " + ", ".join(active)])
+    ws.append([])
+
+    header_row = ws.max_row + 1
+    ws.append(list(_EXCEL_HEADERS))
+    for cell in ws[header_row]:
+        cell.font = Font(bold=True)
+
+    for job in jobs:
+        cols = _job_summary_columns(job, jd_loader=jd_loader, is_aggregator=is_aggregator)
+        desc = _job_description_text(job, jd_loader).strip()
+        if len(desc) > JD_EXPORT_MAX_CHARS:
+            desc = desc[:JD_EXPORT_MAX_CHARS].rstrip() + "…"
+        tags = ", ".join(_job_tags(job))
+        row = [
+            cols["company"],
+            cols["title"],
+            cols["location"],
+            cols["mode"],
+            cols["posted"],
+            cols["source"],
+            cols["pay"],
+            cols["yoe"],
+            cols["href"],
+            cols["status"],
+            str(job.get("id") or ""),
+            tags,
+            desc,
+        ]
+        ws.append(row)
+        if cols["href"]:
+            link_cell = ws.cell(row=ws.max_row, column=9)
+            link_cell.hyperlink = cols["href"]
+            link_cell.font = Font(color="0563C1", underline="single")
+
+    widths = (22, 36, 24, 12, 12, 20, 14, 8, 40, 14, 14, 24, 60)
+    for idx, width in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = width
+
+    buf = io.BytesIO()
+    wb.save(buf)
     return buf.getvalue()

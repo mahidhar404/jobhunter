@@ -99,6 +99,25 @@ def test_stamped_complete_short_preview_skips_jd_full():
     assert "job_description" not in slim
 
 
+def test_stale_false_stamp_on_truncated_preview():
+    """Thin intro-only preview with jd_incomplete=False still lists incomplete."""
+    srv = _load_server()
+    with tempfile.TemporaryDirectory() as td:
+        srv.RESUMES_DIR = Path(td)
+        with mock.patch.object(
+            srv, "load_raw_job_description", side_effect=AssertionError("jd read")
+        ):
+            slim = srv.slim_job_for_list(
+                {
+                    "id": "stale-stamp",
+                    "job_description": TRUNCATED_INTRO,
+                    "jd_incomplete": False,
+                }
+            )
+    assert slim["has_description"] is True
+    assert slim["jd_incomplete"] is True
+
+
 def test_stamp_jd_incomplete_reads_outside_write_lock():
     """jd_full I/O must not run while holding locked_jobs_for_write (EX)."""
     srv = _load_server()

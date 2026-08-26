@@ -4,17 +4,26 @@
 Shared by dashboard startup recovery and ``scripts/discovery_complete.py`` CLI.
 Checkpoint ``completion`` tracks which phases finished so reopen can resume safely.
 
-By default the dashboard runs ``backfill_jd`` and ``resolve`` concurrently after
-``dedup_jobs`` (short SQLite write locks). Set
+By default the dashboard skips automatic ``backfill_jd`` (slow website
+extraction) and runs ``resolve`` after ``dedup_jobs``. Opt in with
+``JOBHUNTER_DISCOVERY_BACKFILL_JD=1``. When backfill is enabled, it overlaps
+``resolve`` by default (short SQLite write locks). Set
 ``JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1`` to force serial order.
 """
 from __future__ import annotations
 
 import json
+import os
+import re
 from pathlib import Path
 from typing import Iterable
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# scout.py logs: ``regions: us, india; hours_old=48`` or ``regions: india``
+_SCOUT_REGIONS_LOG_RE = re.compile(
+    r"(?im)^(?:\[[^\]]+\]\s*)?regions:\s*([^;\n]+)"
+)
 
 # Ordered pipeline after listings are on disk.
 COMPLETION_PHASES: tuple[str, ...] = (
@@ -29,20 +38,23 @@ COMPLETION_PHASES: tuple[str, ...] = (
 CHECKPOINT_VERSION = 2
 
 # Rule-based prune only — no HTTP closed-posting liveness on auto paths.
+# unresolved_apply_url is intentionally omitted: leave Open for manual Resolve ATS.
 AUTO_PRUNE_REASONS: tuple[str, ...] = (
     "management_track",
     "non_us_location",
     "clearance_or_intel",
     "excessive_yoe",
     "citizenship_or_greencard",
-    "staffing",
     "stale_listing",
-    "unresolved_apply_url",
 )
 
+# JobSpy listing-path ids (Indeed/LinkedIn are the only ones Discover scrapes;
+# glassdoor/etc. kept for orphan path inference from older listing files).
 SCOUT_SOURCE_IDS = frozenset({
     "indeed", "linkedin", "glassdoor", "ziprecruiter", "simplyhired",
 })
+# Per-region resume applies only to Indeed/LinkedIn (US / India JobSpy runs).
+REGION_SCOUT_SOURCE_IDS = frozenset({"indeed", "linkedin"})
 ATS_SOURCE_IDS = frozenset({
     "greenhouse", "lever", "ashby", "workday", "smartrecruiters",
     "icims", "jobvite", "bamboohr", "rippling", "workable",
@@ -51,6 +63,16 @@ US_FEED_SOURCE_IDS = frozenset({
     "remoteok", "remotive", "jobicy", "rss_feeds", "adzuna_us",
 })
 INDIA_ONLY_SOURCE_IDS = frozenset({"adzuna"})
+
+
+def discovery_backfill_jd_enabled() -> bool:
+    """Opt-in automatic JD backfill during Discover/Cleanup and background loop.
+
+    Default off — use per-job Fetch JD (``POST /api/jobs/{id}/fetch-jd``).
+    Set ``JOBHUNTER_DISCOVERY_BACKFILL_JD=1`` to restore batch backfill.
+    """
+    v = (os.environ.get("JOBHUNTER_DISCOVERY_BACKFILL_JD") or "").strip().lower()
+    return v in ("1", "true", "yes", "on")
 
 
 def default_completion() -> dict[str, bool]:
@@ -178,17 +200,101 @@ def scan_orphan_listings(
             except Exception:
                 continue
 
+    enabled_set = set(enabled_ids) if enabled_ids is not None else None
     if listings_dir.is_dir():
         for path in sorted(listings_dir.glob(f"{date}-*.json")):
             sid = _infer_source_id_from_listing(path.name, date)
-            if sid:
-                _add(sid, path)
+            if not sid:
+                continue
+            if enabled_set is not None and sid not in enabled_set:
+                continue
+            _add(sid, path)
     return out
+
+
+def parse_scout_regions_log_text(text: str) -> tuple[str, ...] | None:
+    """Parse scout log ``regions: …`` line into ``('us',)`` / ``('india',)`` / both."""
+    m = _SCOUT_REGIONS_LOG_RE.search(text or "")
+    if not m:
+        return None
+    parts = [p.strip().lower() for p in m.group(1).split(",") if p.strip()]
+    out = tuple(p for p in parts if p in ("us", "india"))
+    return out or None
+
+
+def load_scout_regions_from_log(log_path: Path | None) -> tuple[str, ...] | None:
+    """Read regions scraped from a scout_*.log file (tail-friendly)."""
+    if not log_path:
+        return None
+    try:
+        if not log_path.is_file():
+            return None
+        raw = log_path.read_bytes()
+        text = raw[:20_000].decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    return parse_scout_regions_log_text(text)
+
+
+def regions_scraped_for_scout_source(
+    info: dict | None,
+    *,
+    log_path: Path | None = None,
+) -> frozenset[str] | None:
+    """Regions already covered for a scout source, or None if unknown.
+
+    Checkpoint ``regions_scraped`` wins. For completed/merged/skipped rows
+    without that annotation, do **not** fall back to ``scout_*.log`` — those
+    logs are process-global and a prior India-only run would falsely reopen
+    US scrape work and block overnight completion resume.
+    """
+    if isinstance(info, dict):
+        raw = info.get("regions_scraped")
+        if isinstance(raw, (list, tuple)) and raw:
+            return frozenset(
+                str(r).strip().lower() for r in raw if str(r).strip().lower() in ("us", "india")
+            )
+        st = str(info.get("status") or "").strip().lower()
+        if st in ("completed", "merged", "skipped"):
+            return None
+    from_log = load_scout_regions_from_log(log_path)
+    if from_log is not None:
+        return frozenset(from_log)
+    return None
+
+
+def scout_missing_regions(
+    sid: str,
+    info: dict | None,
+    enabled_regions: Iterable[str],
+    *,
+    log_path: Path | None = None,
+) -> list[str]:
+    """Enabled regions not yet scraped for Indeed/LinkedIn (empty if unknown/ok).
+
+    Used so resume after an India-only scout does not skip US when US is on.
+    """
+    if sid not in REGION_SCOUT_SOURCE_IDS:
+        return []
+    enabled = [
+        str(r).strip().lower()
+        for r in enabled_regions
+        if str(r).strip().lower() in ("us", "india")
+    ]
+    if not enabled:
+        return []
+    scraped = regions_scraped_for_scout_source(info, log_path=log_path)
+    if scraped is None:
+        return []
+    return [r for r in enabled if r not in scraped]
 
 
 def scrape_work_remaining(
     checkpoint: dict | None,
     enabled_ids: Iterable[str] | None = None,
+    *,
+    enabled_regions: Iterable[str] | None = None,
+    logs_dir: Path | None = None,
 ) -> bool:
     """True when checkpoint has incomplete same-day source scrape work."""
     if not checkpoint or not isinstance(checkpoint, dict):
@@ -200,13 +306,24 @@ def scrape_work_remaining(
         return False
     enabled = set(enabled_ids) if enabled_ids is not None else set(sources.keys())
     incomplete = frozenset({"pending", "collecting", "stopped", "failed"})
+    regions = list(enabled_regions) if enabled_regions is not None else None
     for sid in enabled:
         info = sources.get(sid) or {}
         st = info.get("status") or "pending"
         if st in incomplete:
+            # Listing already merged mid-scrape — completion can ingest;
+            # do not force a full re-scrape after write-phase interrupt.
+            if info.get("merged"):
+                listing_raw = info.get("listing_path")
+                if listing_raw and listing_file_nonempty(Path(str(listing_raw))):
+                    continue
             return True
         if sid not in sources:
             return True
+        if regions is not None and sid in REGION_SCOUT_SOURCE_IDS:
+            log_path = (Path(logs_dir) / f"scout_{sid}.log") if logs_dir else None
+            if scout_missing_regions(sid, info, regions, log_path=log_path):
+                return True
     return False
 
 
@@ -273,13 +390,14 @@ def cleanup_needs_work(
             continue
         if str(job.get("status") or "").strip().lower() == "deleted":
             continue
-        try:
-            from backfill_missing_jds import needs_jd  # noqa: WPS433
+        if discovery_backfill_jd_enabled():
+            try:
+                from backfill_missing_jds import needs_jd  # noqa: WPS433
 
-            if needs_jd(job):
-                return True
-        except ImportError:
-            pass
+                if needs_jd(job):
+                    return True
+            except ImportError:
+                pass
         try:
             from resolve_apply_urls import should_auto_resolve_job  # noqa: WPS433
 
@@ -331,8 +449,7 @@ def main() -> int:
     srv.DISCOVERY_CHECKPOINT_FILE = args.checkpoint
     ck = srv._load_discovery_checkpoint()
     if args.resume_scrape and ck and scrape_work_remaining(ck):
-        enabled_raw = ck.get("enabled_sources") or list(srv.DISCOVERY_SOURCE_IDS)
-        enabled = {s for s in enabled_raw if s in srv.DISCOVERY_SOURCE_IDS}
+        enabled = srv.enabled_sources_from_settings()
         if srv._begin_discovery(enabled):
             srv.run_scout_scrape_then_dedup()
         return 0

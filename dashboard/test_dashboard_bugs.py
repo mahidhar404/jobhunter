@@ -998,7 +998,19 @@ def test_app_js_surfaces_applied_after_mark_submitted():
 def test_launch_script_reloads_focused_ui_on_reuse():
     """Blank CfT --app= tabs after server downtime must reload on focus."""
     src = (HERE / "launch_dashboard.sh").read_text(encoding="utf-8")
-    assert 'grep -q \'class="ops-shell"\'' in src
+    assert 'class="ops-shell"' in src
+    # Auth serves login.html — readiness must accept login OR ops-shell.
+    assert 'id="login-form"' in src
+    assert "ui_lifecycle_detached" in src
+    # Health: /api/status + grep <<< (no printf|grep pipefail SIGPIPE).
+    assert "dashboard_api_status_ok" in src
+    assert "wait_for_dashboard_ready" in src
+    assert 'grep -qF' in src and '<<< "${body}"' in src
+    assert "printf '%s' \"${body}\" | grep" not in src
+    # AppleScript do shell script / IDE shells SIGTERM the process group —
+    # server must be spawned with start_new_session (see JH_SPAWN_* block).
+    assert "start_new_session=True" in src
+    assert "JH_SPAWN_SERVER" in src
     assert "reload_dashboard_ui_window" in src
     open_chunk = src.split("open_dashboard_ui() {", 1)[1].split("\n}\n", 1)[0]
     assert "focus_dashboard_ui" in open_chunk
@@ -1058,6 +1070,10 @@ def test_app_js_connection_error_banner():
     assert "showConnectionBanner" in src
     assert "connection-error-bar" in src
     assert 'addEventListener("online"' in src
+    # Grace + fast recovery: one Tailscale blip must not flash red for a minute.
+    assert "POLL_FAILS_BEFORE_BANNER" in src
+    assert "POLL_RECOVERY_MS" in src
+    assert 'addEventListener("visibilitychange"' in src
 
 
 def test_app_js_timeline_starts_collapsed_and_auto_collapses():
@@ -1143,6 +1159,38 @@ def test_list_filters_persist_per_family_in_localstorage():
     assert "swapQueueFilterState" in setq
 
 
+def test_comprehensive_list_filters_and_lt5_yoe():
+    """Apply/flags/posted/deleted filters + <5 YOE wired in UI and app.js."""
+    src = APP_JS.read_text(encoding="utf-8")
+    html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'value="lt5"' in html
+    assert "jobMatchesApplyFilter" in src
+    assert "jobMatchesFlagsFilter" in src
+    assert "jobMatchesPostedAccuracyFilter" in src
+    assert "jobMatchesDeletedReasonFilter" in src
+    assert 'if (key === "unresolved_url")' in src
+    assert 'id="apply-filter"' in html
+    assert 'value="unresolved_url"' in html
+    assert 'id="flags-filter"' in html
+    assert 'value="staffing_agency"' in html
+    assert 'value="c2c"' in html
+    assert 'id="posted-accuracy-filter"' in html
+    assert 'id="deleted-reason-filter"' in html
+    yoe_fn = src.split("function jobMatchesYoeFilter", 1)[1].split(
+        "function jobMatchesDateFilter", 1
+    )[0]
+    assert 'yoeFilter === "lt5"' in yoe_fn
+    assert "return ymin < 5" in yoe_fn
+    flags_fn = src.split("function jobMatchesFlagsFilter", 1)[1].split(
+        "\nfunction ", 1
+    )[0]
+    assert 'key === "staffing_agency"' in flags_fn
+    assert 'key === "c2c"' in flags_fn
+    assert 'cache: "no-store"' in src.split("async function pollStatus()", 1)[1].split(
+        "\nasync function ", 1
+    )[0]
+
+
 def _setqueue_call_lines(src: str) -> list[str]:
     return [ln.strip() for ln in src.splitlines() if "setQueue(" in ln]
 
@@ -1211,7 +1259,7 @@ def test_app_js_job_sort_fallbacks():
 
 
 def test_deleted_toolbar_filters_and_empty_deleted_side_by_side():
-    """Deleted queue: Filters and Empty deleted share the toolbar 50/50."""
+    """Deleted queue: Filters grow; Empty deleted is a compact trash icon."""
     html = INDEX_HTML.read_text(encoding="utf-8")
     src = APP_JS.read_text(encoding="utf-8")
     assert 'class="list-filters-toolbar"' in html
@@ -1221,26 +1269,31 @@ def test_deleted_toolbar_filters_and_empty_deleted_side_by_side():
     )
     assert re.search(
         r'id="list-filters">[\s\S]*id="filters-toggle"[\s\S]*</div>\s*'
-        r'<button type="button" class="empty-deleted-btn" id="empty-deleted-btn"',
+        r'<button type="button" class="empty-deleted-btn(?: guest-hide)?" id="empty-deleted-btn"',
         html,
     )
-    assert "Empty deleted" in html
+    assert 'aria-label="Empty deleted"' in html
+    assert "Empty deleted</button>" not in html
     assert html.count('id="empty-deleted-btn"') == 1
-    assert 'class="filters-popover-export"' in html
+    assert 'class="filters-popover-export guest-hide"' in html or 'class="filters-popover-export"' in html
     assert html.count('id="export-pdf-btn"') == 1
     assert re.search(
         r'id="filters-popover"[\s\S]*id="export-pdf-btn"[\s\S]*</div>\s*</div>\s*</div>\s*'
-        r'<button type="button" class="empty-deleted-btn"',
+        r'<button type="button" class="empty-deleted-btn(?: guest-hide)?"',
         html,
     )
     assert "export-pdf-btn" not in html.split('class="list-filters-toolbar"')[1].split('id="filters-popover"')[0]
-    assert "flex: 1 1 50%" in html
+    assert "min-width: 420px" in html
+    assert "flex: 0 0 auto" in html
     empty_fn = src.split("async function emptyDeleted()", 1)[1].split(
         "\nasync function ", 1
     )[0]
-    assert 'confirm(`Permanently remove ${n} deleted job(s)?' in empty_fn
+    assert 'confirm("are u sure")' in empty_fn
     assert '"/api/jobs/empty-deleted"' in empty_fn
     assert 'classList.toggle("visible", queue === "deleted")' in src
+    assert "async function emptyDeletedReason(" in src
+    assert '"/api/jobs/empty-deleted-reason"' in src
+    assert "empty-reason-btn" in src
 
 
 def test_description_api_prefers_jd_full_over_preview():
@@ -1336,8 +1389,16 @@ def test_app_js_activity_dot_active_vs_ready():
     fmt_fn = src.split("function formatDiscoveryStatusMeta(", 1)[1].split("\nfunction updateStatusBar", 1)[0]
     assert 'phase === "tagging"' in fmt_fn
     assert 'phase === "resolving"' in fmt_fn
+    assert 'phase === "backfill_jd"' in fmt_fn
+    assert "filled" in fmt_fn
     assert "joinOrFallback" in fmt_fn
     assert "resolve_failed" in fmt_fn
+    # Must use JD backfill counters — not resolve_done/total (that left the
+    # yellow bar stuck on "backfilling missing JDs…" with no numbers).
+    backfill_block = fmt_fn.split('phase === "backfill_jd"', 1)[1].split("if (phase ===", 1)[0]
+    assert "p.filled" in backfill_block or "filled" in backfill_block
+    assert "remaining" in backfill_block
+    assert "resolve_total" not in backfill_block.split("Parallel")[0]
 
     group_block = src.split("html = groupEntries.map", 1)[1].split("list.innerHTML", 1)[0]
     assert "jobActivityDot(" in group_block
@@ -1906,6 +1967,7 @@ if __name__ == "__main__":
     test_temp_applied_count_override_is_null()
     test_kpi_counts_use_per_family_filter_state()
     test_list_filters_persist_per_family_in_localstorage()
+    test_comprehensive_list_filters_and_lt5_yoe()
     test_app_js_setqueue_only_from_user_tab_clicks()
     test_app_js_boot_render_without_auto_queue()
     test_header_tooltip_css_covers_nested_buttons_without_click_capture()

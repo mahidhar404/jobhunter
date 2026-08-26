@@ -46,8 +46,9 @@ on jhLogTail(maxLines)
 end jhLogTail
 
 on jhDashboardServing()
+	-- Prefer /api/status (fast JSON); fall back to login.html or ops-shell markers.
 	try
-		do shell script "for p in 8787 8788 8789 8790 8791 8792; do curl -sf \"http://127.0.0.1:$p/\" 2>/dev/null | /usr/bin/grep -q 'class=\"ops-shell\"' && exit 0; done; exit 1"
+		do shell script "for p in 8787 8788 8789 8790 8791 8792; do curl -sf \"http://127.0.0.1:$p/api/status\" >/dev/null 2>&1 && exit 0; curl -sf \"http://127.0.0.1:$p/\" 2>/dev/null | /usr/bin/grep -qE 'class=\"ops-shell\"|id=\"login-form\"|/api/login' && exit 0; done; exit 1"
 		return true
 	on error
 		return false
@@ -76,6 +77,9 @@ on jhIsRecoverableFailure(errMsg, errNum)
 	if e contains "focusing UI" then return true
 	if e contains "another launcher is live" then return true
 	if e contains "recoverable:" then return true
+	if e contains "UI lifecycle off" then return true
+	if e contains "opened dashboard UI" then return true
+	if e contains "focused dashboard UI" then return true
 
 	-- Post-reboot / race: launcher failed but ops dashboard is already serving.
 	if my jhDashboardServing() then return true

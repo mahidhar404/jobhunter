@@ -2,7 +2,7 @@
 <html lang="en" style="color-scheme:dark;background:#000000">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#000000">
 <title>OmniDex</title>
@@ -181,6 +181,19 @@
     border-bottom: 1px solid var(--border);
     background: var(--bg-elev);
     min-height: 36px;
+  }
+  /* Phone chrome: hidden on desktop. Wrappers use contents so brand / action
+     icons remain direct grid/flex children of .ops-header / .header-actions
+     (classic OmniDex). Phone overrides live only in @media (max-width: 900px). */
+  .mobile-chrome-btn,
+  .mobile-list-backdrop,
+  .mobile-actions-backdrop,
+  .filters-mobile-backdrop {
+    display: none;
+  }
+  .header-start,
+  .header-actions-cluster {
+    display: contents;
   }
   .brand {
     position: relative;
@@ -397,12 +410,13 @@
   .list-filters {
     position: relative;
     padding: 0;
-    flex: 1 1 50%;
+    flex: 1 1 auto;
     min-width: 0;
     z-index: 40;
     overflow: visible;
   }
-  /* Hit bridge so pointer can move into the floating panel without flicker */
+  /* Hit bridge so pointer can move into the floating panel without flicker.
+     Match popover min-width so the bridge stays under a wide panel. */
   .list-filters::after {
     content: "";
     display: none;
@@ -411,6 +425,7 @@
     right: 0;
     top: 100%;
     height: 8px;
+    min-width: 420px;
     z-index: 49;
   }
   /* Open only via .open (click or delayed hover) — not instant :hover */
@@ -452,8 +467,14 @@
     position: absolute;
     top: calc(100% + 4px);
     left: 0;
-    right: 0;
+    /* Don't stretch to the Filters toggle only — that made the panel
+       button-narrow when Empty deleted shared the toolbar 50/50. */
+    right: auto;
     z-index: 50;
+    box-sizing: border-box;
+    width: max(100%, 420px);
+    min-width: 420px;
+    max-width: min(520px, calc(100vw - 24px));
     padding: 10px;
     border: 1px solid var(--blue-edge);
     background: var(--bg-elev);
@@ -512,6 +533,14 @@
     width: 100%;
     min-width: 0;
     min-height: 26px;
+  }
+  .list-filter-group.filter-queue-deleted-only:not(.visible) {
+    opacity: 0.55;
+  }
+  .list-filter-group.filter-queue-deleted-only:not(.visible) label::after {
+    content: " (Deleted queue)";
+    text-transform: none;
+    letter-spacing: 0;
   }
   .list-filter-extra {
     display: flex;
@@ -619,6 +648,77 @@
     opacity: 0.45;
     cursor: not-allowed;
   }
+  .export-wrap {
+    position: relative;
+    width: 100%;
+    min-width: 0;
+  }
+  .export-wrap::after {
+    content: "";
+    display: none;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 100%;
+    height: 6px;
+    z-index: 49;
+  }
+  .export-wrap:hover::after,
+  .export-wrap:focus-within::after,
+  .export-wrap.open::after {
+    display: block;
+  }
+  .export-popover {
+    display: none;
+    position: absolute;
+    bottom: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    z-index: 60;
+    padding: 4px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: 0 8px 24px #000a;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .export-wrap:hover .export-popover,
+  .export-wrap:focus-within .export-popover,
+  .export-wrap.open .export-popover {
+    display: flex;
+  }
+  .export-menu-btn {
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 7px 9px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-dim);
+    font: 11px/1.2 var(--mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    text-align: left;
+    cursor: pointer;
+    box-sizing: border-box;
+  }
+  .export-menu-btn:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--cyan);
+    border-color: var(--border-hi);
+  }
+  .export-menu-btn:focus-visible {
+    outline: none;
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 1px var(--cyan);
+    color: var(--text);
+  }
+  .export-menu-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
   .list-filter-empty {
     display: none;
     flex-direction: column;
@@ -645,27 +745,31 @@
   .list-filter-empty button:hover { background: var(--cyan-dim); }
   .empty-deleted-btn {
     display: none;
-    flex: 1 1 50%;
-    min-width: 0;
+    flex: 0 0 auto;
     box-sizing: border-box;
     align-items: center;
     justify-content: center;
     background: var(--red-dim);
     border: 1px solid var(--red-edge);
     color: var(--red);
-    padding: 6px 10px;
-    font-size: 11px;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    padding: 6px;
+    min-width: 32px;
     cursor: pointer;
-    font-family: var(--mono);
     border-radius: var(--radius-sm);
+  }
+  .empty-deleted-btn svg {
+    width: 16px;
+    height: 16px;
+    display: block;
   }
   .empty-deleted-btn.visible { display: flex; }
   .empty-deleted-btn:hover { background: #5a202030; }
-  #queue-pane.deleted-theme .list-filters,
-  #queue-pane.deleted-theme .empty-deleted-btn.visible {
-    flex: 1 1 50%;
+  .empty-deleted-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  #queue-pane.deleted-theme .list-filters {
+    flex: 1 1 auto;
   }
 
   #queue-pane.deleted-theme {
@@ -734,7 +838,9 @@
   }
   .tag.yoe { color: var(--orange); border-color: var(--orange-edge); background: var(--orange-dim); }
   .tag.clearance,
-  .tag.us-person {
+  .tag.us-person,
+  .tag.staffing-agency,
+  .tag.c2c {
     color: var(--red);
     border-color: var(--red-edge);
     background: var(--red-dim);
@@ -809,6 +915,36 @@
     margin-top: 4px;
     border-radius: 1px;
     background: var(--red-edge);
+  }
+  .job-row.reason-header .empty-reason-btn {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border: 1px solid var(--red-edge);
+    color: var(--red);
+    padding: 2px 7px;
+    font-size: 9px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    cursor: pointer;
+    font-family: var(--mono);
+    border-radius: var(--radius-sm);
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  .job-row.reason-header .empty-reason-btn:hover {
+    background: #5a202030;
+  }
+  .job-row.reason-header .empty-reason-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .job-row.reason-header .age {
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-end;
   }
   #queue-pane.deleted-theme .job-row.reason-header {
     background: var(--trash-header);
@@ -886,13 +1022,25 @@
     color: var(--amber);
     margin-top: 3px;
   }
+  .job-row .row-trailing {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 1px;
+    min-width: 2.5em;
+  }
+  .job-row .seen-label {
+    font-family: var(--mono);
+    font-size: 9px;
+    color: var(--green);
+    line-height: 1.2;
+  }
   .job-row .age {
     font-family: var(--mono);
     font-size: 10px;
     color: var(--text-mute);
     padding-top: 2px;
     white-space: nowrap; /* keep "~7d" tilde visible; don't clip */
-    min-width: 2.5em;
     text-align: right;
   }
   /* Expanded group-by children: continuous orange left rail (matches Stuck/Progress). */
@@ -1090,6 +1238,12 @@
     letter-spacing: 0;
   }
   .id-meta .resolve-apply-btn:hover { color: #5aadff; }
+  .id-meta .resolve-apply-btn:disabled {
+    opacity: 0.65;
+    cursor: wait;
+    color: var(--text-mute);
+    text-decoration: none;
+  }
   .id-meta .apply-resolve-note {
     font-size: 11px;
     color: var(--text-mute);
@@ -1521,6 +1675,15 @@
   .hover-pop.open .dossier-popover {
     display: block;
   }
+  /* UI-032: Fill/Resume dossier menus are click-pinned only — not hover/focus-within */
+  #fill-wrap .dossier-popover,
+  #resume-wrap .dossier-popover {
+    display: none;
+  }
+  #fill-wrap.open .dossier-popover,
+  #resume-wrap.open .dossier-popover {
+    display: block;
+  }
   .dossier-popover .pop-title {
     font-size: 9px;
     letter-spacing: 0.08em;
@@ -1576,6 +1739,15 @@
     box-sizing: border-box;
   }
   label.pop-btn { display: block; }
+  a.pop-btn {
+    text-decoration: none;
+    color: var(--text-dim);
+  }
+  a.pop-btn:hover {
+    border-color: var(--cyan);
+    color: var(--cyan);
+    background: var(--cyan-dim);
+  }
   .dossier-popover .pop-btn:hover:not(:disabled) {
     border-color: var(--cyan);
     color: var(--cyan);
@@ -1589,6 +1761,23 @@
   .dossier-popover .pop-btn:disabled {
     opacity: 0.4;
     cursor: not-allowed;
+  }
+  .dossier-popover.fill-pop-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 200px;
+    padding: 8px;
+  }
+  .dossier-popover.fill-pop-actions .pop-btn {
+    width: 100%;
+    text-align: left;
+    justify-content: flex-start;
+  }
+  .dossier-popover.fill-pop-actions .pop-btn.selected {
+    border-color: var(--cyan);
+    background: var(--cyan-dim);
+    color: var(--cyan);
   }
   .resume-status {
     font-size: 11px;
@@ -2210,6 +2399,7 @@
   .add-job-popover,
   .prune-popover,
   .brand-popover,
+  .export-popover,
   .toast,
   .jh-modal {
     border-radius: var(--radius-md);
@@ -2222,7 +2412,7 @@
   .test-mode-wrap:hover::after, .test-mode-wrap:focus-within::after,
   .discover-wrap:hover::after, .discover-wrap:focus-within::after, .discover-wrap.open::after,
   .add-job-wrap:hover::after, .add-job-wrap:focus-within::after, .add-job-wrap.open::after,
-  .prune-wrap:hover::after, .prune-wrap:focus-within::after {
+  .prune-wrap:hover::after, .prune-wrap:focus-within::after, .prune-wrap.open::after {
     display: block;
   }
   .test-mode-wrap:hover .test-mode-popover,
@@ -2236,24 +2426,70 @@
   .add-job-wrap:focus-within .add-job-popover,
   .add-job-wrap.open .add-job-popover { display: block; width: 320px; }
   .prune-wrap:hover .prune-popover,
-  .prune-wrap:focus-within .prune-popover { display: block; width: 280px; }
+  .prune-wrap:focus-within .prune-popover,
+  .prune-wrap.open .prune-popover {
+    display: flex; flex-direction: column; gap: 0;
+    width: 300px; max-width: min(320px, calc(100vw - 16px));
+    padding: 12px;
+  }
+  /* Hide trash tooltip while the prune panel is open — it collided with the title. */
+  .prune-wrap:hover #trash-btn::after,
+  .prune-wrap:focus-within #trash-btn::after,
+  .prune-wrap.open #trash-btn::after {
+    opacity: 0 !important;
+    visibility: hidden !important;
+  }
   .prune-popover .pop-title {
-    font-weight: 600; font-size: 11px; margin-bottom: 8px; letter-spacing: 0.04em;
+    font-weight: 600; font-size: 12px; margin: 0; letter-spacing: 0.03em;
+  }
+  .prune-desc {
+    margin: 4px 0 0; color: var(--text-dim); font-size: 10px; line-height: 1.4;
+  }
+  .prune-rules {
+    margin: 10px 0 0; padding: 0;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .prune-group {
+    display: flex; flex-direction: column; gap: 1px;
+    padding-top: 8px; border-top: 1px solid var(--border);
+  }
+  .prune-group-label {
+    font-size: 9px; font-weight: 600; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--text-dim);
+    margin-bottom: 4px; padding: 0 2px;
+  }
+  .prune-opt {
+    display: flex; align-items: flex-start; gap: 8px;
+    padding: 5px 4px; margin: 0; cursor: pointer;
+    border-radius: var(--radius-sm); line-height: 1.35;
+  }
+  .prune-opt:hover { background: var(--hover); }
+  .prune-opt input {
+    margin: 2px 0 0; flex-shrink: 0; accent-color: var(--red);
+  }
+  .prune-opt > span { min-width: 0; }
+  .prune-footer {
+    margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 8px;
   }
   .prune-action {
     width: 100%; padding: 7px 10px !important; color: var(--red) !important;
     border-color: var(--red-edge) !important; background: var(--red-dim) !important;
+    letter-spacing: 0.06em; text-transform: uppercase; font-weight: 600;
   }
-  .prune-rules { margin: 9px 0; padding: 7px 0; border-block: 1px solid var(--border); }
-  .prune-opt { display: flex; align-items: center; gap: 8px; padding: 4px 2px; cursor: pointer; }
-  .prune-opt:hover { background: var(--hover); }
-  .prune-opt input { margin: 0; accent-color: var(--red); }
-  .prune-schedule { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .prune-action:disabled { opacity: 0.55; cursor: wait; }
+  .prune-schedule {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 11px; color: var(--text-dim);
+  }
   .prune-schedule select {
-    min-width: 100px; padding: 5px 7px; background: var(--bg); color: var(--text);
+    min-width: 96px; padding: 4px 7px; background: var(--bg); color: var(--text);
     border: 1px solid var(--border); border-radius: var(--radius-sm); font-family: var(--mono);
+    font-size: 11px;
   }
-  .prune-feedback { min-height: 15px; margin-top: 7px; color: var(--green); font-size: 10px; }
+  .prune-feedback {
+    min-height: 14px; color: var(--green); font-size: 10px; line-height: 1.35;
+  }
   .prune-empty {
     width: 100%; margin-top: 4px; padding: 5px 8px !important;
     color: var(--text-dim) !important; border-color: var(--border) !important;
@@ -2282,7 +2518,7 @@
   }
   .discover-src-opt {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) 6.6em 2.8em auto auto;
+    grid-template-columns: auto minmax(0, 1fr) 8.5em 2.8em auto auto;
     gap: 1px 12px; align-items: center;
     padding: 5px 0; border-top: 1px solid #ffffff08; font-size: 11px;
     user-select: none;
@@ -2309,6 +2545,10 @@
     display: inline-flex; align-items: center; justify-content: center;
     color: var(--text-dim); font-size: 9px; letter-spacing: 0.02em; white-space: nowrap;
   }
+  .discover-recency-block .src-days-blanket {
+    width: auto; min-width: 11em; max-width: 14em; font-size: 11px; padding: 3px 6px;
+  }
+  .discover-recency-block .recency-blanket-row { font-size: 11px; color: var(--text); }
   .discover-src-opt .src-detail { color: var(--text-dim); font-size: 10px; line-height: 1.25; }
   .discover-src-opt.collecting .src-status { color: var(--orange); }
   .discover-src-opt.completed .src-status { color: var(--green); }
@@ -2328,6 +2568,10 @@
   }
   .discover-src-opt .src-abort:hover { background: var(--red-dim); }
   .discover-popover .pop-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); flex-wrap: wrap; align-items: center; }
+  .discover-popover .discover-start-btn {
+    border-color: var(--cyan); color: #061018; background: var(--cyan); font-weight: 600;
+  }
+  .discover-popover .discover-start-btn:hover { filter: brightness(1.08); }
   .discover-popover .resolve-links-btn {
     border-color: var(--blue-edge); color: var(--blue); background: var(--blue-dim);
   }
@@ -2340,6 +2584,24 @@
   .discover-popover .cleanup-btn.running {
     border-color: var(--orange-edge); color: var(--orange); background: var(--orange-dim);
   }
+  .discover-popover .cleanup-btn.queued {
+    border-color: var(--blue-edge); color: var(--blue); background: var(--blue-dim);
+  }
+  .discover-ats-mode .ats-mode-toggle {
+    display: inline-flex; gap: 0; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    overflow: hidden; margin-bottom: 6px;
+  }
+  .discover-ats-mode .ats-mode-btn {
+    background: transparent; border: 0; border-right: 1px solid var(--border);
+    color: var(--text-dim); padding: 4px 12px; font-size: 11px; font-family: var(--mono);
+    letter-spacing: 0.04em; text-transform: uppercase; cursor: pointer;
+  }
+  .discover-ats-mode .ats-mode-btn:last-child { border-right: 0; }
+  .discover-ats-mode .ats-mode-btn.active {
+    background: var(--orange-dim); color: var(--orange); font-weight: 600;
+  }
+  .discover-ats-mode .ats-mode-btn:not(.active):hover { background: var(--surface-2); color: var(--text); }
+  .discover-ats-mode .ats-mode-btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .discover-popover .resolve-links-feedback { flex: 1 1 100%; min-height: 15px; color: var(--green); font-size: 10px; }
   .discover-popover .pop-empty { color: var(--text-dim); font-size: 11px; padding: 8px 0; }
   .partyrock-opt {
@@ -2793,6 +3055,1005 @@
     .applied-edit-form { grid-template-columns: repeat(2, minmax(150px, 1fr)); }
   }
 
+  /* —— Phone layout (≤900px). Desktop above this breakpoint is unchanged. —— */
+  @media (max-width: 900px) {
+    body {
+      font-size: 13px;
+    }
+    /* Compact phone chrome — tappable (~36–40px) without dominating the pane. */
+    #ops-shell,
+    .ops-shell {
+      padding-top: env(safe-area-inset-top, 0px);
+      padding-right: env(safe-area-inset-right, 0px);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      padding-left: env(safe-area-inset-left, 0px);
+      box-sizing: border-box;
+      /* Prevent shell scroll from clipping fixed bottom sheets. */
+      overflow: hidden;
+    }
+
+    /* Two-row header: brand · ⋯  /  queue chips (scroll) */
+    .ops-header {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      grid-template-rows: auto auto;
+      grid-template-areas:
+        "start actions"
+        "stats stats";
+      align-items: center;
+      min-height: 0;
+      gap: 0;
+      overflow: visible;
+      z-index: 90;
+    }
+    .header-start {
+      display: flex;
+      grid-area: start;
+      align-items: center;
+      gap: 2px;
+      padding: 2px 0 2px 4px;
+      min-width: 0;
+    }
+    .header-actions {
+      grid-area: actions;
+      position: relative;
+      padding: 2px 4px 2px 0;
+      border-left: none;
+      gap: 0;
+      z-index: 90;
+      align-self: center;
+    }
+    /* Guest: every actions control is guest-hide — drop the empty grid cell + sheet. */
+    body.role-guest .header-actions {
+      display: none !important;
+    }
+    body.role-guest .ops-header {
+      grid-template-columns: 1fr;
+      grid-template-areas:
+        "start"
+        "stats";
+    }
+    .mission-center {
+      grid-area: stats;
+      width: 100%;
+      max-width: none;
+      min-width: 0;
+      justify-self: stretch;
+      align-self: stretch;
+      padding: 0 8px 6px;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      border-top: 1px solid var(--border);
+    }
+    .mission-center::-webkit-scrollbar { display: none; }
+    .mission-stats {
+      gap: 4px;
+      width: max-content;
+      min-width: 100%;
+      padding: 6px 0 0;
+    }
+    .mstat {
+      flex: 0 0 auto;
+      min-width: 0;
+      min-height: 28px;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 999px;
+      flex-direction: row;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      background: var(--hover);
+      box-sizing: border-box;
+    }
+    .mstat .n {
+      font-size: 12px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      height: 1em;
+    }
+    .mstat .l {
+      font-size: 9px;
+      letter-spacing: 0.03em;
+      color: var(--text);
+      font-weight: 600;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      height: 1em;
+      /* Optical: uppercase glyphs sit high in the em box */
+      padding-top: 1px;
+      box-sizing: content-box;
+    }
+    .mstat.active {
+      border-color: var(--orange);
+      box-shadow: 0 0 0 1px var(--orange-dim);
+    }
+
+    .mobile-chrome-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      min-width: 34px;
+      min-height: 34px;
+      padding: 0;
+      margin: 0;
+      border: 1px solid transparent;
+      border-radius: var(--radius-md);
+      background: transparent;
+      color: var(--text-dim);
+      cursor: pointer;
+      flex-shrink: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .mobile-chrome-btn:hover,
+    .mobile-chrome-btn:focus-visible {
+      color: var(--text);
+      border-color: var(--border-hi);
+      background: var(--hover);
+      outline: none;
+    }
+    .mobile-chrome-btn[aria-expanded="true"] {
+      color: var(--cyan);
+      border-color: var(--blue-edge);
+      background: var(--cyan-dim);
+    }
+    .mobile-chrome-btn svg { width: 16px; height: 16px; display: block; }
+    #mobile-list-toggle .icon-close-list { display: none; }
+    body.mobile-list-open #mobile-list-toggle .icon-hamburger { display: none; }
+    body.mobile-list-open #mobile-list-toggle .icon-close-list { display: block; }
+    .brand {
+      padding: 2px 4px 2px 0;
+      min-width: 0;
+    }
+    .brand .mark { font-size: 12px; letter-spacing: 0.1em; }
+    .brand-menu-btn {
+      min-height: 40px;
+      padding: 8px 12px;
+    }
+
+    /* Status bar: keep counts visible; truncate long detail */
+    #status-bar {
+      padding: 4px 10px;
+      gap: 8px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    #status-bar .status-text {
+      flex: 0 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #status-bar .status-meta {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* ⋯ → full-width bottom action sheet */
+    .mobile-actions-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 88;
+      background: #000000b8;
+      border: none;
+      padding: 0;
+      margin: 0;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .header-actions.mobile-actions-open .mobile-actions-backdrop {
+      display: block;
+    }
+    #mobile-actions-toggle {
+      position: relative;
+      z-index: 96;
+    }
+    .header-actions-cluster {
+      display: none;
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      top: auto;
+      flex-direction: column;
+      flex-wrap: nowrap;
+      align-items: stretch;
+      justify-content: flex-start;
+      gap: 2px;
+      width: 100%;
+      max-width: none;
+      min-width: 0;
+      max-height: min(85dvh, calc(100dvh - 48px - env(safe-area-inset-top, 0px)));
+      overflow-x: hidden;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
+      padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+      border: 1px solid var(--border);
+      border-bottom: none;
+      background: var(--bg-elev);
+      box-shadow: 0 -12px 40px #000c;
+      border-radius: 16px 16px 0 0;
+      z-index: 95;
+      box-sizing: border-box;
+    }
+    .header-actions-cluster::before {
+      content: "";
+      display: block;
+      width: 36px;
+      height: 4px;
+      margin: 2px auto 10px;
+      border-radius: 999px;
+      background: var(--border-hi);
+      flex-shrink: 0;
+    }
+    .header-actions.mobile-actions-open .header-actions-cluster {
+      display: flex;
+    }
+    .header-actions-cluster > .test-mode-wrap,
+    .header-actions-cluster > .add-job-wrap,
+    .header-actions-cluster > .discover-wrap,
+    .header-actions-cluster > .prune-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      width: 100%;
+      gap: 0;
+    }
+    .header-actions .trash-btn .trash-badge {
+      position: static;
+      order: 3;
+      margin-left: auto;
+      min-width: 20px;
+      height: 18px;
+      line-height: 18px;
+      font-size: 10px;
+      padding: 0 5px;
+      flex-shrink: 0;
+    }
+    /* Hide desktop hover tooltips on phone; sheet rows use aria-label labels instead. */
+    .header-actions [data-tooltip]::after {
+      display: none !important;
+    }
+    .header-actions.mobile-actions-open .header-icon-btn::after,
+    .header-actions.mobile-actions-open .test-mode-toggle::after {
+      display: block !important;
+      position: static !important;
+      top: auto !important;
+      right: auto !important;
+      left: auto !important;
+      order: 2;
+      flex: 1 1 auto;
+      min-width: 0;
+      width: auto !important;
+      max-width: none !important;
+      content: attr(aria-label);
+      font-size: 14px;
+      font-weight: 500;
+      line-height: 1.2;
+      letter-spacing: 0.01em;
+      text-transform: none;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      padding: 0 !important;
+      margin: 0 !important;
+      border: none !important;
+      background: transparent !important;
+      box-shadow: none !important;
+      pointer-events: none;
+      text-align: left;
+      opacity: 1 !important;
+      visibility: visible !important;
+      transition: none;
+    }
+    .header-actions .header-icon-btn,
+    .header-actions .test-mode-toggle {
+      width: 100%;
+      height: 44px;
+      min-width: 0;
+      min-height: 44px;
+      justify-content: flex-start;
+      gap: 12px;
+      padding: 0 14px !important;
+      border-radius: var(--radius-md);
+      box-sizing: border-box;
+    }
+    .header-actions-cluster {
+      gap: 4px;
+      padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px));
+      max-height: min(70dvh, calc(100dvh - 56px - env(safe-area-inset-top, 0px)));
+    }
+    .header-actions .header-icon-btn > svg,
+    .header-actions .test-mode-toggle > .flask-icon {
+      order: 1;
+      flex-shrink: 0;
+    }
+    .header-actions .header-icon-btn svg,
+    .header-actions .test-mode-toggle svg {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+    }
+
+    /* Nested panels = near-full bottom sheets (above ⋯ cluster + backdrop). */
+    .header-actions.mobile-actions-open .test-mode-wrap:hover .test-mode-popover,
+    .header-actions.mobile-actions-open .test-mode-wrap:focus-within .test-mode-popover,
+    .header-actions.mobile-actions-open .discover-wrap:hover .discover-popover,
+    .header-actions.mobile-actions-open .discover-wrap:focus-within .discover-popover,
+    .header-actions.mobile-actions-open .discover-wrap.open .discover-popover,
+    .header-actions.mobile-actions-open .add-job-wrap:hover .add-job-popover,
+    .header-actions.mobile-actions-open .add-job-wrap:focus-within .add-job-popover,
+    .header-actions.mobile-actions-open .add-job-wrap.open .add-job-popover,
+    .header-actions.mobile-actions-open .prune-wrap:hover .prune-popover,
+    .header-actions.mobile-actions-open .prune-wrap:focus-within .prune-popover,
+    .header-actions.mobile-actions-open .prune-wrap.open .prune-popover {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      top: auto;
+      width: 100% !important;
+      min-width: 0;
+      max-width: none;
+      max-height: min(90dvh, calc(100dvh - 48px - env(safe-area-inset-top, 0px)));
+      padding: 14px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+      overflow-x: hidden;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
+      z-index: 120;
+      box-sizing: border-box;
+      border-radius: 16px 16px 0 0;
+      border-left: none;
+      border-right: none;
+      border-bottom: none;
+      box-shadow: 0 -16px 48px #000d;
+    }
+    .add-job-popover input {
+      min-height: 40px;
+      font-size: 16px; /* avoid iOS focus zoom */
+      padding: 8px 10px;
+    }
+    .add-job-popover button.primary {
+      min-height: 40px;
+      padding: 8px 12px;
+    }
+    .prune-opt {
+      min-height: 36px;
+      align-items: center;
+      padding: 6px 4px;
+    }
+    .prune-action,
+    .prune-schedule select,
+    .cron-toggle {
+      min-height: 36px;
+    }
+    .discover-popover .pop-actions button,
+    .discover-popover .ats-mode-btn,
+    .discover-src-opt .src-abort {
+      min-height: 36px;
+      padding: 6px 10px;
+    }
+    .discover-src-opt {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 8px;
+      padding: 8px 0;
+    }
+    .discover-src-opt > .src-check { flex: 0 0 auto; width: 20px; height: 20px; }
+    .discover-src-opt > .src-main { flex: 1 1 10em; min-width: 0; }
+    .discover-src-opt > .src-days,
+    .discover-src-opt > .src-days-na {
+      flex: 0 1 9em;
+      max-width: 100%;
+      min-height: 36px;
+      font-size: 14px;
+      padding: 4px 8px;
+    }
+    .discover-src-opt > .src-count,
+    .discover-src-opt > .src-status {
+      flex: 0 0 auto;
+      justify-self: unset;
+    }
+    .discover-src-opt > .src-abort { flex: 0 0 auto; }
+    .discover-recency-block .src-days-blanket {
+      min-width: 0;
+      max-width: 100%;
+      width: 100%;
+      min-height: 36px;
+      font-size: 16px;
+    }
+
+    .ops-body {
+      display: grid;
+      grid-template-columns: 1fr;
+      grid-template-rows: 1fr;
+      position: relative;
+      overflow: hidden;
+    }
+    .ops-body.tl-collapsed {
+      grid-template-columns: 1fr;
+    }
+    #dossier-pane {
+      grid-column: 1;
+      grid-row: 1;
+      min-height: 0;
+      width: 100%;
+      border-right: none;
+      max-width: 100%;
+      overflow: hidden;
+    }
+    .dossier-scroll {
+      padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+      -webkit-overflow-scrolling: touch;
+      overflow-x: hidden;
+    }
+
+    /* Job list = full-bleed overlay (no detail peek).
+       Use left (not transform) so position:fixed filter/sheets use the viewport
+       as containing block and are not clipped by the pane. */
+    #queue-pane {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: -105%;
+      width: 100%;
+      max-width: none;
+      z-index: 80;
+      transition: left 180ms ease;
+      border-right: none;
+      box-shadow: none;
+      background: var(--panel);
+      overflow: hidden;
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-rows: auto auto minmax(0, 1fr);
+      grid-template-areas:
+        "filt search"
+        "msg msg"
+        "list list";
+      align-items: stretch;
+    }
+    body.mobile-list-open #queue-pane {
+      left: 0;
+    }
+    .mobile-list-backdrop {
+      display: none;
+      position: absolute;
+      inset: 0;
+      z-index: 70;
+      background: #000000cc;
+      border: none;
+      padding: 0;
+      margin: 0;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+    body.mobile-list-open .mobile-list-backdrop {
+      display: block;
+    }
+
+    .list-filters-toolbar {
+      grid-area: filt;
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 0 6px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .list-filters {
+      flex: 0 0 auto;
+      width: auto;
+      min-width: 0;
+    }
+    .filters-toggle {
+      width: auto;
+      min-height: 34px;
+      padding: 5px 10px;
+      font-size: 11px;
+    }
+    .empty-deleted-btn {
+      display: none;
+      min-width: 34px;
+      min-height: 34px;
+      width: 34px;
+      padding: 0;
+    }
+    #queue-pane.deleted-theme .empty-deleted-btn {
+      display: inline-flex;
+    }
+    .empty-deleted-btn svg { width: 15px; height: 15px; }
+    .list-search {
+      grid-area: search;
+      padding: 6px 10px 6px 8px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      position: relative;
+    }
+    .list-search-icon {
+      /* Center to the input box, not the padded row (top:50% looked high). */
+      position: absolute;
+      right: 18px;
+      top: 0;
+      bottom: 0;
+      margin-top: auto;
+      margin-bottom: auto;
+      width: 14px;
+      height: 14px;
+      transform: none;
+      color: var(--text-mute);
+      pointer-events: none;
+      display: block;
+    }
+    .list-filter-empty { grid-area: msg; }
+    .job-list {
+      grid-area: list;
+      min-height: 0;
+      min-width: 0;
+    }
+    /* Filters sheet: leave header + Filters toolbar clear so the toggle
+       stays tappable to close (same stacking context as the sheet). */
+    .filters-mobile-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 105;
+      background: #000000b8;
+      border: none;
+      padding: 0;
+      margin: 0;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .list-filters.open .filters-mobile-backdrop {
+      display: block;
+    }
+    .list-filters.open .filters-toggle {
+      position: relative;
+      z-index: 112; /* above backdrop (105) + sheet (110) */
+    }
+    .filters-popover {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      top: auto;
+      width: 100%;
+      min-width: 0;
+      max-width: none;
+      /* ~ops-header + filters toolbar — sheet must not cover the Filters control */
+      max-height: min(70dvh, calc(100dvh - 108px - env(safe-area-inset-top, 0px)));
+      padding: 14px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+      box-sizing: border-box;
+      overflow-x: hidden;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
+      /* Below Filters toggle (112); above backdrop (105). */
+      z-index: 110;
+      border-radius: 16px 16px 0 0;
+      border-left: none;
+      border-right: none;
+      border-bottom: none;
+      box-shadow: 0 -16px 48px #000d;
+    }
+    .filters-popover::before {
+      content: "";
+      display: block;
+      width: 36px;
+      height: 4px;
+      margin: 0 auto 10px;
+      border-radius: 999px;
+      background: var(--border-hi);
+      flex-shrink: 0;
+    }
+    .list-filters::after { display: none !important; }
+    .job-row .meta-line .tag {
+      font-size: 10px;
+      padding: 2px 6px;
+      color: var(--text-dim);
+    }
+    .source-chips .chip-label {
+      font-size: 10px;
+      color: var(--text-dim);
+    }
+    .source-chip {
+      font-size: 11px;
+      padding: 4px 8px;
+      min-height: 28px;
+      display: inline-flex;
+      align-items: center;
+    }
+    .list-filter-controls {
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+    .list-search input[type="search"] {
+      min-height: 34px;
+      padding: 6px 32px 6px 10px;
+      font-size: 16px; /* avoid iOS focus zoom */
+    }
+    .job-row {
+      min-height: 48px;
+      padding-top: 8px;
+      padding-bottom: 8px;
+    }
+    .list-filter-group select,
+    .filters-popover select,
+    .filters-popover input[type="search"] {
+      min-height: 36px;
+      font-size: 16px;
+      padding: 6px 28px 6px 10px;
+    }
+    .filters-popover-today,
+    .filters-popover-clear,
+    .filters-popover-export,
+    .export-menu-btn {
+      min-height: 36px;
+      padding: 6px 10px;
+    }
+    .export-wrap:hover .export-popover,
+    .export-wrap:focus-within .export-popover {
+      display: none;
+    }
+    .export-wrap.open .export-popover {
+      display: flex;
+    }
+
+    /* Sticky Fill / Resume — compact primary row */
+    .path-band {
+      position: sticky;
+      top: 0;
+      z-index: 6;
+      background: var(--bg);
+      padding: 8px 12px 10px;
+      box-shadow: 0 1px 0 var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .path-mode-tag {
+      float: none;
+      align-self: flex-end;
+      margin: 0;
+    }
+    .path-hint {
+      margin-bottom: 0;
+      overflow-wrap: anywhere;
+      font-size: 11px;
+      line-height: 1.35;
+    }
+    .actions-row {
+      gap: 6px;
+      width: 100%;
+      max-width: 100%;
+    }
+    .hover-pop {
+      flex: 1 1 calc(50% - 6px);
+      min-width: 0;
+      max-width: 100%;
+    }
+    #fill-wrap > #fill-btn,
+    #resume-wrap > #resume-btn {
+      flex: 1 1 auto;
+      min-width: 0;
+      justify-content: center;
+      /* Height only — keep phone width (flex share); compact vertical padding. */
+      min-height: 28px;
+      height: 28px;
+      padding-top: 0;
+      padding-bottom: 0;
+      padding-left: 10px;
+      padding-right: 10px;
+      font-size: 10px;
+      box-sizing: border-box;
+    }
+    #fill-wrap > #fill-btn.act.primary {
+      padding-left: 12px;
+      padding-right: 12px;
+    }
+    .act {
+      min-height: 36px;
+      height: 36px;
+      padding: 0 10px;
+      font-size: 10px;
+      box-sizing: border-box;
+    }
+    .act.primary { padding: 0 12px; }
+    .act.secondary,
+    .act.quiet,
+    .act.linkish {
+      min-height: 36px;
+      height: 36px;
+      padding: 0 10px;
+      font-size: 10px;
+    }
+    .act.resume-menu-btn,
+    .act.fill-menu-btn {
+      min-width: 28px;
+      width: 28px;
+      min-height: 28px;
+      height: 28px;
+      padding: 0;
+    }
+    .act.btn-icon {
+      width: 36px;
+      height: 36px;
+      min-width: 36px;
+      min-height: 36px;
+    }
+    .dossier-popover {
+      left: 0;
+      right: auto;
+      min-width: 0;
+      width: min(100vw - 24px, 300px);
+      max-width: calc(100vw - 24px);
+      max-height: min(60dvh, 360px);
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    #resume-wrap .dossier-popover {
+      left: auto;
+      right: 0;
+    }
+    .dossier-popover label.opt {
+      min-height: 36px;
+      padding: 6px 8px;
+    }
+    .dossier-popover .pop-btn {
+      min-height: 36px;
+      padding: 6px 10px;
+    }
+    .dossier-popover.fill-pop-actions .pop-btn {
+      min-height: 40px;
+    }
+
+    /* In-dashboard resume sheet (phone) — not target=_blank-only */
+    #resume-preview-host:not(:empty) {
+      padding: 0;
+      border-bottom: none;
+    }
+    body.resume-sheet-open {
+      overflow: hidden;
+    }
+    .resume-panel.resume-sheet {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      margin: 0;
+      border-radius: 0;
+      border: none;
+      display: flex;
+      flex-direction: column;
+      background: #0a0a0a;
+      max-height: 100dvh;
+    }
+    .resume-panel.resume-sheet .resume-head {
+      flex: 0 0 auto;
+      padding: 10px 12px;
+      gap: 10px;
+      background: #0b1823;
+      border-bottom: 1px solid var(--blue-edge);
+    }
+    .resume-panel.resume-sheet .resume-head-actions {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+    .resume-panel.resume-sheet .resume-open-tab-secondary {
+      opacity: 0.75;
+    }
+    .resume-panel.resume-sheet .resume-preview-mount {
+      flex: 1 1 auto;
+      width: 100%;
+      height: auto;
+      min-height: 0;
+      max-height: none;
+    }
+    .resume-panel.resume-sheet .resume-preview-frame {
+      width: 100%;
+      height: 100%;
+      min-height: 60dvh;
+      border: 0;
+      background: #000;
+    }
+    /* Non-sheet panel fallback heights when preview is inline in dossier */
+    .resume-preview-mount {
+      height: min(70dvh, 900px);
+      min-height: 50dvh;
+    }
+    .id-band { padding: 10px 14px 8px; max-width: 100%; overflow-x: hidden; }
+    .id-band h2 {
+      font-size: 16px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .id-meta {
+      overflow-wrap: anywhere;
+      max-width: 100%;
+    }
+    .id-meta .meta-host { white-space: normal; overflow-wrap: anywhere; }
+    .id-meta .apply-url-host {
+      flex-wrap: wrap;
+      max-width: 100%;
+      gap: 4px;
+    }
+    .id-meta .apply-url-edit-btn {
+      width: 36px;
+      height: 36px;
+      min-width: 36px;
+      min-height: 36px;
+    }
+    .id-meta .resolve-apply-btn {
+      display: inline-flex;
+      align-items: center;
+      min-height: 36px;
+      padding: 4px 2px;
+      margin-left: 0;
+    }
+    .id-meta .apply-resolve-note { white-space: normal; }
+    .id-meta .apply-url-input {
+      min-height: 40px;
+      font-size: 16px;
+      width: 100%;
+      max-width: 100%;
+    }
+    .section { padding: 10px 14px; max-width: 100%; overflow-x: hidden; }
+    .section .sec-head {
+      flex-wrap: wrap;
+      align-items: flex-start;
+      gap: 6px;
+    }
+    .section .sec-head-right {
+      flex-wrap: wrap;
+      max-width: 100%;
+    }
+    .jd-toolbar { gap: 6px; flex-wrap: wrap; }
+    .jd-toolbar .fetch-jd-btn,
+    .jd-toolbar .linkish {
+      display: inline-flex;
+      align-items: center;
+      min-height: 36px;
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+    .jd-copy-btn,
+    .jd-edit-btn {
+      width: 36px;
+      height: 36px;
+    }
+    .jd-copy-btn svg,
+    .jd-edit-btn svg { width: 15px; height: 15px; }
+    .jd-edit-textarea {
+      min-height: 140px;
+      font-size: 16px;
+    }
+    textarea#answer,
+    #profile-editor {
+      font-size: 16px;
+      min-height: 120px;
+    }
+    .same-co-link button.linkish {
+      min-height: 36px;
+      padding: 4px 2px;
+      overflow-wrap: anywhere;
+      white-space: normal;
+      text-align: left;
+    }
+    .tracking-table { min-width: 480px; }
+    .siblings-table td { max-width: 40vw; }
+    .siblings-table .sib-title { overflow-wrap: anywhere; white-space: normal; }
+
+    /* Timeline: compact FAB when collapsed; drawer when open */
+    #timeline-pane {
+      border-right: none;
+      border-left: 1px solid var(--border);
+    }
+    .ops-body.tl-collapsed #timeline-pane {
+      position: absolute;
+      right: max(10px, env(safe-area-inset-right, 0px));
+      bottom: max(10px, env(safe-area-inset-bottom, 0px));
+      left: auto;
+      top: auto;
+      width: 40px;
+      height: 40px;
+      z-index: 45;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--bg-elev);
+      box-shadow: 0 4px 16px #000a;
+      overflow: hidden;
+    }
+    body.mobile-list-open .ops-body.tl-collapsed #timeline-pane,
+    body:has(.header-actions.mobile-actions-open) .ops-body.tl-collapsed #timeline-pane {
+      z-index: 40;
+      pointer-events: none;
+      opacity: 0.35;
+    }
+    .ops-body.tl-collapsed #timeline-pane .pane-head {
+      height: 100%;
+      width: 100%;
+      padding: 0;
+      border: none;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .ops-body.tl-collapsed #timeline-pane .title,
+    .ops-body.tl-collapsed #timeline-pane .collapse-label,
+    .ops-body.tl-collapsed #timeline-pane .count {
+      display: none !important;
+    }
+    .ops-body.tl-collapsed #timeline-pane #tl-toggle {
+      border: none;
+      width: 100%;
+      height: 100%;
+      min-width: 40px;
+      min-height: 40px;
+      font-size: 13px;
+      color: var(--cyan);
+    }
+    .ops-body:not(.tl-collapsed) #timeline-pane {
+      position: absolute;
+      inset: 0;
+      width: auto;
+      z-index: 85;
+      background: var(--panel);
+      box-shadow: none;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    .ops-body:not(.tl-collapsed) #timeline-pane .pane-head {
+      min-height: 40px;
+      padding: 6px 12px;
+    }
+    .ops-body:not(.tl-collapsed) #timeline-pane #tl-toggle {
+      min-width: 36px;
+      min-height: 36px;
+    }
+
+    .applied-edit-form { grid-template-columns: 1fr; }
+    #console-pane {
+      max-width: 100vw;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    #toast-host {
+      left: max(12px, env(safe-area-inset-left, 0px));
+      right: max(12px, env(safe-area-inset-right, 0px));
+      bottom: max(12px, env(safe-area-inset-bottom, 0px));
+      align-items: stretch;
+    }
+    .toast {
+      min-width: 0;
+      max-width: none;
+      width: 100%;
+    }
+
+    /* Phone: never leave an empty ⋯ sheet / backdrop up for guests. */
+    body.role-guest .header-actions.mobile-actions-open .header-actions-cluster,
+    body.role-guest .header-actions.mobile-actions-open .mobile-actions-backdrop {
+      display: none !important;
+    }
+  }
+
+  /* Guest view-only: hide mutating chrome (server still enforces 403). */
+  body.role-guest .guest-hide { display: none !important; }
+  body.role-guest .mstat:not([data-queue="open"]) { display: none !important; }
+
 </style>
 </head>
 <body>
@@ -2809,6 +4070,17 @@
 <div class="ops-shell" id="ops-shell" style="position:fixed;inset:0;min-height:480px;display:flex;flex-direction:column">
 
 <header class="ops-header">
+  <div class="header-start">
+    <button type="button" class="mobile-chrome-btn" id="mobile-list-toggle"
+      aria-label="Job list" aria-expanded="false" aria-controls="queue-pane"
+      title="Job list">
+      <svg class="icon-hamburger" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path fill="currentColor" d="M2 3.5h12v1.5H2V3.5zm0 3.75h12v1.5H2V7.25zm0 3.75h12V12.5H2v-1.5z"/>
+      </svg>
+      <svg class="icon-close-list" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path fill="currentColor" d="M4.1 3 3 4.1 6.9 8 3 11.9 4.1 13 8 9.1 11.9 13 13 11.9 9.1 8 13 4.1 11.9 3 8 6.9 4.1 3z"/>
+      </svg>
+    </button>
   <div class="brand" id="brand-wrap" tabindex="0"
     aria-label="OmniDex dashboard menu" aria-haspopup="true"
     aria-expanded="false" aria-controls="brand-popover"
@@ -2816,19 +4088,20 @@
     <span class="sync-dot" id="sync-dot" title="Sync live"></span>
     <div class="mark">OmniDex</div>
     <div class="brand-popover" id="brand-popover" role="menu" aria-label="Dashboard controls">
-      <button id="refresh-btn" class="brand-menu-btn" type="button" role="menuitem"
+      <button id="refresh-btn" class="brand-menu-btn guest-hide" type="button" role="menuitem"
         onclick="restartDashboard()">
         <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
           <path fill="currentColor" d="M13.65 2.35A7.96 7.96 0 0 0 8 0C3.58 0 0 3.58 0 8s3.58 8 8 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 8 14A6 6 0 1 1 8 2c1.66 0 3.14.69 4.22 1.78L9 7h7V0l-2.35 2.35z"/>
         </svg>
         <span>Refresh dashboard</span>
       </button>
-      <button id="quit-btn" class="brand-menu-btn" type="button" role="menuitem"
+      <button id="quit-btn" class="brand-menu-btn guest-hide" type="button" role="menuitem"
         onclick="quitDashboard()">
         <span class="icon-glyph" aria-hidden="true">×</span>
         <span>Quit dashboard</span>
       </button>
     </div>
+  </div>
   </div>
   <div class="mission-center">
     <div class="mission-stats" id="mission-stats">
@@ -2840,7 +4113,17 @@
     </div>
   </div>
   <div class="header-actions" id="header-actions">
-    <div class="test-mode-wrap" id="test-mode-wrap">
+    <button type="button" class="mobile-chrome-btn guest-hide" id="mobile-actions-toggle"
+      aria-label="More actions" aria-expanded="false" aria-controls="header-actions-cluster"
+      title="More actions">
+      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path fill="currentColor" d="M3 6.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z"/>
+      </svg>
+    </button>
+    <button type="button" class="mobile-actions-backdrop" id="mobile-actions-backdrop"
+      aria-label="Close actions menu" tabindex="-1"></button>
+    <div class="header-actions-cluster" id="header-actions-cluster">
+    <div class="test-mode-wrap guest-hide" id="test-mode-wrap">
       <button type="button" class="header-icon-btn test-mode-toggle test-on" id="test-mode-toggle"
         data-tooltip="Test mode ON: dummy profile + dummy resume. Fill never auto-submits."
         aria-label="Test mode on" aria-pressed="true" onclick="toggleTestMode()">
@@ -2862,7 +4145,7 @@
         </div>
       </div>
     </div>
-    <div class="add-job-wrap" id="add-job-wrap">
+    <div class="add-job-wrap guest-hide" id="add-job-wrap">
       <button id="add-job-btn" class="header-icon-btn" type="button"
         data-tooltip="Add apply link" aria-label="Add apply link"
         aria-expanded="false" aria-controls="add-job-popover">
@@ -2880,8 +4163,8 @@
         </div>
       </div>
     </div>
-    <div class="discover-wrap" id="discover-wrap">
-      <button id="discover-btn" class="header-icon-btn" type="button" onclick="toggleDiscoveryRun()"
+    <div class="discover-wrap guest-hide" id="discover-wrap">
+      <button id="discover-btn" class="header-icon-btn" type="button" onclick="onDiscoverChromeClick(event)"
         data-tooltip="Start discovery" aria-label="Start discovery">
         <svg class="radar-idle" viewBox="0 0 24 24" aria-hidden="true" focusable="false"
           fill="none" stroke="currentColor" stroke-width="1.85"
@@ -2895,47 +4178,58 @@
         <div class="pop-empty">Loading sources…</div>
       </div>
     </div>
-    <div class="prune-wrap" id="prune-wrap">
+    <div class="prune-wrap guest-hide" id="prune-wrap">
       <button id="trash-btn" class="header-icon-btn trash-btn" type="button" onclick="toggleDeletedView()"
-        data-tooltip="Prune and deleted jobs" aria-label="Prune and deleted jobs">
+        data-tooltip="Prune and deleted jobs" aria-label="Deleted jobs">
         <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
           <path fill="currentColor" d="M6 2h4l.5 1H14v1H2V3h3.5L6 2zm1 4v6H6V6h1zm3 0v6H9V6h1zM3.5 5h9l-.7 9.1A1 1 0 0 1 10.8 15H5.2a1 1 0 0 1-1-.9L3.5 5z"/>
         </svg>
         <span class="trash-badge" id="trash-badge" data-n="0"></span>
       </button>
       <div class="prune-popover" id="prune-popover" role="dialog" aria-label="Prune jobs">
-        <div class="pop-title">Prune discovered jobs</div>
-        <button type="button" class="prune-action" id="prune-now-btn" onclick="runPrune()">Prune</button>
-        <div class="prune-rules">
-          <label class="prune-opt"><input type="checkbox" data-prune-reason="management_track" checked onchange="savePruneSettings()"><span>Management track</span></label>
-          <label class="prune-opt"><input type="checkbox" data-prune-reason="non_us_location" checked onchange="savePruneSettings()"><span>Non-US location</span></label>
-          <label class="prune-opt"><input type="checkbox" data-prune-reason="clearance_or_intel" checked onchange="savePruneSettings()"><span>Requires clearance</span></label>
-          <label class="prune-opt"><input type="checkbox" data-prune-reason="excessive_yoe" checked onchange="savePruneSettings()"><span>Excessive YOE</span></label>
-          <label class="prune-opt"><input type="checkbox" data-prune-reason="citizenship_or_greencard" checked onchange="savePruneSettings()"><span>Citizenship / green card</span></label>
-          <label class="prune-opt"><input type="checkbox" data-prune-reason="staffing" checked onchange="savePruneSettings()"><span>Staffing agency</span></label>
-          <label class="prune-opt"><input type="checkbox" data-prune-reason="stale_listing" checked onchange="savePruneSettings()"><span>Posted over 10 days ago (prevents hidden listings accumulating forever)</span></label>
-          <label class="prune-opt"><input type="checkbox" data-prune-reason="unresolved_apply_url" checked onchange="savePruneSettings()"><span>Unresolved apply URL (LinkedIn / aggregator after resolve)</span></label>
-          <label class="prune-opt"><input type="checkbox" data-prune-reason="closed_posting" checked onchange="savePruneSettings()"><span>Closed / dead apply URL (all ATS + company careers — dead/404, closed/lever, closed/greenhouse, …)</span></label>
+        <div class="prune-head">
+          <div class="pop-title">Prune discovered jobs</div>
+          <p class="prune-desc">Move matching Open jobs to Deleted. Staffing and Contract/C2C stay tagged.</p>
         </div>
-        <label class="prune-schedule">
-          <span>Automatic sweep</span>
-          <select id="prune-interval" onchange="savePruneSettings()">
-            <option value="0" selected>Off</option>
-            <option value="300">5 min</option>
-            <option value="900">15 min</option>
-            <option value="3600">1 hour</option>
-            <option value="86400">Daily</option>
-          </select>
-        </label>
-        <div class="prune-feedback" id="prune-feedback" aria-live="polite"></div>
+        <div class="prune-rules">
+          <div class="prune-group" role="group" aria-label="Eligibility">
+            <div class="prune-group-label">Eligibility</div>
+            <label class="prune-opt"><input type="checkbox" data-prune-reason="management_track" checked onchange="savePruneSettings()"><span>Management track</span></label>
+            <label class="prune-opt"><input type="checkbox" data-prune-reason="non_us_location" checked onchange="savePruneSettings()"><span>Non-US location</span></label>
+            <label class="prune-opt"><input type="checkbox" data-prune-reason="clearance_or_intel" checked onchange="savePruneSettings()"><span>Requires clearance</span></label>
+            <label class="prune-opt"><input type="checkbox" data-prune-reason="excessive_yoe" checked onchange="savePruneSettings()"><span>Excessive YOE</span></label>
+            <label class="prune-opt"><input type="checkbox" data-prune-reason="citizenship_or_greencard" checked onchange="savePruneSettings()"><span>Citizenship / green card</span></label>
+          </div>
+          <div class="prune-group" role="group" aria-label="Listing health">
+            <div class="prune-group-label">Listing health</div>
+            <label class="prune-opt" title="Exact date_posted older than 10 days — stops hidden listings from accumulating forever"><input type="checkbox" data-prune-reason="stale_listing" checked onchange="savePruneSettings()"><span>Posted over 10 days</span></label>
+            <label class="prune-opt" title="LinkedIn / aggregator still unresolved after apply-URL resolve — leave in Open by default; check only to soft-delete"><input type="checkbox" data-prune-reason="unresolved_apply_url" onchange="savePruneSettings()"><span>Unresolved apply URL</span></label>
+            <label class="prune-opt" title="HTTP-dead ATS / company careers — dead/404, closed/lever, closed/greenhouse, …"><input type="checkbox" data-prune-reason="closed_posting" checked onchange="savePruneSettings()"><span>Closed / dead apply URL</span></label>
+          </div>
+        </div>
+        <div class="prune-footer">
+          <label class="prune-schedule">
+            <span>Automatic sweep</span>
+            <select id="prune-interval" onchange="savePruneSettings()" aria-label="Automatic prune interval">
+              <option value="0" selected>Off</option>
+              <option value="300">5 min</option>
+              <option value="900">15 min</option>
+              <option value="3600">1 hour</option>
+              <option value="86400">Daily</option>
+            </select>
+          </label>
+          <button type="button" class="prune-action" id="prune-now-btn" onclick="runPrune()">Prune</button>
+          <div class="prune-feedback" id="prune-feedback" aria-live="polite"></div>
+        </div>
       </div>
     </div>
-    <button class="header-icon-btn" type="button" onclick="openUtil('profile')"
+    <button class="header-icon-btn guest-hide" type="button" onclick="openUtil('profile')"
       data-tooltip="Profile" aria-label="Profile">
       <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
         <path fill="currentColor" d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 1.5c-2.67 0-8 1.34-8 4V15h16v-1.5c0-2.66-5.33-4-8-4z"/>
       </svg>
     </button>
+    </div><!-- .header-actions-cluster -->
   </div>
 </header>
 
@@ -2949,9 +4243,13 @@
 <div id="toast-host" aria-live="polite"></div>
 
 <div class="ops-body tl-collapsed" id="ops-body">
+  <button type="button" class="mobile-list-backdrop" id="mobile-list-backdrop"
+    aria-label="Close job list" tabindex="-1"></button>
   <aside class="pane" id="queue-pane">
     <div class="list-filters-toolbar">
       <div class="list-filters" id="list-filters">
+      <button type="button" class="filters-mobile-backdrop" id="filters-mobile-backdrop"
+        aria-label="Dismiss filters" tabindex="-1"></button>
       <button type="button" class="filters-toggle" id="filters-toggle"
         aria-expanded="false" aria-controls="filters-popover" tabindex="1">
         <span class="filters-toggle-label" id="filters-toggle-label">Filters</span>
@@ -3000,6 +4298,7 @@
               <label for="yoe-filter">YOE</label>
               <select id="yoe-filter" aria-label="Filter by years of experience" tabindex="7">
                 <option value="">All</option>
+                <option value="lt5">&lt;5</option>
                 <option value="le3">≤3</option>
                 <option value="le5">≤5</option>
                 <option value="le6">≤6</option>
@@ -3037,19 +4336,57 @@
           </div>
           <div class="list-filter-controls">
             <div class="list-filter-group">
-              <label for="extras-filter">Extras</label>
-              <select id="extras-filter" aria-label="Filter by apply URL or flags" tabindex="10">
-                <option value="">All</option>
-                <option value="has_url">Has apply URL</option>
-                <option value="missing_url">No apply URL</option>
-                <option value="multi_opening" title="Informational flag only — does not change fill">Multi-opening</option>
-                <option value="multi_source">Multi-source</option>
-                <option value="no_jd" title="Empty or truncated JD (from jd_full.txt, not the list preview)">No / incomplete JD</option>
+              <label for="posted-accuracy-filter">Posted date</label>
+              <select id="posted-accuracy-filter" aria-label="Filter by posted date accuracy" tabindex="10">
+                <option value="">Any accuracy</option>
+                <option value="exact">Exact date</option>
+                <option value="approx">~Fallback / discovered</option>
+                <option value="unknown">Unknown posted</option>
               </select>
             </div>
             <div class="list-filter-group">
+              <label for="apply-filter">Apply URL</label>
+              <select id="apply-filter" aria-label="Filter by apply URL state" tabindex="11">
+                <option value="">All</option>
+                <option value="unresolved_url">Unresolved URL</option>
+                <option value="resolved_ats">Resolved ATS URL</option>
+                <option value="aggregator_url">Still LinkedIn / aggregator</option>
+                <option value="easy_apply">Easy Apply</option>
+                <option value="needs_url">Needs URL (recovered)</option>
+                <option value="has_url">Has apply URL</option>
+                <option value="missing_url">No apply URL</option>
+              </select>
+            </div>
+          </div>
+          <div class="list-filter-controls">
+            <div class="list-filter-group">
+              <label for="flags-filter">Flags</label>
+              <select id="flags-filter" aria-label="Filter by listing flags" tabindex="12">
+                <option value="">All</option>
+                <option value="stale">Stale (&gt;10d exact posted)</option>
+                <option value="closed_dead">Closed / dead link</option>
+                <option value="clearance">Clearance required</option>
+                <option value="us_person">US person required</option>
+                <option value="staffing_agency">Staffing agency</option>
+                <option value="c2c">Contract / C2C</option>
+                <option value="has_jd">Has description</option>
+                <option value="no_jd" title="Empty or truncated JD (from jd_full.txt, not the list preview)">No / incomplete JD</option>
+                <option value="multi_opening" title="Informational flag only — does not change fill">Multi-opening</option>
+                <option value="multi_source">Multi-source</option>
+              </select>
+            </div>
+            <div class="list-filter-group filter-queue-deleted-only" id="deleted-reason-filter-group">
+              <label for="deleted-reason-filter">Deleted reason</label>
+              <select id="deleted-reason-filter" aria-label="Filter by deleted or prune reason" tabindex="13">
+                <option value="">All reasons</option>
+                <option value="__none__">No reason</option>
+              </select>
+            </div>
+          </div>
+          <div class="list-filter-controls">
+            <div class="list-filter-group">
               <label for="region-filter">Region</label>
-              <select id="region-filter" aria-label="Filter by region" tabindex="11">
+              <select id="region-filter" aria-label="Filter by region" tabindex="14">
                 <option value="">All</option>
                 <option value="us">US</option>
                 <option value="india">India</option>
@@ -3058,13 +4395,24 @@
           </div>
           <div class="filters-popover-actions">
             <button type="button" class="filters-popover-clear" id="filters-popover-clear">Clear filters</button>
-            <button type="button" class="filters-popover-export" id="export-pdf-btn" title="Export filtered jobs to PDF">Export PDF</button>
+            <div class="export-wrap guest-hide" id="export-wrap">
+              <button type="button" class="filters-popover-export" id="export-btn" title="Export filtered jobs" aria-haspopup="menu" aria-expanded="false">Export</button>
+              <div class="export-popover" id="export-popover" role="menu" aria-label="Export format">
+                <button type="button" class="export-menu-btn" id="export-excel-btn" role="menuitem">Excel</button>
+                <button type="button" class="export-menu-btn" id="export-pdf-btn" role="menuitem">PDF</button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
-    </div>
-      <button type="button" class="empty-deleted-btn" id="empty-deleted-btn" onclick="emptyDeleted()">Empty deleted</button>
-    </div>
+      </div><!-- /.list-filters -->
+      <button type="button" class="empty-deleted-btn guest-hide" id="empty-deleted-btn" onclick="emptyDeleted()"
+        title="Empty deleted" aria-label="Empty deleted">
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <path fill="currentColor" d="M6 2h4l.5 1H14v1H2V3h3.5L6 2zm1 4v6H6V6h1zm3 0v6H9V6h1zM3.5 5h9l-.7 9.1A1 1 0 0 1 10.8 15H5.2a1 1 0 0 1-1-.9L3.5 5z"/>
+        </svg>
+      </button>
+    </div><!-- /.list-filters-toolbar -->
     <div class="list-search">
       <input id="search" type="search" placeholder="Search… or company: x jd: y" autocomplete="off" tabindex="2"
         aria-label="Search jobs (bare text, or company: a, b jd: x)">

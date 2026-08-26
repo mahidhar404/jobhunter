@@ -808,13 +808,22 @@ class TestApplyResolvePersistence(unittest.TestCase):
             "apply_url": LINKEDIN_URL,
             "job_url": LINKEDIN_URL,
         }
-        self.assertTrue(rau.should_auto_resolve_job(job))
-        # Terminal easy_apply still on LinkedIn → skip
-        job["apply_resolve_status"] = "easy_apply"
+        # Default: LinkedIn is manual (Resolve ATS), not batch auto-resolve.
         self.assertFalse(rau.should_auto_resolve_job(job))
-        # ok but still LinkedIn → re-resolve
+        self.assertTrue(
+            rau.should_auto_resolve_job(job, include_linkedin=True)
+        )
+        # Terminal easy_apply still on LinkedIn → skip even when LI enabled
+        job["apply_resolve_status"] = "easy_apply"
+        self.assertFalse(
+            rau.should_auto_resolve_job(job, include_linkedin=True)
+        )
+        # ok but still LinkedIn → re-resolve only when include_linkedin
         job["apply_resolve_status"] = "ok"
-        self.assertTrue(rau.should_auto_resolve_job(job))
+        self.assertFalse(rau.should_auto_resolve_job(job))
+        self.assertTrue(
+            rau.should_auto_resolve_job(job, include_linkedin=True)
+        )
 
     def test_resolve_discovery_apply_urls_http_many_mocked(self):
         greenhouse = "https://boards.greenhouse.io/acme/jobs/1"
@@ -854,6 +863,7 @@ class TestApplyResolvePersistence(unittest.TestCase):
                 since_iso="2026-08-20T11:00:00+00:00",
                 write=True,
                 concurrency=20,
+                include_linkedin=True,
                 http_many_fn=fake_http_many,
                 progress_cb=lambda d, t: progress.append((d, t)),
             )
@@ -864,6 +874,32 @@ class TestApplyResolvePersistence(unittest.TestCase):
         persist.assert_called_once()
         self.assertIn((0, 1), progress)
         self.assertIn((1, 1), progress)
+
+    def test_resolve_discovery_skips_linkedin_by_default(self):
+        job = {
+            "id": "li-manual",
+            "status": "discovered",
+            "apply_url": LINKEDIN_URL,
+            "job_url": LINKEDIN_URL,
+            "created_at": "2026-08-20T12:00:00+00:00",
+            "updated_at": "2026-08-20T12:00:00+00:00",
+        }
+
+        def boom_http(*_a, **_k):
+            raise AssertionError("LinkedIn must not batch-resolve by default")
+
+        with patch.object(rau, "locked_jobs_for_read") as lr:
+            @contextlib.contextmanager
+            def _read():
+                yield {"jobs": [job]}
+            lr.return_value = _read()
+            summary = rau.resolve_discovery_apply_urls(
+                since_iso="2026-08-20T11:00:00+00:00",
+                write=True,
+                http_many_fn=boom_http,
+            )
+        self.assertEqual(summary["considered"], 0)
+        self.assertFalse(summary.get("include_linkedin"))
 
     def test_resolve_discovery_skips_already_resolved(self):
         job = {
@@ -904,7 +940,7 @@ class TestApplyResolvePersistence(unittest.TestCase):
             "created_at": "2026-08-20T00:00:00+00:00",
         }
         selected = rau.select_jobs_for_discovery_resolve(
-            [newer, older], since_iso=None, limit=1,
+            [newer, older], since_iso=None, limit=1, include_linkedin=True,
         )
         self.assertEqual(len(selected), 1)
         self.assertEqual(selected[0]["id"], "old")
@@ -995,7 +1031,7 @@ class TestApplyResolvePersistence(unittest.TestCase):
         self.assertIn("not_logged_in", rau._LINKEDIN_TERMINAL_NO_SEARCH)
         self.assertIn("authwall", rau._LINKEDIN_TERMINAL_NO_SEARCH)
 
-    def test_persist_prunes_unresolved_and_tags(self):
+    def test_persist_tags_unresolved_without_deleting(self):
         job = _emed_job(id="persist-unresolved", status="discovered")
         scored = {
             "confidence": "low",
@@ -1014,11 +1050,12 @@ class TestApplyResolvePersistence(unittest.TestCase):
              patch.object(rau, "_tombstone_url_block") as block:
             out = rau.persist_job_resolution("persist-unresolved", scored)
         self.assertIsNotNone(out)
-        self.assertEqual(job["status"], "deleted")
-        self.assertEqual(job["deleted_reason"], "unresolved_apply_url")
+        # Tag only — leave in Open for manual Resolve ATS (no auto-delete).
+        self.assertEqual(job["status"], "discovered")
+        self.assertNotEqual(job.get("deleted_reason"), "unresolved_apply_url")
         self.assertTrue(job.get("unresolved_apply_url"))
         self.assertEqual(job["apply_resolve_status"], "failed")
-        block.assert_called_once()
+        block.assert_not_called()
 
     def test_persist_success_clears_unresolved_tag(self):
         job = _emed_job(
@@ -1196,6 +1233,7 @@ class TestSearchBeforePrune(unittest.TestCase):
                 since_iso="2026-08-20T11:00:00+00:00",
                 write=True,
                 concurrency=20,
+                include_linkedin=True,
                 http_many_fn=fake_http_many,
                 resolve_job_fn=fake_resolve,
             )
@@ -1377,6 +1415,7 @@ class TestSearchBeforePrune(unittest.TestCase):
                 since_iso="2026-08-20T11:00:00+00:00",
                 write=True,
                 concurrency=20,
+                include_linkedin=True,
                 http_many_fn=fake_http_many,
                 resolve_job_fn=fake_resolve,
             )
@@ -1814,6 +1853,7 @@ class TestGoogleCseMultiKey(unittest.TestCase):
             summary = rau.resolve_discovery_apply_urls(
                 since_iso="2026-08-20T11:00:00+00:00",
                 write=True,
+                include_linkedin=True,
                 http_many_fn=fake_http_many,
                 reliable_only=True,
             )

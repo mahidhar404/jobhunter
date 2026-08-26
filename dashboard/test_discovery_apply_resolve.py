@@ -102,6 +102,30 @@ def test_set_discovery_resolve_progress_updates_label() -> None:
         srv._finish_discovery(True)
 
 
+def test_set_discovery_resolve_progress_own_phase_false_keeps_combined_label() -> None:
+    """Parallel backfill+resolve must not steal the status bar to Resolving-only."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        _reset_discovery(ck)
+        assert srv._begin_discovery()
+        srv._set_discovery_phase(
+            "backfill_jd",
+            label="Backfilling JDs + resolving apply links…",
+        )
+        srv._set_discovery_resolve_progress(2, 5, own_phase=False)
+        status = srv.discovery_status()
+        assert status["phase"] == "backfill_jd"
+        assert "Backfilling" in (status["phase_label"] or "")
+        assert "Resolving apply links…" not in (status["phase_label"] or "")
+        # Counts live in progress (yellow-bar meta), not jammed into the title.
+        assert status["resolve_done"] == 2
+        assert status["resolve_total"] == 5
+        prog = status.get("progress") or {}
+        assert prog.get("resolve_done") == 2
+        assert prog.get("resolve_total") == 5
+        srv._finish_discovery(True)
+
+
 def test_parse_discovery_log_line_write_and_dedup_progress() -> None:
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
@@ -132,6 +156,68 @@ def test_parse_discovery_log_line_write_and_dedup_progress() -> None:
         assert prog.get("input_listings") == 120
         assert prog.get("merged") == 7
         assert prog.get("qualified") == 53
+        srv._finish_discovery(True)
+
+
+def test_parse_discovery_log_line_backfill_jd_progress() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        _reset_discovery(ck)
+        assert srv._begin_discovery()
+        srv._set_discovery_phase("backfill_jd")
+        srv._parse_discovery_log_line(
+            "[06:29:45] progress: 37/50 filled=12 failed=6 skipped=481 "
+            "remaining=446 detail=lever example-job",
+            "backfill_jd",
+        )
+        status = srv.discovery_status()
+        prog = status.get("progress") or {}
+        assert prog.get("step_done") == 37
+        assert prog.get("step_total") == 50
+        assert prog.get("filled") == 12
+        assert prog.get("failed") == 6
+        assert prog.get("skipped") == 481
+        assert prog.get("remaining") == 446
+        assert "filled" in prog and "failed" in prog and "remaining" in prog
+        srv._finish_discovery(True)
+
+
+def test_enrich_discovery_progress_from_live_backfill_log() -> None:
+    """Status poll must surface counters from the newest backfill log when
+    in-memory step counters are still empty (missed live tail)."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        logs = Path(td) / "logs"
+        logs.mkdir(parents=True)
+        _reset_discovery(ck)
+        assert srv._begin_discovery()
+        srv._set_discovery_phase("backfill_jd")
+        # Simulate empty counters after a phase reset.
+        with srv._discovery_lock:
+            srv._discovery_state["progress"] = srv._discovery_progress_defaults()
+            srv._discovery_state["progress"]["step_done"] = None
+            srv._discovery_state["progress"]["step_total"] = None
+
+        log_path = logs / "backfill_missing_jds_completion_3.log"
+        log_path.write_text(
+            "[06:28:25] progress: 0/50 filled=0 failed=0 skipped=0 remaining=500 detail=starting\n"
+            "[06:29:45] progress: 42/50 filled=42 failed=12 skipped=10 "
+            "remaining=446 detail=done\n"
+            "[06:29:45] filled=42 failed=12 skipped=10 remaining=446 "
+            "skips={'linkedin': 1}\n"
+        )
+        old_root = srv.ROOT
+        try:
+            srv.ROOT = Path(td)
+            status = srv.discovery_status()
+        finally:
+            srv.ROOT = old_root
+        prog = status.get("progress") or {}
+        assert prog.get("step_done") == 42
+        assert prog.get("step_total") == 50
+        assert prog.get("filled") == 42
+        assert prog.get("failed") == 12
+        assert prog.get("remaining") == 446
         srv._finish_discovery(True)
 
 
@@ -303,7 +389,10 @@ if __name__ == "__main__":
     test_discovery_phase_labels_include_resolving()
     test_discovery_phase_labels_include_tagging()
     test_set_discovery_resolve_progress_updates_label()
+    test_set_discovery_resolve_progress_own_phase_false_keeps_combined_label()
     test_parse_discovery_log_line_write_and_dedup_progress()
+    test_parse_discovery_log_line_backfill_jd_progress()
+    test_enrich_discovery_progress_from_live_backfill_log()
     test_seed_tagging_progress_from_qualified_file()
     test_run_discovery_apply_resolve_scopes_to_started_at()
     test_run_scout_calls_apply_resolve_after_dedup()

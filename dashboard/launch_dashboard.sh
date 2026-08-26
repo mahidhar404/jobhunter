@@ -51,10 +51,14 @@
 #   --user-data-dir=~/.openclaw/browser/openclaw/user-data
 #   --remote-debugging-port=18800
 #   or the "Google Chrome for Testing" binary (Playwright)
-# Disable UI lifecycle with JOB_HUNTER_UI_LIFECYCLE=0.
+# Disable UI lifecycle with JOB_HUNTER_UI_LIFECYCLE=0 (server stays up when the
+# UI window closes — required for Tailscale/phone). When auth/password is
+# configured and JOB_HUNTER_UI_LIFECYCLE is unset, this launcher defaults to 0
+# and exits after opening the UI (does not wait on / tear down the server).
 #
-# Note: KeepAlive LaunchAgent (com.jobhunter.dashboard-server) fights this
-# model — leave it unloaded / KeepAlive=false so a UI quit stays quit.
+# Note: KeepAlive LaunchAgent (com.jobhunter.dashboard-server) fights the
+# UI-tied quit model — leave it unloaded / KeepAlive=false when using
+# lifecycle=1. With lifecycle=0 the LaunchAgent (or a detached server) is fine.
 
 set -euo pipefail
 
@@ -70,6 +74,25 @@ UI_PID_FILE="$ROOT/logs/dashboard_chrome.pid"
 RESTART_FLAG="$ROOT/logs/dashboard_restart.flag"
 DASHBOARD_PORT_FILE="$ROOT/logs/dashboard_port"
 LOCK_DIR="$ROOT/logs/dashboard_launcher.lockdir"
+
+dashboard_auth_configured() {
+  [[ -n "${JOBHUNTER_DASHBOARD_PASSWORD:-}" ]] \
+    || [[ -s "$ROOT/logs/dashboard_password" ]]
+}
+
+# Phone/Tailscale: password gate ⇒ keep server up after UI close unless the
+# operator explicitly exported JOB_HUNTER_UI_LIFECYCLE=1.
+if [[ -z "${JOB_HUNTER_UI_LIFECYCLE:-}" ]] && dashboard_auth_configured; then
+  export JOB_HUNTER_UI_LIFECYCLE=0
+fi
+
+ui_lifecycle_detached() {
+  local raw="${JOB_HUNTER_UI_LIFECYCLE:-1}"
+  case "${raw}" in
+    0|false|FALSE|no|NO|off|OFF) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 # Dedicated profile so we can quit this window without touching the user's
 # normal browsing profile (same idea as partyrock_chrome_profile/).
 # Separate dir from the legacy one: that profile was written by Chrome stable,
@@ -178,9 +201,46 @@ listener_pid() {
   listener_pid_on_port "$DASHBOARD_PORT"
 }
 
-server_up_on_port() {
+dashboard_api_status_ok() {
+  # Lightweight JSON probe — survives heavy discovery merge better than GET / HTML.
   local port="${1:-$DASHBOARD_PORT}"
-  curl -sf "http://127.0.0.1:${port}" 2>/dev/null | grep -q 'class="ops-shell"'
+  curl -sf "http://127.0.0.1:${port}/api/status" >/dev/null 2>&1
+}
+
+server_up_on_port() {
+  # Auth ON: unauthenticated GET / serves login.html (no ops-shell). Treat
+  # login OR the ops shell as "dashboard is serving" so we do not kill a
+  # healthy :8787 listener and hang the Desktop app (no window).
+  # Use grep <<< (not printf|grep) — pipefail + SIGPIPE caused false "not serving"
+  # while discovery merge was running (broken pipe spam in launcher log).
+  local port="${1:-$DASHBOARD_PORT}"
+  if dashboard_api_status_ok "${port}"; then
+    return 0
+  fi
+  local body
+  body="$(curl -sf "http://127.0.0.1:${port}/" 2>/dev/null || true)"
+  [[ -z "${body}" ]] && return 1
+  if grep -qF 'class="ops-shell"' <<< "${body}"; then
+    return 0
+  fi
+  if grep -qE 'id="login-form"|OmniDex · Login|/api/login' <<< "${body}"; then
+    return 0
+  fi
+  return 1
+}
+
+wait_for_dashboard_ready() {
+  # Retry/backoff before opening UI or claiming "already serving".
+  local port="${1:-$DASHBOARD_PORT}"
+  local max="${2:-120}"
+  local i
+  for i in $(seq 1 "${max}"); do
+    if server_up_on_port "${port}"; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
 }
 
 server_up() {
@@ -239,7 +299,7 @@ resolve_dashboard_port() {
   fi
 
   for p in "${ports[@]}"; do
-    if server_up_on_port "$p"; then
+    if wait_for_dashboard_ready "$p" 8; then
       DASHBOARD_PORT="$p"
       URL="http://127.0.0.1:${p}"
       remember_dashboard_port
@@ -462,7 +522,7 @@ reload_dashboard_ui_window() {
   fi
   if ! server_up; then
     echo "warn: skip dashboard UI reload — server not serving ops HTML" >&2
-    return 1
+    return 0
   fi
   /usr/bin/osascript -e \
     "tell application \"System Events\"
@@ -838,10 +898,19 @@ start_dashboard_server() {
     return 1
   fi
 
-  if server_up; then
+  if wait_for_dashboard_ready "$DASHBOARD_PORT" 8; then
     SERVER_PID="$(listener_pid)"
     echo "dashboard already running (pid=${SERVER_PID:-unknown}) on :${DASHBOARD_PORT}"
     return 0
+  fi
+  # Stale listener or mid-shutdown server — reclaim port before spawn.
+  if [[ -n "$(listener_pid_on_port "$DASHBOARD_PORT")" ]]; then
+    lp="$(listener_pid_on_port "$DASHBOARD_PORT")"
+    if is_our_dashboard_server_pid "$lp"; then
+      echo "stale dashboard pid=${lp} on :${DASHBOARD_PORT} (health check failed) — stopping"
+      kill "$lp" 2>/dev/null || true
+      wait_for_port_free "$DASHBOARD_PORT"
+    fi
   fi
 
   run_profile_disk_hygiene fill
@@ -853,49 +922,104 @@ start_dashboard_server() {
     echo "error: no python3 found (.venv, skyvern_runtime/venv, or PATH)" >&2
     return 1
   fi
-  # No nohup: if the desktop applet / this wrapper is force-quit, the
-  # background server should not quietly survive forever. Explicit UI quit
-  # (header × / last window close / Cmd+Q → /api/shutdown) is the primary
-  # stop path; idle heartbeat stall does not shut the server down.
-  /usr/bin/env JOBHUNTER_DASHBOARD_PORT="${DASHBOARD_PORT}" \
+  # Detach into a new session (setsid via start_new_session=True). AppleScript
+  # `do shell script` and some IDE terminals SIGTERM the launcher's process
+  # group when the script exits — nohup only ignores SIGHUP, so bare/nohup
+  # background servers still die and leave the CfT UI on "can't reach the
+  # server". New session ⇒ server survives detach mode (phone/Tailscale).
+  # COLD shard/tier1 env must not leak into dashboard HOT discovery.
+  unset JOBHUNTER_ATS_COLD_SHARD JOBHUNTER_ATS_COLD_TIER1_ONLY
+  # Tailscale phone access: when password is configured and HOST unset, bind
+  # 0.0.0.0. Server still refuses open bind without auth (_assert_bind_allowed).
+  # Explicit JOBHUNTER_DASHBOARD_HOST always wins.
+  local bind_host="${JOBHUNTER_DASHBOARD_HOST:-}"
+  if [[ -z "${bind_host}" ]]; then
+    if [[ -n "${JOBHUNTER_DASHBOARD_PASSWORD:-}" ]] \
+      || [[ -s "$ROOT/logs/dashboard_password" ]]; then
+      bind_host="0.0.0.0"
+    else
+      bind_host="127.0.0.1"
+    fi
+  fi
+  local life_cycle="${JOB_HUNTER_UI_LIFECYCLE:-1}"
+  SERVER_PID="$(
+    JOBHUNTER_DASHBOARD_PORT="${DASHBOARD_PORT}" \
+    JOBHUNTER_DASHBOARD_HOST="${bind_host}" \
+    JOB_HUNTER_UI_LIFECYCLE="${life_cycle}" \
+    JOBHUNTER_ATS_COLD_SHARD="" \
+    JOBHUNTER_ATS_COLD_TIER1_ONLY="" \
     JOBS_STORE="${JOBS_STORE:-sqlite}" \
     JOBHUNTER_ATS_FETCH_MODE="${JOBHUNTER_ATS_FETCH_MODE:-hot}" \
     JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE="${JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE:-1}" \
     SCRAPE_ATS_FETCH_WORKERS="${SCRAPE_ATS_FETCH_WORKERS:-16}" \
     WRITE_DISCOVERED_WORKERS="${WRITE_DISCOVERED_WORKERS:-16}" \
-    "${py_bin}" "$DASHBOARD_DIR/server.py" >> "$LOG_FILE" 2>&1 &
-  SERVER_PID=$!
+    WRITE_DISCOVERED_STAMP_FIRST="${WRITE_DISCOVERED_STAMP_FIRST:-1}" \
+    JOBHUNTER_MERGE_WRITE_CHUNK="${JOBHUNTER_MERGE_WRITE_CHUNK:-4}" \
+    JH_SPAWN_ROOT="$ROOT" \
+    JH_SPAWN_LOG="$LOG_FILE" \
+    JH_SPAWN_SERVER="$DASHBOARD_DIR/server.py" \
+    JH_SPAWN_PY="$py_bin" \
+    "${py_bin}" - <<'PY'
+import os, subprocess
+root = os.environ["JH_SPAWN_ROOT"]
+log_path = os.environ["JH_SPAWN_LOG"]
+server = os.environ["JH_SPAWN_SERVER"]
+py = os.environ["JH_SPAWN_PY"]
+log_f = open(log_path, "a", buffering=1)
+env = os.environ.copy()
+for k in ("JH_SPAWN_ROOT", "JH_SPAWN_LOG", "JH_SPAWN_SERVER", "JH_SPAWN_PY"):
+    env.pop(k, None)
+proc = subprocess.Popen(
+    [py, "-u", server],
+    cwd=root,
+    env=env,
+    stdin=subprocess.DEVNULL,
+    stdout=log_f,
+    stderr=subprocess.STDOUT,
+    start_new_session=True,
+    close_fds=True,
+)
+print(proc.pid)
+PY
+  )"
   STARTED_BY_US=1
-  disown "$SERVER_PID" 2>/dev/null || true
-  echo "$SERVER_PID" > "$PID_FILE"
-  echo "started dashboard server pid=$SERVER_PID on :${DASHBOARD_PORT} (ATS_FETCH_MODE=${JOBHUNTER_ATS_FETCH_MODE:-hot})"
-
-  local _
-  for _ in $(seq 1 40); do
-    if server_up; then
-      return 0
-    fi
-    if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-      wait "$SERVER_PID" 2>/dev/null || true
-      echo "dashboard server exited before becoming ready; see $LOG_FILE" >&2
-      # Post-reboot: port race or stale listener — re-resolve and let caller retry.
-      if sync_serving_dashboard_port; then
-        SERVER_PID="$(listener_pid)"
-        echo "recoverable: ops shell up on :${DASHBOARD_PORT} after early exit"
-        return 0
-      fi
-      wait_for_port_free "$DASHBOARD_PORT"
-      resolve_dashboard_port || true
-      return 1
-    fi
-    sleep 0.25
-  done
-  if ! server_up; then
-    echo "dashboard failed to become ready on $URL; see $LOG_FILE" >&2
-    kill "$SERVER_PID" 2>/dev/null || true
+  if [[ -z "${SERVER_PID}" ]] || ! [[ "${SERVER_PID}" =~ ^[0-9]+$ ]]; then
+    echo "error: failed to spawn detached dashboard server" >&2
     return 1
   fi
-  return 0
+  echo "$SERVER_PID" > "$PID_FILE"
+  echo "started dashboard server pid=$SERVER_PID on ${bind_host}:${DASHBOARD_PORT} (ATS_FETCH_MODE=${JOBHUNTER_ATS_FETCH_MODE:-hot}, lifecycle=${life_cycle}, new_session=1)"
+
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    wait "$SERVER_PID" 2>/dev/null || true
+    echo "dashboard server exited before becoming ready; see $LOG_FILE" >&2
+    if sync_serving_dashboard_port && wait_for_dashboard_ready "$DASHBOARD_PORT" 8; then
+      SERVER_PID="$(listener_pid)"
+      echo "recoverable: ops shell up on :${DASHBOARD_PORT} after early exit"
+      return 0
+    fi
+    wait_for_port_free "$DASHBOARD_PORT"
+    resolve_dashboard_port || true
+    return 1
+  fi
+  if wait_for_dashboard_ready "$DASHBOARD_PORT" 120; then
+    return 0
+  fi
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    wait "$SERVER_PID" 2>/dev/null || true
+    echo "dashboard server exited before becoming ready; see $LOG_FILE" >&2
+    if sync_serving_dashboard_port && wait_for_dashboard_ready "$DASHBOARD_PORT" 8; then
+      SERVER_PID="$(listener_pid)"
+      echo "recoverable: ops shell up on :${DASHBOARD_PORT} after early exit"
+      return 0
+    fi
+    wait_for_port_free "$DASHBOARD_PORT"
+    resolve_dashboard_port || true
+    return 1
+  fi
+  echo "dashboard failed to become ready on $URL; see $LOG_FILE" >&2
+  kill "$SERVER_PID" 2>/dev/null || true
+  return 1
 }
 
 wait_for_server_exit() {
@@ -1041,7 +1165,7 @@ while true; do
     fi
     echo "dashboard server failed to start; giving up" >&2
     # Race / foreign listener: if ops HTML is already served, treat as recoverable.
-    if sync_serving_dashboard_port; then
+    if sync_serving_dashboard_port && wait_for_dashboard_ready "$DASHBOARD_PORT" 8; then
       echo "recoverable: ops shell is up on ${URL} despite start errors — continuing"
       open_dashboard_ui
       exit 0
@@ -1049,7 +1173,39 @@ while true; do
     exit 1
   done
 
+  if ! wait_for_dashboard_ready "$DASHBOARD_PORT" 120; then
+    echo "warn: dashboard not ready before UI open — retrying server start" >&2
+    wait_for_port_free "$DASHBOARD_PORT" 40
+    if ! start_dashboard_server; then
+      echo "error: dashboard not serving on ${URL} (pre-UI health check failed)" >&2
+      exit 1
+    fi
+  fi
+
   open_dashboard_ui
+
+  # Detached mode (phone/Tailscale / JOB_HUNTER_UI_LIFECYCLE=0): open the UI
+  # window and leave. Server keeps running; EXIT must not tear down Chrome or
+  # POST /api/shutdown. Re-click HxH → --focus-ui / lock path just focuses.
+  if ui_lifecycle_detached; then
+    if ! wait_for_dashboard_ready "$DASHBOARD_PORT" 120; then
+      echo "warn: post-UI health check failed — one server restart before giving up" >&2
+      KEEP_CHROME=1
+      wait_for_port_free "$DASHBOARD_PORT" 40
+      if ! start_dashboard_server || ! wait_for_dashboard_ready "$DASHBOARD_PORT" 120; then
+        echo "error: UI opened but dashboard not serving on ${URL}" >&2
+        exit 1
+      fi
+      KEEP_CHROME=0
+    fi
+    echo "UI lifecycle off — server stays up for phone/Tailscale; launcher exiting after open"
+    echo "$SERVER_PID" > "$ROOT/logs/dashboard_supervised.pid" 2>/dev/null || true
+    KEEP_CHROME=1
+    release_launcher_lock
+    WE_OWN_LOCK=0
+    exit 0
+  fi
+
   wait_for_server_exit
 
   if [[ -f "$RESTART_FLAG" ]]; then

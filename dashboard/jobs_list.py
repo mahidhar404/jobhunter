@@ -7,10 +7,16 @@ backfill stamp jobs.json; detail and /api/jobs/search may read jd_full.
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+_SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+from jd_quality import looks_truncated_jd  # noqa: E402
 
 
 _jobs_list_cache_lock = threading.Lock()
@@ -51,15 +57,21 @@ def slim_job_for_list(
         for k, v in job.items()
         if k not in ("job_description", "timeline")
     }
-    has_desc = bool((job.get("job_description") or "").strip())
+    preview = (job.get("job_description") or "").strip()
+    has_desc = bool(preview)
     out["has_description"] = has_desc
     stamped_incomplete = job.get("jd_incomplete")
-    if isinstance(stamped_incomplete, bool):
+    if has_desc:
+        # Reconcile stale False stamps on thin previews (no jd_full I/O).
+        computed = looks_truncated_jd(preview)
+        if isinstance(stamped_incomplete, bool):
+            out["jd_incomplete"] = stamped_incomplete or computed
+        else:
+            out["jd_incomplete"] = computed
+    elif isinstance(stamped_incomplete, bool):
         out["jd_incomplete"] = stamped_incomplete
     else:
-        # No stamp yet: empty preview → incomplete; otherwise assume complete
-        # until persist/backfill stamps (never open jd_full here).
-        out["jd_incomplete"] = not has_desc
+        out["jd_incomplete"] = True
 
     if job.get("resume_on_disk") and resolve_resume_file is not None:
         disk = resolve_resume_file(job)

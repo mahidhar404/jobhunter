@@ -1131,12 +1131,30 @@ def apply_url_still_linkedin(job: dict) -> bool:
     return bool(is_linkedin_job_url(str((job or {}).get("apply_url") or "").strip()))
 
 
-def should_auto_resolve_job(job: dict) -> bool:
-    """Whether Discover's post-merge HTTP resolve should touch this job.
+def discovery_auto_resolve_linkedin_enabled() -> bool:
+    """Opt-in: include LinkedIn jobs in Discover/Cleanup batch resolve.
+
+    Default is off — LinkedIn apply-URL resolve is manual per-job
+    (``POST /api/jobs/{id}/resolve-apply`` / Resolve ATS). Set
+    ``JOBHUNTER_DISCOVERY_RESOLVE_LINKEDIN=1`` to restore batch LinkedIn HTTP.
+    """
+    v = (os.environ.get("JOBHUNTER_DISCOVERY_RESOLVE_LINKEDIN") or "").strip().lower()
+    return v in ("1", "true", "yes", "on")
+
+
+def should_auto_resolve_job(
+    job: dict,
+    *,
+    include_linkedin: bool | None = None,
+) -> bool:
+    """Whether Discover/Cleanup batch resolve should touch this job.
 
     Skip when apply_url is already a known ATS/company careers page, or when
-    ``apply_resolve_status`` is terminal (ok / easy_apply / no_external)
-    **unless** apply_url is still LinkedIn (stamped ok but never upgraded).
+    ``apply_resolve_status`` is terminal (ok / easy_apply / no_external).
+
+    LinkedIn jobs are skipped by default (manual Resolve ATS). Pass
+    ``include_linkedin=True`` or set ``JOBHUNTER_DISCOVERY_RESOLVE_LINKEDIN=1``
+    to include them in batch HTTP resolve.
     """
     if not isinstance(job, dict):
         return False
@@ -1150,6 +1168,10 @@ def should_auto_resolve_job(job: dict) -> bool:
         return False
     resolve_status = str(job.get("apply_resolve_status") or "").strip().lower()
     still_li = apply_url_still_linkedin(job)
+    if include_linkedin is None:
+        include_linkedin = discovery_auto_resolve_linkedin_enabled()
+    if still_li and not include_linkedin:
+        return False
     if resolve_status in TERMINAL_APPLY_RESOLVE_STATUSES and not still_li:
         return False
     if still_li:
@@ -1184,12 +1206,16 @@ def select_jobs_for_discovery_resolve(
     since_iso: str | None = None,
     job_ids: set[str] | None = None,
     limit: int | None = None,
+    include_linkedin: bool | None = None,
 ) -> list[dict]:
     """Jobs Discover should HTTP-resolve after merge (this-run filter optional).
 
     ``limit`` caps how many jobs are returned (oldest-first by created_at)
-    so backlog / continuous resolve stays rate-limited.
+    so backlog / continuous resolve stays rate-limited. LinkedIn is excluded
+    unless ``include_linkedin`` / ``JOBHUNTER_DISCOVERY_RESOLVE_LINKEDIN`` is on.
     """
+    if include_linkedin is None:
+        include_linkedin = discovery_auto_resolve_linkedin_enabled()
     id_filter = {str(x) for x in (job_ids or ()) if x}
     out: list[dict] = []
     for job in jobs or []:
@@ -1200,7 +1226,7 @@ def select_jobs_for_discovery_resolve(
             continue
         if since_iso and not job_touched_since(job, since_iso):
             continue
-        if should_auto_resolve_job(job):
+        if should_auto_resolve_job(job, include_linkedin=include_linkedin):
             out.append(job)
     if limit is not None and limit > 0 and len(out) > limit:
         out.sort(key=lambda j: str(j.get("created_at") or j.get("updated_at") or ""))
@@ -2908,12 +2934,10 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
     HTTP HTML parse), merge them with exact-beats-approx rules.
 
     After an unresolved stamp (failed / no_external / easy_apply) on a
-    discovered job still on LinkedIn/aggregator, soft-deletes
-    (``deleted_reason=unresolved_apply_url``), stamps the Unresolved URL chip,
-    and URL-tombstones outside the jobs write lock — same pattern as discovery
-    prune. Successful ATS upgrades clear the chip.
+    discovered job still on LinkedIn/aggregator, stamps the Unresolved URL
+    chip and leaves the job in Open for manual Resolve ATS — does NOT
+    auto-delete. Successful ATS upgrades clear the chip.
     """
-    pruned_snap: dict | None = None
     with locked_jobs_for_write() as data:
         job = next((j for j in data.get("jobs") or [] if j.get("id") == job_id), None)
         if job is None:
@@ -2956,9 +2980,9 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
         # Clear chip when apply_url upgraded to known ATS / company careers.
         if is_resolved_apply_url(str(job.get("apply_url") or "").strip()):
             stamp_unresolved_apply_url_tag(job, on=False)
-        pruned = tombstone_unresolved_apply_url(job)
-        if pruned:
-            pruned_snap = _block_snap_for_job(job)
+        elif should_prune_unresolved_apply_url(job):
+            # Tag only — Yogesh deletes personally if Resolve ATS fails.
+            stamp_unresolved_apply_url_tag(job, on=True)
         status_changed = job.get("status") != before_status
         tag_changed = bool(job.get("unresolved_apply_url")) != before_tag
         if (
@@ -2975,10 +2999,7 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
                 seed_jazzhr_slug(scored["url"])
             except Exception:
                 pass
-        out = dict(job)
-    if pruned_snap:
-        _tombstone_url_block(pruned_snap)
-    return out
+        return dict(job)
 
 
 def resolve_job_id(
@@ -3058,11 +3079,13 @@ def resolve_discovery_apply_urls(
     http_many_fn: Callable[..., list[dict]] | None = None,
     resolve_job_fn: Callable[..., dict] | None = None,
     reliable_only: bool = True,
+    include_linkedin: bool | None = None,
 ) -> dict:
     """Post-discover apply-URL resolve: reliable pipeline only (no public SERP).
 
     Order per job: existing apply_url / sibling → board unwrap → ATS board API
-    → LinkedIn HTTP batch (``resolve_linkedin_http_many``) for LinkedIn rows.
+    → LinkedIn HTTP batch (``resolve_linkedin_http_many``) for LinkedIn rows
+    when ``include_linkedin`` is on (default off — use per-job Resolve ATS).
     LinkedIn HTTP misses fall back to sibling/unwrap/board via ``resolve_job``
     with ``search_fn`` disabled — never Brave/Bing/DDG/CSE during Discover.
 
@@ -3074,6 +3097,8 @@ def resolve_discovery_apply_urls(
     ``progress_cb(done, total)`` fires as each job finishes. ``abort_cb`` may
     stop between batches. ``limit`` caps how many jobs are selected.
     """
+    if include_linkedin is None:
+        include_linkedin = discovery_auto_resolve_linkedin_enabled()
     workers = int(concurrency) if concurrency is not None else DISCOVERY_RESOLVE_HTTP_CONCURRENCY
     try:
         from linkedin_resolve_apply import (
@@ -3091,7 +3116,11 @@ def resolve_discovery_apply_urls(
     # Full jobs list for sibling lookups (not just the resolve batch).
     all_jobs = jobs
     selected = select_jobs_for_discovery_resolve(
-        jobs, since_iso=since_iso, job_ids=job_ids, limit=limit,
+        jobs,
+        since_iso=since_iso,
+        job_ids=job_ids,
+        limit=limit,
+        include_linkedin=include_linkedin,
     )
     summary: dict = {
         "considered": len(selected),
@@ -3105,6 +3134,7 @@ def resolve_discovery_apply_urls(
         "aborted": False,
         "dry_run": not write,
         "reliable_only": bool(reliable_only),
+        "include_linkedin": bool(include_linkedin),
     }
     if not selected:
         if progress_cb:

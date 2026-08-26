@@ -534,6 +534,10 @@ def apply_rmw_diff(
     before_by_id maps id -> fingerprint (compact JSON). Jobs whose
     fingerprint changed (or are new) are upserted; ids missing from
     after_jobs are deleted unless that would collapse the store.
+
+    Under BEGIN IMMEDIATE, re-check that touched rows still match
+    ``before_by_id`` so a concurrent process cannot silently clobber
+    mid-yield updates (lost-update race across dashboard + scripts).
     """
     after_by_id: dict[str, dict] = {}
     for job in after_jobs:
@@ -559,8 +563,35 @@ def apply_rmw_diff(
         if before_by_id.get(jid) != fp:
             to_upsert.append(job)
     to_delete = sorted(set(before_by_id) - set(after_by_id))
+    touched = {str(j.get("id") or "").strip() for j in to_upsert}
+    touched.update(to_delete)
 
     with transaction(path) as conn:
+        if touched:
+            # Optimistic concurrency: refuse if another writer changed a row
+            # we are about to upsert/delete since the RMW snapshot.
+            placeholders = ",".join("?" * len(touched))
+            rows = conn.execute(
+                f"SELECT id, payload_json FROM jobs WHERE id IN ({placeholders})",
+                sorted(touched),
+            ).fetchall()
+            current: dict[str, str] = {}
+            for row in rows:
+                jid = str(row[0])
+                try:
+                    payload = json.loads(row[1])
+                except (TypeError, json.JSONDecodeError):
+                    payload = None
+                if isinstance(payload, dict):
+                    current[jid] = _fingerprint(payload)
+            for jid in touched:
+                expected = before_by_id.get(jid)
+                got = current.get(jid)
+                if expected != got:
+                    raise RuntimeError(
+                        f"jobs RMW conflict on id={jid!r}: "
+                        "row changed since snapshot (concurrent writer)"
+                    )
         if to_upsert:
             conn.executemany(_UPSERT_SQL, [_row_tuple(j) for j in to_upsert])
         for i in range(0, len(to_delete), 400):

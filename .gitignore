@@ -17,6 +17,11 @@ blocked_urls.json
 blocked_urls.json.lock
 listings/
 logs/
+# Dashboard password files (Tailscale auth) — never commit
+logs/dashboard_password
+logs/dashboard_guest_password
+.dashboard_password
+.dashboard_guest_password
 application_tracker.xlsx
 application_tracker.xlsx.lock
 scripts/fastfill/alias_state.json.lock

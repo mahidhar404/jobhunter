@@ -46,14 +46,18 @@ def test_env_flags() -> None:
     with mock.patch.dict(os.environ, {}, clear=False):
         os.environ.pop("JOBHUNTER_DISCOVERY_SERIAL_COMPLETION", None)
         os.environ.pop("JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE", None)
+        os.environ.pop("JOBHUNTER_DISCOVERY_BACKFILL_JD", None)
         assert srv._discovery_serial_completion_enabled() is False
         assert srv._discovery_parallel_ats_with_pre_enabled() is False
+        assert srv._discovery_backfill_jd_enabled() is False
     with mock.patch.dict(os.environ, {
         "JOBHUNTER_DISCOVERY_SERIAL_COMPLETION": "1",
         "JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE": "true",
+        "JOBHUNTER_DISCOVERY_BACKFILL_JD": "yes",
     }):
         assert srv._discovery_serial_completion_enabled() is True
         assert srv._discovery_parallel_ats_with_pre_enabled() is True
+        assert srv._discovery_backfill_jd_enabled() is True
 
 
 def test_pre_ats_completes_before_ats_by_default() -> None:
@@ -163,13 +167,13 @@ def test_completion_parallel_runs_backfill_and_resolve() -> None:
             events.append("backfill_exit")
             return True
 
-        def fake_resolve():
+        def fake_resolve(**_kwargs):
             events.append("resolve_enter")
             barrier.wait()
             events.append("resolve_exit")
             return {"considered": 0}
 
-        with mock.patch.dict(os.environ, {}, clear=False):
+        with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_BACKFILL_JD": "1"}, clear=False):
             os.environ.pop("JOBHUNTER_DISCOVERY_SERIAL_COMPLETION", None)
             with mock.patch.object(srv, "_run_completion_backfill_jd", side_effect=fake_backfill):
                 with mock.patch.object(srv, "_run_discovery_apply_resolve", side_effect=fake_resolve):
@@ -187,6 +191,43 @@ def test_completion_parallel_runs_backfill_and_resolve() -> None:
         prune.assert_called_once()
         final = srv._checkpoint_completion()
         assert final["backfill_jd"] and final["resolve"] and final["tag"] and final["prune"]
+
+
+def test_completion_parallel_resolve_error_not_marked_done() -> None:
+    """Resolve hard-fail must not mark resolve done (prune would race)."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        _reset(ck)
+        today = srv._today_local_iso()
+        comp = default_completion()
+        for phase in ("merge", "dedup_jobs"):
+            comp = mark_phase_done(comp, phase)
+        srv._reset_checkpoint_meta(
+            date=today, merged_paths=set(), merges_ok=1, completion=comp,
+        )
+
+        def fake_backfill(**_kwargs):
+            return True
+
+        def fake_resolve(**_kwargs):
+            return {"error": "boom", "considered": 0, "upgraded": [], "errors": ["boom"]}
+
+        with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_BACKFILL_JD": "1"}, clear=False):
+            os.environ.pop("JOBHUNTER_DISCOVERY_SERIAL_COMPLETION", None)
+            with mock.patch.object(srv, "_run_completion_backfill_jd", side_effect=fake_backfill):
+                with mock.patch.object(srv, "_run_discovery_apply_resolve", side_effect=fake_resolve):
+                    with mock.patch.object(srv, "_run_completion_tag_sweep") as tag:
+                        with mock.patch.object(srv, "_run_completion_prune") as prune:
+                            ok = srv._run_discovery_completion_pipeline(
+                                from_phase="backfill_jd",
+                                today=today,
+                                merges_ok=1,
+                            )
+        assert ok is False
+        final = srv._checkpoint_completion()
+        assert final["resolve"] is False
+        tag.assert_not_called()
+        prune.assert_not_called()
 
 
 def test_completion_serial_flag_orders_phases() -> None:
@@ -208,11 +249,17 @@ def test_completion_serial_flag_orders_phases() -> None:
             events.append("backfill")
             return True
 
-        def fake_resolve():
+        def fake_resolve(**_kwargs):
             events.append("resolve")
             return {"considered": 0}
 
-        with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_SERIAL_COMPLETION": "1"}):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "JOBHUNTER_DISCOVERY_SERIAL_COMPLETION": "1",
+                "JOBHUNTER_DISCOVERY_BACKFILL_JD": "1",
+            },
+        ):
             with mock.patch.object(srv, "_run_completion_backfill_jd", side_effect=fake_backfill):
                 with mock.patch.object(srv, "_run_discovery_apply_resolve", side_effect=fake_resolve):
                     with mock.patch.object(srv, "_run_completion_tag_sweep"):
@@ -224,6 +271,50 @@ def test_completion_serial_flag_orders_phases() -> None:
                             )
         assert ok
         assert events == ["backfill", "resolve"]
+
+
+def test_partial_backfill_continues_tag_prune_leaves_phase_open() -> None:
+    """Incomplete JD backfill must not claim done, but tag/prune still run."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        _reset(ck)
+        today = srv._today_local_iso()
+        comp = default_completion()
+        for phase in ("merge", "dedup_jobs"):
+            comp = mark_phase_done(comp, phase)
+        srv._reset_checkpoint_meta(
+            date=today, merged_paths=set(), merges_ok=1, completion=comp,
+        )
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "JOBHUNTER_DISCOVERY_SERIAL_COMPLETION": "1",
+                "JOBHUNTER_DISCOVERY_BACKFILL_JD": "1",
+            },
+        ):
+            with mock.patch.object(srv, "_run_completion_backfill_jd", return_value=False):
+                with mock.patch.object(
+                    srv, "_run_discovery_apply_resolve", return_value={"considered": 0},
+                ):
+                    with mock.patch.object(srv, "_run_completion_tag_sweep") as tag:
+                        with mock.patch.object(srv, "_run_completion_prune") as prune:
+                            ok = srv._run_discovery_completion_pipeline(
+                                from_phase="backfill_jd",
+                                today=today,
+                                merges_ok=1,
+                            )
+        assert not ok
+        tag.assert_called_once()
+        prune.assert_called_once()
+        final = srv._checkpoint_completion()
+        assert final["backfill_jd"] is False
+        assert final["resolve"] and final["tag"] and final["prune"]
+
+
+def test_dedup_jobs_timeout_exceeds_legacy_120() -> None:
+    assert srv.DEDUP_JOBS_TIMEOUT_S >= 600
+    assert srv.DEDUP_LISTINGS_TIMEOUT_S >= 180
 
 
 def test_write_discovered_default_workers() -> None:
@@ -240,6 +331,9 @@ if __name__ == "__main__":
     test_pre_ats_completes_before_ats_by_default()
     test_parallel_ats_with_pre_overlaps_then_seed_catchup()
     test_completion_parallel_runs_backfill_and_resolve()
+    test_completion_parallel_resolve_error_not_marked_done()
     test_completion_serial_flag_orders_phases()
+    test_partial_backfill_continues_tag_prune_leaves_phase_open()
+    test_dedup_jobs_timeout_exceeds_legacy_120()
     test_write_discovered_default_workers()
     print("ok: discovery parallel speedups tests passed")

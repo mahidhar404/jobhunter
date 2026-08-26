@@ -33,12 +33,15 @@ Policy:
     sponsorship** / “unable to sponsor” stay (those are not USC/GC-only).
     Jobs that clearly **do** sponsor H-1B/visas also stay unless a
     citizen/GC/US-Person hard requirement is present.
-  - Staffing agencies: drop when the *company name* matches known
-    agency/staffing tokens (Insight Global, Randstad, …). JD boilerplate
+  - Staffing agencies: tag (``staffing_agency``) when the company name
+    matches known agency/staffing tokens (Insight Global, Randstad, …)
+    or the JD clearly places candidates for a client (``for our client``,
+    ``on behalf of our client``, …). Do not auto-delete. JD boilerplate
     about not accepting staffing submissions is ignored.
-  - Employment type: drop when ``job_type`` is an explicit non-full-time
-    label (contract, C2C, part-time, temp, intern, volunteer, …). Empty /
-    unknown / fulltime stays.
+  - Employment type: tag C2C/contract (``c2c``) when ``job_type`` or JD
+    text indicates corp-to-corp / contract employment; do not auto-delete.
+    Other explicit non-FT labels (part-time, temp, intern, volunteer, …)
+    still drop with reason ``contract``. Empty / unknown / fulltime stays.
   - Work mode (remote/hybrid/onsite): detection for UI only — never prune.
   - Salary: extract for UI display only — never prune. Strict clear
     ranges/figures; softer fallback stamped separately (UI ``~``).
@@ -1334,8 +1337,9 @@ def stamp_clearance_us_person_tags(
     location: str | None = None,
     description: str | None = None,
     url: str | None = None,
+    job_type: str | None = None,
 ) -> dict[str, bool]:
-    """Card chips: clearance / us_person. Independent of prune timing."""
+    """Card chips: clearance / us_person / staffing_agency / c2c. Not prune gates."""
     return {
         "clearance": requires_security_clearance(
             title=title,
@@ -1345,6 +1349,14 @@ def stamp_clearance_us_person_tags(
             url=url,
         ),
         "us_person": requires_us_person(title=title, description=description),
+        "staffing_agency": looks_like_staffing(
+            company, description=description, title=title
+        ),
+        "c2c": looks_like_c2c(
+            job_type=job_type,
+            title=title,
+            description=description,
+        ),
     }
 
 
@@ -1846,34 +1858,101 @@ def extract_inr_salary(
     return None
 
 
-# Company-name only. JDs often say "we do not accept staffing agencies".
-STAFFING_DENY_HINTS = (
-    "staffing",
+# Company name + JD heuristics. JDs often say "we do not accept staffing agencies".
+# Single-token company hints use word-boundary match so "kforce" does not hit "workforce".
+STAFFING_COMPANY_PHRASES = (
+    "beacon hill",
+    "cynet systems",
+    "eteam",
+    "acunor",
+    "teksystems",
+    "tek systems",
+    "apex systems",
+    "motion recruitment",
+    "cybercoders",
+    "collabera",
+    "modis",
+    "procom",
+    "aerotek",
+    "kelly services",
+    "hays",
+    "tundra technical",
+    "mindlance",
+    "compunnel",
+    "apex group",
     "recruiting agency",
     "talent acquisition partners",
-    "randstad",
+    "workforce solutions",
+    "staffing solutions",
+    "staffing group",
+    "staffing services",
     "robert half",
+    "insight global",
+)
+STAFFING_COMPANY_TOKENS = (
+    "staffing",
+    "recruiters",
+    "recruiter",
+    "randstad",
     "adecco",
     "manpower",
     "kforce",
-    "insight global",
+)
+# Strong client-placement language; avoid bare "on behalf of" (job boards use it).
+STAFFING_JD_RE = re.compile(
+    r"\b("
+    r"for our client(?:s)?(?:\s+in|\s*,|\s*\.)|"
+    r"for one of our clients|"
+    r"on behalf of our client|"
+    r"staffing (?:agency|firm|company|organization)|"
+    r"recruiting (?:agency|firm|company)|"
+    r"consulting firm placing|"
+    r"we are (?:a |an )?(?:leading )?(?:it )?staffing"
+    r")\b",
+    re.I,
+)
+STAFFING_JD_DENY_RE = re.compile(
+    r"do not accept (?:submissions from )?staffing|"
+    r"not accept (?:submissions from )?(?:third.?party )?staffing|"
+    r"no (?:third.?party|staffing agency)",
+    re.I,
 )
 
 
-def looks_like_staffing(company: str | None) -> bool:
-    """True when the employer name is a staffing / recruiting agency."""
+def looks_like_staffing(
+    company: str | None,
+    *,
+    description: str | None = None,
+    title: str | None = None,
+) -> bool:
+    """True when the employer or JD indicates a staffing / recruiting agency."""
     blob = str(company or "").lower()
-    return any(h in blob for h in STAFFING_DENY_HINTS)
+    if blob.strip():
+        for hint in STAFFING_COMPANY_PHRASES:
+            if hint in blob:
+                return True
+        for hint in STAFFING_COMPANY_TOKENS:
+            if re.search(rf"\b{re.escape(hint)}", blob):
+                return True
+    jd = " ".join(str(part or "") for part in (description, title) if part)
+    if not jd.strip():
+        return False
+    if STAFFING_JD_DENY_RE.search(jd):
+        return False
+    return bool(STAFFING_JD_RE.search(jd))
 
 
 # Explicit non-FT employment types from scrapers (JobSpy / Remotive / RSS).
-# Unknown / empty / "fulltime" stay keepable — under-prune when unsure.
-_EXCLUDED_JOB_TYPES = frozenset({
+# C2C/contract types are tagged (``c2c``), not pruned. Other non-FT types
+# still prune with reason ``contract``. Unknown / empty / fulltime stays.
+_C2C_JOB_TYPES = frozenset({
     "contract",
     "contractor",
     "c2c",
     "corpcorp",
     "corp2corp",
+})
+_OTHER_EXCLUDED_JOB_TYPES = frozenset({
     "parttime",
     "temporary",
     "temp",
@@ -1883,14 +1962,42 @@ _EXCLUDED_JOB_TYPES = frozenset({
     "volunteer",
     "seasonal",
 })
+_EXCLUDED_JOB_TYPES = _C2C_JOB_TYPES | _OTHER_EXCLUDED_JOB_TYPES
+
+_C2C_TEXT_RE = re.compile(
+    r"\b(c2c|corp[\s-]?to[\s-]?corp|corp2corp|corpcorp)\b",
+    re.I,
+)
+
+
+def _normalize_job_type_label(job_type: str | None) -> str:
+    return re.sub(r"[\s_\-]+", "", str(job_type or "").lower())
+
+
+def looks_like_c2c(
+    *,
+    job_type: str | None = None,
+    title: str | None = None,
+    description: str | None = None,
+) -> bool:
+    """True when listing is C2C / contract employment (tag only — never prune)."""
+    jt = _normalize_job_type_label(job_type)
+    if jt in _C2C_JOB_TYPES:
+        return True
+    blob = " ".join(str(part or "") for part in (title, description) if part)
+    if not blob.strip():
+        return False
+    return bool(_C2C_TEXT_RE.search(blob))
 
 
 def is_excluded_job_type(job_type: str | None) -> bool:
-    """True when ``job_type`` is an explicit non-full-time employment label."""
-    jt = re.sub(r"[\s_\-]+", "", str(job_type or "").lower())
+    """True when ``job_type`` is a non-FT label that should still prune."""
+    jt = _normalize_job_type_label(job_type)
     if not jt or jt in ("fulltime", "fullt", "permanent", "nan", "none", "null"):
         return False
-    return jt in _EXCLUDED_JOB_TYPES
+    if jt in _C2C_JOB_TYPES:
+        return False
+    return jt in _OTHER_EXCLUDED_JOB_TYPES
 
 
 def should_keep_listing(
@@ -1954,6 +2061,4 @@ def auto_delete_reason(
         return "excessive_yoe"
     if requires_us_citizen_or_greencard(title=title, description=description):
         return "citizenship_or_greencard"
-    if looks_like_staffing(company):
-        return "staffing"
     return None

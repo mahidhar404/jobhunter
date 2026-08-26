@@ -204,6 +204,32 @@ class JobsDbTests(unittest.TestCase):
         )
         self.assertTrue(jobs_db.use_jobs_db(self.db_path))
 
+    def test_apply_rmw_diff_rejects_stale_snapshot(self) -> None:
+        """Concurrent writer changing a touched row must not be silently clobbered."""
+        jobs_db.init_db(self.db_path)
+        job = {
+            "id": "race-1",
+            "company": "R",
+            "title": "Old",
+            "status": "discovered",
+            "created_at": "2026-08-01T00:00:00+00:00",
+            "updated_at": "2026-08-01T00:00:00+00:00",
+        }
+        jobs_db.upsert_job(job, path=self.db_path)
+        before = jobs_db.fingerprint_jobs([job])
+        # Concurrent writer updates the row after our snapshot.
+        jobs_db.upsert_job({**job, "title": "Concurrent"}, path=self.db_path)
+        with self.assertRaises(RuntimeError) as ctx:
+            jobs_db.apply_rmw_diff(
+                before,
+                [{**job, "title": "Stale writer"}],
+                path=self.db_path,
+            )
+        self.assertIn("RMW conflict", str(ctx.exception))
+        got = jobs_db.get_job("race-1", path=self.db_path)
+        assert got is not None
+        self.assertEqual(got["title"], "Concurrent")
+
 
 if __name__ == "__main__":
     unittest.main()

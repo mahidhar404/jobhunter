@@ -1250,12 +1250,47 @@ def test_approx_yoe_never_prunes_via_auto_delete_reason():
     )
 
 
-def test_staffing_company_prunes_not_jd_boilerplate():
+def test_staffing_company_tags_not_prunes():
+    from discovery_filters import looks_like_staffing, stamp_clearance_us_person_tags
+
+    assert looks_like_staffing("Insight Global")
+    assert looks_like_staffing("Kforce Technology Staffing")
+    assert looks_like_staffing("Dale Workforce Solutions")
+    assert looks_like_staffing("Beacon Hill Staffing Group")
+    assert looks_like_staffing("Cynet Systems")
+    assert looks_like_staffing("eTeam, Inc.")
+    assert looks_like_staffing("Acunor Infotech")
+    assert looks_like_staffing("Procom Consultants")
+    assert looks_like_staffing(
+        "Acme Labs",
+        description="AI Engineer for our client in Chicago, IL. Contract role.",
+    )
+    assert looks_like_staffing(
+        "Unknown Employer",
+        description="On behalf of our client, we are seeking a Data Engineer.",
+    )
+    # "kforce" must not match inside "workforce"
+    assert not looks_like_staffing("Hallmark: Healthcare's Workforce Operating System")
+    assert not looks_like_staffing("Acme Labs")
+    assert not looks_like_staffing(
+        "Acme Labs",
+        description="We do not accept submissions from staffing agencies.",
+    )
+    assert not looks_like_staffing(
+        "Jobgether",
+        description="On behalf of a partner company, who manages all applications.",
+    )
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
         company="Insight Global",
-    ) == "staffing"
+    ) is None
+    tags = stamp_clearance_us_person_tags(
+        title="Data Scientist",
+        location="Remote, US",
+        company="Insight Global",
+    )
+    assert tags["staffing_agency"] is True
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
@@ -1264,10 +1299,11 @@ def test_staffing_company_prunes_not_jd_boilerplate():
     ) is None
 
 
-def test_contract_job_type_prunes_fulltime_keeps():
-    from discovery_filters import is_excluded_job_type
+def test_contract_job_type_tags_not_prunes_other_types_still_prune():
+    from discovery_filters import is_excluded_job_type, looks_like_c2c
 
-    assert is_excluded_job_type("contract")
+    assert not is_excluded_job_type("contract")
+    assert looks_like_c2c(job_type="contract")
     assert is_excluded_job_type("full_time") is False
     assert is_excluded_job_type("fulltime") is False
     assert is_excluded_job_type(None) is False
@@ -1277,7 +1313,13 @@ def test_contract_job_type_prunes_fulltime_keeps():
         title="Data Scientist",
         location="Remote, US",
         job_type="contract",
-    ) == "contract"
+    ) is None
+    tags = stamp_clearance_us_person_tags(
+        title="Data Scientist",
+        location="Remote, US",
+        job_type="c2c",
+    )
+    assert tags["c2c"] is True
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
@@ -1288,6 +1330,11 @@ def test_contract_job_type_prunes_fulltime_keeps():
         location="Remote, US",
         job_type="full_time",
     ) is None
+    assert auto_delete_reason(
+        title="Data Scientist",
+        location="Remote, US",
+        job_type="intern",
+    ) == "contract"
 
 
 def test_preferred_greencard_and_approx_yoe_do_not_prune():
@@ -1338,8 +1385,8 @@ if __name__ == "__main__":
     test_region_aware_auto_delete()
     test_yoe_fallback_does_not_prune()
     test_approx_yoe_never_prunes_via_auto_delete_reason()
-    test_staffing_company_prunes_not_jd_boilerplate()
-    test_contract_job_type_prunes_fulltime_keeps()
+    test_staffing_company_tags_not_prunes()
+    test_contract_job_type_tags_not_prunes_other_types_still_prune()
     test_preferred_greencard_and_approx_yoe_do_not_prune()
     test_anduril_us_person_and_ts_eligibility_prunes_and_tags()
     test_listing_relevance_title_only()

@@ -377,6 +377,44 @@ def test_jobs_list_contract_documented_in_source():
     assert "never opens resumes/<id>/jd_full.txt" in src
 
 
+def test_send_json_gzips_large_bodies_when_accepted():
+    """Phone/Tailscale polls need gzip so ~7MB stamp lists stay under abort timeouts."""
+    srv = _load_server()
+    handler = srv.Handler.__new__(srv.Handler)
+    body = b'{"jobs":[' + (b'{"id":"x"},' * 400) + b']}'
+    assert len(body) >= 2048
+    sent = {"headers": {}}
+
+    def _capture_response(code):
+        sent["code"] = code
+
+    def _capture_header(name, value):
+        sent["headers"][name] = value
+
+    def _end():
+        sent["ended"] = True
+
+    written = []
+
+    class _W:
+        def write(self, data):
+            written.append(data)
+
+    handler.headers = {"Accept-Encoding": "gzip, deflate"}
+    handler.send_response = _capture_response  # type: ignore[method-assign]
+    handler.send_header = _capture_header  # type: ignore[method-assign]
+    handler.end_headers = _end  # type: ignore[method-assign]
+    handler.wfile = _W()  # type: ignore[attr-defined]
+    handler._flush_session_cookie_header = lambda: None  # type: ignore[method-assign]
+    with mock.patch.object(srv, "_origin_allowed", return_value=True):
+        handler._send_json(body_bytes=body)
+    assert sent.get("code") == 200
+    assert sent["headers"].get("Content-Encoding") == "gzip"
+    assert sent["headers"].get("Vary") == "Accept-Encoding"
+    assert int(sent["headers"]["Content-Length"]) < len(body)
+    assert written and written[0][:2] == b"\x1f\x8b"
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

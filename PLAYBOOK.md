@@ -39,11 +39,12 @@ fan out more than that.
   "..."`) is the single source of truth - it's already checked for you
   during discovery, but if you're ever unsure, check it yourself before
   proceeding.
-- **Skip contract/C2C/temp roles.** Only pursue full-time (`fulltime`) roles.
+- **Prefer full-time roles.** Temp/intern/part-time/etc. still prune.
+  Contract/C2C stays in Open with a **C2C** tag (filterable; not auto-deleted).
 - **Only pursue direct applications.** The apply link must resolve to the
   company's own site, or a Greenhouse / iCIMS / Workday instance for that
-  company. Skip listings that route through a staffing agency or a
-  third-party recruiter.
+  company. Staffing-agency employers stay in Open with a **Staffing agency**
+  tag (filterable; not auto-deleted) — they are not pruned.
 
 ## What's automatic vs still-manual
 
@@ -61,8 +62,9 @@ fan out more than that.
   prunes). Default automatic sweep interval is **Off** — dead links are
   not removed in the background.
 - Rate-limited apply-resolve backlog is **disabled**; Discover resolves
-  inline (HTTP-only). Unresolved outcomes get the **Unresolved URL** chip;
-  prune them via the Prune button when ``unresolved_apply_url`` is checked.
+  inline (HTTP-only). Unresolved outcomes get the **Unresolved URL** chip and
+  stay in Open for manual **Resolve ATS** — not auto-pruned. Opt-in soft-delete
+  via the Prune button when ``unresolved_apply_url`` is checked.
 - Background stamp backfills from `jd_full` (YOE / work_mode / salary /
   clearance chips)
 - Posted dates on LinkedIn HTTP resolve via shared `posted_date` helper
@@ -134,12 +136,13 @@ fan out more than that.
      Jobspresso), Adzuna US (`scrape_adzuna.py --country us`; **0 without
      API keys**, never invent keys). Title filter stays on.
    - `scripts/dedup_listings.py` merges all listings files, drops
-     test/mock entries, staffing-agency postings, indirect apply links,
-     obviously irrelevant titles, clearance/intel, >6 YOE, US-citizen / green-
-     card-only (including USC/GC slang), not mere “unable to sponsor” /
-     “authorized to work” / E-Verify, and fuzzy-merges the same role seen via
-     two different boards (keeping the direct-ATS copy over the aggregator
-     copy) - into `listings/<date>-qualified.json`.
+     test/mock entries, indirect apply links, obviously irrelevant titles,
+     clearance/intel, >6 YOE, US-citizen / green-card-only (including USC/GC
+     slang), not mere “unable to sponsor” / “authorized to work” / E-Verify;
+     staffing-agency and C2C/contract listings are kept and tagged at write
+     (``staffing_agency`` / ``c2c``), not pruned; fuzzy-merges the same role
+     seen via two different boards (keeping the direct-ATS copy over the
+     aggregator copy) - into `listings/<date>-qualified.json`.
    Don't re-implement any of this filtering ad-hoc in a turn - if one of
    these scripts has a bug, fix the script itself so the fix persists.
 

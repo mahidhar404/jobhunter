@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -12,6 +13,35 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 import write_discovered_jobs as wdj  # noqa: E402
+
+
+class StampFirstTests(unittest.TestCase):
+    def test_stamp_first_enabled_truthy_values(self):
+        for val in ("1", "true", "YES", " On "):
+            with mock.patch.dict(os.environ, {"WRITE_DISCOVERED_STAMP_FIRST": val}):
+                self.assertTrue(wdj.stamp_first_enabled())
+
+    def test_stamp_first_enabled_falsy_values(self):
+        for val in ("", "0", "false", "no"):
+            with mock.patch.dict(os.environ, {"WRITE_DISCOVERED_STAMP_FIRST": val}):
+                self.assertFalse(wdj.stamp_first_enabled())
+
+    def test_fetch_skips_playwright_when_stamp_first(self):
+        item = {
+            "description": "",
+            "job_url": "https://acme.applytojob.com/apply/abc/Role",
+            "apply_url": "https://acme.applytojob.com/apply/abc/Role",
+        }
+        with mock.patch.dict(os.environ, {"WRITE_DISCOVERED_STAMP_FIRST": "1"}):
+            with mock.patch.object(
+                wdj,
+                "extract_posting",
+                return_value={"description": "Short intro only."},
+            ) as extract:
+                text = wdj._fetch_description_from_urls(item)
+        self.assertEqual(text, "Short intro only.")
+        self.assertEqual(extract.call_count, 1)
+        self.assertFalse(extract.call_args.kwargs.get("allow_playwright", True))
 
 
 class ResolveListingDescriptionTests(unittest.TestCase):
@@ -187,7 +217,7 @@ class PostedDateAndDescriptionHardeningTests(unittest.TestCase):
             text = wdj.resolve_listing_description(item)
         self.assertIn("Ship models", text)
 
-    def test_contract_job_type_tombstoned(self):
+    def test_contract_job_type_kept_with_c2c_tag(self):
         data = {"jobs": []}
         listing = {
             "company": "Acme",
@@ -208,10 +238,13 @@ class PostedDateAndDescriptionHardeningTests(unittest.TestCase):
             blocked_ids=set(),
             to_block=[],
         )
-        self.assertEqual(stats["added"], 1)  # tombstone is a new row in the store
-        self.assertEqual(stats["skipped_filtered"].get("contract"), 1)
-        self.assertEqual(data["jobs"][0]["status"], "deleted")
-        self.assertEqual(data["jobs"][0]["deleted_reason"], "contract")
+        self.assertEqual(stats["added"], 1)
+        self.assertNotIn("contract", stats.get("skipped_filtered") or {})
+        job = data["jobs"][0]
+        self.assertEqual(job["status"], "discovered")
+        self.assertNotIn("deleted_reason", job)
+        self.assertTrue(job.get("c2c"))
+        self.assertEqual(job.get("job_type"), "contract")
 
 
 class BlocklistReloadUnderLockTests(unittest.TestCase):
@@ -288,6 +321,115 @@ class LoadQualifiedListingsTests(unittest.TestCase):
             out = wdj.load_qualified_listings([a])
             self.assertEqual(len(out), 1)
             self.assertEqual(out[0]["company"], "Acme")
+
+
+class IndexedIdentityMatchTests(unittest.TestCase):
+    def test_index_matches_linear_scan_order(self):
+        jobs = [
+            {
+                "id": "url-only",
+                "company": "Acme",
+                "title": "Engineer",
+                "status": "discovered",
+                "apply_url": "https://www.linkedin.com/jobs/view/100",
+            },
+            {
+                "id": "pk-match",
+                "company": "Beta",
+                "title": "Scientist",
+                "status": "discovered",
+                "apply_url": "https://boards.greenhouse.io/beta/jobs/42",
+            },
+            {
+                "id": "deleted-row",
+                "company": "Gamma",
+                "title": "Analyst",
+                "status": "deleted",
+                "apply_url": "https://boards.greenhouse.io/gamma/jobs/99",
+            },
+        ]
+        listing_url = {
+            "company": "Acme",
+            "title": "Engineer",
+            "job_url": "https://www.linkedin.com/jobs/view/100",
+        }
+        listing_pk = {
+            "company": "Beta",
+            "title": "Scientist",
+            "apply_url": "https://job-boards.greenhouse.io/beta/jobs/42",
+        }
+        inactive_listing = {
+            "company": "Gamma",
+            "title": "Analyst",
+            "apply_url": "https://job-boards.greenhouse.io/gamma/jobs/99",
+        }
+        index = wdj._JobIdentityIndex(jobs)
+        self.assertIs(wdj.find_existing_match(listing_url, jobs), jobs[0])
+        self.assertIs(index.find_existing_match(listing_url), jobs[0])
+        self.assertIs(wdj.find_existing_match(listing_pk, jobs), jobs[1])
+        self.assertIs(index.find_existing_match(listing_pk), jobs[1])
+        self.assertIsNone(wdj.find_existing_match(inactive_listing, jobs))
+        self.assertIs(
+            wdj.find_inactive_identity_match(inactive_listing, jobs),
+            jobs[2],
+        )
+        self.assertIs(index.find_inactive_identity_match(inactive_listing), jobs[2])
+
+    def test_index_updates_after_upgrade(self):
+        stub = {
+            "id": "acme-data-scientist",
+            "company": "Acme",
+            "title": "Data Scientist",
+            "source": "recovered",
+            "status": "discovered",
+        }
+        jobs = [stub]
+        index = wdj._JobIdentityIndex(jobs)
+        listing = {
+            "company": "Acme Inc.",
+            "title": "Data Scientist",
+            "apply_url": "https://boards.greenhouse.io/acme/jobs/1234567",
+        }
+        self.assertIs(index.find_existing_match(listing), stub)
+        stub.update({
+            "apply_url": listing["apply_url"],
+            "source": "greenhouse",
+        })
+        index.refresh_job_keys(stub)
+        other = {
+            "company": "Acme Inc.",
+            "title": "Data Scientist",
+            "apply_url": "https://job-boards.greenhouse.io/acme/jobs/9999999",
+        }
+        self.assertIsNone(index.find_existing_match(other))
+
+
+class BatchPromoteTests(unittest.TestCase):
+    def test_batch_promote_calls_promote_slugs_once(self):
+        items = [
+            {
+                "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
+                "job_url": "https://jobs.lever.co/acme/11111111-1111-1111-1111-111111111111",
+            },
+            {
+                "apply_url": "https://boards.greenhouse.io/acme/jobs/2",
+            },
+        ]
+        with mock.patch.dict(os.environ, {"JOBHUNTER_ATS_PROMOTE_ON_HIT": "1"}):
+            with mock.patch.object(wdj, "promote_slugs", return_value=[]) as promote:
+                with mock.patch.object(wdj, "log_promotions") as log:
+                    wdj._batch_promote_listings(items)
+        promote.assert_called_once()
+        pairs = promote.call_args.args[0]
+        self.assertEqual(len(pairs), 2)
+        log.assert_not_called()
+
+    def test_batch_promote_respects_env_guard(self):
+        items = [{"apply_url": "https://boards.greenhouse.io/acme/jobs/1"}]
+        with mock.patch.dict(os.environ, {"JOBHUNTER_ATS_PROMOTE_ON_HIT": "0"}):
+            with mock.patch.object(wdj, "promote_slugs") as promote:
+                wdj._batch_promote_listings(items)
+        promote.assert_not_called()
 
 
 class JobIdSafetyTests(unittest.TestCase):

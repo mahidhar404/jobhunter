@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Per-source Discover recency (1–10 days) persistence and scraper wiring."""
+"""Per-source + blanket Discover recency (1–10 days) persistence and wiring."""
 from __future__ import annotations
 
 import json
@@ -51,6 +51,18 @@ def test_normalize_source_days_rejects_0_and_11() -> None:
             assert "1" in str(e) and "10" in str(e)
 
 
+def test_normalize_default_days_auto_and_range() -> None:
+    assert srv.normalize_default_days(None) is None
+    assert srv.normalize_default_days("auto") is None
+    assert srv.normalize_default_days("adaptive") is None
+    assert srv.normalize_default_days(5) == 5
+    try:
+        srv.normalize_default_days(11)
+        raise AssertionError("expected ValueError")
+    except ValueError:
+        pass
+
+
 def test_source_days_round_trip() -> None:
     td, p1, p2 = _isolated_settings()
     with td, p1, p2:
@@ -72,6 +84,15 @@ def test_source_days_merge_does_not_wipe_other_pins() -> None:
     assert saved["source_days"]["indeed"] == 4
     assert saved["source_days"]["linkedin"] == 1
     assert saved["source_days"]["adzuna_us"] == 8
+
+
+def test_source_days_null_clears_pin() -> None:
+    td, p1, p2 = _isolated_settings()
+    with td, p1, p2:
+        srv.save_discovery_settings({"source_days": {"indeed": 4, "linkedin": 2}})
+        saved = srv.save_discovery_settings({"source_days": {"indeed": None}})
+    assert "indeed" not in saved["source_days"]
+    assert saved["source_days"]["linkedin"] == 2
 
 
 def test_source_days_invalid_on_save() -> None:
@@ -107,6 +128,66 @@ def test_normalize_builtin_days_is_1_to_10() -> None:
         pass
 
 
+def test_blanket_default_days_alone_drives_all_filterable() -> None:
+    """Setting default_days alone (no per-source pins) is enough."""
+    now = datetime(2026, 8, 19, 18, 0, tzinfo=timezone.utc)
+    last = (now - timedelta(hours=2)).isoformat()
+    td, p1, p2 = _isolated_settings()
+    with td, p1, p2:
+        srv.save_discovery_settings({
+            "last_successful_discover_at": last,
+            "default_days": 3,
+            "clear_source_day_overrides": True,
+        })
+        rec = srv.resolve_discovery_recency(now=now)
+        loaded = srv.load_discovery_settings()
+    assert loaded["default_days"] == 3
+    assert loaded["source_days"] == {}
+    assert rec["default_days"] == 3
+    assert rec["days"] == 7  # adaptive still computed
+    assert rec["source_days"] == {sid: 3 for sid in srv.RECENCY_SOURCE_IDS}
+    assert rec["source_hours"]["indeed"] == 72
+    assert rec["hours_old"] == 72
+
+
+def test_blanket_clears_overrides_when_requested() -> None:
+    td, p1, p2 = _isolated_settings()
+    with td, p1, p2:
+        srv.save_discovery_settings({"source_days": {"indeed": 9, "builtin": 2}})
+        saved = srv.save_discovery_settings({
+            "default_days": 5,
+            "clear_source_day_overrides": True,
+        })
+    assert saved["default_days"] == 5
+    assert saved["source_days"] == {}
+
+
+def test_apply_default_days_to_all_clears_pins() -> None:
+    td, p1, p2 = _isolated_settings()
+    with td, p1, p2:
+        srv.save_discovery_settings({
+            "default_days": 4,
+            "source_days": {"linkedin": 10},
+        })
+        saved = srv.save_discovery_settings({"apply_default_days_to_all": True})
+    assert saved["default_days"] == 4
+    assert saved["source_days"] == {}
+
+
+def test_per_source_override_beats_blanket() -> None:
+    now = datetime(2026, 8, 19, 18, 0, tzinfo=timezone.utc)
+    td, p1, p2 = _isolated_settings()
+    with td, p1, p2:
+        srv.save_discovery_settings({
+            "default_days": 5,
+            "source_days": {"indeed": 2},
+        })
+        rec = srv.resolve_discovery_recency(now=now)
+    assert rec["source_days"]["indeed"] == 2
+    assert rec["source_days"]["linkedin"] == 5
+    assert rec["source_days"]["builtin"] == 5
+
+
 def test_pinned_source_days_win_over_adaptive() -> None:
     now = datetime(2026, 8, 19, 18, 0, tzinfo=timezone.utc)
     last = (now - timedelta(days=20)).isoformat()
@@ -134,6 +215,7 @@ def test_unpinned_uses_adaptive_clamped_1_to_10() -> None:
         srv.save_discovery_settings({"last_successful_discover_at": last})
         rec = srv.resolve_discovery_recency(now=now)
     assert rec["days"] == 7
+    assert rec["default_days"] is None
     assert rec["source_days"]["indeed"] == 7
     assert rec["builtin_days"] == 7
     assert rec["source_days"] == {
@@ -170,8 +252,12 @@ def test_adzuna_cmd_includes_max_days() -> None:
 def test_discovery_status_exposes_source_days_and_catalog_recency() -> None:
     td, p1, p2 = _isolated_settings()
     with td, p1, p2:
-        srv.save_discovery_settings({"source_days": {"adzuna": 6}})
+        srv.save_discovery_settings({
+            "default_days": 4,
+            "source_days": {"adzuna": 6},
+        })
         status = srv.discovery_status()
+    assert status["default_days"] == 4
     assert status["source_days"]["adzuna"] == 6
     assert "indeed" not in status["source_days"]
     by_id = {row["id"]: row for row in status["source_catalog"]}
@@ -182,15 +268,18 @@ def test_discovery_status_exposes_source_days_and_catalog_recency() -> None:
     assert by_id["builtin"]["recency"] is True
 
 
-def test_ui_per_source_days_select() -> None:
+def test_ui_blanket_and_per_source_days_controls() -> None:
     app_js = (ROOT / "dashboard" / "static" / "app.js").read_text()
+    assert "saveDefaultDaysSetting" in app_js
     assert "saveSourceDaysSetting" in app_js
+    assert "Last days (all filterable sources)" in app_js
+    assert "lastDaysOptionLabel" in app_js
     assert "src-days" in app_js
     assert "recency: true" in app_js
+    assert "N/A" in app_js
     html = (ROOT / "dashboard" / "static" / "index.html").read_text()
     assert "src-days" in html
-    # 1–10 options, not the old 30-day Built In snap
-    assert "full board" in app_js.lower()
+    assert "discover-recency-block" in html or "src-days-blanket" in html
 
 
 def test_load_clamps_legacy_thirty_builtin_days() -> None:
@@ -204,23 +293,30 @@ def test_load_clamps_legacy_thirty_builtin_days() -> None:
         loaded = srv.load_discovery_settings()
     assert loaded["builtin_days_since_updated"] == 10
     assert loaded["source_days"].get("builtin") == 10
+    assert loaded["default_days"] is None
 
 
 if __name__ == "__main__":
     test_recency_capable_sources_are_date_filtered()
     test_normalize_source_days_accepts_1_to_10()
     test_normalize_source_days_rejects_0_and_11()
+    test_normalize_default_days_auto_and_range()
     test_source_days_round_trip()
     test_source_days_merge_does_not_wipe_other_pins()
+    test_source_days_null_clears_pin()
     test_source_days_invalid_on_save()
     test_builtin_days_alias_pins_source_days()
     test_normalize_builtin_days_is_1_to_10()
+    test_blanket_default_days_alone_drives_all_filterable()
+    test_blanket_clears_overrides_when_requested()
+    test_apply_default_days_to_all_clears_pins()
+    test_per_source_override_beats_blanket()
     test_pinned_source_days_win_over_adaptive()
     test_unpinned_uses_adaptive_clamped_1_to_10()
     test_scout_cmd_uses_source_hours()
     test_builtin_cmd_accepts_any_1_to_10()
     test_adzuna_cmd_includes_max_days()
     test_discovery_status_exposes_source_days_and_catalog_recency()
-    test_ui_per_source_days_select()
+    test_ui_blanket_and_per_source_days_controls()
     test_load_clamps_legacy_thirty_builtin_days()
     print("ok: discovery source days tests passed")

@@ -108,6 +108,29 @@ def test_lifecycle_disable_env() -> None:
     assert code2 == 200
     assert body2["shutdown"] is False
     assert srv._shutdown_requested is False
+    # Header Quit sends force=true — must still leave the phone/Tailscale server up.
+    body3, code3 = srv.request_ui_shutdown("tab-x", force=True)
+    assert code3 == 200
+    assert body3["shutdown"] is False
+    assert srv._shutdown_requested is False
+
+
+def test_restart_deferred_while_discovery_running() -> None:
+    """Refresh must not abort an active discovery pass."""
+    _reset()
+    with srv._discovery_lock:
+        srv._discovery_state["running"] = True
+    try:
+        body, code = srv.request_ui_restart("tab-a")
+        assert code == 409
+        assert body.get("deferred") is True
+        assert body.get("restart") is False
+        assert body.get("shutdown") is False
+        assert srv._shutdown_requested is False
+        assert srv._restart_requested is False
+    finally:
+        with srv._discovery_lock:
+            srv._discovery_state["running"] = False
 
 
 def test_restart_sets_flag_and_shutdown() -> None:
@@ -428,6 +451,7 @@ if __name__ == "__main__":
     test_heartbeat_timeout_does_not_shutdown()
     test_unarmed_server_does_not_timeout()
     test_lifecycle_disable_env()
+    test_restart_deferred_while_discovery_running()
     test_restart_sets_flag_and_shutdown()
     test_shutdown_kills_tracked_procs()
     test_kill_pids_term_then_kill_reaps_orphan()

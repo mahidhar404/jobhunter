@@ -54,6 +54,145 @@ def _reset(tmp_checkpoint: Path, tmp_listings: Path) -> None:
         })
     srv._reset_checkpoint_meta()
     srv._discovery_current_procs.clear()
+    srv._cleanup_pending = False
+
+
+def test_cleanup_queues_while_resolve_running() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        assert srv._begin_resolve_links()
+        handler = srv.Handler.__new__(srv.Handler)
+        sent: list[tuple[dict, int]] = []
+
+        def capture(body, code=200):
+            sent.append((body, code))
+
+        handler._send_json = capture  # type: ignore[method-assign]
+        handler._handle_discover_cleanup()
+        assert sent
+        body, code = sent[-1]
+        assert code == 200
+        assert body.get("ok") is True
+        assert body.get("queued") is True
+        assert srv._cleanup_pending
+
+
+def test_drain_starts_cleanup_after_discovery_finishes() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        assert srv._begin_discovery(set())
+        srv._queue_cleanup_pending()
+        started: list[bool] = []
+
+        def fake_begin_cleanup():
+            started.append(True)
+            return False
+
+        with mock.patch.object(srv, "_begin_cleanup", side_effect=fake_begin_cleanup):
+            srv._finish_discovery(True)
+        assert started
+
+
+def test_drain_starts_cleanup_after_cleanup_finishes() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        assert srv._begin_cleanup()
+        srv._queue_cleanup_pending()
+        started: list[bool] = []
+
+        def fake_begin_cleanup():
+            started.append(True)
+            return False
+
+        with mock.patch.object(srv, "_begin_cleanup", side_effect=fake_begin_cleanup):
+            srv._finish_cleanup(True, already_clean=True)
+        assert started
+
+
+def test_preempt_cleanup_for_discovery_requeues() -> None:
+    """Discover aborts cleanup-only and marks cleanup_pending for later drain."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        assert srv._begin_cleanup()
+        with mock.patch.object(srv, "_kill_all_discovery_procs"):
+            with mock.patch.object(srv.time, "sleep", lambda _s: None):
+                # Simulate cleanup worker clearing running after abort signal.
+                def finish_soon(*_a, **_k):
+                    with srv._discovery_lock:
+                        if srv._discovery_state.get("abort_requested"):
+                            srv._discovery_state["running"] = False
+                            srv._discovery_state["cleanup_only"] = False
+
+                with mock.patch.object(srv, "_kill_all_discovery_procs", side_effect=finish_soon):
+                    ok = srv._preempt_cleanup_for_discovery()
+        assert ok
+        assert srv._cleanup_pending
+        with srv._discovery_lock:
+            assert not srv._discovery_state.get("running")
+
+
+def test_discover_preempts_cleanup_via_handler() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        settings = Path(td) / "discovery_settings.json"
+        _reset(ck, listings)
+        srv.DISCOVERY_SETTINGS_FILE = settings
+        assert srv._begin_cleanup()
+        handler = srv.Handler.__new__(srv.Handler)
+        sent: list[tuple[dict, int]] = []
+
+        def capture(body, code=200):
+            sent.append((body, code))
+
+        handler._send_json = capture  # type: ignore[method-assign]
+        started: list[bool] = []
+
+        def fake_begin(enabled, fresh=False):
+            started.append(True)
+            return True
+
+        with mock.patch.object(srv, "_kill_all_discovery_procs"):
+            with mock.patch.object(srv.time, "sleep", lambda _s: None):
+                def finish_soon(*_a, **_k):
+                    with srv._discovery_lock:
+                        srv._discovery_state["running"] = False
+                        srv._discovery_state["cleanup_only"] = False
+
+                with mock.patch.object(srv, "_kill_all_discovery_procs", side_effect=finish_soon):
+                    with mock.patch.object(srv, "is_session_running", return_value=False):
+                        with mock.patch.object(srv, "_begin_discovery", side_effect=fake_begin):
+                            with mock.patch.object(srv.threading, "Thread") as th:
+                                th.return_value.start = lambda: None
+                                handler._handle_discover({"sources": ["linkedin"]})
+        assert sent
+        body, code = sent[-1]
+        assert code == 200
+        assert body.get("started") is True
+        assert started
+        assert srv._cleanup_pending
+
+
+def test_dashboard_env_defaults() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        settings = Path(td) / "discovery_settings.json"
+        with mock.patch.object(srv, "DISCOVERY_SETTINGS_FILE", settings):
+            with mock.patch.dict(os.environ, {}, clear=True):
+                srv._apply_dashboard_env_defaults()
+                assert os.environ["JOBHUNTER_ATS_FETCH_MODE"] == "hot"
+                assert os.environ["WRITE_DISCOVERED_STAMP_FIRST"] == "1"
+            with mock.patch.dict(os.environ, {"JOBHUNTER_ATS_FETCH_MODE": "full"}, clear=True):
+                srv._apply_dashboard_env_defaults()
+                assert os.environ["JOBHUNTER_ATS_FETCH_MODE"] == "full"
+                assert os.environ["WRITE_DISCOVERED_STAMP_FIRST"] == "1"
 
 
 def test_auto_maintenance_disabled_by_default() -> None:
@@ -117,6 +256,8 @@ def test_begin_cleanup_sets_cleanup_only() -> None:
         with srv._discovery_lock:
             assert srv._discovery_state["cleanup_only"] is True
             assert srv._discovery_state["running"] is True
+            assert srv._discovery_state["phase_label"] == "Cleaning up…"
+            assert "Completing discovery" not in (srv._discovery_state["phase_label"] or "")
         srv._finish_cleanup(True, already_clean=True)
 
 
@@ -216,6 +357,23 @@ def test_ui_exposes_cleanup_button() -> None:
     assert "runCleanup" in src
     assert "/api/discover/cleanup" in src
     assert "Cleanup" in src
+    # Discover must not wait on cleanup; cleanup queues / yields.
+    assert "Can't run cleanup while discovery is running" not in src
+    assert "Can't start discovery while cleanup or resolve is running" not in src
+    assert "cleanup_pending" in src
+    assert "saveAtsFetchMode" in src
+    assert "discover_sources" in src
+    # Status bar honesty: cleanup must not inherit Completing discovery label.
+    assert "Cleaning up…" in src
+    assert "completing discovery" in src.lower()
+    # Nd / stale filters use calendar-day age (postedAgeDays), matching export.
+    assert "postedAgeDays" in src
+    stale_fn = src.split("function isStaleListing(job)", 1)[1].split("function ", 1)[0]
+    assert "postedAgeDays" in stale_fn
+    date_fn = src.split("function jobMatchesDateFilter(j)", 1)[1].split("function ", 1)[0]
+    assert "postedAgeDays" in date_fn
+    # HOT badge must respect ats_hot_mode === false → full (not dead ternary).
+    assert 'ats_hot_mode === false ? "full"' in src
 
 
 if __name__ == "__main__":
@@ -227,5 +385,11 @@ if __name__ == "__main__":
     test_cleanup_needs_work_orphans()
     test_cleanup_already_clean_finishes_without_pipeline()
     test_cleanup_runs_pipeline_when_work_exists()
+    test_cleanup_queues_while_resolve_running()
+    test_drain_starts_cleanup_after_discovery_finishes()
+    test_drain_starts_cleanup_after_cleanup_finishes()
+    test_preempt_cleanup_for_discovery_requeues()
+    test_discover_preempts_cleanup_via_handler()
+    test_dashboard_env_defaults()
     test_ui_exposes_cleanup_button()
     print("ok: discovery cleanup tests passed")

@@ -154,6 +154,22 @@ def test_stats_route_reads_jobs_once_and_returns_aggregate():
     handler._send_json.assert_called_once_with(expected)
 
 
+def test_open_funnel_excludes_needs_url_stubs():
+    jobs = [
+        _job("real-open", "discovered", created_at="2026-08-16T12:00:00Z"),
+        _job("stub", "discovered", source="recovered", needs_url=True),
+        _job(
+            "recovered-no-url",
+            "discovered",
+            source="recovered",
+            apply_url="",
+            job_url="",
+        ),
+    ]
+    stats = aggregate_stats(jobs, now=NOW)
+    assert stats["funnel"]["open"] == 1
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

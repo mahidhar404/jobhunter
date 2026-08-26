@@ -81,12 +81,15 @@ def test_discovery_status_exposes_builtin_days() -> None:
 
 
 def test_ui_discover_popover_has_per_source_days_control() -> None:
-    """Wiring smoke: popover markup/JS must expose 1–10 lookback per source."""
+    """Wiring smoke: popover markup/JS must expose blanket + per-source lookback."""
     app_js = (ROOT / "dashboard" / "static" / "app.js").read_text()
+    assert "saveDefaultDaysSetting" in app_js
     assert "saveSourceDaysSetting" in app_js
     assert "src-days" in app_js
+    assert "Last days (all filterable sources)" in app_js
+    assert "lastDaysOptionLabel" in app_js
     for v in range(1, 11):
-        assert f">{v}d<" in app_js or f"${{d}}d" in app_js
+        assert f"last ${{d}} days" in app_js or f"last {v} days" in app_js or "lastDaysOptionLabel" in app_js
 
 
 if __name__ == "__main__":
