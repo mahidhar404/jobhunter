@@ -1,0 +1,20 @@
+{"title": "Senior Machine Learning Engineer", "description": "Build deep learning models for NLP and computer vision.", "relevant": true}
+{"title": "Data Scientist", "description": "Statistical modeling and predictive analytics for product teams.", "relevant": true}
+{"title": "Applied Scientist", "description": "Research scientist working on large language models and RAG.", "relevant": true}
+{"title": "MLOps Engineer", "description": "Own model deployment, monitoring, and MLflow pipelines.", "relevant": true}
+{"title": "Analytics Engineer", "description": "dbt, data warehouse, and SQL analytics for the data platform.", "relevant": true}
+{"title": "Computer Vision Engineer", "description": "Convolutional neural networks for perception systems.", "relevant": true}
+{"title": "NLP Engineer", "description": "Transformer models and embedding search.", "relevant": true}
+{"title": "Data Engineer", "description": "Apache Spark, Kafka, and data pipeline orchestration.", "relevant": true}
+{"title": "Research Engineer", "description": "Distributed training and GPU computing for foundation models.", "relevant": true}
+{"title": "Staff Engineer", "description": "Lead our machine learning platform and feature store.", "relevant": true}
+{"title": "Software Engineer", "description": "Build backend APIs in Go and React.", "relevant": false}
+{"title": "Frontend Developer", "description": "React, TypeScript, and design systems.", "relevant": false}
+{"title": "DevOps Engineer", "description": "Kubernetes, Terraform, and CI/CD.", "relevant": false}
+{"title": "Product Manager", "description": "Roadmap and stakeholder management.", "relevant": false}
+{"title": "Sales Engineer", "description": "Enterprise SaaS demos and quota.", "relevant": false}
+{"title": "Account Executive", "description": "New business and pipeline.", "relevant": false}
+{"title": "Office Manager", "description": "Facilities and vendor coordination.", "relevant": false}
+{"title": "Recruiter", "description": "Full-cycle hiring for G&A roles.", "relevant": false}
+{"title": "Legal Counsel", "description": "Commercial contracts and compliance.", "relevant": false}
+{"title": "Staff Engineer", "description": "Own checkout microservices and payment APIs.", "relevant": false}

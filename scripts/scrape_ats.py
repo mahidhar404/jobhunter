@@ -58,6 +58,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from known_job_urls import load_skip_urls_file, url_is_known  # noqa: E402
 from posting_identity import posting_identity_for_url  # noqa: E402
 
+try:
+    from http_backoff import BackoffState, MAX_429_RETRIES
+except ImportError:
+    BackoffState = None  # type: ignore[misc, assignment]
+    MAX_429_RETRIES = 0
+
+_HTML_BACKOFF = BackoffState() if BackoffState is not None else None
+
 
 def _with_posting_key(row: dict) -> dict:
     """Stamp posting_key from URL when identity parser recognizes the board."""
@@ -459,7 +467,8 @@ def fetch_html(url: str) -> str | None:
     """HTML GET for boards that only expose JD text in the page (Breezy ld+json).
 
     Prefer Scrapling chrome-TLS (+ Stealthy/Dynamic on thin/challenge) when
-    installed; else urllib. Never solves CAPTCHA. Returns None on hard miss.
+    installed; else urllib with 429 backoff. Never solves CAPTCHA.
+    Returns None on hard miss.
     """
     try:
         from scrapling_fetch import fetch_html_scrapling, scrapling_available
@@ -471,6 +480,8 @@ def fetch_html(url: str) -> str | None:
                 log=lambda m: log(f"scrapling: {m}", err=True),
             )
             if html:
+                if _HTML_BACKOFF is not None:
+                    _HTML_BACKOFF.record_success()
                 return html
     except ImportError:
         pass
@@ -479,17 +490,37 @@ def fetch_html(url: str) -> str | None:
         "User-Agent": "Mozilla/5.0 (compatible; job-hunter-agent/1.0)",
         "Accept": "text/html,application/xhtml+xml",
     })
-    try:
-        with urlopen(req, timeout=20) as resp:
-            return resp.read().decode("utf-8", errors="replace")
-    except HTTPError as exc:
-        if exc.code in (404, 403):
+    max_attempts = MAX_429_RETRIES + 1 if _HTML_BACKOFF is not None else 1
+
+    for attempt in range(max_attempts):
+        try:
+            with urlopen(req, timeout=20) as resp:
+                html = resp.read().decode("utf-8", errors="replace")
+                if _HTML_BACKOFF is not None:
+                    _HTML_BACKOFF.record_success()
+                return html
+        except HTTPError as exc:
+            if exc.code == 429 and _HTML_BACKOFF is not None:
+                _HTML_BACKOFF.record_429()
+                if _HTML_BACKOFF.should_retry(attempt):
+                    wait_s = _HTML_BACKOFF.retry_wait_seconds(attempt)
+                    log(
+                        f"warn: HTML 429 for {url}, retrying in {wait_s}s "
+                        f"(attempt {attempt + 1}/{MAX_429_RETRIES})",
+                        err=True,
+                    )
+                    time.sleep(wait_s)
+                    continue
+                log(f"warn: HTML 429 exhausted for {url}", err=True)
+                return None
+            if exc.code in (404, 403):
+                return None
+            log(f"warn: transient HTML fetch failure for {url}: {exc}", err=True)
             return None
-        log(f"warn: transient HTML fetch failure for {url}: {exc}", err=True)
-        return None
-    except URLError as exc:
-        log(f"warn: transient HTML fetch failure for {url}: {exc}", err=True)
-        return None
+        except URLError as exc:
+            log(f"warn: transient HTML fetch failure for {url}: {exc}", err=True)
+            return None
+    return None
 
 
 def _iter_jobposting_nodes(data):
@@ -1663,6 +1694,12 @@ def fetch_board_listings(
                 done_n = completed
                 got_n = len(jobs)
             log(f"  got {got_n} relevant results from {ats}/{slug} ({done_n}/{total_n} done)")
+            try:
+                from ats_board_activity import record_fetch
+
+                record_fetch(ats, slug, got_n)
+            except Exception:
+                pass
             if got_n > 0:
                 try:
                     from ats_hot_allowlist_promote import promote_slug, promote_on_hit_enabled, log_promotions

@@ -7,7 +7,12 @@ gated (e.g. bare ``staff engineer`` / ``mts`` require ML/data context nearby).
 """
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parent.parent
+_ONET_KEYWORDS_FILE = _ROOT / "data" / "onet" / "ai_ml_keywords.json"
 
 # Kept in sync with scrape_ats.py / dedup_listings (data/AI/ML circle).
 RELEVANT_KEYWORDS = [
@@ -37,6 +42,24 @@ RELEVANT_KEYWORDS = [
     "data wrangling",
 ]
 
+
+def _load_onet_keywords() -> list[str]:
+    if not _ONET_KEYWORDS_FILE.exists():
+        return []
+    try:
+        raw = json.loads(_ONET_KEYWORDS_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [str(kw).strip().lower() for kw in raw if str(kw).strip()]
+
+
+_ONET_KEYWORDS = _load_onet_keywords()
+RELEVANT_KEYWORDS = list(
+    dict.fromkeys([*RELEVANT_KEYWORDS, *_ONET_KEYWORDS])
+)
+
 # Safe as standalone title hits (no extra context gate).
 EXTRA_TITLE_KEYWORDS = [
     "member of technical staff",
@@ -65,6 +88,22 @@ _CONTEXT_GATED_TITLE_RES: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = 
 def _keyword_hit(text: str, keywords: list[str]) -> bool:
     t = str(text or "").lower()
     return any(kw in t for kw in keywords)
+
+
+def _matched_keywords(text: str, keywords: list[str]) -> list[str]:
+    t = str(text or "").lower()
+    hits = [kw for kw in keywords if kw in t]
+    # Prefer longer / more specific tags first.
+    return sorted(dict.fromkeys(hits), key=len, reverse=True)
+
+
+def match_skill_tags(title: str | None, description: str | None = "") -> list[str]:
+    """Return up to three matched AI/ML/data skill tags from title + JD head."""
+    blob = f"{title or ''} {str(description or '')[:DESCRIPTION_RELEVANCE_CHARS]}"
+    hits = _matched_keywords(blob, RELEVANT_KEYWORDS)
+    extra = _matched_keywords(blob, EXTRA_TITLE_KEYWORDS)
+    merged = list(dict.fromkeys([*hits, *extra]))
+    return merged[:3]
 
 
 def is_relevant(title: str | None) -> bool:

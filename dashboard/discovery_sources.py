@@ -30,6 +30,7 @@ DISCOVERY_SOURCE_DEFS: list[tuple[str, str]] = [
     ("builtin", "Built In"),
     ("remoteok", "RemoteOK"),
     ("remotive", "Remotive"),
+    ("himalayas", "Himalayas"),
     ("jobicy", "Jobicy"),
     ("rss_feeds", "RSS feeds"),
     ("expresskaam", "Expresskaam"),
@@ -47,7 +48,7 @@ ATS_SOURCE_IDS = (
     "smartrecruiters", "workable", "rippling", "breezy", "bamboohr",
     "teamtailor", "jazzhr", "pinpoint",
 )
-US_FEED_SOURCE_IDS = ("remoteok", "remotive", "jobicy", "rss_feeds", "adzuna_us")
+US_FEED_SOURCE_IDS = ("remoteok", "remotive", "himalayas", "jobicy", "rss_feeds", "adzuna_us")
 INDIA_ONLY_SOURCE_IDS = ("internshala", "hirist", "cutshort", "adzuna")
 RECENCY_SOURCE_IDS = (
     "indeed", "linkedin", "builtin", "expresskaam", "adzuna_us", "adzuna",
@@ -71,6 +72,7 @@ EXPRESSKAAM_SCRIPT = ROOT / "scripts" / "scrape_expresskaam.py"
 US_FEED_SOURCE_SCRIPTS = {
     "remoteok": ROOT / "scripts" / "scrape_remoteok.py",
     "remotive": ROOT / "scripts" / "scrape_remotive.py",
+    "himalayas": ROOT / "scripts" / "scrape_himalayas.py",
     "jobicy": ROOT / "scripts" / "scrape_jobicy.py",
     "rss_feeds": ROOT / "scripts" / "scrape_rss_feeds.py",
     "adzuna_us": ROOT / "scripts" / "scrape_adzuna.py",

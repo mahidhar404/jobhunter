@@ -1,0 +1,34 @@
+{
+  "jobs": [
+    {
+      "title": "Machine Learning Engineer",
+      "excerpt": "Build ML systems.",
+      "companyName": "Acme AI",
+      "companySlug": "acme-ai",
+      "employmentType": "Full Time",
+      "minSalary": 120000,
+      "maxSalary": 150000,
+      "salaryPeriod": "annual",
+      "locationRestrictions": ["United States"],
+      "description": "Remote ML Engineer role. Train models with PyTorch.",
+      "pubDate": 1722470400,
+      "applicationLink": "https://himalayas.app/companies/acme-ai/jobs/ml-engineer",
+      "guid": "https://himalayas.app/companies/acme-ai/jobs/ml-engineer"
+    },
+    {
+      "title": "Office Manager",
+      "companyName": "BizCo",
+      "locationRestrictions": ["United States"],
+      "applicationLink": "https://himalayas.app/companies/bizco/jobs/office-manager",
+      "guid": "https://himalayas.app/companies/bizco/jobs/office-manager"
+    },
+    {
+      "title": "Data Scientist",
+      "companyName": "Lab",
+      "locationRestrictions": ["Germany"],
+      "applicationLink": "https://himalayas.app/companies/lab/jobs/data-scientist",
+      "guid": "https://himalayas.app/companies/lab/jobs/data-scientist"
+    }
+  ],
+  "nextCursor": null
+}

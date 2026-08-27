@@ -542,6 +542,33 @@ JOBHUNTER_ATS_FETCH_MODE=full JOBHUNTER_ATS_COLD_TIER1_ONLY=1 JOBHUNTER_ATS_COLD
   .venv/bin/python3 scripts/ats_cold_shard_fetch.py --shard 0/5 --tier1-only
 ```
 
+**Community adaptations — validation & tuning** (phases A/B/C; spec:
+`docs/superpowers/specs/2026-08-26-community-adaptations-design.md`):
+
+```bash
+# Capture baseline once before registry/HOT changes
+./scripts/validate_adaptations.sh --capture-baseline
+
+# Fast unit + integration checks (~30s, no network)
+./scripts/validate_adaptations.sh --phase all --skip-soak
+
+# After a phase soak run — fail on Open/staffing regression
+./scripts/validate_adaptations.sh --phase A --compare-baseline
+
+# Tier-1 → HOT promotion (append-only; default cap 500)
+.venv/bin/python3 scripts/promote_tier1_to_hot.py --dry-run
+.venv/bin/python3 scripts/promote_tier1_to_hot.py --max-slugs 500
+
+# Probe yield + board miss reports (Phase C observability)
+.venv/bin/python3 scripts/report_probe_yield.py
+.venv/bin/python3 scripts/report_board_misses.py --json-out logs/board_miss_report.json
+
+# Parser/salary backfill on existing jobs (dry-run first)
+.venv/bin/python3 scripts/backfill_salary_location_stamps.py --dry-run --limit 500
+```
+
+Gate checklist: `docs/superpowers/specs/2026-08-26-adaptation-gates.md`.
+
 Master plan: `docs/superpowers/plans/2026-08-25-coverage-speed-master.md`.
 Cleanup: queue-when-busy partial (`cleanup_pending`); full idle gate pending;
 auto-maintenance stays off unless explicitly enabled.

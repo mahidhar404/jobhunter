@@ -26,6 +26,7 @@ playwright==1.61.0         # browser automation: fast_fill.py, tailor_resume.py,
 pypdf==6.14.2              # scripts/fit_resume_pages.py, scripts/fastfill/resume_parser.py
 python-jobspy==1.1.82      # jobspy — scripts/scout.py (pulls pandas, numpy, requests, tls-client, markdownify transitively)
 trafilatura==2.1.0         # scripts/extract_job_posting.py (JD text extraction)
+bm25s==0.2.6               # dashboard/jd_index.py — BM25 JD search ranking
 
 # --- Optional / feature-gated (NOT installed in the current .venv) ---
 # Uncomment only if you use the specific feature. The code degrades gracefully

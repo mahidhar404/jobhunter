@@ -15,7 +15,7 @@ def test_new_discovery_sources_in_catalog() -> None:
     ids = set(srv.DISCOVERY_SOURCE_IDS)
     for sid in (
         "teamtailor", "jazzhr", "pinpoint",
-        "remoteok", "remotive", "jobicy", "rss_feeds", "expresskaam", "adzuna_us",
+        "remoteok", "remotive", "himalayas", "jobicy", "rss_feeds", "expresskaam", "adzuna_us",
     ):
         assert sid in ids, f"missing {sid} in DISCOVERY_SOURCE_DEFS"
 
@@ -35,6 +35,7 @@ def test_listing_paths_for_new_sources() -> None:
     assert srv._source_listing_path(today, "adzuna_us").name == f"{today}-adzuna-us.json"
     assert srv._source_listing_path(today, "remoteok").name == f"{today}-remoteok.json"
     assert srv._source_listing_path(today, "remotive").name == f"{today}-remotive.json"
+    assert srv._source_listing_path(today, "himalayas").name == f"{today}-himalayas.json"
     assert srv._source_listing_path(today, "jobicy").name == f"{today}-jobicy.json"
     assert srv._source_listing_path(today, "rss_feeds").name == f"{today}-rss_feeds.json"
     assert srv._source_listing_path(today, "expresskaam").name == f"{today}-expresskaam.json"
@@ -46,7 +47,7 @@ def test_listing_paths_for_new_sources() -> None:
 def test_pre_ats_includes_feeds_not_ats() -> None:
     pre = set(srv.PRE_ATS_SOURCE_IDS)
     ats = set(srv.ATS_SOURCE_IDS)
-    for sid in ("remoteok", "remotive", "jobicy", "rss_feeds", "expresskaam", "adzuna_us"):
+    for sid in ("remoteok", "remotive", "himalayas", "jobicy", "rss_feeds", "expresskaam", "adzuna_us"):
         assert sid in pre and sid not in ats
     assert "expresskaam" in pre
     assert "greenhouse" not in pre and "greenhouse" in ats

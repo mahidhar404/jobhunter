@@ -402,8 +402,23 @@ def region_for_location(location: str | None, regions=None) -> str:
         # there is a positive US cue; pure-undetermined stays 'unknown'.
         if US_LOCATION_RE.search(_fold_accents(loc)):
             return "us"
+        parsed = _location_parser_region(loc)
+        if parsed:
+            return parsed
         return "unknown"
+    parsed = _location_parser_region(loc)
+    if parsed:
+        return parsed
     return "unknown"
+
+
+def _location_parser_region(loc: str) -> str | None:
+    try:
+        from parsers.location_parser import parse as parse_location
+    except ImportError:
+        return None
+    hit = parse_location(loc)
+    return hit if hit in ("us", "india") else None
 
 
 # Conservative JD-only geo (explicit country/region requirement language).
@@ -1770,14 +1785,33 @@ def extract_salary_with_source(
     title: str | None = None,
     description: str | None = None,
 ) -> tuple[dict | None, str | None]:
-    """Return (salary_dict | None, 'strict' | 'fallback' | None)."""
+    """Return (salary_dict | None, 'strict' | 'fallback' | 'parser' | None)."""
     strict = extract_salary(text, title=title, description=description)
     if strict is not None:
         return strict, "strict"
     fb = extract_salary_fallback(text, title=title, description=description)
     if fb is not None:
         return fb, "fallback"
+    parsed = _salary_parser_extract(text, title=title, description=description)
+    if parsed is not None:
+        return parsed, "parser"
     return None, None
+
+
+def _salary_parser_extract(
+    text: str | None = None,
+    *,
+    title: str | None = None,
+    description: str | None = None,
+) -> dict | None:
+    try:
+        from parsers.salary_parser import parse as parse_salary
+    except ImportError:
+        return None
+    blob = _salary_blob(text, title=title, description=description)
+    if not blob.strip():
+        return None
+    return parse_salary(blob)
 
 
 # ---------------------------------------------------------------------------

@@ -3599,6 +3599,8 @@ def _source_listing_path(today: str, source_id: str) -> Path:
         return LISTINGS_DIR / f"{today}-remoteok.json"
     if source_id == "remotive":
         return LISTINGS_DIR / f"{today}-remotive.json"
+    if source_id == "himalayas":
+        return LISTINGS_DIR / f"{today}-himalayas.json"
     if source_id == "jobicy":
         return LISTINGS_DIR / f"{today}-jobicy.json"
     if source_id == "rss_feeds":
@@ -6529,6 +6531,38 @@ def _try_extract_manual_job_details(job_id: str, url: str) -> None:
             if result.get("location"):
                 job["location"] = result["location"].strip()
             job["job_description"] = preview
+            title = job.get("title") or ""
+            location = job.get("location") or ""
+            try:
+                from discovery_filters import (
+                    detect_work_mode,
+                    detect_work_mode_fallback,
+                    extract_salary,
+                    extract_salary_fallback,
+                    region_for_job,
+                )
+
+                work_mode = detect_work_mode(
+                    title=title, location=location, description=description
+                )
+                wm_fb = detect_work_mode_fallback(
+                    title=title, location=location, description=description
+                )
+                sal = extract_salary(title=title, description=description)
+                sal_fb = extract_salary_fallback(title=title, description=description)
+                job["region"] = region_for_job(
+                    title=title, location=location, description=description
+                )
+                job["work_mode"] = work_mode
+                job["work_mode_fallback"] = (
+                    wm_fb if work_mode == "unknown" and wm_fb != "unknown" else None
+                )
+                job["salary_min"] = (sal or {}).get("min")
+                job["salary_max"] = (sal or {}).get("max")
+                job["salary_min_fallback"] = (sal_fb or {}).get("min")
+                job["salary_max_fallback"] = (sal_fb or {}).get("max")
+            except Exception as e:
+                print(f"warn: tag stamp failed for manual job {job_id}: {e}")
             try:
                 from multi_opening import detect_multi_opening
 

@@ -1910,6 +1910,7 @@ const DISCOVERY_SOURCE_CATALOG = [
   { id: "builtin", label: "Built In", recency: true },
   { id: "remoteok", label: "RemoteOK" },
   { id: "remotive", label: "Remotive" },
+  { id: "himalayas", label: "Himalayas" },
   { id: "jobicy", label: "Jobicy" },
   { id: "rss_feeds", label: "RSS feeds" },
   { id: "expresskaam", label: "Expresskaam", recency: true },

@@ -80,6 +80,7 @@ from discovery_filters import (  # noqa: E402
 )
 from jd_quality import looks_truncated_jd  # noqa: E402
 from posted_date import apply_discovered_posted_fallback  # noqa: E402
+from listing_relevance import match_skill_tags  # noqa: E402
 from ats_hot_allowlist_promote import (  # noqa: E402
     _extract_pairs_from_url,
     log_promotions,
@@ -585,6 +586,7 @@ def _prep_listing_for_ingest(
         url=apply_url or direct_url or url,
         job_type=item.get("job_type"),
     )
+    skill_tags = match_skill_tags(title, full_description)
     date_posted = _clean_posted_value(item.get("date_posted"))
     date_posted_fallback = _clean_posted_value(item.get("date_posted_fallback"))
     if date_posted:
@@ -607,6 +609,7 @@ def _prep_listing_for_ingest(
         "sal_fb": sal_fb,
         "inr": inr,
         "tags": tags,
+        "skill_tags": skill_tags,
         "date_posted": date_posted,
         "date_posted_fallback": date_posted_fallback,
         "enriched": enriched,
@@ -780,6 +783,7 @@ def _ingest_prepared(
         sal_fb = prep["sal_fb"]
         inr = prep["inr"]
         tags = prep["tags"]
+        skill_tags = prep.get("skill_tags") or []
 
         if full_description:
             write_full_description(job_id, full_description)
@@ -828,6 +832,7 @@ def _ingest_prepared(
             "us_person": tags["us_person"],
             "staffing_agency": tags["staffing_agency"],
             "c2c": tags["c2c"],
+            "skill_tags": skill_tags,
             # Dual stamp: preview may be non-empty while still truncated.
             # List uses has_description (preview present) + jd_incomplete.
             "jd_incomplete": looks_truncated_jd(full_description or ""),

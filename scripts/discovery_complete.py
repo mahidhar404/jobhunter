@@ -60,7 +60,7 @@ ATS_SOURCE_IDS = frozenset({
     "icims", "jobvite", "bamboohr", "rippling", "workable",
 })
 US_FEED_SOURCE_IDS = frozenset({
-    "remoteok", "remotive", "jobicy", "rss_feeds", "adzuna_us",
+    "remoteok", "remotive", "himalayas", "jobicy", "rss_feeds", "adzuna_us",
 })
 INDIA_ONLY_SOURCE_IDS = frozenset({"adzuna"})
 

@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Persist per-board ATS fetch activity for COLD prioritization.
+
+Tracks last fetch time, relevant hit counts, and consecutive zero-hit streaks
+in ``logs/ats_board_activity.json`` (flock-protected writes).
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+LOGS = ROOT / "logs"
+ACTIVITY_FILE = LOGS / "ats_board_activity.json"
+LOCK_FILE = ACTIVITY_FILE.with_suffix(".json.lock")
+
+_PROCESS_LOCK = threading.Lock()
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _normalize_platform(platform: str) -> str:
+    return (platform or "").strip().lower()
+
+
+def _normalize_slug(slug: str) -> str:
+    return (slug or "").strip().lower().strip("/")
+
+
+def _empty_record() -> dict:
+    return {
+        "last_fetch_at": None,
+        "last_relevant_count": 0,
+        "last_ghost_at": None,
+        "consecutive_zero_hits": 0,
+    }
+
+
+def _load_unlocked() -> dict:
+    if not ACTIVITY_FILE.exists():
+        return {}
+    try:
+        data = json.loads(ACTIVITY_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_atomic(data: dict) -> None:
+    LOGS.mkdir(parents=True, exist_ok=True)
+    tmp = ACTIVITY_FILE.with_suffix(".json.tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, ACTIVITY_FILE)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _board_key(platform: str, slug: str) -> tuple[str, str]:
+    return _normalize_platform(platform), _normalize_slug(slug)
+
+
+def get_activity(platform: str, slug: str) -> dict:
+    """Return activity record for (platform, slug), or defaults when missing."""
+    plat, slug_n = _board_key(platform, slug)
+    if not plat or not slug_n:
+        return _empty_record()
+    rec = _load_unlocked().get(plat, {}).get(slug_n)
+    if not isinstance(rec, dict):
+        return _empty_record()
+    out = _empty_record()
+    out.update(rec)
+    return out
+
+
+def record_fetch(platform: str, slug: str, relevant_count: int) -> dict:
+    """Record one board fetch outcome; returns updated activity record."""
+    plat, slug_n = _board_key(platform, slug)
+    if not plat or not slug_n:
+        return _empty_record()
+
+    now = _now_iso()
+    count = max(0, int(relevant_count or 0))
+
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    LOCK_FILE.touch(exist_ok=True)
+    with _PROCESS_LOCK:
+        with open(LOCK_FILE, "r+") as lockfile:
+            fcntl.flock(lockfile, fcntl.LOCK_EX)
+            try:
+                data = _load_unlocked()
+                plat_bucket = data.setdefault(plat, {})
+                prev = plat_bucket.get(slug_n)
+                if not isinstance(prev, dict):
+                    prev = _empty_record()
+
+                streak = int(prev.get("consecutive_zero_hits") or 0)
+                if count == 0:
+                    streak += 1
+                    ghost_at = now
+                else:
+                    streak = 0
+                    ghost_at = prev.get("last_ghost_at")
+
+                rec = {
+                    "last_fetch_at": now,
+                    "last_relevant_count": count,
+                    "last_ghost_at": ghost_at,
+                    "consecutive_zero_hits": streak,
+                }
+                plat_bucket[slug_n] = rec
+                _write_atomic(data)
+                return dict(rec)
+            finally:
+                fcntl.flock(lockfile, fcntl.LOCK_UN)
+
+    return _empty_record()
+
+
+def should_skip_cold(
+    platform: str,
+    slug: str,
+    *,
+    max_zero_hits: int = 3,
+) -> bool:
+    """True when board has ``max_zero_hits`` or more consecutive zero-hit fetches."""
+    if max_zero_hits <= 0:
+        return False
+    rec = get_activity(platform, slug)
+    return int(rec.get("consecutive_zero_hits") or 0) >= max_zero_hits
