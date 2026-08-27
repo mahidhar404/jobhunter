@@ -8,8 +8,8 @@
 # connection once already, from the Mac sleeping, and stayed dead until
 # manually restarted).
 set -a
-source /Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/.env
-source /Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/.secrets.env
+source /Users/job/Projects/job-hunter/skyvern_runtime/.env
+source /Users/job/Projects/job-hunter/skyvern_runtime/.secrets.env
 set +a
-cd /Users/job/.openclaw/workspace/job-hunter/skyvern_runtime
+cd /Users/job/Projects/job-hunter/skyvern_runtime
 exec ./venv/bin/skyvern run server
