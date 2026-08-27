@@ -260,17 +260,23 @@ PRUNE_REASON_CODES = (
     "clearance_or_intel",
     "excessive_yoe",
     "citizenship_or_greencard",
-    "staffing",
+    # staffing / C2C are keep+tag (staffing_agency / c2c chips), not prune codes
     "stale_listing",
     "unresolved_apply_url",
     # ATS apply/listing URL dead (404/410 / known closed page). Concrete
     # deleted_reason stamped per hit: dead/404, closed/lever, …
     "closed_posting",
 )
+# Default prune checkboxes: everything except opt-in unresolved_apply_url.
+DEFAULT_PRUNE_REASONS = tuple(
+    code for code in PRUNE_REASON_CODES if code != "unresolved_apply_url"
+)
 _PRUNE_REASON_ALIASES = {
     "apply_resolve_failed": "unresolved_apply_url",
     "dead_apply_url": "closed_posting",
 }
+# Retired prune codes still seen in old prune_settings.json / Deleted rows.
+_LEGACY_PRUNE_REASON_CODES = frozenset({"staffing", "contract", "c2c"})
 # Bounded HTTP liveness batch per scheduled / manual prune (oldest ATS first).
 CLOSED_POSTING_PRUNE_LIMIT = 40
 CLOSED_POSTING_PRUNE_BATCHES = 5
@@ -10750,6 +10756,9 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "jobs", "empty-deleted"]:
             self._handle_empty_deleted()
             return
+        if parts == ["api", "jobs", "empty-deleted-reason"]:
+            self._handle_empty_deleted_reason(payload)
+            return
         if parts == ["api", "jobs", "export", "pdf"]:
             if self._reject_if_origin_blocked():
                 return
@@ -12036,6 +12045,60 @@ class Handler(BaseHTTPRequestHandler):
                 purged = before - len(data["jobs"])
         self._send_json({"ok": True, "purged": purged, "blocked_keys": blocked_n})
 
+    def _handle_empty_deleted_reason(self, payload=None):
+        """Hard-purge deleted jobs whose sidebar reason-group matches ``reason``."""
+        payload = payload or {}
+        reason_raw = payload.get("reason")
+        reason = _normalize_deleted_reason_code(
+            "" if reason_raw is None else str(reason_raw)
+        )
+        with _lock:
+            data = read_jobs()
+            matched = [
+                j
+                for j in (data.get("jobs") or [])
+                if _job_matches_empty_deleted_reason(j, reason)
+            ]
+        blocked_n = 0
+        try:
+            keys = block_deleted_jobs_batch(matched, keep_tombstone=True)
+            blocked_n = len(keys or [])
+        except TypeError:
+            for j in matched:
+                try:
+                    blocked_n += len(block_deleted_job(j, keep_tombstone=True) or [])
+                except TypeError:
+                    blocked_n += len(block_deleted_job(j) or [])
+                except Exception as e:
+                    print(f"warn: empty-deleted-reason block failed for {j.get('id')}: {e}")
+        except Exception as e:
+            print(f"warn: empty-deleted-reason batch block failed: {e}")
+        purge_ids = {j.get("id") for j in matched if j.get("id")}
+        with _lock:
+            with locked_jobs_for_write(allow_purge=True) as data:
+                before = len(data.get("jobs") or [])
+                data["jobs"] = [
+                    j
+                    for j in (data.get("jobs") or [])
+                    if not (
+                        j.get("status") == "deleted"
+                        and (
+                            (j.get("id") in purge_ids)
+                            if purge_ids
+                            else _job_matches_empty_deleted_reason(j, reason)
+                        )
+                    )
+                ]
+                purged = before - len(data["jobs"])
+        self._send_json(
+            {
+                "ok": True,
+                "purged": purged,
+                "reason": reason,
+                "blocked_keys": blocked_n,
+            }
+        )
+
     def _handle_start(self, job_id, payload=None):
         # Unlocked read first - read_jobs() has its own internal file lock
         # for safe reads, no need for the broader in-process _lock here.
@@ -12758,7 +12821,7 @@ def _backfill_yoe_work_mode_loop() -> None:
 
 def _normalize_prune_reasons(raw) -> list[str]:
     if raw is None:
-        return list(PRUNE_REASON_CODES)
+        return list(DEFAULT_PRUNE_REASONS)
     if not isinstance(raw, (list, tuple, set)):
         raise ValueError("reasons must be a list")
     requested = set()
@@ -12766,16 +12829,94 @@ def _normalize_prune_reasons(raw) -> list[str]:
         key = str(reason).strip()
         key = _PRUNE_REASON_ALIASES.get(key, key)
         requested.add(key)
-    unknown = requested.difference(PRUNE_REASON_CODES)
+    unknown = requested.difference(PRUNE_REASON_CODES) - _LEGACY_PRUNE_REASON_CODES
     if unknown:
         raise ValueError(f"unknown prune reason: {sorted(unknown)[0]}")
+    # Drop legacy codes (staffing/contract/c2c) silently; keep known order.
     return [reason for reason in PRUNE_REASON_CODES if reason in requested]
+
+
+# Keep in sync with dashboard/static/app.js normalizeDeletedReasonCode /
+# deletedReasonGroupKey (Deleted queue category Empty button).
+_DELETED_REASON_ALIASES = {
+    "clearance": "clearance_or_intel",
+    "seniority": "management_track",
+    "non_us": "non_us_location",
+    "manual": "user",
+    "apply_resolve_failed": "unresolved_apply_url",
+    "dead_apply_url": "closed_posting",
+}
+
+
+def _normalize_deleted_reason_code(code) -> str:
+    """Normalize deleted-reason aliases to the UI group primary code."""
+    key = str(code or "").strip().lower()
+    if not key:
+        return ""
+    return _DELETED_REASON_ALIASES.get(key, key)
+
+
+def _is_closed_posting_reason_key(key) -> bool:
+    """True for closed_posting umbrella and concrete dead/* / closed/* stamps."""
+    k = str(key or "").strip().lower()
+    if not k:
+        return False
+    if k in ("closed_posting", "dead_apply_url", "dead_link"):
+        return True
+    return bool(re.match(r"^(dead|closed)/", k))
+
+
+def _job_deleted_reason_codes(job: dict | None) -> list[str]:
+    """Normalized deleted_reason / deleted_reasons list (deduped, order kept)."""
+    if not job:
+        return []
+    raw = job.get("deleted_reason", job.get("deleted_reasons"))
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, (list, tuple)):
+        parts = [str(c).strip() for c in raw if str(c).strip()]
+    else:
+        parts = [
+            s.strip()
+            for s in re.split(r"[,|;]+", str(raw))
+            if s.strip()
+        ]
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in parts:
+        n = _normalize_deleted_reason_code(part)
+        if not n or n in seen:
+            continue
+        seen.add(n)
+        out.append(n)
+    return out
+
+
+def _job_deleted_reason_group_key(job: dict | None) -> str:
+    """Deleted sidebar group key — mirrors app.js deletedReasonGroupKey."""
+    codes = _job_deleted_reason_codes(job)
+    if codes:
+        first = codes[0]
+        if _is_closed_posting_reason_key(first):
+            return "closed_posting"
+        return first
+    if job and job.get("closed_posting"):
+        return "closed_posting"
+    return ""
+
+
+def _job_matches_empty_deleted_reason(job: dict | None, reason) -> bool:
+    """True when a deleted job belongs to the Empty-category reason group."""
+    if not job or job.get("status") != "deleted":
+        return False
+    want = _normalize_deleted_reason_code(reason)
+    return _job_deleted_reason_group_key(job) == want
 
 
 def load_prune_settings() -> dict:
     defaults = {
         "interval_s": AUTO_DELETE_SWEEP_INTERVAL_S,
-        "reasons": list(PRUNE_REASON_CODES),
+        "reasons": list(DEFAULT_PRUNE_REASONS),
     }
     with _prune_settings_lock:
         try:
@@ -12786,7 +12927,18 @@ def load_prune_settings() -> dict:
         interval_s = int(raw.get("interval_s", defaults["interval_s"]))
         if interval_s not in PRUNE_INTERVALS_S:
             interval_s = defaults["interval_s"]
-        reasons = _normalize_prune_reasons(raw.get("reasons"))
+        if "reasons" not in raw or raw.get("reasons") is None:
+            reasons = list(DEFAULT_PRUNE_REASONS)
+        else:
+            # Soft-load: drop legacy/unknown quietly so old staffing settings
+            # don't wipe the whole file back to defaults.
+            requested = set()
+            for reason in raw.get("reasons") or []:
+                key = str(reason).strip()
+                key = _PRUNE_REASON_ALIASES.get(key, key)
+                if key in PRUNE_REASON_CODES:
+                    requested.add(key)
+            reasons = [code for code in PRUNE_REASON_CODES if code in requested]
     except (AttributeError, TypeError, ValueError):
         return defaults
     return {"interval_s": interval_s, "reasons": reasons}
@@ -12854,18 +13006,26 @@ def _auto_delete_sweep_once(reasons: set[str] | None = None) -> tuple[int, dict[
                         location=job.get("location"),
                         description=desc,
                         url=job.get("apply_url") or job.get("job_url"),
+                        job_type=job.get("job_type"),
                     )
                     job["clearance"] = tags["clearance"]
                     job["us_person"] = tags["us_person"]
+                    job["staffing_agency"] = tags["staffing_agency"]
+                    job["c2c"] = tags["c2c"]
                     reason = auto_delete_reason(
                         title=job.get("title"),
                         location=job.get("location"),
                         company=job.get("company"),
                         description=desc,
                         url=job.get("apply_url") or job.get("job_url"),
+                        job_type=job.get("job_type"),
                         regions=regions,
                     )
-                    if reason not in enabled_reasons:
+                    # Excluded job types (intern/…) always prune via contract;
+                    # staffing/C2C stay Open with chips above.
+                    if reason == "contract":
+                        pass
+                    elif reason not in enabled_reasons:
                         reason = None
                     if not reason and "stale_listing" in enabled_reasons:
                         # Exact date_posted only (same as isStaleListing).
