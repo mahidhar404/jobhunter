@@ -27,10 +27,20 @@
 | `3912aa6` | Scout cache: LastRound +9.2k GH/Lever/Ashby; free union ~67k / 13 platforms in `data/ats_slug_imports/` |
 | `aab5229` | `import_public_ats_slugs.py`, `JOBHUNTER_ATS_FETCH_MODE=hot\|full`, HOT allowlist |
 | `91612b1` | Parallel completion (`backfill` ‖ `resolve`) |
+| slugscout | P0 corpus: `data/ats_slug_imports/slugscout/`; `--sources slugscout_ai` / `slugscout_live` |
 | expresskaam + SQLite + filter eval | PRE_ATS path; stamp-only `/api/jobs`; title-or-JD relevance |
 | Speed ceiling doc | Hang modes + lever ranking |
 
-**Registry today (pre-probe-commit):** ~1,578 known slugs. Allowlist file may be missing until snapshot.
+**Registry today:** ~1,578 slugs in `ats_companies.json`; HOT allowlist snapshotted at **~1,552**
+(`logs/ats_hot_allowlist.json`, append-only — never re-snapshot after expand).
+
+**Coverage metric:** boards **fetched** + **Open jobs** — not registry row count alone.
+
+**P0 slug corpus (desktop scout):** `data/ats_slug_imports/slugscout/` CSVs;
+import via `--sources slugscout_ai` / `slugscout_live` (pre-verified, probe skipped).
+
+**Out of scope:** Workday/iCIMS adapters; RapidAPI / Fantastic.jobs (paid);
+`JOBHUNTER_ATS_FETCH_MODE=full` on daily HOT Discover.
 
 ---
 
@@ -47,7 +57,7 @@ export SCRAPE_ATS_FETCH_WORKERS=16          # hard ceiling ≤16 for daily; neve
 export WRITE_DISCOVERED_WORKERS=16
 export JOBHUNTER_SCOUT_RESULTS_PER_TERM=50  # 40=faster, 60=more recall
 export JOBHUNTER_MERGE_WRITE_CHUNK=4        # merge resilience
-# optional: WRITE_DISCOVERED_STAMP_FIRST=1  (P1 — not default yet)
+export WRITE_DISCOVERED_STAMP_FIRST=1       # launch_dashboard.sh default
 # never: JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1
 # never: JOBS_JSON_EXPORT=1 during HOT
 
@@ -106,10 +116,11 @@ SCRAPE_ATS_FETCH_WORKERS=12 \
 
 | # | Lever | Cadence | Command / note | Effort |
 |---|-------|---------|----------------|--------|
-| 1 | **HOT allowlist snapshot** | Once before expand | `--snapshot-only` or Discover auto-snapshot | S — **done** |
+| 1 | **HOT allowlist snapshot** | Once before expand | `--snapshot-only` or Discover auto-snapshot; **never re-snapshot** after expand | S — **done** |
+| 1b | **Slugscout P0 corpus** | COLD import | `--sources slugscout_ai,slugscout_live --cache-dir data/ats_slug_imports` | S — **done** (code); commit Yogesh-gated |
 | 2 | **LastRound probe-commit** | COLD, Yogesh-gated | `--sources lastround --probe --commit` (~9.2k new) | M (hours wall, gentle workers=6) |
 | 3 | **open-jobs / kalil / Feashliaa** | COLD batches | `--max-new 500` loops; drain `logs/ats_slug_probe_queue.json` | L |
-| 4 | **Harvest slugs from jobs store** | After HOT merges | Extract GH/Lever/Ashby orgs from apply URLs → append registry + promote HOT | M — TODO |
+| 4 | **Harvest slugs from jobs store** | After HOT merges | `harvest_ats_slugs_from_jobs.py` → registry + promote HOT | M — **Done** |
 | 5 | **Miss detection** | Weekly | Compare Open+relevant vs aggregator samples; list boards never yielding hits | M — TODO |
 | 6 | **Adzuna keys check** | Ops | Env or `web_keys.json`; if missing, US Adzuna stays skipped (status already fails loud) | S — verify keys with Yogesh |
 | 7 | **Scout-cap eval** | Before changing recall | `scripts/eval_discovery_filters.py --scout-cap 40\|50\|60` | S |
@@ -154,22 +165,23 @@ Attribution: LastRound CC BY 4.0 (keep METHOD/README); open-jobs CC0; kalil/Feas
 | TOOLS + this master plan | S | **Done** |
 | Drain today’s stranded unmerged via Cleanup / completion | Ops | **TODO (Yogesh click Cleanup)** |
 
-### P1 — speed architecture (next)
+### P1 — speed architecture (this sprint)
 
 | Item | Effort | Status |
 |------|--------|--------|
-| `WRITE_DISCOVERED_STAMP_FIRST=1` HOT path | M | TODO |
-| Idle Cleanup queue (don’t set `discovery.running` for tag/backfill) | M | TODO |
-| Per-platform ATS worker caps in `scrape_ats.py` | S | TODO |
-| HOT allowlist promote-on-hit | M | TODO |
-| Harvest ATS slugs from jobs DB apply URLs | M | TODO |
+| `WRITE_DISCOVERED_STAMP_FIRST=1` HOT path | M | **Done** (env + `launch_dashboard.sh` default) |
+| Per-platform ATS worker caps in `scrape_ats.py` | S | **Done** (`json`≤16, `html`≤6, `personio`≤4) |
+| Idle Cleanup queue (don’t block Discover for tag/backfill) | M | **Done** (queue when busy; full idle gate pending) |
+| HOT allowlist promote-on-hit (append-only) | M | **Done** |
+| Harvest ATS slugs from jobs DB apply URLs | M | **Done** (`harvest_ats_slugs_from_jobs.py`) |
+| `drain_ats_slug_probe_queue.py` | S | **Done** (`scripts/drain_ats_slug_probe_queue.py`) |
 | US-only HOT source checklist defaults in popover | S | TODO |
 
 ### P2 — scale / proof
 
 | Item | Effort | Status |
 |------|--------|--------|
-| `JOBHUNTER_ATS_COLD_SHARD=i/N` | M | TODO |
+| `JOBHUNTER_ATS_COLD_SHARD=i/N` + `ats_cold_shard_fetch.py` | M | **Done** (`ats_cold_tier1.json` ~3700 tier1 slugs) |
 | Board activity DB + active-only COLD | L | TODO |
 | Optional 304/ETag board short-circuit | L | TODO |
 | Full soak (§ speed-ceiling §7) green | M | TODO |
@@ -179,10 +191,10 @@ Attribution: LastRound CC BY 4.0 (keep METHOD/README); open-jobs CC0; kalil/Feas
 
 ## Critique checklist (before calling it “done”)
 
-- [ ] HOT Discover wall-clock **independent** of registry size (dominated by Built In + scout + allowlist boards)
+- [x] HOT Discover wall-clock **independent** of registry size (allowlist ~1552 + seeds; not full registry)
 - [ ] No `Merge incomplete` after chunked write + id cap (or resume clears via Cleanup)
 - [ ] COLD LastRound probe-commit approved and run once
-- [ ] Allowlist exists under `logs/ats_hot_allowlist.json`
+- [x] Allowlist exists under `logs/ats_hot_allowlist.json` (~1552 slugs; no re-snapshot after expand)
 - [ ] Adzuna: keys present or accepted skip
 - [ ] Cleanup never blocks Discover for > phase boundary
 - [ ] Soak: 2× HOT + 1× Cleanup + 1× COLD shard while UI usable

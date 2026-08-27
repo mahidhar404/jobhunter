@@ -187,4 +187,6 @@ default as the final fallback:
   `JOBHUNTER_OPENCLAW_BIN`.
 - **Dashboard bind host/port** — `dashboard/server.py` still defaults to
   `127.0.0.1:8787`, but honors `JOBHUNTER_DASHBOARD_HOST` / `JOBHUNTER_DASHBOARD_PORT`
-  (the container sets host `0.0.0.0`).
+  (the container sets host `0.0.0.0`). Non-loopback bind requires
+  `JOBHUNTER_DASHBOARD_PASSWORD` (compose uses `${JOBHUNTER_DASHBOARD_PASSWORD:?…}`).
+  See TOOLS.md → Tailscale phone access.

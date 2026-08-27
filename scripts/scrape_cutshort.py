@@ -112,20 +112,24 @@ def normalize_jobs(data, *, search_term: str = "") -> list[dict]:
     return out
 
 
-def scrape(*, max_pages: int) -> list[dict]:
+def scrape(*, max_pages: int) -> tuple[list[dict], int]:
     listings: list[dict] = []
+    fetch_failures = 0
     for term in SEARCH_TERMS:
         for page in range(1, max_pages + 1):
             q = term.replace(" ", "%20")
             url = f"{SEARCH_API}?q={q}&page={page}&country=india"
             data = fetch_json(url)
+            if data is None:
+                fetch_failures += 1
+                break
             rows = normalize_jobs(data, search_term=term)
             if not rows:
                 break
             listings.extend(rows)
             log(f"  got {len(rows)} results from {SITE}/{term} p{page}")
             polite_sleep(REQUEST_DELAY_S)
-    return dedup_by_url(listings)
+    return dedup_by_url(listings), fetch_failures
 
 
 def main() -> None:
@@ -145,12 +149,18 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(max_pages=max(1, args.max_pages))
+    listings, fetch_failures = scrape(max_pages=max(1, args.max_pages))
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")
     write_listings(out_path, listings)
     log(f"wrote {len(listings)} listings -> {out_path}")
+    if not listings and fetch_failures > 0:
+        log(
+            f"soft-fail: 0 listings after {fetch_failures} fetch_json failed",
+            err=True,
+        )
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

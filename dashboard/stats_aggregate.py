@@ -51,6 +51,15 @@ def queue_bucket(status: Any) -> str:
     return "open"
 
 
+def _is_needs_url_stub(job: dict) -> bool:
+    """Recovered / needs_url stubs are excluded from Open counts (match UI)."""
+    if job.get("needs_url") is True:
+        return True
+    if str(job.get("source") or "").lower() != "recovered":
+        return False
+    return not (job.get("apply_url") or job.get("job_url"))
+
+
 def _ranked_counts(values: Iterable[str]) -> list[dict[str, Any]]:
     labels: dict[str, str] = {}
     counts: Counter[str] = Counter()
@@ -111,9 +120,13 @@ def aggregate_stats(
 
     for job in active_jobs:
         bucket = queue_bucket(job.get("status"))
-        funnel[bucket] += 1
+        if bucket == "open" and _is_needs_url_stub(job):
+            # Recovered stubs without URLs are not Open work (match UI / export).
+            pass
+        else:
+            funnel[bucket] += 1
 
-        if bucket == "open":
+        if bucket == "open" and not _is_needs_url_stub(job):
             created_at = _as_utc(job.get("created_at"))
             if created_at is not None:
                 age = current - created_at

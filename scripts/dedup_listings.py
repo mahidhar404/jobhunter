@@ -3,8 +3,9 @@
 
 Merges one or more listings files (from scout.py and/or scrape_ats.py),
 drops test/mock entries and obviously irrelevant titles. Prune matches
-(staffing, seniority, non-US, clearance, YOE, citizenship) stay in the
+(seniority, non-US, clearance, YOE, citizenship, …) stay in the
 qualified file so write_discovered_jobs can tombstone them into Deleted.
+Staffing-agency and C2C/contract listings are kept (tagged at write).
 key, gated full-JD fingerprint, or a same-ATS-org exact-title repost. The same
 role seen via two different boards (e.g. Indeed AND the company's own
 Greenhouse page) collapses only with one of those identity signals. When a duplicate is found, the
@@ -297,7 +298,7 @@ def main() -> None:
     regions = enabled_regions_from_env()
     log(f"discovery regions: {', '.join(regions)}")
 
-    skipped = {"test": 0, "existing_url": 0, "blocked_url": 0, "staffing": 0,
+    skipped = {"test": 0, "existing_url": 0, "blocked_url": 0,
                "irrelevant_title": 0, "not_relevant": 0, "no_company": 0,
                "management_track": 0, "contract": 0, "non_us_location": 0,
                "clearance_or_intel": 0, "excessive_yoe": 0,

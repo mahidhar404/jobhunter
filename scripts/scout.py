@@ -217,6 +217,28 @@ def main() -> None:
     all_listings: list[dict] = []
     skipped_known = 0
     soft_fail_count = 0  # timeouts / exceptions — empty+soft-fail → exit 2
+    # Seed from an existing out file so a region-gap re-run (US after an
+    # India-only pass) does not clobber prior-region rows still on disk /
+    # not yet merged.
+    if out_path.is_file():
+        try:
+            prior = json.loads(out_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            prior = None
+        if isinstance(prior, list):
+            for row in prior:
+                if not isinstance(row, dict):
+                    continue
+                url = _cell_str(row.get("job_url"))
+                if not url:
+                    continue
+                url_key = normalize_url(url) or url
+                if url_key in seen_urls:
+                    continue
+                seen_urls.add(url_key)
+                all_listings.append(row)
+            if all_listings:
+                log(f"seeded {len(all_listings)} existing listing(s) from {out_path.name}")
     # Both sites for one term run concurrently (previously max_workers=1
     # combined with waiting on each future immediately meant only one call
     # was ever in flight at a time regardless of pool size). Terms stay

@@ -32,6 +32,8 @@ const ctx = vm.createContext({
   jobWorkModeDisplay: () => ({ mode: "unknown", approx: false }),
   jobMinYoeDisplay: () => ({ n: null, approx: false }),
   jobSalaryDisplay: () => ({ min: null, max: null, approx: false }),
+  jobPostedDisplay: () => ({ time: null, iso: null, approx: false }),
+  formatDate: () => "",
   formatWorkMode: (m) => m,
   formatYoeLabel: () => "",
   formatSalaryLabel: () => "",
@@ -42,6 +44,7 @@ const ctx = vm.createContext({
   queueBucket: (status) => (status === "deleted" ? "deleted" : "open"),
   companyApplyCountBadgeHtml: () => "",
   sourceChipsHtml: () => "",
+  isJobSeen: () => false,
   escapeHtml: (s) => String(s == null ? "" : s)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -150,6 +153,20 @@ function usPersonChipCount(html) {
   });
   assert.strictEqual(clearanceChipCount(row), 1, row);
   assert.match(row, /class="tag deleted-reason"/);
+}
+
+// Staffing agency stamp shows sidebar chip after backfill
+{
+  const row = ctx.renderJobRow({
+    id: "fixture-staffing",
+    title: "Dummy ML Engineer",
+    company: "Acme Staffing LLC",
+    status: "discovered",
+    staffing_agency: true,
+  });
+  assert.match(row, /class="tag staffing-agency"/);
+  assert.match(row, />Staffing agency</);
+  assert.strictEqual((row.match(/>Staffing agency</g) || []).length, 1, row);
 }
 
 // Extra deleted reason kept when Clearance already stamped

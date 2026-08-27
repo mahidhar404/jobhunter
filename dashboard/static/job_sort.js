@@ -23,18 +23,29 @@
     return String(job.date_posted_source || "") === "discovered_at";
   }
 
+  /** Parse a posted stamp to epoch ms. YYYY-MM-DDalone = local midnight so
+   *  "posted today" stays 0d through the evening (UTC midnight would flip to 1d). */
+  function parsePostedInstant(raw) {
+    const s = String(raw == null ? "" : raw).trim();
+    if (!s) return NaN;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (m) return new Date(+m[1], +m[2] - 1, +m[3]).getTime();
+    const t = Date.parse(s);
+    return Number.isNaN(t) ? NaN : t;
+  }
+
   /** Resolved posted date: { time, iso, approx }; time is null when unknown.
    *  date_posted is the exact date from the source; date_posted_fallback is
    *  derived (relative "Posted N Days Ago", discovery day, etc.) → "~". */
   function jobPostedDisplay(job) {
     const exact = job && job.date_posted;
     if (exact != null && exact !== "") {
-      const t = Date.parse(exact);
+      const t = parsePostedInstant(exact);
       if (!Number.isNaN(t)) return { time: t, iso: exact, approx: false };
     }
     const fb = job && job.date_posted_fallback;
     if (fb != null && fb !== "") {
-      const t = Date.parse(fb);
+      const t = parsePostedInstant(fb);
       if (!Number.isNaN(t)) return { time: t, iso: fb, approx: true };
     }
     return { time: null, iso: null, approx: false };
@@ -75,12 +86,18 @@
     return String((a && a.id) || "").localeCompare(String((b && b.id) || ""));
   }
 
-  /** Whole days since the posted date, or null when it's unknown. */
+  /** Whole calendar days since the posted date (local), or null when unknown.
+   *  Uses local Y-M-D for both sides so date-only stamps and evening local
+   *  time don't report "1d" for a posting still dated today. */
   function postedAgeDays(job, now) {
     const { time } = jobPostedDisplay(job);
     if (time == null) return null;
-    const ref = now == null ? Date.now() : now;
-    return Math.max(0, Math.floor((ref - time) / 86400000));
+    const refMs = now == null ? Date.now() : now;
+    const posted = new Date(time);
+    const ref = new Date(refMs);
+    const start = Date.UTC(posted.getFullYear(), posted.getMonth(), posted.getDate());
+    const end = Date.UTC(ref.getFullYear(), ref.getMonth(), ref.getDate());
+    return Math.max(0, Math.round((end - start) / 86400000));
   }
 
   /** Age column text: "3d", "~3d" for a derived date, "—" when unknown. */
@@ -92,6 +109,7 @@
   }
 
   const api = {
+    parsePostedInstant,
     jobPostedDisplay,
     isPostedApprox,
     datePostedTime,

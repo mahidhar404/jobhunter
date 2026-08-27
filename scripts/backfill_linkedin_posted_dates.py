@@ -55,11 +55,19 @@ def linkedin_job_url(job: dict) -> str | None:
 
 
 def needs_posted_date(job: dict) -> bool:
+    """Missing exact date, or only discovery-day fallback — upgradeable via LI HTTP."""
     if job.get("status") in SKIP_STATUSES:
         return False
-    if job.get("date_posted") or job.get("date_posted_fallback"):
+    if linkedin_job_url(job) is None:
         return False
-    return linkedin_job_url(job) is not None
+    if str(job.get("date_posted") or "").strip():
+        return False
+    src = str(job.get("date_posted_source") or "").strip()
+    fb = str(job.get("date_posted_fallback") or "").strip()
+    if not fb:
+        return True
+    # Upgrade discovery-day guesses; also re-try relative linkedin_http for exact.
+    return src in ("discovered_at", "", "linkedin_http")
 
 
 def collect_targets() -> tuple[list[dict], int]:

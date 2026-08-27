@@ -14,6 +14,7 @@ Paid RapidAPI / Fantastic.jobs is NEVER default — requires ``--allow-paid``.
 Local cache (preferred after scout):
   ``data/ats_slug_imports/`` — pass ``--cache-dir`` or rely on defaults when
   files exist so dry-runs stay offline.
+  Slug-scout CSVs: ``data/ats_slug_imports/slugscout/`` (pre-verified live boards).
 
 Workflow:
   1. Snapshot current registry → ``logs/ats_hot_allowlist.json`` (once) so HOT
@@ -51,7 +52,10 @@ REGISTRY_FILE = ROOT / "ats_companies.json"
 HOT_ALLOWLIST_FILE = LOGS / "ats_hot_allowlist.json"
 PROBE_QUEUE_FILE = LOGS / "ats_slug_probe_queue.json"
 IMPORT_LOG_FILE = LOGS / "ats_slug_import_log.json"
+TIER1_FILE = LOGS / "ats_cold_tier1.json"
 DEFAULT_CACHE_DIR = ROOT / "data" / "ats_slug_imports"
+SLUGSCOUT_AI_CSV = "ats_slugs_AI_ML_DS_USA.csv"
+SLUGSCOUT_LIVE_CSV = "ats_slugs_all_live_boards.csv"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scrape_ats as sa  # noqa: E402
@@ -104,6 +108,10 @@ def _normalize_slug(slug: str) -> str:
     return (slug or "").strip().lower().strip("/")
 
 
+def _is_slugscout_provenance(src: str) -> bool:
+    return (src or "").startswith("slugscout_")
+
+
 def _normalize_platform(raw: str) -> str | None:
     p = (raw or "").strip().lower()
     aliases = {
@@ -128,6 +136,48 @@ def _resolve_path(explicit: Path | None, cache_dir: Path | None, *names: str) ->
         if p.exists():
             return p
     return None
+
+
+def _tier1_slug_count(path: Path = TIER1_FILE) -> int:
+    if not path.exists():
+        return 0
+    try:
+        data = json.loads(path.read_text())
+        return sum(
+            len(v)
+            for v in (data.get("slugs") or {}).values()
+            if isinstance(v, list)
+        )
+    except (OSError, json.JSONDecodeError):
+        return 0
+
+
+def refresh_cold_tier1_from_csv(
+    *,
+    csv_path: Path | None,
+    cache_dir: Path | None,
+) -> int:
+    """Rewrite tier1 from full slugscout AI CSV (supported platforms only)."""
+    from ats_cold_tier1 import slugs_from_slugscout_csv, write_cold_tier1
+
+    old_n = _tier1_slug_count()
+    resolved = _resolve_path(
+        csv_path,
+        cache_dir,
+        "slugscout/ats_slugs_AI_ML_DS_USA.csv",
+        SLUGSCOUT_AI_CSV,
+    )
+    if resolved is None or not resolved.exists():
+        raise SystemExit(
+            "tier1 refresh: slugscout AI CSV not found — pass --slugscout-ai-csv "
+            f"or place {SLUGSCOUT_AI_CSV} under cache-dir/slugscout/"
+        )
+    log(f"refresh-tier1: loading full scout CSV → {resolved}")
+    slugs = slugs_from_slugscout_csv(resolved)
+    write_cold_tier1(slugs)
+    new_n = sum(len(v) for v in slugs.values())
+    log(f"refreshed tier1 cold schedule: {old_n} → {new_n} slugs → {TIER1_FILE}")
+    return new_n
 
 
 def snapshot_hot_allowlist(registry: dict) -> None:
@@ -276,6 +326,43 @@ def load_feashliaa(cache_dir: Path | None, platforms: set[str]) -> list[tuple[st
     return out
 
 
+def load_slugscout_csv(
+    path: Path | None,
+    provenance: str,
+    *,
+    cache_dir: Path | None,
+    default_filename: str,
+) -> list[tuple[str, str, str]]:
+    """Load slug-scout CSV (platform,slug,...). Pre-verified boards; unsupported ATS dropped."""
+    if path is None and cache_dir is not None:
+        cand = cache_dir / "slugscout" / default_filename
+        if cand.exists():
+            path = cand
+    if path is None:
+        raise SystemExit(
+            f"slugscout CSV not found for {provenance}: pass explicit --slugscout-*-csv "
+            f"or place {default_filename} under cache-dir/slugscout/"
+        )
+    log(f"loading slugscout from cache: {path} (provenance={provenance})")
+    text = path.read_text(encoding="utf-8", errors="replace")
+    rows = csv.DictReader(text.splitlines())
+    out: list[tuple[str, str, str]] = []
+    unsupported = 0
+    for row in rows:
+        slug = _normalize_slug(row.get("slug") or "")
+        if not slug:
+            continue
+        plat = _normalize_platform(row.get("platform") or "")
+        if not plat:
+            unsupported += 1
+            continue
+        out.append((plat, slug, provenance))
+    if unsupported:
+        log(f"  slugscout dropped unsupported platform rows: {unsupported}")
+    log(f"  slugscout loaded supported rows: {len(out)}")
+    return out
+
+
 def probe_one(ats: str, slug: str) -> str:
     """Return live | ghost | transient."""
     try:
@@ -294,7 +381,7 @@ def main() -> int:
         default="lastround,openjobs_contributed",
         help=(
             "Comma list: lastround, openjobs_contributed, openjobs_slugs_json, "
-            "kalil, feashliaa"
+            "kalil, feashliaa, slugscout_ai, slugscout_live"
         ),
     )
     parser.add_argument(
@@ -312,6 +399,8 @@ def main() -> int:
     parser.add_argument("--lastround-csv", type=Path, default=None)
     parser.add_argument("--openjobs-contributed", type=Path, default=None)
     parser.add_argument("--openjobs-slugs-json", type=Path, default=None)
+    parser.add_argument("--slugscout-ai-csv", type=Path, default=None)
+    parser.add_argument("--slugscout-live-csv", type=Path, default=None)
     parser.add_argument("--probe", action="store_true", help="Validate via live board API")
     parser.add_argument("--workers", type=int, default=4, help="Probe concurrency (gentle)")
     parser.add_argument("--max-new", type=int, default=0, help="Cap new commits (0=unlimited)")
@@ -321,6 +410,14 @@ def main() -> int:
         "--snapshot-only",
         action="store_true",
         help="Only write logs/ats_hot_allowlist.json from current registry (if missing), then exit",
+    )
+    parser.add_argument(
+        "--refresh-tier1",
+        action="store_true",
+        help=(
+            "Rewrite logs/ats_cold_tier1.json from full slugscout AI CSV "
+            "(supported platforms only; does not shrink from NEW-only import batches)"
+        ),
     )
     parser.add_argument(
         "--allow-paid",
@@ -353,8 +450,16 @@ def main() -> int:
     if args.include_paid_fantastic:
         raise SystemExit("Paid Fantastic.jobs ingest not implemented yet (cost gate).")
 
-    if not args.dry_run and not args.commit:
-        raise SystemExit("Pass --dry-run, --commit, or --snapshot-only (refusing accidental no-op).")
+    if (
+        not args.dry_run
+        and not args.commit
+        and not args.snapshot_only
+        and not args.refresh_tier1
+    ):
+        raise SystemExit(
+            "Pass --dry-run, --commit, --snapshot-only, or --refresh-tier1 "
+            "(refusing accidental no-op)."
+        )
 
     cache_dir = args.cache_dir
     if cache_dir is None and DEFAULT_CACHE_DIR.is_dir():
@@ -362,6 +467,14 @@ def main() -> int:
     if cache_dir is not None:
         cache_dir = cache_dir.resolve()
         log(f"cache-dir: {cache_dir}")
+
+    if args.refresh_tier1:
+        refresh_cold_tier1_from_csv(
+            csv_path=args.slugscout_ai_csv,
+            cache_dir=cache_dir,
+        )
+        if not args.dry_run and not args.commit:
+            return 0
 
     sources = {s.strip() for s in args.sources.split(",") if s.strip()}
     platform_filter = set(args.platforms) if args.platforms else set(SUPPORTED)
@@ -399,6 +512,24 @@ def main() -> int:
         candidates.extend(load_kalil(cache_dir, platform_filter))
     if "feashliaa" in sources:
         candidates.extend(load_feashliaa(cache_dir, platform_filter))
+    if "slugscout_ai" in sources:
+        candidates.extend(
+            load_slugscout_csv(
+                args.slugscout_ai_csv,
+                "slugscout_ai_ml_ds",
+                cache_dir=cache_dir,
+                default_filename=SLUGSCOUT_AI_CSV,
+            )
+        )
+    if "slugscout_live" in sources:
+        candidates.extend(
+            load_slugscout_csv(
+                args.slugscout_live_csv,
+                "slugscout_live",
+                cache_dir=cache_dir,
+                default_filename=SLUGSCOUT_LIVE_CSV,
+            )
+        )
 
     # Dedupe candidates; keep first source tag
     seen: set[tuple[str, str]] = set()
@@ -452,14 +583,20 @@ def main() -> int:
     live: list[tuple[str, str, str]] = []
     ghosts = 0
     transient = 0
+    transient_pairs: list[tuple[str, str, str]] = []
     resurrected = 0  # removed from tried_and_failed after live probe
 
+    slugscout_trusted = [(p, s, src) for p, s, src in to_process if _is_slugscout_provenance(src)]
+    to_probe = [(p, s, src) for p, s, src in to_process if not _is_slugscout_provenance(src)]
+    if slugscout_trusted:
+        log(f"slugscout pre-verified: {len(slugscout_trusted)} row(s) skip probe")
+
     if args.probe:
-        log(f"probing {len(to_process)} slug(s) workers={args.workers}")
+        log(f"probing {len(to_probe)} slug(s) workers={args.workers}")
         with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
             futs = {
                 pool.submit(probe_one, p, s): (p, s, src)
-                for p, s, src in to_process
+                for p, s, src in to_probe
             }
             done = 0
             for fut in as_completed(futs):
@@ -475,6 +612,7 @@ def main() -> int:
                     ghosts += 1
                 else:
                     transient += 1
+                    transient_pairs.append((p, s, src))
                 if done % 50 == 0 or done == len(futs):
                     log(
                         f"  probe progress {done}/{len(futs)} "
@@ -483,11 +621,19 @@ def main() -> int:
                 # Gentle pacing across the batch
                 if done % 20 == 0:
                     time.sleep(0.15)
+        live = slugscout_trusted + live
     else:
         # No probe: treat all as pending commit (caller responsibility).
         live = list(to_process)
-        if args.commit:
-            log("WARNING: --probe not set; committing unverified directory rows")
+        all_slugscout = bool(to_process) and all(
+            _is_slugscout_provenance(src) for _, _, src in to_process
+        )
+        if args.commit and not all_slugscout:
+            raise SystemExit(
+                "refusing --commit without --probe for non-slugscout sources"
+            )
+        elif args.commit and all_slugscout:
+            log("commit: slugscout provenance only — pre-verified, probe skipped")
         else:
             log("(no --probe; dry-run counts assume all new rows are candidates)")
 
@@ -498,28 +644,51 @@ def main() -> int:
 
     if args.dry_run:
         log("dry-run: no registry write")
+        # Tier1 schedule = full scout AI/ML CSV (not "NEW this run"). Never
+        # shrink an existing file from a partial dry-run mid-commit.
+        if "slugscout_ai" in sources and not args.refresh_tier1:
+            from ats_cold_tier1 import ensure_cold_tier1_file, write_cold_tier1, slugs_from_slugscout_csv
+
+            if TIER1_FILE.exists():
+                log(
+                    f"tier1 cold schedule already present ({_tier1_slug_count()} slugs) "
+                    f"→ {TIER1_FILE} (pass --refresh-tier1 to rewrite from CSV)"
+                )
+            else:
+                csv_path = _resolve_path(
+                    getattr(args, "slugscout_ai_csv", None),
+                    cache_dir,
+                    "slugscout/ats_slugs_AI_ML_DS_USA.csv",
+                    SLUGSCOUT_AI_CSV,
+                )
+                if csv_path and csv_path.exists():
+                    write_cold_tier1(slugs_from_slugscout_csv(csv_path))
+                else:
+                    ensure_cold_tier1_file()
+                log(f"wrote tier1 cold schedule ({_tier1_slug_count()} slugs) → {TIER1_FILE}")
         return 0
 
-    # Persist transient queue for COLD retry
-    if transient and args.probe:
+    # Persist transient queue for COLD retry (429/5xx/timeouts only — not ghosts)
+    if transient_pairs and args.probe:
         queue = []
         if PROBE_QUEUE_FILE.exists():
             try:
                 queue = json.loads(PROBE_QUEUE_FILE.read_text()).get("pending") or []
             except json.JSONDecodeError:
                 queue = []
-        pending_keys = {(p, s) for p, s, *_ in live}
         live_keys = {(p, s) for p, s, _ in live}
-        for p, s, src in to_process:
+        for p, s, src in transient_pairs:
             if (p, s) in live_keys:
                 continue
-            queue.append({"ats": p, "slug": s, "source": src, "reason": "retry"})
+            queue.append(
+                {"ats": p, "slug": s, "source": src, "reason": "transient"}
+            )
         # Dedupe queue
         qseen: set[tuple[str, str]] = set()
         qclean = []
         for item in queue:
             key = (item.get("ats"), item.get("slug"))
-            if key in qseen or key in pending_keys:
+            if key in qseen or key in live_keys:
                 continue
             qseen.add(key)  # type: ignore[arg-type]
             qclean.append(item)

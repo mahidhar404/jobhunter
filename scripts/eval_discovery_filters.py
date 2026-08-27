@@ -41,7 +41,6 @@ PRUNE_DELETE_REASONS = frozenset({
     "clearance_or_intel",
     "excessive_yoe",
     "citizenship_or_greencard",
-    "staffing",
 })
 
 

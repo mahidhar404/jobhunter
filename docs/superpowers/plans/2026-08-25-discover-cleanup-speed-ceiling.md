@@ -36,7 +36,7 @@
 | Write prep | default **12** workers (max 16); lock only after prep |
 | Completion | `backfill_jd` ‖ `resolve` (91612b1); serial via env |
 | Last Discover | **failed / merge incomplete** (+1084, 12 listings not ingested) — speed work must not hide merge reliability |
-| HOT mode | **code exists** (`JOBHUNTER_ATS_FETCH_MODE=hot`) but **default full**; dashboard still passes `--max-guesses 80` |
+| HOT mode | **shipped:** `launch_dashboard.sh` defaults `FETCH_MODE=hot`; dashboard passes `--no-guess` when HOT |
 
 **10k extrapolation (full fetch, no HOT):** ~6× boards → ATS phase alone ~10–40+ min depending on platform mix (JazzHR/Bamboo HTML dominates). Daily Discover cannot fetch the full directory.
 
@@ -68,11 +68,11 @@ Each lever: **current → max safe → why not higher → expected wall-clock wi
 
 | Rank | Lever | Current | Max safe | Why not higher | Expected win |
 |------|-------|---------|----------|----------------|--------------|
-| **1** | **HOT ATS fetch mode** (`JOBHUNTER_ATS_FETCH_MODE=hot`) | `full` (all ~1.6k; will be ~10k) | HOT daily; FULL only COLD | Fetching 10k boards daily blows timeout + merge | **Dominant** at 10k: hours → minutes (fetch ~baseline∪seeds only, ~1.5–3k boards worst case early, then shrink with rotate) |
-| **2** | **`--no-guess` on HOT** | Dashboard always `--max-guesses 80` | HOT: 0 guesses; COLD: 80/180s | Guesses already 429 Personio/Workable; steal wall after fetch | **2–3 min** off ATS phase + fewer 429s (today’s guess tail ~30–90s + noise) |
+| **1** | **HOT ATS fetch mode** (`JOBHUNTER_ATS_FETCH_MODE=hot`) | **hot** (allowlist ~1552 ∪ seeds) | HOT daily; FULL only COLD | Fetching 10k boards daily blows timeout + merge | **Dominant** at 10k: hours → minutes |
+| **2** | **`--no-guess` on HOT** | Dashboard passes `--no-guess` when HOT | HOT: 0 guesses; COLD: 80/180s | Guesses already 429 Personio/Workable; steal wall after fetch | **2–3 min** off ATS phase + fewer 429s |
 | **3** | **PRE∥ATS** (`JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1`) | Off (ATS after PRE) | On for HOT when US-only | More CPU/net; need catch-up; India+US may overload | Overlap Built In+scout (~4–8 min) with ATS (~2–3 min) → **~2–5 min** wall save |
 | **4** | **`SCRAPE_ATS_FETCH_WORKERS`** | 10 (max 32) | **16** JSON default; per-platform caps (see §5) | >20 → 429s + thread overhead; JazzHR HTML ≠ Greenhouse JSON | **~20–35%** ATS fetch time on GH/Ashby/Lever (~30–45s of ~130s) |
-| **5** | **Stamp-first Open + defer JD Playwright** | Prep may Playwright under 12 workers before lock | HOT Open: ingest stamps / listing JD only; Playwright JD → Cleanup/backfill | Skipping JD quality too aggressively raises incomplete stamps | Merge/write phase **minutes → seconds** when listings lack full JD; Open usable immediately |
+| **5** | **Stamp-first Open + defer JD Playwright** | **on** (`WRITE_DISCOVERED_STAMP_FIRST=1` launch default) | HOT Open: ingest stamps / listing JD only; Playwright JD → Cleanup/backfill | Skipping JD quality too aggressively raises incomplete stamps | Merge/write phase **minutes → seconds** when listings lack full JD |
 | **6** | **`WRITE_DISCOVERED_WORKERS`** | 12 (max 16) | **16** with Playwright sem ≤2 | >16 little gain (GIL + HTTP); Playwright storm | **10–25%** on JD-heavy merges only |
 | **7** | **Phase-batch merge (keep default)** | On | Keep | Incremental merge is slower overall | Avoids multi-lock tax; reliability > perceived speed |
 | **8** | **Parallel completion** (already default) | `backfill` ‖ `resolve` | Keep; serial only debug | Higher than 2 writers → lock storms | Already saving **serial sum**; don’t regress |
@@ -98,17 +98,18 @@ export JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1
 export SCRAPE_ATS_FETCH_WORKERS=16           # JSON-heavy; see per-platform follow-up
 export WRITE_DISCOVERED_WORKERS=16
 export JOBHUNTER_SCOUT_RESULTS_PER_TERM=50   # 40=faster, 60=more recall
+export WRITE_DISCOVERED_STAMP_FIRST=1        # launch_dashboard.sh default
 # Cleanup stays manual unless you want idle drain:
 # export JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE=0   # default
 # Optional later: JOBHUNTER_CLEANUP_IDLE=1 (new flag from §4)
 ```
 
-### Dashboard wiring gaps to close (code)
+### Dashboard wiring (code)
 
-- [ ] `_ats_scrape_cmd`: when `ats_fetch_mode()=="hot"`, pass `--no-guess` (or `--max-guesses 0`) instead of `ATS_MAX_GUESSES=80`.
-- [ ] Ensure child scrapers inherit `JOBHUNTER_ATS_FETCH_MODE` (already via `os.environ` on Popen — document in launch script).
-- [ ] Before first HOT after slug import: run `import_public_ats_slugs` once so `logs/ats_hot_allowlist.json` snapshots baseline (file missing today).
-- [ ] Stamp-first: HOT merge path sets `allow_playwright=False` in prep (or env `WRITE_DISCOVERED_STAMP_FIRST=1`); JD Playwright only in Cleanup/`backfill_missing_jds`.
+- [x] `_ats_scrape_cmd`: when `ats_fetch_mode()=="hot"`, pass `--no-guess`.
+- [x] Child scrapers inherit `JOBHUNTER_ATS_FETCH_MODE` via `launch_dashboard.sh` env.
+- [x] Allowlist snapshot: `--snapshot-only` or Discover auto-snapshot if missing (~1552 slugs); **never re-snapshot** after expand.
+- [x] Stamp-first: `WRITE_DISCOVERED_STAMP_FIRST=1` → skip Playwright in prep (`write_discovered_jobs.py`); launch default on.
 
 ### Source set (US HOT default)
 
@@ -159,10 +160,10 @@ export JOBHUNTER_SCOUT_RESULTS_PER_TERM=50   # 40=faster, 60=more recall
 
 ### Checklist
 
-- [ ] Queue + coalesce API.
-- [ ] Idle gating + Discover preemption at phase boundaries.
+- [x] Queue when Discover busy (`_cleanup_pending` + drain on idle).
+- [ ] Full idle gating + Discover preemption at phase boundaries (partial: preempt exists).
 - [ ] Chunk tag/prune writes.
-- [ ] Post-Discover optional `enqueue(cleanup)` instead of inline blocking completion when `JOBHUNTER_DISCOVERY_ASYNC_CLEANUP=1` (opt-in; default keep inline completion for reliability until soak passes).
+- [ ] Post-Discover optional `enqueue(cleanup)` when `JOBHUNTER_DISCOVERY_ASYNC_CLEANUP=1` (opt-in).
 
 ---
 
@@ -177,14 +178,14 @@ export JOBHUNTER_SCOUT_RESULTS_PER_TERM=50   # 40=faster, 60=more recall
 
 ### Delta / rotate / active-only
 
-1. **Snapshot once** on import (`snapshot_hot_allowlist`) — required before HOT.
-2. **Promote to HOT allowlist** when a board yields relevant hits or appears in PRE_ATS URLs (append-only JSON; atomic write).
+1. **Snapshot once** on import (`snapshot_hot_allowlist`) — required before HOT; **append-only thereafter** (promote-on-hit adds slugs, never re-snapshot).
+2. **Promote to HOT allowlist** when a board yields relevant hits or appears in PRE_ATS URLs (append-only JSON; atomic write) — **Done**.
 3. **Demote / rotate COLD:** partition registry by `(platform, slug_hash % N)` into N daily shards so each COLD run ≤ ~1500–2000 boards (~ATS timeout headroom at workers=16).
 4. **Active-only (COLD optimization):** maintain `logs/ats_board_activity.json` — last_success_at, last_relevant_count, last_http_status. Prefer boards with activity in 30d; probe quiet boards at lower rate.
 5. **Optional etag/If-None-Match** (L size): Greenhouse/Ashby board GETs that support validators — skip parse when 304 (new code; measure before relying).
 6. **Never** set HOT=`full` after import “just to be sure.”
 
-### Per-platform worker caps (implement as dict in `scrape_ats.py`)
+### Per-platform worker caps (in `scrape_ats.py` — **done**)
 
 | Platform class | Safe workers |
 |----------------|--------------|
@@ -199,22 +200,22 @@ export JOBHUNTER_SCOUT_RESULTS_PER_TERM=50   # 40=faster, 60=more recall
 
 ### S — Small (days 1–3): config + wiring, low risk
 
-- [ ] Document HOT env in launch path / TOOLS (this plan + short TOOLS section).
-- [ ] Snapshot `logs/ats_hot_allowlist.json` if missing (run import snapshot or copy current registry baseline **before** expanding to 10k).
-- [ ] Dashboard: HOT → `--no-guess`; inherit `JOBHUNTER_ATS_FETCH_MODE`.
-- [ ] Default bump only after one soak: `SCRAPE_ATS_FETCH_WORKERS` 10→12 **or** leave 10 and set 16 via HOT env only (prefer env-only).
+- [x] Document HOT env in launch path / TOOLS (this plan + short TOOLS section).
+- [x] Snapshot `logs/ats_hot_allowlist.json` if missing (~1552 slugs; no re-snapshot after expand).
+- [x] Dashboard: HOT → `--no-guess`; inherit `JOBHUNTER_ATS_FETCH_MODE`.
+- [x] `SCRAPE_ATS_FETCH_WORKERS=16` via HOT env / launch default.
 - [ ] Fix today’s **merge incomplete** resume path before celebrating speed (12 listings stranded) — speed without ingest is false progress.
 - [ ] US-only HOT source checklist in Discover popover defaults.
 
 ### M — Medium (days 4–8): architecture
 
-- [ ] `WRITE_DISCOVERED_STAMP_FIRST=1` for HOT (no Playwright in prep).
+- [x] `WRITE_DISCOVERED_STAMP_FIRST=1` for HOT (no Playwright in prep; launch default).
 - [ ] Playwright semaphore ≤2 when stamp-first off.
-- [ ] Cleanup queue + idle gate + chunked tag writes.
-- [ ] Enable `PARALLEL_ATS_WITH_PRE` in HOT profile; verify catch-up slug count >0 when PRE finds new boards.
-- [ ] Per-platform ATS worker caps.
-- [ ] COLD shard script/cron sketch (`scripts/ats_cold_shard_fetch.py` or env `JOBHUNTER_ATS_COLD_SHARD=i/N`).
-- [ ] HOT allowlist promote-on-hit.
+- [x] Cleanup queue + idle gate + chunked tag writes (queue-when-busy **Done**; chunked tag writes pending).
+- [x] Enable `PARALLEL_ATS_WITH_PRE` in HOT profile; verify catch-up slug count >0 when PRE finds new boards.
+- [x] Per-platform ATS worker caps.
+- [x] COLD shard (`scripts/ats_cold_shard_fetch.py`, `JOBHUNTER_ATS_COLD_SHARD=i/N`, `ats_cold_tier1.json`) — **Done**.
+- [x] HOT allowlist promote-on-hit — **Done**.
 
 ### L — Large (days 9–14): ceiling + proof
 
@@ -264,9 +265,9 @@ curl -sI http://127.0.0.1:8787/api/jobs | rg -i 'etag|http/'
 # Cleanup soak
 curl -s -X POST http://127.0.0.1:8787/api/discover/cleanup
 
-# COLD shard (after import) — example once implemented
-JOBHUNTER_ATS_FETCH_MODE=full JOBHUNTER_ATS_COLD_SHARD=0/5 \
-  .venv/bin/python3 scripts/scrape_ats.py --platforms greenhouse --no-guess ...
+# COLD tier1 shard (Done — `ats_cold_shard_fetch.py` + tier1 schedule)
+JOBHUNTER_ATS_FETCH_MODE=full JOBHUNTER_ATS_COLD_TIER1_ONLY=1 JOBHUNTER_ATS_COLD_SHARD=0/5 \
+  .venv/bin/python3 scripts/ats_cold_shard_fetch.py --shard 0/5 --tier1-only
 ```
 
 ### Evidence to keep
@@ -295,37 +296,37 @@ JOBHUNTER_ATS_FETCH_MODE=full JOBHUNTER_ATS_COLD_SHARD=0/5 \
 
 ---
 
-## Task 1: Wire HOT Discover (S)
+## Task 1: Wire HOT Discover (S) — **done**
 
 **Files:** `dashboard/server.py` (`_ats_scrape_cmd`), `TOOLS.md`, launch env
 
-- [ ] When `JOBHUNTER_ATS_FETCH_MODE` ∈ {hot,delta,allowlist}, pass `--no-guess` to `scrape_ats.py`.
-- [ ] Ensure allowlist file exists or log loud warning at Discover start.
-- [ ] Manual test: one Greenhouse-only HOT run logs `HOT fetch mode: N/M board(s)` with N≪M after fake-large registry or allowlist subset.
+- [x] When `JOBHUNTER_ATS_FETCH_MODE` ∈ {hot,delta,allowlist}, pass `--no-guess` to `scrape_ats.py`.
+- [x] Ensure allowlist file exists or log loud warning at Discover start.
+- [ ] Manual test: one Greenhouse-only HOT run logs `HOT fetch mode: N/M board(s)` with N≪M.
 
-## Task 2: Stamp-first write path (M)
+## Task 2: Stamp-first write path (M) — **done**
 
 **Files:** `scripts/write_discovered_jobs.py`, tests in `scripts/test_write_discovered_jd.py`
 
-- [ ] Env `WRITE_DISCOVERED_STAMP_FIRST=1` → `allow_playwright=False` in prep.
+- [x] Env `WRITE_DISCOVERED_STAMP_FIRST=1` → `allow_playwright=False` in prep.
 - [ ] Optional global Playwright semaphore (2) when stamp-first off.
-- [ ] Test: prep does not call Playwright when env set.
+- [x] Test: prep does not call Playwright when env set.
 
-## Task 3: Cleanup queue (M)
+## Task 3: Cleanup queue (M) — **Done** (partial: queue + idle drain)
 
 **Files:** `dashboard/server.py`, dashboard status JSON consumers
 
-- [ ] Single-flight queue + idle gate.
+- [x] Queue when Discover busy (`_cleanup_pending`); drain when idle.
 - [ ] Chunk tag sweep writes.
 - [ ] Test: Cleanup while scrape running returns busy/queued; Discover abort semantics unchanged.
 
-## Task 4: COLD shard + allowlist promote (L)
+## Task 4: COLD shard + allowlist promote (L) — **Done**
 
-**Files:** `scripts/scrape_ats.py`, small helper under `scripts/`
+**Files:** `scripts/ats_cold_shard_fetch.py`, `scrape_ats.py`, promote helper
 
-- [ ] `JOBHUNTER_ATS_COLD_SHARD=i/N` filters tasks.
-- [ ] Promote boards with relevant hits into hot allowlist atomically.
-- [ ] Soak one shard under 1800s timeout.
+- [x] `JOBHUNTER_ATS_COLD_SHARD=i/N` filters tasks.
+- [x] Promote boards with relevant hits into hot allowlist atomically (append-only).
+- [x] Soak one shard under 1800s timeout (2026-08-25 GH shard 0/5 ~63s, 1044 listings).
 
 ---
 

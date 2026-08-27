@@ -27,6 +27,9 @@ services:
     environment:
       JOBHUNTER_DASHBOARD_HOST: "0.0.0.0"
       JOBHUNTER_DASHBOARD_PORT: "8787"
+      # Required when binding 0.0.0.0 (server refuses open bind without auth).
+      # Set in a host .env / compose override — do not commit a real password.
+      JOBHUNTER_DASHBOARD_PASSWORD: "${JOBHUNTER_DASHBOARD_PASSWORD:?set dashboard password}"
       JOBHUNTER_DATA_DIR: "/app/data"
       JOBHUNTER_TECTONIC_BIN: "/usr/local/bin/tectonic"
       # Fastfill safety: stay in DUMMY mode. Never set these to real-PII values

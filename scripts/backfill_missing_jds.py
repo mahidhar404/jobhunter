@@ -63,6 +63,7 @@ from discovery_filters import (  # noqa: E402
     stamp_clearance_us_person_tags,
 )
 from blocked_urls import block_deleted_job  # noqa: E402
+from jd_quality import looks_truncated_jd as jd_quality_truncated  # noqa: E402
 from scrape_ats import (  # noqa: E402
     TransientFetchError,
     fetch_json,
@@ -246,8 +247,25 @@ def http_status(url: str) -> int | None:
         return None
 
 
-def jd_fetch_urls_for_job(job: dict) -> list[str]:
-    return jd_fetch_urls(*candidate_urls(job))
+def jd_fetch_urls_for_job(job: dict, *, unwrap_aggregators: bool = False) -> list[str]:
+    base = jd_fetch_urls(*candidate_urls(job))
+    if not unwrap_aggregators:
+        return base
+    from apply_urls import is_aggregator_url
+    from extract_job_posting import jd_extract_candidates
+
+    expanded: list[str] = []
+    for url in base:
+        if is_aggregator_url(url):
+            try:
+                for cand in jd_extract_candidates(url):
+                    if cand and cand not in expanded:
+                        expanded.append(cand)
+            except Exception as exc:  # noqa: BLE001 — keep backfill moving
+                log(f"  aggregator unwrap error for {url}: {exc}")
+        if url not in expanded:
+            expanded.append(url)
+    return expanded
 
 
 def _fetch_workable(url: str) -> str:
@@ -373,13 +391,17 @@ def skip_reason(job: dict) -> str | None:
     return None
 
 
-def fetch_description_for_job(job: dict) -> tuple[str, str]:
+def fetch_description_for_job(
+    job: dict,
+    *,
+    unwrap_aggregators: bool = False,
+) -> tuple[str, str]:
     """Return (description, method) where method is api|extract|none|skip:<reason>."""
     reason = skip_reason(job)
     if reason:
         return "", f"skip:{reason}"
     old = stored_jd_text(job)
-    urls = jd_fetch_urls_for_job(job)
+    urls = jd_fetch_urls_for_job(job, unwrap_aggregators=unwrap_aggregators)
     for url in urls:
         text = fetch_via_source_api(url)
         if text and is_upgrade(old, text.strip()):
@@ -529,9 +551,13 @@ def apply_jd_fields(job: dict, full_text: str) -> str | None:
         location=location,
         description=full_text,
         url=job.get("apply_url") or job.get("job_url"),
+        job_type=job.get("job_type"),
     )
     job["clearance"] = tags["clearance"]
     job["us_person"] = tags["us_person"]
+    job["staffing_agency"] = tags["staffing_agency"]
+    job["c2c"] = tags["c2c"]
+    job["jd_incomplete"] = jd_quality_truncated(full_text)
     job["updated_at"] = datetime.now(timezone.utc).isoformat()
     return maybe_prune_discovered_job(job, full_text)
 
@@ -545,6 +571,91 @@ def stamp_marker() -> None:
         }, indent=2)
         + "\n"
     )
+
+
+SKIP_MESSAGES: dict[str, str] = {
+    "recovered-no-url": "Recovered stub has no apply/job URL — set a link first.",
+    "no-url": "No apply or job URL on file.",
+    "linkedin": "LinkedIn pages need login — use Resolve ATS first or paste the JD.",
+    "workday": "Workday postings are not auto-fetchable — paste the JD or open manually.",
+    "icims": "iCIMS postings are not auto-fetchable — paste the JD or open manually.",
+    "closed": "Posting appears closed (404/410).",
+    "captcha": "Bot check / CAPTCHA on page — stopped (never solve).",
+}
+
+
+def _job_snap_for_fetch(job: dict) -> dict:
+    return {
+        "id": job.get("id"),
+        "source": job.get("source"),
+        "title": job.get("title") or "",
+        "location": job.get("location") or "",
+        "apply_url": job.get("apply_url"),
+        "job_url": job.get("job_url"),
+        "source_url": job.get("source_url"),
+        "alternate_urls": list(job.get("alternate_urls") or []),
+    }
+
+
+def fetch_jd_for_job_record(
+    job: dict,
+    *,
+    force: bool = False,
+) -> dict:
+    """On-demand JD fetch for one job (dashboard ``POST …/fetch-jd``).
+
+    Returns a result dict; caller persists under ``locked_jobs_for_write``.
+    Never submits, never CAPTCHA, never uses applicant PII.
+    """
+    job_id = str(job.get("id") or "").strip()
+    if not job_id:
+        return {"ok": False, "error": "missing job id"}
+
+    old = stored_jd_text(job)
+    if not force and not needs_jd(job):
+        return {
+            "ok": True,
+            "skipped": True,
+            "reason": "already_complete",
+            "message": "JD already looks complete.",
+            "chars": len(old),
+        }
+
+    hard_skip = skip_reason(job)
+    if hard_skip:
+        return {
+            "ok": False,
+            "reason": hard_skip,
+            "message": SKIP_MESSAGES.get(hard_skip, hard_skip),
+        }
+
+    snap = _job_snap_for_fetch(job)
+    text, method = fetch_description_for_job(snap, unwrap_aggregators=True)
+    if method.startswith("skip:"):
+        reason = method.split(":", 1)[1]
+        return {
+            "ok": False,
+            "reason": reason,
+            "method": method,
+            "message": SKIP_MESSAGES.get(reason, reason),
+        }
+    if not text or not is_upgrade(old, text):
+        return {
+            "ok": False,
+            "reason": "no_upgrade" if text else "none",
+            "method": method,
+            "message": (
+                "Extract ran but did not find a fuller description."
+                if text
+                else "Could not extract a job description from the URL."
+            ),
+        }
+    return {
+        "ok": True,
+        "method": method,
+        "chars": len(text),
+        "text": text,
+    }
 
 
 def main() -> int:
@@ -637,8 +748,9 @@ def main() -> int:
     if args.limit and args.limit > 0:
         targets = targets[: args.limit]
 
+    before_total = sum(before_by_source.values())
     log(
-        f"missing JD: {sum(before_by_source.values())} total "
+        f"missing JD: {before_total} total "
         f"(fetch {len(targets)}, skip {dict(skipped_by_reason)}); "
         f"by source={dict(before_by_source)}"
     )
@@ -650,12 +762,31 @@ def main() -> int:
     failed_by_source: Counter[str] = Counter()
     method_counts: Counter[str] = Counter()
     fetched: dict[str, str] = {}
+    batch_total = len(targets)
+
+    def _emit_progress(done: int, *, detail: str = "") -> None:
+        """Parseable live line for the dashboard yellow status bar."""
+        # remaining ≈ missing before this batch, minus successful fills so far
+        remaining = max(0, before_total - filled)
+        parts = [
+            f"progress: {done}/{batch_total}",
+            f"filled={filled}",
+            f"failed={failed}",
+            f"skipped={skipped}",
+            f"remaining={remaining}",
+        ]
+        if detail:
+            parts.append(f"detail={detail}")
+        log(" ".join(parts))
+
+    _emit_progress(0, detail="starting")
 
     for i, job in enumerate(targets, 1):
         job_id = job["id"]
         src = job["source"]
-        log(f"[{i}/{len(targets)}] {src} {job_id}")
+        log(f"[{i}/{batch_total}] {src} {job_id}")
         if args.dry_run:
+            _emit_progress(i, detail=f"{src} {job_id}")
             continue
         text, method = fetch_description_for_job(job)
         if method.startswith("skip:"):
@@ -663,6 +794,7 @@ def main() -> int:
             skipped_by_reason[method.split(":", 1)[1]] += 1
             method_counts[method] += 1
             log(f"  SKIP {method}")
+            _emit_progress(i, detail=f"{src} {job_id}")
             continue
         time.sleep(DELAY_AFTER_EXTRACT_S if method == "extract" else DELAY_S)
         old = stored_jd_text(job)
@@ -671,6 +803,7 @@ def main() -> int:
             failed_by_source[src] += 1
             method_counts["none" if not text else "no-upgrade"] += 1
             log("  FAIL (no description)" if not text else "  FAIL (fetch not longer than stored)")
+            _emit_progress(i, detail=f"{src} {job_id}")
             continue
         write_full_description(job_id, text)
         fetched[job_id] = text
@@ -678,6 +811,7 @@ def main() -> int:
         filled_by_source[src] += 1
         method_counts[method] += 1
         log(f"  OK via {method} ({len(text)} chars)")
+        _emit_progress(i, detail=f"{src} {job_id}")
 
     if fetched and not args.dry_run:
         to_block = []
@@ -717,7 +851,7 @@ def main() -> int:
             remaining_by_source[job.get("source") or "unknown"] += 1
 
     summary = {
-        "before_total": sum(before_by_source.values()),
+        "before_total": before_total,
         "before_by_source": dict(before_by_source),
         "attempted": len(targets),
         "filled": filled if not args.dry_run else 0,
@@ -736,6 +870,13 @@ def main() -> int:
     report_path = LOGS_DIR / "missing_jd_backfill_report.json"
     report_path.write_text(json.dumps(summary, indent=2) + "\n")
     log(f"report: {report_path}")
+    # Final progress + summary — both parseable by dashboard log tailer.
+    log(
+        f"progress: {batch_total}/{batch_total} "
+        f"filled={summary['filled']} failed={summary['failed']} "
+        f"skipped={summary['skipped']} remaining={summary['remaining_total']} "
+        f"detail=done"
+    )
     log(
         f"filled={summary['filled']} failed={summary['failed']} "
         f"skipped={summary['skipped']} remaining={summary['remaining_total']} "

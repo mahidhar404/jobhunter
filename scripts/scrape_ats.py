@@ -35,6 +35,8 @@ detail-page fetches and duplicate rows are not repeated. Existing --out
 content is seeded on resume.
 """
 import argparse
+import fcntl
+import hashlib
 import html
 import json
 import os
@@ -69,6 +71,7 @@ def _with_posting_key(row: dict) -> dict:
     return row
 
 REGISTRY_FILE = ROOT / "ats_companies.json"
+REGISTRY_LOCK_FILE = REGISTRY_FILE.with_suffix(".json.lock")
 # Populated in main() from --skip-urls / jobs already on disk.
 _SKIP_URL_KEYS: set[str] = set()
 # Incremented when scrapers skip a known URL (esp. before detail fetches).
@@ -139,6 +142,106 @@ def load_hot_allowlist() -> dict[str, set[str]]:
     return out
 
 
+def select_hot_tasks(
+    platforms: list[str],
+    registry: dict,
+    allow: dict[str, set[str]],
+    pre_extract: dict[str, set[str]],
+) -> list[tuple[str, str]]:
+    """HOT mode: allowlist ∪ slugs newly extracted from seed URLs this run."""
+    tasks: list[tuple[str, str]] = []
+    for ats in platforms:
+        pre = {str(s).strip().lower() for s in pre_extract.get(ats, set())}
+        for slug in registry.get(ats, []):
+            slug_n = str(slug).strip().lower()
+            if slug_n in allow.get(ats, set()) or slug_n not in pre:
+                tasks.append((ats, slug))
+    return tasks
+
+
+def cold_shard_from_env() -> tuple[int, int] | None:
+    """JOBHUNTER_ATS_COLD_SHARD=i/N → (i, N) with 0 <= i < N; invalid → None."""
+    raw = (os.environ.get("JOBHUNTER_ATS_COLD_SHARD") or "").strip()
+    if not raw or "/" not in raw:
+        return None
+    left, right = raw.split("/", 1)
+    try:
+        i = int(left.strip())
+        n = int(right.strip())
+    except ValueError:
+        return None
+    if n <= 0 or i < 0 or i >= n:
+        return None
+    return i, n
+
+
+def _cold_task_hash(ats: str, slug: str) -> int:
+    digest = hashlib.sha256(f"{ats}:{slug}".encode()).digest()
+    return int.from_bytes(digest[:8], "big")
+
+
+def load_cold_tier1() -> dict[str, set[str]]:
+    """Read logs/ats_cold_tier1.json nested slugs (like hot allowlist)."""
+    path = ROOT / "logs" / "ats_cold_tier1.json"
+    if not path.exists():
+        from ats_cold_tier1 import ensure_cold_tier1_file
+
+        ensure_cold_tier1_file()
+    out: dict[str, set[str]] = {}
+    if not path.exists():
+        return out
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return out
+    slugs = data.get("slugs") if isinstance(data, dict) else None
+    if not isinstance(slugs, dict):
+        return out
+    for ats, rows in slugs.items():
+        if not isinstance(rows, list):
+            continue
+        out.setdefault(ats, set()).update(
+            str(s).strip().lower() for s in rows if s
+        )
+    return out
+
+
+def filter_cold_tasks(tasks: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """COLD shard / tier1 filter with stable hashing and tier1-first ordering."""
+    tier1 = load_cold_tier1()
+    tier1_only = (os.environ.get("JOBHUNTER_ATS_COLD_TIER1_ONLY") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    shard = cold_shard_from_env()
+
+    def is_tier1(ats: str, slug: str) -> bool:
+        return slug in tier1.get(ats, set())
+
+    def in_shard(ats: str, slug: str) -> bool:
+        if shard is None:
+            return True
+        i, n = shard
+        return _cold_task_hash(ats, slug) % n == i
+
+    kept: list[tuple[str, str]] = []
+    for ats, slug in tasks:
+        slug_n = slug.strip().lower()
+        if tier1_only and not is_tier1(ats, slug_n):
+            continue
+        if not in_shard(ats, slug_n):
+            continue
+        kept.append((ats, slug))
+
+    if tier1_only:
+        return kept
+
+    tier1_tasks = [(a, s) for a, s in kept if is_tier1(a, s.strip().lower())]
+    other_tasks = [(a, s) for a, s in kept if not is_tier1(a, s.strip().lower())]
+    return tier1_tasks + other_tasks
+
+
 def fetch_workers_from_env() -> int:
     raw = (os.environ.get("SCRAPE_ATS_FETCH_WORKERS") or "").strip()
     try:
@@ -146,6 +249,55 @@ def fetch_workers_from_env() -> int:
     except ValueError:
         n = DEFAULT_FETCH_WORKERS
     return max(1, min(MAX_FETCH_WORKERS, n))
+
+
+JSON_ATS = frozenset({
+    "greenhouse",
+    "lever",
+    "ashby",
+    "recruitee",
+    "smartrecruiters",
+    "workable",
+    "rippling",
+    "breezy",
+    "teamtailor",
+    "pinpoint",
+})
+HTML_ATS = frozenset({"bamboohr", "jazzhr"})
+
+
+def ats_fetch_worker_class(ats: str) -> str:
+    if ats in HTML_ATS:
+        return "html"
+    if ats == "personio":
+        return "personio"
+    if ats == "workable":
+        # Workable's public widget 429s under the JSON board pool size.
+        return "workable"
+    return "json"
+
+
+def effective_fetch_workers(worker_class: str, base_workers: int | None = None) -> int:
+    workers = base_workers if base_workers is not None else fetch_workers_from_env()
+    if worker_class == "html":
+        return min(6, workers)
+    if worker_class == "personio":
+        return min(4, workers)
+    if worker_class == "workable":
+        return min(4, workers)
+    return min(workers, 16)
+
+
+def _group_fetch_tasks(tasks: list[tuple[str, str]]) -> dict[str, list[tuple[str, str]]]:
+    groups: dict[str, list[tuple[str, str]]] = {
+        "json": [],
+        "html": [],
+        "personio": [],
+        "workable": [],
+    }
+    for ats, slug in tasks:
+        groups[ats_fetch_worker_class(ats)].append((ats, slug))
+    return groups
 
 
 def log(msg: str, *, err: bool = False) -> None:
@@ -201,6 +353,33 @@ SLUG_PATTERNS = {
 }
 
 
+def _normalize_slug_list(slugs: list) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in slugs or []:
+        if not raw:
+            continue
+        norm = str(raw).strip().lower().strip("/")
+        if norm and norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return sorted(out)
+
+
+def normalize_registry_slugs(reg: dict) -> dict:
+    """Dedupe platform slug lists case-insensitively; lowercase and sort."""
+    out = dict(reg)
+    for ats in SLUG_PATTERNS:
+        out[ats] = _normalize_slug_list(out.get(ats) or [])
+    tried = out.get("tried_and_failed")
+    if not isinstance(tried, dict):
+        tried = {}
+    out["tried_and_failed"] = {
+        ats: _normalize_slug_list(tried.get(ats) or []) for ats in SLUG_PATTERNS
+    }
+    return out
+
+
 def load_registry() -> dict:
     """Handles both a missing file and an existing file that predates a
     newly-added platform (e.g. recruitee/personio added after
@@ -212,11 +391,24 @@ def load_registry() -> dict:
     reg.setdefault("tried_and_failed", {})
     for ats in SLUG_PATTERNS:
         reg["tried_and_failed"].setdefault(ats, [])
-    return reg
+    return normalize_registry_slugs(reg)
 
 
 def save_registry(reg: dict) -> None:
-    REGISTRY_FILE.write_text(json.dumps(reg, indent=2, sort_keys=True))
+    normalized = normalize_registry_slugs(reg)
+    REGISTRY_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    REGISTRY_LOCK_FILE.touch(exist_ok=True)
+    with open(REGISTRY_LOCK_FILE, "r+") as lockfile:
+        fcntl.flock(lockfile, fcntl.LOCK_EX)
+        try:
+            tmp = REGISTRY_FILE.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(normalized, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(tmp, REGISTRY_FILE)
+        finally:
+            fcntl.flock(lockfile, fcntl.LOCK_UN)
 
 
 def extract_slugs(listings_paths: list[Path], registry: dict) -> int:
@@ -236,8 +428,9 @@ def extract_slugs(listings_paths: list[Path], registry: dict) -> int:
                 for ats, pattern in SLUG_PATTERNS.items():
                     m = pattern.search(url)
                     if m:
-                        slug = m.group(1)
-                        if slug not in registry[ats]:
+                        slug = m.group(1).strip().lower()
+                        existing = {str(s).strip().lower() for s in registry[ats]}
+                        if slug and slug not in existing:
                             registry[ats].append(slug)
                             added += 1
     return added
@@ -622,6 +815,7 @@ def fetch_json(
     not_found_codes: tuple[int, ...] = (404,),
     require_json_content_type: bool = False,
     headers: dict | None = None,
+    max_retries: int = 3,
 ) -> dict | list | None:
     hdrs = {
         "User-Agent": "Mozilla/5.0 (compatible; job-hunter-agent/1.0)",
@@ -629,31 +823,49 @@ def fetch_json(
     }
     if headers:
         hdrs.update(headers)
-    req = Request(url, data=body, method=method, headers=hdrs)
-    try:
-        with urlopen(req, timeout=20) as resp:
-            raw = resp.read()
+    last_exc: Exception | None = None
+    for attempt in range(max(1, int(max_retries))):
+        req = Request(url, data=body, method=method, headers=hdrs)
+        try:
+            with urlopen(req, timeout=20) as resp:
+                raw = resp.read()
+                if require_json_content_type:
+                    ct = (resp.headers.get("Content-Type") or "").lower()
+                    # BambooHR returns HTML 200 (marketing homepage) for unknown
+                    # tenants instead of 404 - treat non-JSON as "slug missing".
+                    if "json" not in ct:
+                        return None
+                return json.loads(raw)
+        except HTTPError as exc:
+            if exc.code in not_found_codes:
+                return None
+            last_exc = exc
+            # Workable / shared CDN 429s: brief backoff then retry before
+            # treating the board as a hard miss for this run.
+            if exc.code == 429 and attempt + 1 < max(1, int(max_retries)):
+                delay = min(8.0, 0.75 * (2 ** attempt))
+                log(
+                    f"warn: HTTP 429 for {url}; retry in {delay:.1f}s "
+                    f"({attempt + 1}/{max_retries})",
+                    err=True,
+                )
+                time.sleep(delay)
+                continue
+            log(f"warn: transient fetch failure for {url}: {exc}", err=True)
+            raise TransientFetchError(str(exc)) from exc
+        except json.JSONDecodeError:
+            # Non-JSON body with a 200 (BambooHR unknown tenant, etc.)
             if require_json_content_type:
-                ct = (resp.headers.get("Content-Type") or "").lower()
-                # BambooHR returns HTML 200 (marketing homepage) for unknown
-                # tenants instead of 404 - treat non-JSON as "slug missing".
-                if "json" not in ct:
-                    return None
-            return json.loads(raw)
-    except HTTPError as exc:
-        if exc.code in not_found_codes:
-            return None
-        log(f"warn: transient fetch failure for {url}: {exc}", err=True)
-        raise TransientFetchError(str(exc)) from exc
-    except json.JSONDecodeError:
-        # Non-JSON body with a 200 (BambooHR unknown tenant, etc.)
-        if require_json_content_type:
-            return None
-        log(f"warn: transient fetch failure for {url}: non-JSON body", err=True)
-        raise TransientFetchError(f"non-JSON body from {url}")
-    except URLError as exc:
-        log(f"warn: transient fetch failure for {url}: {exc}", err=True)
-        raise TransientFetchError(str(exc)) from exc
+                return None
+            log(f"warn: transient fetch failure for {url}: non-JSON body", err=True)
+            raise TransientFetchError(f"non-JSON body from {url}")
+        except URLError as exc:
+            last_exc = exc
+            log(f"warn: transient fetch failure for {url}: {exc}", err=True)
+            raise TransientFetchError(str(exc)) from exc
+    if last_exc is not None:
+        raise TransientFetchError(str(last_exc)) from last_exc
+    return None
 
 
 def fetch_xml(url: str) -> ET.Element | None:
@@ -1408,22 +1620,30 @@ def fetch_board_listings(
     if not tasks:
         return
     completed = 0
+    rate_limited_boards = 0
     seen_lock = threading.Lock()
+    total_n = len(tasks)
+    base_workers = fetch_workers_from_env()
+    groups = _group_fetch_tasks(tasks)
 
     def write_partial() -> None:
         with seen_lock:
             snapshot = list(seen.values())
         out_path.write_text(json.dumps(snapshot, indent=2, default=str))
 
-    workers = fetch_workers_from_env()
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        future_to_task = {pool.submit(SCRAPERS[ats], slug): (ats, slug) for ats, slug in tasks}
+    def drain_pool(
+        pool: ThreadPoolExecutor,
+        future_to_task: dict,
+    ) -> None:
+        nonlocal completed, rate_limited_boards
         for future in as_completed(future_to_task):
             ats, slug = future_to_task[future]
             try:
                 jobs = future.result()
             except Exception as exc:
                 log(f"warn: fetch failed for {ats}/{slug}: {exc}", err=True)
+                if "429" in str(exc) or "Too Many Requests" in str(exc):
+                    rate_limited_boards += 1
                 continue
             with seen_lock:
                 for j in jobs:
@@ -1441,14 +1661,45 @@ def fetch_board_listings(
                         seen[key] = j
                 completed += 1
                 done_n = completed
-                total_n = len(tasks)
                 got_n = len(jobs)
             log(f"  got {got_n} relevant results from {ats}/{slug} ({done_n}/{total_n} done)")
+            if got_n > 0:
+                try:
+                    from ats_hot_allowlist_promote import promote_slug, promote_on_hit_enabled, log_promotions
+
+                    if promote_on_hit_enabled():
+                        if promote_slug(ats, slug):
+                            log_promotions([(ats, slug)])
+                except Exception:
+                    pass
             if done_n % INCREMENTAL_SAVE_EVERY == 0:
                 write_partial()
+
+    for worker_class in ("json", "workable", "html", "personio"):
+        group = groups[worker_class]
+        if not group:
+            continue
+        effective = effective_fetch_workers(worker_class, base_workers)
+        log(
+            f"fetch pool {worker_class}: {len(group)} board(s), "
+            f"workers={effective} (base={base_workers})"
+        )
+        with ThreadPoolExecutor(max_workers=effective) as pool:
+            future_to_task = {
+                pool.submit(SCRAPERS[ats], slug): (ats, slug) for ats, slug in group
+            }
+            drain_pool(pool, future_to_task)
+
     with seen_lock:
         final = list(seen.values())
     out_path.write_text(json.dumps(final, indent=2, default=str))
+    if rate_limited_boards:
+        # Soft-fail signal for discovery finalize/resume — do not treat a
+        # partial Workable run as fully done when boards were rate-limited.
+        log(
+            f"soft-fail: {rate_limited_boards} board fetch(es) rate-limited/transient",
+            err=True,
+        )
 
 
 SCRAPERS = {
@@ -1519,32 +1770,59 @@ def main() -> None:
     known_before = {ats: set(registry.get(ats) or []) for ats in platforms}
     mode = ats_fetch_mode()
     allow = load_hot_allowlist() if mode == "hot" else {}
-    tasks: list[tuple[str, str]] = []
-    for ats in platforms:
-        for slug in registry.get(ats, []):
-            if mode != "hot":
-                tasks.append((ats, slug))
-                continue
-            # HOT: pre-import allowlist ∪ URL-extracted this run (not full directory).
-            if slug in allow.get(ats, set()) or slug not in pre_extract.get(ats, set()):
-                tasks.append((ats, slug))
+    if mode == "hot":
+        tasks = select_hot_tasks(platforms, registry, allow, pre_extract)
+    else:
+        tasks = [
+            (ats, slug)
+            for ats in platforms
+            for slug in registry.get(ats, [])
+        ]
     if mode == "hot":
         full_n = sum(len(registry.get(ats) or []) for ats in platforms)
         log(
             f"HOT fetch mode: {len(tasks)}/{full_n} board(s) "
             f"(allowlist ∪ URL seeds; set JOBHUNTER_ATS_FETCH_MODE=full for COLD)"
         )
-        if not any(allow.values()) and full_n > len(tasks):
+        if not any(allow.values()) and full_n >= 100:
             log(
-                "warn: ats_hot_allowlist.json empty/missing — HOT only fetches "
-                "URL-extracted seeds this run; run import_public_ats_slugs once "
-                "to snapshot the baseline allowlist",
+                f"warn: ats_hot_allowlist.json empty/missing — HOT only fetches "
+                f"URL-extracted seeds ({len(tasks)}/{full_n} boards this run); "
+                "run import_public_ats_slugs once to snapshot the baseline allowlist",
                 err=True,
             )
+    if mode == "hot":
+        shard = cold_shard_from_env()
+        if shard is not None:
+            log(
+                f"warn: HOT mode ignores JOBHUNTER_ATS_COLD_SHARD "
+                f"({shard[0]}/{shard[1]}); unset for COLD nightly runs",
+                err=True,
+            )
+    if mode != "hot":
+        total = len(tasks)
+        tier1 = load_cold_tier1()
+        tasks = filter_cold_tasks(tasks)
+        tier1_n = sum(
+            1 for ats, slug in tasks if slug.strip().lower() in tier1.get(ats, set())
+        )
+        shard = cold_shard_from_env()
+        if shard is not None:
+            i, n = shard
+            log(f"COLD shard {i}/{n}: kept {len(tasks)}/{total}")
+        if tier1_n:
+            log(f"tier1 preferred: {tier1_n} boards")
     # Phase: fetch_known — spend the timeout on boards we already have.
     fetch_board_listings(tasks, seen, out_path)
 
-    do_guess = (not args.no_guess) and args.max_guesses > 0 and args.guess_budget_s > 0
+    do_guess = (
+        mode != "hot"
+        and (not args.no_guess)
+        and args.max_guesses > 0
+        and args.guess_budget_s > 0
+    )
+    if mode == "hot" and (not args.no_guess) and args.max_guesses > 0 and args.guess_budget_s > 0:
+        log("HOT fetch mode: skipping speculative slug-guess phase")
     guessed = probed = 0
     if do_guess:
         # Phase: guess — leftover time only; does not run before fetch.
