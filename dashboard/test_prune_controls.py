@@ -846,6 +846,15 @@ def test_app_js_empty_deleted_reason_ui_wired() -> None:
     assert "Permanently remove ${n} deleted job(s) in" in js
 
 
+def test_server_wires_empty_deleted_reason_route() -> None:
+    """UI Empty category must hit a real POST route (not fall through to 404)."""
+    src = (ROOT / "dashboard" / "server.py").read_text()
+    assert 'parts == ["api", "jobs", "empty-deleted-reason"]' in src
+    assert "def _handle_empty_deleted_reason(" in src
+    assert "def _job_matches_empty_deleted_reason(" in src
+    assert "def _job_deleted_reason_group_key(" in src
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
