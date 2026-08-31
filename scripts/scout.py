@@ -20,7 +20,7 @@ from jobspy import scrape_jobs
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discovery_filters import enabled_regions_from_env, normalize_regions  # noqa: E402
-from known_job_urls import load_skip_urls_file, url_is_known  # noqa: E402
+from known_job_urls import listing_is_known, load_skip_urls_file  # noqa: E402
 from apply_urls import normalize_url  # noqa: E402
 
 # JobSpy query params per enabled region. Keep in sync with
@@ -289,7 +289,11 @@ def main() -> None:
                     if url_key in seen_urls:
                         continue
                     direct = _cell_str(row.get("job_url_direct"))
-                    if url_is_known(url, skip_keys) or url_is_known(direct, skip_keys):
+                    listing = {
+                        "job_url": url,
+                        "job_url_direct": direct,
+                    }
+                    if listing_is_known(listing, skip_keys):
                         skipped_known += 1
                         continue
                     seen_urls.add(url_key)

@@ -65,6 +65,14 @@ class BoardActivityTests(unittest.TestCase):
         self.assertIn("personio", data)
         self.assertEqual(data["personio"]["co"]["last_relevant_count"], 1)
 
+    def test_listings_fingerprint_roundtrip(self):
+        aba.record_listings_fingerprint("greenhouse", "Acme", "abc123")
+        self.assertTrue(aba.board_listings_unchanged("greenhouse", "acme", "ABC123"))
+        self.assertFalse(aba.board_listings_unchanged("greenhouse", "acme", "other"))
+        rec = aba.get_activity("greenhouse", "acme")
+        self.assertEqual(rec["listings_fingerprint"], "abc123")
+        self.assertIsNotNone(rec["listings_fingerprint_at"])
+
 
 if __name__ == "__main__":
     unittest.main()

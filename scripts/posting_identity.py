@@ -109,6 +109,53 @@ def posting_identity_for_url(url: str) -> tuple[str | None, str | None]:
         if lower[1] == "jobs" and _UUID_RE.fullmatch(lower[2]):
             return f"ats.rippling.com:{lower[2]}", f"rippling:{org}"
 
+    # Adzuna land/ad/{id} (tracker) and details/{id} share one posting id.
+    if host in ("adzuna.com", "adzuna.in") and len(path) >= 2:
+        posting_id = ""
+        if lower[0] == "land" and len(path) >= 3 and lower[1] == "ad" and path[2].isdigit():
+            posting_id = path[2]
+        elif lower[0] == "details" and path[1].isdigit():
+            posting_id = path[1]
+        if posting_id:
+            return f"{host}:{posting_id}", f"adzuna:{host}"
+
+    # LinkedIn /jobs/view/{id} or /jobs/view/{slug}-{id} (trailing digits).
+    if "linkedin.com" in host and len(path) >= 2 and lower[0] == "jobs" and lower[1] == "view":
+        posting_id = ""
+        if len(path) >= 3:
+            seg = path[2]
+            if seg.isdigit() and len(seg) >= 5:
+                posting_id = seg
+            else:
+                m = re.search(r"-(\d{5,})$", seg)
+                if m:
+                    posting_id = m.group(1)
+        if posting_id:
+            return f"linkedin.com:{posting_id}", "linkedin:jobs"
+
+    # Indeed viewjob / rc/clk share jk= job key.
+    if "indeed." in host:
+        jk = (query.get("jk") or [""])[0].strip()
+        if jk and re.fullmatch(r"[A-Za-z0-9]{10,32}", jk):
+            return f"indeed:{jk.lower()}", "indeed:jobs"
+
+    # Built In /job/{slug}/{numeric_id}
+    if "builtin" in host and host.endswith(".com"):
+        if len(path) >= 3 and lower[0] == "job" and path[2].isdigit():
+            return f"builtin.com:{path[2]}", "builtin:jobs"
+
+    # RemoteOK /remote-jobs/{id} (numeric id is stable).
+    if host.endswith("remoteok.com") and len(path) >= 2:
+        if lower[0] == "remote-jobs" and path[1].isdigit():
+            return f"remoteok.com:{path[1]}", "remoteok:jobs"
+        if lower[0] == "l" and path[1].isdigit():
+            return f"remoteok.com:{path[1]}", "remoteok:jobs"
+
+    # Remotive /remote-jobs/view/{id}/...
+    if host.endswith("remotive.com") and len(path) >= 3:
+        if lower[0] == "remote-jobs" and lower[1] == "view" and path[2].isdigit():
+            return f"remotive.com:{path[2]}", "remotive:jobs"
+
     return None, None
 
 

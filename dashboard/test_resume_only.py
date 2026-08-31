@@ -585,6 +585,18 @@ def test_orphan_stuck_skip_returns_to_open():
         assert saved.get("question") is None
 
 
+def test_resume_only_partyrock_failure_skips_agent_fallback_in_source() -> None:
+    """Generate-resume-only must stuck+Retry — not thrash via agent PartyRock."""
+    src = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")
+    assert "PartyRock generate-resume failed" in src
+    assert "PartyRock tailor interrupted" in src
+    assert "retrying once" in src
+    # Failure gate must appear before the agent fallback message.
+    gen_pos = src.index("PartyRock generate-resume failed")
+    agent_pos = src.index("Falling back to agent for resume.tex only.")
+    assert gen_pos < agent_pos
+
+
 if __name__ == "__main__":
     test_parse_resume_only_accepts_resume_only_and_skip_fill()
     test_handle_start_resume_only_forces_tailor_and_skips_fill_handoff()
@@ -595,4 +607,5 @@ if __name__ == "__main__":
     test_orphan_stuck_retry_requeues_pipeline_not_agent()
     test_orphan_stuck_retry_compile_only_when_tex_exists()
     test_orphan_stuck_skip_returns_to_open()
+    test_resume_only_partyrock_failure_skips_agent_fallback_in_source()
     print("OK test_resume_only")

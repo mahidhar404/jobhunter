@@ -214,13 +214,42 @@ def count_fill_chrome_mains(*, headed_only: bool = False) -> list[int]:
 
 
 def chromium_launch_hygiene_kwargs() -> dict[str, Any]:
-    """Extra Playwright launch kwargs to reduce automation fingerprint."""
-    return {
-        "args": [
-            "--disable-blink-features=AutomationControlled",
-        ],
+    """Extra Playwright launch kwargs to reduce automation fingerprint.
+
+    Also disables Chrome crash reporter / Crashpad so SIGTERM (or rare
+    SIGKILL) of fill browsers does not pop macOS "quit unexpectedly".
+    """
+    args = [
+        "--disable-blink-features=AutomationControlled",
+    ]
+    env_overlay: dict[str, str] = {}
+    try:
+        scripts = str(_scripts_dir())
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        from chrome_for_testing import CFT_QUIET_QUIT_ARGS, cft_quiet_quit_env
+
+        args.extend(CFT_QUIET_QUIT_ARGS)
+        env_overlay.update(cft_quiet_quit_env())
+    except Exception:
+        args.extend(
+            [
+                "--disable-crash-reporter",
+                "--disable-breakpad",
+                "--disable-features=Crashpad",
+                "--hide-crash-restore-bubble",
+                "--disable-session-crashed-bubble",
+            ]
+        )
+    out: dict[str, Any] = {
+        "args": args,
         "ignore_default_args": ["--enable-automation"],
     }
+    if env_overlay:
+        merged = os.environ.copy()
+        merged.update(env_overlay)
+        out["env"] = merged
+    return out
 
 
 def _chrome_binary_for_version() -> Path | None:

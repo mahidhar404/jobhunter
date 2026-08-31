@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""JD backfill decoupling: default skip during Discover/Cleanup + background loop."""
+"""JD backfill + resolve policy: backfill default on; resolve manual by default."""
 from __future__ import annotations
 
 import os
@@ -16,6 +16,7 @@ import server as srv  # noqa: E402
 from discovery_complete import (  # noqa: E402
     cleanup_needs_work,
     default_completion,
+    discovery_auto_resolve_enabled,
     discovery_backfill_jd_enabled,
     mark_phase_done,
 )
@@ -35,17 +36,26 @@ def _reset(ck: Path) -> None:
     srv._reset_checkpoint_meta()
 
 
-def test_backfill_jd_disabled_by_default() -> None:
+def test_backfill_jd_enabled_by_default() -> None:
     with mock.patch.dict(os.environ, {}, clear=False):
         os.environ.pop("JOBHUNTER_DISCOVERY_BACKFILL_JD", None)
-        assert discovery_backfill_jd_enabled() is False
-        assert srv._discovery_backfill_jd_enabled() is False
-    with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_BACKFILL_JD": "1"}):
         assert discovery_backfill_jd_enabled() is True
+        assert srv._discovery_backfill_jd_enabled() is True
+    with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_BACKFILL_JD": "0"}):
+        assert discovery_backfill_jd_enabled() is False
 
 
-def test_completion_skips_backfill_runs_resolve_tag_prune() -> None:
-    """Default: no backfill_jd phase; resolve → tag → prune still run."""
+def test_auto_resolve_disabled_by_default() -> None:
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("JOBHUNTER_DISCOVERY_AUTO_RESOLVE", None)
+        assert discovery_auto_resolve_enabled() is False
+        assert srv._discovery_auto_resolve_enabled() is False
+    with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_AUTO_RESOLVE": "1"}):
+        assert discovery_auto_resolve_enabled() is True
+
+
+def test_completion_runs_backfill_skips_resolve_by_default() -> None:
+    """Default: backfill_jd runs; resolve is skipped; tag → prune still run."""
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
         _reset(ck)
@@ -65,6 +75,7 @@ def test_completion_skips_backfill_runs_resolve_tag_prune() -> None:
 
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("JOBHUNTER_DISCOVERY_BACKFILL_JD", None)
+            os.environ.pop("JOBHUNTER_DISCOVERY_AUTO_RESOLVE", None)
             os.environ.pop("JOBHUNTER_DISCOVERY_SERIAL_COMPLETION", None)
             with mock.patch.object(srv, "_run_completion_backfill_jd", side_effect=fake_backfill):
                 with mock.patch.object(
@@ -78,15 +89,15 @@ def test_completion_skips_backfill_runs_resolve_tag_prune() -> None:
                                 merges_ok=1,
                             )
         assert ok
-        assert not backfill_calls
-        resolve.assert_called_once()
+        assert backfill_calls
+        resolve.assert_not_called()
         tag.assert_called_once()
         prune.assert_called_once()
         final = srv._checkpoint_completion()
         assert final["backfill_jd"] and final["resolve"] and final["tag"] and final["prune"]
 
 
-def test_completion_runs_backfill_when_opt_in() -> None:
+def test_completion_skips_backfill_when_opt_out() -> None:
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
         _reset(ck)
@@ -104,12 +115,13 @@ def test_completion_runs_backfill_when_opt_in() -> None:
             backfill_calls.append(kwargs)
             return True
 
-        with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_BACKFILL_JD": "1"}):
+        with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_BACKFILL_JD": "0"}):
+            os.environ.pop("JOBHUNTER_DISCOVERY_AUTO_RESOLVE", None)
             os.environ.pop("JOBHUNTER_DISCOVERY_SERIAL_COMPLETION", None)
             with mock.patch.object(srv, "_run_completion_backfill_jd", side_effect=fake_backfill):
                 with mock.patch.object(
                     srv, "_run_discovery_apply_resolve", return_value={"considered": 0},
-                ):
+                ) as resolve:
                     with mock.patch.object(srv, "_run_completion_tag_sweep"):
                         with mock.patch.object(srv, "_run_completion_prune"):
                             ok = srv._run_discovery_completion_pipeline(
@@ -118,10 +130,32 @@ def test_completion_runs_backfill_when_opt_in() -> None:
                                 merges_ok=1,
                             )
         assert ok
-        assert backfill_calls
+        assert not backfill_calls
+        resolve.assert_not_called()
 
 
-def test_cleanup_needs_work_ignores_missing_jd_when_backfill_off() -> None:
+def test_cleanup_needs_work_ignores_unresolved_urls() -> None:
+    job_needs_resolve = {
+        "id": "j1",
+        "status": "open",
+        "description": "x" * 800,
+        "apply_url": "https://www.linkedin.com/jobs/view/1",
+    }
+    with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_BACKFILL_JD": "0"}):
+        with mock.patch(
+            "resolve_apply_urls.should_auto_resolve_job", return_value=True,
+        ):
+            assert not cleanup_needs_work(
+                checkpoint=None,
+                listings_dir=Path("/tmp/empty"),
+                today="2026-08-26",
+                merged_paths=[],
+                enabled_ids=["linkedin"],
+                jobs=[job_needs_resolve],
+            )
+
+
+def test_cleanup_needs_work_when_jd_missing_and_backfill_on() -> None:
     job_needs_jd = {
         "id": "j1",
         "status": "open",
@@ -131,7 +165,7 @@ def test_cleanup_needs_work_ignores_missing_jd_when_backfill_off() -> None:
     with mock.patch.dict(os.environ, {}, clear=False):
         os.environ.pop("JOBHUNTER_DISCOVERY_BACKFILL_JD", None)
         with mock.patch("backfill_missing_jds.needs_jd", return_value=True):
-            assert not cleanup_needs_work(
+            assert cleanup_needs_work(
                 checkpoint=None,
                 listings_dir=Path("/tmp/empty"),
                 today="2026-08-26",
@@ -139,9 +173,9 @@ def test_cleanup_needs_work_ignores_missing_jd_when_backfill_off() -> None:
                 enabled_ids=["linkedin"],
                 jobs=[job_needs_jd],
             )
-    with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_BACKFILL_JD": "1"}):
+    with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_BACKFILL_JD": "0"}):
         with mock.patch("backfill_missing_jds.needs_jd", return_value=True):
-            assert cleanup_needs_work(
+            assert not cleanup_needs_work(
                 checkpoint=None,
                 listings_dir=Path("/tmp/empty"),
                 today="2026-08-26",
@@ -152,15 +186,15 @@ def test_cleanup_needs_work_ignores_missing_jd_when_backfill_off() -> None:
 
 
 def test_background_backfill_loop_noop_when_disabled() -> None:
-    with mock.patch.dict(os.environ, {}, clear=False):
-        os.environ.pop("JOBHUNTER_DISCOVERY_BACKFILL_JD", None)
+    with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_BACKFILL_JD": "0"}):
         with mock.patch.object(srv, "_wait_jobs_list_boot") as wait_boot:
             srv._backfill_missing_jds_loop()
             wait_boot.assert_not_called()
 
 
-def test_background_backfill_loop_starts_when_opt_in() -> None:
-    with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_BACKFILL_JD": "1"}):
+def test_background_backfill_loop_starts_when_enabled() -> None:
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("JOBHUNTER_DISCOVERY_BACKFILL_JD", None)
         with mock.patch.object(srv, "_wait_jobs_list_boot") as wait_boot:
             script = srv.ROOT / "scripts" / "backfill_missing_jds.py"
             if not script.is_file():
@@ -175,10 +209,12 @@ def test_background_backfill_loop_starts_when_opt_in() -> None:
 
 
 if __name__ == "__main__":
-    test_backfill_jd_disabled_by_default()
-    test_completion_skips_backfill_runs_resolve_tag_prune()
-    test_completion_runs_backfill_when_opt_in()
-    test_cleanup_needs_work_ignores_missing_jd_when_backfill_off()
+    test_backfill_jd_enabled_by_default()
+    test_auto_resolve_disabled_by_default()
+    test_completion_runs_backfill_skips_resolve_by_default()
+    test_completion_skips_backfill_when_opt_out()
+    test_cleanup_needs_work_ignores_unresolved_urls()
+    test_cleanup_needs_work_when_jd_missing_and_backfill_on()
     test_background_backfill_loop_noop_when_disabled()
-    test_background_backfill_loop_starts_when_opt_in()
+    test_background_backfill_loop_starts_when_enabled()
     print("ok: discovery backfill jd skip tests passed")

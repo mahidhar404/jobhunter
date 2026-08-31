@@ -18,9 +18,16 @@ per search term (150/term, ~1s delay between requests, 14 US terms ≈ 42
 calls). India stays 1 page unless ``--max-pages`` is set. Hard cap is 5
 pages so a CLI typo cannot hammer the API.
 
+Incremental Discover runs:
+  * ``--max-days`` → Adzuna ``max_days_old`` (recency window)
+  * ``sort_by=date`` so pages are newest-first
+  * ``--skip-urls`` drops already-known listings and early-stops a term after
+    consecutive pages that add no unknown URLs (avoids full 42-call crawls)
+
 Usage:
   python3 scrape_adzuna.py [--country in|us] [--out PATH]
                            [--results-per-term N] [--max-pages N]
+                           [--max-days N] [--skip-urls PATH]
 
 Writes a JSON array of listings (same schema as the other scrapers) to --out
 (default: ../listings/<date>-adzuna-in.json or -adzuna-us.json).
@@ -42,7 +49,11 @@ from india_scrape_common import (
     polite_sleep,
     write_listings,
 )
-from known_job_urls import filter_out_known_listings, load_skip_urls_file  # noqa: E402
+from known_job_urls import (  # noqa: E402
+    filter_out_known_listings,
+    listing_is_known,
+    load_skip_urls_file,
+)
 
 SITE = "adzuna"
 REQUEST_DELAY_S = 1.0
@@ -50,6 +61,9 @@ ADZUNA_MAX_RESULTS_PER_PAGE = 50
 ADZUNA_MAX_PAGES_CAP = 5
 US_DEFAULT_MAX_PAGES = 3
 IN_DEFAULT_MAX_PAGES = 1
+# With sort_by=date, one all-known page usually means deeper pages are older
+# known inventory; require two consecutive no-new pages to avoid a mixed page.
+CONSECUTIVE_NO_NEW_STOP = 2
 
 # US terms mirror scout.py's JobSpy queries; India uses india_scrape_common.
 US_SEARCH_TERMS = [
@@ -148,18 +162,29 @@ def scrape(
     results_per_term: int,
     max_pages: int,
     max_days: int | None = None,
+    skip_keys: set[str] | None = None,
 ) -> list[dict]:
+    """Fetch Adzuna search pages; optionally skip known URLs and early-stop.
+
+    When ``skip_keys`` is set, known listings are dropped as pages arrive and
+    a term stops after ``CONSECUTIVE_NO_NEW_STOP`` pages that add nothing new
+    (empty or all-known). Without skip keys, behavior matches the historical
+    full-page crawl (still bounded by ``max_pages`` + ``max_days_old``).
+    """
     cfg = COUNTRY_CONFIG[country]
     api_base = cfg["api_base"]
     log_label = cfg["log_label"]
     terms = SEARCH_TERMS if country == "in" else US_SEARCH_TERMS
+    known = skip_keys or set()
     listings: list[dict] = []
     for term in terms:
+        consecutive_no_new = 0
         for page in range(1, max_pages + 1):
             params = (
                 f"app_id={app_id}&app_key={app_key}"
                 f"&results_per_page={results_per_term}"
                 f"&what={term.replace(' ', '%20')}"
+                f"&sort_by=date"
                 f"&content-type=application/json"
             )
             if max_days:
@@ -169,8 +194,27 @@ def scrape(
             rows = normalize_results(data, search_term=term, country=country)
             if not rows:
                 break
-            listings.extend(rows)
-            log(f"  got {len(rows)} results from {log_label}/{term} p{page}")
+            if known:
+                fresh = [r for r in rows if not listing_is_known(r, known)]
+                skipped_here = len(rows) - len(fresh)
+                listings.extend(fresh)
+                log(
+                    f"  got {len(rows)} results from {log_label}/{term} p{page}"
+                    f" ({len(fresh)} new, {skipped_here} known)"
+                )
+                if not fresh:
+                    consecutive_no_new += 1
+                    if consecutive_no_new >= CONSECUTIVE_NO_NEW_STOP:
+                        log(
+                            f"  {log_label}/{term}: early-stop after "
+                            f"{consecutive_no_new} consecutive pages with no new URLs"
+                        )
+                        break
+                else:
+                    consecutive_no_new = 0
+            else:
+                listings.extend(rows)
+                log(f"  got {len(rows)} results from {log_label}/{term} p{page}")
             polite_sleep(REQUEST_DELAY_S)
     return dedup_by_url(listings)
 
@@ -226,7 +270,10 @@ def main() -> None:
         results_per_term=max(1, min(args.results_per_term, ADZUNA_MAX_RESULTS_PER_PAGE)),
         max_pages=resolve_max_pages(country, args.max_pages),
         max_days=args.max_days if args.max_days and args.max_days > 0 else None,
+        skip_keys=skip_keys,
     )
+    # Belt-and-suspenders: scrape() already drops known rows when skip_keys
+    # is set; re-filter covers the no-skip path and any race with rebuild.
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

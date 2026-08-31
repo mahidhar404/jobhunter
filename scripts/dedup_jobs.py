@@ -201,8 +201,8 @@ def merge_freshness_into_winner(winner: dict, loser: dict) -> None:
     """Raise winner's posted freshness to at least the loser's (SanDisk stale-hide fix).
 
     Open hides discovered jobs with date_posted >30d via isHiddenUntouchedListing.
-    Dedup often keeps the older record as winner (longer JD / earlier created_at) while
-    soft-deleting the newer re-post — without this, the survivor stays stale-hidden.
+    When the older record wins (e.g. better ATS URL vs aggregator), soft-deleting the
+    newer re-post without this would leave the survivor stale-hidden.
     """
     w_sig = posted_signal(winner)
     l_sig = posted_signal(loser)

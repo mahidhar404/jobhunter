@@ -67,6 +67,10 @@ vm.runInContext(
 );
 
 for (const name of [
+  // requiresUsPerson extract ends at looksLikeStaffing and includes STAFFING_* consts
+  "requiresUsPerson",
+  "looksLikeStaffing",
+  "looksLikeC2c",
   "salarySane",
   "salaryIsHourly",
   "salaryIsFundingNoise",
@@ -77,7 +81,6 @@ for (const name of [
   "extractSalaryFallback",
   "isIntelAgencyEmployer",
   "requiresSecurityClearance",
-  "requiresUsPerson",
   "extractMinRequiredYoeWith",
   "extractMinRequiredYoe",
   "extractMinRequiredYoeFallback",
@@ -92,6 +95,7 @@ for (const name of [
   "yoeMatchIsEducationEquivalent",
   "formatWorkMode",
   "resolveListWorkMode",
+  "looksTruncatedJd",
   "stampListTagsFromCachedJd",
   "isDeterminedWorkMode",
   "mergeJobsPreservingListTags",

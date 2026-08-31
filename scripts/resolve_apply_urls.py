@@ -110,6 +110,9 @@ _REASON_STATUS = {
     "medium_no_overwrite": "skipped",
     "not_logged_in": "skipped",
     "authwall": "skipped",
+    "blocked_captcha": "failed",
+    "challenge": "failed",
+    "site_blocked": "failed",
     "linkedin_apply_href": "ok",
     "linkedin_external_redirect": "ok",
     "upgraded": "ok",
@@ -198,7 +201,17 @@ _AGGREGATOR_RERESOLVE_PRIORITY = (
 _DEFAULT_RESOLVE_MESSAGES = {
     "not_logged_in": "Open LinkedIn resolve browser first: ./open_linkedin_resolve.sh",
     "authwall": "Open LinkedIn resolve browser first: ./open_linkedin_resolve.sh",
-    "blocked_captcha": "CAPTCHA / bot check on LinkedIn — stopped (never solve).",
+    "blocked_captcha": (
+        "CAPTCHA / bot check — stopped (never solve). "
+        "Try later or open in browser."
+    ),
+    "challenge": (
+        "Bot check / challenge page — stopped (never solve CAPTCHA). "
+        "Try later or open in browser."
+    ),
+    "site_blocked": (
+        "Blocked / suspicious activity — try later or open in browser."
+    ),
     "easy_apply": "Easy Apply only (stays on LinkedIn) — not automating apply.",
     "no_external_apply": "No offsite Apply redirect found on LinkedIn.",
     "no_ats_host": "Search did not find a company/ATS apply URL.",
@@ -1320,13 +1333,37 @@ def merge_resolved_apply(job: dict, ats_url: str) -> dict:
 
 
 def apply_scored_resolution(job: dict, scored: dict) -> dict:
-    """High → overwrite apply_url. Medium → record candidate only. Low → no-op on URL."""
+    """High → overwrite apply_url. Medium → record candidate only. Low → no-op on URL.
+
+    Never overwrites a good apply_url with a challenge/block interstitial URL.
+    """
     conf = str((scored or {}).get("confidence") or "low")
     if conf == "low":
         return job
     url = str((scored or {}).get("url") or "").strip()
     if conf == "high" and url:
+        if _url_looks_like_block_or_challenge(url, scored):
+            scored["confidence"] = "low"
+            scored["url"] = None
+            scored["reason"] = str(scored.get("reason") or "site_blocked")
+            if scored["reason"] not in (
+                "blocked_captcha",
+                "challenge",
+                "site_blocked",
+                "captcha",
+            ):
+                scored["reason"] = "site_blocked"
+            scored["message"] = _DEFAULT_RESOLVE_MESSAGES.get(
+                scored["reason"],
+                _DEFAULT_RESOLVE_MESSAGES["site_blocked"],
+            )
+            return job
+        before = str(job.get("apply_url") or "").strip()
         merge_resolved_apply(job, url)
+        # Guard: if merge somehow cleared a good URL, restore.
+        after = str(job.get("apply_url") or "").strip()
+        if before and not after:
+            job["apply_url"] = before
         job.pop("apply_url_manual", None)
     new_res = {
         "confidence": conf,
@@ -1344,6 +1381,36 @@ def apply_scored_resolution(job: dict, scored: dict) -> dict:
     new_res["resolved_at"] = now_iso()
     job["apply_url_resolution"] = new_res
     return job
+
+
+def _url_looks_like_block_or_challenge(url: str, scored: dict | None = None) -> bool:
+    """True when resolved URL or fetched body is a wall — do not overwrite apply_url."""
+    reason = str((scored or {}).get("reason") or "").strip().lower()
+    if reason in ("blocked_captcha", "challenge", "site_blocked", "captcha"):
+        return True
+    desc = str((scored or {}).get("description") or "")
+    if desc:
+        try:
+            from block_page import looks_like_block_or_challenge_text
+
+            if looks_like_block_or_challenge_text(desc):
+                return True
+        except ImportError:
+            pass
+    low = (url or "").lower()
+    if any(
+        m in low
+        for m in (
+            "cdn-cgi/challenge",
+            "cf-browser-verification",
+            "/challenge?",
+            "captcha",
+            "accessdenied",
+            "access-denied",
+        )
+    ):
+        return True
+    return False
 
 
 def classify_apply_resolve_status(result: dict | None) -> str:
@@ -2594,24 +2661,46 @@ def default_search(query: str) -> list[str]:
 
 
 def default_fetch(url: str) -> dict | None:
-    """Fetch a candidate ATS page. Never Workday/iCIMS/LinkedIn; no Playwright."""
+    """Fetch a candidate ATS page. Never Workday/iCIMS/LinkedIn; no Playwright.
+
+    Rejects bot-wall / suspicious-activity bodies so they cannot score as a
+    real posting. One short retry on soft block, then give up.
+    """
     if not is_fetchable_ats_url(url):
         return None
     try:
         from extract_job_posting import extract
     except ImportError:
         return None
-    try:
-        result = extract(url, allow_playwright=False)
-    except Exception:
-        return None
-    if not isinstance(result, dict):
-        return None
-    return {
-        "title": result.get("title") or "",
-        "company": result.get("company") or "",
-        "description": result.get("description") or "",
-    }
+
+    def _once() -> dict | None:
+        try:
+            result = extract(url, allow_playwright=False)
+        except Exception:
+            return None
+        if not isinstance(result, dict):
+            return None
+        desc = (result.get("description") or "").strip()
+        try:
+            from block_page import classify_page_content, looks_like_block_or_challenge_text
+
+            if looks_like_block_or_challenge_text(desc):
+                return {"_block": classify_page_content(desc)}
+        except ImportError:
+            pass
+        return {
+            "title": result.get("title") or "",
+            "company": result.get("company") or "",
+            "description": desc,
+        }
+
+    out = _once()
+    if isinstance(out, dict) and out.get("_block"):
+        time.sleep(1.5)
+        out = _once()
+        if isinstance(out, dict) and out.get("_block"):
+            return None
+    return out if isinstance(out, dict) and not out.get("_block") else None
 
 
 def _better(a: dict | None, b: dict) -> dict:
@@ -2651,7 +2740,7 @@ def try_linkedin_session_resolve(
         return None
     try:
         # Force headed: headless Playwright hits LinkedIn authwall and can wipe li_at.
-        return resolve_linkedin_apply_url(
+        result = resolve_linkedin_apply_url(
             li_url,
             headless=False,
             allow_cdp=linkedin_allow_cdp_from_env(),
@@ -2666,6 +2755,35 @@ def try_linkedin_session_resolve(
             "method": "linkedin_session",
             "score": 0.0,
         }
+    if not isinstance(result, dict):
+        return result
+    reason = str(result.get("reason") or "").strip().lower()
+    # Soft site block / HTTP flake: one short retry. Never retry CAPTCHA solve.
+    if reason in ("http_error", "site_blocked", "browser_error") and not result.get(
+        "captcha"
+    ):
+        time.sleep(1.5)
+        try:
+            retry = resolve_linkedin_apply_url(
+                li_url,
+                headless=False,
+                allow_cdp=linkedin_allow_cdp_from_env(),
+            )
+            if isinstance(retry, dict) and (
+                retry.get("url")
+                or str(retry.get("reason") or "")
+                not in ("http_error", "site_blocked", "browser_error")
+            ):
+                result = retry
+        except Exception:
+            pass
+    # Ensure CAPTCHA / block messages are clear for the dashboard toast.
+    final_reason = str(result.get("reason") or "").strip().lower()
+    if result.get("captcha") or final_reason == "blocked_captcha":
+        result.setdefault("reason", "blocked_captcha")
+        result["message"] = _DEFAULT_RESOLVE_MESSAGES["blocked_captcha"]
+        result["captcha"] = True
+    return result
 
 
 def resolve_job(

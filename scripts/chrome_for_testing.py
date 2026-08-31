@@ -16,6 +16,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -33,6 +34,30 @@ _DAILY_CHROME_MARKERS = (
     "/Google Chrome.app/Contents/MacOS/Google Chrome",
 )
 
+# Keep macOS ReportCrash / Chrome restore bubbles quiet when we SIGTERM (or
+# rarely SIGKILL) Chrome-for-Testing. Prefer graceful quit; these flags reduce
+# the "Google Chrome for Testing quit unexpectedly" dialog when a hard kill
+# is still required after wait.
+CFT_QUIET_QUIT_ARGS: tuple[str, ...] = (
+    "--disable-crash-reporter",
+    "--disable-breakpad",
+    "--disable-features=Crashpad",
+    "--hide-crash-restore-bubble",
+    "--disable-session-crashed-bubble",
+)
+
+
+def cft_quiet_quit_env() -> dict[str, str]:
+    """Env overlay so Crashpad dumps land in a disposable temp dir."""
+    dump = (os.environ.get("BREAKPAD_DUMP_LOCATION") or "").strip()
+    if not dump:
+        dump = str(Path(tempfile.gettempdir()) / "job-hunter-chrome-crashes")
+    try:
+        Path(dump).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return {"BREAKPAD_DUMP_LOCATION": dump}
+
 
 def is_daily_google_chrome(path: str | Path | None) -> bool:
     if not path:
@@ -41,8 +66,27 @@ def is_daily_google_chrome(path: str | Path | None) -> bool:
     return any(m in text for m in _DAILY_CHROME_MARKERS) and "Chrome for Testing" not in text
 
 
+def playwright_chromium_revision(path: Path | str | None) -> int:
+    """Playwright cache dir revision (chromium-NNNN). Higher = newer Chromium.
+
+    Prefer this over mtime: reinstalling an older revision touches its files and
+    can outrank a newer build under mtime sort, then CfT SIGTRAPs when opening a
+    profile written by the newer Chrome.
+    """
+    if not path:
+        return 0
+    for part in Path(path).parts:
+        if part.startswith("chromium-"):
+            suffix = part[len("chromium-") :]
+            try:
+                return int(suffix)
+            except ValueError:
+                return 0
+    return 0
+
+
 def resolve_chrome_for_testing() -> Path | None:
-    """Newest Playwright CfT binary, or Chromium — never Google Chrome.app."""
+    """Highest-revision Playwright CfT binary, or Chromium — never Google Chrome.app."""
     env = (os.environ.get("JOB_HUNTER_PARTYROCK_BROWSER") or "").strip()
     if env:
         p = Path(env).expanduser()
@@ -72,7 +116,11 @@ def resolve_chrome_for_testing() -> Path | None:
             found.extend(root.glob(pattern))
     found = [p for p in found if p.is_file() and os.access(p, os.X_OK)]
     if found:
-        found.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        # Revision first; mtime only breaks ties.
+        found.sort(
+            key=lambda p: (playwright_chromium_revision(p), p.stat().st_mtime),
+            reverse=True,
+        )
         return found[0]
 
     for cand in (
@@ -210,6 +258,7 @@ def launch_cft_with_openclaw_profile(
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-sync",
+        *CFT_QUIET_QUIT_ARGS,
     ]
     if url:
         try:
@@ -226,11 +275,14 @@ def launch_cft_with_openclaw_profile(
         # Target.createTarget background=true in partyrock_tabs.py). Window
         # bounds are applied when the first tab is created/shown.
         cmd.append("--no-startup-window")
+    env = os.environ.copy()
+    env.update(cft_quiet_quit_env())
     subprocess.Popen(
         cmd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
+        env=env,
     )
 
 

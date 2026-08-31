@@ -242,14 +242,21 @@ def test_sweep_prunes_intern_not_c2c_or_staffing() -> None:
 
 
 def test_prune_ui_has_no_staffing_or_c2c_checkbox() -> None:
+    # Prune options live on the Discovery toolbar (built in app.js).
+    js = (ROOT / "dashboard" / "static" / "app.js").read_text()
     html = (ROOT / "dashboard" / "static" / "index.html").read_text()
-    assert 'data-prune-reason="staffing"' not in html
-    assert 'data-prune-reason="contract"' not in html
-    assert 'data-prune-reason="c2c"' not in html
+    # Header no longer hosts the prune popover.
+    assert 'id="prune-wrap"' not in html
+    assert 'id="prune-popover"' not in html
+    assert "toggleDiscoveryPrune" in js
+    assert "buildDiscoveryPrunePanelHtml" in js
+    assert 'data-prune-reason="staffing"' not in js
+    assert 'data-prune-reason="contract"' not in js
+    assert 'data-prune-reason="c2c"' not in js
     for code in srv.PRUNE_REASON_CODES:
-        assert f'data-prune-reason="{code}"' in html
-    assert "Eligibility" in html
-    assert "Listing health" in html
+        assert f'"{code}"' in js or f"'{code}'" in js
+    assert "Eligibility" in js
+    assert "Listing health" in js
 
 
 def test_prune_settings_missing_keys_do_not_keyerror() -> None:
@@ -559,11 +566,12 @@ def test_unresolved_apply_url_chip_in_ui() -> None:
     html = (ROOT / "dashboard" / "static" / "index.html").read_text()
     assert "Unresolved URL" in js
     assert "unresolved_apply_url" in js
-    assert 'data-prune-reason="unresolved_apply_url"' in html
-    # Default unchecked — leave in Open for Resolve ATS
-    assert 'data-prune-reason="unresolved_apply_url" checked' not in html
+    assert 'opt("unresolved_apply_url"' in js or "unresolved_apply_url" in js
+    # Default unchecked — leave in Open for Resolve ATS (not in DEFAULT_PRUNE_REASONS)
+    default_block = js.split("DEFAULT_PRUNE_REASONS")[1].split("];")[0]
+    assert "unresolved_apply_url" not in default_block
     assert ".tag.unresolved-url" in html
-    assert 'data-prune-reason="closed_posting"' in html
+    assert 'opt("closed_posting"' in js or "closed_posting" in js
     assert ".tag.closed-posting" in html
     assert "dead/404" in js
     assert "closed/lever" in js

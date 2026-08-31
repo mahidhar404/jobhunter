@@ -35,6 +35,14 @@ def test_listing_relevance_title_only():
     assert is_relevant_listing("Software Engineer", "We build ML platforms.") is True
 
 
+def test_mle_keyword_does_not_match_teamleider():
+    """Short KW 'mle' must not fire inside Dutch 'teamleider' (Recruitee ASVZ)."""
+    assert not is_relevant("Meewerkend teamleider, Rotterdam")
+    assert not is_relevant("Teamleider intensief, Sliedrecht")
+    assert is_relevant("MLE - Machine Learning Engineer")
+    assert is_relevant("Senior MLE")
+
+
 def test_listing_relevance_description_head():
     jd = "Looking for a strong engineer. " + ("x" * 400) + " machine learning pipeline."
     assert is_relevant_listing("Software Engineer", jd) is True
@@ -282,6 +290,35 @@ def test_non_us_location_drop():
     assert is_clearly_non_us_location("Czech Republic - Prague")
     assert is_clearly_non_us_location("Middle East - Doha")
     assert is_clearly_non_us_location("Goiás, BRA")
+    # Dutch endonyms / Recruitee ASVZ-style boards (Nederland, not Netherlands).
+    assert is_clearly_non_us_location("Rotterdam, Zuid-Holland, Nederland")
+    assert is_clearly_non_us_location("Rotterdam, Nederland")
+    assert is_clearly_non_us_location("Nederland")
+    assert is_clearly_non_us_location("Gouda, Zuid-Holland, Nederland")
+    assert is_clearly_non_us_location("Rotterdam")
+    assert is_clearly_non_us_location("The Hague")
+    assert is_clearly_non_us_location("Den Haag")
+    assert is_clearly_non_us_location("Eindhoven")
+    # US city Holland, MI must stay (state abbrev veto).
+    assert not is_clearly_non_us_location("Holland, MI")
+    assert not is_clearly_non_us_location("Holland, MI, USA")
+    assert auto_delete_reason(
+        title="Data Engineer",
+        location="Rotterdam, Zuid-Holland, Nederland",
+        regions=["us"],
+    ) == "non_us_location"
+    # India-only region still excludes NL (not India).
+    assert auto_delete_reason(
+        title="Data Engineer",
+        location="Rotterdam, Nederland",
+        regions=["india"],
+    ) == "non_us_location"
+    # US+India enabled: NL still outside both → prune.
+    assert auto_delete_reason(
+        title="Data Engineer",
+        location="Rotterdam, Nederland",
+        regions=["us", "india"],
+    ) == "non_us_location"
     # Every clearly-India token must be non-US under a US-only gate, even
     # when it was added to the India-region vocabulary after NON_US.
     assert is_clearly_non_us_location("Bihar")

@@ -366,6 +366,20 @@ def login_browser_cmd(
         "--disable-sync",
         "--disable-infobars",
     ]
+    try:
+        from chrome_for_testing import CFT_QUIET_QUIT_ARGS
+
+        cmd.extend(CFT_QUIET_QUIT_ARGS)
+    except Exception:
+        cmd.extend(
+            [
+                "--disable-crash-reporter",
+                "--disable-breakpad",
+                "--disable-features=Crashpad",
+                "--hide-crash-restore-bubble",
+                "--disable-session-crashed-bubble",
+            ]
+        )
     if url:
         cmd.append(url)
     else:
@@ -434,11 +448,19 @@ def launch_cft_linkedin_resolve(
     assert any(a.startswith("--user-data-dir=") for a in cmd)
     assert any(a.startswith("--remote-debugging-port=") for a in cmd)
     # No `open -a` / AppleScript activate — Popen only.
+    env = os.environ.copy()
+    try:
+        from chrome_for_testing import cft_quiet_quit_env
+
+        env.update(cft_quiet_quit_env())
+    except Exception:
+        pass
     subprocess.Popen(
         cmd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
+        env=env,
     )
 
 
@@ -581,11 +603,19 @@ def launch_login_browser(
     assert "--headless" not in cmd and "--incognito" not in cmd
 
     try:
+        env = os.environ.copy()
+        try:
+            from chrome_for_testing import cft_quiet_quit_env
+
+            env.update(cft_quiet_quit_env())
+        except Exception:
+            pass
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
+            env=env,
         )
     except OSError as e:
         result["error"] = str(e)[:300]

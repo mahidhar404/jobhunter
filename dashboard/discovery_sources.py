@@ -85,6 +85,20 @@ ADZUNA_MISSING_KEYS_DETAIL = (
     "Missing Adzuna API keys (set ADZUNA_APP_ID/ADZUNA_APP_KEY or web_keys.json)"
 )
 
+# Soft-disabled India sources: public APIs are dead / gated (verified 2026-08).
+# Discovery skips them with a clear failed status instead of silent 0 forever.
+BROKEN_SOURCE_DETAIL: dict[str, str] = {
+    "hirist": (
+        "Broken: hirist.tech public search API returns 404 "
+        "(api.hirist.tech requires auth); no free replacement"
+    ),
+    "cutshort": (
+        "Broken: cutshort.io jobs API returns 401 (API key required); "
+        "no free public feed"
+    ),
+}
+BROKEN_SOURCE_IDS = frozenset(BROKEN_SOURCE_DETAIL)
+
 
 def adzuna_api_keys_present(*, web_keys_path: Path | None = None) -> bool:
     """True when Adzuna can run. Never returns secret values."""
@@ -114,3 +128,22 @@ def adzuna_source_health() -> dict[str, dict]:
         "fail_reason": None if ok else ADZUNA_MISSING_KEYS_DETAIL,
     }
     return {"adzuna_us": dict(row), "adzuna": dict(row)}
+
+
+def broken_source_health() -> dict[str, dict]:
+    """Static health for soft-disabled scrapers (no secrets)."""
+    return {
+        sid: {
+            "broken": True,
+            "fail_reason": detail,
+        }
+        for sid, detail in BROKEN_SOURCE_DETAIL.items()
+    }
+
+
+def discovery_source_health() -> dict[str, dict]:
+    """Merged per-source health hints for discovery status UI."""
+    out: dict[str, dict] = {}
+    out.update(adzuna_source_health())
+    out.update(broken_source_health())
+    return out

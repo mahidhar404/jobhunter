@@ -18,11 +18,21 @@ def test_challenge_detection() -> None:
     assert mod.looks_like_challenge_page(
         "<html><title>Just a moment...</title><body>cf-browser-verification</body></html>"
     )
+    assert mod.looks_like_challenge_page(
+        "<html><title>Access Denied</title><body>suspicious activity blocked</body></html>"
+    )
     assert not mod.looks_like_challenge_page(
         "<html><head><title>Software Engineer</title></head>"
         + ("<body><p>Role details here.</p>" * 20)
         + "</body></html>"
     )
+    if getattr(mod, "classify_page_content", None):
+        assert mod.classify_page_content(
+            "<html><title>Just a moment...</title><body>cf-browser-verification</body></html>"
+        ) == "challenge"
+        assert mod.classify_page_content(
+            "<html><title>Access Denied</title><body>We've detected unusual traffic.</body></html>"
+        ) == "blocked"
 
 
 def _run_with_fake_browser(html: str) -> str | None:

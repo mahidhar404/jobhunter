@@ -321,8 +321,8 @@
       "label_pattern": "preferred first name",
       "platform": "greenhouse",
       "reason": "UNFILLABLE_AFTER_2: live_empty_after_claimed_verified",
-      "seen": 5,
-      "updated_at": "2026-08-14T09:39:57Z"
+      "seen": 6,
+      "updated_at": "2026-08-26T19:04:37Z"
     },
     {
       "avoid_strategy": "refill",
@@ -330,8 +330,8 @@
       "label_pattern": "preferred first name",
       "platform": "gh",
       "reason": "UNFILLABLE_AFTER_2: live_empty_after_claimed_verified",
-      "seen": 12,
-      "updated_at": "2026-08-13T09:05:39Z"
+      "seen": 13,
+      "updated_at": "2026-08-26T19:04:39Z"
     },
     {
       "avoid_strategy": "retry_same_selector",
@@ -339,8 +339,8 @@
       "label_pattern": "school*",
       "platform": "gh",
       "reason": "UNFILLABLE_AFTER_2: gh_select_failed",
-      "seen": 12,
-      "updated_at": "2026-08-13T09:05:39Z"
+      "seen": 13,
+      "updated_at": "2026-08-26T19:04:39Z"
     },
     {
       "avoid_strategy": "refill_pass_1",

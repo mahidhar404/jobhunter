@@ -26,7 +26,16 @@ from india_scrape_common import (
     log,
     write_listings,
 )
-from known_job_urls import filter_out_known_listings, load_skip_urls_file  # noqa: E402
+from known_job_urls import (  # noqa: E402
+    filter_out_known_listings,
+    load_skip_urls_file,
+    url_is_known,
+)
+from incremental_scrape import (  # noqa: E402
+    DEFAULT_CONSECUTIVE_NO_NEW_STOP,
+    should_early_stop_no_new,
+    update_no_new_streak,
+)
 
 from scrape_ats import RELEVANT_KEYWORDS, clean_html_content  # noqa: E402
 
@@ -37,7 +46,21 @@ ATTRIBUTION = (
 )
 REQUEST_DELAY_S = 0.35
 PAGE_LIMIT = 100
-MAX_PAGES = 3
+MAX_PAGES = 2
+# Untagged latest feed is mostly non-ML. ``q=`` actually ranks relevant titles
+# (verified 2026-08: "AI Pipeline Engineer", "Lead Data Analyst").
+SEARCH_QUERIES = (
+    "machine learning",
+    "data scientist",
+    "data engineer",
+    "mlops",
+    "ai engineer",
+    "llm",
+    "analytics engineer",
+)
+# API returns latest-first via cursor; safe to stop after consecutive
+# pages whose raw URLs are all already known.
+CONSECUTIVE_NO_NEW_STOP = DEFAULT_CONSECUTIVE_NO_NEW_STOP
 
 
 def is_relevant(title: str) -> bool:
@@ -121,11 +144,21 @@ def normalize_jobs(rows: list) -> list[dict]:
     return out
 
 
-def fetch_pages() -> list[dict]:
+def _fetch_cursor_pages(
+    *,
+    q: str | None = None,
+    skip_keys: set[str] | None = None,
+    early_stop: bool = True,
+) -> list[dict]:
+    """One cursor walk (latest or ``q=`` search)."""
     rows: list[dict] = []
     cursor: str | None = None
+    known = skip_keys or set()
+    no_new_streak = 0
     for _ in range(MAX_PAGES):
         params: dict[str, str] = {"limit": str(PAGE_LIMIT)}
+        if q:
+            params["q"] = q
         if cursor:
             params["cursor"] = cursor
         url = f"{API_URL}?{urlencode(params)}"
@@ -133,7 +166,27 @@ def fetch_pages() -> list[dict]:
         if not isinstance(data, dict):
             break
         batch = data.get("jobs") or []
-        if isinstance(batch, list):
+        if not isinstance(batch, list):
+            batch = []
+        if early_stop and known and batch:
+            page_fresh = False
+            for job in batch:
+                if not isinstance(job, dict):
+                    continue
+                link = job.get("applicationLink") or job.get("guid")
+                if link and not url_is_known(link, known):
+                    page_fresh = True
+                    break
+            no_new_streak = update_no_new_streak(no_new_streak, page_had_fresh=page_fresh)
+            rows.extend(batch)
+            if should_early_stop_no_new(no_new_streak, threshold=CONSECUTIVE_NO_NEW_STOP):
+                label = f"q={q!r}" if q else "latest"
+                log(
+                    f"  {SITE}: early-stop ({label}) after {no_new_streak} consecutive "
+                    "pages with no new URLs"
+                )
+                break
+        else:
             rows.extend(batch)
         cursor = data.get("nextCursor")
         if not cursor or not batch:
@@ -141,10 +194,28 @@ def fetch_pages() -> list[dict]:
     return rows
 
 
-def scrape() -> list[dict]:
+def fetch_pages(*, skip_keys: set[str] | None = None) -> list[dict]:
+    """Latest pages plus targeted ``q=`` searches, then union.
+
+    Untagged latest is newest-first — early-stop on consecutive all-known
+    pages is safe. ``q=`` walks are relevance-ranked (verified 2026-08), so
+    we still drop known URLs mid-walk but **never** early-stop those walks.
+    """
+    rows: list[dict] = []
+    rows.extend(_fetch_cursor_pages(skip_keys=skip_keys, early_stop=True))
+    for q in SEARCH_QUERIES:
+        rows.extend(_fetch_cursor_pages(q=q, skip_keys=skip_keys, early_stop=False))
+    return rows
+
+
+def scrape(*, skip_keys: set[str] | None = None) -> list[dict]:
     log(f"  {ATTRIBUTION}")
-    raw = fetch_pages()
+    raw = fetch_pages(skip_keys=skip_keys)
     jobs = dedup_by_url(normalize_jobs(raw))
+    if skip_keys:
+        jobs, skipped = filter_out_known_listings(jobs, skip_keys)
+        if skipped:
+            log(f"  skipped {skipped} already-known URL(s) mid-scrape")
     log(f"  got {len(jobs)} relevant results from {SITE}/api")
     return jobs
 
@@ -166,7 +237,7 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape()
+    listings = scrape(skip_keys=skip_keys)
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

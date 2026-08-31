@@ -22,7 +22,11 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from india_scrape_common import ROOT, dedup_by_url, log, write_listings
-from known_job_urls import filter_out_known_listings, load_skip_urls_file  # noqa: E402
+from known_job_urls import (  # noqa: E402
+    filter_out_known_listings,
+    listing_is_known,
+    load_skip_urls_file,
+)
 
 from scrape_ats import RELEVANT_KEYWORDS, clean_html_content  # noqa: E402
 
@@ -225,7 +229,15 @@ PARSERS = {
 }
 
 
-def scrape() -> list[dict]:
+def scrape(*, skip_keys: set[str] | None = None) -> list[dict]:
+    """Fetch each RSS feed once; drop known URLs while parsing.
+
+    Feeds are single-shot XML (no pagination). Early-stop across feeds is
+    unsafe (independent sources). Within a feed, items are usually newest
+    first but we still keep every relevant unknown — CPU cost is tiny vs
+    the network fetch already paid.
+    """
+    known = skip_keys or set()
     all_jobs: list[dict] = []
     for feed_id, url, label in FEEDS:
         root = fetch_rss(url)
@@ -235,8 +247,17 @@ def scrape() -> list[dict]:
         if not parser:
             continue
         jobs = parser(root)
-        log(f"  got {len(jobs)} relevant results from rss:{label}")
-        all_jobs.extend(jobs)
+        if known:
+            fresh = [j for j in jobs if not listing_is_known(j, known)]
+            skipped_here = len(jobs) - len(fresh)
+            log(
+                f"  got {len(jobs)} relevant from rss:{label}"
+                f" ({len(fresh)} new, {skipped_here} known)"
+            )
+            all_jobs.extend(fresh)
+        else:
+            log(f"  got {len(jobs)} relevant results from rss:{label}")
+            all_jobs.extend(jobs)
     all_jobs = dedup_by_url(all_jobs)
     log(f"  got {len(all_jobs)} relevant results from rss-feeds/all")
     return all_jobs
@@ -259,7 +280,7 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape()
+    listings = scrape(skip_keys=skip_keys)
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

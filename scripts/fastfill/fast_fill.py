@@ -9126,20 +9126,44 @@ def kill_excess_chrome_mains(*, keep: int = 0) -> list[int]:
 
     Prefer ``kill_orphan_chrome_mains`` before headed launch — this raw killer
     does not know about hold/CAPTCHA review windows.
+
+    Uses SIGTERM + wait, then SIGKILL only for stragglers (avoids macOS
+    "quit unexpectedly" when possible).
     """
     import signal
     import time as _time
 
     mains = count_chrome_for_testing_mains()
+    targets = mains[keep:]
+    if not targets:
+        return []
     killed: list[int] = []
-    for pid in mains[keep:]:
+    for pid in targets:
         try:
             os.kill(pid, signal.SIGTERM)
             killed.append(pid)
         except OSError:
             continue
-    if killed:
-        _time.sleep(0.8)
+    if not killed:
+        return []
+    deadline = _time.time() + 5.0
+    alive = list(killed)
+    while alive and _time.time() < deadline:
+        still: list[int] = []
+        for pid in alive:
+            try:
+                os.kill(pid, 0)
+                still.append(pid)
+            except OSError:
+                continue
+        alive = still
+        if alive:
+            _time.sleep(0.15)
+    for pid in alive:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            continue
     return killed
 
 

@@ -35,6 +35,24 @@ class PostingKeyTests(unittest.TestCase):
                 "apply.workable.com:d05ac95488",
             "https://ats.rippling.com/loop/jobs/777e83a1-a6c1-4af0-8a89-554146d9f3ca":
                 "ats.rippling.com:777e83a1-a6c1-4af0-8a89-554146d9f3ca",
+            "https://www.adzuna.com/land/ad/5860462080?se=abc":
+                "adzuna.com:5860462080",
+            "https://www.adzuna.com/details/5860462080?utm_medium=api":
+                "adzuna.com:5860462080",
+            "https://www.adzuna.in/details/99":
+                "adzuna.in:99",
+            "https://www.linkedin.com/jobs/view/1234567890":
+                "linkedin.com:1234567890",
+            "https://www.linkedin.com/jobs/view/ml-engineer-at-acme-1234567890":
+                "linkedin.com:1234567890",
+            "https://www.indeed.com/viewjob?jk=abcdef1234567890":
+                "indeed:abcdef1234567890",
+            "https://builtin.com/job/ml-engineer/424242":
+                "builtin.com:424242",
+            "https://remoteok.com/remote-jobs/7":
+                "remoteok.com:7",
+            "https://remotive.com/remote-jobs/view/8/role":
+                "remotive.com:8",
         }
         for url, expected in cases.items():
             with self.subTest(url=url):

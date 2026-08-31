@@ -31,7 +31,11 @@ from india_scrape_common import (
     log,
     write_listings,
 )
-from known_job_urls import filter_out_known_listings, load_skip_urls_file  # noqa: E402
+from known_job_urls import (  # noqa: E402
+    filter_out_known_listings,
+    listing_is_known,
+    load_skip_urls_file,
+)
 
 from scrape_ats import RELEVANT_KEYWORDS, clean_html_content  # noqa: E402
 
@@ -74,8 +78,9 @@ def _parse_date(raw: str | None) -> str | None:
     return m.group(1) if m else None
 
 
-def normalize_jobs(rows: list) -> list[dict]:
+def normalize_jobs(rows: list, *, skip_keys: set[str] | None = None) -> list[dict]:
     out: list[dict] = []
+    known = skip_keys or set()
     for job in rows:
         if not isinstance(job, dict) or not job.get("id"):
             continue
@@ -94,7 +99,7 @@ def normalize_jobs(rows: list) -> list[dict]:
             job_type = (job_type_raw[0] or "fulltime").lower().replace("-", "")
         else:
             job_type = str(job_type_raw or "fulltime").lower().replace("-", "")
-        out.append({
+        row = {
             "title": title,
             "company": company,
             "site": SITE,
@@ -105,7 +110,10 @@ def normalize_jobs(rows: list) -> list[dict]:
             "job_type": job_type,
             "location": job.get("jobGeo"),
             "search_term": f"us:{SITE}",
-        })
+        }
+        if known and listing_is_known(row, known):
+            continue
+        out.append(row)
     return out
 
 
@@ -120,11 +128,11 @@ def _rows_from_payload(data, *, log_notice: bool = False) -> list:
     return rows if isinstance(rows, list) else []
 
 
-def scrape() -> list[dict]:
+def scrape(*, skip_keys: set[str] | None = None) -> list[dict]:
     raw: list = []
     for i, (_url, data) in enumerate(fetch_json_many(query_urls())):
         raw.extend(_rows_from_payload(data, log_notice=(i == 0)))
-    jobs = dedup_by_url(normalize_jobs(raw))
+    jobs = dedup_by_url(normalize_jobs(raw, skip_keys=skip_keys))
     log(f"  got {len(jobs)} relevant results from {SITE}/api")
     return jobs
 
@@ -146,7 +154,7 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape()
+    listings = scrape(skip_keys=skip_keys)
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

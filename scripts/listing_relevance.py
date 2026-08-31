@@ -85,14 +85,32 @@ _CONTEXT_GATED_TITLE_RES: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = 
 )
 
 
+# Short alpha tokens ("mle", "etl", "nlp") must not match inside unrelated
+# words ("teamleider" contains "mle"). Longer phrases stay substring matches.
+_SHORT_KW_MAX = 3
+_SHORT_KW_RE_CACHE: dict[str, re.Pattern[str]] = {}
+
+
+def _keyword_present(text: str, kw: str) -> bool:
+    if not kw:
+        return False
+    if len(kw) <= _SHORT_KW_MAX and kw.isalnum():
+        pat = _SHORT_KW_RE_CACHE.get(kw)
+        if pat is None:
+            pat = re.compile(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", re.I)
+            _SHORT_KW_RE_CACHE[kw] = pat
+        return bool(pat.search(text))
+    return kw in text
+
+
 def _keyword_hit(text: str, keywords: list[str]) -> bool:
     t = str(text or "").lower()
-    return any(kw in t for kw in keywords)
+    return any(_keyword_present(t, kw) for kw in keywords)
 
 
 def _matched_keywords(text: str, keywords: list[str]) -> list[str]:
     t = str(text or "").lower()
-    hits = [kw for kw in keywords if kw in t]
+    hits = [kw for kw in keywords if _keyword_present(t, kw)]
     # Prefer longer / more specific tags first.
     return sorted(dict.fromkeys(hits), key=len, reverse=True)
 

@@ -102,7 +102,11 @@ NON_US_LOCATION_RE = re.compile(
     r"india|japan|china|singapore|philippines|germany|france|poland|"
     r"mexico|brazil|australia|vietnam|indonesia|malaysia|thailand|"
     r"canada|united\s+kingdom|\buk\b|england|scotland|ireland|wales|"
-    r"netherlands|spain|italy|sweden|norway|denmark|switzerland|belgium|"
+    # "Nederland" / "Holland" = Dutch endonyms (Recruitee ASVZ etc.).
+    # "Holland, MI" still keeps via US state abbreviation veto.
+    r"netherlands|nederland|holland|"
+    r"zuid[\s\-]?holland|noord[\s\-]?holland|noord[\s\-]?brabant|"
+    r"spain|italy|sweden|norway|denmark|switzerland|belgium|"
     r"portugal|austria|finland|israel|south\s+korea|\bkorea\b|taiwan|"
     r"hong\s+kong|dubai|u\.?a\.?e\.?|united\s+arab\s+emirates|"
     r"new\s+zealand|argentina|colombia|chile|peru|ecuador|bolivia|"
@@ -138,6 +142,9 @@ NON_US_LOCATION_RE = re.compile(
     r"kitchener|kitchener-waterloo|mississauga|winnipeg|halifax|"
     r"london|paris|munich|berlin|amsterdam|dublin|zurich|geneva|"
     r"stockholm|copenhagen|oslo|helsinki|lisbon|madrid|barcelona|"
+    r"rotterdam|eindhoven|utrecht|den\s+haag|the\s+hague|groningen|"
+    r"tilburg|breda|nijmegen|enschede|haarlem|arnhem|maastricht|"
+    r"leiden|dordrecht|zwolle|gouda|delft|hilversum|"
     r"rome|milan|prague|budapest|vienna|brussels|warsaw|krakow|"
     r"bucharest|sofia|belgrade|bratislava|vilnius|tallinn|riga|"
     r"edinburgh|glasgow|"
@@ -857,7 +864,7 @@ CITIZENSHIP_OR_GC_REQUIREMENT_RE = re.compile(
     r"\bgc\s*(?:and|&|/)\s*usc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|"
     r"\busc\s*/\s*gc\b(?!\s+(?:is\s+)?preferred)|"
     r"\bgc\s*/\s*usc\b(?!\s+(?:is\s+)?preferred)|"
-    r"\bvisa\s*:\s*usc\b(?!\s+(?:and\s+gc\s+)?(?:is\s+)?preferred)"
+    r"\bvisa\s*:\s*usc(?:\s*(?:and|&|/)\s*gc(?:\s+only)?)\b(?!\s+(?:is\s+)?preferred)|\bvisa\s*:\s*usc\b(?!\s+(?:and\s+gc\s+)?(?:is\s+)?preferred)"
     r")",
     re.I,
 )

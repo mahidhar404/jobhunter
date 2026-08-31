@@ -184,4 +184,26 @@ function usPersonChipCount(html) {
   assert.doesNotMatch(row, /deleted-reason"[^>]*>Clearance/);
 }
 
+// Incomplete JD sidebar chip matches filter stamp
+{
+  const incomplete = ctx.renderJobRow({
+    id: "fixture-incomplete-jd",
+    title: "Dummy Role",
+    company: "Fixture Co",
+    status: "discovered",
+    jd_incomplete: true,
+  });
+  assert.match(incomplete, /class="tag incomplete-jd"/);
+  assert.match(incomplete, />Incomplete JD</);
+  const complete = ctx.renderJobRow({
+    id: "fixture-complete-jd",
+    title: "Dummy Role",
+    company: "Fixture Co",
+    status: "discovered",
+    jd_incomplete: false,
+    has_description: true,
+  });
+  assert.doesNotMatch(complete, /incomplete-jd/);
+}
+
 console.log("OK test_list_tag_dedupe");

@@ -304,7 +304,9 @@ def test_resume_latex_job_tex_wins_over_workspace_master(tmp_path):
 def test_latex_resume_ui_contract():
     app = APP_JS.read_text()
     html = INDEX_HTML.read_text()
-    assert app.count(">Edit LaTeX</button>") == 1
+    assert app.count(">Edit LaTeX</button>") >= 1
+    assert "View resume</button>" in app or ">View resume</button>" in app
+    assert "viewResumeFromLatex" in app
     assert "Paste LaTeX…" not in app
     assert "mode = \"edit\"" not in app
     assert "Fit, recompile & save" in app

@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="OmniDex">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <title>OmniDex</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -305,15 +311,19 @@
   .mission-center {
     align-self: stretch;
     justify-self: center;
-    width: min(50vw, 760px);
+    width: min(56vw, 860px);
     min-width: 0;
     padding: 4px 0;
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
   }
   .mission-stats {
     display: flex;
     align-items: stretch;
     gap: 6px;
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     padding: 0;
     box-sizing: border-box;
   }
@@ -346,6 +356,40 @@
   .mstat.ready .n { color: var(--green); }
   .mstat.progress .n { color: var(--orange); }
   .mstat.open .n { color: var(--blue); }
+  .mstat.discovery .n { color: var(--blue); }
+  .mstat.discovery.running {
+    border-color: var(--green-edge);
+    background: var(--green-dim);
+    animation: discovery-chip-breathe 2.4s ease-in-out infinite;
+  }
+  .mstat.discovery.running .n,
+  .mstat.discovery.running .l { color: var(--green); }
+  .mstat.discovery.running.active {
+    border-color: var(--green);
+    box-shadow: 0 0 0 1px var(--green-dim);
+  }
+  .mstat.discovery.incomplete {
+    border-color: var(--red-edge);
+    background: var(--red-dim);
+  }
+  .mstat.discovery.incomplete .n,
+  .mstat.discovery.incomplete .l { color: var(--red); }
+  .mstat.discovery.incomplete.active {
+    border-color: var(--red);
+    box-shadow: 0 0 0 1px var(--red-dim);
+  }
+  @keyframes discovery-chip-breathe {
+    0%, 100% {
+      box-shadow: 0 0 0 0 transparent;
+      background: var(--green-dim);
+      border-color: var(--green-edge);
+    }
+    50% {
+      box-shadow: 0 0 14px 2px #3dbf8a55;
+      background: #3dbf8a30;
+      border-color: var(--green);
+    }
+  }
   .mstat.skipped .n { color: var(--text-mute); }
   .mstat[data-queue="applied"] .n { color: var(--green); }
   .ops-body {
@@ -847,7 +891,8 @@
     text-transform: none;
     letter-spacing: 0.02em;
   }
-  .tag.unresolved-url {
+  .tag.unresolved-url,
+  .tag.incomplete-jd {
     color: var(--orange);
     border-color: var(--orange-edge);
     background: var(--orange-dim);
@@ -1237,7 +1282,25 @@
     text-transform: none;
     letter-spacing: 0;
   }
+  .id-meta .resolve-apply-btn.attention,
+  .act.resolve-apply-act.attention,
+  .act.fetch-jd-act.attention {
+    color: var(--orange);
+    border-color: var(--orange-edge);
+  }
+  .act.resolve-apply-act.attention:hover:not(:disabled),
+  .act.fetch-jd-act.attention:hover:not(:disabled) {
+    background: var(--orange-dim);
+    border-color: var(--orange);
+    color: var(--orange);
+  }
+  .act.resolve-apply-act.busy:disabled,
+  .act.fetch-jd-act.busy:disabled {
+    opacity: 0.65;
+    cursor: wait;
+  }
   .id-meta .resolve-apply-btn:hover { color: #5aadff; }
+  .id-meta .resolve-apply-btn.attention:hover { color: #ffb347; }
   .id-meta .resolve-apply-btn:disabled {
     opacity: 0.65;
     cursor: wait;
@@ -1940,6 +2003,43 @@
     font-family: var(--mono);
   }
   .resume-hide:hover { background: #1a355050; }
+  .resume-edit-latex {
+    border-color: var(--orange-edge);
+    color: var(--orange);
+  }
+  .resume-edit-latex:hover { background: #5a381830; }
+  .resume-view-pdf {
+    border-color: var(--green-edge);
+    color: var(--green);
+  }
+  .resume-view-pdf:hover { background: #1a403030; }
+  .resume-pdf-canvas-wrap {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    background: #0a0a0a;
+    padding: 8px 0 12px;
+    box-sizing: border-box;
+  }
+  .resume-pdf-page {
+    display: block;
+    width: 100%;
+    height: auto;
+    margin: 0 auto 10px;
+    background: #fff;
+    box-shadow: 0 2px 12px #0008;
+  }
+  .resume-pdf-loading,
+  .resume-pdf-error {
+    padding: 24px 16px;
+    text-align: center;
+    color: var(--text-dim);
+    font-size: 12px;
+    font-family: var(--mono);
+  }
+  .resume-pdf-error { color: var(--orange); }
   .resume-latex-panel {
     margin-top: 8px;
     border: 1px solid var(--blue-edge);
@@ -2336,7 +2436,7 @@
   .header-icon-btn svg { width: 17px; height: 17px; display: block; }
   .header-icon-btn .icon-glyph { font-size: 20px; line-height: 1; }
 
-  .test-mode-wrap, .discover-wrap, .add-job-wrap, .prune-wrap {
+  .test-mode-wrap, .add-job-wrap {
     position: relative; display: flex; align-items: center; gap: 3px;
   }
   .test-mode-toggle {
@@ -2384,7 +2484,7 @@
   }
   #cron-label.cron-on, #partyrock-label.pr-on { color: var(--green); font-weight: 600; }
   #cron-label.cron-off, #partyrock-label.pr-off { color: var(--red); font-weight: 600; }
-  .test-mode-popover, .discover-popover, .add-job-popover, .prune-popover {
+  .test-mode-popover, .discover-popover, .add-job-popover {
     display: none; position: absolute; top: calc(100% + 6px); right: 0;
     z-index: 50; padding: 10px; border: 1px solid var(--border);
     background: var(--bg-elev); box-shadow: 0 12px 32px #000a;
@@ -2397,7 +2497,7 @@
   .test-mode-popover,
   .discover-popover,
   .add-job-popover,
-  .prune-popover,
+  .dp-prune-panel,
   .brand-popover,
   .export-popover,
   .toast,
@@ -2405,41 +2505,20 @@
     border-radius: var(--radius-md);
   }
   /* Hit bridge on the wrap (not popover) so overflow:auto can't clip it */
-  .test-mode-wrap::after, .discover-wrap::after, .add-job-wrap::after, .prune-wrap::after {
+  .test-mode-wrap::after, .add-job-wrap::after {
     content: ""; display: none; position: absolute; left: 0; right: 0;
     top: 100%; height: 6px; z-index: 49;
   }
   .test-mode-wrap:hover::after, .test-mode-wrap:focus-within::after,
-  .discover-wrap:hover::after, .discover-wrap:focus-within::after, .discover-wrap.open::after,
-  .add-job-wrap:hover::after, .add-job-wrap:focus-within::after, .add-job-wrap.open::after,
-  .prune-wrap:hover::after, .prune-wrap:focus-within::after, .prune-wrap.open::after {
+  .add-job-wrap:hover::after, .add-job-wrap:focus-within::after, .add-job-wrap.open::after {
     display: block;
   }
   .test-mode-wrap:hover .test-mode-popover,
   .test-mode-wrap:focus-within .test-mode-popover { display: block; width: 260px; }
-  .discover-wrap:hover .discover-popover, .discover-wrap:focus-within .discover-popover,
-  .discover-wrap.open .discover-popover {
-    display: block; width: 400px; max-width: min(420px, calc(100vw - 16px));
-    max-height: 520px; overflow: auto;
-  }
   .add-job-wrap:hover .add-job-popover,
   .add-job-wrap:focus-within .add-job-popover,
   .add-job-wrap.open .add-job-popover { display: block; width: 320px; }
-  .prune-wrap:hover .prune-popover,
-  .prune-wrap:focus-within .prune-popover,
-  .prune-wrap.open .prune-popover {
-    display: flex; flex-direction: column; gap: 0;
-    width: 300px; max-width: min(320px, calc(100vw - 16px));
-    padding: 12px;
-  }
-  /* Hide trash tooltip while the prune panel is open — it collided with the title. */
-  .prune-wrap:hover #trash-btn::after,
-  .prune-wrap:focus-within #trash-btn::after,
-  .prune-wrap.open #trash-btn::after {
-    opacity: 0 !important;
-    visibility: hidden !important;
-  }
-  .prune-popover .pop-title {
+  .dp-prune-panel .pop-title {
     font-weight: 600; font-size: 12px; margin: 0; letter-spacing: 0.03em;
   }
   .prune-desc {
@@ -2507,7 +2586,7 @@
     flex-shrink: 0; padding: 7px 12px !important; font-size: 10px;
     height: auto; width: auto; min-width: 0; min-height: 0;
   }
-  .test-mode-popover .pop-title, .discover-popover .pop-title {
+  .test-mode-popover .pop-title, .discover-popover .pop-title, .discover-controls-panel .pop-title {
     font-weight: 600; font-size: 11px; margin-bottom: 8px; letter-spacing: 0.04em;
   }
   .discover-cron, .discover-cron-block {
@@ -2567,24 +2646,28 @@
     border-radius: var(--radius-sm);
   }
   .discover-src-opt .src-abort:hover { background: var(--red-dim); }
-  .discover-popover .pop-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); flex-wrap: wrap; align-items: center; }
-  .discover-popover .discover-start-btn {
+  .discover-popover .pop-actions, .discover-controls-panel .pop-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); flex-wrap: wrap; align-items: center; }
+  .discover-popover .discover-start-btn, .discover-controls-panel .discover-start-btn {
     border-color: var(--cyan); color: #061018; background: var(--cyan); font-weight: 600;
   }
-  .discover-popover .discover-start-btn:hover { filter: brightness(1.08); }
-  .discover-popover .resolve-links-btn {
+  .discover-popover .discover-start-btn:hover,
+  .discover-controls-panel .discover-start-btn:hover { filter: brightness(1.08); }
+  .discover-popover .resolve-links-btn, .discover-controls-panel .resolve-links-btn {
     border-color: var(--blue-edge); color: var(--blue); background: var(--blue-dim);
   }
-  .discover-popover .resolve-links-btn.running {
+  .discover-popover .resolve-links-btn.running,
+  .discover-controls-panel .resolve-links-btn.running {
     border-color: var(--orange-edge); color: var(--orange); background: var(--orange-dim);
   }
-  .discover-popover .cleanup-btn {
+  .discover-popover .cleanup-btn, .discover-controls-panel .cleanup-btn {
     border-color: var(--green-edge); color: var(--green); background: var(--green-dim);
   }
-  .discover-popover .cleanup-btn.running {
+  .discover-popover .cleanup-btn.running,
+  .discover-controls-panel .cleanup-btn.running {
     border-color: var(--orange-edge); color: var(--orange); background: var(--orange-dim);
   }
-  .discover-popover .cleanup-btn.queued {
+  .discover-popover .cleanup-btn.queued,
+  .discover-controls-panel .cleanup-btn.queued {
     border-color: var(--blue-edge); color: var(--blue); background: var(--blue-dim);
   }
   .discover-ats-mode .ats-mode-toggle {
@@ -2602,8 +2685,8 @@
   }
   .discover-ats-mode .ats-mode-btn:not(.active):hover { background: var(--surface-2); color: var(--text); }
   .discover-ats-mode .ats-mode-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-  .discover-popover .resolve-links-feedback { flex: 1 1 100%; min-height: 15px; color: var(--green); font-size: 10px; }
-  .discover-popover .pop-empty { color: var(--text-dim); font-size: 11px; padding: 8px 0; }
+  .discover-popover .resolve-links-feedback, .discover-controls-panel .resolve-links-feedback { flex: 1 1 100%; min-height: 15px; color: var(--green); font-size: 10px; }
+  .discover-popover .pop-empty, .discover-controls-panel .pop-empty { color: var(--text-dim); font-size: 11px; padding: 8px 0; }
   .partyrock-opt {
     display: flex; align-items: center; gap: 8px; font-size: 11px;
     cursor: pointer; user-select: none; padding: 4px 0;
@@ -2623,39 +2706,10 @@
   .cron-pop-actions button.primary, .btn-row button.primary, button.primary {
     border-color: var(--blue-edge); color: var(--blue); background: var(--blue-dim);
   }
-  #discover-btn {
-    color: var(--blue); border: none; background: var(--blue-dim);
-  }
-  #discover-btn:hover {
-    color: var(--blue); border-color: transparent; background: var(--blue-mid);
-  }
-  #discover-btn.running {
-    color: var(--orange); border-color: transparent; background: var(--orange-dim); cursor: pointer;
-  }
-  #discover-btn.running:hover {
-    color: var(--orange); border-color: transparent; background: var(--orange-dim);
-  }
-  #discover-btn { overflow: visible; }
-  #discover-btn .radar-idle,
-  #discover-btn .radar-sweeping {
-    width: 17px;
-    height: 17px;
-    display: block;
-    overflow: visible;
-  }
-  #discover-btn .radar-sweeping .radar-sweep-arm {
-    transform-box: view-box;
-    transform-origin: center;
-    animation: radar-sweep 1.4s linear infinite;
-  }
-  @keyframes radar-sweep {
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
-  }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .discover-popover .pop-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
-  .discover-popover .pop-phase { color: var(--text-dim); font-size: 10px; text-align: right; flex: 1 1 12em; }
-  .discover-popover .pop-hint, .discover-popover .discover-last-run { overflow-wrap: anywhere; }
+  .discover-popover .pop-head, .discover-controls-panel .pop-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+  .discover-popover .pop-phase, .discover-controls-panel .pop-phase { color: var(--text-dim); font-size: 10px; text-align: right; flex: 1 1 12em; }
+  .discover-popover .pop-hint, .discover-popover .discover-last-run, .discover-controls-panel .pop-hint, .discover-controls-panel .discover-last-run { overflow-wrap: anywhere; }
   .discover-region-block .region-toggle { font-size: 12px; color: var(--text); cursor: pointer; user-select: none; }
   .discover-src-opt.src-forced-off { opacity: 0.45; }
   .discover-src-opt .src-tag {
@@ -2762,6 +2816,80 @@
     border: 1px solid var(--orange-edge);
     background: var(--orange-dim);
   }
+
+  #ops-body.hidden-view { display: none !important; }
+  #view-discovery {
+    display: none;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+    background: #000;
+    border-top: 1px solid var(--border);
+    position: relative;
+  }
+  #view-discovery.active { display: flex; }
+  #discovery-pipeline-root {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .dp-run-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .dp-run-actions .dp-run-phase {
+    font-size: 10px;
+    color: var(--text-dim);
+    max-width: 14em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dp-settings-wrap, .dp-prune-wrap { position: relative; }
+  .dp-settings-panel, .dp-prune-panel {
+    display: none;
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 30;
+    width: min(360px, calc(100vw - 24px));
+    max-height: min(70vh, 520px);
+    overflow: auto;
+    padding: 12px 14px 14px;
+    background: var(--panel, #0a0a0a);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: 0 12px 40px #000a;
+  }
+  .dp-prune-panel {
+    display: none;
+    flex-direction: column;
+    gap: 0;
+    width: min(300px, calc(100vw - 24px));
+  }
+  .dp-settings-wrap.open .dp-settings-panel { display: block; }
+  .dp-prune-wrap.open .dp-prune-panel { display: flex; }
+  .discover-controls-panel .pop-hint { font-size: 10px; }
+  .discover-controls-panel .discover-src-opt {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+  .discover-controls-panel .discover-src-opt .src-count,
+  .discover-controls-panel .discover-src-opt .src-status,
+  .discover-controls-panel .discover-src-opt .src-abort,
+  .discover-controls-panel .discover-src-opt .src-days {
+    display: none;
+  }
+  .discover-popover-slim {
+    padding: 12px 14px;
+    max-width: 280px;
+  }
+  .discover-popover-slim .pop-title { margin-bottom: 6px; }
+  .discover-popover-slim .pop-hint { margin-bottom: 10px; color: var(--text-dim); font-size: 11px; line-height: 1.35; }
+  .discover-popover-slim .pop-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 
   .evidence {
     white-space: pre-wrap;
@@ -3022,6 +3150,40 @@
   .tiny-edit:hover, .tiny-edit:focus-visible {
     color: var(--cyan); border-color: var(--cyan); background: var(--cyan-dim);
   }
+  .notes-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 2px 7px; font-size: 10px; font-weight: 600; line-height: 1.3;
+    border-radius: var(--radius-sm); cursor: pointer;
+    border: 1px solid var(--border); background: transparent;
+    color: var(--text-mute);
+  }
+  .notes-btn.notes-empty {
+    color: var(--text-mute); border-color: var(--border); opacity: 0.72;
+  }
+  .notes-btn.has-notes {
+    color: var(--green); border-color: var(--green-edge); background: var(--green-dim);
+    opacity: 1;
+  }
+  .notes-btn:hover, .notes-btn:focus-visible {
+    filter: brightness(1.08);
+  }
+  .tracking-table .cell-notes { width: 58px; white-space: nowrap; }
+  .tracking-table .cell-email {
+    max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .applied-notes-modal { width: min(440px, 100%); }
+  .applied-notes-label {
+    display: block; font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em;
+    color: var(--text-dim); margin-bottom: 6px;
+  }
+  .applied-notes-input {
+    box-sizing: border-box; width: 100%; min-height: 120px; margin-bottom: 12px;
+    padding: 8px 9px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--bg); color: var(--text); font: 12px var(--mono); resize: vertical;
+  }
+  .applied-notes-input:focus {
+    outline: none; border-color: var(--cyan);
+  }
   .applied-edit-row td { background: var(--bg-elev); padding: 12px 14px; }
   .applied-edit-form {
     display: grid; grid-template-columns: repeat(3, minmax(150px, 1fr)); gap: 9px 12px;
@@ -3125,6 +3287,7 @@
       -webkit-overflow-scrolling: touch;
       scrollbar-width: none;
       border-top: 1px solid var(--border);
+      flex-wrap: wrap;
     }
     .mission-center::-webkit-scrollbar { display: none; }
     .mission-stats {
@@ -3301,9 +3464,7 @@
       display: flex;
     }
     .header-actions-cluster > .test-mode-wrap,
-    .header-actions-cluster > .add-job-wrap,
-    .header-actions-cluster > .discover-wrap,
-    .header-actions-cluster > .prune-wrap {
+    .header-actions-cluster > .add-job-wrap {
       display: flex;
       flex-direction: column;
       align-items: stretch;
@@ -3390,15 +3551,9 @@
     /* Nested panels = near-full bottom sheets (above ⋯ cluster + backdrop). */
     .header-actions.mobile-actions-open .test-mode-wrap:hover .test-mode-popover,
     .header-actions.mobile-actions-open .test-mode-wrap:focus-within .test-mode-popover,
-    .header-actions.mobile-actions-open .discover-wrap:hover .discover-popover,
-    .header-actions.mobile-actions-open .discover-wrap:focus-within .discover-popover,
-    .header-actions.mobile-actions-open .discover-wrap.open .discover-popover,
     .header-actions.mobile-actions-open .add-job-wrap:hover .add-job-popover,
     .header-actions.mobile-actions-open .add-job-wrap:focus-within .add-job-popover,
-    .header-actions.mobile-actions-open .add-job-wrap.open .add-job-popover,
-    .header-actions.mobile-actions-open .prune-wrap:hover .prune-popover,
-    .header-actions.mobile-actions-open .prune-wrap:focus-within .prune-popover,
-    .header-actions.mobile-actions-open .prune-wrap.open .prune-popover {
+    .header-actions.mobile-actions-open .add-job-wrap.open .add-job-popover {
       position: fixed;
       left: 0;
       right: 0;
@@ -3440,7 +3595,37 @@
     .cron-toggle {
       min-height: 36px;
     }
-    .discover-popover .pop-actions button,
+    body.view-discovery #view-discovery.active {
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+    body.view-discovery #status-bar {
+      display: none;
+    }
+    body.view-discovery .dp-prune-wrap.open .dp-prune-panel {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      top: auto;
+      width: 100% !important;
+      max-width: none;
+      max-height: min(90dvh, calc(100dvh - 48px - env(safe-area-inset-top, 0px)));
+      padding: 14px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+      overflow-x: hidden;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
+      z-index: 120;
+      box-sizing: border-box;
+      border-radius: 16px 16px 0 0;
+      border-left: none;
+      border-right: none;
+      border-bottom: none;
+      box-shadow: 0 -16px 48px #000d;
+    }
+    .discover-popover .pop-actions, .discover-controls-panel .pop-actions button,
     .discover-popover .ats-mode-btn,
     .discover-src-opt .src-abort {
       min-height: 36px;
@@ -3865,6 +4050,12 @@
       height: auto;
       min-height: 0;
       max-height: none;
+      overflow: hidden;
+    }
+    .resume-panel.resume-sheet .resume-pdf-canvas-wrap {
+      height: 100%;
+      max-height: none;
+      padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
     }
     .resume-panel.resume-sheet .resume-preview-frame {
       width: 100%;
@@ -4100,11 +4291,35 @@
         <span class="icon-glyph" aria-hidden="true">×</span>
         <span>Quit dashboard</span>
       </button>
+      <a id="pipeline-demo-link" class="brand-menu-btn" role="menuitem"
+        href="/pipeline-demo" target="_blank" rel="noopener"
+        style="text-decoration:none;color:inherit"
+        title="Opens in a browser tab (OmniDex app window has no URL bar)">
+        <span class="icon-glyph" aria-hidden="true">◇</span>
+        <span>Pipeline demo</span>
+      </a>
+      <button id="discovery-view-btn" class="brand-menu-btn" type="button" role="menuitem"
+        onclick="setMainView('discovery')"
+        title="Open Discovery architecture flow in OmniDex (#discovery)">
+        <span class="icon-glyph" aria-hidden="true">◎</span>
+        <span>Discovery <span style="opacity:.65;font-size:10px">DEMO</span></span>
+      </button>
+      <button id="pipeline-particles-link" class="brand-menu-btn" type="button" role="menuitem"
+        onclick="setMainView('discovery')"
+        title="Same Discovery architecture view as the in-app tab (#discovery)">
+        <span class="icon-glyph" aria-hidden="true">✦</span>
+        <span>Architecture flow</span>
+      </button>
     </div>
   </div>
   </div>
   <div class="mission-center">
-    <div class="mission-stats" id="mission-stats">
+    <div class="mission-stats" id="mission-stats" role="toolbar" aria-label="Mission stats and Discovery">
+      <div class="mstat discovery" data-main-view="discovery" id="stat-discovery-chip"
+        title="Discovery — jobs added to Open on last run"
+        role="button" tabindex="0" aria-pressed="false" aria-busy="false">
+        <span class="n" id="stat-discovery">—</span><span class="l">Discovery</span>
+      </div>
       <div class="mstat open" data-queue="open" title="Open / discovered"><span class="n" id="stat-open">—</span><span class="l">Open</span></div>
       <div class="mstat progress" data-queue="progress" title="In progress"><span class="n" id="stat-progress">—</span><span class="l">In progress</span></div>
       <div class="mstat stuck" data-queue="stuck" title="Stuck / CAPTCHA"><span class="n" id="stat-stuck">—</span><span class="l">Stuck</span></div>
@@ -4163,66 +4378,13 @@
         </div>
       </div>
     </div>
-    <div class="discover-wrap guest-hide" id="discover-wrap">
-      <button id="discover-btn" class="header-icon-btn" type="button" onclick="onDiscoverChromeClick(event)"
-        data-tooltip="Start discovery" aria-label="Start discovery">
-        <svg class="radar-idle" viewBox="0 0 24 24" aria-hidden="true" focusable="false"
-          fill="none" stroke="currentColor" stroke-width="1.85"
-          stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="9"/>
-          <circle cx="12" cy="12" r="5.5"/>
-          <circle cx="12" cy="12" r="1.35" fill="currentColor" stroke="none"/>
-        </svg>
-      </button>
-      <div class="discover-popover" id="discover-popover" role="dialog" aria-label="Discovery sources">
-        <div class="pop-empty">Loading sources…</div>
-      </div>
-    </div>
-    <div class="prune-wrap guest-hide" id="prune-wrap">
-      <button id="trash-btn" class="header-icon-btn trash-btn" type="button" onclick="toggleDeletedView()"
-        data-tooltip="Prune and deleted jobs" aria-label="Deleted jobs">
-        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-          <path fill="currentColor" d="M6 2h4l.5 1H14v1H2V3h3.5L6 2zm1 4v6H6V6h1zm3 0v6H9V6h1zM3.5 5h9l-.7 9.1A1 1 0 0 1 10.8 15H5.2a1 1 0 0 1-1-.9L3.5 5z"/>
-        </svg>
-        <span class="trash-badge" id="trash-badge" data-n="0"></span>
-      </button>
-      <div class="prune-popover" id="prune-popover" role="dialog" aria-label="Prune jobs">
-        <div class="prune-head">
-          <div class="pop-title">Prune discovered jobs</div>
-          <p class="prune-desc">Move matching Open jobs to Deleted. Staffing and Contract/C2C stay tagged.</p>
-        </div>
-        <div class="prune-rules">
-          <div class="prune-group" role="group" aria-label="Eligibility">
-            <div class="prune-group-label">Eligibility</div>
-            <label class="prune-opt"><input type="checkbox" data-prune-reason="management_track" checked onchange="savePruneSettings()"><span>Management track</span></label>
-            <label class="prune-opt"><input type="checkbox" data-prune-reason="non_us_location" checked onchange="savePruneSettings()"><span>Non-US location</span></label>
-            <label class="prune-opt"><input type="checkbox" data-prune-reason="clearance_or_intel" checked onchange="savePruneSettings()"><span>Requires clearance</span></label>
-            <label class="prune-opt"><input type="checkbox" data-prune-reason="excessive_yoe" checked onchange="savePruneSettings()"><span>Excessive YOE</span></label>
-            <label class="prune-opt"><input type="checkbox" data-prune-reason="citizenship_or_greencard" checked onchange="savePruneSettings()"><span>Citizenship / green card</span></label>
-          </div>
-          <div class="prune-group" role="group" aria-label="Listing health">
-            <div class="prune-group-label">Listing health</div>
-            <label class="prune-opt" title="Exact date_posted older than 10 days — stops hidden listings from accumulating forever"><input type="checkbox" data-prune-reason="stale_listing" checked onchange="savePruneSettings()"><span>Posted over 10 days</span></label>
-            <label class="prune-opt" title="LinkedIn / aggregator still unresolved after apply-URL resolve — leave in Open by default; check only to soft-delete"><input type="checkbox" data-prune-reason="unresolved_apply_url" onchange="savePruneSettings()"><span>Unresolved apply URL</span></label>
-            <label class="prune-opt" title="HTTP-dead ATS / company careers — dead/404, closed/lever, closed/greenhouse, …"><input type="checkbox" data-prune-reason="closed_posting" checked onchange="savePruneSettings()"><span>Closed / dead apply URL</span></label>
-          </div>
-        </div>
-        <div class="prune-footer">
-          <label class="prune-schedule">
-            <span>Automatic sweep</span>
-            <select id="prune-interval" onchange="savePruneSettings()" aria-label="Automatic prune interval">
-              <option value="0" selected>Off</option>
-              <option value="300">5 min</option>
-              <option value="900">15 min</option>
-              <option value="3600">1 hour</option>
-              <option value="86400">Daily</option>
-            </select>
-          </label>
-          <button type="button" class="prune-action" id="prune-now-btn" onclick="runPrune()">Prune</button>
-          <div class="prune-feedback" id="prune-feedback" aria-live="polite"></div>
-        </div>
-      </div>
-    </div>
+    <button id="trash-btn" class="header-icon-btn trash-btn guest-hide" type="button" onclick="toggleDeletedView()"
+      data-tooltip="Deleted jobs" aria-label="Deleted jobs">
+      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path fill="currentColor" d="M6 2h4l.5 1H14v1H2V3h3.5L6 2zm1 4v6H6V6h1zm3 0v6H9V6h1zM3.5 5h9l-.7 9.1A1 1 0 0 1 10.8 15H5.2a1 1 0 0 1-1-.9L3.5 5z"/>
+      </svg>
+      <span class="trash-badge" id="trash-badge" data-n="0"></span>
+    </button>
     <button class="header-icon-btn guest-hide" type="button" onclick="openUtil('profile')"
       data-tooltip="Profile" aria-label="Profile">
       <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
@@ -4388,7 +4550,7 @@
               <label for="region-filter">Region</label>
               <select id="region-filter" aria-label="Filter by region" tabindex="14">
                 <option value="">All</option>
-                <option value="us">US</option>
+                <option value="us" selected>US</option>
                 <option value="india">India</option>
               </select>
             </div>
@@ -4445,6 +4607,10 @@
   </aside>
 </div>
 
+<div id="view-discovery" class="view-discovery" role="tabpanel" aria-labelledby="stat-discovery-chip" hidden>
+  <div id="discovery-pipeline-root"></div>
+</div>
+
 </div><!-- .ops-shell -->
 
 <div id="console-pane" class="hidden">
@@ -4480,6 +4646,12 @@
   };
 </script>
 <script src="/job_sort.js" onerror="window.__jhBootFailed('job_sort.js')"></script>
+<script src="/discovery-pipeline.js" onerror="window.__jhBootFailed('discovery-pipeline.js')"></script>
 <script src="/app.js" onerror="window.__jhBootFailed('app.js')"></script>
+<script>
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/service-worker.js", { scope: "/" }).catch(function () {});
+  }
+</script>
 </body>
 </html>

@@ -18,14 +18,25 @@ import re
 import sys
 from pathlib import Path
 
-# Strong bot-wall / interstitial markers only. Do NOT match bare "captcha" —
-# Ashby/Workable pages ship a hidden `.grecaptcha-badge` CSS rule and still
-# return usable board HTML. Matching "captcha" false-positived those pages.
+# Challenge / block heuristics live in block_page.py (shared with JD backfill).
+try:
+    from block_page import (  # noqa: E402
+        classify_page_content,
+        looks_like_challenge_page as _block_page_looks_like_challenge,
+        looks_like_job_content as _block_page_looks_like_job,
+    )
+except ImportError:  # pragma: no cover — same package dir in production
+    classify_page_content = None  # type: ignore[assignment]
+    _block_page_looks_like_challenge = None  # type: ignore[assignment]
+    _block_page_looks_like_job = None  # type: ignore[assignment]
+
+# Fallback regexes if block_page is unavailable (tests / partial checkout).
 _STRONG_CHALLENGE_RE = re.compile(
     r"(cf-browser-verification"
-    r"|/cdn-cgi/challenge-platform/(?!scripts/jsd/)"  # wall paths, not JSD probe
+    r"|/cdn-cgi/challenge-platform/(?!scripts/jsd/)"
     r"|cf-turnstile\b"
-    r"|attention\s+required|access\s+denied"
+    r"|attention\s+required|access\s+denied|suspicious\s+activity"
+    r"|unusual\s+traffic"
     r"|just\s+a\s+moment\.{0,3}\s*</title>"
     r"|checking\s+your\s+browser(\s+before\s+accessing)?"
     r"|enable\s+javascript\s+and\s+cookies\s+to\s+continue"
@@ -35,19 +46,17 @@ _STRONG_CHALLENGE_RE = re.compile(
     re.I,
 )
 
-# Cosmetic / widget noise that must not trip challenge detection.
 _FALSE_POSITIVE_RE = re.compile(
     r"\.grecaptcha-badge\s*\{[^}]*\}"
     r"|grecaptcha-badge"
     r"|www\.google\.com/recaptcha/api\.js"
     r"|recaptcha/releases/"
-    r"|/cdn-cgi/challenge-platform/scripts/jsd/"  # CF bot-mgmt probe on real pages
-    r"|wjb_acp_turnstile_captcha_enabled"  # Workable feature flag JSON
+    r"|/cdn-cgi/challenge-platform/scripts/jsd/"
+    r"|wjb_acp_turnstile_captcha_enabled"
     r"|\"recaptcha\"\s*:\s*false",
     re.I,
 )
 
-# Signals that HTML is a usable jobs/careers page (not a wall).
 _JOB_SIGNAL_RE = re.compile(
     r"(jobposting|job[_-]?listing|job[_-]?post"
     r"|current\s+openings|view\s+jobs|all\s+jobs"
@@ -162,6 +171,8 @@ def ensure_playwright_browsers_path() -> str | None:
 
 def looks_like_job_content(html: str | None) -> bool:
     """True when HTML has ATS/job-board signals worth keeping."""
+    if _block_page_looks_like_job is not None:
+        return bool(_block_page_looks_like_job(html))
     if not html or len(html) < 200:
         return False
     return bool(_JOB_SIGNAL_RE.search(html[:50000]))
@@ -169,6 +180,8 @@ def looks_like_job_content(html: str | None) -> bool:
 
 def looks_like_challenge_page(html: str | None) -> bool:
     """True for bot walls / interstitials — not cosmetic reCAPTCHA badges."""
+    if _block_page_looks_like_challenge is not None:
+        return bool(_block_page_looks_like_challenge(html))
     if not html or len(html) < 50:
         return True
     cleaned = _FALSE_POSITIVE_RE.sub(" ", html)

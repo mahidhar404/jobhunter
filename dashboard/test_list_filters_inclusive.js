@@ -110,6 +110,8 @@ for (const name of [
   "stampedApproxPrefix",
   "listFilterUnsurePasses",
   "jobHasDescription",
+  "jobIsIncompleteOrMissingJd",
+  "looksTruncatedJd",
   "jobMatchesRegion",
   "jobMatchesWorkModeFilter",
   "jobMatchesYoeFilter",
@@ -258,14 +260,116 @@ assert.strictEqual(
   true,
 );
 assert.strictEqual(
-  withFilter("flagsFilter", "has_jd", () =>
-    ctx.jobMatchesFlagsFilter({ has_description: true })),
+  withFilter("flagsFilter", "no_jd", () =>
+    ctx.jobMatchesFlagsFilter({ jd_incomplete: false, has_description: true })),
+  false,
+  "complete JD stamp must not match no_jd",
+);
+assert.strictEqual(
+  withFilter("flagsFilter", "no_jd", () =>
+    ctx.jobMatchesFlagsFilter({})),
   true,
+  "missing description matches no_jd",
+);
+assert.strictEqual(
+  withFilter("flagsFilter", "has_jd", () =>
+    ctx.jobMatchesFlagsFilter({ has_description: true, jd_incomplete: false })),
+  true,
+);
+assert.strictEqual(
+  withFilter("flagsFilter", "has_jd", () =>
+    ctx.jobMatchesFlagsFilter({ has_description: true, jd_incomplete: true })),
+  false,
+  "incomplete stub must not match has_jd",
 );
 assert.strictEqual(
   withFilter("flagsFilter", "stale", () =>
     ctx.jobMatchesFlagsFilter({ date_posted: new Date(NOW - 15 * DAY).toISOString() })),
   true,
+);
+
+// Incomplete JD helper + truncated heuristic
+assert.strictEqual(ctx.jobIsIncompleteOrMissingJd({ jd_incomplete: false }), false);
+assert.strictEqual(ctx.jobIsIncompleteOrMissingJd({ jd_incomplete: true }), true);
+assert.strictEqual(ctx.looksTruncatedJd(""), true);
+assert.strictEqual(ctx.looksTruncatedJd("short"), true);
+const fullJd = "Intro paragraph.\n\nRequirements\n" + ("Python experience. ".repeat(100));
+assert.strictEqual(ctx.looksTruncatedJd(fullJd), false);
+
+// Source: empty source must not match a specific source
+assert.strictEqual(
+  withFilter("sourceFilter", "linkedin", () =>
+    ctx.jobMatchesSourceFilter({})),
+  false,
+  "no-source job excluded from linkedin filter",
+);
+assert.strictEqual(
+  withFilter("sourceFilter", "linkedin", () =>
+    ctx.jobMatchesSourceFilter({ source: "linkedin" })),
+  true,
+);
+assert.strictEqual(
+  withFilter("sourceFilter", "linkedin", () =>
+    ctx.jobMatchesSourceFilter({ source: "adzuna" })),
+  false,
+);
+
+// Unresolved vs resolved exclusivity
+assert.strictEqual(
+  withFilter("applyFilter", "unresolved_url", () =>
+    ctx.jobMatchesApplyFilter({
+      apply_url: "https://boards.greenhouse.io/acme/jobs/1",
+    })),
+  false,
+);
+assert.strictEqual(
+  withFilter("applyFilter", "resolved_ats", () =>
+    ctx.jobMatchesApplyFilter({
+      apply_url: "https://www.linkedin.com/jobs/view/1",
+      unresolved_apply_url: true,
+    })),
+  false,
+);
+
+// Work mode categorical (hybrid must not match remote)
+assert.strictEqual(
+  withFilter("workModeFilter", "remote", () =>
+    ctx.jobMatchesWorkModeFilter({ _mode: { mode: "hybrid", approx: false } })),
+  false,
+);
+assert.strictEqual(
+  withFilter("workModeFilter", "remote", () =>
+    ctx.jobMatchesWorkModeFilter({ _mode: { mode: "remote", approx: false } })),
+  true,
+);
+
+// Region
+assert.strictEqual(
+  withFilter("regionFilter", "us", () =>
+    ctx.jobMatchesRegion({ region: "us" })),
+  true,
+);
+assert.strictEqual(
+  withFilter("regionFilter", "us", () =>
+    ctx.jobMatchesRegion({ region: "india" })),
+  false,
+);
+
+// Staffing / C2C flags
+assert.strictEqual(
+  withFilter("flagsFilter", "staffing_agency", () =>
+    ctx.jobMatchesFlagsFilter({ staffing_agency: true })),
+  true,
+);
+assert.strictEqual(
+  withFilter("flagsFilter", "c2c", () =>
+    ctx.jobMatchesFlagsFilter({ c2c: true })),
+  true,
+);
+assert.strictEqual(
+  withFilter("flagsFilter", "staffing_agency", () =>
+    ctx.jobMatchesFlagsFilter({ c2c: true })),
+  false,
 );
 
 // --- Deleted reason ---
@@ -300,21 +404,9 @@ assert.strictEqual(
   "stale_listing does not match closed_posting filter",
 );
 
-// Staffing / C2C flags
-assert.strictEqual(
-  withFilter("flagsFilter", "staffing_agency", () =>
-    ctx.jobMatchesFlagsFilter({ staffing_agency: true })),
-  true,
-);
-assert.strictEqual(
-  withFilter("flagsFilter", "c2c", () =>
-    ctx.jobMatchesFlagsFilter({ c2c: true })),
-  true,
-);
-assert.strictEqual(
-  withFilter("flagsFilter", "staffing_agency", () =>
-    ctx.jobMatchesFlagsFilter({ c2c: true })),
-  false,
-);
+// Incomplete JD chip markup
+assert.match(src, /incomplete-jd/);
+assert.match(src, /Incomplete JD/);
+assert.match(html, /\.tag\.incomplete-jd/);
 
 console.log("OK test_list_filters_inclusive.js");

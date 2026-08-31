@@ -71,6 +71,9 @@ def test_persistent_context_kwargs_include_profile():
     assert kw["viewport"]["width"] >= 1024
     assert kw["timezone_id"]
     assert kw.get("chrome_version_detected")
+    args = " ".join(kw.get("args") or [])
+    assert "--disable-crash-reporter" in args
+    assert kw.get("env", {}).get("BREAKPAD_DUMP_LOCATION")
 
 
 def test_persistent_context_headed_has_chrome_user_agent():

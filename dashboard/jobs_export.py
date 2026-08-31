@@ -671,8 +671,11 @@ def job_search_slim_haystack(job: dict, jd_loader: Callable[[dict], str] | None 
         parts.append(str(job.get("closed_posting_label") or job.get("deleted_reason") or ""))
     if job.get("multi_opening"):
         parts.append("multi")
-    if job.get("jd_incomplete"):
-        parts.append("incomplete")
+    if job.get("jd_incomplete") or not (
+        job.get("has_description")
+        or str(job.get("job_description") or "").strip()
+    ):
+        parts.extend(["incomplete", "incomplete jd", "no jd"])
     return " ".join(str(p) for p in parts if p).lower()
 
 
@@ -891,7 +894,10 @@ def job_matches_list_filters(
             or not job_has_description(job, jd_loader)
         ):
             return False
-        if flags_key == "has_jd" and not job_has_description(job, jd_loader):
+        if flags_key == "has_jd" and (
+            not job_has_description(job, jd_loader)
+            or job.get("jd_incomplete") is True
+        ):
             return False
         if flags_key == "stale" and not is_stale_listing(job):
             return False
@@ -950,13 +956,16 @@ def job_matches_list_filters(
 
     if source:
         names = job_source_names(job)
-        if names:
-            if any(_stamped_approx(n) for n in names):
-                pass
-            else:
-                want = source.lower()
-                if not any(str(n).lower() == want for n in names) and job.get("source") != source:
-                    return False
+        if not names:
+            return False
+        if any(_stamped_approx(n) for n in names):
+            pass
+        else:
+            want = source.lower()
+            if not any(str(n).lower() == want for n in names) and str(
+                job.get("source") or ""
+            ).lower() != want:
+                return False
 
     return True
 

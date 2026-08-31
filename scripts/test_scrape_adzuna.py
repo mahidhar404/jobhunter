@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import scrape_adzuna as sa  # noqa: E402
+from known_job_urls import add_url_keys, url_is_known  # noqa: E402
+from posting_identity import posting_identity_for_url, posting_key  # noqa: E402
 
 
 class NormalizeTests(unittest.TestCase):
@@ -60,6 +62,39 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(sa.normalize_results(None), [])
         self.assertEqual(sa.normalize_results({}), [])
         self.assertEqual(sa.normalize_results({"results": []}), [])
+
+
+class AdzunaIdentityTests(unittest.TestCase):
+    def test_land_and_details_share_posting_key(self):
+        land = "https://www.adzuna.com/land/ad/5860462080?se=abc&v=xyz"
+        details = "https://www.adzuna.com/details/5860462080?utm_medium=api"
+        self.assertEqual(
+            posting_identity_for_url(land),
+            ("adzuna.com:5860462080", "adzuna:adzuna.com"),
+        )
+        self.assertEqual(
+            posting_identity_for_url(details)[0],
+            "adzuna.com:5860462080",
+        )
+        self.assertEqual(
+            posting_key({"job_url": land}),
+            posting_key({"job_url": details}),
+        )
+
+    def test_skip_urls_match_across_land_and_details(self):
+        known: set[str] = set()
+        add_url_keys(known, "https://www.adzuna.com/details/5860462080?utm_medium=api")
+        self.assertTrue(
+            url_is_known(
+                "https://www.adzuna.com/land/ad/5860462080?se=NEW&v=NEW",
+                known,
+            )
+        )
+
+    def test_india_host_identity(self):
+        key, org = posting_identity_for_url("https://www.adzuna.in/details/99")
+        self.assertEqual(key, "adzuna.in:99")
+        self.assertEqual(org, "adzuna:adzuna.in")
 
 
 class SkipWithoutKeysTests(unittest.TestCase):
@@ -129,6 +164,7 @@ class PaginationDefaultsTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertTrue(any("/1?" in u for u in calls))
         self.assertTrue(any("/3?" in u for u in calls))
+        self.assertTrue(all("sort_by=date" in u for u in calls))
 
     def test_max_days_query_param(self):
         calls: list[str] = []
@@ -145,6 +181,92 @@ class PaginationDefaultsTests(unittest.TestCase):
         self.assertTrue(calls)
         self.assertIn("max_days_old=7", calls[0])
         self.assertNotIn("max_days=7", calls[0])
+        self.assertIn("sort_by=date", calls[0])
+
+
+class IncrementalSkipTests(unittest.TestCase):
+    def _page(self, ad_id: str, *, land: bool = True) -> dict:
+        path = f"land/ad/{ad_id}" if land else f"details/{ad_id}"
+        return {
+            "results": [{
+                "title": f"Job {ad_id}",
+                "company": {"display_name": "Acme"},
+                "location": {"display_name": "Remote"},
+                "created": "2026-08-30T12:00:00Z",
+                "redirect_url": f"https://www.adzuna.com/{path}?se=x&v=y",
+            }]
+        }
+
+    def test_early_stop_when_pages_are_all_known(self):
+        """Two consecutive all-known pages stop the term before max_pages."""
+        known: set[str] = set()
+        add_url_keys(known, "https://www.adzuna.com/details/100")
+        add_url_keys(known, "https://www.adzuna.com/details/200")
+        calls: list[str] = []
+
+        def fake_fetch(url: str):
+            calls.append(url)
+            if "/1?" in url:
+                return self._page("100", land=True)
+            if "/2?" in url:
+                return self._page("200", land=True)
+            return self._page("999", land=True)  # would be new — must not reach
+
+        with mock.patch.object(sa, "US_SEARCH_TERMS", ["data engineer"]), \
+             mock.patch.object(sa, "fetch_json", side_effect=fake_fetch), \
+             mock.patch.object(sa, "polite_sleep"), \
+             mock.patch.object(sa, "CONSECUTIVE_NO_NEW_STOP", 2):
+            jobs = sa.scrape(
+                "id", "key", country="us",
+                results_per_term=50, max_pages=3, skip_keys=known,
+            )
+        self.assertEqual(jobs, [])
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(any("/3?" in u for u in calls))
+
+    def test_keeps_unknown_and_continues_when_mixed(self):
+        known: set[str] = set()
+        add_url_keys(known, "https://www.adzuna.com/details/100")
+        calls: list[str] = []
+
+        def fake_fetch(url: str):
+            calls.append(url)
+            if "/1?" in url:
+                return self._page("100")
+            if "/2?" in url:
+                return self._page("777")  # new
+            return self._page("888")
+
+        with mock.patch.object(sa, "US_SEARCH_TERMS", ["data engineer"]), \
+             mock.patch.object(sa, "fetch_json", side_effect=fake_fetch), \
+             mock.patch.object(sa, "polite_sleep"), \
+             mock.patch.object(sa, "CONSECUTIVE_NO_NEW_STOP", 2):
+            jobs = sa.scrape(
+                "id", "key", country="us",
+                results_per_term=50, max_pages=3, skip_keys=known,
+            )
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(any("777" in (j["job_url"] or "") for j in jobs))
+        self.assertTrue(any("888" in (j["job_url"] or "") for j in jobs))
+        self.assertFalse(any("100" in (j["job_url"] or "") for j in jobs))
+
+    def test_without_skip_keys_still_fetches_all_pages(self):
+        calls: list[str] = []
+
+        def fake_fetch(url: str):
+            calls.append(url)
+            return self._page("1")
+
+        with mock.patch.object(sa, "US_SEARCH_TERMS", ["data engineer"]), \
+             mock.patch.object(sa, "fetch_json", side_effect=fake_fetch), \
+             mock.patch.object(sa, "polite_sleep"):
+            jobs = sa.scrape(
+                "id", "key", country="us",
+                results_per_term=50, max_pages=3, skip_keys=None,
+            )
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(jobs), 1)
 
 
 if __name__ == "__main__":

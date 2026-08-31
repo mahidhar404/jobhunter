@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Post-scrape discovery completion helpers (merge → dedup → backfill → resolve → tag → prune).
+"""Post-scrape discovery completion helpers (merge → dedup → backfill → tag → prune).
 
 Shared by dashboard startup recovery and ``scripts/discovery_complete.py`` CLI.
 Checkpoint ``completion`` tracks which phases finished so reopen can resume safely.
 
-By default the dashboard skips automatic ``backfill_jd`` (slow website
-extraction) and runs ``resolve`` after ``dedup_jobs``. Opt in with
-``JOBHUNTER_DISCOVERY_BACKFILL_JD=1``. When backfill is enabled, it overlaps
-``resolve`` by default (short SQLite write locks). Set
-``JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1`` to force serial order.
+Default Discover auto-path: ``backfill_jd`` → tag → prune (no apply-URL
+resolve). Resolve is manual only (per-job Resolve ATS/URL or Discover →
+Resolve / ``POST /api/discover/resolve-links``). Opt in to auto-resolve with
+``JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1`` (then overlaps backfill unless
+``JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1``). Opt out of JD backfill with
+``JOBHUNTER_DISCOVERY_BACKFILL_JD=0``.
 """
 from __future__ import annotations
 
@@ -66,12 +67,23 @@ INDIA_ONLY_SOURCE_IDS = frozenset({"adzuna"})
 
 
 def discovery_backfill_jd_enabled() -> bool:
-    """Opt-in automatic JD backfill during Discover/Cleanup and background loop.
+    """Automatic JD backfill during Discover/Cleanup and background loop.
 
-    Default off — use per-job Fetch JD (``POST /api/jobs/{id}/fetch-jd``).
-    Set ``JOBHUNTER_DISCOVERY_BACKFILL_JD=1`` to restore batch backfill.
+    Default on. Opt out with ``JOBHUNTER_DISCOVERY_BACKFILL_JD=0``.
+    Per-job Fetch JD (``POST /api/jobs/{id}/fetch-jd``) always remains available.
     """
-    v = (os.environ.get("JOBHUNTER_DISCOVERY_BACKFILL_JD") or "").strip().lower()
+    v = (os.environ.get("JOBHUNTER_DISCOVERY_BACKFILL_JD") or "1").strip().lower()
+    return v not in ("0", "false", "no", "off")
+
+
+def discovery_auto_resolve_enabled() -> bool:
+    """Opt-in apply-URL resolve during Discover completion / streaming.
+
+    Default off — resolve is manual (per-job Resolve ATS/URL or Discover →
+    Resolve). Set ``JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1`` to restore batch
+    resolve in the Discover auto-path.
+    """
+    v = (os.environ.get("JOBHUNTER_DISCOVERY_AUTO_RESOLVE") or "").strip().lower()
     return v in ("1", "true", "yes", "on")
 
 
@@ -374,8 +386,9 @@ def cleanup_needs_work(
 ) -> bool:
     """True when manual Cleanup should run (live scan; checkpoint optional).
 
-    Extends ``maintenance_needs_work`` with open jobs missing JDs or needing
-    apply-url resolve. Tag/prune sweeps are cheap and idempotent — not pre-checked.
+    Extends ``maintenance_needs_work`` with open jobs missing JDs (when
+    backfill is enabled). Apply-URL resolve is manual — not a Cleanup trigger.
+    Tag/prune sweeps are cheap and idempotent — not pre-checked.
     """
     if maintenance_needs_work(
         checkpoint=checkpoint,
@@ -385,23 +398,17 @@ def cleanup_needs_work(
         enabled_ids=enabled_ids,
     ):
         return True
+    if not discovery_backfill_jd_enabled():
+        return False
     for job in jobs or ():
         if not isinstance(job, dict):
             continue
         if str(job.get("status") or "").strip().lower() == "deleted":
             continue
-        if discovery_backfill_jd_enabled():
-            try:
-                from backfill_missing_jds import needs_jd  # noqa: WPS433
-
-                if needs_jd(job):
-                    return True
-            except ImportError:
-                pass
         try:
-            from resolve_apply_urls import should_auto_resolve_job  # noqa: WPS433
+            from backfill_missing_jds import needs_jd  # noqa: WPS433
 
-            if should_auto_resolve_job(job):
+            if needs_jd(job):
                 return True
         except ImportError:
             pass

@@ -38,6 +38,31 @@ class RegistryNormalizeTests(unittest.TestCase):
         self.assertEqual(out["lever"], ["foo"])
         self.assertEqual(out["tried_and_failed"]["ashby"], ["ghost"])
 
+    def test_recruitee_location_appends_country_code(self):
+        self.assertEqual(
+            sa._recruitee_location({
+                "location": "Rotterdam, Zuid-Holland, Nederland",
+                "country_code": "NL",
+            }),
+            "Rotterdam, Zuid-Holland, Nederland, NL",
+        )
+        self.assertEqual(
+            sa._recruitee_location({"location": "Remote, NL", "country_code": "NL"}),
+            "Remote, NL",
+        )
+        self.assertEqual(
+            sa._recruitee_location({"location": "", "country_code": "NL"}),
+            "NL",
+        )
+        self.assertEqual(
+            sa._recruitee_location({"location": "Seattle", "country_code": ""}),
+            "Seattle",
+        )
+
+    def test_is_relevant_rejects_dutch_teamleider(self):
+        self.assertFalse(sa.is_relevant("Meewerkend teamleider, Rotterdam"))
+        self.assertTrue(sa.is_relevant("Senior Machine Learning Engineer"))
+
 
 class SlugPatternTests(unittest.TestCase):
     def test_workable_skips_job_shortlinks(self):
@@ -462,7 +487,9 @@ class FixtureScrapeTests(unittest.TestCase):
         job_html = '''
         <script type="application/ld+json">
         {"@type":"JobPosting","title":"AI Data Engineer","datePosted":"2026-07-01",
-         "description":"<p>Build pipelines</p>"}
+         "description":"<p>Build pipelines</p>",
+         "jobLocation":{"@type":"Place","address":{"@type":"PostalAddress",
+           "addressLocality":"Austin","addressRegion":"TX"}}}
         </script>
         '''
         with mock.patch.object(sa, "fetch_html", side_effect=[board_html, job_html]):
@@ -470,6 +497,8 @@ class FixtureScrapeTests(unittest.TestCase):
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["site"], "jazzhr")
         self.assertIn("Build pipelines", jobs[0]["description"])
+        self.assertEqual(jobs[0]["location"], "Austin, TX")
+        self.assertEqual(jobs[0]["date_posted"], "2026-07-01")
 
     def test_jazzhr_html_description_when_no_jobposting_ldjson(self):
         """Zealogics-style boards: Organization ld+json only; JD is #job-description."""
@@ -534,11 +563,65 @@ class FixtureScrapeTests(unittest.TestCase):
                 "deadline_at": "2026-08-01T00:00:00Z",
             }],
         }
-        with mock.patch.object(sa, "fetch_json", return_value=payload):
+        detail_html = '''
+        <script type="application/ld+json">
+        {"@type":"JobPosting","datePosted":"2026-05-01T22:17:02+01:00",
+         "title":"Senior Data Engineer"}
+        </script>
+        '''
+        with mock.patch.object(sa, "fetch_json", return_value=payload), \
+             mock.patch.object(sa, "fetch_html", return_value=detail_html):
             jobs = sa.scrape_pinpoint("cardfactory")
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["site"], "pinpoint")
         self.assertIn("Build data platforms", jobs[0]["description"])
+        self.assertEqual(jobs[0]["date_posted"], "2026-05-01")
+
+    def test_personio_skips_empty_jd_without_html(self):
+        xml = """<?xml version="1.0"?>
+        <workzag-jobs>
+          <position>
+            <id>1</id>
+            <name>Data Engineer</name>
+            <subcompany>Acme</subcompany>
+            <office>Berlin</office>
+            <createdAt>2026-08-01T00:00:00+00:00</createdAt>
+            <jobDescriptions></jobDescriptions>
+          </position>
+        </workzag-jobs>
+        """
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(xml)
+        with mock.patch.object(sa, "fetch_xml", return_value=root), \
+             mock.patch.object(sa, "fetch_html", return_value="<html></html>"):
+            jobs = sa.scrape_personio("acme")
+        self.assertEqual(jobs, [])
+
+    def test_personio_html_fallback_fills_empty_xml_jd(self):
+        xml = """<?xml version="1.0"?>
+        <workzag-jobs>
+          <position>
+            <id>99</id>
+            <name>Machine Learning Engineer</name>
+            <subcompany>Acme</subcompany>
+            <office>Berlin</office>
+            <createdAt>2026-08-01T00:00:00+00:00</createdAt>
+            <jobDescriptions></jobDescriptions>
+          </position>
+        </workzag-jobs>
+        """
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(xml)
+        html = '''
+        <div class="jb-description-item">Train models on production data pipelines daily.</div>
+        <div class="jb-description-item">Ship features with PyTorch and careful evals.</div>
+        '''
+        with mock.patch.object(sa, "fetch_xml", return_value=root), \
+             mock.patch.object(sa, "fetch_html", return_value=html):
+            jobs = sa.scrape_personio("acme")
+        self.assertEqual(len(jobs), 1)
+        self.assertIn("Train models", jobs[0]["description"])
+        self.assertIn("/job/99", jobs[0]["job_url"])
 
     def test_probe_smartrecruiters_rejects_empty_unknown(self):
         with mock.patch.object(

@@ -39,6 +39,8 @@ def _empty_record() -> dict:
         "last_relevant_count": 0,
         "last_ghost_at": None,
         "consecutive_zero_hits": 0,
+        "listings_fingerprint": None,
+        "listings_fingerprint_at": None,
     }
 
 
@@ -117,6 +119,8 @@ def record_fetch(platform: str, slug: str, relevant_count: int) -> dict:
                     "last_relevant_count": count,
                     "last_ghost_at": ghost_at,
                     "consecutive_zero_hits": streak,
+                    "listings_fingerprint": prev.get("listings_fingerprint"),
+                    "listings_fingerprint_at": prev.get("listings_fingerprint_at"),
                 }
                 plat_bucket[slug_n] = rec
                 _write_atomic(data)
@@ -125,6 +129,46 @@ def record_fetch(platform: str, slug: str, relevant_count: int) -> dict:
                 fcntl.flock(lockfile, fcntl.LOCK_UN)
 
     return _empty_record()
+
+
+def record_listings_fingerprint(platform: str, slug: str, fingerprint: str) -> dict:
+    """Persist board listing-id fingerprint after a successful list fetch."""
+    plat, slug_n = _board_key(platform, slug)
+    fp = (fingerprint or "").strip().lower()
+    if not plat or not slug_n or not fp:
+        return _empty_record()
+
+    now = _now_iso()
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    LOCK_FILE.touch(exist_ok=True)
+    with _PROCESS_LOCK:
+        with open(LOCK_FILE, "r+") as lockfile:
+            fcntl.flock(lockfile, fcntl.LOCK_EX)
+            try:
+                data = _load_unlocked()
+                plat_bucket = data.setdefault(plat, {})
+                prev = plat_bucket.get(slug_n)
+                if not isinstance(prev, dict):
+                    prev = _empty_record()
+                rec = dict(prev)
+                rec["listings_fingerprint"] = fp
+                rec["listings_fingerprint_at"] = now
+                plat_bucket[slug_n] = rec
+                _write_atomic(data)
+                return dict(rec)
+            finally:
+                fcntl.flock(lockfile, fcntl.LOCK_UN)
+    return _empty_record()
+
+
+def board_listings_unchanged(platform: str, slug: str, fingerprint: str) -> bool:
+    """True when ``fingerprint`` matches the last recorded board listing set."""
+    fp = (fingerprint or "").strip().lower()
+    if not fp:
+        return False
+    rec = get_activity(platform, slug)
+    prev = str(rec.get("listings_fingerprint") or "").strip().lower()
+    return bool(prev and prev == fp)
 
 
 def should_skip_cold(

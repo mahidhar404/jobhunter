@@ -77,7 +77,7 @@ class FakeDeleteHandler:
         handler.send_header = self.send_header
         handler.end_headers = self.end_headers
         with mock.patch.object(self.srv, "block_deleted_job", return_value=[]), mock.patch.object(
-            self.srv, "_kill_process_tree"
+            self.srv, "_graceful_stop_fill_session"
         ), mock.patch.object(self.srv, "abort_gateway_session"), mock.patch.object(
             self.srv, "close_job_partyrock_tab"
         ):

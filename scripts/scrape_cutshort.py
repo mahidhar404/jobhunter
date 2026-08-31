@@ -29,7 +29,11 @@ from india_scrape_common import (
     polite_sleep,
     write_listings,
 )
-from known_job_urls import filter_out_known_listings, load_skip_urls_file  # noqa: E402
+from known_job_urls import (  # noqa: E402
+    filter_out_known_listings,
+    listing_is_known,
+    load_skip_urls_file,
+)
 
 SITE = "cutshort"
 BASE = "https://cutshort.io"
@@ -112,9 +116,15 @@ def normalize_jobs(data, *, search_term: str = "") -> list[dict]:
     return out
 
 
-def scrape(*, max_pages: int) -> tuple[list[dict], int]:
+def scrape(*, max_pages: int, skip_keys: set[str] | None = None) -> tuple[list[dict], int]:
+    """Paginate Cutshort search; drop known URLs as pages arrive.
+
+    No early-stop on all-known pages: sort order is not proven date-desc
+    (relevance/default), so a newer unknown may appear on a later page.
+    """
     listings: list[dict] = []
     fetch_failures = 0
+    known = skip_keys or set()
     for term in SEARCH_TERMS:
         for page in range(1, max_pages + 1):
             q = term.replace(" ", "%20")
@@ -126,8 +136,17 @@ def scrape(*, max_pages: int) -> tuple[list[dict], int]:
             rows = normalize_jobs(data, search_term=term)
             if not rows:
                 break
-            listings.extend(rows)
-            log(f"  got {len(rows)} results from {SITE}/{term} p{page}")
+            if known:
+                fresh = [r for r in rows if not listing_is_known(r, known)]
+                skipped_here = len(rows) - len(fresh)
+                listings.extend(fresh)
+                log(
+                    f"  got {len(rows)} results from {SITE}/{term} p{page}"
+                    f" ({len(fresh)} new, {skipped_here} known)"
+                )
+            else:
+                listings.extend(rows)
+                log(f"  got {len(rows)} results from {SITE}/{term} p{page}")
             polite_sleep(REQUEST_DELAY_S)
     return dedup_by_url(listings), fetch_failures
 
@@ -140,16 +159,34 @@ def main() -> None:
         "--skip-urls", default=None,
         help="JSON array of URL keys to drop (jobs.json / blocked / prior listing)",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Attempt scrape even though the public API is known-broken.",
+    )
     args = parser.parse_args()
 
     out_path = (
         Path(args.out) if args.out
         else ROOT / "listings" / f"{date.today().isoformat()}-cutshort.json"
     )
+    # Soft-disable: /api/v1/jobs/search → 401 invalid_api_key.
+    if not args.force:
+        detail = (
+            "Broken: cutshort.io jobs API returns 401 (API key required); "
+            "no free public feed"
+        )
+        log(f"disabled/skipped (cutshort): {detail}", err=True)
+        write_listings(out_path, [])
+        log(f"wrote 0 listings -> {out_path}")
+        return
+
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings, fetch_failures = scrape(max_pages=max(1, args.max_pages))
+    listings, fetch_failures = scrape(
+        max_pages=max(1, args.max_pages), skip_keys=skip_keys,
+    )
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

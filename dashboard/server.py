@@ -61,6 +61,8 @@ from copy_kit import build_copy_kit  # noqa: E402
 from discovery_sources import (  # noqa: E402
     ADZUNA_MISSING_KEYS_DETAIL,
     ATS_SOURCE_IDS,
+    BROKEN_SOURCE_DETAIL,
+    BROKEN_SOURCE_IDS,
     DISCOVERY_SOURCE_DEFS,
     DISCOVERY_SOURCE_IDS,
     INDIA_ONLY_SOURCE_IDS,
@@ -73,7 +75,7 @@ from discovery_sources import (  # noqa: E402
     US_FEED_SOURCE_SCRIPTS,
     EXPRESSKAAM_SCRIPT,
     adzuna_api_keys_present,
-    adzuna_source_health,
+    discovery_source_health,
 )
 from jobs_list import (  # noqa: E402
     cached_jobs_list_response as _cached_jobs_list_response_impl,
@@ -125,6 +127,7 @@ from discovery_complete import (  # noqa: E402
     CHECKPOINT_VERSION,
     completion_all_done,
     default_completion,
+    discovery_auto_resolve_enabled,
     discovery_backfill_jd_enabled,
     maintenance_needs_work,
     mark_phase_done,
@@ -135,11 +138,17 @@ from discovery_complete import (  # noqa: E402
     scout_missing_regions,
     scrape_work_remaining,
 )
+import discovery_streaming as _discovery_streaming  # noqa: E402
 
 
 def _discovery_backfill_jd_enabled() -> bool:
-    """Server wrapper — default off; opt-in via JOBHUNTER_DISCOVERY_BACKFILL_JD=1."""
+    """Server wrapper — default on; opt out via JOBHUNTER_DISCOVERY_BACKFILL_JD=0."""
     return discovery_backfill_jd_enabled()
+
+
+def _discovery_auto_resolve_enabled() -> bool:
+    """Server wrapper — default off; opt in via JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1."""
+    return discovery_auto_resolve_enabled()
 
 JOBS_FILE = ROOT / "jobs.json"
 # Same lock file scripts/jobs_lock.py uses - update_job.py and
@@ -253,6 +262,8 @@ BUILTIN_DEFAULT_DAYS = SOURCE_DAYS_DEFAULT
 CHECKPOINT_MAX_AGE_DAYS = 7
 # Auto-abort when the same discovery phase shows no progress this long.
 DISCOVERY_HUNG_PHASE_S = 20 * 60
+# Force-finish when Abort has been stuck (e.g. mid-prune JSON sweep) this long.
+DISCOVERY_STUCK_ABORT_S = 90
 PRUNE_SETTINGS_FILE = ROOT / "logs" / "prune_settings.json"
 PRUNE_REASON_CODES = (
     "management_track",
@@ -418,6 +429,7 @@ def _persist_compiled_resume_after_tectonic(
             if compile_ok and resume_pdf.exists():
                 job["resume_path"] = str(resume_pdf.relative_to(ROOT))
                 sync_job_resume_on_disk(job)
+                stamp_applied_email_if_missing(job)
                 job["question"] = None
                 if resume_only:
                     # Stay in tailoring until the pipeline parks on resume_ready.
@@ -697,6 +709,8 @@ _discovery_state: dict = {
     "last_outcome": None,
     "last_summary": None,
     "last_jobs_added": None,
+    # Jobs added on the last fully successful run (survives incomplete finishes).
+    "last_successful_jobs_added": None,
     "sources": [],
     "enabled_sources": list(DISCOVERY_SOURCE_IDS),
     "can_abort": False,
@@ -941,6 +955,11 @@ def _discovery_progress_defaults() -> dict:
         "sources_done": 0,
         "sources_total": 0,
         "listings": 0,
+        "jobs_open": 0,
+        "pipeline_counts": {},
+        "recent_routes": [],
+        "completion_pending": 0,
+        "completion_inflight": 0,
         "detail": "",
         "by_reason": {},
     }
@@ -1018,7 +1037,18 @@ def _enrich_discovery_progress_from_sources_unlocked() -> None:
         1 for s in enabled if s.get("status") in _DISCOVERY_SOURCE_DONE
     )
     prog["sources_total"] = len(enabled)
-    prog["listings"] = sum(int(s.get("count") or 0) for s in sources)
+    listings_sum = sum(int(s.get("count") or 0) for s in sources)
+    # Do not clobber a known listing total with 0 when source rows were cleared
+    # after scrape (write/merge/completion still need a honest listings figure).
+    phase = str(_discovery_state.get("phase") or "").lower()
+    scrape_phases = {
+        "starting", "scraping", "scout", "builtin", "ats", "resuming", "tracker",
+    }
+    if listings_sum > 0:
+        prog["listings"] = listings_sum
+    elif phase in scrape_phases:
+        prog["listings"] = listings_sum
+    # else: keep prior prog["listings"] during write/dedup/completion
     jobs_added = int(_discovery_checkpoint_meta.get("jobs_added") or 0)
     if jobs_added > int(prog.get("added") or 0):
         prog["added"] = jobs_added
@@ -1067,6 +1097,32 @@ def _enrich_discovery_progress_from_logs_unlocked() -> None:
 def _enrich_discovery_progress_from_sources() -> None:
     with _discovery_lock:
         _enrich_discovery_progress_from_sources_unlocked()
+
+
+def _touch_discovery_scrape_heartbeat() -> None:
+    """Lightweight progress tick while scrapers run with sparse stdout."""
+    with _discovery_lock:
+        if not _discovery_state.get("running"):
+            return
+        phase = str(_discovery_state.get("phase") or "").lower()
+        if phase not in ("starting", "scraping", "scout", "builtin", "ats", "resuming", "tracker"):
+            return
+        _enrich_discovery_progress_from_sources_unlocked()
+        prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+        active = int(prog.get("sources_active") or 0)
+        done = int(prog.get("sources_done") or 0)
+        total = int(prog.get("sources_total") or 0)
+        listings = int(prog.get("listings") or 0)
+        parts: list[str] = []
+        if active:
+            parts.append(f"{active} collecting")
+        if total:
+            parts.append(f"{done}/{total} done")
+        if listings:
+            parts.append(f"{listings} listings")
+        if parts:
+            prog["detail"] = " · ".join(parts)
+        prog["heartbeat_at"] = now_iso()
 
 
 def _set_discovery_write_progress(
@@ -1126,15 +1182,22 @@ def _set_discovery_phase(phase: str, error: str | None = None, *, label: str | N
             _enrich_discovery_progress_from_sources_unlocked()
 
 
-def _set_discovery_resolve_progress(done: int, total: int) -> None:
-    """Status-bar label during post-discover apply-URL HTTP resolve."""
+def _set_discovery_resolve_progress(
+    done: int, total: int, *, own_phase: bool = True,
+) -> None:
+    """Status-bar label during apply-URL HTTP resolve.
+
+    When ``own_phase`` is False (parallel backfill+resolve), only update
+    resolve counters — keep the combined backfill phase label.
+    """
     total = max(0, int(total))
     done = max(0, min(int(done), total)) if total else max(0, int(done))
-    if total:
-        label = f"Resolving apply links… {done}/{total}"
-    else:
-        label = DISCOVERY_PHASE_LABELS["resolving"]
-    _set_discovery_phase("resolving", label=label)
+    if own_phase:
+        if total:
+            label = f"Resolving apply links… {done}/{total}"
+        else:
+            label = DISCOVERY_PHASE_LABELS["resolving"]
+        _set_discovery_phase("resolving", label=label)
     with _discovery_lock:
         _discovery_state["resolve_done"] = done
         _discovery_state["resolve_total"] = total
@@ -1251,6 +1314,12 @@ def _load_discovery_last_run() -> None:
                 _discovery_state["last_summary"] = data.get("summary")
             if _discovery_state.get("last_jobs_added") is None and data.get("jobs_added") is not None:
                 _discovery_state["last_jobs_added"] = data.get("jobs_added")
+            if _discovery_state.get("last_successful_jobs_added") is None:
+                tagged = data.get("last_successful_jobs_added")
+                if tagged is not None:
+                    _discovery_state["last_successful_jobs_added"] = tagged
+                elif outcome == "success" and data.get("jobs_added") is not None:
+                    _discovery_state["last_successful_jobs_added"] = data.get("jobs_added")
     except Exception as e:
         print(f"warn: load discovery_last_run failed: {e}")
 
@@ -1279,6 +1348,8 @@ def _persist_discovery_last_run(
         }
         if outcome == "success":
             payload["last_successful_discover_at"] = finished_at
+            if jobs_added is not None:
+                payload["last_successful_jobs_added"] = jobs_added
         DISCOVERY_LAST_RUN_FILE.write_text(json.dumps(payload, indent=2) + "\n")
     except Exception as e:
         print(f"warn: persist discovery_last_run failed: {e}")
@@ -1296,6 +1367,114 @@ def _parse_jobs_added_from_log(log_path: Path) -> int:
         if m:
             total += int(m.group(1))
     return total
+
+
+def _parse_added_job_ids_from_log(log_path: Path) -> list[str]:
+    try:
+        text = log_path.read_text()
+    except OSError:
+        return []
+    return _discovery_streaming.parse_added_job_ids_from_log(text)
+
+
+def _discovery_streaming_enabled() -> bool:
+    return _discovery_streaming.streaming_enabled()
+
+
+def _sync_streaming_pipeline_to_progress_unlocked() -> None:
+    pool = _discovery_streaming.get_active_pool()
+    if pool is None:
+        return
+    snap = pool.snapshot()
+    prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+    prog["pipeline_counts"] = snap.get("pipeline_counts") or {}
+    prog["recent_routes"] = snap.get("recent_routes") or []
+    prog["completion_pending"] = int(snap.get("completion_pending") or 0)
+    prog["completion_inflight"] = int(snap.get("completion_inflight") or 0)
+
+
+def _sync_streaming_pipeline_to_progress() -> None:
+    with _discovery_lock:
+        _sync_streaming_pipeline_to_progress_unlocked()
+
+
+def _record_streaming_prune_reason(reason: str) -> None:
+    with _discovery_lock:
+        prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+        by_reason = dict(prog.get("by_reason") or {})
+        by_reason[reason] = int(by_reason.get(reason) or 0) + 1
+        prog["by_reason"] = by_reason
+        prog["pruned"] = sum(int(v) for v in by_reason.values())
+    _sync_streaming_pipeline_to_progress()
+
+
+def _start_discovery_streaming_pool() -> None:
+    if not _discovery_streaming_enabled():
+        return
+    pool = _discovery_streaming.start_completion_pool(
+        workers=_discovery_streaming.completion_workers_from_env(),
+        abort_check=_discovery_abort_requested,
+        backfill_enabled=_discovery_backfill_jd_enabled(),
+        resolve_enabled=_discovery_auto_resolve_enabled(),
+        serial_completion=_discovery_serial_completion_enabled(),
+        on_counts_changed=_sync_streaming_pipeline_to_progress,
+    )
+    pool._prune_reason_cb = _record_streaming_prune_reason  # noqa: SLF001
+
+
+def _stop_discovery_streaming_pool(*, timeout_s: float = 600.0) -> None:
+    _discovery_streaming.stop_completion_pool(timeout_s=timeout_s)
+    with _discovery_lock:
+        prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+        prog.pop("pipeline_counts", None)
+        prog.pop("recent_routes", None)
+        prog.pop("completion_pending", None)
+        prog.pop("completion_inflight", None)
+
+
+def _enqueue_jobs_from_write_log(log_path: Path | None, source_id: str) -> None:
+    pool = _discovery_streaming.get_active_pool()
+    if pool is None or log_path is None:
+        return
+    for job_id in _parse_added_job_ids_from_log(log_path):
+        pool.enqueue(job_id, source_id)
+    _sync_streaming_pipeline_to_progress()
+
+
+def _flush_source_streaming(
+    sid: str,
+    listing: Path,
+    *,
+    today: str,
+    skip_file: Path,
+    merged_paths: set[str],
+) -> bool:
+    """Per-source dedup+write + enqueue streaming completion (when enabled)."""
+    pool = _discovery_streaming.get_active_pool()
+    count = _listing_total_count(listing)
+    if pool and count:
+        pool.record_listings(sid, count)
+    key = str(listing)
+    if key in merged_paths:
+        return False
+    if not _listing_file_nonempty(listing):
+        return False
+    tag = _source_qualified_tag(sid)
+    qualified_file = _dedup_listing_to_qualified(listing, today, tag)
+    if qualified_file is None:
+        return False
+    if not _listing_file_nonempty(qualified_file):
+        merged_paths.add(key)
+        return True
+    ok, write_log = _write_discovered_qualified_files(
+        [qualified_file], skip_file, write_tag=sid,
+    )
+    if ok:
+        merged_paths.add(key)
+        if pool and count:
+            pool.record_listings(sid, count, merged=True)
+        _enqueue_jobs_from_write_log(write_log, sid)
+    return ok
 
 
 def _discovery_compute_outcome(
@@ -1957,6 +2136,7 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
         last_outcome = _discovery_state.get("last_outcome")
         last_summary = _discovery_state.get("last_summary")
         last_jobs_added = _discovery_state.get("last_jobs_added")
+        last_successful_jobs_added = _discovery_state.get("last_successful_jobs_added")
         if resuming and checkpoint:
             sources = _sources_from_checkpoint(
                 checkpoint,
@@ -1999,6 +2179,19 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
             jobs_added = 0
             date = _today_local_iso()
             completion = default_completion()
+        # Parallel default: every enabled incomplete source shows collecting
+        # immediately on Discover (skip-urls/tracker prep must not leave ATS
+        # idle at pending/0). Serial opt-out keeps pending until each batch.
+        if _discovery_parallel_ats_with_pre_enabled() and phase in (
+            "starting", "resuming",
+        ):
+            for src in sources:
+                if not src.get("enabled"):
+                    continue
+                if src.get("status") == "pending":
+                    src["status"] = "collecting"
+                    if not (src.get("detail") or "").strip():
+                        src["detail"] = "Starting…"
         _discovery_state.update({
             "running": True,
             "phase": phase,
@@ -2009,6 +2202,7 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
             "last_outcome": last_outcome,
             "last_summary": last_summary,
             "last_jobs_added": last_jobs_added,
+            "last_successful_jobs_added": last_successful_jobs_added,
             "ok": None,
             "error": None,
             "sources": sources,
@@ -2023,6 +2217,7 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
             "progress": _discovery_progress_defaults(),
         })
         _reset_discovery_progress_unlocked(jobs_added=jobs_added)
+        _enrich_discovery_progress_from_sources_unlocked()
         _discovery_procs_by_key.clear()
         _discovery_source_aborts.clear()
     _reset_checkpoint_meta(
@@ -2079,11 +2274,14 @@ def _finish_discovery(ok: bool, error: str | None = None) -> None:
         _discovery_procs_by_key.clear()
         _discovery_source_aborts.clear()
         _discovery_protect_proc = False
+    if outcome == "success":
+        with _discovery_lock:
+            _discovery_state["last_successful_jobs_added"] = jobs_added
     _persist_discovery_last_run(
         finished, ok, outcome=outcome, summary=summary, jobs_added=jobs_added,
     )
     if outcome == "success":
-        _record_successful_discover(finished)
+        _record_successful_discover(finished, jobs_added=jobs_added)
     if fully_done:
         _clear_discovery_checkpoint()
         _reset_checkpoint_meta()
@@ -2208,6 +2406,7 @@ def load_discovery_settings() -> dict:
         "discover_us": True,
         "discover_india": False,
         "last_successful_discover_at": None,
+        "last_successful_jobs_added": None,
         "source_days": {},
         "discover_sources": None,
         "ats_fetch_mode": "hot",
@@ -2225,6 +2424,16 @@ def load_discovery_settings() -> dict:
     last_ok = raw.get("last_successful_discover_at")
     if not isinstance(last_ok, str) or not last_ok.strip():
         last_ok = None
+    last_success_jobs = raw.get("last_successful_jobs_added")
+    if last_success_jobs is not None:
+        try:
+            last_success_jobs = int(last_success_jobs)
+            if last_success_jobs < 0:
+                last_success_jobs = None
+        except (TypeError, ValueError):
+            last_success_jobs = None
+    else:
+        last_success_jobs = None
     discover_sources_raw = raw.get("discover_sources")
     if isinstance(discover_sources_raw, dict):
         discover_sources = _normalize_discover_sources_map(discover_sources_raw)
@@ -2239,6 +2448,7 @@ def load_discovery_settings() -> dict:
         "discover_us": _coerce_bool(raw.get("discover_us"), True),
         "discover_india": _coerce_bool(raw.get("discover_india"), False),
         "last_successful_discover_at": last_ok,
+        "last_successful_jobs_added": last_success_jobs,
         "source_days": source_days,
         "discover_sources": discover_sources,
         "ats_fetch_mode": _normalize_ats_fetch_mode(raw.get("ats_fetch_mode", "hot")),
@@ -2322,6 +2532,16 @@ def save_discovery_settings(payload: dict) -> dict:
     if "last_successful_discover_at" in payload:
         raw_ok = payload.get("last_successful_discover_at")
         last_ok = raw_ok.strip() if isinstance(raw_ok, str) and raw_ok.strip() else None
+    last_success_jobs = current.get("last_successful_jobs_added")
+    if "last_successful_jobs_added" in payload:
+        raw_jobs = payload.get("last_successful_jobs_added")
+        if raw_jobs is None:
+            last_success_jobs = None
+        else:
+            try:
+                last_success_jobs = max(0, int(raw_jobs))
+            except (TypeError, ValueError):
+                last_success_jobs = current.get("last_successful_jobs_added")
     discover_sources = current.get("discover_sources")
     if "discover_sources" in payload:
         raw_ds = payload.get("discover_sources")
@@ -2349,6 +2569,7 @@ def save_discovery_settings(payload: dict) -> dict:
         "discover_us": discover_us,
         "discover_india": discover_india,
         "last_successful_discover_at": last_ok,
+        "last_successful_jobs_added": last_success_jobs,
         "source_days": source_days,
         "discover_sources": discover_sources,
         "ats_fetch_mode": ats_fetch_mode,
@@ -2436,11 +2657,56 @@ def resolve_discovery_recency(*, now: datetime | None = None) -> dict:
     }
 
 
-def _record_successful_discover(finished_at: str) -> None:
+def _last_successful_jobs_added() -> int | None:
+    """Jobs added on the last fully successful Discover, if known."""
+    stored = load_discovery_settings().get("last_successful_jobs_added")
+    if stored is not None:
+        try:
+            n = int(stored)
+            if n >= 0:
+                return n
+        except (TypeError, ValueError):
+            pass
     try:
-        save_discovery_settings({"last_successful_discover_at": finished_at})
+        if DISCOVERY_LAST_RUN_FILE.exists():
+            data = json.loads(DISCOVERY_LAST_RUN_FILE.read_text())
+            if isinstance(data, dict):
+                tagged = data.get("last_successful_jobs_added")
+                if tagged is not None:
+                    n = int(tagged)
+                    if n >= 0:
+                        return n
+                if data.get("outcome") == "success" or data.get("ok") is True:
+                    jobs = data.get("jobs_added")
+                    if jobs is not None:
+                        n = int(jobs)
+                        if n >= 0:
+                            return n
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+    with _discovery_lock:
+        if _discovery_state.get("last_outcome") == "success":
+            raw = _discovery_state.get("last_jobs_added")
+            if raw is not None:
+                try:
+                    n = int(raw)
+                    if n >= 0:
+                        return n
+                except (TypeError, ValueError):
+                    pass
+    return None
+
+
+def _record_successful_discover(
+    finished_at: str, *, jobs_added: int | None = None,
+) -> None:
+    payload: dict = {"last_successful_discover_at": finished_at}
+    if jobs_added is not None:
+        payload["last_successful_jobs_added"] = int(jobs_added)
+    try:
+        save_discovery_settings(payload)
     except Exception as e:
-        print(f"warn: persist last_successful_discover_at failed: {e}")
+        print(f"warn: persist last_successful_discover failed: {e}")
 
 
 def enabled_discovery_regions() -> list[str]:
@@ -2456,13 +2722,30 @@ def enabled_discovery_regions() -> list[str]:
 
 def _discovery_status_in_memory() -> dict:
     _maybe_abort_hung_discovery()
+    # Snapshot streaming counts *before* _discovery_lock — enqueue() holds pool._lock
+    # and status must never wait on it while holding _discovery_lock (deadlock).
+    stream_snap: dict | None = None
+    pool = _discovery_streaming.get_active_pool()
+    if pool is not None:
+        try:
+            stream_snap = pool.snapshot()
+        except Exception:
+            stream_snap = None
     with _discovery_lock:
         _enrich_discovery_progress_from_sources_unlocked()
         _enrich_discovery_progress_from_logs_unlocked()
         state = dict(_discovery_state)
         state["sources"] = [dict(s) for s in (_discovery_state.get("sources") or [])]
-        prog = dict(_discovery_state.get("progress") or _discovery_progress_defaults())
+        prog = {
+            **_discovery_progress_defaults(),
+            **dict(_discovery_state.get("progress") or {}),
+        }
         prog["by_reason"] = dict(prog.get("by_reason") or {})
+        if stream_snap is not None:
+            prog["pipeline_counts"] = stream_snap.get("pipeline_counts") or {}
+            prog["recent_routes"] = stream_snap.get("recent_routes") or []
+            prog["completion_pending"] = int(stream_snap.get("completion_pending") or 0)
+            prog["completion_inflight"] = int(stream_snap.get("completion_inflight") or 0)
         state["progress"] = prog
         state["source_catalog"] = [
             {
@@ -2484,6 +2767,8 @@ def _discovery_status_in_memory() -> dict:
             state["started_at"] = effective_started
         state["resume_available"] = bool(state.get("resume_available"))
         state["resumed"] = bool(state.get("resumed"))
+        # Checkpoint completion map (merge/dedup_jobs/backfill_jd/resolve/tag/prune).
+        state["completion"] = dict(_checkpoint_completion())
         return state
 
 
@@ -2496,11 +2781,14 @@ def discovery_status() -> dict:
     state["ats_hot_mode"] = (settings.get("ats_fetch_mode") or "hot") == "hot"
     last_ok = _last_successful_discover_at()
     state["last_successful_discover_at"] = last_ok
+    last_success_jobs = _last_successful_jobs_added()
+    if last_success_jobs is not None:
+        state["last_successful_jobs_added"] = last_success_jobs
     state["adaptive_recency_days"] = adaptive_recency_days(
         parse_iso_datetime(last_ok)
     )
-    # Loud Adzuna key health (boolean only — never leak secret values).
-    state["source_health"] = adzuna_source_health()
+    # Loud source health (boolean / static reasons only — never leak secrets).
+    state["source_health"] = discovery_source_health()
     if not adzuna_api_keys_present():
         state["adzuna_keys_configured"] = False
         state["adzuna_keys_detail"] = ADZUNA_MISSING_KEYS_DETAIL
@@ -2510,22 +2798,75 @@ def discovery_status() -> dict:
     state["maintenance_last_run"] = _discovery_maintenance_last_run
     state["maintenance_interval_s"] = _discovery_maintenance_interval_s()
     state["auto_maintenance_enabled"] = _discovery_auto_maintenance_enabled()
+    # Prefer in-memory checkpoint completion; fall back if lock path omitted it.
+    if not isinstance(state.get("completion"), dict):
+        state["completion"] = dict(_checkpoint_completion())
     return state
 
 
+def _force_finish_stuck_discovery_abort(*, detail: str | None = None) -> None:
+    """Clear a stuck abort (in-process hang mid-prune/write) so Discover can run again."""
+    msg = detail or "Aborted by user (forced — stuck abort)"
+    print(f"discovery: {msg}")
+    try:
+        _kill_all_discovery_procs()
+    except Exception as e:
+        print(f"warn: kill discovery procs during force-finish: {e}")
+    try:
+        _mark_incomplete_sources_stopped()
+    except Exception as e:
+        print(f"warn: mark sources stopped during force-finish: {e}")
+    try:
+        _flush_discovery_checkpoint("incomplete")
+    except Exception as e:
+        print(f"warn: flush checkpoint during force-finish: {e}")
+    _finish_discovery(False, msg)
+
+
+def _discovery_abort_elapsed_s() -> float | None:
+    """Seconds since phase_entered_at while aborting; None if not measurable."""
+    with _discovery_lock:
+        if not _discovery_state.get("running"):
+            return None
+        if not (
+            _discovery_state.get("abort_requested")
+            or _discovery_state.get("phase") == "aborting"
+        ):
+            return None
+        entered = _discovery_state.get("phase_entered_at")
+    if not entered:
+        return None
+    entered_dt = parse_iso_datetime(str(entered))
+    if not entered_dt:
+        return None
+    return (datetime.now(timezone.utc) - entered_dt).total_seconds()
+
+
 def _maybe_abort_hung_discovery() -> None:
-    """Abort when the same phase has shown no progress beyond the hung threshold."""
+    """Abort hung phases; force-finish when Abort itself is stuck too long."""
     with _discovery_lock:
         if not _discovery_state.get("running"):
             return
         phase = _discovery_state.get("phase")
         entered = _discovery_state.get("phase_entered_at")
-        if not phase or not entered or phase in ("aborting", None):
-            return
+        aborting = bool(_discovery_state.get("abort_requested")) or phase == "aborting"
+    if not entered:
+        return
     entered_dt = parse_iso_datetime(str(entered))
     if not entered_dt:
         return
     elapsed = (datetime.now(timezone.utc) - entered_dt).total_seconds()
+    if aborting:
+        if elapsed < DISCOVERY_STUCK_ABORT_S:
+            return
+        print(
+            f"discovery: abort stuck for {elapsed:.0f}s "
+            f"(>{DISCOVERY_STUCK_ABORT_S}s) — force-finishing"
+        )
+        _force_finish_stuck_discovery_abort()
+        return
+    if not phase or phase is None:
+        return
     if elapsed < DISCOVERY_HUNG_PHASE_S:
         return
     print(
@@ -2535,12 +2876,15 @@ def _maybe_abort_hung_discovery() -> None:
     request_discovery_abort()
 
 
-def _kill_process_tree(proc: subprocess.Popen | None) -> None:
+def _kill_process_tree(proc: subprocess.Popen | None, *, wait_s: float = 8.0) -> None:
     """SIGTERM (then SIGKILL) a tracked child — prefer its process group.
 
     Discovery/fill/agent children are started with start_new_session=True so
     killpg only hits that tree (Chrome-for-Testing, JobSpy, etc.), never the
     user's unrelated browser.
+
+    Prefer a longer SIGTERM wait so Chrome-for-Testing can exit cleanly;
+    SIGKILL of CfT triggers macOS "quit unexpectedly".
     """
     if proc is None or proc.poll() is not None:
         return
@@ -2552,7 +2896,7 @@ def _kill_process_tree(proc: subprocess.Popen | None) -> None:
         except Exception:
             pass
     try:
-        proc.wait(timeout=4)
+        proc.wait(timeout=max(1.0, float(wait_s)))
         return
     except subprocess.TimeoutExpired:
         pass
@@ -2571,6 +2915,95 @@ def _kill_process_tree(proc: subprocess.Popen | None) -> None:
 
 # Back-compat alias used by discovery abort paths.
 _kill_discovery_process_tree = _kill_process_tree
+
+
+def _pid_is_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, PermissionError, OSError):
+        return False
+
+
+def _fill_chrome_pids_for_job(job_id: str | None) -> list[int]:
+    """Fill-profile Chrome PIDs for *job_id* (never UI / PartyRock / LinkedIn)."""
+    if not job_id:
+        return _chrome_for_testing_main_pids()
+    try:
+        sys.path.insert(0, str(ROOT / "scripts" / "fastfill"))
+        from browser_launch import FILL_PROFILES_ROOT, _sanitize_profile_token
+
+        bit = _sanitize_profile_token(job_id)
+        marker = f"--user-data-dir={FILL_PROFILES_ROOT}/{bit}_"
+        return _pgrep_f_pids(marker)
+    except Exception:
+        return _chrome_for_testing_main_pids()
+
+
+def _graceful_stop_fill_session(
+    session_key: str | None,
+    *,
+    job_id: str | None = None,
+) -> None:
+    """Stop fill/agent without macOS Chrome-for-Testing crash dialogs.
+
+    Order matters: SIGTERM fill Chrome (job-scoped when possible) *before*
+    hard-killing the Playwright/python process group. Killing the parent first
+    breaks ``--remote-debugging-pipe`` and CfT aborts → ReportCrash dialog.
+    """
+    proc: subprocess.Popen | None = None
+    if session_key:
+        with _running_procs_lock:
+            proc = _running_procs.get(session_key)
+
+    # Phase 1 — soft-stop fill Chrome first (avoids broken-pipe abort).
+    cft_pids: list[int] = []
+    try:
+        cft_pids = _fill_chrome_pids_for_job(job_id)
+        _signal_pids(cft_pids, signal.SIGTERM)
+    except Exception as e:
+        print(f"warn: fill Chrome SIGTERM on session stop: {e}")
+
+    # Phase 2 — soft-stop process group (Playwright + same-pg children).
+    if proc is not None and proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    deadline = time.time() + 6.0
+    while time.time() < deadline:
+        proc_alive = proc is not None and proc.poll() is None
+        cft_alive = [p for p in cft_pids if _pid_is_alive(p)]
+        if not proc_alive and not cft_alive:
+            break
+        time.sleep(0.15)
+
+    # Phase 3 — hard kill leftovers (last resort; quiet-quit flags mitigate dialog).
+    if proc is not None and proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            pass
+
+    leftover = [p for p in cft_pids if _pid_is_alive(p)]
+    try:
+        leftover = sorted({*leftover, *_fill_chrome_pids_for_job(job_id)})
+        leftover = [p for p in leftover if _pid_is_alive(p)]
+    except Exception:
+        pass
+    if leftover:
+        _signal_pids(leftover, signal.SIGKILL)
 
 
 def _kill_all_discovery_procs() -> None:
@@ -2642,7 +3075,7 @@ def _signal_pids(pids: list[int], sig: int) -> list[int]:
     return signaled
 
 
-def _kill_pids_term_then_kill(pids: list[int], *, wait_s: float = 2.0) -> list[int]:
+def _kill_pids_term_then_kill(pids: list[int], *, wait_s: float = 5.0) -> list[int]:
     """SIGTERM then SIGKILL lingering PIDs. Returns PIDs we attempted to kill."""
     uniq = sorted({int(p) for p in pids if p})
     if not uniq:
@@ -3218,13 +3651,18 @@ def check_ui_heartbeat_timeout_for_tests(now: float | None = None) -> bool:
     return False
 
 
-def request_discovery_abort(source_id: str | None = None) -> tuple[dict, int]:
+def request_discovery_abort(
+    source_id: str | None = None, *, force: bool = False,
+) -> tuple[dict, int]:
     """Abort discovery: all sources, or a single catalog source_id.
 
     Global abort (source_id None / \"all\"): flag the runner, kill all active
     scrape trees unless mid-write. Per-source: kill only that source's
     process group and mark it stopped; other scrapes continue (no global
     abort_requested / discovery stays running).
+
+    force=True (or a second Abort after DISCOVERY_STUCK_ABORT_S): clear running
+    flags immediately when cooperative abort is stuck (e.g. mid-prune).
     """
     sid = (str(source_id).strip() if source_id is not None else "") or None
     if sid and sid.lower() == "all":
@@ -3261,10 +3699,29 @@ def request_discovery_abort(source_id: str | None = None) -> tuple[dict, int]:
             _discovery_state["can_abort"] = False
             _discovery_state["phase"] = "aborting"
             _discovery_state["phase_label"] = DISCOVERY_PHASE_LABELS["aborting"]
+            _discovery_state["phase_entered_at"] = now_iso()
             protect = _discovery_protect_proc
     if not running:
         return {"error": "discovery is not running", "discovery": discovery_status()}, 409
     if already:
+        elapsed = _discovery_abort_elapsed_s()
+        stuck = force or (
+            elapsed is not None and elapsed >= DISCOVERY_STUCK_ABORT_S
+        )
+        if stuck:
+            _force_finish_stuck_discovery_abort(
+                detail=(
+                    "Aborted by user (forced)"
+                    if force
+                    else "Aborted by user (forced — stuck abort)"
+                ),
+            )
+            return {
+                "ok": True,
+                "aborting": False,
+                "forced": True,
+                "discovery": discovery_status(),
+            }, 200
         return {"ok": True, "aborting": True, "discovery": discovery_status()}, 200
     if not protect:
         _kill_all_discovery_procs()
@@ -3528,6 +3985,7 @@ def _run_subprocess_step(cmd: list[str], log_name: str, timeout_s: int,
                 ingest_pipeline_stdout_line(activity_job_id, line)
 
     exit_code = -1
+    last_scrape_heartbeat = time.monotonic()
     try:
         deadline = time.monotonic() + timeout_s
         while True:
@@ -3552,6 +4010,12 @@ def _run_subprocess_step(cmd: list[str], log_name: str, timeout_s: int,
                 break
             except subprocess.TimeoutExpired:
                 _consume_tail_lines()
+                if (
+                    log_parse_mode
+                    and time.monotonic() - last_scrape_heartbeat >= 2.0
+                ):
+                    last_scrape_heartbeat = time.monotonic()
+                    _touch_discovery_scrape_heartbeat()
                 continue
         _consume_tail_lines()
     finally:
@@ -3784,9 +4248,11 @@ def _discovery_incremental_merge_enabled() -> bool:
 
 
 def _discovery_serial_completion_enabled() -> bool:
-    """Force serial completion phases (backfill then resolve). Default is parallel.
+    """Force serial completion phases (backfill then resolve when auto-resolve on).
 
-    Set ``JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1`` to restore the old order
+    Default overlaps backfill with resolve only when
+    ``JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1``. Set
+    ``JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1`` to restore serial order
     (backfill_jd → resolve → tag → prune) when diagnosing lock contention.
     """
     v = (os.environ.get("JOBHUNTER_DISCOVERY_SERIAL_COMPLETION") or "").strip().lower()
@@ -3794,16 +4260,64 @@ def _discovery_serial_completion_enabled() -> bool:
 
 
 def _discovery_parallel_ats_with_pre_enabled() -> bool:
-    """Opt-in: start ATS boards overlapping PRE_ATS scrapes.
+    """PRE_ATS and ATS scrape batches run together (default on).
 
-    Default keeps ATS after PRE_ATS so same-run slug seeding from aggregator
-    listing URLs works. When enabled, ATS starts alongside PRE_ATS; a post-batch
-    seed catch-up extracts new board slugs from today's PRE listings and fetches
-    only those newly discovered boards (see ``_ats_seed_catchup_from_pre``).
-    Set ``JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1``.
+    Default overlaps phases so every enabled source starts extracting at once;
+    a post-batch seed catch-up still picks up ATS slugs from today's PRE listings
+    (``_ats_seed_catchup_from_pre``). Opt out with
+    ``JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=0``.
     """
-    v = (os.environ.get("JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE") or "").strip().lower()
-    return v in ("1", "true", "yes", "on")
+    v = (os.environ.get("JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE") or "1").strip().lower()
+    return v not in ("0", "false", "no", "off")
+
+
+def _scrape_phase_for_active_sources_unlocked() -> str:
+    """Choose scrape phase from live source rows (parallel-safe).
+
+    Narrow labels (scout/ats/builtin) only when a single lane remains active.
+    Mixed PRE_ATS+ATS work stays on ``scraping`` so the UI keeps every lane lit.
+    """
+    sources = _discovery_state.get("sources") or []
+    active_ids = {
+        s.get("id")
+        for s in sources
+        if s.get("enabled")
+        and s.get("id")
+        and s.get("status") in ("collecting", "pending")
+    }
+    if not active_ids:
+        return "scraping"
+    feed_ids = set(US_FEED_SOURCE_IDS) | set(INDIA_ONLY_SOURCE_IDS) | {
+        "builtin", "expresskaam",
+    }
+    has_scout = bool(active_ids & set(SCOUT_SOURCE_IDS))
+    has_ats = bool(active_ids & set(ATS_SOURCE_IDS))
+    has_feeds = bool(active_ids & feed_ids)
+    lane_count = sum((has_scout, has_ats, has_feeds))
+    if lane_count >= 2:
+        return "scraping"
+    if has_ats:
+        return "ats"
+    if has_scout:
+        return "scout"
+    if active_ids == {"builtin"}:
+        return "builtin"
+    return "scraping"
+
+
+def _refresh_discovery_scrape_phase() -> None:
+    """Re-label scrape phase from collecting/pending sources (after merges)."""
+    with _discovery_lock:
+        if not _discovery_state.get("running"):
+            return
+        phase = str(_discovery_state.get("phase") or "").lower()
+        if phase not in (
+            "starting", "scraping", "scout", "builtin", "ats", "resuming", "tracker",
+            "write", "dedup",
+        ):
+            return
+        next_phase = _scrape_phase_for_active_sources_unlocked()
+    _set_discovery_phase(next_phase)
 
 
 def _ats_seed_catchup_from_pre(
@@ -3811,20 +4325,22 @@ def _ats_seed_catchup_from_pre(
     *,
     ats_source_ids: list[str] | tuple[str, ...],
     skip_urls_file: Path | None = None,
-) -> int:
-    """Extract new ATS board slugs from today's PRE_ATS listings and fetch them.
+) -> tuple[int, list[Path]]:
+    """Fetch only NEW ATS board slugs found in today's PRE_ATS listings.
 
-    Used after ``JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE`` so same-run slug
-    seeding still lands (boards that only appeared in today's scout/feed URLs).
-    Returns the number of newly discovered slugs that were queued for fetch.
+    Parallel discovery starts ATS on the registry as-is (no wait). After PRE
+    finishes, this catch-up extracts newly seen board slugs and fetches just
+    those — never re-scrapes untouched/already-known slugs. Returns
+    ``(queued_slug_count, listing_paths_updated)`` so callers can rematch
+    ingest for paths that grew after the main ATS batch merge.
     """
     if not ats_source_ids:
-        return 0
+        return 0, []
     try:
         import scrape_ats as ats  # noqa: WPS433
     except ImportError as e:
         print(f"warn: ATS seed catch-up unavailable: {e}")
-        return 0
+        return 0, []
 
     seed_paths: list[Path] = []
     for sid in PRE_ATS_SOURCE_IDS:
@@ -3835,7 +4351,7 @@ def _ats_seed_catchup_from_pre(
         if path.is_file():
             seed_paths.append(path)
     if not seed_paths:
-        return 0
+        return 0, []
 
     registry = ats.load_registry()
     before = {
@@ -3845,7 +4361,7 @@ def _ats_seed_catchup_from_pre(
     }
     added = ats.extract_slugs(seed_paths, registry)
     if not added:
-        return 0
+        return 0, []
     ats.save_registry(registry)
     print(
         f"discovery ATS seed catch-up: {added} new slug(s) from "
@@ -3857,6 +4373,7 @@ def _ats_seed_catchup_from_pre(
     ats._SKIPPED_KNOWN = 0
 
     queued = 0
+    updated: list[Path] = []
     for sid in ats_source_ids:
         if sid not in ats.SCRAPERS:
             continue
@@ -3876,9 +4393,21 @@ def _ats_seed_catchup_from_pre(
         )
         try:
             ats.fetch_board_listings(tasks, seen, listing)
+            updated.append(listing)
+            # Refresh live count so UI reflects catch-up rows (status stays
+            # completed/merged/collecting — final merge rematches ingest).
+            try:
+                n = _listing_total_count(listing)
+            except Exception:
+                n = None
+            if n is not None:
+                detail = f"{n} listings (+{len(tasks)} catch-up)" if n else (
+                    f"+{len(tasks)} catch-up boards"
+                )
+                _set_source_fields(sid, count=n, detail=detail)
         except Exception as e:
             print(f"warn: ATS seed catch-up fetch failed for {sid}: {e}")
-    return queued
+    return queued, updated
 
 
 def _dedup_listing_to_qualified(
@@ -3888,7 +4417,17 @@ def _dedup_listing_to_qualified(
     if not _listing_file_nonempty(listing_path):
         return None
     qualified_file = LISTINGS_DIR / f"{today}-qualified-{source_tag}.json"
-    _set_discovery_phase("dedup")
+    # Pre-scrape leftover merges still have sources collecting — keep the
+    # scrape phase so the UI does not collapse to "Deduplicating…" alone.
+    with _discovery_lock:
+        still_scraping = any(
+            s.get("enabled") and s.get("status") in ("collecting", "pending")
+            for s in (_discovery_state.get("sources") or [])
+        )
+    if still_scraping:
+        _refresh_discovery_scrape_phase()
+    else:
+        _set_discovery_phase("dedup")
     dedup_exit, dedup_log = _run_subprocess_step(
         [PYTHON_BIN, "-u", str(ROOT / "scripts" / "dedup_listings.py"),
          str(listing_path), "--out", str(qualified_file)],
@@ -3911,11 +4450,11 @@ def _write_discovered_qualified_files(
     *,
     write_tag: str,
     timeout_s: int | None = None,
-) -> bool:
+) -> tuple[bool, Path | None]:
     """One ``write_discovered_jobs`` ingest for the given qualified arrays."""
     nonempty = [p for p in qualified_files if _listing_file_nonempty(p)]
     if not nonempty:
-        return True
+        return True, None
     _set_discovery_phase("write")
     total = 0
     for path in nonempty:
@@ -3951,20 +4490,23 @@ def _write_discovered_qualified_files(
     )
     if write_exit != 0:
         print(f"warn: write_discovered failed for {write_tag}: exit={write_exit} ({write_log})")
-        return False
+        return False, write_log
     added = _parse_jobs_added_from_log(write_log)
     if added:
         _discovery_checkpoint_meta["jobs_added"] = (
             int(_discovery_checkpoint_meta.get("jobs_added") or 0) + added
         )
+        _merge_discovery_progress(added=int(_discovery_checkpoint_meta.get("jobs_added") or 0))
     with _discovery_lock:
         still_collecting = any(
-            s.get("enabled") and s.get("status") == "collecting"
+            s.get("enabled") and s.get("status") in ("collecting", "pending")
             for s in (_discovery_state.get("sources") or [])
         )
     if still_collecting:
-        _set_discovery_phase("scout")
-    return True
+        # Parallel PRE∥ATS must not collapse the UI to "Scouting Indeed/LinkedIn…"
+        # while ATS boards are still collecting.
+        _refresh_discovery_scrape_phase()
+    return True, write_log
 
 
 def _incremental_merge_listing(listing_path: Path, today: str, skip_file: Path,
@@ -3980,9 +4522,12 @@ def _incremental_merge_listing(listing_path: Path, today: str, skip_file: Path,
         return False
     if not _listing_file_nonempty(qualified_file):
         return True
-    return _write_discovered_qualified_files(
+    ok, write_log = _write_discovered_qualified_files(
         [qualified_file], skip_file, write_tag=source_tag,
     )
+    if ok and write_log and _discovery_streaming.get_active_pool():
+        _enqueue_jobs_from_write_log(write_log, source_tag)
+    return ok
 
 
 def _batch_merge_listings(
@@ -4046,7 +4591,7 @@ def _batch_merge_listings(
             f"discovery merge [{tag}]: write_discovered "
             f"({len(chunk)} qualified file(s))"
         )
-        if _write_discovered_qualified_files(chunk, skip_file, write_tag=tag):
+        if _write_discovered_qualified_files(chunk, skip_file, write_tag=tag)[0]:
             for q in chunk:
                 succeeded.append(q_to_listing[q])
             continue
@@ -4054,7 +4599,7 @@ def _batch_merge_listings(
         print(f"warn: merge chunk [{tag}] failed — retrying per file")
         for q in chunk:
             one_tag = f"{tag}_{q.stem[-40:]}"
-            if _write_discovered_qualified_files([q], skip_file, write_tag=one_tag):
+            if _write_discovered_qualified_files([q], skip_file, write_tag=one_tag)[0]:
                 succeeded.append(q_to_listing[q])
             else:
                 print(f"warn: merge write failed for {q.name}; leaving unmerged")
@@ -4129,6 +4674,14 @@ def _finalize_discovery_source(
             detail=ADZUNA_MISSING_KEYS_DETAIL,
         )
         return
+    if source_id in BROKEN_SOURCE_IDS:
+        _set_source_fields(
+            source_id,
+            status="failed",
+            count=0,
+            detail=BROKEN_SOURCE_DETAIL.get(source_id) or "Broken source",
+        )
+        return
 
     total = _listing_total_count(listing_path)
     soft_fail = (
@@ -4162,28 +4715,32 @@ def _finalize_discovery_source(
         _apply_site_counts({}, (source_id,))
 
 
-def _run_discovery_apply_resolve() -> dict | None:
+def _run_discovery_apply_resolve(*, own_phase: bool = True) -> dict | None:
     """After listings are merged: HTTP-resolve LinkedIn/aggregator apply URLs.
 
     Does not block scrape/merge. HTTP-only LinkedIn (no CDP unless
     LINKEDIN_ALLOW_CDP=1 is set for a later manual Resolve ATS). Failures
-    are logged; discovery still finishes ok.
+    are logged; discovery still finishes ok. Only runs from Discover when
+    ``JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1`` (or from Resolve-links / per-job).
     """
     with _discovery_lock:
         since = _discovery_state.get("started_at")
-    _set_discovery_resolve_progress(0, 0)
+    _set_discovery_resolve_progress(0, 0, own_phase=own_phase)
     try:
         import resolve_apply_urls as rau
     except ImportError as e:
         print(f"warn: discovery apply resolve unavailable: {e}")
         return None
     try:
+        def _progress(done: int, total: int) -> None:
+            _set_discovery_resolve_progress(done, total, own_phase=own_phase)
+
         summary = rau.resolve_discovery_apply_urls(
             since_iso=str(since) if since else None,
             write=True,
             concurrency=20,
             reliable_only=True,
-            progress_cb=_set_discovery_resolve_progress,
+            progress_cb=_progress,
             abort_cb=_discovery_abort_requested,
         )
         if summary:
@@ -4667,12 +5224,19 @@ def _backfill_salary_once() -> None:
         print(f"completion tag sweep: salary changed={changed}")
 
 
-def _run_completion_prune() -> None:
-    """Rule-based prune only — no HTTP closed-posting sweep on auto paths."""
+def _run_completion_prune() -> bool:
+    """Rule-based prune only — no HTTP closed-posting sweep on auto paths.
+
+    Returns False when abort was requested (before or during the sweep) so the
+    completion pipeline does not mark prune done.
+    """
+    if _discovery_abort_requested():
+        return False
     _set_discovery_phase("prune")
     moved, by_reason = _auto_delete_sweep_once(set(AUTO_PRUNE_REASONS))
     if moved:
         print(f"completion prune: moved={moved} by_reason={by_reason or {}}")
+    return not _discovery_abort_requested()
 
 
 def _merge_orphan_listings(
@@ -4708,8 +5272,17 @@ def _run_discovery_completion_pipeline(
     skip_file: Path | None = None,
     today: str | None = None,
     merges_ok: int | None = None,
+    abort_skips: frozenset[str] | None = None,
 ) -> bool:
-    """Idempotent post-scrape pipeline: merge → dedup → backfill → resolve → tag → prune."""
+    """Idempotent post-scrape pipeline: merge → dedup → backfill → [resolve?] → tag → prune.
+
+    Apply-URL resolve runs only when ``JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1``;
+    otherwise the resolve phase is marked done without work (manual Resolve).
+
+    abort_skips: phases that stop the pipeline when abort_requested. Default is
+    all phases (cooperative abort). Pass a smaller set (e.g. skip only tag/prune)
+    when finishing ingest after a user abort so Abort cannot hang in prune.
+    """
     day = today or _discovery_checkpoint_meta.get("date") or _today_local_iso()
     if merges_ok is None:
         merges_ok = int(_discovery_checkpoint_meta.get("merges_ok") or 0)
@@ -4718,9 +5291,12 @@ def _run_discovery_completion_pipeline(
     start_idx = 0
     if from_phase and from_phase in COMPLETION_PHASES:
         start_idx = COMPLETION_PHASES.index(from_phase)
+    phases_abort_skips = (
+        frozenset(COMPLETION_PHASES) if abort_skips is None else frozenset(abort_skips)
+    )
 
     for phase in COMPLETION_PHASES[start_idx:]:
-        if _discovery_abort_requested():
+        if _discovery_abort_requested() and phase in phases_abort_skips:
             _flush_discovery_checkpoint("incomplete")
             return False
         if completion.get(phase):
@@ -4788,11 +5364,13 @@ def _run_discovery_completion_pipeline(
                 _mark_completion_phase_done("backfill_jd")
                 completion = _checkpoint_completion()
                 continue
-            # Overlap JD backfill with apply-URL resolve when both remain.
-            # Short SQLite write locks (ae10d56) make this safe; set
-            # JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1 to force serial order.
+            # Overlap JD backfill with apply-URL resolve only when auto-resolve
+            # is opted in. Default Discover skips resolve (manual Resolve ATS /
+            # Discover → Resolve). Set JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1
+            # to force serial order when both run.
             run_resolve_parallel = (
-                not _discovery_serial_completion_enabled()
+                _discovery_auto_resolve_enabled()
+                and not _discovery_serial_completion_enabled()
                 and not completion.get("resolve")
             )
             if run_resolve_parallel:
@@ -4812,8 +5390,7 @@ def _run_discovery_completion_pipeline(
                 def _resolve_worker() -> None:
                     nonlocal resolve_result, resolve_err
                     try:
-                        _set_discovery_phase("resolving")
-                        resolve_result = _run_discovery_apply_resolve()
+                        resolve_result = _run_discovery_apply_resolve(own_phase=False)
                     except Exception as e:  # pragma: no cover - logged below
                         resolve_err = e
 
@@ -4853,6 +5430,14 @@ def _run_discovery_completion_pipeline(
                     continue
 
         elif phase == "resolve":
+            if not _discovery_auto_resolve_enabled():
+                print(
+                    "completion: skip resolve "
+                    "(manual only; set JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1 to enable)"
+                )
+                _mark_completion_phase_done("resolve")
+                completion = _checkpoint_completion()
+                continue
             _set_discovery_phase("resolving")
             _run_discovery_apply_resolve()
 
@@ -4860,7 +5445,9 @@ def _run_discovery_completion_pipeline(
             _run_completion_tag_sweep()
 
         elif phase == "prune":
-            _run_completion_prune()
+            if not _run_completion_prune():
+                _flush_discovery_checkpoint("incomplete")
+                return False
 
         _mark_completion_phase_done(phase)
         completion = _checkpoint_completion()
@@ -5061,36 +5648,52 @@ def _run_discovery_scrape_phases(
     rebuild_skip_urls,
     today: str,
     skip_urls_file: Path | None,
-) -> None:
-    """Run PRE_ATS then ATS (default), or overlap when opt-in env is set.
+) -> list[Path]:
+    """Run PRE_ATS and ATS together (default), or serial when opted out.
 
-    Default order preserves same-run ATS slug seeding from aggregator URLs.
-    ``JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1`` overlaps phases and runs
-    ``_ats_seed_catchup_from_pre`` afterward so newly seen board slugs still
-    get fetched in this run.
+    Default (``JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE`` on) starts both
+    batches immediately: ATS uses the current registry (known slugs only);
+    after PRE finishes and the ATS batch settles, ``_ats_seed_catchup_from_pre``
+    fetches only newly surfaced board slugs. Opt out with ``=0`` for classic
+    PRE_ATS-then-ATS order. Returns listing paths updated by catch-up (may be
+    empty) so the caller can rematch ingest.
     """
     parallel_ats = _discovery_parallel_ats_with_pre_enabled()
     if parallel_ats and pre_ats_jobs and ats_jobs and not _discovery_abort_requested():
+        all_ids = tuple(
+            sid for sid, *_ in list(pre_ats_jobs) + list(ats_jobs)
+        )
+        _update_discovery_sources(
+            all_ids,
+            status="collecting",
+            detail="Starting…",
+            only_if_status=("pending", "stopped"),
+        )
+        _set_discovery_phase("scraping")
         print(
             "discovery: PARALLEL_ATS_WITH_PRE — ATS overlapping PRE_ATS "
             f"({len(pre_ats_jobs)} pre + {len(ats_jobs)} ats); "
-            "seed catch-up after both finish"
+            "ATS on known slugs now; catch-up for new slugs after PRE+ATS settle"
         )
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             f_pre = pool.submit(run_source_batch, pre_ats_jobs)
             f_ats = pool.submit(
                 run_source_batch, ats_jobs, phase_label="ats",
             )
+            # Wait for PRE first so catch-up can read creatives; ATS may still
+            # be running on known slugs. Catch-up writes the same listing files
+            # as ATS, so wait for ATS too before fetching new boards.
             f_pre.result()
             rebuild_skip_urls()
             f_ats.result()
+        catchup_paths: list[Path] = []
         if not _discovery_abort_requested():
-            _ats_seed_catchup_from_pre(
+            _queued, catchup_paths = _ats_seed_catchup_from_pre(
                 today,
                 ats_source_ids=[sid for sid, *_ in ats_jobs],
                 skip_urls_file=skip_urls_file,
             )
-        return
+        return list(catchup_paths)
 
     if parallel_ats and (pre_ats_jobs or ats_jobs):
         print(
@@ -5104,6 +5707,7 @@ def _run_discovery_scrape_phases(
         rebuild_skip_urls()
     if ats_jobs and not _discovery_abort_requested():
         run_source_batch(ats_jobs, phase_label="ats")
+    return []
 
 
 
@@ -5130,13 +5734,16 @@ def run_scout_scrape_then_dedup() -> None:
     phases (PRE_ATS then ATS by default — ATS waits so ``scrape_ats`` can seed
     board slugs from today's aggregator listing URLs). Within each phase every
     enabled source runs in a ThreadPool sized to the batch (fully parallel).
-    Opt-in ``JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1`` overlaps the phases
-    and runs a post-batch slug seed catch-up. After each phase, listings are
+    Default ``JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE`` overlaps PRE_ATS+ATS
+    so every enabled source scrapes together; ``=0`` restores serial phases.
+    Post-batch slug seed catch-up still runs in parallel mode. After each phase, listings are
     deduped in parallel and merged with **one** ``write_discovered_jobs`` call
     (phase-batch; default). Mid-scrape per-source merge is opt-in via
     ``JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1`` (jobs appear sooner; more lock
-    contention). Completion runs ``backfill_jd`` ‖ ``resolve`` then tag → prune
-    (``JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1`` restores serial).
+    contention). Completion runs ``backfill_jd`` then tag → prune by default
+    (resolve is manual). ``JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1`` restores
+    ``backfill_jd`` ‖ ``resolve``; ``JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1``
+    forces serial backfill→resolve when both run.
     Global abort still flushes completed/partial listing files before finish.
 
     Resume: if ``logs/discovery_checkpoint.json`` has leftover work for
@@ -5144,6 +5751,7 @@ def run_scout_scrape_then_dedup() -> None:
     merging any partial listing file already on disk. Scrapers receive a
     shared skip-urls file (jobs.json + blocked + prior listings) so known
     JDs are not re-fetched."""
+    streaming = False
     try:
         today = _discovery_run_date()
         _ensure_hot_allowlist_snapshot()
@@ -5166,10 +5774,17 @@ def run_scout_scrape_then_dedup() -> None:
         os.environ["JOBHUNTER_DISCOVERY_REGIONS"] = ",".join(regions)
         print(f"discovery regions: {', '.join(regions)}")
         incremental_merge = _discovery_incremental_merge_enabled()
+        streaming = _discovery_streaming_enabled()
         print(
             "discovery merge mode: "
-            + ("incremental (per-source)" if incremental_merge else "phase-batch (default)")
+            + (
+                "streaming (per-source flush + completion workers)"
+                if streaming
+                else "incremental (per-source)" if incremental_merge else "phase-batch (default)"
+            )
         )
+        if streaming:
+            _start_discovery_streaming_pool()
         LISTINGS_DIR.mkdir(parents=True, exist_ok=True)
         with _discovery_lock:
             resumed = bool(_discovery_state.get("resumed"))
@@ -5274,6 +5889,13 @@ def run_scout_scrape_then_dedup() -> None:
             for sid in INDIA_ONLY_SOURCE_IDS:
                 if sid not in enabled or sid in skip_ids:
                     continue
+                if sid in BROKEN_SOURCE_IDS:
+                    detail = BROKEN_SOURCE_DETAIL.get(sid) or "Broken source"
+                    _set_source_fields(
+                        sid, status="failed", count=0, detail=detail,
+                    )
+                    print(f"disabled/skipped ({sid}): {detail}")
+                    continue
                 listing = _source_listing_path(today, sid)
                 if sid == "adzuna":
                     cmd = _adzuna_scrape_cmd(
@@ -5317,24 +5939,43 @@ def run_scout_scrape_then_dedup() -> None:
                             break
 
         _set_discovery_phase("resuming" if resumed else "scraping")
-        # Only the upcoming scrape batch is marked collecting (ATS stays
-        # pending until the ATS phase). See ``_run_source_batch``.
-        if pre_ats_jobs:
+        # Parallel default: mark every scrape job collecting before tracker so
+        # ATS/feeds aren't stuck pending while PRE_ATS already look active.
+        # Serial opt-out (PARALLEL_ATS_WITH_PRE=0): only the first batch.
+        start_detail = "Continuing…" if resumed else "Starting…"
+        parallel_ats = _discovery_parallel_ats_with_pre_enabled()
+        if parallel_ats and source_jobs:
+            _update_discovery_sources(
+                tuple(sid for sid, *_ in source_jobs),
+                status="collecting",
+                detail=start_detail,
+                only_if_status=("pending", "stopped", "collecting"),
+            )
+            _set_discovery_phase("scraping")
+        elif pre_ats_jobs:
             _update_discovery_sources(
                 tuple(sid for sid, *_ in pre_ats_jobs),
                 status="collecting",
-                detail="Continuing…" if resumed else "Starting…")
+                detail=start_detail)
         elif ats_jobs:
             _update_discovery_sources(
                 tuple(sid for sid, *_ in ats_jobs),
                 status="collecting",
-                detail="Continuing…" if resumed else "Starting…")
+                detail=start_detail)
         _flush_discovery_checkpoint("running")
 
         # Tracker once before first merge (skip-companies for write_discovered_jobs).
         # Deliberately NOT under listings/ — scrape_ats --seed-from globs *.json there.
+        # Parallel: keep phase=scraping (sources already collecting) so the UI does
+        # not drop ATS/feeds to idle while tracker runs. Serial still shows tracker.
         skip_file = ROOT / "logs" / "tracked-companies-skip.json"
-        _set_discovery_phase("tracker")
+        if not parallel_ats:
+            _set_discovery_phase("tracker")
+        else:
+            _set_discovery_phase(
+                "scraping",
+                label="Checking tracked companies…",
+            )
         tracker_exit, tracker_log = _run_subprocess_step(
             [PYTHON_BIN, "-u", str(ROOT / "scripts" / "tracker.py"),
              "list-companies", "--out", str(skip_file)],
@@ -5482,9 +6123,17 @@ def run_scout_scrape_then_dedup() -> None:
                 return
             phase_tag = phase_label or "pre_ats"
             if phase_label:
-                _set_discovery_phase("ats" if phase_label == "ats" else "scraping")
-            # Only this batch is collecting; other enabled sources stay pending
-            # until their phase (e.g. ATS after pre-ATS).
+                # Parallel overlap: keep broad "scraping" so UI lights Scout∥Feeds∥ATS.
+                # Serial opt-out may narrow to "ats" when only the ATS batch runs.
+                if (
+                    phase_label == "ats"
+                    and not _discovery_parallel_ats_with_pre_enabled()
+                ):
+                    _set_discovery_phase("ats")
+                else:
+                    _set_discovery_phase("scraping")
+            # Ensure this batch is collecting (serial path starts batches late;
+            # parallel path already marked everyone at begin / phase entry).
             _update_discovery_sources(
                 tuple(sid for sid, *_ in batch),
                 status="collecting",
@@ -5510,16 +6159,28 @@ def run_scout_scrape_then_dedup() -> None:
                     _finalize_discovery_source(
                         sid, code, listing, aborted=aborted, log_path=log or None,
                     )
-                    if incremental_merge:
+                    if streaming and not aborted:
+                        if _flush_source_streaming(
+                            sid, listing,
+                            today=today,
+                            skip_file=skip_file,
+                            merged_paths=merged_paths,
+                        ):
+                            _note_merge(listing)
+                            _discovery_checkpoint_meta["merged_paths"] = set(merged_paths)
+                            _discovery_checkpoint_meta["merges_ok"] = merges_ok
+                            _flush_discovery_checkpoint("running")
+                    elif incremental_merge:
                         _try_merge(sid, listing)
                     _flush_discovery_checkpoint("running")
-            # Phase-end batch merge (default). Also catch-up after incremental.
-            _merge_pending(
-                [(sid, listing) for sid, listing, *_ in batch],
-                phase_tag=phase_tag,
-            )
+            # Phase-end batch merge (default). Skip when streaming already flushed per source.
+            if not streaming:
+                _merge_pending(
+                    [(sid, listing) for sid, listing, *_ in batch],
+                    phase_tag=phase_tag,
+                )
 
-        _run_discovery_scrape_phases(
+        catchup_listings = _run_discovery_scrape_phases(
             pre_ats_jobs,
             ats_jobs,
             run_source_batch=_run_source_batch,
@@ -5527,6 +6188,12 @@ def run_scout_scrape_then_dedup() -> None:
             today=today,
             skip_urls_file=skip_urls_file,
         )
+        # Catch-up may append rows after the ATS phase-batch merge — drop those
+        # paths from merged_paths so the final rematch ingests the new boards.
+        for listing in catchup_listings or []:
+            merged_paths.discard(str(listing))
+        _discovery_checkpoint_meta["merged_paths"] = set(merged_paths)
+        _discovery_checkpoint_meta["merges_ok"] = merges_ok
 
         # After all sources settle: still merge any leftover partial files
         # (global abort must not skip flushing completed/partial listings).
@@ -5581,19 +6248,40 @@ def run_scout_scrape_then_dedup() -> None:
         if aborted:
             if merges_ok > 0:
                 _sync_completion_merge_phase(date=today)
+                # Finish ingest after abort; skip long tag/prune so Abort cannot
+                # hang forever in auto-delete (known stuck-abort failure mode).
                 _run_discovery_completion_pipeline(
-                    skip_file=skip_file, today=today, merges_ok=merges_ok,
+                    skip_file=skip_file,
+                    today=today,
+                    merges_ok=merges_ok,
+                    abort_skips=frozenset({
+                        "backfill_jd", "resolve", "tag", "prune",
+                    }),
                 )
             _finish_discovery(merges_ok > 0, "Aborted by user" if merges_ok <= 0 else None)
             return
 
         _sync_completion_merge_phase(date=today)
         if not unmerged:
+            stream_pending = 0
+            if streaming:
+                pool = _discovery_streaming.get_active_pool()
+                if pool is not None:
+                    snap = pool.snapshot()
+                    stream_pending = int(snap.get("completion_pending") or 0) + int(
+                        snap.get("completion_inflight") or 0
+                    )
+                _stop_discovery_streaming_pool()
+                if stream_pending <= 0:
+                    for phase in ("backfill_jd", "resolve", "tag", "prune"):
+                        _mark_completion_phase_done(phase)
             _run_discovery_completion_pipeline(
                 skip_file=skip_file, today=today, merges_ok=merges_ok,
             )
         _finish_discovery(True)
     except Exception as e:
+        if streaming:
+            _stop_discovery_streaming_pool()
         if _discovery_abort_requested():
             _mark_incomplete_sources_stopped()
             _flush_discovery_checkpoint("incomplete")
@@ -8119,6 +8807,60 @@ def resolve_applied_address_for_job(job: dict) -> str | None:
         return None
 
 
+_APPLIED_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+
+
+def _email_from_resume_path(path: Path) -> str | None:
+    """Extract the single contact email from a tailored resume PDF or .tex."""
+    if not path.is_file():
+        return None
+    try:
+        if path.suffix.lower() == ".pdf":
+            from resume_parser import parse_resume
+
+            email = (parse_resume(path).get("email") or "").strip()
+            return email or None
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        m = _APPLIED_EMAIL_RE.search(text)
+        if m:
+            return m.group(0).rstrip(".")
+    except Exception as e:
+        print(f"warn: resume email extract failed for {path}: {e}")
+    return None
+
+
+def resolve_applied_email_for_job(job: dict) -> str | None:
+    """Email used on the application — parsed from that job's resume artifact.
+
+    Prefers the uploaded/compiled PDF (same source of truth as fastfill
+    ``resume_parser``), then falls back to ``resume.tex``. Never reads
+    credentials.json or profile.json. Returns existing ``applied_email`` if set.
+    """
+    existing = str(job.get("applied_email") or "").strip()
+    if existing:
+        return existing
+    pdf = resolve_job_resume_file(job)
+    if pdf is not None:
+        email = _email_from_resume_path(pdf)
+        if email:
+            return email
+    resume = _find_resume_for_address(job)
+    if resume is not None and (pdf is None or resume.resolve() != pdf.resolve()):
+        return _email_from_resume_path(resume)
+    return None
+
+
+def stamp_applied_email_if_missing(job: dict) -> str | None:
+    """Persist ``applied_email`` on ``job`` when missing and resume parses one."""
+    existing = str(job.get("applied_email") or "").strip()
+    if existing:
+        return existing
+    resolved = resolve_applied_email_for_job(job)
+    if resolved:
+        job["applied_email"] = resolved
+    return resolved
+
+
 def _ensure_fill_address(job_id: str, *, job_location: str = "") -> str | None:
     """Resolve once, persist applied_address, return formatted line for fill."""
     with _lock:
@@ -8171,6 +8913,7 @@ def _validated_applied_edit(payload: dict) -> dict:
         "company": 500,
         "location": 500,
         "applied_address": 1000,
+        "applied_notes": 8000,
         "status_detail": 2000,
         "apply_url": 4000,
         "source": 200,
@@ -8805,6 +9548,7 @@ def _fill_skipping_partyrock(
                 if job is not None:
                     job["resume_path"] = rel
                     sync_job_resume_on_disk(job)
+                    stamp_applied_email_if_missing(job)
                     job["updated_at"] = now_iso()
                     published = _publish_resume_by_company(job, existing_resume, data)
                     if published is not None:
@@ -9083,6 +9827,7 @@ def _run_tailor_then_fill_body(
                 if job is not None:
                     job["resume_path"] = str(resume_pdf.relative_to(ROOT))
                     sync_job_resume_on_disk(job)
+                    stamp_applied_email_if_missing(job)
                     job["updated_at"] = now_iso()
     elif (
         (fill_options or {}).get("compile_only")
@@ -9210,25 +9955,79 @@ def _run_tailor_then_fill_body(
             detail="Waiting on resume from PartyRock…",
             status_detail="Waiting on resume from PartyRock…",
         )
+        tailor_cmd = [
+            PYTHON_BIN, "-u", str(TAILOR_SCRIPT),
+            "--jd-file", str(jd_file),
+            "--title", job_title,
+            "--company", job_company,
+            "--location", job_location,
+            "--out", str(resume_tex),
+            "--timeout", str(TAILOR_TIMEOUT_S - 100),
+            "--job-id", job_id,
+            tailor_flag,
+        ]
         tailor_exit, tailor_log = _run_subprocess_step(
-            [
-                PYTHON_BIN, "-u", str(TAILOR_SCRIPT),
-                "--jd-file", str(jd_file),
-                "--title", job_title,
-                "--company", job_company,
-                "--location", job_location,
-                "--out", str(resume_tex),
-                "--timeout", str(TAILOR_TIMEOUT_S - 100),
-                "--job-id", job_id,
-                tailor_flag,
-            ],
+            tailor_cmd,
             f"tailor_{job_id}.log", TAILOR_TIMEOUT_S, track_key=session_key,
             activity_job_id=job_id,
         )
+        # Dashboard restart / wait-killed SIGTERM (-15) mid-PartyRock is common.
+        # Retry the script once before agent fallback or stuck (resume_only).
+        if (
+            tailor_exit in (-15, -1)
+            and not resume_tex.exists()
+            and tailor_exit != FILL_ABORT_EXIT
+            and not _job_fill_aborted(job_id)
+        ):
+            pipeline_milestone(
+                job_id,
+                event="partyrock",
+                detail=(
+                    f"PartyRock tailor interrupted (exit {tailor_exit}); "
+                    "retrying once…"
+                ),
+                status_detail=(
+                    f"PartyRock interrupted (exit {tailor_exit}) — retrying…"
+                ),
+            )
+            if _pipeline_stop_if_aborted(job_id, "PartyRock tailor retry"):
+                return
+            try:
+                close_job_partyrock_tab(job_id, job_dir)
+            except Exception as e:
+                print(f"warn: close PartyRock tab before retry for {job_id}: {e}")
+            tailor_exit, tailor_log = _run_subprocess_step(
+                tailor_cmd,
+                f"tailor_{job_id}.log", TAILOR_TIMEOUT_S, track_key=session_key,
+                activity_job_id=job_id,
+            )
 
         if tailor_exit != 0 or not resume_tex.exists():
             if tailor_exit == FILL_ABORT_EXIT:
                 _pipeline_stop_if_aborted(job_id, "PartyRock tailor (user abort)")
+                return
+            if _pipeline_stop_if_aborted(job_id, "PartyRock tailor failure"):
+                return
+            # Generate-resume-only: do not spawn the agent PartyRock fallback.
+            # Agent turns thrash Whiskers/overlays, hit max-steps, and leave
+            # jobs stuck without resume.tex — Retry Generate resume is clearer.
+            if resume_only:
+                detail = (
+                    f"PartyRock generate-resume failed (exit {tailor_exit}). "
+                    f"See {Path(tailor_log).name}. Use Retry or open "
+                    "./open_partyrock.sh then Retry."
+                )
+                append_fill_activity(job_id, event="error", detail=detail)
+                if not _job_fill_aborted(job_id):
+                    _patch_job(
+                        job_id,
+                        status="stuck",
+                        status_detail=detail,
+                        question=(
+                            "Generate resume failed in PartyRock. Check the tailor "
+                            "log / PartyRock tab, then Retry or Skip."
+                        ),
+                    )
                 return
             # Used to also tell the agent to "continue the pipeline: fill the
             # application" in this same message - that handed the ENTIRE rest
@@ -9243,8 +10042,6 @@ def _run_tailor_then_fill_body(
             # through into the exact same compile/fit/address/fill pipeline the
             # happy path already uses, instead of leaving the agent to
             # improvise all of it.
-            if _pipeline_stop_if_aborted(job_id, "PartyRock tailor failure"):
-                return
             pipeline_milestone(
                 job_id,
                 event="partyrock",
@@ -9718,12 +10515,62 @@ def get_activity(session_key: str, tail: int = 60) -> list[dict]:
 IN_PROGRESS_STATUSES = {"navigating", "filling", "tailoring", "resuming"}
 RECONCILE_INTERVAL_S = 20
 STALE_AFTER_S = 90
+# Startup reconcile uses ignore_age, but still spare jobs updated this recently
+# so a mid-PartyRock dashboard restart does not instantly stuck+close the tab.
+STARTUP_ORPHAN_GRACE_S = 120
 NOTIFY_STATUSES = {"stuck", "blocked_captcha"}
 NOTIFY_INTERVAL_S = 5
 # Prune sweep cadence default — manual-only policy (2026-08): user clicks Prune.
 # Interval 0 = off; persisted settings may still enable auto sweep if desired.
 AUTO_DELETE_SWEEP_INTERVAL_S = 0
 _notified_fingerprints: dict[str, str] = {}
+
+# Apply / application URL opens (dashboard click + CAPTCHA "Open Application").
+# Default: Brave on macOS. Override app name via JOB_HUNTER_APPLY_BROWSER.
+DEFAULT_APPLY_BROWSER_APP = "Brave Browser"
+
+
+def open_url_in_brave(url: str) -> dict:
+    """Open an http(s) apply URL in Brave Browser (macOS).
+
+    Returns ``{"ok": True, "browser": "brave"}`` or
+    ``{"ok": False, "error": "..."}``. Never shells unvalidated schemes.
+    """
+    url = (url or "").strip()
+    if not url:
+        return {"ok": False, "error": "url required"}
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return {"ok": False, "error": "invalid url"}
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return {"ok": False, "error": "url must be http(s) with a host"}
+
+    app = (
+        (os.environ.get("JOB_HUNTER_APPLY_BROWSER") or DEFAULT_APPLY_BROWSER_APP)
+        .strip()
+        or DEFAULT_APPLY_BROWSER_APP
+    )
+    if sys.platform == "darwin":
+        cmd = ["open", "-a", app, url]
+        browser_label = "brave" if app == DEFAULT_APPLY_BROWSER_APP else app
+    elif shutil.which("xdg-open"):
+        cmd = ["xdg-open", url]
+        browser_label = "default"
+    else:
+        cmd = ["open", url]
+        browser_label = "default"
+
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=20
+        )
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout or "open failed").strip()
+        return {"ok": False, "error": err[:300]}
+    return {"ok": True, "browser": browser_label}
 
 
 def _job_fingerprint(job: dict) -> str:
@@ -9782,7 +10629,7 @@ def _send_desktop_notification(job: dict) -> None:
                 capture_output=True, text=True,
             )
             if offer_open and "Open Application" in result.stdout:
-                subprocess.run(["open", apply_url], capture_output=True)
+                open_url_in_brave(apply_url)
         except Exception as e:
             print(f"warn: desktop notification failed: {e}")
 
@@ -9912,6 +10759,18 @@ def _force_stuck_orphaned_in_progress(*, ignore_age: bool = False) -> list[str]:
                         updated_ts = None
                     age_s = (now_dt() - updated_ts).total_seconds() if updated_ts else 9999
                     if age_s < STALE_AFTER_S:
+                        continue
+                else:
+                    # ignore_age (startup): procs are gone, but give a short grace so a
+                    # restart mid-PartyRock wait does not immediately stuck + CDP-close.
+                    try:
+                        updated_ts = datetime.fromisoformat(
+                            str(job.get("updated_at") or "").replace("Z", "+00:00")
+                        )
+                    except Exception:
+                        updated_ts = None
+                    age_s = (now_dt() - updated_ts).total_seconds() if updated_ts else 9999
+                    if age_s < STARTUP_ORPHAN_GRACE_S:
                         continue
                 jid = job.get("id") or "?"
                 job["status"] = "stuck"
@@ -10366,6 +11225,26 @@ class Handler(BaseHTTPRequestHandler):
             path, ctype = STATIC_DIR / "app.js", "application/javascript"
         elif parts[0] == "job_sort.js":
             path, ctype = STATIC_DIR / "job_sort.js", "application/javascript"
+        elif parts[0] in ("pipeline-demo", "pipeline-demo.html"):
+            path, ctype = STATIC_DIR / "pipeline-demo.html", "text/html"
+        elif parts[0] == "pipeline-demo.js":
+            path, ctype = STATIC_DIR / "pipeline-demo.js", "application/javascript"
+        elif parts[0] in ("pipeline-demo-particles", "pipeline-demo-particles.html"):
+            path, ctype = STATIC_DIR / "pipeline-demo-particles.html", "text/html"
+        elif parts[0] == "pipeline-demo-particles.js":
+            path, ctype = STATIC_DIR / "pipeline-demo-particles.js", "application/javascript"
+        elif parts[0] == "discovery-pipeline.js":
+            path, ctype = STATIC_DIR / "discovery-pipeline.js", "application/javascript"
+        elif parts[0] == "manifest.webmanifest":
+            path, ctype = STATIC_DIR / "manifest.webmanifest", "application/manifest+json"
+        elif parts[0] == "service-worker.js":
+            path, ctype = STATIC_DIR / "service-worker.js", "application/javascript"
+        elif len(parts) == 2 and parts[0] == "icons" and parts[1] in (
+            "icon-192.png",
+            "icon-512.png",
+            "apple-touch-icon.png",
+        ):
+            path, ctype = STATIC_DIR / "icons" / parts[1], "image/png"
         else:
             self.send_response(404)
             self.end_headers()
@@ -10408,7 +11287,7 @@ class Handler(BaseHTTPRequestHandler):
         if body:
             self.wfile.write(body)
 
-    def _send_file(self, path: Path, content_type: str, inline_filename: str | None = None):
+    def _send_file(self, path: Path, content_type: str, inline_filename: str | None = None, *, extra_headers: dict[str, str] | None = None):
         if not path.exists():
             self._send_json({"error": "not found"}, 404)
             return
@@ -10450,6 +11329,8 @@ class Handler(BaseHTTPRequestHandler):
             # "attachment") forces the view-in-tab behavior regardless of
             # the browser's own default.
             self.send_header("Content-Disposition", f'inline; filename="{inline_filename}"')
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -10518,6 +11399,40 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parts[0] == "job_sort.js":
             self._send_file(STATIC_DIR / "job_sort.js", "application/javascript")
+            return
+        # Dummy Discovery Pipeline UI comparison (A/B/C) — no real Discover wiring.
+        if parts[0] in ("pipeline-demo", "pipeline-demo.html"):
+            self._send_file(STATIC_DIR / "pipeline-demo.html", "text/html")
+            return
+        if parts[0] == "pipeline-demo.js":
+            self._send_file(STATIC_DIR / "pipeline-demo.js", "application/javascript")
+            return
+        # Enhanced particle pipeline demo (per-source share) — also used by in-app Discovery tab.
+        if parts[0] in ("pipeline-demo-particles", "pipeline-demo-particles.html"):
+            self._send_file(STATIC_DIR / "pipeline-demo-particles.html", "text/html")
+            return
+        if parts[0] == "pipeline-demo-particles.js":
+            self._send_file(STATIC_DIR / "pipeline-demo-particles.js", "application/javascript")
+            return
+        if parts[0] == "discovery-pipeline.js":
+            self._send_file(STATIC_DIR / "discovery-pipeline.js", "application/javascript")
+            return
+        if parts[0] == "manifest.webmanifest":
+            self._send_file(STATIC_DIR / "manifest.webmanifest", "application/manifest+json")
+            return
+        if parts[0] == "service-worker.js":
+            self._send_file(
+                STATIC_DIR / "service-worker.js",
+                "application/javascript",
+                extra_headers={"Service-Worker-Allowed": "/"},
+            )
+            return
+        if len(parts) == 2 and parts[0] == "icons" and parts[1] in (
+            "icon-192.png",
+            "icon-512.png",
+            "apple-touch-icon.png",
+        ):
+            self._send_file(STATIC_DIR / "icons" / parts[1], "image/png")
             return
         if parts == ["api", "stats"]:
             with _lock:
@@ -10718,6 +11633,11 @@ class Handler(BaseHTTPRequestHandler):
             body, code = record_ui_heartbeat(str(payload.get("client_id") or ""))
             self._send_json(body, code)
             return
+        if parts == ["api", "open-url"]:
+            if self._reject_if_origin_blocked():
+                return
+            self._handle_open_url(payload)
+            return
         if parts == ["api", "shutdown"]:
             if self._reject_if_origin_blocked():
                 return
@@ -10834,9 +11754,7 @@ class Handler(BaseHTTPRequestHandler):
                         status_detail="Deleted by user from dashboard.",
                     )
             # Kill any in-flight fill/tailor so it cannot undelete at fill-end.
-            with _running_procs_lock:
-                proc = _running_procs.get(session_key) if session_key else None
-            _kill_process_tree(proc)
+            _graceful_stop_fill_session(session_key, job_id=job_id)
             if session_key:
                 abort_gateway_session(session_key)
             try:
@@ -10940,9 +11858,7 @@ class Handler(BaseHTTPRequestHandler):
             parked_gen = _bump_job_fill_gen_locked(job)
             _park_job_after_cancel(job, origin_status=origin_status)
             resume_kept = bool(job.get("resume_path"))
-        with _running_procs_lock:
-            proc = _running_procs.get(session_key) if session_key else None
-        _kill_process_tree(proc)
+        _graceful_stop_fill_session(session_key, job_id=job_id)
         if session_key:
             abort_gateway_session(session_key)
         try:
@@ -11083,9 +11999,7 @@ class Handler(BaseHTTPRequestHandler):
                 removed_snap = dict(job)
 
         if session_key:
-            with _running_procs_lock:
-                proc = _running_procs.get(session_key)
-            _kill_process_tree(proc)
+            _graceful_stop_fill_session(session_key, job_id=job_id)
             abort_gateway_session(session_key)
         try:
             close_job_partyrock_tab(job_id, RESUMES_DIR / job_id)
@@ -11185,6 +12099,8 @@ class Handler(BaseHTTPRequestHandler):
                 resolved = resolve_applied_address_for_job(job)
                 if resolved:
                     job["applied_address"] = resolved
+            # Email applied using = contact email parsed from that job's resume.
+            stamp_applied_email_if_missing(job)
             _append_timeline_locked(
                 job,
                 _timeline_entry(
@@ -11196,9 +12112,7 @@ class Handler(BaseHTTPRequestHandler):
             company, role = job.get("company"), job.get("title")
         # DASH2-006: kill in-flight fill/tailor like Cancel/Delete so Chromium
         # does not keep running after status is already applied.
-        with _running_procs_lock:
-            proc = _running_procs.get(session_key) if session_key else None
-        _kill_process_tree(proc)
+        _graceful_stop_fill_session(session_key, job_id=job_id)
         if session_key:
             abort_gateway_session(session_key)
         _release_fill_job(job_id)
@@ -11319,6 +12233,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not out.get("ok"):
             reason = str(out.get("reason") or "")
+            if out.get("stamp_blocked") or reason in (
+                "blocked",
+                "challenge",
+                "captcha",
+                "jd_fetch_blocked",
+                "jd_fetch_challenge",
+            ):
+                with self._locked_job(job_id) as (_data, job):
+                    if job is not None:
+                        bfm.stamp_jd_fetch_blocked(job, reason)
+                        response_job = slim_job_for_list(job)
+                    else:
+                        response_job = None
+                _invalidate_jobs_list_cache()
+                payload = {**out, "job": response_job}
+                self._send_json(payload, 400)
+                return
             code = 404 if reason == "missing job id" else 400
             self._send_json(out, code)
             return
@@ -11329,6 +12260,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             bfm.write_full_description(job_id, text)
             bfm.apply_jd_fields(job, text)
+            job.pop("jd_fetch_status", None)
+            job.pop("jd_fetch_reason", None)
+            job.pop("jd_fetch_message", None)
+            job.pop("jd_fetch_at", None)
             job["updated_at"] = now_iso()
             response_job = slim_job_for_list(job)
             cleaned = sanitize_job_description_for_display(text)
@@ -11527,6 +12462,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             job["resume_path"] = rel
             sync_job_resume_on_disk(job)
+            stamp_applied_email_if_missing(job)
             job["status_detail"] = f"Resume uploaded ({dest_name})."
             job["updated_at"] = now_iso()
             published = None
@@ -11674,6 +12610,12 @@ class Handler(BaseHTTPRequestHandler):
         )
         self._send_json({"ok": True, "cleared": cleared})
 
+    def _handle_open_url(self, payload):
+        """POST /api/open-url — open apply/application URL in Brave (macOS)."""
+        url = str((payload or {}).get("url") or "").strip()
+        result = open_url_in_brave(url)
+        self._send_json(result, 200 if result.get("ok") else 400)
+
     def _handle_add_job(self, payload):
         url = (payload.get("url") or "").strip()
         if not url or not url.lower().startswith(("http://", "https://")):
@@ -11820,7 +12762,8 @@ class Handler(BaseHTTPRequestHandler):
             source_id = None
         elif source_id is not None:
             source_id = str(source_id).strip() or None
-        body, code = request_discovery_abort(source_id)
+        force = bool(payload.get("force"))
+        body, code = request_discovery_abort(source_id, force=force)
         self._send_json(body, code)
 
     def _handle_discover_resolve_links(self, payload=None):
@@ -12391,7 +13334,8 @@ def _backfill_missing_jds_loop() -> None:
     After marker: continuous low-priority ``--force --limit N`` batches so
     new incomplete JDs still get filled without hanging the machine.
 
-    Default off — use per-job Fetch JD or set JOBHUNTER_DISCOVERY_BACKFILL_JD=1.
+    Default on — opt out with JOBHUNTER_DISCOVERY_BACKFILL_JD=0.
+    Per-job Fetch JD remains available either way.
     """
     if not _discovery_backfill_jd_enabled():
         return
@@ -12445,12 +13389,12 @@ def _backfill_missing_jds_loop() -> None:
 
 
 def _apply_resolve_backlog_loop() -> None:
-    """Disabled — apply-URL resolution runs inline during Discover only.
+    """Disabled — apply-URL resolution is manual only by default.
 
-    Policy (2026-08): no background reresolve of open or deleted-unresolved
-    backlog. Discover uses reliable-only resolve (sibling, board unwrap, ATS
-    board API, LinkedIn HTTP); failures tombstone with ``unresolved_apply_url``.
-    Manual CLI ``resolve_apply_urls.py --reresolve-deleted`` remains available.
+    Policy: no background reresolve of open or deleted-unresolved backlog.
+    Discover does not auto-resolve (set ``JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1``
+    to restore). Use Discover → Resolve, per-job Resolve ATS/URL, or CLI
+    ``resolve_apply_urls.py``. Manual ``--reresolve-deleted`` remains available.
     """
     _wait_jobs_list_boot()
     while True:
@@ -12996,7 +13940,15 @@ def _auto_delete_sweep_once(reasons: set[str] | None = None) -> tuple[int, dict[
                 now_dt = datetime.now(timezone.utc)
                 now = now_dt.isoformat()
                 regions = enabled_discovery_regions()
-                for job in data.get("jobs") or []:
+                for i, job in enumerate(data.get("jobs") or []):
+                    # Cooperative abort: Abort mid-prune must not spin forever
+                    # on a large jobs.json (known stuck-abort failure mode).
+                    if i % 25 == 0 and _discovery_abort_requested():
+                        print(
+                            f"auto-delete sweep: abort requested after {i} job(s) "
+                            f"— stopping early (moved={moved})"
+                        )
+                        break
                     if job.get("status") != "discovered":
                         continue
                     desc = _job_desc_for_backfill(job)
@@ -13256,15 +14208,20 @@ def _install_lifecycle_signal_handlers() -> None:
 def _stamp_jd_incomplete_into_jobs() -> int:
     """Persist jd_incomplete onto jobs.json so list skips per-row jd_full I/O.
 
-    JD reads happen *outside* the jobs exclusive lock so cold /api/jobs
-    (shared flock) is not blocked for the whole scan.
+    Stamps missing bools and re-checks rows already marked incomplete (full
+    JD may have landed later without refreshing the stamp). JD reads happen
+    *outside* the jobs exclusive lock so cold /api/jobs is not blocked.
     """
     with _lock:
         data = read_jobs()
         need = [
             dict(job)
             for job in (data.get("jobs") or [])
-            if job.get("id") and not isinstance(job.get("jd_incomplete"), bool)
+            if job.get("id")
+            and (
+                not isinstance(job.get("jd_incomplete"), bool)
+                or job.get("jd_incomplete") is True
+            )
         ]
     if not need:
         return 0
@@ -13287,9 +14244,10 @@ def _stamp_jd_incomplete_into_jobs() -> int:
                 jid = str(job.get("id") or "").strip()
                 if jid not in stamps:
                     continue
-                if isinstance(job.get("jd_incomplete"), bool):
+                new_val = stamps[jid]
+                if job.get("jd_incomplete") is new_val:
                     continue
-                job["jd_incomplete"] = stamps[jid]
+                job["jd_incomplete"] = new_val
                 changed += 1
     if changed:
         _invalidate_jobs_list_cache()

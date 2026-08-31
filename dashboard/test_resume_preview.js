@@ -165,6 +165,8 @@ for (const name of [
   "resumePreviewUrl",
   "resumePreviewIdentity",
   "canReuseResumePreviewFrame",
+  "canReuseResumePreviewCanvas",
+  "canReuseResumePreviewMount",
   "revokeResumePreviewBlob",
   "ensureDossierPreviewShell",
   "assignResumePreviewSrc",

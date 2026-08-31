@@ -99,7 +99,7 @@ const IN_PROGRESS_OR_NEEDS_ATTENTION = [
 // but had real completed work behind it).
 // Keep in sync with scripts/discovery_filters.py (single source of policy).
 const SENIORITY_EXCLUDE_RE = /\b(principal|(?<!technical\s)staff|lead|manager|mgr|director|vp|svp|evp|vice[\s-]+president|head\s+of|chief|founder|partner|fellow|distinguished|supervisor|architect|cto|ceo|cpo|cfo|coo|cio)\b/i;
-const NON_US_LOCATION_RE = /\b(india|japan|china|singapore|philippines|germany|france|poland|mexico|brazil|australia|vietnam|indonesia|malaysia|thailand|canada|united\s+kingdom|\buk\b|england|scotland|ireland|wales|netherlands|spain|italy|sweden|norway|denmark|switzerland|belgium|portugal|austria|finland|israel|south\s+korea|\bkorea\b|taiwan|hong\s+kong|dubai|u\.?a\.?e\.?|united\s+arab\s+emirates|new\s+zealand|argentina|colombia|chile|peru|ecuador|bolivia|uruguay|paraguay|venezuela|guatemala|honduras|nicaragua|costa\s+rica|panama|dominican\s+republic|saudi\s+arabia|\bksa\b|qatar|kuwait|bahrain|oman|jordan|lebanon|egypt|morocco|tunisia|nigeria|kenya|ghana|ethiopia|south\s+africa|ukraine|romania|serbia|slovakia|slovenia|croatia|hungary|czech(\s+republic)?|\bczechia\b|bulgaria|lithuania|latvia|estonia|greece|turkey|turkiye|pakistan|bangladesh|sri\s+lanka|nepal|cambodia|myanmar|armenia|azerbaijan|kazakhstan|uzbekistan|tajikistan|north\s+macedonia|macedonia|belarus|moldova|europe|european(\s+union)?|emea|apac|latam|\basia\b|africa|middle\s+east|worldwide|\bglobal\b|ontario|quebec|alberta|manitoba|saskatchewan|british\s+columbia|nova\s+scotia|new\s+brunswick|newfoundland|prince\s+edward|karnataka|telangana|maharashtra|tamil\s+nadu|kerala|gujarat|haryana|uttar\s+pradesh|west\s+bengal|andhra\s+pradesh|rajasthan|madhya\s+pradesh|odisha|assam|jharkhand|bangalore|bengaluru|mumbai|delhi|hyderabad|pune|chennai|kolkata|gurgaon|gurugram|noida|ahmedabad|jaipur|coimbatore|kochi|thiruvananthapuram|trivandrum|indore|bhubaneswar|vadodara|nagpur|mysuru|visakhapatnam|lucknow|chandigarh|kuala\s+lumpur|penang|bangkok|hanoi|ho\s+chi\s+minh|istanbul|athens|zagreb|gdansk|wroclaw|tokyo|osaka|shanghai|beijing|shenzhen|manila|jakarta|toronto|vancouver|montreal|ottawa|calgary|edmonton|kitchener|kitchener-waterloo|mississauga|winnipeg|halifax|london|paris|munich|berlin|amsterdam|dublin|zurich|geneva|stockholm|copenhagen|oslo|helsinki|lisbon|madrid|barcelona|rome|milan|prague|budapest|vienna|brussels|warsaw|krakow|bucharest|sofia|belgrade|bratislava|vilnius|tallinn|riga|edinburgh|glasgow|melbourne|sydney|brisbane|perth|adelaide|auckland|wellington|seoul|taipei|tel\s+aviv|jerusalem|haifa|sao\s+paulo|rio\s+de\s+janeiro|bogota|medellin|santiago|buenos\s+aires|lima|quito|montevideo|mexico\s+city|ciudad\s+de\s+mexico|guadalajara|monterrey|dubai|abu\s+dhabi|doha|riyadh|jeddah|cape\s+town|johannesburg|lagos|nairobi|almaty|astana|nur-sultan|san\s+salvador|stuttgart|frankfurt|hamburg|cologne|dusseldorf|lyon|marseille|toulouse|lille|\bgbr\b|\bcan\b|\bind\b|\baus\b|\bdeu\b|\bfra\b|\bnld\b|\bsgp\b|\birl\b|\bnzl\b|\bpol\b|\bmex\b|\bbra\b|\besp\b|\bita\b|\bswe\b|\bnor\b|\bdnk\b|\bche\b|\bbel\b|\bprt\b|\baut\b|\bfin\b|\bisr\b|\bkor\b|\btwn\b|\bphl\b|\bare\b|\brou\b|\buae\b|\bsau\b|\bqat\b)\b/i;
+const NON_US_LOCATION_RE = /\b(india|japan|china|singapore|philippines|germany|france|poland|mexico|brazil|australia|vietnam|indonesia|malaysia|thailand|canada|united\s+kingdom|\buk\b|england|scotland|ireland|wales|netherlands|nederland|holland|zuid[\s\-]?holland|noord[\s\-]?holland|noord[\s\-]?brabant|spain|italy|sweden|norway|denmark|switzerland|belgium|portugal|austria|finland|israel|south\s+korea|\bkorea\b|taiwan|hong\s+kong|dubai|u\.?a\.?e\.?|united\s+arab\s+emirates|new\s+zealand|argentina|colombia|chile|peru|ecuador|bolivia|uruguay|paraguay|venezuela|guatemala|honduras|nicaragua|costa\s+rica|panama|dominican\s+republic|saudi\s+arabia|\bksa\b|qatar|kuwait|bahrain|oman|jordan|lebanon|egypt|morocco|tunisia|nigeria|kenya|ghana|ethiopia|south\s+africa|ukraine|romania|serbia|slovakia|slovenia|croatia|hungary|czech(\s+republic)?|\bczechia\b|bulgaria|lithuania|latvia|estonia|greece|turkey|turkiye|pakistan|bangladesh|sri\s+lanka|nepal|cambodia|myanmar|armenia|azerbaijan|kazakhstan|uzbekistan|tajikistan|north\s+macedonia|macedonia|belarus|moldova|europe|european(\s+union)?|emea|apac|latam|\basia\b|africa|middle\s+east|worldwide|\bglobal\b|ontario|quebec|alberta|manitoba|saskatchewan|british\s+columbia|nova\s+scotia|new\s+brunswick|newfoundland|prince\s+edward|karnataka|telangana|maharashtra|tamil\s+nadu|kerala|gujarat|haryana|uttar\s+pradesh|west\s+bengal|andhra\s+pradesh|rajasthan|madhya\s+pradesh|odisha|assam|jharkhand|bangalore|bengaluru|mumbai|delhi|hyderabad|pune|chennai|kolkata|gurgaon|gurugram|noida|ahmedabad|jaipur|coimbatore|kochi|thiruvananthapuram|trivandrum|indore|bhubaneswar|vadodara|nagpur|mysuru|visakhapatnam|lucknow|chandigarh|kuala\s+lumpur|penang|bangkok|hanoi|ho\s+chi\s+minh|istanbul|athens|zagreb|gdansk|wroclaw|tokyo|osaka|shanghai|beijing|shenzhen|manila|jakarta|toronto|vancouver|montreal|ottawa|calgary|edmonton|kitchener|kitchener-waterloo|mississauga|winnipeg|halifax|london|paris|munich|berlin|amsterdam|dublin|zurich|geneva|stockholm|copenhagen|oslo|helsinki|lisbon|madrid|barcelona|rotterdam|eindhoven|utrecht|den\s+haag|the\s+hague|groningen|tilburg|breda|nijmegen|enschede|haarlem|arnhem|maastricht|leiden|dordrecht|zwolle|gouda|delft|hilversum|rome|milan|prague|budapest|vienna|brussels|warsaw|krakow|bucharest|sofia|belgrade|bratislava|vilnius|tallinn|riga|edinburgh|glasgow|melbourne|sydney|brisbane|perth|adelaide|auckland|wellington|seoul|taipei|tel\s+aviv|jerusalem|haifa|sao\s+paulo|rio\s+de\s+janeiro|bogota|medellin|santiago|buenos\s+aires|lima|quito|montevideo|mexico\s+city|ciudad\s+de\s+mexico|guadalajara|monterrey|dubai|abu\s+dhabi|doha|riyadh|jeddah|cape\s+town|johannesburg|lagos|nairobi|almaty|astana|nur-sultan|san\s+salvador|stuttgart|frankfurt|hamburg|cologne|dusseldorf|lyon|marseille|toulouse|lille|\bgbr\b|\bcan\b|\bind\b|\baus\b|\bdeu\b|\bfra\b|\bnld\b|\bsgp\b|\birl\b|\bnzl\b|\bpol\b|\bmex\b|\bbra\b|\besp\b|\bita\b|\bswe\b|\bnor\b|\bdnk\b|\bche\b|\bbel\b|\bprt\b|\baut\b|\bfin\b|\bisr\b|\bkor\b|\btwn\b|\bphl\b|\bare\b|\brou\b|\buae\b|\bsau\b|\bqat\b)\b/i;
 // u.s(?!\w) — not u.s. + \b; trailing "." is non-word so \b after u.s. never matches.
 const US_LOCATION_STRONG_RE = /\b(united\s+states|u\.s\.a\.?|u\.s(?!\w)|\busa\b|\bus\b|remote[,\s\/-]*us|us[,\s\/-]*remote|us[-\s]?based|us[-\s]?only|alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new\s+hampshire|new\s+jersey|new\s+mexico|new\s+york|north\s+carolina|north\s+dakota|ohio|oklahoma|oregon|pennsylvania|rhode\s+island|south\s+carolina|south\s+dakota|tennessee|texas|utah|vermont|virginia|washington|west\s+virginia|wisconsin|wyoming|district\s+of\s+columbia|san\s+francisco|seattle|austin|boston|chicago|denver|atlanta|dallas|houston|miami|phoenix|portland|salt\s+lake|los\s+angeles|san\s+diego|san\s+jose|palo\s+alto|mountain\s+view|sunnyvale|redmond|bellevue|cupertino|menlo\s+park|foster\s+city|oakland|irvine|raleigh|durham|charlotte|nashville|minneapolis|pittsburgh|philadelphia|washington,\s*dc|new\s+york\s+city|\bnyc\b|bay\s+area|silicon\s+valley)\b/i;
 // Bare ", XX" state abbreviations are a weaker US signal: ATS region codes
@@ -226,7 +226,7 @@ const YOE_FALLBACK_YEARS_IN_FIELD_RE = new RegExp(
   String.raw`\b(\d{1,2})\s*${YOE_PLUS}\s*(?:years?|yrs?\.?)\s+in\s+(?:${YOE_FB_WORD}\s+){0,6}(?:engineering|science|analytics|development|software|data|ml|ai)\b`,
   "gi"
 );
-const CITIZENSHIP_OR_GC_REQUIREMENT_RE = /(\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+only\b|\bonly\s+(?:u\.?s\.?|us|united\s+states)\s+citizens?\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizenship\s+required\b|\bmust\s+be\s+(?:a\s+)?(?:u\.?s\.?|us|united\s+states)\s+citizen\b|\brequire[sd]?\s+(?:u\.?s\.?|us|united\s+states)\s+citizenship\b|\bcitizenship\s*(?:requirement|:)\s*(?:u\.?s\.?|us|united\s+states)\b|\bgreen\s*card\s+required\b|\bmust\s+(?:have|hold|possess)\s+(?:a\s+)?green\s*card\b|\brequire[sd]?\s+(?:a\s+)?green\s*card\b|\bmust\s+be\s+(?:a\s+)?(?:permanent\s+resident|lawful\s+permanent\s+resident)\b|\b(?:permanent\s+resident|lawful\s+permanent\s+resident)\s+(?:status\s+)?required\b|\bonly\s+(?:u\.?s\.?|us)\s+(?:citizens?|permanent\s+residents?)\b|\bgreen\s*card\s+holders?\s+only\b|\bonly\s+green\s*card\s+holders?\b|\bgreen\s*cards?\s+only\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+(?:and|or)\s+(?:green\s*card(?:\s+holders?)?|permanent\s+residents?|gc)\s+only\b|\busc\s*(?:and|&|\/)\s*gc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|\bgc\s*(?:and|&|\/)\s*usc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|\busc\s*\/\s*gc\b(?!\s+(?:is\s+)?preferred)|\bgc\s*\/\s*usc\b(?!\s+(?:is\s+)?preferred)|\bvisa\s*:\s*usc\b(?!\s+(?:and\s+gc\s+)?(?:is\s+)?preferred))/i;
+const CITIZENSHIP_OR_GC_REQUIREMENT_RE = /(\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+only\b|\bonly\s+(?:u\.?s\.?|us|united\s+states)\s+citizens?\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizenship\s+required\b|\bmust\s+be\s+(?:a\s+)?(?:u\.?s\.?|us|united\s+states)\s+citizen\b|\brequire[sd]?\s+(?:u\.?s\.?|us|united\s+states)\s+citizenship\b|\bcitizenship\s*(?:requirement|:)\s*(?:u\.?s\.?|us|united\s+states)\b|\bgreen\s*card\s+required\b|\bmust\s+(?:have|hold|possess)\s+(?:a\s+)?green\s*card\b|\brequire[sd]?\s+(?:a\s+)?green\s*card\b|\bmust\s+be\s+(?:a\s+)?(?:permanent\s+resident|lawful\s+permanent\s+resident)\b|\b(?:permanent\s+resident|lawful\s+permanent\s+resident)\s+(?:status\s+)?required\b|\bonly\s+(?:u\.?s\.?|us)\s+(?:citizens?|permanent\s+residents?)\b|\bgreen\s*card\s+holders?\s+only\b|\bonly\s+green\s*card\s+holders?\b|\bgreen\s*cards?\s+only\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+(?:and|or)\s+(?:green\s*card(?:\s+holders?)?|permanent\s+residents?|gc)\s+only\b|\busc\s*(?:and|&|\/)\s*gc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|\bgc\s*(?:and|&|\/)\s*usc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|\busc\s*\/\s*gc\b(?!\s+(?:is\s+)?preferred)|\bgc\s*\/\s*usc\b(?!\s+(?:is\s+)?preferred)|\bvisa\s*:\s*usc(?:\s*(?:and|&|\/)\s*gc(?:\s+only)?)\b(?!\s+(?:is\s+)?preferred)|\bvisa\s*:\s*usc\b(?!\s+(?:and\s+gc\s+)?(?:is\s+)?preferred))/i;
 const NO_VISA_SPONSORSHIP_RE = /(\bno\s+(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|\bwithout\s+(?:(?:the\s+)?(?:need\s+for\s+)?)?(?:employer\s+|company\s+)?(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|\b(?:does|do|will|can)\s+not\s+sponsor\b|\bunable\s+to\s+sponsor\b|\bcannot\s+sponsor\b|\bnot\s+(?:able|willing)\s+to\s+sponsor\b|\bno\s+(?:visa\s+)?sponsor(?:ship)?\s+(?:available|provided|offered)\b|\bsponsorship\s+(?:is\s+)?(?:not\s+available|unavailable)\b)/i;
 const SPONSORS_VISA_RE = /(\bwe\s+(?:do\s+)?sponsor(?:s)?\s+(?:h-?1b|visas?|work\s+visas?)\b|\b(?:company|employer)\s+sponsors?\s+(?:h-?1b|visas?)\b|\b(?:visa|h-?1b|immigration)\s+sponsorship\s+(?:is\s+)?(?:available|provided|offered|ok|okay)\b|\b(?:will|can|may)\s+sponsor\s+(?:h-?1b|visas?|work\s+visas?)\b|\bsponsorship\s+(?:is\s+)?(?:available|provided|offered)\b|\bopen\s+to\s+(?:visa|h-?1b|immigration)\s+sponsorship\b|\bprovides?\s+(?:visa|h-?1b)\s+sponsorship\b)/i;
 const US_PERSON_PREFERRED_ONLY_RE = /(\b(?:u\.?s\.?|us)\s+persons?(?:\s+status)?\s+(?:is\s+)?preferred\b|\bpreferred[\s:]+(?:a\s+)?(?:u\.?s\.?|us)\s+person(?:\s+status)?\b)/gi;
@@ -504,7 +504,8 @@ function updateEnabledRegionsFromDiscovery(disc) {
 // Region filter for the active list only: "" (All) | "us" | "india".
 // Prefers the stamped job.region, else derives from location. Kept in sync
 // with scripts/discovery_filters.py region_for_location.
-let regionFilter = "";
+// Open defaults to US (PLAYBOOK: US roles); other families default to All.
+let regionFilter = "us";
 
 /** True when a stamped/tag value is marked approximate with a leading ~. */
 function stampedApproxPrefix(v) {
@@ -862,6 +863,18 @@ function stampListTagsFromCachedJd(jobId) {
   if (!job.c2c) {
     if (looksLikeC2c(job.job_type, title, text)) {
       job.c2c = true;
+      changed = true;
+    }
+  }
+  // Reconcile incompleteness from cached full JD (not the list preview).
+  if (typeof looksTruncatedJd === "function") {
+    const incomplete = looksTruncatedJd(text);
+    if (job.jd_incomplete !== incomplete) {
+      job.jd_incomplete = incomplete;
+      changed = true;
+    }
+    if (!incomplete && job.has_description !== true) {
+      job.has_description = true;
       changed = true;
     }
   }
@@ -1279,6 +1292,12 @@ let flagsFilter = ""; // stale | closed_dead | clearance | us_person | staffing_
 /** Deleted queue prune/skip reason (normalized code). */
 let deletedReasonFilter = "";
 let expandedGroups = new Set();
+/**
+ * Per-queue sidebar/dossier view (session-only): selected job, job-list scrollTop,
+ * and expanded company/source group keys. Restored when switching Open / Applied /
+ * In Progress / Stuck (etc.) so the list does not jump to the top or drop selection.
+ */
+const queueViewStateByQueue = Object.create(null);
 let appliedSortKey = "date";
 let appliedSortDir = "desc";
 let editingAppliedId = null;
@@ -1364,8 +1383,6 @@ function setMobileActionsOpen(open) {
   const btn = document.getElementById("mobile-actions-toggle");
   if (btn) btn.setAttribute("aria-expanded", on ? "true" : "false");
   if (!on) {
-    document.getElementById("prune-wrap")?.classList.remove("open");
-    document.getElementById("discover-wrap")?.classList.remove("open");
     document.getElementById("add-job-wrap")?.classList.remove("open");
     document.getElementById("test-mode-wrap")?.classList.remove("open");
   }
@@ -1399,38 +1416,6 @@ function bindMobileChrome() {
     e.stopPropagation();
     setMobileActionsOpen(false);
   });
-
-  // Phone: long-press trash opens prune panel (short tap still toggles Deleted).
-  const trash = document.getElementById("trash-btn");
-  const pruneWrap = document.getElementById("prune-wrap");
-  let pruneHoldTimer = null;
-  let pruneHoldFired = false;
-  const clearPruneHold = () => {
-    if (pruneHoldTimer != null) {
-      clearTimeout(pruneHoldTimer);
-      pruneHoldTimer = null;
-    }
-  };
-  trash?.addEventListener("pointerdown", e => {
-    if (!isMobileLayout() || isGuestRole() || (e.button != null && e.button !== 0)) return;
-    pruneHoldFired = false;
-    clearPruneHold();
-    pruneHoldTimer = setTimeout(() => {
-      pruneHoldTimer = null;
-      pruneHoldFired = true;
-      pruneWrap?.classList.add("open");
-      setMobileActionsOpen(true);
-    }, 480);
-  });
-  trash?.addEventListener("pointerup", clearPruneHold);
-  trash?.addEventListener("pointercancel", clearPruneHold);
-  trash?.addEventListener("pointerleave", clearPruneHold);
-  trash?.addEventListener("click", e => {
-    if (!pruneHoldFired) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    pruneHoldFired = false;
-  }, true);
 
   // Soft keyboard: keep focused fields visible above the keyboard on phones.
   document.addEventListener("focusin", e => {
@@ -1484,10 +1469,9 @@ function bindMobileChrome() {
     if (!isMobileLayout()) {
       document.body.classList.remove("mobile-list-open");
       document.getElementById("header-actions")?.classList.remove("mobile-actions-open");
-      document.getElementById("prune-wrap")?.classList.remove("open");
-      document.getElementById("discover-wrap")?.classList.remove("open");
       document.getElementById("add-job-wrap")?.classList.remove("open");
       document.getElementById("test-mode-wrap")?.classList.remove("open");
+      if (typeof closeDiscoveryPrunePanel === "function") closeDiscoveryPrunePanel();
       document.getElementById("mobile-list-toggle")?.setAttribute("aria-expanded", "false");
       document.getElementById("mobile-actions-toggle")?.setAttribute("aria-expanded", "false");
       if (typeof setFiltersPopoverOpen === "function") {
@@ -1539,10 +1523,20 @@ function captureFilterState() {
   };
 }
 
+/** Family-specific defaults when a stored blob omits a key (Open → Region US). */
+function defaultFilterStateForFamily(family) {
+  if (family === "open") return { region: "us" };
+  return {};
+}
+
 /** Inverse of captureFilterState(); a missing/partial object means defaults. */
-function applyFilterState(state) {
-  const s = state && typeof state === "object" ? state : {};
+function applyFilterState(state, family = null) {
+  const fam = family != null ? family : filterFamilyForQueue(queue);
+  const defaults = defaultFilterStateForFamily(fam);
+  const s = { ...defaults, ...(state && typeof state === "object" ? state : {}) };
   const str = (v) => (typeof v === "string" ? v : "");
+  // Distinguish omitted region (use family default) from explicit All ("").
+  const regionExplicit = state && typeof state === "object" && "region" in state;
   searchText = str(s.search);
   sourceFilter = str(s.source);
   groupBy = str(s.group) || "none";
@@ -1561,7 +1555,8 @@ function applyFilterState(state) {
       && isClosedPostingReasonKey(deletedReasonFilter)) {
     deletedReasonFilter = "closed_posting";
   }
-  regionFilter = str(s.region);
+  if (regionExplicit) regionFilter = str(state.region);
+  else regionFilter = str(s.region);
 }
 
 /** Screenshot Today preset: US + ≤5 YOE + posted last 2 days; other dropdowns default. */
@@ -1699,7 +1694,8 @@ function persistFilterMap() {
 function loadFilterState() {
   const { map, persist } = readStoredFilterMap();
   filterStateByFamily = map;
-  applyFilterState(filterStateByFamily[filterFamilyForQueue(queue)] || {});
+  const fam = filterFamilyForQueue(queue);
+  applyFilterState(filterStateByFamily[fam] || {}, fam);
   if (persist) persistFilterMap();
 }
 
@@ -1714,15 +1710,15 @@ function swapQueueFilterState(nextQueue) {
   const nextFamily = filterFamilyForQueue(nextQueue);
   filterStateByFamily[curFamily] = captureFilterState();
   if (curFamily !== nextFamily) {
-    applyFilterState(filterStateByFamily[nextFamily] || {});
+    applyFilterState(filterStateByFamily[nextFamily] || {}, nextFamily);
     syncFilterControlsFromState();
     scheduleJdSearch();
   }
 }
 
-/** Clears every list filter; the empty set is what persists. */
+/** Clears list filters back to the family default (Open keeps Region=US). */
 function clearListFilters() {
-  applyFilterState(null);
+  applyFilterState(defaultFilterStateForFamily(filterFamilyForQueue(queue)));
   const searchEl = document.getElementById("search");
   if (searchEl) searchEl.value = "";
   jdSearchTokenHits = null;
@@ -2595,8 +2591,8 @@ function jobMatchesFlagsFilter(j) {
   if (!key) return true;
   if (key === "multi_opening") return !!j.multi_opening;
   if (key === "multi_source") return jobSourceNames(j).length > 1;
-  if (key === "no_jd") return j.jd_incomplete === true || !jobHasDescription(j);
-  if (key === "has_jd") return jobHasDescription(j);
+  if (key === "no_jd") return jobIsIncompleteOrMissingJd(j);
+  if (key === "has_jd") return jobHasDescription(j) && !jobIsIncompleteOrMissingJd(j);
   if (key === "stale") return isStaleListing(j);
   if (key === "closed_dead") return jobIsClosedOrDead(j);
   if (key === "clearance") return !!j.clearance;
@@ -2665,6 +2661,34 @@ function jobHasDescription(job) {
   return String(job.job_description || "").trim().length > 0;
 }
 
+/**
+ * Match Flags → "No / incomplete JD". Same predicate as the Incomplete JD
+ * sidebar chip. Prefer server ``jd_incomplete`` (from jd_full); fall back to
+ * missing description. Never infer incompleteness from the trimmed list preview.
+ */
+function jobIsIncompleteOrMissingJd(job) {
+  if (!job) return true;
+  if (job.jd_incomplete === true) return true;
+  if (job.jd_incomplete === false) return false;
+  return !jobHasDescription(job);
+}
+
+/** Keep in sync with scripts/jd_quality.looks_truncated_jd (full body only). */
+function looksTruncatedJd(text) {
+  let t = String(text || "").replace(
+    /\s*… \[full text in resumes\/<id>\/jd_full\.txt\]\s*$/,
+    "",
+  ).trim();
+  if (!t) return true;
+  if (t.length < 200) return true;
+  if (t.length >= 1800) return false;
+  const hasSection = /(?:^|\n)[ \t>#*\-]{0,4}(?:\d+[.)]\s*)?(responsibilit\w*|requirements?|qualifications?|what you.?ll do|what we.?re looking|about the role|duties|must have|preferred|desired skills?|position requirements?|minimum qualifications?|how to apply|benefits)\b/im.test(t);
+  if (!hasSection) return true;
+  const endsMid = !/[.!?\"')\]]$/.test(t);
+  if (t.length < 1200 && endsMid) return true;
+  return false;
+}
+
 function jobMatchesExtrasFilter(j) {
   return jobMatchesApplyFilter(j) && jobMatchesFlagsFilter(j);
 }
@@ -2672,10 +2696,12 @@ function jobMatchesExtrasFilter(j) {
 function jobMatchesSourceFilter(j) {
   if (!sourceFilter) return true;
   const names = jobSourceNames(j);
-  if (!names.length) return true;
+  // No source → cannot match a specific source (was: pass-all, false positives).
+  if (!names.length) return false;
   if (names.some(n => stampedApproxPrefix(n))) return true;
   const want = sourceFilter.toLowerCase();
-  return names.some(n => String(n).toLowerCase() === want) || (j.source || "") === sourceFilter;
+  return names.some(n => String(n).toLowerCase() === want)
+    || String(j.source || "").toLowerCase() === want;
 }
 
 /** Placeholder hint for fielded search (kept in sync with index.html). */
@@ -2834,7 +2860,12 @@ function jobSearchSlimHaystack(job) {
     parts.push("closed posting", "closed_posting", String(job.closed_posting_label || job.deleted_reason || ""));
   }
   if (job.multi_opening) parts.push("multi");
-  if (job.jd_incomplete) parts.push("incomplete");
+  const incompleteJd = typeof jobIsIncompleteOrMissingJd === "function"
+    ? jobIsIncompleteOrMissingJd(job)
+    : !!(job && job.jd_incomplete);
+  if (incompleteJd) {
+    parts.push("incomplete", "incomplete jd", "no jd");
+  }
   return parts.filter(Boolean).join(" ").toLowerCase();
 }
 
@@ -2980,16 +3011,17 @@ function filterStateForFamily(family) {
 }
 
 /** Evaluate list filters from a snapshot without mutating globals. */
-function jobMatchesListFiltersForState(state, j) {
+function jobMatchesListFiltersForState(state, j, family = null) {
   const saved = captureFilterState();
-  applyFilterState(state);
+  const savedFam = filterFamilyForQueue(queue);
+  applyFilterState(state, family != null ? family : savedFam);
   const ok = jobMatchesListFilters(j);
-  applyFilterState(saved);
+  applyFilterState(saved, savedFam);
   return ok;
 }
 
 function jobMatchesListFiltersForFamily(family, j) {
-  return jobMatchesListFiltersForState(filterStateForFamily(family), j);
+  return jobMatchesListFiltersForState(filterStateForFamily(family), j, family);
 }
 
 function visibleJobs() {
@@ -3666,17 +3698,86 @@ function formatJobDescriptionHtml(text, pruneRegexes) {
   return out.join("");
 }
 
+/** Snapshot current queue's selection, sidebar scroll, and expanded groups. */
+function saveQueueViewState(q) {
+  if (!q) return;
+  const list = document.getElementById("job-list");
+  queueViewStateByQueue[q] = {
+    selectedId: selectedId || null,
+    scrollTop: list ? list.scrollTop : 0,
+    expandedGroups: [...expandedGroups],
+  };
+}
+
+/**
+ * Restore view for `q` (must already be the active `queue`).
+ * Returns scrollTop to apply after render, or null when there was no saved state.
+ */
+function applyQueueViewState(q) {
+  const st = queueViewStateByQueue[q];
+  if (!st) {
+    // First visit to this bucket: keep selection only if it still belongs here.
+    if (selectedId) {
+      const job = jobs.find(j => j.id === selectedId);
+      if (!job || !jobMatchesQueue(job)) {
+        selectedId = null;
+        activityEvents = [];
+      }
+    }
+    // Leave expandedGroups alone — do not force-collapse on first visit.
+    return null;
+  }
+  expandedGroups = new Set(
+    Array.isArray(st.expandedGroups)
+      ? st.expandedGroups.filter((k) => typeof k === "string")
+      : [],
+  );
+  let nextId = null;
+  if (st.selectedId) {
+    const job = jobs.find(j => j.id === st.selectedId);
+    if (job && jobMatchesQueue(job)) nextId = st.selectedId;
+  }
+  selectedId = nextId;
+  const job = nextId ? jobs.find(j => j.id === nextId) : null;
+  activityEvents = job && typeof synthesizeTimelineFromJob === "function"
+    ? synthesizeTimelineFromJob(job)
+    : [];
+  return typeof st.scrollTop === "number" ? st.scrollTop : 0;
+}
+
+/** Re-apply sidebar scroll after list re-render (innerHTML resets scrollTop). */
+function restoreJobListScrollTop(scrollTop) {
+  if (scrollTop == null || !Number.isFinite(scrollTop)) return;
+  const apply = () => {
+    const list = document.getElementById("job-list");
+    if (list) list.scrollTop = scrollTop;
+  };
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      apply();
+      setTimeout(apply, 0);
+    });
+  } else {
+    setTimeout(apply, 0);
+  }
+}
+
 function setQueue(next) {
   if (isGuestRole() && next !== "open") {
     next = "open";
   }
-  if (next !== queue) swapQueueFilterState(next);
-  queue = next;
-  if (next === "applied") appliedTableHidden = false;
-  if (selectedId) {
-    const job = jobs.find(j => j.id === selectedId);
-    if (!job || !jobMatchesQueue(job)) selectedId = null;
+  let pendingScrollTop = null;
+  let restoredFromSaved = false;
+  if (next !== queue) {
+    saveQueueViewState(queue);
+    swapQueueFilterState(next);
+    queue = next;
+    restoredFromSaved = Object.prototype.hasOwnProperty.call(queueViewStateByQueue, next);
+    pendingScrollTop = applyQueueViewState(next);
+  } else {
+    queue = next;
   }
+  if (next === "applied") appliedTableHidden = false;
   document.getElementById("queue-pane")?.classList.toggle("deleted-theme", queue === "deleted");
   const emptyBtn = document.getElementById("empty-deleted-btn");
   if (emptyBtn) emptyBtn.classList.toggle("visible", queue === "deleted");
@@ -3684,12 +3785,19 @@ function setQueue(next) {
   if (trashBtn) trashBtn.classList.toggle("active", queue === "deleted");
   // Phone: queue chips live above the dossier — always reveal the list drawer
   // so switching Open → In Progress does not look like a blank screen when
-  // the prior selection was cleared by jobMatchesQueue.
+  // the prior selection is not in the destination bucket.
   if (isMobileLayout()) {
     setMobileListOpen(true);
     setMobileActionsOpen(false);
   }
   render();
+  if (pendingScrollTop != null) restoreJobListScrollTop(pendingScrollTop);
+  // Refresh dossier extras for a restored selection without re-running selectJob
+  // (avoids re-marking seen / flipping applied-table focus).
+  if (restoredFromSaved && selectedId) {
+    try { loadActivity(); } catch (_) { /* boot order */ }
+    try { loadJobDescription(selectedId); } catch (_) { /* boot order */ }
+  }
 }
 
 function toggleDeletedView() {
@@ -3712,6 +3820,19 @@ function collapseResumePanel() {
   resumePanelJobId = null;
   revokeResumePreviewBlob();
   document.body.classList.remove("resume-sheet-open");
+  renderDossier();
+}
+
+function viewResumeFromLatex(jobId) {
+  const job = jobs.find(j => j.id === jobId);
+  if (!job || !jobHasDiskResume(job)) {
+    alert("No resume PDF on disk yet — compile LaTeX first.");
+    return;
+  }
+  snapshotResumeLatexDraft();
+  resumeLatexPanelJobId = null;
+  copyKitPanelJobId = null;
+  resumePanelJobId = jobId;
   renderDossier();
 }
 
@@ -3741,6 +3862,8 @@ async function openResumeLatexEditor(jobId) {
     return;
   }
   resumePanelJobId = null;
+  revokeResumePreviewBlob();
+  document.body.classList.remove("resume-sheet-open");
   copyKitPanelJobId = null;
   resumeLatexPanelJobId = jobId;
   setDossierActionPopoverOpen("resume-wrap", false);
@@ -3966,9 +4089,18 @@ function renderStats() {
   set("stat-progress", progress, "progress", "In progress");
   set("stat-open", open, "open", "Open / discovered");
   set("stat-applied", applied, "applied", "Applied tracking");
+  updateDiscoveryChip();
+
+  try { pushDiscoveryPipelineStatus(); } catch (_) { /* defined later; ignore on early boot */ }
 
   document.querySelectorAll("#mission-stats .mstat").forEach(el => {
-    el.classList.toggle("active", el.getAttribute("data-queue") === queue);
+    const isDiscovery = el.getAttribute("data-main-view") === "discovery";
+    const on = isDiscovery
+      ? (typeof mainView !== "undefined" && mainView === "discovery")
+      : (typeof mainView === "undefined" || mainView === "cases")
+        && el.getAttribute("data-queue") === queue;
+    el.classList.toggle("active", on);
+    if (isDiscovery) el.setAttribute("aria-pressed", on ? "true" : "false");
   });
 
   const trashBadge = document.getElementById("trash-badge");
@@ -4134,14 +4266,23 @@ function renderResumePanel(job) {
   const href = resumePreviewUrl(job.id);
   const downloadHref = resumeDownloadUrl(job.id);
   const name = resumeDisplayName(job) || "Resume";
+  const jid = jsStringEscape(job.id);
   // Phone: in-dashboard sheet (not target=_blank-only). Desktop keeps inline panel.
   const phoneSheet = typeof isMobileLayout === "function" && isMobileLayout();
+  const openTabLink = phoneSheet
+    ? ""
+    : `<a class="resume-open-tab resume-open-tab-secondary" href="${escapeHtml(href)}" target="_blank" rel="noopener">Open in new tab</a>`;
+  const editLatexBtn = ACTIVE_PROGRESS_STATUSES.has(job.status)
+    ? ""
+    : `<button type="button" class="resume-hide resume-edit-latex"
+        onclick="${escapeAttr(`openResumeLatexEditor('${jid}')`)}">Edit LaTeX</button>`;
   return `<div class="resume-panel${phoneSheet ? " resume-sheet" : ""}" role="dialog" aria-label="Resume preview">
     <div class="resume-head">
       <span class="micro">${escapeHtml(name)} · full preview</span>
       <span class="resume-head-actions">
-        <a class="resume-open-tab resume-open-tab-secondary" href="${escapeHtml(href)}" target="_blank" rel="noopener">Open in new tab</a>
+        ${openTabLink}
         <a class="resume-open-tab" href="${escapeHtml(downloadHref)}" download title="Download PDF">Download</a>
+        ${editLatexBtn}
         <button type="button" class="resume-hide" onclick="collapseResumePanel()">Hide</button>
       </span>
     </div>
@@ -4163,6 +4304,10 @@ function renderResumeLatexPanel(job) {
   };
   const jid = jsStringEscape(job.id);
   const busy = !!(draft.loading || draft.saving || ACTIVE_PROGRESS_STATUSES.has(job.status));
+  const viewResumeBtn = jobHasDiskResume(job)
+    ? `<button type="button" class="resume-hide resume-view-pdf"
+        onclick="${escapeAttr(`viewResumeFromLatex('${jid}')`)}">View resume</button>`
+    : "";
   const badge = draft.isSample
     ? `<span class="resume-latex-badge">Sample · dummy details</span>`
     : draft.isWorkspaceMaster
@@ -4175,6 +4320,7 @@ function renderResumeLatexPanel(job) {
         ${badge}
       </div>
       <div class="resume-latex-actions">
+        ${viewResumeBtn}
         <button type="button" class="resume-latex-save"
           ${busy ? "disabled" : ""}
           onclick="${escapeAttr(`saveResumeLatex('${jid}')`)}">${
@@ -4474,6 +4620,94 @@ function canReuseResumePreviewFrame(frame, job) {
   return have.split("?")[0] === resumePreviewUrl(job.id);
 }
 
+function canReuseResumePreviewCanvas(wrap, job) {
+  if (!wrap || !job || !job.id) return false;
+  if (wrap.getAttribute("data-job") !== String(job.id)) return false;
+  return wrap.getAttribute("data-resume-identity") === resumePreviewIdentity(job);
+}
+
+function canReuseResumePreviewMount(mount, job) {
+  if (!mount || !job) return false;
+  const canvasWrap = mount.querySelector("#resume-pdf-canvas-wrap");
+  if (canvasWrap && canReuseResumePreviewCanvas(canvasWrap, job)) return true;
+  const frame = mount.querySelector("#resume-preview-frame");
+  return !!(frame && canReuseResumePreviewFrame(frame, job));
+}
+
+let _pdfJsLoadPromise = null;
+
+function ensurePdfJsLib() {
+  if (typeof window !== "undefined" && window.pdfjsLib) {
+    return Promise.resolve(window.pdfjsLib);
+  }
+  if (_pdfJsLoadPromise) return _pdfJsLoadPromise;
+  _pdfJsLoadPromise = new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
+    s.async = true;
+    s.onload = () => {
+      const lib = window.pdfjsLib;
+      if (!lib) {
+        reject(new Error("pdf.js failed to load"));
+        return;
+      }
+      lib.GlobalWorkerOptions.workerSrc =
+        "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+      resolve(lib);
+    };
+    s.onerror = () => reject(new Error("pdf.js script failed"));
+    document.head.appendChild(s);
+  });
+  return _pdfJsLoadPromise;
+}
+
+/** Mobile: canvas pages (object/iframe often show “Open” fallback on phone browsers). */
+async function mountResumePreviewMobileCanvas(job, mount) {
+  if (!mount || !jobHasDiskResume(job) || resumePanelJobId !== job.id) return;
+  const src = resumePreviewUrl(job.id);
+  const identity = resumePreviewIdentity(job);
+  const jobId = job.id;
+  let wrap = mount.querySelector("#resume-pdf-canvas-wrap");
+  if (wrap && canReuseResumePreviewCanvas(wrap, job)) return;
+  revokeResumePreviewBlob();
+  mount.innerHTML = "";
+  wrap = document.createElement("div");
+  wrap.id = "resume-pdf-canvas-wrap";
+  wrap.className = "resume-pdf-canvas-wrap";
+  wrap.setAttribute("data-job", jobId);
+  wrap.setAttribute("data-resume-identity", identity);
+  wrap.innerHTML = `<div class="resume-pdf-loading">Loading PDF…</div>`;
+  mount.appendChild(wrap);
+  try {
+    const pdfjsLib = await ensurePdfJsLib();
+    if (resumePanelJobId !== jobId) return;
+    const res = await fetch(src, { credentials: "same-origin", cache: "no-store" });
+    if (!res.ok) throw new Error(`resume ${res.status}`);
+    const buf = await res.arrayBuffer();
+    if (resumePanelJobId !== jobId) return;
+    if (wrap.getAttribute("data-resume-identity") !== identity) return;
+    const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+    if (resumePanelJobId !== jobId) return;
+    wrap.innerHTML = "";
+    const scale = Math.min(2, Math.max(1.2, (window.innerWidth || 390) / 420));
+    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum += 1) {
+      if (resumePanelJobId !== jobId) return;
+      const page = await pdf.getPage(pageNum);
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement("canvas");
+      canvas.className = "resume-pdf-page";
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      wrap.appendChild(canvas);
+      await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+    }
+  } catch (e) {
+    if (resumePanelJobId !== jobId) return;
+    wrap.innerHTML = `<div class="resume-pdf-error">Could not render PDF inline. Use Download.</div>`;
+    console.warn("resume mobile canvas preview failed", e);
+  }
+}
+
 /** Stable slots so poll innerHTML cannot destroy/move the PDF iframe. */
 function ensureDossierPreviewShell(root) {
   let main = document.getElementById("dossier-main");
@@ -4512,9 +4746,9 @@ function paintResumePreview(job, resumeHtml, resumeOpen) {
   const frame = document.getElementById("resume-preview-frame");
   const mount = document.getElementById("resume-preview-mount");
   if (
-    frame && mount
-    && host.contains(mount) && mount.contains(frame)
-    && canReuseResumePreviewFrame(frame, job)
+    mount
+    && host.contains(mount)
+    && canReuseResumePreviewMount(mount, job)
   ) {
     document.body.classList.toggle(
       "resume-sheet-open",
@@ -4531,88 +4765,44 @@ function paintResumePreview(job, resumeHtml, resumeOpen) {
   mountResumePreview(job);
 }
 
-/** Keep the PDF iframe across dossier re-renders (poll) so Chrome does not flash white. */
+/** Keep the PDF viewer across dossier re-renders (poll) so Chrome does not flash white. */
 function mountResumePreview(job) {
   const mount = document.getElementById("resume-preview-mount");
   if (!mount || !jobHasDiskResume(job) || resumePanelJobId !== job.id) return;
+  const phone = typeof isMobileLayout === "function" && isMobileLayout();
+  if (phone) {
+    mountResumePreviewMobileCanvas(job, mount);
+    return;
+  }
   const src = resumePreviewUrl(job.id);
   const identity = resumePreviewIdentity(job);
-  const phone = typeof isMobileLayout === "function" && isMobileLayout();
-  const wantTag = phone ? "OBJECT" : "IFRAME";
   let frame = mount.querySelector("#resume-preview-frame");
-  if (frame && frame.tagName !== wantTag) {
-    frame.remove();
-    frame = null;
-    revokeResumePreviewBlob();
-  }
   if (frame && canReuseResumePreviewFrame(frame, job)) return;
   if (!frame) {
-    // Prefer <object> on phone (Safari/Brave often blank plain PDF iframes);
-    // keep a same-node id so poll reuse still works.
-    frame = document.createElement(phone ? "object" : "iframe");
+    frame = document.createElement("iframe");
     frame.id = "resume-preview-frame";
     frame.className = "resume-preview-frame";
     frame.title = `${resumeDisplayName(job) || "Resume"} preview`;
-    if (phone) {
-      frame.type = "application/pdf";
-      frame.setAttribute("type", "application/pdf");
-      // Sync placeholder so poll re-renders can reuse before blob fetch finishes.
-      frame.setAttribute("data", src);
-      try { frame.data = src; } catch (_) {}
-    } else {
-      frame.setAttribute("allow", "fullscreen");
-    }
+    frame.setAttribute("allow", "fullscreen");
     frame.setAttribute("data-job", job.id);
     frame.setAttribute("data-resume-identity", identity);
+    mount.innerHTML = "";
     mount.appendChild(frame);
   } else {
     frame.setAttribute("data-job", job.id);
     frame.setAttribute("data-resume-identity", identity);
   }
-  assignResumePreviewSrc(frame, job, src, identity, phone);
+  assignResumePreviewSrc(frame, job, src, identity, false);
 }
 
-/** Phone: fetch PDF → blob URL for in-dashboard object/iframe (keeps cookies / auth). */
+/** Desktop iframe src; phone uses canvas renderer instead. */
 function assignResumePreviewSrc(frame, job, src, identity, phone) {
-  if (!frame || !job) return;
-  const applySrc = (url) => {
-    if (resumePanelJobId !== job.id) return;
-    if (frame.getAttribute("data-resume-identity") !== identity) return;
-    if (phone && frame.tagName === "OBJECT") {
-      const have = String(frame.getAttribute("data") || frame.data || "");
-      if (have === url) return;
-      frame.setAttribute("data", url);
-      try { frame.data = url; } catch (_) {}
-      return;
-    }
-    const have = String(frame.getAttribute("src") || frame.src || "");
-    if (have === url) return;
-    frame.src = url;
-  };
-  if (!phone) {
-    applySrc(src);
-    return;
-  }
-  // Async blob path — identity re-checked after await so poll cannot race.
-  const jobId = job.id;
-  fetch(src, { credentials: "same-origin", cache: "no-store" })
-    .then(res => {
-      if (!res.ok) throw new Error(`resume ${res.status}`);
-      return res.blob();
-    })
-    .then(blob => {
-      if (resumePanelJobId !== jobId) return;
-      const pdf = blob.type === "application/pdf"
-        ? blob
-        : new Blob([blob], { type: "application/pdf" });
-      revokeResumePreviewBlob();
-      resumePreviewBlobUrl = URL.createObjectURL(pdf);
-      applySrc(resumePreviewBlobUrl);
-    })
-    .catch(() => {
-      // Fallback: direct /resume/<id> (inline Content-Disposition).
-      applySrc(src);
-    });
+  if (!frame || !job || phone) return;
+  if (resumePanelJobId !== job.id) return;
+  if (frame.getAttribute("data-resume-identity") !== identity) return;
+  const have = String(frame.getAttribute("src") || frame.src || "");
+  if (have.split("?")[0] === src.split("?")[0]) return;
+  frame.src = src;
 }
 
 /** Push one list-row chip per visible label (case-insensitive). */
@@ -4674,7 +4864,17 @@ function renderJobRow(job, { nested = false, showCompany = true } = {}) {
     pushUniqueListTag(tags, seenTagLabels, "C2C",
       `<span class="tag c2c" title="Contract / C2C employment">${highlightSearchInText("C2C", "tag")}</span>`);
   }
-  if (job.unresolved_apply_url) {
+  if (
+    (typeof jobIsIncompleteOrMissingJd === "function" && jobIsIncompleteOrMissingJd(job))
+    || (typeof jobIsIncompleteOrMissingJd !== "function" && job.jd_incomplete)
+  ) {
+    pushUniqueListTag(tags, seenTagLabels, "Incomplete JD",
+      `<span class="tag incomplete-jd" title="Empty or truncated job description">${highlightSearchInText("Incomplete JD", "tag")}</span>`);
+  }
+  if (
+    job.unresolved_apply_url
+    || (typeof jobIsUnresolvedApplyUrl === "function" && jobIsUnresolvedApplyUrl(job))
+  ) {
     pushUniqueListTag(tags, seenTagLabels, "Unresolved URL",
       `<span class="tag unresolved-url" title="Apply URL still LinkedIn / aggregator after resolve">${highlightSearchInText("Unresolved URL", "tag")}</span>`);
   }
@@ -4768,6 +4968,64 @@ function renderDeletedReasonGroups(items) {
   }).join("");
 }
 
+/**
+ * Group visible jobs by company/source, sort within each group, then order
+ * groups. Date ordering uses compareByPosted on each group's newest row so
+ * single-job companies (e.g. Fieldguide) keep the same recency tie-breaks as
+ * ungrouped sort — bare day-epoch subtract buried ~0d singles among peers.
+ */
+function buildSortedGroupEntries(visible, { groupKeyFn, sortBy: sortKey } = {}) {
+  const groups = new Map();
+  for (const j of visible) {
+    const key = groupKeyFn(j);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(j);
+  }
+  const groupEntries = Array.from(groups.entries()).map(([key, items]) => {
+    sortItems(items, sortKey);
+    const priorityStatus = groupPriorityStatus(items);
+    return {
+      key,
+      items,
+      priorityStatus,
+      hasMultiOpening: items.some(j => j.multi_opening),
+      inProgress: IN_PROGRESS_OR_NEEDS_ATTENTION.includes(priorityStatus),
+    };
+  });
+  groupEntries.sort((a, b) => {
+    if (a.inProgress !== b.inProgress) return a.inProgress ? -1 : 1;
+    if (sortKey === "multi_opening") {
+      if (a.hasMultiOpening !== b.hasMultiOpening) return a.hasMultiOpening ? -1 : 1;
+      return compareByPosted(a.items[0], b.items[0]);
+    }
+    if (sortKey === "company") return a.key.localeCompare(b.key);
+    if (sortKey === "status") {
+      return statusPriorityIndex(a.items[0].status) - statusPriorityIndex(b.items[0].status);
+    }
+    if (sortKey === "yoe") {
+      const ay = jobMinYoeDisplay(a.items[0]).n;
+      const by = jobMinYoeDisplay(b.items[0]).n;
+      const aUnk = ay == null;
+      const bUnk = by == null;
+      if (aUnk !== bUnk) return aUnk ? 1 : -1;
+      if (ay !== by) return ay - by;
+      return compareByPosted(a.items[0], b.items[0]);
+    }
+    if (sortKey === "salary" || sortKey === "salary_asc") {
+      const asc = sortKey === "salary_asc";
+      const am = jobSalaryDisplay(a.items[0]).min;
+      const bm = jobSalaryDisplay(b.items[0]).min;
+      const aUnk = am == null;
+      const bUnk = bm == null;
+      if (aUnk !== bUnk) return aUnk ? 1 : -1;
+      if (am !== bm) return asc ? am - bm : bm - am;
+      return compareByPosted(a.items[0], b.items[0]);
+    }
+    return compareByPosted(a.items[0], b.items[0]);
+  });
+  return groupEntries;
+}
+
 function renderList() {
   const list = document.getElementById("job-list");
   if (!list) return;
@@ -4813,53 +5071,7 @@ function renderList() {
     const groupKeyFn = groupBy === "source"
       ? (j => j.source || "(unknown source)")
       : (j => companyKey(j));
-    const groups = new Map();
-    for (const j of visible) {
-      const key = groupKeyFn(j);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(j);
-    }
-    const groupEntries = Array.from(groups.entries()).map(([key, items]) => {
-      sortItems(items, sortBy);
-      const priorityStatus = groupPriorityStatus(items);
-      return {
-        key, items, priorityStatus,
-        sortKey: datePostedSortKey(items[0]),
-        hasMultiOpening: items.some(j => j.multi_opening),
-        inProgress: IN_PROGRESS_OR_NEEDS_ATTENTION.includes(priorityStatus),
-      };
-    });
-    groupEntries.sort((a, b) => {
-      if (a.inProgress !== b.inProgress) return a.inProgress ? -1 : 1;
-      if (sortBy === "multi_opening") {
-        if (a.hasMultiOpening !== b.hasMultiOpening) return a.hasMultiOpening ? -1 : 1;
-        return b.sortKey - a.sortKey;
-      }
-      if (sortBy === "company") return a.key.localeCompare(b.key);
-      if (sortBy === "status") {
-        return statusPriorityIndex(a.items[0].status) - statusPriorityIndex(b.items[0].status);
-      }
-      if (sortBy === "yoe") {
-        const ay = jobMinYoeDisplay(a.items[0]).n;
-        const by = jobMinYoeDisplay(b.items[0]).n;
-        const aUnk = ay == null;
-        const bUnk = by == null;
-        if (aUnk !== bUnk) return aUnk ? 1 : -1;
-        if (ay !== by) return ay - by;
-        return b.sortKey - a.sortKey;
-      }
-      if (sortBy === "salary" || sortBy === "salary_asc") {
-        const asc = sortBy === "salary_asc";
-        const am = jobSalaryDisplay(a.items[0]).min;
-        const bm = jobSalaryDisplay(b.items[0]).min;
-        const aUnk = am == null;
-        const bUnk = bm == null;
-        if (aUnk !== bUnk) return aUnk ? 1 : -1;
-        if (am !== bm) return asc ? am - bm : bm - am;
-        return b.sortKey - a.sortKey;
-      }
-      return b.sortKey - a.sortKey;
-    });
+    const groupEntries = buildSortedGroupEntries(visible, { groupKeyFn, sortBy });
 
     html = groupEntries.map(({ key, items, priorityStatus, hasMultiOpening }) => {
       if (items.length === 1) {
@@ -4944,11 +5156,23 @@ function selectJob(id, opts = {}) {
   prefetchJdNeighbors(id);
 }
 
+// Keep in sync with scripts/apply_urls.py AGGREGATOR_HOST_HINTS (+ intermediate boards).
+const AGGREGATOR_HOST_HINTS = [
+  "linkedin.com", "indeed.com", "glassdoor.com", "ziprecruiter.com", "simplyhired.com",
+  "monster.com", "dice.com", "careerbuilder.com", "builtin.com", "wellfound.com", "angel.co",
+  "jooble.org", "snagajob.com", "talent.com", "remoteok.com", "remotive.com", "jobicy.com",
+  "adzuna.com", "adzuna.in", "weworkremotely.com", "authenticjobs.com", "jobspresso.co",
+  "workingnomads.com", "workingnomads.co", "tryjeremy.com", "theladders.com", "opentalent.in",
+  "opentalent.com", "himalayas.app", "shine.com", "jobright.ai", "tealhq.com", "jobleads.com",
+  "pulsjob.com", "nodeflair.com", "gamesjobsdirect.com", "agenticcareers.com", "agenticcareers.io",
+  "sterlingapply.com", "apply.sterling",
+];
+
 function isAggregatorHost(url) {
   if (!url) return false;
   try {
     const h = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
-    return /(linkedin\.com|indeed\.com|glassdoor\.com|ziprecruiter\.com|builtin\.com|monster\.com|dice\.com)/.test(h);
+    return AGGREGATOR_HOST_HINTS.some((hint) => h.includes(hint));
   } catch (_) {
     return false;
   }
@@ -4963,14 +5187,47 @@ function isSafeHref(u) {
   }
 }
 
-/** Anchor for a scraped URL; unsafe schemes (javascript:, data:) render as plain text. */
+/**
+ * Open apply/application URLs in Brave via local dashboard API.
+ * Avoids CfT / default-browser tabs from target=_blank inside the UI app window.
+ */
+async function openApplyUrlInBrave(url) {
+  const href = String(url || "");
+  if (!isSafeHref(href)) return;
+  try {
+    const res = await fetch("/api/open-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: href }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body.ok === false) {
+      console.warn("open-url failed", body.error || res.status);
+      window.open(href, "_blank", "noopener");
+    }
+  } catch (err) {
+    console.warn("open-url error", err);
+    window.open(href, "_blank", "noopener");
+  }
+}
+
+/** Anchor for a scraped apply URL; unsafe schemes render as plain text. Opens in Brave. */
 function safeExternalAnchor(url, labelHtml, attrs) {
   const href = String(url || "");
   if (!isSafeHref(href)) {
     return `<span class="cell-muted">${labelHtml}</span>`;
   }
-  return `<a href="${escapeHtml(href)}"${attrs ? ` ${attrs}` : ""} target="_blank" rel="noopener">${labelHtml}</a>`;
+  return `<a href="${escapeHtml(href)}"${attrs ? ` ${attrs}` : ""} data-open-brave="1" target="_blank" rel="noopener">${labelHtml}</a>`;
 }
+
+// Apply links → Brave (capture so row/list click handlers do not steal the event).
+document.addEventListener("click", (e) => {
+  const a = e.target && e.target.closest && e.target.closest("a[data-open-brave]");
+  if (!a) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openApplyUrlInBrave(a.getAttribute("href") || a.href);
+}, true);
 
 function isEasyApplyJob(job) {
   if (!job) return false;
@@ -5106,21 +5363,6 @@ function secondaryApplyLinks(job) {
   for (const u of [job.job_url, job.source_url, ...(job.alternate_urls || [])]) add(u);
   return links;
 }
-
-const DISCOVER_RADAR_IDLE_SVG = `<svg class="radar-idle" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-  <circle cx="12" cy="12" r="9"/>
-  <circle cx="12" cy="12" r="5.5"/>
-  <circle cx="12" cy="12" r="1.35" fill="currentColor" stroke="none"/>
-</svg>`;
-const DISCOVER_RADAR_SVG = `<svg class="radar-sweeping" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-  <circle cx="12" cy="12" r="9"/>
-  <circle cx="12" cy="12" r="5.5"/>
-  <g class="radar-sweep-arm">
-    <path d="M12 12 L12 3 A9 9 0 0 1 18.36 6.36 Z" fill="currentColor" fill-opacity="0.22" stroke="none"/>
-    <line x1="12" y1="12" x2="12" y2="3"/>
-  </g>
-  <circle cx="12" cy="12" r="1.35" fill="currentColor" stroke="none"/>
-</svg>`;
 
 async function loadJobDescription(jobId, { background = false } = {}) {
   if (!jobId) return;
@@ -5386,18 +5628,32 @@ function jdToolbarHtml(job) {
 const fetchJdInflight = new Set();
 const resolveApplyInflight = new Set();
 
-/** True when JD is missing/truncated and we have a URL to try. */
-function jobNeedsJdFetch(job) {
+/** Non-guest jobs with an apply/listing URL can run on-demand Fetch JD. */
+function jobCanFetchJd(job) {
+  if (isGuestRole()) return false;
   if (!job || !job.id) return false;
-  const hasUrl = !!(job.apply_url || job.job_url || job.source_url);
-  if (!hasUrl) return false;
+  return !!(job.apply_url || job.job_url || job.source_url);
+}
+
+/** True when Incomplete JD chip would show — attention styling for Fetch JD. */
+function jobFetchJdNeedsAttention(job) {
+  if (!job) return false;
+  if (typeof jobIsIncompleteOrMissingJd === "function") {
+    return jobIsIncompleteOrMissingJd(job);
+  }
+  if (job.jd_incomplete === true) return true;
+  if (job.jd_incomplete === false) return false;
+  return !jobHasDescription(job);
+}
+
+/** True when JD is missing/truncated and we have a URL to try (toolbar). */
+function jobNeedsJdFetch(job) {
+  if (!jobCanFetchJd(job)) return false;
   const cached = jdCache.get(job.id);
   const cachedLen = cached && !cached.loading ? String(cached.text || "").trim().length : 0;
-  // Full body already on dossier — no need to fetch again.
+  // Full body already on dossier — no need to fetch again from Evidence toolbar.
   if (cachedLen >= 1200) return false;
-  if (job.jd_incomplete === true) return true;
-  if (!jobHasDescription(job)) return true;
-  return false;
+  return jobFetchJdNeedsAttention(job);
 }
 
 /** Local pipeline orphan (server restart / crashed worker) — not agent-blocked. */
@@ -5406,13 +5662,29 @@ function isOrphanStuckJob(job) {
   return String(job.status_detail || "").includes("in-progress status was orphaned");
 }
 
-function jdFetchButtonHtml(job) {
-  if (!jobNeedsJdFetch(job)) return "";
+function jdFetchButtonHtml(job, { placement = "toolbar" } = {}) {
+  if (!jobCanFetchJd(job)) return "";
+  const attention = jobFetchJdNeedsAttention(job);
+  // Evidence toolbar: only when incomplete (action row owns quiet retry).
+  if (placement === "toolbar" && !attention) return "";
+  if (placement === "toolbar" && !jobNeedsJdFetch(job)) return "";
   const busy = fetchJdInflight.has(job.id);
   const jid = jsStringEscape(job.id);
+  const title = busy
+    ? "Fetching full job description…"
+    : attention
+      ? "Fetch full job description from apply URL — empty or truncated JD"
+      : "Re-fetch job description from apply URL (API/HTML extract; never submits, never CAPTCHA)";
+  const label = busy ? "Fetching…" : "Fetch JD";
+  if (placement === "action") {
+    const cls = `act fetch-jd-act${attention ? " attention" : " quiet"}${busy ? " busy" : ""}`;
+    return `<button type="button" class="${cls}"${busy ? " disabled" : ""}
+      title="${escapeAttr(title)}"
+      onclick="${escapeAttr(`event.stopPropagation(); fetchJobJd('${jid}')`)}">${label}</button>`;
+  }
   return `<button type="button" class="linkish fetch-jd-btn"${busy ? " disabled" : ""}
-    title="Fetch full job description from apply URL (API/HTML extract; never submits, never CAPTCHA)"
-    onclick="${escapeAttr(`event.stopPropagation(); fetchJobJd('${jid}')`)}">${busy ? "Fetching…" : "Fetch JD"}</button>`;
+    title="${escapeAttr(title)}"
+    onclick="${escapeAttr(`event.stopPropagation(); fetchJobJd('${jid}')`)}">${label}</button>`;
 }
 
 const FETCH_JD_TIMEOUT_MS = 90_000;
@@ -5424,12 +5696,17 @@ async function fetchJobJd(jobId) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), FETCH_JD_TIMEOUT_MS);
   try {
+    const localJob = (typeof jobs !== "undefined" && Array.isArray(jobs))
+      ? jobs.find(j => j && j.id === jobId)
+      : null;
+    // Quiet retry when JD already looks complete — force re-extract.
+    const force = !!(localJob && !jobFetchJdNeedsAttention(localJob));
     const res = await fetch(
       `/api/jobs/${encodeURIComponent(jobId)}/fetch-jd`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ write: true }),
+        body: JSON.stringify({ write: true, force }),
         signal: controller.signal,
       },
     );
@@ -5837,9 +6114,6 @@ function idMetaHtml(job, appHref) {
       : appHref;
     const hostCls = unresolved ? "meta-host unresolved" : "meta-host";
     hostHtml = `<span class="apply-url-host">${safeExternalAnchor(appHref, `${escapeHtml(host)}`, `class="${hostCls}" title="${escapeHtml(hostTitle)}"`)}${applyUrlEditBtnHtml(job.id, "Edit apply link")}</span>`;
-    if (unresolved && job.id) {
-      hostHtml += resolveApplyButtonHtml(job);
-    }
   } else if (job.id) {
     hostHtml = `<span class="apply-url-host"><span class="apply-url-placeholder">set apply link</span>${applyUrlEditBtnHtml(job.id, "Set apply link")}</span>`;
   }
@@ -6056,7 +6330,8 @@ function renderDossier() {
       <h2>${escapeHtml(job.title) || ""}</h2>
       <span class="status-pill ${bucket}">${escapeHtml(statusPillText)}</span>
       ${job.multi_opening ? `<span class="tag multi" title="JD advertises multiple openings — informational tag only; fill/apply path is unchanged">Multi-opening</span>` : ""}
-      ${job.unresolved_apply_url ? `<span class="tag unresolved-url" title="Apply URL still LinkedIn / aggregator after resolve">Unresolved URL</span>` : ""}
+      ${(typeof jobIsIncompleteOrMissingJd === "function" ? jobIsIncompleteOrMissingJd(job) : job.jd_incomplete) ? `<span class="tag incomplete-jd" title="Empty or truncated job description">Incomplete JD</span>` : ""}
+      ${(job.unresolved_apply_url || (typeof jobIsUnresolvedApplyUrl === "function" && jobIsUnresolvedApplyUrl(job))) ? `<span class="tag unresolved-url" title="Apply URL still LinkedIn / aggregator after resolve">Unresolved URL</span>` : ""}
       ${job.staffing_agency ? `<span class="tag staffing-agency" title="Staffing / recruiting agency">Staffing agency</span>` : ""}
       ${job.c2c ? `<span class="tag c2c" title="Contract / C2C employment">C2C</span>` : ""}
       ${job.closed_posting || (bucket === "deleted" && /^(dead|closed)\//i.test(String(job.deleted_reason || "")))
@@ -6181,6 +6456,8 @@ function renderDossier() {
         onclick: `deleteJob('${jid}')`,
         icon: DELETE_ICON_SVG,
       })}
+      ${jdFetchButtonHtml(job, { placement: "action" })}
+      ${resolveApplyButtonHtml(job, { placement: "action" })}
     </div>
     ${renderCopyKitPanel(job)}
     ${renderResumeLatexPanel(job)}
@@ -6569,8 +6846,28 @@ function bindOpsChrome() {
   document.getElementById("mission-stats")?.addEventListener("click", e => {
     const m = e.target.closest(".mstat");
     if (!m) return;
+    if (m.getAttribute("data-main-view") === "discovery") {
+      // Toggle: Discovery chip opens architecture view; click again returns to jobs.
+      if (typeof mainView !== "undefined" && mainView === "discovery") {
+        setMainView("cases");
+      } else {
+        setMainView("discovery");
+      }
+      return;
+    }
     const q = m.getAttribute("data-queue");
-    if (q) setQueue(q);
+    if (!q) return;
+    if (typeof mainView !== "undefined" && mainView === "discovery") {
+      setMainView("cases");
+    }
+    setQueue(q);
+  });
+  document.getElementById("mission-stats")?.addEventListener("keydown", e => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const m = e.target.closest(".mstat[data-main-view='discovery']");
+    if (!m) return;
+    e.preventDefault();
+    m.click();
   });
 
   bindMobileChrome();
@@ -6738,10 +7035,6 @@ function bindOpsChrome() {
         setMobileActionsOpen(false);
       }
     }
-    const prune = document.getElementById("prune-wrap");
-    if (prune?.classList.contains("open") && !prune.contains(e.target)) {
-      prune.classList.remove("open");
-    }
   });
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape") return;
@@ -6752,7 +7045,13 @@ function bindOpsChrome() {
       return;
     }
     if (isMobileLayout()) {
-      const nestedOpen = ["prune-wrap", "discover-wrap", "add-job-wrap", "test-mode-wrap"]
+      const prunePanel = document.getElementById("dp-prune-wrap");
+      if (prunePanel?.classList.contains("open")) {
+        e.preventDefault();
+        closeDiscoveryPrunePanel();
+        return;
+      }
+      const nestedOpen = ["add-job-wrap", "test-mode-wrap"]
         .map(id => document.getElementById(id))
         .find(el => el?.classList.contains("open"));
       if (nestedOpen && document.getElementById("header-actions")?.classList.contains("mobile-actions-open")) {
@@ -6907,17 +7206,40 @@ async function apiPost(url, body, opts = {}) {
   return { res, data, ok: res.ok, status: res.status };
 }
 
-function resolveApplyButtonHtml(job) {
-  if (isGuestRole()) return "";
-  if (!job || !job.id || !applyUrlNeedsResolution(job)) return "";
+function jobCanResolveApplyUrl(job) {
+  if (isGuestRole()) return false;
+  if (!job || !job.id) return false;
+  if (isEasyApplyJob(job)) return false;
+  return true;
+}
+
+function jobResolveNeedsAttention(job) {
+  if (!job) return false;
+  if (job.unresolved_apply_url || applyUrlNeedsResolution(job)) return true;
+  const status = String(job.apply_resolve_status || "").trim();
+  return status === "failed";
+}
+
+function resolveApplyButtonHtml(job, { placement = "inline" } = {}) {
+  if (!jobCanResolveApplyUrl(job)) return "";
   const busy = resolveApplyInflight.has(job.id);
+  // Hide once apply URL is already a direct ATS / resolve succeeded — only show
+  // when unresolved aggregator, unresolved_apply_url, failed resolve, or in-flight.
+  if (!jobResolveNeedsAttention(job) && !busy) return "";
   const jid = jsStringEscape(job.id);
   const title = busy
     ? "Resolving company ATS apply URL…"
-    : "Resolve company ATS apply URL (LinkedIn profile redirect when signed in; never submits, never CAPTCHA)";
-  return ` <button type="button" class="linkish resolve-apply-btn"${busy ? " disabled" : ""}
+    : "Resolve company ATS apply URL — still LinkedIn/aggregator or last resolve failed";
+  const label = busy ? "Resolving…" : "Resolve ATS/URL";
+  if (placement === "action") {
+    const cls = `act resolve-apply-act attention${busy ? " busy" : ""}`;
+    return `<button type="button" class="${cls}"${busy ? " disabled" : ""}
+      title="${escapeAttr(title)}"
+      onclick="${escapeAttr(`event.stopPropagation(); resolveApplyUrl('${jid}')`)}">${label}</button>`;
+  }
+  return ` <button type="button" class="linkish resolve-apply-btn attention"${busy ? " disabled" : ""}
     title="${escapeAttr(title)}"
-    onclick="${escapeAttr(`event.stopPropagation(); resolveApplyUrl('${jid}')`)}">${busy ? "Resolving…" : "Resolve ATS"}</button>`;
+    onclick="${escapeAttr(`event.stopPropagation(); resolveApplyUrl('${jid}')`)}">${label}</button>`;
 }
 
 function resolveApplyResultFeedback(data) {
@@ -6949,7 +7271,12 @@ function resolveApplyResultFeedback(data) {
       || "Open LinkedIn resolve browser first: ./open_linkedin_resolve.sh";
   } else if (reason === "blocked_captcha") {
     msg = data.message
-      || "CAPTCHA / bot check on LinkedIn — stopped (never solve). Try again later or resolve manually.";
+      || "CAPTCHA / bot check — stopped (never solve). Try later or open in browser.";
+  } else if (reason === "challenge" || reason === "site_blocked") {
+    msg = data.message
+      || (reason === "challenge"
+        ? "Bot check / challenge page — try later or open in browser."
+        : "Blocked / suspicious activity — try later or open in browser.");
   } else if (reason === "no_ats_host") {
     msg = "Search did not find a known ATS apply URL.";
   } else if (reason === "not_needed") {
@@ -6981,6 +7308,10 @@ function stampResolveApplyFields(jobId, data) {
     local.apply_resolve_message = data.apply_resolve_message;
   } else if (data.apply_resolve_status === "ok") {
     delete local.apply_resolve_message;
+  }
+  if (data.unresolved_apply_url != null) {
+    if (data.unresolved_apply_url) local.unresolved_apply_url = true;
+    else delete local.unresolved_apply_url;
   }
 }
 
@@ -7598,6 +7929,83 @@ async function emptyDeletedReason(reason) {
   }
 }
 
+/** Cached prune settings so Discovery re-renders keep checkbox state. */
+const DEFAULT_PRUNE_REASONS = [
+  "management_track",
+  "non_us_location",
+  "clearance_or_intel",
+  "excessive_yoe",
+  "citizenship_or_greencard",
+  "stale_listing",
+  "closed_posting",
+];
+let pruneSettingsCache = {
+  reasons: DEFAULT_PRUNE_REASONS.slice(),
+  interval_s: 0,
+};
+let pruneFeedbackCache = "";
+
+function pruneReasonChecked(code) {
+  return (pruneSettingsCache.reasons || []).includes(code);
+}
+
+function buildDiscoveryPrunePanelHtml(wasOpen) {
+  const interval = String(pruneSettingsCache.interval_s ?? 0);
+  const opt = (code, label, title) => {
+    const checked = pruneReasonChecked(code) ? " checked" : "";
+    const titleAttr = title ? ` title="${escapeAttr(title)}"` : "";
+    return `<label class="prune-opt"${titleAttr}><input type="checkbox" data-prune-reason="${code}"${checked} onchange="savePruneSettings()"><span>${escapeHtml(label)}</span></label>`;
+  };
+  const intervalOpts = [
+    [0, "Off"],
+    [300, "5 min"],
+    [900, "15 min"],
+    [3600, "1 hour"],
+    [86400, "Daily"],
+  ].map(([v, lab]) =>
+    `<option value="${v}"${String(v) === interval ? " selected" : ""}>${lab}</option>`
+  ).join("");
+  return `
+      <div class="dp-prune-wrap${wasOpen ? " open" : ""}" id="dp-prune-wrap">
+        <button type="button" class="dp-btn" id="dp-prune-toggle"
+          aria-expanded="${wasOpen ? "true" : "false"}"
+          aria-controls="dp-prune-panel"
+          onclick="toggleDiscoveryPrune(event)">Prune</button>
+        <div class="dp-prune-panel" id="dp-prune-panel" role="dialog" aria-label="Prune jobs">
+          <div class="prune-head">
+            <div class="pop-title">Prune discovered jobs</div>
+            <p class="prune-desc">Move matching Open jobs to Deleted. Staffing and Contract/C2C stay tagged.</p>
+          </div>
+          <div class="prune-rules">
+            <div class="prune-group" role="group" aria-label="Eligibility">
+              <div class="prune-group-label">Eligibility</div>
+              ${opt("management_track", "Management track")}
+              ${opt("non_us_location", "Non-US location")}
+              ${opt("clearance_or_intel", "Requires clearance")}
+              ${opt("excessive_yoe", "Excessive YOE")}
+              ${opt("citizenship_or_greencard", "Citizenship / green card")}
+            </div>
+            <div class="prune-group" role="group" aria-label="Listing health">
+              <div class="prune-group-label">Listing health</div>
+              ${opt("stale_listing", "Posted over 10 days", "Exact date_posted older than 10 days — stops hidden listings from accumulating forever")}
+              ${opt("unresolved_apply_url", "Unresolved apply URL", "LinkedIn / aggregator still unresolved after apply-URL resolve — leave in Open by default; check only to soft-delete")}
+              ${opt("closed_posting", "Closed / dead apply URL", "HTTP-dead ATS / company careers — dead/404, closed/lever, closed/greenhouse, …")}
+            </div>
+          </div>
+          <div class="prune-footer">
+            <label class="prune-schedule">
+              <span>Automatic sweep</span>
+              <select id="prune-interval" onchange="savePruneSettings()" aria-label="Automatic prune interval">
+                ${intervalOpts}
+              </select>
+            </label>
+            <button type="button" class="prune-action" id="prune-now-btn" onclick="runPrune()">Prune</button>
+            <div class="prune-feedback" id="prune-feedback" aria-live="polite">${escapeHtml(pruneFeedbackCache || "")}</div>
+          </div>
+        </div>
+      </div>`;
+}
+
 function selectedPruneReasons() {
   return Array.from(document.querySelectorAll("[data-prune-reason]:checked"))
     .map(el => el.dataset.pruneReason);
@@ -7608,41 +8016,53 @@ async function loadPruneSettings() {
     const res = await fetch("/api/prune/settings");
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    const enabled = new Set(data.reasons || []);
+    pruneSettingsCache = {
+      reasons: Array.isArray(data.reasons) ? data.reasons.slice() : DEFAULT_PRUNE_REASONS.slice(),
+      interval_s: Number(data.interval_s ?? 0) || 0,
+    };
+    const enabled = new Set(pruneSettingsCache.reasons);
     document.querySelectorAll("[data-prune-reason]").forEach(el => {
       el.checked = enabled.has(el.dataset.pruneReason);
     });
     const interval = document.getElementById("prune-interval");
-    if (interval) interval.value = String(data.interval_s ?? 0);
+    if (interval) interval.value = String(pruneSettingsCache.interval_s);
   } catch (e) {
     const feedback = document.getElementById("prune-feedback");
     if (feedback) {
       feedback.style.color = "var(--red)";
       feedback.textContent = `Settings unavailable: ${e}`;
     }
+    pruneFeedbackCache = `Settings unavailable: ${e}`;
   }
 }
 
 async function savePruneSettings() {
   const interval = Number(document.getElementById("prune-interval")?.value ?? 0);
+  const reasons = selectedPruneReasons();
   const feedback = document.getElementById("prune-feedback");
   try {
     const res = await fetch("/api/prune/settings", {
       method: "POST",
       headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({ reasons: selectedPruneReasons(), interval_s: interval }),
+      body: JSON.stringify({ reasons, interval_s: interval }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    pruneSettingsCache = {
+      reasons: Array.isArray(data.reasons) ? data.reasons.slice() : reasons.slice(),
+      interval_s: Number(data.interval_s ?? interval) || 0,
+    };
     if (feedback) {
       feedback.style.color = "var(--text-dim)";
       feedback.textContent = "Schedule saved";
     }
+    pruneFeedbackCache = "Schedule saved";
   } catch (e) {
     if (feedback) {
       feedback.style.color = "var(--red)";
       feedback.textContent = `Save failed: ${e}`;
     }
+    pruneFeedbackCache = `Save failed: ${e}`;
   }
 }
 
@@ -7827,12 +8247,14 @@ async function runPrune() {
       feedback.style.color = "var(--green)";
       feedback.textContent = formatPruneFeedback(data);
     }
+    pruneFeedbackCache = formatPruneFeedback(data);
     await poll();
   } catch (e) {
     if (feedback) {
       feedback.style.color = "var(--red)";
       feedback.textContent = `Prune failed: ${e}`;
     }
+    pruneFeedbackCache = `Prune failed: ${e}`;
   } finally {
     setPruneStatusBar(false);
     if (button) button.disabled = false;
@@ -7867,7 +8289,6 @@ async function addJobByUrl() {
 }
 
 async function runDiscover(fresh = false) {
-  const btn = document.getElementById("discover-btn");
   if (discoveryState && discoveryState.running) {
     // Cleanup yields to Discover (server preempts + requeues). Resolve blocks.
     if (discoveryState.resolve_only) {
@@ -7880,20 +8301,12 @@ async function runDiscover(fresh = false) {
   await syncDiscoverySourcesFromStatus(discoveryState || {});
   const sources = enabledDiscoverySourceIds();
   if (!sources.length) {
-    alert("Enable at least one discovery source (hover Discover).");
+    alert("Enable at least one discovery source in Settings.");
     return;
   }
   if (fresh && !confirm("Start a fresh discovery pass? Clears the incomplete checkpoint; still skips URLs already in jobs.json.")) {
     return;
   }
-  btn.disabled = true;
-  btn.classList.add("running");
-  if (!btn.querySelector(".radar-sweeping")) btn.innerHTML = DISCOVER_RADAR_SVG;
-  const startLabel = fresh
-    ? "Starting fresh…"
-    : ((discoveryState && discoveryState.resume_available) ? "Continuing previous run…" : "Discovering…");
-  btn.dataset.tooltip = startLabel;
-  btn.setAttribute("aria-label", startLabel);
   const atsMode = (discoveryState && discoveryState.ats_fetch_mode)
     || (discoveryState && discoveryState.ats_hot_mode === false ? "full" : "hot");
   const res = await fetch("/api/discover", {
@@ -7920,14 +8333,17 @@ async function runDiscover(fresh = false) {
   if (d.discovery) discoveryState = d.discovery;
   updateEnabledRegionsFromDiscovery(discoveryState);
   syncDiscoverUI();
+  updateDiscoveryChip();
+  syncPollTimers(true);
+  if (mainView === "discovery") ensureDiscoveryPipeline();
   await pollStatus();
   await poll();
 }
 
 function toggleDiscoveryRun() {
-  // UI-031: explicit start vs abort (same handler; distinct glyph/labels in syncDiscoverUI).
+  // UI-031: explicit start vs abort (same handler; distinct labels in syncDiscoverUI).
   // Cleanup yields to Discover — click starts (server preempts), does not abort cleanup
-  // via this button (use Abort cleanup in the popover for that).
+  // via this button (use Abort cleanup for that).
   if (discoveryState && discoveryState.running) {
     if (discoveryState.cleanup_only) {
       runDiscover();
@@ -7942,45 +8358,14 @@ function toggleDiscoveryRun() {
   }
 }
 
-/**
- * Desktop: icon click starts/aborts discovery (hover still opens the sources panel).
- * Phone: icon opens the sources panel (no accidental start); Abort still on icon when
- * a discover run is active. Start via the Discover button inside the popover.
- */
-function onDiscoverChromeClick(e) {
-  if (!isMobileLayout()) {
-    toggleDiscoveryRun();
-    return;
-  }
-  if (e) {
-    e.preventDefault();
-    e.stopPropagation();
-  }
-  const disc = discoveryState;
-  const running = !!(disc && disc.running);
-  const resolveOnly = !!(disc && disc.resolve_only);
-  const cleanupOnly = !!(disc && disc.cleanup_only);
-  if (running && !resolveOnly && !cleanupOnly) {
-    abortDiscover();
-    return;
-  }
-  if (resolveOnly) return;
-  if (cleanupOnly) {
-    // Match desktop: allow start-over-cleanup from the icon… but on phone prefer
-    // the explicit Discover control in the panel so sources stay visible.
-  }
-  const wrap = document.getElementById("discover-wrap");
-  if (!wrap) return;
-  document.getElementById("prune-wrap")?.classList.remove("open");
-  document.getElementById("add-job-wrap")?.classList.remove("open");
-  const next = !wrap.classList.contains("open");
-  wrap.classList.toggle("open", next);
-  setMobileActionsOpen(true);
-  setMobileListOpen(false);
-}
-
 async function abortDiscover() {
-  const { data: d } = await apiPost("/api/discover/abort", { all: true }, { alertOnError: false });
+  // Second Abort while already aborting: force-clear stuck abort (e.g. mid-prune).
+  const force = !!(discoveryState && discoveryState.abort_requested);
+  const { data: d } = await apiPost(
+    "/api/discover/abort",
+    { all: true, force },
+    { alertOnError: false },
+  );
   if (d.discovery) discoveryState = d.discovery;
   syncDiscoverUI();
   await pollStatus();
@@ -7989,6 +8374,7 @@ async function abortDiscover() {
 let discoveryState = null;
 let cronState = null;
 let lastRuntimeJSON = null;
+let lastDiscoveryRunning = null;
 
 function sourceStatusLabel(s) {
   return ({ pending: "pending", collecting: "collecting", completed: "done",
@@ -8044,9 +8430,106 @@ function lastDiscoverRunLabel(disc) {
   return parts.join(" · ");
 }
 
+/** Jobs added to Open from discovery: live while running, last run total when idle. */
+function discoveryLastOutcome(disc) {
+  if (!disc) return null;
+  return disc.last_outcome
+    || (disc.resume_available ? "interrupted"
+      : (disc.ok === true ? "success" : (disc.ok === false ? "failed" : null)));
+}
+
+function discoveryRunIncomplete(disc) {
+  if (!disc || disc.running) return false;
+  const outcome = discoveryLastOutcome(disc);
+  if (outcome === "success") return false;
+  if (outcome) return true;
+  if (disc.resume_available) return true;
+  return disc.ok === false;
+}
+
+function discoveryJobsAddedCount(disc) {
+  if (!disc || typeof disc !== "object") return null;
+  const prog = disc.progress || {};
+  if (disc.running) {
+    const live = Number(prog.added);
+    return Number.isNaN(live) || live < 0 ? 0 : live;
+  }
+  const outcome = discoveryLastOutcome(disc);
+  const incomplete = discoveryRunIncomplete(disc);
+  if (incomplete) {
+    const raw = disc.last_successful_jobs_added;
+    if (raw != null && raw !== "") {
+      const n = Number(raw);
+      if (!Number.isNaN(n) && n >= 0) return n;
+    }
+    return null;
+  }
+  if (outcome === "success" || disc.ok === true) {
+    const raw = disc.last_jobs_added ?? disc.last_successful_jobs_added;
+    if (raw != null && raw !== "") {
+      const n = Number(raw);
+      if (!Number.isNaN(n) && n >= 0) return n;
+    }
+    return null;
+  }
+  return null;
+}
+
+function updateDiscoveryChip() {
+  const disc = discoveryState;
+  const discEl = document.getElementById("stat-discovery");
+  const discChip = document.getElementById("stat-discovery-chip");
+  if (!discEl || !discChip) return;
+
+  const running = !!(disc && disc.running);
+  const incomplete = !running && discoveryRunIncomplete(disc);
+  const count = discoveryJobsAddedCount(disc);
+  const prog = (disc && disc.progress) || {};
+  const activeSources = Number(prog.sources_active) || 0;
+  // While running: show live added count; pulse green even at 0.
+  if (running) {
+    discEl.textContent = count != null ? String(count) : "0";
+  } else {
+    discEl.textContent = count != null ? String(count) : "—";
+  }
+  discChip.classList.toggle("running", running);
+  discChip.classList.toggle("incomplete", incomplete);
+  discChip.setAttribute("aria-busy", running ? "true" : "false");
+
+  let title;
+  if (running) {
+    title = `Discovery running — ${count != null ? count : 0} added to Open so far`;
+    if (activeSources > 0) title += ` · ${activeSources} source${activeSources === 1 ? "" : "s"} collecting`;
+    if (disc && disc.phase_label) title += ` · ${disc.phase_label}`;
+    else if (prog.detail) title += ` · ${prog.detail}`;
+  } else if (incomplete && count != null) {
+    title = `Last successful run added ${count} job${count === 1 ? "" : "s"} to Open · current run incomplete — continue Discover`;
+    const when = formatDiscoverWhen(disc.last_finished_at || disc.finished_at)
+      || formatDiscoverAge(disc.last_finished_at || disc.finished_at);
+    if (when) title += ` · ${when}`;
+  } else if (incomplete) {
+    title = "Current discovery run incomplete — click Discover to continue";
+  } else if (count != null) {
+    title = count > 0
+      ? `Last discovery run added ${count} job${count === 1 ? "" : "s"} to Open`
+      : "Last discovery run finished — no new jobs added to Open";
+    const when = formatDiscoverWhen(disc.last_finished_at || disc.finished_at)
+      || formatDiscoverAge(disc.last_finished_at || disc.finished_at);
+    if (when) title += ` · ${when}`;
+  } else {
+    title = "Discovery — jobs added to Open on last successful run";
+  }
+  discChip.title = title;
+}
+
+function discoveryRunSlotEl() {
+  return document.querySelector("#discovery-pipeline-root [data-dp='run-slot']");
+}
+
 function renderDiscoverPopover(disc) {
-  const el = document.getElementById("discover-popover");
-  if (!el) return;
+  const runSlot = discoveryRunSlotEl();
+  if (!runSlot) return;
+
   const enabledMap = loadDiscoverySourceSettings();
   const runSources = (disc && disc.sources) || [];
   const byId = Object.fromEntries(runSources.map(s => [s.id, s]));
@@ -8058,6 +8541,8 @@ function renderDiscoverPopover(disc) {
   const cleanupOnly = !!(disc && disc.cleanup_only);
   const discoverRunning = running && !resolveOnly && !cleanupOnly;
   const hasRun = runSources.length > 0;
+  const settingsWasOpen = !!runSlot.querySelector(".dp-settings-wrap.open");
+  const pruneWasOpen = !!runSlot.querySelector(".dp-prune-wrap.open");
   const phase = running
     ? (disc.phase_label || (cleanupOnly
       ? "Cleaning up…"
@@ -8065,10 +8550,14 @@ function renderDiscoverPopover(disc) {
         ? "Resolving apply links…"
         : (disc.resumed ? "Continuing previous run…" : "Discovering…"))))
     : (disc && disc.resume_available
-      ? (disc.error || "Incomplete — click Discover to continue")
+      ? (disc.error || "Incomplete — continue")
       : (hasRun
-        ? (disc.ok === true ? "Completed" : (disc.error || "Finished"))
-        : "Toggle sources, then Discover"));
+        ? (disc.ok === true
+          ? (discoveryJobsAddedCount(disc) === 0
+            ? "Completed — no new jobs"
+            : "Completed")
+          : (disc.error || "Finished"))
+        : "Ready"));
   const lastRun = lastDiscoverRunLabel(disc);
   const atsMode = (disc && disc.ats_fetch_mode)
     || (disc && disc.ats_hot_mode === false ? "full" : "hot");
@@ -8084,11 +8573,10 @@ function renderDiscoverPopover(disc) {
         title="Full ATS registry crawl (COLD / slower)">Full</button>
     </div>
     <div class="pop-hint">${atsIsHot
-      ? "HOT: allowlist + URL seeds only — not full registry coverage."
-      : "Full: crawls the whole ATS company registry (slower)."}</div>
+      ? "HOT: allowlist + URL seeds only."
+      : "Full: whole ATS registry (slower)."}</div>
   </div>
   <div class="pop-sep" style="border-top:1px solid var(--border);margin:10px 0"></div>`;
-  const total = runSources.reduce((n, s) => n + (s.count || 0), 0);
   const cronOn = !!(cronState && cronState.enabled);
   const cronHm = (cronState && cronState.hm) || "09:00";
   const cronHint = (cronState && cronState.hint) || "Enables job-hunter-daily OpenClaw cron.";
@@ -8121,7 +8609,6 @@ function renderDiscoverPopover(disc) {
         onchange="toggleDiscoverRegion('india', this.checked)" ${running ? "disabled" : ""}>
       <span>India</span>
     </label>
-    <div class="pop-hint">When India is on, Discover keeps India / remote-India roles and runs India-capable sources.</div>
   </div>
   <div class="pop-sep" style="border-top:1px solid var(--border);margin:10px 0"></div>`;
   const adaptiveDays = clampSourceDays(
@@ -8131,14 +8618,13 @@ function renderDiscoverPopover(disc) {
   const blanketPinned = blanketRaw != null && blanketRaw !== "";
   const blanketVal = blanketPinned ? clampSourceDays(blanketRaw) : "auto";
   const blanketHint = blanketPinned
-    ? `Applies to Indeed, LinkedIn, Built In, Expresskaam, and Adzuna (scout hours = days×24). ATS boards and public feeds are N/A.`
-    : `Adaptive: currently ~${adaptiveDays}d (floor 7, cap 10). Same sources as above; ATS / feeds stay N/A.`;
+    ? `Indeed, LinkedIn, Built In, Expresskaam, Adzuna (scout hours = days×24).`
+    : `Adaptive ~${adaptiveDays}d (floor 7, cap 10).`;
   const recencyBlock = `<div class="discover-recency-block">
-    <div class="pop-title" style="margin-bottom:6px">Last days (all filterable sources)</div>
+    <div class="pop-title" style="margin-bottom:6px">Look back</div>
     <label class="recency-blanket-row" style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
-      <span style="flex:1">Look back</span>
       <select id="discover-default-days" class="src-days src-days-blanket"
-        title="Blanket lookback for every source that supports date filtering"
+        title="Blanket lookback for date-filterable sources"
         onchange="saveDefaultDaysSetting(this.value)"
         ${running ? "disabled" : ""}>${sourceDaysSelectOptions(blanketVal, {
           includeAuto: true,
@@ -8148,40 +8634,14 @@ function renderDiscoverPopover(disc) {
     <div class="pop-hint">${escapeHtml(blanketHint)}</div>
   </div>
   <div class="pop-sep" style="border-top:1px solid var(--border);margin:10px 0"></div>`;
+  // Settings: enable/disable only — live counts live on the diagram.
   const rows = catalog.map(c => {
     const indiaOnly = !!c.india_only || isIndiaOnlySource(c.id);
-    // India-only sources are forced off + disabled while India is off.
     const forcedOff = indiaOnly && !indiaOn;
     const on = !forcedOff && enabledMap[c.id] !== false;
     const live = byId[c.id];
-    const completionOnly = discoverRunning && disc && disc.phase === "completing";
     let st = forcedOff ? "skipped" : (live ? (live.status || "pending") : (on ? "idle" : "skipped"));
-    if (completionOnly && live && (live.status === "completed" || live.status === "merged")) {
-      st = live.status;
-    }
-    let count = "—";
-    if (st === "collecting") count = (live && live.count != null) ? live.count : 0;
-    else if (live && live.count != null) count = live.count;
-    const detail = forcedOff
-      ? "India region off"
-      : (live ? (live.detail || "") : (on ? "" : "Disabled"));
-    const canAbortSrc = running && live && live.status === "collecting";
-    const recency = sourceSupportsRecency(c);
-    const pinned = isSourceDaysPinned(c.id, disc);
-    const daysVal = pinned ? clampSourceDays(disc.source_days[c.id]) : "auto";
-    const effective = effectiveSourceDays(c.id, disc);
-    const autoLabel = blanketPinned
-      ? `Blanket (${lastDaysOptionLabel(effective)})`
-      : `Adaptive (~${effective}d)`;
-    const daysControl = recency
-      ? `<select class="src-days" data-source-id="${escapeHtml(c.id)}"
-          title="Optional override (blanket above is the main control)"
-          onchange="saveSourceDaysSetting(this.dataset.sourceId, this.value)"
-          ${running || forcedOff ? "disabled" : ""}>${sourceDaysSelectOptions(daysVal, {
-            includeAuto: true,
-            autoLabel,
-          })}</select>`
-      : `<span class="src-days src-days-na" title="No date filter at scrape time — full board/feed">N/A</span>`;
+    const detail = forcedOff ? "India off" : (!on ? "Off" : "");
     const srcDomId = `disc-src-${c.id}`;
     return `<div class="discover-src-opt ${on ? "src-on" : "src-off"} ${forcedOff ? "src-forced-off" : ""} ${escapeHtml(st)}">
       <input type="checkbox" id="${escapeHtml(srcDomId)}" class="src-check" data-source-id="${escapeHtml(c.id)}" ${on ? "checked" : ""}
@@ -8191,105 +8651,120 @@ function renderDiscoverPopover(disc) {
         <span class="src-label ${on ? "src-on" : "src-off"}">${escapeHtml(c.label || c.id)}${indiaOnly ? " <span class=\"src-tag\">IN</span>" : ""}</span>
         ${detail ? `<span class="src-detail">${escapeHtml(detail)}</span>` : ""}
       </label>
-      ${daysControl}
-      <span class="src-count">${count}</span>
-      <span class="src-status">${escapeHtml(sourceStatusLabel(st === "idle" ? "pending" : st))}</span>
-      ${canAbortSrc ? `<button type="button" class="src-abort" onclick="abortDiscoverSource('${jsStringEscape(c.id)}')" title="Stop ${escapeAttr(c.label || c.id)}">Abort</button>` : ""}
     </div>`;
   }).join("");
-  el.innerHTML = `
-    ${cronBlock}
-    ${regionBlock}
-    ${recencyBlock}
-    <div class="pop-head">
-      <div class="pop-title">Discovery sources</div>
-      <div class="pop-phase">${escapeHtml(phase)}</div>
-    </div>
-    ${lastRun ? `<div class="pop-hint discover-last-run" style="margin:0 0 8px">${escapeHtml(lastRun)}</div>` : ""}
-    ${atsModeBlock}
-    ${rows}
-    <div class="pop-actions">
-      <div class="resolve-links-feedback" id="resolve-links-feedback" aria-live="polite">${
-        escapeHtml(formatCleanupFeedback(disc) || formatResolveLinksFeedback(disc) || "")
-      }</div>
-      <span style="flex:1;color:var(--text-dim);font-size:11px;min-width:8em">${
-        hasRun || running ? `${total} collected` : "Sources saved on server"
-      }</span>
-      <button type="button" class="cleanup-btn${cleanupOnly ? " running" : ""}${disc && disc.cleanup_pending && !cleanupOnly ? " queued" : ""}"
-        id="cleanup-btn" onclick="runCleanup()"
-        title="Merge leftover listings, dedupe jobs, backfill missing JDs/tags, resolve apply URLs, and rule-based prune — only what's still needed. Queues if Discover is running."
-        ${cleanupOnly || resolveOnly ? "disabled" : ""}>${
-          cleanupOnly
-            ? "Cleaning up…"
-            : (disc && disc.cleanup_pending ? "Cleanup queued" : "Cleanup")
-        }</button>
-      <button type="button" class="resolve-links-btn${resolveOnly ? " running" : ""}"
-        id="resolve-links-btn" onclick="runResolveLinks()"
-        title="Resolve LinkedIn/aggregator apply URLs to ATS (sibling, board unwrap, LinkedIn HTTP — no public search)"
-        ${running ? "disabled" : ""}>${
-          resolveOnly ? "Resolving…" : "Resolve links"
-        }</button>
+
+  const abortLabel = resolveOnly
+    ? "Abort resolve"
+    : (cleanupOnly ? "Abort cleanup" : "Abort all");
+  const runActions = `
+    <div class="dp-run-actions">
+      <span class="dp-run-phase" title="${escapeAttr(phase)}">${escapeHtml(phase)}</span>
       ${!discoverRunning
-        ? `<button type="button" class="discover-start-btn" onclick="runDiscover()"
+        ? `<button type="button" class="dp-btn discover-start-btn" onclick="runDiscover()"
             title="Start discovery with the selected sources">Discover</button>`
         : ""}
       ${!discoverRunning
-        ? `<button type="button" onclick="runDiscover(true)" title="Clear checkpoint and start a new pass (still skips known URLs)">Fresh run</button>`
+        ? `<button type="button" class="dp-btn" onclick="runDiscover(true)" title="Clear checkpoint and start a new pass">Fresh</button>`
         : ""}
-      ${discoverRunning && disc.can_abort !== false
-        ? `<button type="button" onclick="abortDiscover()" style="color:var(--red);border-color:#e0555555">Abort all</button>`
+      ${running && disc.can_abort !== false
+        ? `<button type="button" class="dp-btn" onclick="abortDiscover()" style="color:#ff8a8a;border-color:#e0555555">${escapeHtml(abortLabel)}</button>`
         : ""}
-      ${resolveOnly && disc.can_abort !== false
-        ? `<button type="button" onclick="abortDiscover()" style="color:var(--red);border-color:#e0555555">Abort resolve</button>`
-        : ""}
-      ${cleanupOnly && disc.can_abort !== false
-        ? `<button type="button" onclick="abortDiscover()" style="color:var(--red);border-color:#e0555555">Abort cleanup</button>`
-        : ""}
+      <button type="button" class="dp-btn cleanup-btn${cleanupOnly ? " running" : ""}${disc && disc.cleanup_pending && !cleanupOnly ? " queued" : ""}"
+        id="cleanup-btn" onclick="runCleanup()"
+        title="Merge leftovers, dedupe, JD backfill/tags, prune (Resolve is a separate button)"
+        ${cleanupOnly || resolveOnly ? "disabled" : ""}>${
+          cleanupOnly ? "Cleaning…" : (disc && disc.cleanup_pending ? "Queued" : "Cleanup")
+        }</button>
+      <button type="button" class="dp-btn resolve-links-btn${resolveOnly ? " running" : ""}"
+        id="resolve-links-btn" onclick="runResolveLinks()"
+        title="Resolve LinkedIn/aggregator apply URLs to ATS"
+        ${running && !resolveOnly ? "disabled" : ""}>${
+          resolveOnly ? "Resolving…" : "Resolve"
+        }</button>
+      <div class="dp-settings-wrap${settingsWasOpen ? " open" : ""}" id="dp-settings-wrap">
+        <button type="button" class="dp-btn" id="dp-settings-toggle"
+          aria-expanded="${settingsWasOpen ? "true" : "false"}"
+          aria-controls="dp-settings-panel"
+          onclick="toggleDiscoverySettings(event)">Settings</button>
+        <div class="dp-settings-panel discover-controls-panel" id="dp-settings-panel" role="dialog" aria-label="Discovery settings">
+          ${cronBlock}
+          ${regionBlock}
+          ${recencyBlock}
+          ${atsModeBlock}
+          <div class="pop-title" style="margin-bottom:6px">Sources</div>
+          ${lastRun ? `<div class="pop-hint discover-last-run" style="margin:0 0 8px">${escapeHtml(lastRun)}</div>` : ""}
+          <div class="pop-hint" style="margin:0 0 8px">Counts + Abort live on the diagram. Enable sources here.</div>
+          ${rows}
+          <div class="resolve-links-feedback" id="resolve-links-feedback" aria-live="polite" style="margin-top:8px">${
+            escapeHtml(formatCleanupFeedback(disc) || formatResolveLinksFeedback(disc) || "")
+          }</div>
+        </div>
+      </div>
+      ${isGuestRole() ? "" : buildDiscoveryPrunePanelHtml(pruneWasOpen)}
     </div>`;
+
+  runSlot.innerHTML = runActions;
 }
 
-function syncDiscoverUI() {
-  const btn = document.getElementById("discover-btn");
-  const wrap = document.getElementById("discover-wrap");
-  const disc = discoveryState;
-  const running = !!(disc && disc.running);
-  const resolveOnly = !!(disc && disc.resolve_only);
-  const cleanupOnly = !!(disc && disc.cleanup_only);
-  const discoverRunning = running && !resolveOnly && !cleanupOnly;
-  if (btn) {
-    const wasRunning = btn.classList.contains("running");
-    // Discover may start during cleanup (server preempts + requeues cleanup).
-    btn.disabled = resolveOnly;
-    if (discoverRunning) {
-      btn.classList.add("running");
-      if (!wasRunning) btn.innerHTML = DISCOVER_RADAR_SVG;
-      btn.dataset.tooltip = "Abort discovery (stop)";
-      btn.setAttribute("aria-label", "Abort discovery");
-    } else {
-      btn.classList.remove("running");
-      if (wasRunning || !btn.querySelector(".radar-idle")) btn.innerHTML = DISCOVER_RADAR_IDLE_SVG;
-      if (resolveOnly) {
-        btn.setAttribute("aria-label", "Resolve links in progress");
-        btn.dataset.tooltip = "Resolve links in progress";
-      } else if (cleanupOnly) {
-        btn.setAttribute("aria-label", isMobileLayout()
-          ? "Discovery sources (cleanup running)"
-          : "Start discovery (preempts cleanup)");
-        btn.dataset.tooltip = isMobileLayout()
-          ? "Open discovery sources"
-          : "Start discovery — cleanup will pause and resume after";
-      } else {
-        btn.setAttribute("aria-label", isMobileLayout()
-          ? "Discovery sources"
-          : "Start discovery");
-        btn.dataset.tooltip = isMobileLayout()
-          ? "Open discovery sources"
-          : "Start discovery";
-      }
-    }
+function closeDiscoverySettingsPanel() {
+  const wrap = document.getElementById("dp-settings-wrap");
+  if (!wrap) return;
+  wrap.classList.remove("open");
+  document.getElementById("dp-settings-toggle")?.setAttribute("aria-expanded", "false");
+}
+
+function closeDiscoveryPrunePanel() {
+  const wrap = document.getElementById("dp-prune-wrap");
+  if (!wrap) return;
+  wrap.classList.remove("open");
+  document.getElementById("dp-prune-toggle")?.setAttribute("aria-expanded", "false");
+}
+
+function toggleDiscoverySettings(e) {
+  if (e) {
+    e.preventDefault();
+    e.stopPropagation();
   }
-  if (wrap) wrap.classList.toggle("discovering", discoverRunning);
-  renderDiscoverPopover(disc);
+  const wrap = document.getElementById("dp-settings-wrap");
+  if (!wrap) return;
+  const open = !wrap.classList.contains("open");
+  if (open) closeDiscoveryPrunePanel();
+  wrap.classList.toggle("open", open);
+  const btn = document.getElementById("dp-settings-toggle");
+  if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+window.toggleDiscoverySettings = toggleDiscoverySettings;
+
+function toggleDiscoveryPrune(e) {
+  if (e) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  const wrap = document.getElementById("dp-prune-wrap");
+  if (!wrap) return;
+  const open = !wrap.classList.contains("open");
+  if (open) closeDiscoverySettingsPanel();
+  wrap.classList.toggle("open", open);
+  const btn = document.getElementById("dp-prune-toggle");
+  if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+window.toggleDiscoveryPrune = toggleDiscoveryPrune;
+
+document.addEventListener("click", (e) => {
+  const settings = document.getElementById("dp-settings-wrap");
+  if (settings?.classList.contains("open") && !settings.contains(e.target)) {
+    closeDiscoverySettingsPanel();
+  }
+  const prune = document.getElementById("dp-prune-wrap");
+  if (prune?.classList.contains("open") && !prune.contains(e.target)) {
+    closeDiscoveryPrunePanel();
+  }
+});
+
+function syncDiscoverUI() {
+  renderDiscoverPopover(discoveryState);
+  updateDiscoveryChip();
 }
 
 /** Compact status-bar meta for discovery phases (yellow bar). */
@@ -8537,13 +9012,20 @@ async function pollStatus() {
     if (!res.ok) return;
     const data = await res.json();
     const json = JSON.stringify(data);
-    if (json === lastRuntimeJSON) return;
+    const disc = data.discovery || null;
+    const runningNow = !!(disc && disc.running);
+    const runningChanged = lastDiscoveryRunning !== runningNow;
+    if (json === lastRuntimeJSON && !runningNow) return;
     lastRuntimeJSON = json;
-    discoveryState = data.discovery || null;
+    lastDiscoveryRunning = runningNow;
+    discoveryState = disc;
     await syncDiscoverySourcesFromStatus(discoveryState);
     const regionsChanged = updateEnabledRegionsFromDiscovery(discoveryState);
     syncDiscoverUI();
+    updateDiscoveryChip();
     updateStatusBar(data);
+    if (runningChanged) syncPollTimers(true);
+    pushDiscoveryPipelineStatus();
     // Region toggles affect the Open list + mission stats — re-render on change.
     if (regionsChanged) render();
   } catch (e) { /* ignore */ }
@@ -8654,6 +9136,15 @@ function appliedAddressText(job) {
   return "";
 }
 
+/** Contact email stamped from the tailored resume PDF/tex (not profile secrets). */
+function appliedEmailText(job) {
+  return String(job && job.applied_email || "").trim();
+}
+
+function appliedNotesText(job) {
+  return String(job && job.applied_notes || "").trim();
+}
+
 function appliedJobs() {
   const items = jobs.filter(j => j.status === "applied");
   const dir = appliedSortDir === "asc" ? 1 : -1;
@@ -8664,6 +9155,7 @@ function appliedJobs() {
       case "title": return cmpStr(a, b, "title");
       case "location": return cmpStr(a, b, "location");
       case "address": return dir * appliedAddressText(a).localeCompare(appliedAddressText(b), undefined, { sensitivity: "base" });
+      case "email": return dir * appliedEmailText(a).localeCompare(appliedEmailText(b), undefined, { sensitivity: "base" });
       case "source": return cmpStr(a, b, "source");
       case "date":
       default: return dir * (appliedDateKey(a) - appliedDateKey(b));
@@ -8819,13 +9311,94 @@ async function saveAppliedJob(jobId) {
   }
 }
 
+function closeAppliedNotesModal() {
+  document.getElementById("applied-notes-modal")?.remove();
+}
+
+function openAppliedNotes(jobId) {
+  const job = jobs.find(j => j.id === jobId);
+  if (!job) return;
+  closeAppliedNotesModal();
+  const company = escapeHtml(job.company || job.title || "Applied job");
+  const notes = appliedNotesText(job);
+  const backdrop = document.createElement("div");
+  backdrop.id = "applied-notes-modal";
+  backdrop.className = "jh-modal-backdrop";
+  backdrop.setAttribute("role", "dialog");
+  backdrop.setAttribute("aria-modal", "true");
+  backdrop.setAttribute("aria-labelledby", "applied-notes-title");
+  backdrop.innerHTML =
+    `<div class="jh-modal applied-notes-modal">`
+    + `<div class="jh-modal-title" id="applied-notes-title">Notes · ${company}</div>`
+    + `<label class="applied-notes-label" for="applied-notes-input">Per-job notes</label>`
+    + `<textarea id="applied-notes-input" class="applied-notes-input" rows="6"`
+    + ` placeholder="Follow-ups, recruiter names, interview times…">${escapeHtml(notes)}</textarea>`
+    + `<div class="jh-modal-actions">`
+    + `<button type="button" class="act" data-action="cancel">Cancel</button>`
+    + `<button type="button" class="act primary" data-action="save">Save</button>`
+    + `</div></div>`;
+  const finish = () => {
+    document.removeEventListener("keydown", onKey, true);
+    closeAppliedNotesModal();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      finish();
+    }
+  };
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) finish();
+  });
+  backdrop.querySelector('[data-action="cancel"]')?.addEventListener("click", finish);
+  backdrop.querySelector('[data-action="save"]')?.addEventListener("click", async () => {
+    const saveBtn = backdrop.querySelector('[data-action="save"]');
+    if (saveBtn) saveBtn.disabled = true;
+    const value = String(document.getElementById("applied-notes-input")?.value || "");
+    try {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(job.id)}/edit`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ applied_notes: value }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not save notes");
+      const updated = result.job;
+      if (updated && updated.id) {
+        const idx = jobs.findIndex(j => j.id === updated.id);
+        if (idx >= 0) jobs[idx] = { ...jobs[idx], ...updated };
+        lastJobsJSON = JSON.stringify(jobs);
+      }
+      finish();
+      invalidateJobsListCache();
+      render();
+    } catch (error) {
+      alert(error.message || "Could not save notes");
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  });
+  document.addEventListener("keydown", onKey, true);
+  document.body.appendChild(backdrop);
+  requestAnimationFrame(() => document.getElementById("applied-notes-input")?.focus());
+}
+
+function appliedNotesButtonHtml(job) {
+  const hasNotes = !!appliedNotesText(job);
+  const cls = hasNotes ? "notes-btn has-notes" : "notes-btn notes-empty";
+  const title = hasNotes ? "View / edit notes" : "Add notes";
+  const label = hasNotes ? "Notes" : "Notes";
+  return `<button type="button" class="${cls}" title="${escapeAttr(title)}"`
+    + ` aria-label="${escapeAttr(title)}"`
+    + ` onclick="${escapeAttr(`event.stopPropagation(); openAppliedNotes('${jsStringEscape(job.id)}')`)}">${label}</button>`;
+}
+
 function renderAppliedEditorHtml(job) {
   const jid = jsStringEscape(job.id);
   const field = (name, label, value, type = "text") => `
     <label>${label}<input type="${type}" name="${name}" value="${escapeHtml(value || "")}"></label>`;
   return `
     <tr class="applied-edit-row">
-      <td colspan="9">
+      <td colspan="11">
         <form id="applied-edit-form" class="applied-edit-form" onsubmit="event.preventDefault(); saveAppliedJob('${jid}')">
           ${field("company", "Company", job.company)}
           ${field("title", "Title", job.title)}
@@ -8834,7 +9407,7 @@ function renderAppliedEditorHtml(job) {
           ${field("applied_date", "Date applied", appliedDateInputValue(job), "date")}
           ${field("source", "Source", job.source)}
           ${field("apply_url", "Apply URL", job.apply_url || job.job_url, "url")}
-          <label class="edit-notes">Notes / status detail
+          <label class="edit-notes">Status detail
             <textarea name="status_detail" rows="2">${escapeHtml(job.status_detail || "")}</textarea>
           </label>
           <div class="applied-edit-actions">
@@ -8857,6 +9430,7 @@ function renderAppliedTableHtml() {
     ["title", "Title"],
     ["location", "Location"],
     ["address", "Address"],
+    ["email", "Email applied using"],
     ["source", "Source"],
   ].map(([value, label]) =>
     `<option value="${value}"${appliedSortKey === value ? " selected" : ""}>${label}</option>`
@@ -8871,6 +9445,7 @@ function renderAppliedTableHtml() {
       const href = applicationHref(job);
       const selected = job.id === selectedId ? " selected" : "";
       const address = appliedAddressText(job);
+      const email = appliedEmailText(job);
       const resumeName = resumeDisplayName(job) || "Resume";
       const resumeCell = job.resume_path
         ? `<a href="/resume/${encodeURIComponent(job.id)}" target="_blank" rel="noopener" title="${escapeHtml(resumeName)}" onclick="event.stopPropagation()">${escapeHtml(resumeName)}</a>`
@@ -8883,6 +9458,8 @@ function renderAppliedTableHtml() {
         <td class="cell-title">${escapeHtml(job.title || "—")}</td>
         <td class="cell-muted">${escapeHtml(job.location || "—")}</td>
         <td class="cell-address cell-muted" title="${escapeHtml(address)}">${escapeHtml(address || "—")}</td>
+        <td class="cell-email cell-muted" title="${escapeHtml(email)}">${escapeHtml(email || "—")}</td>
+        <td class="cell-notes">${appliedNotesButtonHtml(job)}</td>
         <td class="cell-muted">${escapeHtml(job.source || "—")}</td>
         <td class="cell-muted">${formatDateFull(job.applied_at || job.updated_at || job.created_at)}</td>
         <td>${trackingLinkCell(href, "Apply")}</td>
@@ -8899,6 +9476,8 @@ function renderAppliedTableHtml() {
             ${trackingSortHeader("title", "Title")}
             ${trackingSortHeader("location", "Location")}
             ${trackingSortHeader("address", "Address")}
+            ${trackingSortHeader("email", "Email applied using")}
+            <th>Notes</th>
             ${trackingSortHeader("source", "Source")}
             ${trackingSortHeader("date", "Date applied")}
             <th>Apply URL</th>
@@ -9104,6 +9683,156 @@ async function poll() {
   }
 }
 
+
+// ------------------------------------------------------------ Main views (Cases | Discovery)
+
+let mainView = "cases"; // "cases" | "discovery"
+let _discoveryPipelineHandle = null;
+
+/**
+ * Switch OmniDex between job Cases and Discovery particle pipeline.
+ * Hash: #cases | #discovery
+ */
+function setMainView(view, opts) {
+  const next = view === "discovery" ? "discovery" : "cases";
+  mainView = next;
+  opts = opts || {};
+
+  const opsBody = document.getElementById("ops-body");
+  const discView = document.getElementById("view-discovery");
+  document.body.classList.toggle("view-discovery", next === "discovery");
+  if (opsBody) opsBody.classList.toggle("hidden-view", next !== "cases");
+  if (discView) {
+    discView.classList.toggle("active", next === "discovery");
+    if (next === "discovery") discView.removeAttribute("hidden");
+    else discView.setAttribute("hidden", "");
+  }
+
+  // Mission-stats Discovery chip active state (also refreshed in renderStats).
+  const discChip = document.getElementById("stat-discovery-chip");
+  if (discChip) {
+    discChip.classList.toggle("active", next === "discovery");
+    discChip.setAttribute("aria-pressed", next === "discovery" ? "true" : "false");
+  }
+  if (next === "cases") {
+    document.querySelectorAll("#mission-stats .mstat[data-queue]").forEach((el) => {
+      el.classList.toggle("active", el.getAttribute("data-queue") === queue);
+    });
+  } else {
+    document.querySelectorAll("#mission-stats .mstat[data-queue]").forEach((el) => {
+      el.classList.remove("active");
+    });
+  }
+
+  if (next === "discovery") {
+    ensureDiscoveryPipeline();
+  } else {
+    try { closeDiscoveryPrunePanel(); } catch (_) { /* ignore */ }
+    try { closeDiscoverySettingsPanel(); } catch (_) { /* ignore */ }
+    if (_discoveryPipelineHandle) {
+      // Pause animation while job list is visible (save CPU).
+      try { _discoveryPipelineHandle.pause(); } catch (_) { /* ignore */ }
+    }
+  }
+
+  if (!opts.skipHash) {
+    try {
+      const hash = next === "discovery" ? "#discovery" : "#cases";
+      if (location.hash !== hash) history.replaceState(null, "", hash);
+    } catch (_) { /* ignore */ }
+  }
+
+  // Close brand popover if opened via menu item.
+  try { setBrandPopoverOpen(false); } catch (_) { /* may not be defined yet */ }
+}
+
+function pushDiscoveryPipelineStatus() {
+  if (!_discoveryPipelineHandle || typeof _discoveryPipelineHandle.ingestFromStatus !== "function") {
+    return;
+  }
+  try {
+    let openCount = null;
+    try {
+      openCount = countBucket("open", false);
+    } catch (_) {
+      openCount = null;
+    }
+    const payload = {
+      discovery: discoveryState || {},
+      openCount,
+    };
+    // Force Live before ingest so demo mode never swallows live metrics.
+    if (
+      discoveryState &&
+      discoveryState.running &&
+      typeof _discoveryPipelineHandle.getMode === "function" &&
+      _discoveryPipelineHandle.getMode() === "demo" &&
+      typeof _discoveryPipelineHandle.setMode === "function"
+    ) {
+      try {
+        _discoveryPipelineHandle.setMode("live", payload);
+      } catch (_) { /* ignore */ }
+    }
+    _discoveryPipelineHandle.ingestFromStatus(payload);
+  } catch (_) { /* ignore */ }
+}
+
+function ensureDiscoveryPipeline() {
+  const root = document.getElementById("discovery-pipeline-root");
+  if (!root) return;
+  if (_discoveryPipelineHandle) {
+    try { _discoveryPipelineHandle.resume(); } catch (_) { /* ignore */ }
+    pushDiscoveryPipelineStatus();
+    syncDiscoverUI();
+    return;
+  }
+  if (!window.DiscoveryPipeline || typeof window.DiscoveryPipeline.mount !== "function") {
+    root.innerHTML =
+      '<div style="padding:16px;color:#7a828c;font-size:12px">Discovery pipeline script not loaded.</div>';
+    return;
+  }
+  const running = !!(discoveryState && discoveryState.running);
+  _discoveryPipelineHandle = window.DiscoveryPipeline.mount(root, {
+    autoStart: true,
+    // Live when discovery running; Demo when idle (sessionStorage can override).
+    discoveryRunning: running,
+    tickMs: 900,
+      caption:
+      "Architecture flow — Scout∥Feeds → PRE_ATS · ATS → merge · Backfill JD → Tag · DEMO counts",
+    liveCaption:
+      "Live architecture — colored job particles from /api/status deltas · active phase highlighted",
+    getOpenCount() {
+      try {
+        return countBucket("open", false);
+      } catch (_) {
+        return null;
+      }
+    },
+    onReady() {
+      syncDiscoverUI();
+    },
+  });
+  pushDiscoveryPipelineStatus();
+  syncDiscoverUI();
+}
+
+function initMainViewSwitcher() {
+  // Queue / Discovery chips are bound in bindOpsChrome (mission-stats click).
+  window.addEventListener("hashchange", () => {
+    const h = String(location.hash || "").toLowerCase();
+    if (h === "#discovery") setMainView("discovery", { skipHash: true });
+    else if (h === "#cases" || h === "" || h === "#") setMainView("cases", { skipHash: true });
+  });
+  const h = String(location.hash || "").toLowerCase();
+  if (h === "#discovery") setMainView("discovery", { skipHash: true });
+  else setMainView("cases", { skipHash: true });
+}
+
+// Expose for brand menu onclick / console / diagram hover Abort.
+window.setMainView = setMainView;
+window.abortDiscoverSource = abortDiscoverSource;
+window.abortDiscover = abortDiscover;
+window.runDiscover = runDiscover;
 
 // ------------------------------------------------------------ Utility pane
 
@@ -9398,9 +10127,14 @@ let _dashboardRestartInFlight = false;
 let _dashboardQuitInFlight = false;
 // launch_dashboard.sh hard-reloads via Cmd+Shift+R; beforeunload must not kill the stack.
 let _dashboardHardReloadInFlight = false;
+// macOS Cmd+Q on CfT --app=; force shutdown so sendBeacon survives hard kill.
+let _dashboardCmdQInFlight = false;
 window.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.shiftKey && String(e.key || "").toLowerCase() === "r") {
     _dashboardHardReloadInFlight = true;
+  }
+  if (e.metaKey && !e.shiftKey && !e.ctrlKey && !e.altKey && String(e.key || "").toLowerCase() === "q") {
+    _dashboardCmdQInFlight = true;
   }
 }, true);
 
@@ -9476,7 +10210,10 @@ function beaconUiShutdown() {
   // Refresh owns cleanup via /api/restart; Quit already POSTed /api/shutdown.
   // Hard reload (Desktop focus path) must not tear down the server mid-refresh.
   if (_dashboardRestartInFlight || _dashboardQuitInFlight || _dashboardHardReloadInFlight) return;
-  const body = JSON.stringify({ client_id: dashboardClientId() });
+  const payload = { client_id: dashboardClientId() };
+  // Cmd+Q / header Quit: force=true. Red-X last-tab close keeps force=false (multi-tab safe).
+  if (_dashboardQuitInFlight || _dashboardCmdQInFlight) payload.force = true;
+  const body = JSON.stringify(payload);
   try {
     if (navigator.sendBeacon) {
       navigator.sendBeacon(
@@ -9572,18 +10309,6 @@ window.addEventListener("beforeunload", beaconUiShutdown);
 // unload as extra belt for Cmd+Q / hard quit when pagehide alone is flaky.
 window.addEventListener("unload", beaconUiShutdown);
 
-// Click/tap toggles the discovery popover (hover still works on desktop).
-document.getElementById("discover-wrap")?.addEventListener("click", (e) => {
-  const wrap = document.getElementById("discover-wrap");
-  if (!wrap) return;
-  // Checkboxes / abort / cron controls in popover handle themselves; don't pin-toggle.
-  if (e.target.closest("input, button, label.cron-toggle, label.cron-time-row, .discover-src-opt, .discover-cron-block")) return;
-  wrap.classList.toggle("open");
-});
-document.addEventListener("click", (e) => {
-  const wrap = document.getElementById("discover-wrap");
-  if (wrap && !wrap.contains(e.target)) wrap.classList.remove("open");
-});
 // Logo hover menu: click/tap pins Refresh / Quit (hover/focus-within still works).
 function setBrandPopoverOpen(open) {
   const wrap = document.getElementById("brand-wrap");
@@ -9601,10 +10326,13 @@ document.addEventListener("click", (e) => {
   const wrap = document.getElementById("brand-wrap");
   if (wrap && !wrap.contains(e.target)) setBrandPopoverOpen(false);
 });
+
+initMainViewSwitcher();
+
 // Checkbox focus keeps :focus-within popovers open after mouseleave — blur on leave
 // unless the wrap is explicitly pinned (.open).
 // list-filters is click / delayed-hover only (no :focus-within open).
-["test-mode-wrap", "discover-wrap", "add-job-wrap", "prune-wrap", "brand-wrap"].forEach((id) => {
+["test-mode-wrap", "add-job-wrap", "brand-wrap"].forEach((id) => {
   const wrap = document.getElementById(id);
   if (!wrap) return;
   wrap.addEventListener("mouseleave", () => {

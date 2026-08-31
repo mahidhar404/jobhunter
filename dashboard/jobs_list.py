@@ -16,7 +16,7 @@ from typing import Any
 _SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
-from jd_quality import looks_truncated_jd  # noqa: E402
+from jd_quality import looks_truncated_jd, preview_points_to_jd_full  # noqa: E402
 
 
 _jobs_list_cache_lock = threading.Lock()
@@ -62,12 +62,24 @@ def slim_job_for_list(
     out["has_description"] = has_desc
     stamped_incomplete = job.get("jd_incomplete")
     if has_desc:
-        # Reconcile stale False stamps on thin previews (no jd_full I/O).
-        computed = looks_truncated_jd(preview)
+        # Preview is often a 500-char trim of a complete jd_full. Never OR
+        # looks_truncated_jd(preview) over a False stamp when the preview
+        # points at jd_full — that misclassified nearly every complete JD.
+        # Still catch stale False stamps when the *entire* body is a thin intro
+        # (no jd_full pointer suffix).
         if isinstance(stamped_incomplete, bool):
-            out["jd_incomplete"] = stamped_incomplete or computed
+            if stamped_incomplete:
+                out["jd_incomplete"] = True
+            elif preview_points_to_jd_full(preview):
+                out["jd_incomplete"] = False
+            else:
+                out["jd_incomplete"] = looks_truncated_jd(preview)
         else:
-            out["jd_incomplete"] = computed
+            out["jd_incomplete"] = (
+                False
+                if preview_points_to_jd_full(preview)
+                else looks_truncated_jd(preview)
+            )
     elif isinstance(stamped_incomplete, bool):
         out["jd_incomplete"] = stamped_incomplete
     else:

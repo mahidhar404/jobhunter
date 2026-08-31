@@ -279,8 +279,11 @@ def test_run_discovery_apply_resolve_scopes_to_started_at() -> None:
         srv._finish_discovery(True)
 
 
-def test_run_scout_calls_apply_resolve_after_dedup() -> None:
-    """run_scout_scrape_then_dedup invokes resolve via completion pipeline when not aborted."""
+def test_run_scout_calls_completion_pipeline_after_scrape() -> None:
+    """run_scout_scrape_then_dedup invokes completion pipeline when not aborted.
+
+    Resolve is not auto-run (manual Resolve / JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1).
+    """
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
         listings = Path(td) / "listings"
@@ -289,12 +292,8 @@ def test_run_scout_calls_apply_resolve_after_dedup() -> None:
         _reset_discovery(ck)
         calls: list[str] = []
 
-        def fake_resolve():
-            calls.append("resolve")
-            return {"considered": 1}
-
         def fake_pipeline(**kwargs):
-            fake_resolve()
+            calls.append("completion")
             return True
 
         with mock.patch.object(srv, "_discovery_enabled_set", return_value=set()), \
@@ -307,6 +306,7 @@ def test_run_scout_calls_apply_resolve_after_dedup() -> None:
              }), \
              mock.patch.object(srv, "enabled_discovery_regions", return_value=["us"]), \
              mock.patch.object(srv, "_run_discovery_completion_pipeline", side_effect=fake_pipeline), \
+             mock.patch.object(srv, "_run_discovery_apply_resolve") as resolve, \
              mock.patch.object(srv, "_finish_discovery") as finish, \
              mock.patch.object(srv, "_listing_file_nonempty", return_value=False), \
              mock.patch.object(srv, "_flush_discovery_checkpoint"), \
@@ -325,7 +325,8 @@ def test_run_scout_calls_apply_resolve_after_dedup() -> None:
             with mock.patch.object(srv, "_run_subprocess_step", side_effect=_step):
                 srv.run_scout_scrape_then_dedup()
 
-        assert calls == ["resolve"]
+        assert calls == ["completion"]
+        resolve.assert_not_called()
         finish.assert_called()
         assert finish.call_args[0][0] is True
 
@@ -395,7 +396,7 @@ if __name__ == "__main__":
     test_enrich_discovery_progress_from_live_backfill_log()
     test_seed_tagging_progress_from_qualified_file()
     test_run_discovery_apply_resolve_scopes_to_started_at()
-    test_run_scout_calls_apply_resolve_after_dedup()
+    test_run_scout_calls_completion_pipeline_after_scrape()
     test_apply_resolve_backlog_loop_is_disabled()
     test_begin_resolve_links_sets_resolve_only()
     test_resolve_links_standalone_uses_full_backlog()

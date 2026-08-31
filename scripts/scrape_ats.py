@@ -445,8 +445,13 @@ def extract_slugs(listings_paths: list[Path], registry: dict) -> int:
 
 
 def is_relevant(title: str) -> bool:
-    t = (title or "").lower()
-    return any(kw in t for kw in RELEVANT_KEYWORDS)
+    """Title relevance — delegates to listing_relevance (word-safe short KWs)."""
+    try:
+        from listing_relevance import is_relevant as _lr_relevant
+        return bool(_lr_relevant(title))
+    except ImportError:
+        t = (title or "").lower()
+        return any(kw in t for kw in RELEVANT_KEYWORDS)
 
 
 def clean_html_content(raw: str) -> str:
@@ -559,6 +564,68 @@ def description_from_jobposting_ldjson(html_text: str) -> str:
             if text.strip():
                 return text
     return ""
+
+
+def _location_from_jobposting(item: dict) -> str | None:
+    """Format schema.org jobLocation into a short display string."""
+    if not isinstance(item, dict):
+        return None
+    loc = item.get("jobLocation")
+    nodes = loc if isinstance(loc, list) else [loc]
+    parts: list[str] = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        addr = node.get("address") if isinstance(node.get("address"), dict) else node
+        if not isinstance(addr, dict):
+            continue
+        chunk = ", ".join(
+            p for p in (
+                addr.get("addressLocality"),
+                addr.get("addressRegion"),
+                addr.get("addressCountry"),
+            ) if p
+        )
+        if chunk:
+            parts.append(chunk)
+        elif node.get("name"):
+            parts.append(str(node["name"]).strip())
+    if not parts:
+        return None
+    # Dedupe while preserving order.
+    seen: set[str] = set()
+    out: list[str] = []
+    for p in parts:
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return "; ".join(out)
+
+
+def jobposting_fields_from_html(html_text: str) -> dict:
+    """First JobPosting ld+json → date_posted / location (no description)."""
+    out: dict = {"date_posted": None, "location": None}
+    if not html_text:
+        return out
+    for block in re.findall(
+        r'<script type="application/ld\+json"[^>]*>(.*?)</script>',
+        html_text,
+        re.S | re.I,
+    ):
+        try:
+            data = json.loads(block.strip())
+        except json.JSONDecodeError:
+            continue
+        for item in _iter_jobposting_nodes(data):
+            raw_date = item.get("datePosted") or ""
+            if isinstance(raw_date, str) and raw_date.strip():
+                out["date_posted"] = raw_date.strip()[:10]
+            loc = _location_from_jobposting(item)
+            if loc:
+                out["location"] = loc
+            if out["date_posted"] or out["location"]:
+                return out
+    return out
 
 
 def description_from_job_html(html_text: str) -> str:
@@ -997,7 +1064,49 @@ def probe_slug(ats: str, slug: str) -> bool:
 
 
 def scrape_greenhouse(slug: str) -> list[dict]:
-    data = fetch_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true")
+    """Greenhouse board scrape with light-list first, content only if needed.
+
+    Warm boards (all relevant URLs already known) skip the heavy
+    ``?content=true`` payload. Listing-id fingerprint is recorded so
+    unchanged boards stay cheap on subsequent runs.
+    """
+    light = fetch_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs")
+    if not light:
+        return []
+    light_jobs = light.get("jobs") or []
+    if not isinstance(light_jobs, list):
+        return []
+
+    ids = [j.get("id") for j in light_jobs if isinstance(j, dict)]
+    try:
+        from incremental_scrape import listings_fingerprint
+        from ats_board_activity import record_listings_fingerprint
+
+        record_listings_fingerprint(
+            "greenhouse", slug, listings_fingerprint(ids),
+        )
+    except Exception:
+        pass
+
+    need_content = False
+    for job in light_jobs:
+        if not isinstance(job, dict):
+            continue
+        title = job.get("title", "")
+        if not is_relevant(title):
+            continue
+        job_url = job.get("absolute_url")
+        if _skip_if_known(job_url):
+            continue
+        need_content = True
+        break
+
+    if not need_content:
+        return []
+
+    data = fetch_json(
+        f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
+    )
     if not data:
         return []
     out = []
@@ -1096,6 +1205,22 @@ def scrape_ashby(slug: str) -> list[dict]:
     return out
 
 
+def _recruitee_location(job: dict) -> str:
+    """Prefer the board location string; append ISO country when missing.
+
+    Dutch boards often emit endonyms (``…, Nederland``) without ``, NL``.
+    Appending ``country_code`` gives discovery_filters a reliable non-US cue
+    even when the free-text country name is unfamiliar.
+    """
+    loc = str(job.get("location") or "").strip()
+    cc = str(job.get("country_code") or "").strip()
+    if not cc or len(cc) != 2:
+        return loc
+    if re.search(rf"(?:,\s*)?{re.escape(cc)}\s*$", loc, re.I):
+        return loc
+    return f"{loc}, {cc.upper()}" if loc else cc.upper()
+
+
 def scrape_recruitee(slug: str) -> list[dict]:
     data = fetch_json(f"https://{slug}.recruitee.com/api/offers/")
     if not data:
@@ -1117,7 +1242,7 @@ def scrape_recruitee(slug: str) -> list[dict]:
             "description": job.get("description"),
             "date_posted": (job.get("published_at") or "")[:10] or None,
             "job_type": "fulltime",
-            "location": job.get("location"),
+            "location": _recruitee_location(job),
             "search_term": "ats:recruitee",
         })
     return out
@@ -1128,15 +1253,9 @@ def scrape_personio(slug: str) -> list[dict]:
     if root is None:
         return []
     out = []
-    # Personio's XML feed has no per-job URL field at all (verified live -
-    # checked every tag on a real posting) - the careers page root is the
-    # only confirmed-working link. A guessed /job/<id>-style deep link
-    # risks landing on a 404, which is worse than a page that just needs
-    # one extra look to find the specific role. The position id is
-    # appended as a URL fragment purely so each job gets a distinct
-    # job_url - required for this script's own and write_discovered_jobs.
-    # py's dedup-by-url logic to treat same-company postings as separate
-    # jobs instead of collapsing them into one.
+    # Prefer /job/<id> deep links (verified live 2026-08). Fragment-only
+    # careers URLs were a fallback when deep links looked unreliable; they
+    # still work but detail enrichment needs the real job page.
     careers_url = f"https://{slug}.jobs.personio.de/?language=en"
     for pos in root.findall("position"):
         title = pos.findtext("name") or ""
@@ -1148,8 +1267,21 @@ def scrape_personio(slug: str) -> list[dict]:
             value = jd.findtext("value") or ""
             descriptions.append(f"{name}\n{value}" if name else value)
         pos_id = pos.findtext("id") or ""
-        job_url = f"{careers_url}#{pos_id}" if pos_id else careers_url
+        if pos_id:
+            job_url = f"https://{slug}.jobs.personio.de/job/{pos_id}?language=en"
+        else:
+            job_url = careers_url
         if _skip_if_known(job_url):
+            continue
+        description = "\n\n".join(d for d in descriptions if d).strip()
+        # Some boards ship empty jobDescriptions in XML; detail HTML still
+        # has .jb-description-item / .detail-block-description bodies.
+        if len(description) < 40 and pos_id:
+            page = fetch_html(job_url)
+            if page:
+                description = personio_description_from_html(page) or description
+        if len(description.strip()) < 40:
+            # Empty JD is not useful for triage — skip rather than store stubs.
             continue
         out.append({
             "title": title,
@@ -1157,7 +1289,7 @@ def scrape_personio(slug: str) -> list[dict]:
             "site": "personio",
             "job_url": job_url,
             "job_url_direct": job_url,
-            "description": "\n\n".join(d for d in descriptions if d),
+            "description": description,
             "date_posted": (pos.findtext("createdAt") or "")[:10] or None,
             "job_type": "fulltime",
             "location": pos.findtext("office"),
@@ -1165,6 +1297,30 @@ def scrape_personio(slug: str) -> list[dict]:
         })
     return out
 
+
+def personio_description_from_html(html_text: str) -> str:
+    """Personio hosted job page: compose .jb-description-item blocks."""
+    if not html_text:
+        return ""
+    soup = BeautifulSoup(html_text, "html.parser")
+    parts: list[str] = []
+    items = soup.select(".jb-description-item") or soup.select(".detail-block-description")
+    for node in items:
+        text = clean_html_content(str(node))
+        if text.strip():
+            parts.append(text.strip())
+    if parts:
+        # Dedupe near-identical rich-text duplicates Personio nests.
+        uniq: list[str] = []
+        seen: set[str] = set()
+        for p in parts:
+            key = re.sub(r"\s+", " ", p).strip().lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            uniq.append(p)
+        return "\n\n".join(uniq).strip()
+    return description_from_job_html(html_text)
 
 def scrape_smartrecruiters(slug: str) -> list[dict]:
     """api.smartrecruiters.com public postings API - no auth. Paginated.
@@ -1492,27 +1648,13 @@ def scrape_jazzhr(slug: str) -> list[dict]:
             continue
         description = ""
         date_posted = None
+        location = None
         page = fetch_html(job_url)
         if page:
             description = description_from_job_html(page)
-            for block in re.findall(
-                r'<script type="application/ld\+json"[^>]*>(.*?)</script>',
-                page,
-                re.S | re.I,
-            ):
-                try:
-                    data = json.loads(block.strip())
-                except json.JSONDecodeError:
-                    continue
-                candidates = data if isinstance(data, list) else [data]
-                for item in candidates:
-                    if isinstance(item, dict) and item.get("@type") == "JobPosting":
-                        raw_date = item.get("datePosted") or ""
-                        if isinstance(raw_date, str) and raw_date:
-                            date_posted = raw_date[:10]
-                        break
-                if date_posted:
-                    break
+            meta = jobposting_fields_from_html(page)
+            date_posted = meta.get("date_posted")
+            location = meta.get("location")
         out.append({
             "title": title,
             "company": company,
@@ -1522,7 +1664,7 @@ def scrape_jazzhr(slug: str) -> list[dict]:
             "description": description,
             "date_posted": date_posted,
             "job_type": "fulltime",
-            "location": None,
+            "location": location,
             "search_term": "ats:jazzhr",
         })
     return out
@@ -1557,6 +1699,8 @@ def scrape_pinpoint(slug: str) -> list[dict]:
             location = loc.get("name") or None
         description = pinpoint_compose_description(item)
         # Prefer created/published — deadline_at is application close, not post date.
+        # postings.json often omits created_at (verified thoughtlogic 2026-08);
+        # fall back to JobPosting datePosted on the hosted HTML page.
         created = (
             item.get("created_at")
             or item.get("published_at")
@@ -1564,6 +1708,13 @@ def scrape_pinpoint(slug: str) -> list[dict]:
             or ""
         )
         date_posted = created[:10] if isinstance(created, str) and created else None
+        if not date_posted and job_url:
+            page = fetch_html(job_url)
+            if page:
+                meta = jobposting_fields_from_html(page)
+                date_posted = meta.get("date_posted")
+                if not location and meta.get("location"):
+                    location = meta["location"]
         out.append({
             "title": title,
             "company": company,

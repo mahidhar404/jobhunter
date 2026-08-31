@@ -39,9 +39,24 @@ def _empty() -> dict:
     return {"urls": [], "ids": [], "tombstones": [], "updated_at": None}
 
 
+def _indeed_host(host: str) -> bool:
+    h = (host or "").lower()
+    if h.startswith("www."):
+        h = h[4:]
+    return h == "indeed.com" or h.endswith(".indeed.com")
+
+
 def _path_only_key(url: str) -> str:
-    """Scheme+host+path only — catches the same posting when tracking
-    query params (gh_src, etc.) differ between scrapes."""
+    """Scheme+host+path (+ identity query) — catches the same posting when
+    tracking query params (gh_src, etc.) differ between scrapes.
+
+    Indeed job identity lives in ``jk=`` (path is always ``/viewjob``). Emitting
+    a bare ``https://indeed.com/viewjob`` key would tombstone *every* Indeed
+    listing after a single delete — keep ``jk`` in the key, and never emit the
+    bare path when ``jk`` is missing.
+    """
+    from urllib.parse import parse_qs, urlencode
+
     key = normalize_url(url) or (url or "").strip()
     if not key:
         return ""
@@ -54,7 +69,15 @@ def _path_only_key(url: str) -> str:
         host = host[4:]
     path = (p.path or "").rstrip("/")
     scheme = (p.scheme or "https").lower()
-    return urlunparse((scheme, host, path, "", "", ""))
+    query = ""
+    if _indeed_host(host):
+        qs = parse_qs(p.query or "", keep_blank_values=False)
+        jk = (qs.get("jk") or [None])[0]
+        if not jk:
+            # Bare /viewjob with no jk is not a stable identity — skip.
+            return ""
+        query = urlencode({"jk": jk})
+    return urlunparse((scheme, host, path, "", query, ""))
 
 
 def block_keys_for_url(url: str) -> list[str]:
@@ -123,6 +146,19 @@ def _write_blocked_atomic(data: dict) -> None:
                 pass
 
 
+def _is_poison_indeed_viewjob_key(key: str) -> bool:
+    """True for legacy bare ``…/viewjob`` keys that matched every Indeed job."""
+    if not key or "jk=" in key:
+        return False
+    try:
+        p = urlparse(key)
+    except ValueError:
+        return False
+    host = (p.hostname or "").lower()
+    path = (p.path or "").rstrip("/")
+    return _indeed_host(host) and path.endswith("/viewjob")
+
+
 def load_blocked_url_set() -> set[str]:
     """Normalized URL keys currently blocked (read-only, no lock needed for
     discovery skip checks — stale reads only risk a brief re-add race that
@@ -131,8 +167,31 @@ def load_blocked_url_set() -> set[str]:
     out: set[str] = set()
     for u in data["urls"]:
         for key in block_keys_for_url(u):
-            out.add(key)
+            if key and not _is_poison_indeed_viewjob_key(key):
+                out.add(key)
     return out
+
+
+def purge_poison_indeed_viewjob_keys() -> int:
+    """Remove bare Indeed ``/viewjob`` poison keys from blocked_urls.json.
+
+    Returns the number of URL entries removed. Safe no-op if none present.
+    """
+    LOCK_FILE.touch(exist_ok=True)
+    with open(LOCK_FILE, "r+") as lockfile:
+        fcntl.flock(lockfile, fcntl.LOCK_EX)
+        try:
+            data = _read_unlocked()
+            before = list(data.get("urls") or [])
+            kept = [u for u in before if not _is_poison_indeed_viewjob_key(u)]
+            removed = len(before) - len(kept)
+            if removed:
+                data["urls"] = kept
+                data["updated_at"] = _now_iso()
+                _write_blocked_atomic(data)
+            return removed
+        finally:
+            fcntl.flock(lockfile, fcntl.LOCK_UN)
 
 
 def load_blocked_id_set() -> set[str]:

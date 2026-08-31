@@ -40,7 +40,11 @@ from india_scrape_common import (  # noqa: E402
     polite_sleep,
     write_listings,
 )
-from known_job_urls import filter_out_known_listings, load_skip_urls_file  # noqa: E402
+from known_job_urls import (  # noqa: E402
+    filter_out_known_listings,
+    listing_is_known,
+    load_skip_urls_file,
+)
 from listing_relevance import is_relevant_listing  # noqa: E402
 from scrape_ats import clean_html_content  # noqa: E402
 
@@ -179,8 +183,17 @@ def scrape(
     days: int,
     max_pages: int | None,
     job_category: str | None = None,
+    skip_keys: set[str] | None = None,
 ) -> tuple[list[dict], dict]:
+    """Paginate Expresskaam jobs API; drop known URLs as pages arrive.
+
+    Early-stop on consecutive all-known pages is **unsafe** here: the API
+    has no date-sort param (window is ``postedAfter``/``postedBefore`` only),
+    so a newer unknown can appear on a later page. We only stop on empty
+    pages / max_pages / api totalPages.
+    """
     posted_after, posted_before = date_range(days)
+    known = skip_keys or set()
     stats = {
         "country": country,
         "job_category": job_category,
@@ -190,6 +203,7 @@ def scrape(
         "pages_fetched": 0,
         "rows_seen": 0,
         "relevant": 0,
+        "skipped_known": 0,
         "api_total": None,
         "api_total_pages": None,
     }
@@ -232,15 +246,27 @@ def scrape(
             )
 
         page_relevant = 0
+        page_skipped = 0
         for job in jobs:
             if not isinstance(job, dict):
                 continue
             row = normalize_job(job)
-            if row:
-                listings.append(row)
-                page_relevant += 1
+            if not row:
+                continue
+            if known and listing_is_known(row, known):
+                page_skipped += 1
+                continue
+            listings.append(row)
+            page_relevant += 1
         stats["relevant"] += page_relevant
-        log(f"  page {page}: {len(jobs)} rows, {page_relevant} relevant")
+        stats["skipped_known"] += page_skipped
+        if known:
+            log(
+                f"  page {page}: {len(jobs)} rows, {page_relevant} new, "
+                f"{page_skipped} known"
+            )
+        else:
+            log(f"  page {page}: {len(jobs)} rows, {page_relevant} relevant")
 
         if not jobs:
             consecutive_empty += 1
@@ -338,8 +364,11 @@ def main() -> None:
         days=max(1, args.days),
         max_pages=args.max_pages,
         job_category=job_category,
+        skip_keys=skip_keys,
     )
     listings, skipped = filter_out_known_listings(listings, skip_keys)
+    skipped += int(stats.get("skipped_known") or 0)
+    # Mid-scrape already dropped known rows; end filter is belt-and-suspenders.
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")
     write_listings(out_path, listings)

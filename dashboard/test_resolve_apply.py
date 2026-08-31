@@ -85,9 +85,12 @@ def test_ui_exposes_resolve_ats_action():
     src = APP_JS.read_text(encoding="utf-8")
     assert "resolveApplyUrl" in src
     assert "/resolve-apply" in src
-    assert "Resolve ATS" in src
+    assert "Resolve ATS/URL" in src
+    assert "AGGREGATOR_HOST_HINTS" in src
+    assert "adzuna.com" in src
+    assert "jobCanResolveApplyUrl" in src
+    assert "jobResolveNeedsAttention" in src
     assert "isAggregatorHost" in src
-    assert "applyUrlNeedsResolution" in src
     assert "meta-host unresolved" in src
     assert "not_logged_in" in src
     assert "open_linkedin_resolve.sh" in src
@@ -97,6 +100,26 @@ def test_ui_exposes_resolve_ats_action():
     assert "apply_resolve_status" in src
     assert "Resolve failed:" in src
     assert "no external apply" in src
+    assert 'placement: "action"' in src
+
+
+def test_ui_resolve_button_only_when_needs_attention():
+    src = APP_JS.read_text(encoding="utf-8")
+    # Capability gate: guests / Easy Apply still blocked regardless of URL state.
+    fn = src[src.index("function jobCanResolveApplyUrl"):src.index("function jobResolveNeedsAttention")]
+    assert "isGuestRole" in fn
+    assert "isEasyApplyJob" in fn
+    # Attention predicate: unresolved aggregator / flag / failed resolve.
+    attn = src[src.index("function jobResolveNeedsAttention"):src.index("function resolveApplyButtonHtml")]
+    assert "unresolved_apply_url" in attn
+    assert "applyUrlNeedsResolution" in attn
+    assert 'status === "failed"' in attn
+    # Button hidden unless attention (or in-flight busy).
+    btn = src[src.index("function resolveApplyButtonHtml"):src.index("function resolveApplyResultFeedback")]
+    assert "jobCanResolveApplyUrl" in btn
+    assert "jobResolveNeedsAttention" in btn
+    assert 'return "";' in btn
+    assert "!jobResolveNeedsAttention(job) && !busy" in btn
 
 
 def test_ui_resolve_apply_shows_in_progress_state():

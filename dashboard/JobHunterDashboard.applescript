@@ -4,7 +4,7 @@
 --   Testing --app=http://127.0.0.1:8787/ (dashboard_ui_profile/). Never hosted by
 --   /Applications/Google Chrome.app: that would make it the running
 --   com.google.Chrome instance and hijack Dock/Spotlight "Google Chrome".
--- Quit/close: UI → /api/shutdown → kills form-fill Chrome-for-Testing +
+-- Quit/close/Cmd+Q: UI → /api/shutdown → kills form-fill Chrome-for-Testing +
 --   OpenClaw PartyRock CDP (:18800 / ~/.openclaw/browser/…) + legacy
 --   partyrock_chrome_profile leftovers + dashboard UI → applet exits Dock.
 -- Refresh: /api/restart keeps UI + OpenClaw PartyRock + CAPTCHA/Ready fill
@@ -113,7 +113,8 @@ end jhHandleShellError
 
 on jhRunLauncher(extraArgs)
 	set logPath to quoted form of my jhLauncherLog()
-	set cmd to jhRoot & "/dashboard/launch_dashboard.sh"
+	-- Force desktop lifecycle=1 even if a supervised shell exported lifecycle=0.
+	set cmd to "export JOB_HUNTER_UI_LIFECYCLE=1; " & jhRoot & "/dashboard/launch_dashboard.sh"
 	if extraArgs is not "" then set cmd to cmd & " " & extraArgs
 	set cmd to cmd & " >> " & logPath & " 2>&1"
 	do shell script cmd

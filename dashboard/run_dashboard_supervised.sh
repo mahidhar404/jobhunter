@@ -1,10 +1,9 @@
 #!/bin/bash
-# Optional launchd wrapper for the job-hunter dashboard server.
-# Prefer dashboard/launch_dashboard.sh (Desktop app) — that path ties the
-# server lifetime to open UI tabs via heartbeat/shutdown. Do NOT use
-# KeepAlive=true with UI lifecycle=1: launchd would resurrect the server after
-# the dashboard window closes. With JOB_HUNTER_UI_LIFECYCLE=0 (phone/Tailscale),
-# KeepAlive=true is correct so a crash does not leave the phone unreachable.
+# Optional launchd wrapper for always-on phone/Tailscale dashboard access.
+# Desktop OmniDex quit (lifecycle=1) bootouts this LaunchAgent and kills :8787.
+# To restore phone access after quitting OmniDex, reload explicitly, e.g.:
+#   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.jobhunter.dashboard-server.plist
+# Or run this script manually in a terminal (JOB_HUNTER_UI_LIFECYCLE=0).
 # CHR2-009: resolve repo from this script (no hardcoded absolute path).
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"

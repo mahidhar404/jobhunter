@@ -120,9 +120,10 @@ def test_begin_discovery_skips_completed_from_checkpoint() -> None:
         by_id = {s["id"]: s for s in status["sources"]}
         assert by_id["indeed"]["status"] == "completed"
         assert by_id["linkedin"]["status"] == "completed"
-        assert by_id["greenhouse"]["status"] == "pending"
+        # Parallel default promotes leftover sources to collecting immediately.
+        assert by_id["greenhouse"]["status"] == "collecting"
         assert "Continuing" in (by_id["greenhouse"].get("detail") or "")
-        assert by_id["builtin"]["status"] == "pending"
+        assert by_id["builtin"]["status"] == "collecting"
 
         # Simulate runner skip set (same logic as run_scout_scrape_then_dedup).
         skip_ids = {
@@ -199,8 +200,8 @@ def test_fresh_begin_clears_checkpoint() -> None:
         st = srv.discovery_status()
         assert st["resumed"] is False
         by_id = {s["id"]: s for s in st["sources"]}
-        assert by_id["indeed"]["status"] == "pending"
-        assert by_id["linkedin"]["status"] == "pending"
+        assert by_id["indeed"]["status"] == "collecting"
+        assert by_id["linkedin"]["status"] == "collecting"
         srv._finish_discovery(False, "test")
 
 
@@ -422,7 +423,7 @@ def test_soft_fail_source_rerun_on_resume() -> None:
         status = srv.discovery_status()
         assert status["resumed"] is True
         by_id = {s["id"]: s for s in status["sources"]}
-        assert by_id["indeed"]["status"] == "pending"
+        assert by_id["indeed"]["status"] == "collecting"
         assert by_id["linkedin"]["status"] == "completed"
         assert by_id["remoteok"]["status"] == "completed"
         skip_ids = {
@@ -483,7 +484,7 @@ def test_cross_day_incomplete_checkpoint_is_resumable() -> None:
         assert st2["running"] is True
         by_id = {s["id"]: s for s in st2["sources"]}
         assert by_id["linkedin"]["status"] == "completed"
-        assert by_id["indeed"]["status"] == "pending"
+        assert by_id["indeed"]["status"] == "collecting"
         skip_ids = {
             s["id"] for s in st2["sources"]
             if s.get("enabled") and s.get("status") in srv._DISCOVERY_SOURCE_DONE
@@ -792,7 +793,7 @@ def test_india_only_scout_not_skipped_when_us_enabled() -> None:
         assert st["resumed"] is True
         assert st["phase"] == "resuming"
         by_id = {s["id"]: s for s in st["sources"]}
-        assert by_id["indeed"]["status"] == "pending"
+        assert by_id["indeed"]["status"] == "collecting"
         assert "region" in (by_id["indeed"].get("detail") or "").lower()
         assert by_id["linkedin"]["status"] == "merged"
         skip_ids = {

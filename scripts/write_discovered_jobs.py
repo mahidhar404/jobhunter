@@ -384,6 +384,13 @@ def _listing_urls(item: dict) -> list[str]:
 def _fetch_description_from_urls(item: dict) -> str:
     stamp_first = stamp_first_enabled()
     best = ""
+    try:
+        from block_page import looks_like_block_or_challenge_text
+    except ImportError:
+
+        def looks_like_block_or_challenge_text(text: str | None) -> bool:  # type: ignore[misc]
+            return False
+
     for url in _listing_urls(item):
         if UNREACHABLE_URL_RE.search(url or ""):
             continue
@@ -393,6 +400,9 @@ def _fetch_description_from_urls(item: dict) -> str:
             log(f"warn: JD extract failed for {url}: {exc}")
             result = None
         desc = ((result or {}).get("description") or "").strip()
+        if desc and looks_like_block_or_challenge_text(desc):
+            log(f"warn: JD extract hit block/challenge for {url} — skipped")
+            continue
         if desc and not looks_truncated_jd(desc):
             return desc
         if desc and (not best or len(desc) > len(best)):
@@ -406,10 +416,15 @@ def _fetch_description_from_urls(item: dict) -> str:
             log(f"warn: JD playwright extract failed for {url}: {exc}")
             result = None
         desc = ((result or {}).get("description") or "").strip()
+        if desc and looks_like_block_or_challenge_text(desc):
+            log(f"warn: JD playwright extract hit block/challenge for {url} — skipped")
+            continue
         if desc and (not best or len(desc) > len(best)):
             best = desc
         if best and not looks_truncated_jd(best):
             return best
+    if best and looks_like_block_or_challenge_text(best):
+        return ""
     if best and not looks_truncated_jd(best):
         return best
     return best
@@ -901,6 +916,7 @@ def _ingest_prepared(
                     "status": existing_match.get("status"),
                     "applied_at": existing_match.get("applied_at"),
                     "applied_address": existing_match.get("applied_address"),
+                    "applied_email": existing_match.get("applied_email"),
                     "applied_via": existing_match.get("applied_via"),
                     "applied_notes": existing_match.get("applied_notes"),
                 })
@@ -911,11 +927,13 @@ def _ingest_prepared(
             existing_match["needs_url"] = False
             identity_index.refresh_job_keys(existing_match)
             upgraded += 1
+            log(f"added_id: {job_id}")
         else:
             data["jobs"].append(entry)
             identity_index.register_new(entry, len(data["jobs"]) - 1)
             # Tombstones are new rows in the store — count as added (UI/log).
             added += 1
+            log(f"added_id: {job_id}")
             if entry.get("status") != "deleted":
                 promote_items.append(item)
         _maybe_emit(i)

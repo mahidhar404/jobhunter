@@ -213,6 +213,34 @@ def test_kill_pids_term_then_kill_reaps_orphan() -> None:
                 proc.kill()
 
 
+def test_graceful_stop_fill_session_reaps_tracked_proc() -> None:
+    """Cancel/mark-applied path must SIGTERM tracked fill/agent without hanging."""
+    _reset()
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"],
+        start_new_session=True,
+    )
+    srv._running_procs["sess-graceful"] = proc
+    try:
+        assert proc.poll() is None
+        srv._graceful_stop_fill_session("sess-graceful", job_id="no-such-job")
+        deadline = time.time() + 12
+        while proc.poll() is None and time.time() < deadline:
+            time.sleep(0.05)
+        assert proc.poll() is not None, "tracked child should exit after graceful stop"
+    finally:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, 9)
+            except OSError:
+                proc.kill()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                pass
+        srv._running_procs.pop("sess-graceful", None)
+
+
 def test_jh_browser_paths_are_dedicated() -> None:
     """Safety: teardown targets dedicated JH/OpenClaw dirs, not daily Chrome."""
     assert "dashboard_chrome_profile" in str(srv.DASHBOARD_CHROME_PROFILE)
@@ -410,6 +438,75 @@ def test_quit_stops_openclaw_browser() -> None:
         srv._kill_jh_associated_browsers = _noop_jh_browsers  # type: ignore[assignment]
 
 
+def test_launcher_desktop_defaults_lifecycle_on_with_password() -> None:
+    """Desktop OmniDex must not auto-detach when password auth is configured."""
+    launcher = (Path(srv.__file__).resolve().parent / "launch_dashboard.sh").read_text()
+    assert "dashboard_auth_configured" in launcher
+    pre_detached = launcher.split("ui_lifecycle_detached()", 1)[0]
+    assert "export JOB_HUNTER_UI_LIFECYCLE=0" not in pre_detached
+    assert "${JOB_HUNTER_UI_LIFECYCLE:-1}" in launcher
+
+
+def test_launcher_watches_chrome_exit_for_cmd_q() -> None:
+    """Cmd+Q / red-X belt: launcher POSTs shutdown when CfT --app= dies first."""
+    launcher = (Path(srv.__file__).resolve().parent / "launch_dashboard.sh").read_text()
+    wait_chunk = launcher.split("wait_for_server_exit()", 1)[1].split("\ncleanup_on_exit", 1)[0]
+    assert "dashboard_chrome_main_pids" in wait_chunk
+    assert "request_server_shutdown" in wait_chunk
+    assert "Chrome exited" in wait_chunk
+
+
+def test_launcher_quit_stops_supervised_launchagent() -> None:
+    """Desktop quit must bootout LaunchAgent and kill any JH :8787 listener."""
+    launcher = (Path(srv.__file__).resolve().parent / "launch_dashboard.sh").read_text()
+    assert "stop_all_dashboard_servers" in launcher
+    assert "bootout_dashboard_launchagent" in launcher
+    assert "com.jobhunter.dashboard-server" in launcher
+    assert "launchctl bootout" in launcher
+    assert "kill_our_dashboard_listeners" in launcher
+    assert "--stop-all-dashboard" in launcher
+    quit_chunk = launcher.split("cleanup_on_exit()", 1)[1].split("\non_signal", 1)[0]
+    assert "stop_all_dashboard_servers" in quit_chunk
+    assert "ui_lifecycle_detached" in quit_chunk
+    signal_chunk = launcher.split("on_signal()", 1)[1].split("\n# Traps before lock", 1)[0]
+    assert "stop_all_dashboard_servers" in signal_chunk
+
+
+def test_launcher_desktop_takeover_supervised_on_start() -> None:
+    """Desktop start must bootout KeepAlive LaunchAgent and respawn lifecycle=1."""
+    launcher = (Path(srv.__file__).resolve().parent / "launch_dashboard.sh").read_text()
+    assert "prepare_desktop_dashboard_session" in launcher
+    prep = launcher.split("prepare_desktop_dashboard_session()", 1)[1].split(
+        "\nkill_our_dashboard_listeners", 1
+    )[0]
+    assert "export JOB_HUNTER_UI_LIFECYCLE=1" in prep
+    assert "bootout_dashboard_launchagent" in prep
+    assert "prepare_desktop_dashboard_session" in launcher
+    assert 'if [[ "$MODE" != "--restart" ]]' in launcher
+    assert "prepare_desktop_dashboard_session" in launcher.split("acquire_launcher_lock", 1)[1]
+    applescript = (
+        Path(srv.__file__).resolve().parent / "JobHunterDashboard.applescript"
+    ).read_text()
+    assert "export JOB_HUNTER_UI_LIFECYCLE=1" in applescript
+
+
+def test_app_js_cmd_q_shutdown_hooks() -> None:
+    """Cmd+Q and window close must wire pagehide/beforeunload → /api/shutdown."""
+    app_js = (Path(srv.__file__).resolve().parent / "static" / "app.js").read_text()
+    life = app_js.split("// ---------------------------------------------------------- UI lifecycle", 1)[1].split(
+        "// Logo hover menu", 1
+    )[0]
+    assert "_dashboardCmdQInFlight" in life
+    assert 'e.key || "").toLowerCase() === "q"' in life
+    assert "beaconUiShutdown" in life
+    assert 'addEventListener("pagehide"' in life
+    assert 'addEventListener("beforeunload"' in life
+    assert 'addEventListener("unload"' in life
+    assert "payload.force = true" in life
+    assert "_dashboardHardReloadInFlight" in life
+    assert "_dashboardRestartInFlight" in life
+
+
 def test_launcher_focuses_existing_ui_not_activate() -> None:
     """Dock/double-click must focus by PID — never Launch Services activate."""
     launcher = (Path(srv.__file__).resolve().parent / "launch_dashboard.sh").read_text()
@@ -443,6 +540,13 @@ def test_launcher_focuses_existing_ui_not_activate() -> None:
     assert "sed" in rebuild
     assert "--focus-fill" in rebuild
     assert "CHR3-005" in rebuild
+    assert "hide_dashboard_ui_dock_icon" in launcher
+    assert "hide_dock_icon.py" in launcher
+    assert "ui_browser_lsui_enabled" in launcher
+    assert "DASHBOARD_UI_OPENED" in launcher
+    stop_chunk = launcher.split("stop_all_dashboard_servers()", 1)[1].split("\n}\n", 1)[0]
+    assert "wait_for_port_free" in stop_chunk
+    assert "SIGKILL dashboard listener" in stop_chunk
 
 
 if __name__ == "__main__":
@@ -455,6 +559,7 @@ if __name__ == "__main__":
     test_restart_sets_flag_and_shutdown()
     test_shutdown_kills_tracked_procs()
     test_kill_pids_term_then_kill_reaps_orphan()
+    test_graceful_stop_fill_session_reaps_tracked_proc()
     test_jh_browser_paths_are_dedicated()
     test_dashboard_ui_not_hosted_by_daily_chrome()
     test_chrome_for_testing_teardown_skips_dashboard_ui()
@@ -463,5 +568,10 @@ if __name__ == "__main__":
     test_restart_skips_openclaw_browser_stop()
     test_restart_preserves_fill_cft_and_procs_on_hold()
     test_quit_stops_openclaw_browser()
+    test_launcher_desktop_defaults_lifecycle_on_with_password()
+    test_launcher_watches_chrome_exit_for_cmd_q()
+    test_launcher_quit_stops_supervised_launchagent()
+    test_launcher_desktop_takeover_supervised_on_start()
+    test_app_js_cmd_q_shutdown_hooks()
     srv._kill_jh_associated_browsers = _REAL_KILL_JH_BROWSERS  # type: ignore[assignment]
     print("ok: ui lifecycle heartbeat/shutdown/restart smoke passed")

@@ -154,9 +154,14 @@ def test_ui_exposes_fetch_jd_action():
     assert "fetchJobJd" in src
     assert "/fetch-jd" in src
     assert "Fetch JD" in src
+    assert "jobCanFetchJd" in src
+    assert "jobFetchJdNeedsAttention" in src
     assert "jobNeedsJdFetch" in src
     assert 'busy ? "Fetching…" : "Fetch JD"' in src
     assert "FETCH_JD_TIMEOUT_MS = 90_000" in src
+    assert 'jdFetchButtonHtml(job, { placement: "action" })' in src
+    assert "fetch-jd-act" in src
+    assert "attention" in src[src.index("function jdFetchButtonHtml"):src.index("const FETCH_JD_TIMEOUT_MS")]
     fetch_fn = src.split("async function fetchJobJd(", 1)[1].split(
         "\nasync function ", 1
     )[0]
@@ -164,6 +169,21 @@ def test_ui_exposes_fetch_jd_action():
     assert "finally {" in fetch_fn
     assert "fetchJdInflight.delete(jobId)" in fetch_fn
     assert "AbortController" in fetch_fn
+    assert "force" in fetch_fn
+    assert "jobFetchJdNeedsAttention" in fetch_fn
+
+
+def test_ui_fetch_jd_action_always_when_url():
+    """Action-row Fetch JD mirrors Resolve: available whenever a URL exists."""
+    src = APP_JS.read_text(encoding="utf-8")
+    can = src[src.index("function jobCanFetchJd"):src.index("function jobFetchJdNeedsAttention")]
+    assert "isGuestRole()" in can
+    assert "apply_url" in can
+    assert "jobNeedsJdFetch" not in can
+    btn = src[src.index("function jdFetchButtonHtml"):src.index("const FETCH_JD_TIMEOUT_MS")]
+    assert 'placement === "action"' in btn
+    assert "jobCanFetchJd" in btn
+    assert "quiet" in btn
 
 
 def test_ui_orphan_stuck_retry_buttons():

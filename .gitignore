@@ -35,6 +35,7 @@ scripts/fastfill/learning_store/metrics_timeline.jsonl
 partyrock_chrome_profile/
 dashboard_chrome_profile/
 dashboard_ui_profile/
+dashboard/.ui_browser/
 job_hunter_fill_profiles/
 linkedin_resolve_profile/
 resumes/
