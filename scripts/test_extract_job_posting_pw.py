@@ -196,7 +196,11 @@ def test_jd_fetch_urls_rewrites_adzuna_land_to_details() -> None:
         "?se=uhe5ZHGh8RG33rXCGBHijQ&utm_medium=api"
     )
     urls = ejp.jd_fetch_urls(land)
-    assert urls[0] == "https://www.adzuna.com/details/5857140767"
+    # Prefer land/posting first — /details/{id} is often 404 now.
+    assert urls[0] == land or urls[0].startswith(
+        "https://www.adzuna.com/land/ad/5857140767"
+    )
+    assert "https://www.adzuna.com/details/5857140767" in urls
     assert land in urls
 
 

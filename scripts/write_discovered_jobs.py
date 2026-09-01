@@ -391,6 +391,27 @@ def _fetch_description_from_urls(item: dict) -> str:
         def looks_like_block_or_challenge_text(text: str | None) -> bool:  # type: ignore[misc]
             return False
 
+    # Prefer ATS JSON APIs when apply_url is already resolved (common after
+    # Adzuna/Indeed resolve) — cheaper and fuller than aggregator HTML shells.
+    try:
+        from backfill_missing_jds import fetch_via_source_api
+    except ImportError:
+        fetch_via_source_api = None  # type: ignore[assignment]
+    if fetch_via_source_api is not None:
+        for url in _listing_urls(item):
+            if UNREACHABLE_URL_RE.search(url or ""):
+                continue
+            try:
+                api_text = (fetch_via_source_api(url) or "").strip()
+            except Exception:
+                api_text = ""
+            if api_text and looks_like_block_or_challenge_text(api_text):
+                continue
+            if api_text and not looks_truncated_jd(api_text):
+                return api_text
+            if api_text and (not best or len(api_text) > len(best)):
+                best = api_text
+
     for url in _listing_urls(item):
         if UNREACHABLE_URL_RE.search(url or ""):
             continue

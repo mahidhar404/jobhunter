@@ -249,8 +249,8 @@ def test_completion_parallel_runs_backfill_and_resolve_when_opted_in() -> None:
         assert final["backfill_jd"] and final["resolve"] and final["tag"] and final["prune"]
 
 
-def test_completion_parallel_resolve_error_not_marked_done() -> None:
-    """Resolve hard-fail must not mark resolve done (prune would race)."""
+def test_completion_parallel_resolve_error_is_best_effort() -> None:
+    """Resolve error after scrape+merge must not leave Discover incomplete."""
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
         _reset(ck)
@@ -286,11 +286,12 @@ def test_completion_parallel_resolve_error_not_marked_done() -> None:
                                 today=today,
                                 merges_ok=1,
                             )
-        assert ok is False
+        assert ok is True
         final = srv._checkpoint_completion()
-        assert final["resolve"] is False
-        tag.assert_not_called()
-        prune.assert_not_called()
+        assert final["resolve"] is True
+        assert final["backfill_jd"] is True
+        tag.assert_called_once()
+        prune.assert_called_once()
 
 
 def test_completion_serial_flag_orders_phases() -> None:
@@ -337,8 +338,8 @@ def test_completion_serial_flag_orders_phases() -> None:
         assert events == ["backfill", "resolve"]
 
 
-def test_partial_backfill_continues_tag_prune_leaves_phase_open() -> None:
-    """Incomplete JD backfill must not claim done, but tag/prune still run."""
+def test_partial_backfill_still_marks_done_and_continues() -> None:
+    """JD backfill timeout/soft-fail must not leave Discover incomplete."""
     with tempfile.TemporaryDirectory() as td:
         ck = Path(td) / "discovery_checkpoint.json"
         _reset(ck)
@@ -368,12 +369,12 @@ def test_partial_backfill_continues_tag_prune_leaves_phase_open() -> None:
                                 today=today,
                                 merges_ok=1,
                             )
-        assert not ok
+        assert ok is True
         resolve.assert_not_called()
         tag.assert_called_once()
         prune.assert_called_once()
         final = srv._checkpoint_completion()
-        assert final["backfill_jd"] is False
+        assert final["backfill_jd"] is True
         assert final["resolve"] and final["tag"] and final["prune"]
 
 
@@ -575,9 +576,9 @@ if __name__ == "__main__":
     test_serial_opt_out_returns_no_catchup_paths()
     test_completion_skips_resolve_by_default()
     test_completion_parallel_runs_backfill_and_resolve_when_opted_in()
-    test_completion_parallel_resolve_error_not_marked_done()
+    test_completion_parallel_resolve_error_is_best_effort()
     test_completion_serial_flag_orders_phases()
-    test_partial_backfill_continues_tag_prune_leaves_phase_open()
+    test_partial_backfill_still_marks_done_and_continues()
     test_dedup_jobs_timeout_exceeds_legacy_120()
     test_write_discovered_default_workers()
     print("ok: discovery parallel speedups tests passed")

@@ -152,19 +152,24 @@ def _adzuna_details_url(url: str) -> str | None:
 
 
 def jd_fetch_urls(*urls: str) -> list[str]:
-    """Posting URL first, then the original (apply) URL."""
+    """Posting URL first, then the original (apply) URL.
+
+    Adzuna ``/land/ad/{id}`` is a click-tracker shell. Historically
+    ``/details/{id}`` held the JD, but that path is often 404 now — try the
+    land/posting URL first and only fall back to details afterward.
+    """
     out: list[str] = []
     for url in urls:
         if not (url or "").strip():
             continue
         raw = url.strip()
         candidates: list[str] = []
-        details = _adzuna_details_url(raw)
-        if details:
-            candidates.append(details)
         for candidate in (posting_url(raw), raw):
             if candidate and candidate not in candidates:
                 candidates.append(candidate)
+        details = _adzuna_details_url(raw)
+        if details and details not in candidates:
+            candidates.append(details)
         for candidate in candidates:
             if candidate not in out:
                 out.append(candidate)
@@ -194,10 +199,17 @@ def fetch_html(url: str) -> str | None:
                 pass  # fall through to urllib
     except ImportError:
         pass
-    req = Request(url, headers={"User-Agent": USER_AGENT})
+    req = Request(url, headers={
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Encoding": "gzip, deflate",
+    })
     try:
         with urlopen(req, timeout=20) as resp:
-            return resp.read().decode("utf-8", errors="replace")
+            from http_decode import decode_http_body
+
+            raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
+            return raw.decode("utf-8", errors="replace")
     except (URLError, HTTPError):
         return None
 

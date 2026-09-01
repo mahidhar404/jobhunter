@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """One-shot (re-runnable) backfill for jobs missing or truncated JDs.
 
-Walks jobs.json for entries with empty or intro-only descriptions
-(short text, no requirements/responsibilities headings), fetches JD
-text via source-specific public APIs (SmartRecruiters / Rippling /
-Lever / Breezy) or ``extract_job_posting.extract`` as HTML fallback,
-then writes:
+Walks the jobs store (``data/jobs.db`` when populated, else jobs.json) for
+entries with empty or intro-only descriptions (short text, no
+requirements/responsibilities headings), fetches JD text via source-specific
+public APIs (SmartRecruiters / Rippling / Lever / Breezy) or
+``extract_job_posting.extract`` as HTML fallback, then writes:
 
   * resumes/<id>/jd_full.txt
-  * jobs.json job_description preview (≤500 chars, same trim as
-    write_discovered_jobs.py)
+  * job_description preview (≤500 chars, same trim as write_discovered_jobs.py)
   * recomputed min_yoe / min_yoe_fallback / work_mode / work_mode_fallback
   * clearance / us_person / salary stamps; prune+tombstone if newly
     disqualifying (discovered only)
@@ -20,6 +19,7 @@ never uses applicant PII. Throttles between requests.
 
 Usage:
   .venv/bin/python scripts/backfill_missing_jds.py [--dry-run] [--limit N]
+  .venv/bin/python scripts/backfill_missing_jds.py --source adzuna --force
   .venv/bin/python scripts/backfill_missing_jds.py --stamp-marker
 
 Marker: logs/missing_jd_backfill_v1.done (skip auto-run once stamped).
@@ -46,7 +46,7 @@ DELAY_AFTER_EXTRACT_S = 1.5  # extract may launch headless Chromium
 MIN_USEFUL_CHARS = 80
 
 sys.path.insert(0, str(ROOT / "scripts"))
-from jobs_lock import locked_jobs_for_write  # noqa: E402
+from jobs_lock import locked_jobs_for_read, locked_jobs_for_write  # noqa: E402
 from write_discovered_jobs import (  # noqa: E402
     looks_truncated_jd,
     trim_description,
@@ -382,21 +382,33 @@ def _zohorecruit_description_from_html(html: str) -> str:
     return ""
 
 
+def _url_hard_skip_reason(url: str) -> str | None:
+    """Return workday|icims|linkedin when *url* alone is unfetchable for JD."""
+    u = url or ""
+    if re.search(r"myworkdayjobs\.com|myworkdaysite\.com", u, re.I):
+        return "workday"
+    if re.search(r"\.icims\.com|icims\.com/", u, re.I):
+        return "icims"
+    if re.search(r"linkedin\.com", u, re.I):
+        return "linkedin"
+    return None
+
+
 def skip_reason(job: dict) -> str | None:
-    """Hard-skip hosts we must not fetch (Akamai/CAPTCHA) or URL-less recovered stubs."""
+    """Hard-skip when there is no fetchable JD URL.
+
+    LinkedIn / Workday / iCIMS on *alternate_urls* alone must not skip a job
+    whose apply_url is a normal ATS or company careers page.
+    """
     urls = candidate_urls(job)
     if (job.get("source") or "").lower() == "recovered" and not urls:
         return "recovered-no-url"
     if not urls:
         return "no-url"
-    blob = " ".join(urls)
-    if re.search(r"myworkdayjobs\.com|myworkdaysite\.com", blob, re.I):
-        return "workday"
-    if re.search(r"\.icims\.com|icims\.com/", blob, re.I):
-        return "icims"
-    if re.search(r"linkedin\.com", blob, re.I):
-        return "linkedin"
-    return None
+    usable = [u for u in urls if not _url_hard_skip_reason(u)]
+    if usable:
+        return None
+    return _url_hard_skip_reason(urls[0]) or "no-url"
 
 
 def _reject_block_text(text: str) -> str | None:
@@ -496,7 +508,25 @@ def fetch_description_for_job(
                 return None
         return None
 
+    def _urls_are_adzuna_shells(cands: list[str]) -> bool:
+        """True when every candidate is an Adzuna land/details tracker.
+
+        Those shells do not expose a full JD over HTTP; Appcast click-through
+        is bot-blocked. Playwright rarely upgrades past the API snippet — skip
+        the expensive browser pass and leave Resolve ATS + ATS API backfill.
+        """
+        if not cands:
+            return False
+        for u in cands:
+            host = (u or "").lower()
+            if "adzuna.com" not in host and "adzuna.in" not in host:
+                return False
+        return True
+
     for allow_pw in (False, True):
+        if allow_pw and _urls_are_adzuna_shells(urls):
+            log("  skip playwright on Adzuna shell URLs (use Resolve ATS for full JD)")
+            break
         got = _pass(allow_playwright=allow_pw)
         if got:
             return got
@@ -761,6 +791,13 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--limit", type=int, default=0, help="Max jobs to attempt (0=all)")
     parser.add_argument(
+        "--source",
+        action="append",
+        default=[],
+        help="Only jobs whose source matches (repeatable; substring, case-insensitive). "
+        "Example: --source adzuna",
+    )
+    parser.add_argument(
         "--stamp-marker",
         action="store_true",
         help="Only write the done marker (used after a successful full run)",
@@ -771,6 +808,8 @@ def main() -> int:
         help="Run even if marker exists",
     )
     args = parser.parse_args()
+
+    source_filters = [s.strip().lower() for s in (args.source or []) if s and s.strip()]
 
     if args.stamp_marker:
         stamp_marker()
@@ -816,14 +855,17 @@ def main() -> int:
                 log(f"pruned after JD sync: {len(to_block)}")
         to_block = []
 
-    data = json.loads(JOBS_FILE.read_text()) if JOBS_FILE.exists() else {"jobs": []}
+    with locked_jobs_for_read() as data:
+        jobs_snapshot = list(data.get("jobs") or [])
     before_by_source: Counter[str] = Counter()
     skipped_by_reason: Counter[str] = Counter()
     targets: list[dict] = []
-    for job in data.get("jobs") or []:
+    for job in jobs_snapshot:
+        src = job.get("source") or "unknown"
+        if source_filters and not any(f in src.lower() for f in source_filters):
+            continue
         if not needs_jd(job):
             continue
-        src = job.get("source") or "unknown"
         before_by_source[src] += 1
         snap = {
             "id": job["id"],
@@ -958,10 +1000,14 @@ def main() -> int:
             log(f"stamped jd_fetch blocked/challenge: {len(blocked_stamps)}")
 
     remaining_by_source: Counter[str] = Counter()
-    data = json.loads(JOBS_FILE.read_text()) if JOBS_FILE.exists() else {"jobs": []}
-    for job in data.get("jobs") or []:
-        if needs_jd(job):
-            remaining_by_source[job.get("source") or "unknown"] += 1
+    with locked_jobs_for_read() as data:
+        for job in data.get("jobs") or []:
+            if source_filters and not any(
+                f in (job.get("source") or "").lower() for f in source_filters
+            ):
+                continue
+            if needs_jd(job):
+                remaining_by_source[job.get("source") or "unknown"] += 1
 
     summary = {
         "before_total": before_total,
@@ -1001,7 +1047,11 @@ def main() -> int:
         stamp_marker()
         log(f"marker: {MARKER}")
 
-    return 0 if summary["failed"] == 0 or summary["filled"] > 0 else 1
+    # Always exit 0 when the batch ran to completion. Soft-fail fetches
+    # (failed>0 with filled=0) are normal for closed/blocked URLs — Discover
+    # completion must not treat them as a hard pipeline halt (that forced
+    # repeated Discover clicks to "continue" forever).
+    return 0
 
 
 if __name__ == "__main__":

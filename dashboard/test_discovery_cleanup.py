@@ -236,8 +236,7 @@ def test_startup_recovery_skipped_when_auto_disabled() -> None:
             pipeline_calls.append(kwargs)
             return True
 
-        with mock.patch.dict(os.environ, {}, clear=True):
-            os.environ.pop("JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE", None)
+        with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_AUTO_RESUME": "0"}, clear=False):
             with mock.patch.object(srv.time, "sleep", lambda _s: None):
                 with mock.patch.object(
                     srv, "_run_discovery_completion_pipeline", side_effect=fake_pipeline,

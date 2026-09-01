@@ -96,19 +96,38 @@ def _parse_date(raw: str | None) -> str | None:
     if not raw or not isinstance(raw, str):
         return None
     m = re.match(r"(\d{4}-\d{2}-\d{2})", raw)
-    return m.group(1) if m else None
+    if m:
+        return m.group(1)
+    # RFC822 e.g. "Mon, 01 Sep 2026 12:00:00 GMT"
+    from email.utils import parsedate_to_datetime
+
+    try:
+        dt = parsedate_to_datetime(raw.strip())
+        return dt.date().isoformat()
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def fetch_rss(url: str) -> ET.Element | None:
     req = Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; job-hunter-agent/1.0)",
         "Accept": "application/rss+xml, application/xml, text/xml, */*",
+        "Accept-Encoding": "gzip, deflate",
     })
     try:
         with urlopen(req, timeout=25) as resp:
-            return ET.fromstring(resp.read())
+            from http_decode import decode_http_body
+
+            raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
+            return ET.fromstring(raw)
     except Exception as exc:
         log(f"warn: RSS fetch failed for {url}: {exc}", err=True)
+        try:
+            from poll_log import log_fetch_error
+
+            log_fetch_error(url, exc, url_class="feed_listing", source_id="rss_feeds")
+        except Exception:
+            pass
         return None
 
 

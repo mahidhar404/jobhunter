@@ -1332,6 +1332,54 @@ def merge_resolved_apply(job: dict, ats_url: str) -> dict:
     return job
 
 
+def maybe_upgrade_jd_from_ats_url(job: dict, ats_url: str) -> bool:
+    """If stored JD looks truncated, try ATS APIs for a fuller description.
+
+    Used after a high-confidence apply-URL resolve so Adzuna/Indeed snippets
+    (~500 chars) get replaced without waiting for a separate backfill pass.
+    Soft-fails: never raises; never stores block/challenge text.
+    """
+    url = (ats_url or "").strip()
+    if not url or not isinstance(job, dict):
+        return False
+    try:
+        from jd_quality import looks_truncated_jd
+        from backfill_missing_jds import (
+            apply_jd_fields,
+            fetch_via_source_api,
+            is_upgrade,
+            stored_jd_text,
+        )
+        from block_page import looks_like_block_or_challenge_text
+    except ImportError:
+        return False
+    old = stored_jd_text(job)
+    if old and not looks_truncated_jd(old):
+        return False
+    try:
+        text = (fetch_via_source_api(url) or "").strip()
+    except Exception:
+        return False
+    if not text or looks_like_block_or_challenge_text(text):
+        return False
+    if not is_upgrade(old, text):
+        return False
+    job_id = str(job.get("id") or "").strip()
+    if job_id:
+        try:
+            from write_discovered_jobs import write_full_description
+
+            write_full_description(job_id, text)
+        except Exception:
+            pass
+    apply_jd_fields(job, text)
+    job.pop("jd_fetch_status", None)
+    job.pop("jd_fetch_reason", None)
+    job.pop("jd_fetch_message", None)
+    job.pop("jd_fetch_at", None)
+    return True
+
+
 def apply_scored_resolution(job: dict, scored: dict) -> dict:
     """High → overwrite apply_url. Medium → record candidate only. Low → no-op on URL.
 
@@ -1365,6 +1413,9 @@ def apply_scored_resolution(job: dict, scored: dict) -> dict:
         if before and not after:
             job["apply_url"] = before
         job.pop("apply_url_manual", None)
+        # Upgrade truncated aggregator snippets once we have a real ATS URL.
+        if after and after != before:
+            maybe_upgrade_jd_from_ats_url(job, after)
     new_res = {
         "confidence": conf,
         "url": url or None,

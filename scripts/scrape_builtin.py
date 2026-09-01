@@ -114,8 +114,10 @@ DEFAULT_MAX_PAGES_PER_TERM = 15
 # ~230-result set (vs. an unbounded one before) - narrowing the pool
 # rather than just paging deeper into it. DEFAULT_MAX_PAGES_PER_TERM is a
 # hard safety ceiling; collect_job_urls() also early-stops a term after
-# CONSECUTIVE_EMPTY_PAGES_STOP consecutive pages that yield no new job
-# URLs (zero listings, or only URLs already seen this run).
+# an empty page (zero listings) or CONSECUTIVE_EMPTY_PAGES_STOP consecutive
+# pages that add no new job URLs (duplicates already seen this run).
+# Do not stop on a partial page — Built In last pages can have fewer than 25
+# listings and still contain new URLs.
 # Built In "New Jobs" UI options only (postedDateFilterOptions filterValue):
 # Past 24 hours=1, Past 3 days=3, Past week=7, Past month=30. No 14-day option.
 SUPPORTED_DAYS_SINCE_UPDATED = tuple(range(1, 11))
@@ -126,8 +128,9 @@ DAYS_SINCE_UPDATED = DEFAULT_DAYS_SINCE_UPDATED  # CLI/dashboard can override
 # non-US — never set that. US Remote stays on the national board (do not force
 # /jobs/remote/ which drops on-site US roles).
 SEARCH_COUNTRY = "USA"
-# Stop paging a search term after this many consecutive pages with no new URLs.
-CONSECUTIVE_EMPTY_PAGES_STOP = 3
+# Stop paging a search term after this many consecutive pages with no new URLs
+# (all duplicates). A truly empty page (zero listings) stops immediately.
+CONSECUTIVE_EMPTY_PAGES_STOP = 2
 # experiencesFilterOptions aliases, excluding "internship" (not a fit for
 # this project's roles) and "expert-leader" (Expert/Leader, 9+ years -
 # explicitly excluded, matching the project's existing seniority-exclusion
@@ -289,10 +292,17 @@ def _fetch_html_http(url: str) -> tuple[str | None, bool]:
 
     saw_429 = False
     for attempt in range(MAX_429_RETRIES + 1):
-        req = Request(url, headers={"User-Agent": USER_AGENT})
+        req = Request(url, headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml",
+            "Accept-Encoding": "gzip, deflate",
+        })
         try:
             with urlopen(req, timeout=20) as resp:
-                html = resp.read().decode("utf-8", errors="replace")
+                from http_decode import decode_http_body
+
+                raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
+                html = raw.decode("utf-8", errors="replace")
                 _note_fetch_success()
                 return html, False
         except HTTPError as exc:
@@ -499,8 +509,9 @@ def collect_job_urls(
     URL wins the attribution, matching scout.py's dedup-by-url approach.
 
     Pages up to max_pages_per_term (hard ceiling). For each term, stops early
-    after CONSECUTIVE_EMPTY_PAGES_STOP consecutive pages that add no new job
-    URLs (empty page or only duplicates already seen this run). Fetch failure
+    on a page with zero job listings, or after CONSECUTIVE_EMPTY_PAGES_STOP
+    consecutive pages that add no new job URLs (only duplicates already seen
+    this run). A partial page of new URLs is not a stop signal. Fetch failure
     counts toward consecutive_empty (retry next page) instead of aborting the
     whole term."""
     days = normalize_days_since_updated(days_since_updated)
@@ -510,6 +521,21 @@ def collect_job_urls(
         consecutive_empty = 0
         for page in range(1, max_pages_per_term + 1):
             search_url = build_search_url(term, page, days_since_updated=days)
+            try:
+                from poll_log import emit_metrics
+
+                emit_metrics({
+                    "type": "request",
+                    "url_class": "aggregator_list",
+                    "source_id": "builtin",
+                    "platform": "builtin",
+                    "term": term,
+                    "page": page,
+                    "robots_allowed": False,
+                    "url_redacted": search_url.split("?")[0] + "?…",
+                })
+            except Exception:
+                pass
             html = fetch_html(search_url)
             if not html:
                 consecutive_empty += 1
@@ -532,6 +558,9 @@ def collect_job_urls(
                     urls[full] = term
                     new += 1
             log(f"  {term!r} page {page}: {len(found)} listed, {new} new")
+            if not found:
+                log(f"  {term!r}: early-stop on empty page {page}")
+                break
             if new == 0:
                 consecutive_empty += 1
                 if consecutive_empty >= CONSECUTIVE_EMPTY_PAGES_STOP:
@@ -575,6 +604,10 @@ def main() -> None:
         "--skip-urls", default=None,
         help="JSON array of URL keys to skip (jobs.json / blocked / prior listing)",
     )
+    parser.add_argument(
+        "--terms", nargs="+", default=None,
+        help="Search term subset (continuous poll uses K=6)",
+    )
     args = parser.parse_args()
     days_since_updated = normalize_days_since_updated(args.days_since_updated)
 
@@ -599,9 +632,12 @@ def main() -> None:
         f"(daysSinceUpdated={days_since_updated}, country={SEARCH_COUNTRY})..."
     )
     url_to_term = collect_job_urls(
-        args.max_pages_per_term, days_since_updated=days_since_updated
+        args.max_pages_per_term,
+        days_since_updated=days_since_updated,
+        terms=args.terms,
     )
-    log(f"found {len(url_to_term)} unique job URLs across {len(SEARCH_TERMS)} search terms")
+    term_count = len(args.terms) if args.terms else len(SEARCH_TERMS)
+    log(f"found {len(url_to_term)} unique job URLs across {term_count} search terms")
 
     skipped_unusable = 0  # Easy Apply, or no real apply link - a genuine "don't want this one"
     fetch_failed = 0  # 404/malformed/exhausted 429 retries - not the same thing, don't conflate in the log

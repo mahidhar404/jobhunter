@@ -45,6 +45,13 @@ const ctx = vm.createContext({
   companyApplyCountBadgeHtml: () => "",
   sourceChipsHtml: () => "",
   isJobSeen: () => false,
+  jobListDateLines: () => ({ posted: "", pulled: "" }),
+  jobPulledDisplayParts: () => ({ abs: "", rel: "", relSuffix: " ago" }),
+  jobPostedDisplayParts: () => ({ abs: "", rel: "", relSuffix: "" }),
+  escapeAttr: (s) => String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;"),
   escapeHtml: (s) => String(s == null ? "" : s)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -68,6 +75,7 @@ vm.runInContext(
     extractFunction("deletedReasonLabel"),
     extractFunction("formatDeletedReasons"),
     extractFunction("pushUniqueListTag"),
+    extractFunction("jobDatesTrailingHtml"),
     extractFunction("renderJobRow"),
   ].join("\n"),
   ctx,

@@ -401,15 +401,16 @@ restores siblings (same company+title already on ATS) and existing good apply_ur
 without search. Prefer `--limit 5..10` smokes — never unbounded `--limit 0` drains
 while debugging. **Reliable-only:** `--reresolve-deleted --reliable-only --write`
 (sibling + board; ignores search checkpoint; no CSE/HTML).
-**Auto recovery (2026-08-24, updated):** post-Discover completion still runs
+**Auto recovery (2026-08-24, updated 2026-09-01):** post-Discover completion still runs
 automatically when a scrape finishes (merge → dedup_jobs → missing-JD backfill →
-apply resolve → tag sweep → rule-based prune). **Startup recovery** and
-**periodic maintenance** are **off by default** — use the Discover popover
-**Cleanup** button to run the same idempotent pipeline on demand. Power users:
-`JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE=1` re-enables startup auto-resume +
-completion and the periodic loop (`JOBHUNTER_DISCOVERY_MAINTENANCE_INTERVAL_SEC`,
-default 1800; set `0` to disable interval while keeping startup). Checkpoint
-clears only when scrape **and** all completion phases finish. Headless (dashboard
+apply resolve → tag sweep → rule-based prune). **Startup auto-resume** of an
+incomplete / completing checkpoint is **on by default** (`JOBHUNTER_DISCOVERY_AUTO_RESUME=0`
+to disable). **Periodic maintenance** remains **off by default** —
+`JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE=1` enables the interval loop
+(`JOBHUNTER_DISCOVERY_MAINTENANCE_INTERVAL_SEC`, default 1800; set `0` to disable
+interval while keeping maintenance flag). Use Discover popover **Cleanup** for
+on-demand completion. Checkpoint clears only when scrape **and** all completion
+phases finish. Headless (dashboard
 closed): `.venv/bin/python3 scripts/discovery_complete.py --quiet` — optional cron:
 `*/30 * * * * cd /path/to/job-hunter && .venv/bin/python3 scripts/discovery_complete.py --quiet`.
 Headless with scrape resume:
@@ -591,13 +592,15 @@ auto-maintenance stays off unless explicitly enabled.
 
 Dashboard **Discover** continues from `logs/discovery_checkpoint.json` by default
 (completed sources skipped; **Fresh run** in the popover clears the checkpoint).
-**Reopen dashboard:** incomplete same-day checkpoint auto-resumes in the background
-(scrape or completion-only — status bar shows *Resuming…* / *Completing…*; if the
-prior run stopped mid-write, *Resuming after interrupted write…* with
-`last_interruption` in `/api/status`). During completion-only recovery, Discover
-popover sources show **merged** / **done** (not pending). `write_discovered_jobs`
-ingest uses phase **Writing jobs…** (`write`); tag/prune are separate completion
-steps. `started_at` in status falls back to checkpoint `run_id` when missing.
+**Reopen dashboard:** incomplete / completing checkpoints **auto-resume** in the
+background by default (scrape or completion-only — status bar shows *Resuming…* /
+*Completing…*; if the prior run stopped mid-write, *Resuming after interrupted
+write…* with `last_interruption` in `/api/status`). Opt out with
+`JOBHUNTER_DISCOVERY_AUTO_RESUME=0` (then click Discover to continue). During
+completion-only recovery, Discover popover sources show **merged** / **done**
+(not pending). `write_discovered_jobs` ingest uses phase **Writing jobs…** (`write`);
+tag/prune are separate completion steps. `started_at` in status falls back to
+checkpoint `run_id` when missing.
 Checkpoint v2 tracks completion phases (`merge`, `dedup_jobs`, `backfill_jd`,
 `resolve`, `tag`, `prune`); cleared only when all are done.
 Last outcome (`success`/`failed`/`interrupted`/`partial`) lives in
@@ -669,16 +672,48 @@ the adaptive window. Persisted as `last_successful_discover_at` in
 Scout `--hours-old` = days×24. Built In `--days-since-updated` is any int 1–10.
 Adzuna `--max-days` when keys exist.
 
+**Adzuna JD quality:** the official search API returns a **~500-char truncated
+`description`** (ellipsis). There is **no fuller detail API**; `/land/ad/{id}`
+is a click-tracker (often Appcast, 403 to bots) and `/details/{id}` is often
+404. Scrapes store the cleaned API snippet + `adzuna_id`. Full JDs require
+**Resolve ATS** (or an already-resolved Greenhouse/Ashby/Lever/… apply URL)
+then `backfill_missing_jds.py --source adzuna --force` (or the Discover
+backfill drip). Re-fetching Adzuna search does not lengthen the snippet.
+
 US feed scrapers (PRE_ATS phase, like scout): `scrape_remoteok.py` (untagged
 feed + `?tag=` union for ai/python/data/devops/ml), `scrape_remotive.py`
-(category feeds: software-development/data/AI/devops/…, no limit),
+(**one untagged GET** — category feeds are byte-identical; coverage-neutral),
 `scrape_jobicy.py` (`count=100` API max, industry union; no pagination),
 `scrape_rss_feeds.py` (WWR programming+devops+backend, split Authentic Jobs
 keyword feeds, Jobspresso). **None of those APIs expose a days/max_days
 param** — they dump the current public feed; we do not drop older items
 client-side. All still title-filter via `RELEVANT_KEYWORDS`.
 Adzuna US (`scrape_adzuna.py --country us`): 50 results/page × 3 pages/term;
-**0 listings without API keys** (never invent keys).
+**0 listings without API keys** (never invent keys). Discover keeps the full
+US term list (K=11–14); do not apply continuous-poll K=10.
+
+**HTTP (Discover):** listing and detail fetches send `Accept-Encoding: gzip, deflate`
+and decompress (`scripts/http_decode.py`). Discover **never** sets
+`JOBHUNTER_LISTING_CONDITIONAL=1` and **never** sends `If-None-Match` (B1:
+same listing URLs are used by JD extractors / `probe_slug`). Dashboard
+`_apply_dashboard_env_defaults` forces `JOBHUNTER_LISTING_CONDITIONAL=0` and
+`JOBHUNTER_FINGERPRINT_GATE=0`. Fingerprints are post-ingest only; Discover
+does not skip boards on fingerprint match.
+
+**HOT ATS (daily Discover default):** `JOBHUNTER_ATS_FETCH_MODE=hot` (allowlist
+∪ newly extracted slugs, `--no-guess`). COLD/full is a separate nightly or
+explicit Full toggle — do not skip `extract_slugs` on Discover.
+
+**Built In pagination:** stop on an empty page (zero listings) or 2 consecutive
+pages with no new URLs. Do **not** stop on a partial page. Keep all 12 terms
+and adaptive 7–10d. Search URL is robots-disallowed; Discover keeps it
+(`robots_allowed=false` in poll_metrics). Do not switch to category-only.
+
+**Expresskaam:** paginate all `totalPages`; never all-known early-stop.
+Discover `--days` is adaptive 7–10 (not days=1).
+
+`listings/poll/` is outside Discover glob (`scan_orphan_listings` /
+`extract_slugs` skip `poll/`). Poll listings never merge into Discover.
 
 **Expresskaam** (`scrape_expresskaam.py`, PRE_ATS with scout/builtin/feeds):
 public JSON API at `api.expresskaam.com`. Default filters: **USA**
@@ -703,6 +738,61 @@ Registry: `ats_companies.json` (self-expands from listing URLs + slug guesses).
 **Still excluded:** Workday/iCIMS (Akamai/CAPTCHA), Jobvite/Gem/Dover/Comeet
 (no reliable free board JSON), Zip/Glassdoor (aggregators), Taleo/SuccessFactors/Avature.
 Self-test: `python3 scripts/test_scrape_ats_platforms.py` (fixtures + optional `--live`).
+
+### Continuous poll (adaptive, opt-in)
+
+Long-lived adaptive poller — **default OFF**. Manual **Discover** stays the
+full catch-up path (full term lists, 7–10d lookback). Never CAPTCHA /
+never-submit; does not touch fastfill.
+
+| Piece | Path |
+|-------|------|
+| Runner | `scripts/continuous_poll.py` |
+| Supervised | `scripts/run_continuous_poll_supervised.sh` (singleton via Python `fcntl` lock — no `flock` CLI; HOT, conditional GET) |
+| State v2 | `logs/continuous_poll_state.json` (`sources` + `units`, adaptive intervals) |
+| Metrics | `logs/poll_metrics.jsonl` (rotate 10 MB × 5) |
+| Quota | `logs/poll_quota.jsonl` (Adzuna per-HTTP) |
+| HTTP cache | `data/http_cache.db` (validators + fingerprints, WAL) |
+| Poll listings | `listings/poll/` (outside Discover glob) |
+| Skip-URLs | `logs/continuous_poll_skip_urls.json` (rebuild 15 min or jobs.db mtime) |
+| Analyze | `scripts/poll_analyze/*.py` (recommend only; run after 24h) |
+| Plan | `skyvern_runtime/exp_plan_validation_20260901/FINAL_PLAN.md` |
+
+**Enable:**
+
+```bash
+.venv/bin/python3 scripts/continuous_poll.py --status
+JOBHUNTER_CONTINUOUS_POLL=1 .venv/bin/python3 scripts/continuous_poll.py --once
+.venv/bin/python3 scripts/continuous_poll.py --dry-run --once
+./scripts/run_continuous_poll_supervised.sh
+```
+
+**Env (supervised script sets HOT + conditional GET):**
+
+| Var | Default | Meaning |
+|-----|---------|---------|
+| `JOBHUNTER_CONTINUOUS_POLL` | `0` | Master switch |
+| `JOBHUNTER_CONTINUOUS_POLL_SCOUT` | `0` | Indeed/LinkedIn (leave off) |
+| `JOBHUNTER_ATS_FETCH_MODE` | `hot` (supervised) | HOT allowlist boards only |
+| `JOBHUNTER_LISTING_CONDITIONAL` | `1` (supervised) | gzip + conditional GET on listings |
+| `JOBHUNTER_FINGERPRINT_GATE` | `0` | Record fingerprints; gate off until logs justify |
+| `JOBHUNTER_CONTINUOUS_POLL_MERGE` | `1` | dedup → write_discovered_jobs |
+
+Yields while Discover checkpoint status is `running`, `completing`, or
+`incomplete`. ATS poll uses `--slug-file` batches (no `extract_slugs`).
+Built In continuous: K=6 terms, days=1, ≤2 pages, **45 min** start interval.
+Adzuna: 1 term/tick round-robin, K=10 set, ~45/day budget.
+
+**After 24h — optimize from logs:**
+
+```bash
+python3 scripts/poll_analyze/daily_summary.py
+python3 scripts/poll_analyze/304_rate_by_platform.py
+python3 scripts/poll_analyze/false_negative_audit.py
+python3 scripts/poll_analyze/tier_floor_recommend.py
+```
+
+Tests: `.venv/bin/python3 -m unittest scripts.test_continuous_poll scripts.test_poll_log`
 
 ### Discovery — India region (opt-in)
 
@@ -979,13 +1069,22 @@ timeout/error signals (`ReadTimeout`, `soft-fail:` log line, non-zero exit)
 marks the source **`failed`** (not `completed`) so Discover resume re-runs it.
 **Partial listings** with the same soft-fail signals also mark **`failed`**
 (incomplete scrape — resume re-runs instead of treating the source as done).
-Clean empty (e.g. RemoteOK all-known, no soft-fail) stays **`completed`**.
+**Exception:** failed + already **merged** listing is not re-scraped on resume
+(completion can finish). Clean empty (e.g. RemoteOK all-known, no soft-fail)
+stays **`completed`**.
+
+JD backfill batches always exit **0** when the batch finishes; soft fetch
+failures must not halt Discover completion (previously exit-1 with
+`filled=0 failed>0` forced repeated Discover clicks).
 
 ### Discovery merge / LinkedIn resolve / startup completion (2026-08-24)
 
-- **Startup recovery:** dashboard `main()` starts `discovery-startup-recovery` thread.
-  Leftover scrape → auto-resume Discover; scrape done → completion pipeline only;
-  unmerged `listings/` JSON → merge then complete. Idempotent — safe across reopens.
+- **Startup recovery:** dashboard `main()` starts `discovery-startup-recovery`
+  when `JOBHUNTER_DISCOVERY_AUTO_RESUME` is on (default). Leftover scrape →
+  auto-resume Discover; scrape done → completion pipeline only; unmerged
+  `listings/` JSON → merge then complete. Idempotent — safe across reopens.
+  Quit/SIGTERM marks checkpoint `incomplete`/`completing` (never stuck
+  forever-`running`).
 - **Merge incomplete ≠ success:** if nonempty listing files never ingested
   (`write_discovered_jobs` failed or qualified never written), Discover finishes
   **failed/partial**, keeps `logs/discovery_checkpoint.json`, and does **not**

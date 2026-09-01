@@ -66,8 +66,10 @@ def api_query_url(*, industry: str | None = None) -> str:
     return f"{API_URL}?{urlencode(params)}"
 
 
-def query_urls() -> list[str]:
-    """Latest 100 (any industry) plus targeted industry feeds, then union."""
+def query_urls(*, poll_mode: bool = False) -> list[str]:
+    if poll_mode:
+        from poll_units import JOBICY_CONTINUOUS_INDUSTRIES
+        return [api_query_url(industry=ind) for ind in JOBICY_CONTINUOUS_INDUSTRIES]
     return [api_query_url()] + [api_query_url(industry=ind) for ind in INDUSTRIES]
 
 
@@ -128,9 +130,9 @@ def _rows_from_payload(data, *, log_notice: bool = False) -> list:
     return rows if isinstance(rows, list) else []
 
 
-def scrape(*, skip_keys: set[str] | None = None) -> list[dict]:
+def scrape(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> list[dict]:
     raw: list = []
-    for i, (_url, data) in enumerate(fetch_json_many(query_urls())):
+    for i, (_url, data) in enumerate(fetch_json_many(query_urls(poll_mode=poll_mode))):
         raw.extend(_rows_from_payload(data, log_notice=(i == 0)))
     jobs = dedup_by_url(normalize_jobs(raw, skip_keys=skip_keys))
     log(f"  got {len(jobs)} relevant results from {SITE}/api")
@@ -144,6 +146,10 @@ def main() -> None:
         "--skip-urls", default=None,
         help="JSON array of URL keys to drop (jobs.json / blocked / prior listing)",
     )
+    parser.add_argument(
+        "--poll-mode", action="store_true",
+        help="Continuous poll: 3 industries only",
+    )
     args = parser.parse_args()
 
     out_path = (
@@ -154,7 +160,7 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(skip_keys=skip_keys)
+    listings = scrape(skip_keys=skip_keys, poll_mode=args.poll_mode)
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

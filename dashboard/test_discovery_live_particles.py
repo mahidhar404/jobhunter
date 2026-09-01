@@ -48,6 +48,12 @@ def test_live_particle_hooks_present() -> None:
     assert "ResizeObserver" in src
     assert "remeasureEdges" in src
     assert "preserveAspectRatio" in src
+    # Layout: Fork/Finish/Open sit on the PRE_ATS+ATS pool row; Dropped is an aside above Open.
+    assert "dp-sink-main" in src
+    assert "margin-bottom: 96px" in src
+    assert 'attachPoint(anchors.prune, "right", 0.12)' in src
+    assert 'attachPoint(dropAnchor, "left", 0.72)' in src
+    assert 'attachPoint(anchors.prune, "bottom"' not in src
 
 
 def test_app_js_forces_live_while_running() -> None:

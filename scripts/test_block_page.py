@@ -91,6 +91,17 @@ class JdQualityBlockTests(unittest.TestCase):
         self.assertFalse(jq.looks_like_block_or_challenge_text(text))
         self.assertFalse(jq.looks_truncated_jd(text))
 
+    def test_adzuna_api_snippet_looks_truncated(self):
+        # Official Adzuna search descriptions are ~500 chars ending in ellipsis.
+        snippet = (
+            "Machine Learning Engineer - Hybrid. We are seeking an engineer to "
+            "build models and productionize pipelines across the platform. "
+            "You will partner with product and infra teams. "
+        )
+        snippet = (snippet * 3)[:499] + "…"
+        self.assertEqual(len(snippet), 500)
+        self.assertTrue(jq.looks_truncated_jd(snippet))
+
 
 class BackfillBlockTests(unittest.TestCase):
     def test_is_upgrade_rejects_block_page(self):

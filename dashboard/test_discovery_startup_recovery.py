@@ -128,7 +128,7 @@ def test_startup_triggers_completion_only() -> None:
                 srv._mark_completion_phase_done(phase)
             return True
 
-        with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE": "1"}):
+        with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_AUTO_RESUME": "1"}):
             with mock.patch.object(srv.time, "sleep", lambda _s: None):
                 with mock.patch.object(srv, "_run_discovery_completion_pipeline", side_effect=fake_pipeline):
                     with mock.patch.object(srv, "run_scout_scrape_then_dedup") as mock_scrape:
@@ -182,7 +182,7 @@ def test_startup_auto_resumes_scrape() -> None:
             started.append(True)
             return True
 
-        with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE": "1"}):
+        with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_AUTO_RESUME": "1"}):
             with mock.patch.object(srv.time, "sleep", lambda _s: None):
                 with mock.patch.object(srv, "_begin_discovery", side_effect=fake_begin):
                     with mock.patch.object(srv, "run_scout_scrape_then_dedup") as mock_scrape:
@@ -236,6 +236,285 @@ def test_idempotent_completion_phases() -> None:
         assert srv._discovery_run_fully_complete() is True
 
 
+def test_auto_resume_enabled_by_default() -> None:
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("JOBHUNTER_DISCOVERY_AUTO_RESUME", None)
+        assert srv._discovery_auto_resume_enabled() is True
+    with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_AUTO_RESUME": "0"}):
+        assert srv._discovery_auto_resume_enabled() is False
+
+
+def test_hydrate_completing_status_surfaces_resume() -> None:
+    """Stuck completing checkpoint must hydrate (not be ignored)."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        comp = default_completion()
+        comp["merge"] = True
+        comp["dedup_jobs"] = True
+        payload = _write_completion_checkpoint(ck, completion=comp)
+        payload["status"] = "completing"
+        ck.write_text(json.dumps(payload, indent=2))
+        srv._hydrate_discovery_resume_banner()
+        st = srv.discovery_status()
+        assert st["resume_available"] is True
+        assert st["running"] is False
+        assert ck.exists()
+        disk = json.loads(ck.read_text())
+        assert disk["status"] in ("incomplete", "completing")
+
+
+def test_persist_interrupted_on_exit_marks_running_incomplete() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        assert srv._begin_discovery({"linkedin", "indeed"})
+        assert srv.discovery_status()["running"] is True
+        srv._persist_discovery_interrupted_on_exit("test-shutdown")
+        disk = json.loads(ck.read_text())
+        assert disk["status"] == "incomplete"
+        assert any(
+            (info or {}).get("status") == "stopped"
+            for info in (disk.get("sources") or {}).values()
+            if isinstance(info, dict)
+            and (info.get("status") in ("stopped", "pending", "collecting", "failed", "completed", "merged"))
+        )
+
+
+def test_soft_backfill_exit_does_not_fail_completion() -> None:
+    """Legacy backfill exit=1 (filled=0, failed>0) must not halt Discover."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        today = srv._today_local_iso()
+        comp = default_completion()
+        for phase in ("merge", "dedup_jobs"):
+            comp = mark_phase_done(comp, phase)
+        srv._reset_checkpoint_meta(
+            date=today, merged_paths=set(), merges_ok=1, completion=comp,
+        )
+        assert srv._begin_completion_only(resumed=True)
+
+        calls = {"n": 0}
+
+        def fake_step(cmd, log_name, timeout_s, **kwargs):
+            calls["n"] += 1
+            return 1, Path(td) / log_name  # soft-fail exit
+
+        with mock.patch.object(srv, "_run_subprocess_step", side_effect=fake_step):
+            with mock.patch.object(srv, "_run_discovery_apply_resolve", return_value=None):
+                with mock.patch.object(srv, "_run_completion_tag_sweep"):
+                    with mock.patch.object(srv, "_run_completion_prune", return_value=True):
+                        ok = srv._run_discovery_completion_pipeline(today=today, merges_ok=1)
+        assert ok is True
+        assert calls["n"] == srv.COMPLETION_BACKFILL_JD_MAX_BATCHES
+        assert srv._checkpoint_completion()["backfill_jd"] is True
+
+
+def test_startup_auto_resume_off_skips() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        comp = default_completion()
+        comp["merge"] = True
+        _write_completion_checkpoint(ck, completion=comp)
+        with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_AUTO_RESUME": "0"}):
+            with mock.patch.object(srv, "_run_discovery_completion_pipeline") as pipe:
+                with mock.patch.object(srv, "run_scout_scrape_then_dedup") as scrape:
+                    srv._startup_discovery_recovery()
+                    pipe.assert_not_called()
+                    scrape.assert_not_called()
+
+
+def test_completion_resume_no_double_start() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        _write_completion_checkpoint(ck, completion=default_completion())
+        assert srv._begin_completion_only(resumed=True) is True
+        assert srv._begin_completion_only(resumed=True) is False
+        assert srv._begin_discovery({"linkedin"}) is False
+
+
+def _write_failed_merged_done_checkpoint(ck: Path, listings: Path) -> dict:
+    """Live 2026-09-01 halt shape: all phases done, recruitee failed+merged."""
+    today = srv._today_local_iso()
+    rec_listing = listings / f"{today}-ats-recruitee.json"
+    rec_listing.parent.mkdir(parents=True, exist_ok=True)
+    rec_listing.write_text('[{"job_url":"https://example.com/r1"}]\n')
+    li_listing = listings / f"{today}-linkedin.json"
+    li_listing.write_text("[]\n")
+    comp = default_completion()
+    for phase in ("merge", "dedup_jobs", "backfill_jd", "resolve", "tag", "prune"):
+        comp = mark_phase_done(comp, phase)
+    payload = {
+        "version": 2,
+        "run_id": "failed-merged-done",
+        "date": today,
+        "started_at": f"{today}T01:00:00",
+        "updated_at": f"{today}T02:00:00",
+        "status": "incomplete",
+        "enabled_sources": ["recruitee", "linkedin"],
+        "sources": {
+            "recruitee": {
+                "status": "failed",
+                "count": 416,
+                "detail": "Soft-fail (partial, 416 listing(s))",
+                "enabled": True,
+                "listing_path": str(rec_listing),
+                "merged": True,
+            },
+            "linkedin": {
+                "status": "merged",
+                "count": 0,
+                "detail": "Merged",
+                "enabled": True,
+                "listing_path": str(li_listing),
+                "merged": True,
+            },
+        },
+        "merged_paths": [str(rec_listing)],
+        "merges_ok": 1,
+        "jobs_added": 1384,
+        "completion": comp,
+        "last_interruption": {
+            "at": f"{today}T02:00:00",
+            "kind": "incomplete",
+            "detail": "Discovery incomplete — will resume on reopen",
+            "phase": "backfill_jd",
+            "exit_code": None,
+        },
+    }
+    ck.write_text(json.dumps(payload, indent=2))
+    return payload
+
+
+def test_failed_merged_does_not_block_fully_complete() -> None:
+    """Soft-fail + merged must not keep Discover incomplete after scrape+merge."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        payload = _write_failed_merged_done_checkpoint(ck, listings)
+        srv._reset_checkpoint_meta(
+            date=payload["date"],
+            merged_paths=set(payload["merged_paths"]),
+            merges_ok=1,
+            jobs_added=1384,
+            completion=payload["completion"],
+        )
+        rows = srv._sources_from_checkpoint(
+            payload,
+            {"recruitee", "linkedin"},
+            scrape_done=True,
+            date=payload["date"],
+            merged_paths=set(payload["merged_paths"]),
+        )
+        with srv._discovery_lock:
+            srv._discovery_state["sources"] = rows
+            srv._discovery_state["enabled_sources"] = ["recruitee", "linkedin"]
+        assert srv._source_row_is_complete(
+            {"status": "failed", "merged": True, "enabled": True}
+        )
+        assert srv._discovery_run_fully_complete() is True
+
+
+def test_hydrate_closes_failed_merged_all_phases_done() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        last = Path(td) / "discovery_last_run.json"
+        prev_last = srv.DISCOVERY_LAST_RUN_FILE
+        _reset(ck, listings)
+        _write_failed_merged_done_checkpoint(ck, listings)
+        srv.DISCOVERY_LAST_RUN_FILE = last
+        try:
+            with mock.patch.object(srv, "_record_successful_discover"):
+                srv._hydrate_discovery_resume_banner()
+            assert not ck.exists(), "idle completed checkpoint must be cleared"
+            st = srv.discovery_status()
+            assert st["resume_available"] is False
+            assert st["last_outcome"] == "success"
+            assert st["ok"] is True
+        finally:
+            srv.DISCOVERY_LAST_RUN_FILE = prev_last
+
+
+def test_recovery_closes_zombie_incomplete_checkpoint() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        last = Path(td) / "discovery_last_run.json"
+        prev_last = srv.DISCOVERY_LAST_RUN_FILE
+        _reset(ck, listings)
+        _write_failed_merged_done_checkpoint(ck, listings)
+        srv.DISCOVERY_LAST_RUN_FILE = last
+        try:
+            with mock.patch.object(srv, "_record_successful_discover"):
+                with mock.patch.object(srv, "_run_discovery_completion_pipeline") as pipe:
+                    ran = srv._run_completion_recovery(trigger="startup")
+            assert ran is True
+            pipe.assert_not_called()
+            assert not ck.exists()
+            st = srv.discovery_status()
+            assert st["last_outcome"] == "success"
+            assert st["resume_available"] is False
+        finally:
+            srv.DISCOVERY_LAST_RUN_FILE = prev_last
+
+
+def test_dedup_nonzero_exit_does_not_abort_completion() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        today = srv._today_local_iso()
+        comp = default_completion()
+        comp = mark_phase_done(comp, "merge")
+        srv._reset_checkpoint_meta(
+            date=today, merged_paths=set(), merges_ok=1, completion=comp,
+        )
+
+        def fake_step(cmd, log_name, timeout_s, **kwargs):
+            return 1, Path(td) / log_name
+
+        with mock.patch.object(srv, "_run_subprocess_step", side_effect=fake_step):
+            with mock.patch.object(srv, "_run_completion_backfill_jd", return_value=True):
+                with mock.patch.object(srv, "_run_discovery_apply_resolve", return_value=None):
+                    with mock.patch.object(srv, "_run_completion_tag_sweep"):
+                        with mock.patch.object(srv, "_run_completion_prune", return_value=True):
+                            ok = srv._run_discovery_completion_pipeline(
+                                today=today, merges_ok=1,
+                            )
+        assert ok is True
+        assert srv._checkpoint_completion()["dedup_jobs"] is True
+        assert completion_all_done(srv._checkpoint_completion())
+
+
+def test_prune_false_without_abort_does_not_incomplete() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        today = srv._today_local_iso()
+        comp = default_completion()
+        for phase in ("merge", "dedup_jobs", "backfill_jd", "resolve", "tag"):
+            comp = mark_phase_done(comp, phase)
+        srv._reset_checkpoint_meta(
+            date=today, merged_paths=set(), merges_ok=1, completion=comp,
+        )
+        with mock.patch.object(srv, "_run_completion_prune", return_value=False):
+            with mock.patch.object(srv, "_discovery_abort_requested", return_value=False):
+                ok = srv._run_discovery_completion_pipeline(today=today, merges_ok=1)
+        assert ok is True
+        assert srv._checkpoint_completion()["prune"] is True
+
+
 if __name__ == "__main__":
     test_completion_helpers()
     test_scan_orphan_listings_finds_unmerged()
@@ -243,4 +522,15 @@ if __name__ == "__main__":
     test_startup_auto_resumes_scrape()
     test_orphan_listing_merged_on_completion()
     test_idempotent_completion_phases()
+    test_auto_resume_enabled_by_default()
+    test_hydrate_completing_status_surfaces_resume()
+    test_persist_interrupted_on_exit_marks_running_incomplete()
+    test_soft_backfill_exit_does_not_fail_completion()
+    test_startup_auto_resume_off_skips()
+    test_completion_resume_no_double_start()
+    test_failed_merged_does_not_block_fully_complete()
+    test_hydrate_closes_failed_merged_all_phases_done()
+    test_recovery_closes_zombie_incomplete_checkpoint()
+    test_dedup_nonzero_exit_does_not_abort_completion()
+    test_prune_false_without_abort_does_not_incomplete()
     print("ok: discovery startup recovery tests passed")

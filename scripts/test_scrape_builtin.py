@@ -32,6 +32,8 @@ class CollectJobUrlsEarlyStopTests(unittest.TestCase):
     def test_days_since_updated_window(self):
         self.assertEqual(sb.DEFAULT_DAYS_SINCE_UPDATED, 7)
         self.assertIn(sb.DAYS_SINCE_UPDATED, sb.SUPPORTED_DAYS_SINCE_UPDATED)
+        self.assertEqual(len(sb.SEARCH_TERMS), 12)
+        self.assertEqual(sb.CONSECUTIVE_EMPTY_PAGES_STOP, 2)
 
     def test_pagination_uses_query_param_not_path_segment(self):
         seen: list[str] = []
@@ -55,14 +57,40 @@ class CollectJobUrlsEarlyStopTests(unittest.TestCase):
         self.assertTrue(all("&page=2" in u for u in page2))
         self.assertTrue(all("country=USA" in u for u in seen))
 
-    def test_early_stop_after_three_consecutive_empty_pages(self):
-        # page1: new URLs; pages 2-4: only duplicates / empty → stop before page 5
+    def test_early_stop_on_empty_page_not_partial(self):
+        # page1: new; page2: partial page of new URLs must continue; page3: empty → stop
         pages = {
             1: _html_with_jobs("/job/a/1", "/job/b/2"),
-            2: _html_with_jobs("/job/a/1"),  # already seen
-            3: _html_with_jobs(),  # zero listings
-            4: _html_with_jobs("/job/b/2"),  # already seen → 3rd consecutive empty
-            5: _html_with_jobs("/job/c/3"),  # must not be fetched
+            2: _html_with_jobs(*[f"/job/p/{i}" for i in range(10)]),  # partial, all new
+            3: _html_with_jobs(),  # empty
+            4: _html_with_jobs("/job/c/3"),  # must not be fetched
+        }
+        fetched_pages: list[int] = []
+
+        def fake_fetch(url: str) -> str | None:
+            page = _page_from_url(url)
+            fetched_pages.append(page)
+            return pages.get(page, _html_with_jobs())
+
+        with (
+            mock.patch.object(sb, "SEARCH_TERMS", ["data scientist"]),
+            mock.patch.object(sb, "fetch_html", side_effect=fake_fetch),
+            mock.patch.object(sb, "SEARCH_PAGE_DELAY_S", 0),
+            mock.patch.object(sb, "log"),
+        ):
+            urls = sb.collect_job_urls(max_pages_per_term=15)
+
+        self.assertEqual(fetched_pages, [1, 2, 3])
+        self.assertIn(f"{sb.BASE}/job/a/1", urls)
+        self.assertIn(f"{sb.BASE}/job/p/0", urls)
+        self.assertNotIn(f"{sb.BASE}/job/c/3", urls)
+
+    def test_early_stop_after_two_consecutive_no_new_pages(self):
+        pages = {
+            1: _html_with_jobs("/job/a/1", "/job/b/2"),
+            2: _html_with_jobs("/job/a/1"),  # duplicate
+            3: _html_with_jobs("/job/b/2"),  # duplicate → 2nd consecutive no-new
+            4: _html_with_jobs("/job/c/3"),  # must not be fetched
         }
         fetched_pages: list[int] = []
 
@@ -81,7 +109,7 @@ class CollectJobUrlsEarlyStopTests(unittest.TestCase):
         ):
             urls = sb.collect_job_urls(max_pages_per_term=15)
 
-        self.assertEqual(fetched_pages, [1, 2, 3, 4])
+        self.assertEqual(fetched_pages, [1, 2, 3])
         self.assertEqual(
             set(urls),
             {f"{sb.BASE}/job/a/1", f"{sb.BASE}/job/b/2"},
@@ -90,12 +118,11 @@ class CollectJobUrlsEarlyStopTests(unittest.TestCase):
     def test_new_urls_reset_consecutive_empty_counter(self):
         pages = {
             1: _html_with_jobs("/job/a/1"),
-            2: _html_with_jobs("/job/a/1"),  # empty of new
+            2: _html_with_jobs("/job/a/1"),  # no-new
             3: _html_with_jobs("/job/b/2"),  # new → reset streak
-            4: _html_with_jobs(),
-            5: _html_with_jobs("/job/b/2"),
-            6: _html_with_jobs(),  # 3rd consecutive empty after page 3's reset
-            7: _html_with_jobs("/job/c/3"),  # must not be fetched
+            4: _html_with_jobs("/job/b/2"),  # no-new
+            5: _html_with_jobs("/job/b/2"),  # 2nd consecutive no-new → stop
+            6: _html_with_jobs("/job/c/3"),  # must not be fetched
         }
         fetched_pages: list[int] = []
 
@@ -112,20 +139,20 @@ class CollectJobUrlsEarlyStopTests(unittest.TestCase):
         ):
             urls = sb.collect_job_urls(max_pages_per_term=15)
 
-        self.assertEqual(fetched_pages, [1, 2, 3, 4, 5, 6])
+        self.assertEqual(fetched_pages, [1, 2, 3, 4, 5])
         self.assertEqual(
             set(urls),
             {f"{sb.BASE}/job/a/1", f"{sb.BASE}/job/b/2"},
         )
 
-    def test_fetch_failure_aborts_term_immediately(self):
+    def test_fetch_failure_counts_toward_consecutive_stop(self):
         call_count = {"n": 0}
 
         def fake_fetch(url: str) -> str | None:
             call_count["n"] += 1
             if call_count["n"] == 1:
                 return _html_with_jobs("/job/a/1")
-            return None  # fail on page 2
+            return None  # fail on subsequent pages
 
         with (
             mock.patch.object(sb, "SEARCH_TERMS", ["data engineer"]),
@@ -135,7 +162,7 @@ class CollectJobUrlsEarlyStopTests(unittest.TestCase):
         ):
             urls = sb.collect_job_urls(max_pages_per_term=15)
 
-        self.assertEqual(call_count["n"], 2)
+        self.assertEqual(call_count["n"], 1 + sb.CONSECUTIVE_EMPTY_PAGES_STOP)
         self.assertEqual(set(urls), {f"{sb.BASE}/job/a/1"})
 
 

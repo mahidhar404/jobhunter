@@ -419,6 +419,20 @@ def save_registry(reg: dict) -> None:
             fcntl.flock(lockfile, fcntl.LOCK_UN)
 
 
+def is_poll_listing_path(path: Path) -> bool:
+    """True for ``listings/poll/`` outputs — Discover must not ingest or seed from them."""
+    return path.parent.name == "poll"
+
+
+def discover_listing_seed_paths(explicit: list[Path] | None = None) -> list[Path]:
+    """Listing files for ``extract_slugs``. Never includes ``listings/poll/``."""
+    if explicit is not None:
+        raw = [Path(p) for p in explicit]
+    else:
+        raw = sorted((ROOT / "listings").glob("*.json"))
+    return [p for p in raw if not is_poll_listing_path(p)]
+
+
 def extract_slugs(listings_paths: list[Path], registry: dict) -> int:
     added = 0
     for path in listings_paths:
@@ -494,13 +508,17 @@ def fetch_html(url: str) -> str | None:
     req = Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; job-hunter-agent/1.0)",
         "Accept": "text/html,application/xhtml+xml",
+        "Accept-Encoding": "gzip, deflate",
     })
     max_attempts = MAX_429_RETRIES + 1 if _HTML_BACKOFF is not None else 1
 
     for attempt in range(max_attempts):
         try:
             with urlopen(req, timeout=20) as resp:
-                html = resp.read().decode("utf-8", errors="replace")
+                from http_decode import decode_http_body
+
+                raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
+                html = raw.decode("utf-8", errors="replace")
                 if _HTML_BACKOFF is not None:
                     _HTML_BACKOFF.record_success()
                 return html
@@ -918,6 +936,7 @@ def fetch_json(
     hdrs = {
         "User-Agent": "Mozilla/5.0 (compatible; job-hunter-agent/1.0)",
         "Accept": "application/json",
+        "Accept-Encoding": "gzip, deflate",
     }
     if headers:
         hdrs.update(headers)
@@ -927,6 +946,9 @@ def fetch_json(
         try:
             with urlopen(req, timeout=20) as resp:
                 raw = resp.read()
+                from http_decode import decode_http_body
+
+                raw = decode_http_body(raw, resp.headers.get("Content-Encoding"))
                 if require_json_content_type:
                     ct = (resp.headers.get("Content-Type") or "").lower()
                     # BambooHR returns HTML 200 (marketing homepage) for unknown
@@ -936,6 +958,12 @@ def fetch_json(
                 return json.loads(raw)
         except HTTPError as exc:
             if exc.code in not_found_codes:
+                try:
+                    from poll_log import log_fetch_error
+
+                    log_fetch_error(url, exc, status=exc.code, url_class="detail")
+                except Exception:
+                    pass
                 return None
             last_exc = exc
             # Workable / shared CDN 429s: brief backoff then retry before
@@ -950,20 +978,65 @@ def fetch_json(
                 time.sleep(delay)
                 continue
             log(f"warn: transient fetch failure for {url}: {exc}", err=True)
+            try:
+                from poll_log import log_fetch_error
+
+                log_fetch_error(url, exc, status=exc.code, url_class="detail")
+            except Exception:
+                pass
             raise TransientFetchError(str(exc)) from exc
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as exc:
             # Non-JSON body with a 200 (BambooHR unknown tenant, etc.)
             if require_json_content_type:
                 return None
             log(f"warn: transient fetch failure for {url}: non-JSON body", err=True)
+            try:
+                from poll_log import log_fetch_error
+
+                log_fetch_error(url, exc, url_class="detail", status=200)
+            except Exception:
+                pass
             raise TransientFetchError(f"non-JSON body from {url}")
         except URLError as exc:
             last_exc = exc
             log(f"warn: transient fetch failure for {url}: {exc}", err=True)
+            try:
+                from poll_log import log_fetch_error
+
+                log_fetch_error(url, exc, url_class="detail")
+            except Exception:
+                pass
             raise TransientFetchError(str(exc)) from exc
     if last_exc is not None:
         raise TransientFetchError(str(last_exc)) from last_exc
     return None
+
+
+def _listing_fetch_json(
+    url: str,
+    *,
+    platform: str | None = None,
+    unit_id: str | None = None,
+    url_class: str = "listing_peek",
+    **kwargs,
+) -> dict | list | None:
+    """Listing board fetch — conditional GET when JOBHUNTER_LISTING_CONDITIONAL=1."""
+    try:
+        from http_client import fetch_listing_json, listing_conditional_enabled
+
+        if listing_conditional_enabled():
+            data = fetch_listing_json(
+                url,
+                url_class=url_class,
+                platform=platform,
+                unit_id=unit_id or platform,
+            )
+            if isinstance(data, dict) and data.get("__not_modified__"):
+                return {"__not_modified__": True}
+            return data
+    except Exception:
+        pass
+    return fetch_json(url, **kwargs)
 
 
 def fetch_xml(url: str) -> ET.Element | None:
@@ -972,10 +1045,14 @@ def fetch_xml(url: str) -> ET.Element | None:
     req = Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; job-hunter-agent/1.0)",
         "Accept": "application/xml",
+        "Accept-Encoding": "gzip, deflate",
     })
     try:
         with urlopen(req, timeout=20) as resp:
-            return ET.fromstring(resp.read())
+            from http_decode import decode_http_body
+
+            raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
+            return ET.fromstring(raw)
     except HTTPError as exc:
         if exc.code == 404:
             return None
@@ -1070,7 +1147,12 @@ def scrape_greenhouse(slug: str) -> list[dict]:
     ``?content=true`` payload. Listing-id fingerprint is recorded so
     unchanged boards stay cheap on subsequent runs.
     """
-    light = fetch_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs")
+    light = _listing_fetch_json(
+        f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs",
+        platform="greenhouse", unit_id=slug,
+    )
+    if isinstance(light, dict) and light.get("__not_modified__"):
+        return []
     if not light:
         return []
     light_jobs = light.get("jobs") or []
@@ -1078,15 +1160,6 @@ def scrape_greenhouse(slug: str) -> list[dict]:
         return []
 
     ids = [j.get("id") for j in light_jobs if isinstance(j, dict)]
-    try:
-        from incremental_scrape import listings_fingerprint
-        from ats_board_activity import record_listings_fingerprint
-
-        record_listings_fingerprint(
-            "greenhouse", slug, listings_fingerprint(ids),
-        )
-    except Exception:
-        pass
 
     need_content = False
     for job in light_jobs:
@@ -1150,7 +1223,9 @@ def _lever_date_posted(job: dict) -> str | None:
 
 
 def scrape_lever(slug: str) -> list[dict]:
-    data = fetch_json(f"https://api.lever.co/v0/postings/{slug}?mode=json")
+    data = _listing_fetch_json(f"https://api.lever.co/v0/postings/{slug}?mode=json", platform="lever", unit_id=slug)
+    if isinstance(data, dict) and data.get("__not_modified__"):
+        return []
     if not data:
         return []
     out = []
@@ -1179,7 +1254,9 @@ def scrape_lever(slug: str) -> list[dict]:
 
 
 def scrape_ashby(slug: str) -> list[dict]:
-    data = fetch_json(f"https://api.ashbyhq.com/posting-api/job-board/{slug}")
+    data = _listing_fetch_json(f"https://api.ashbyhq.com/posting-api/job-board/{slug}", platform="ashby", unit_id=slug)
+    if isinstance(data, dict) and data.get("__not_modified__"):
+        return []
     if not data:
         return []
     out = []
@@ -1908,6 +1985,7 @@ SCRAPERS = {
 
 
 def main() -> None:
+    global _SKIP_URL_KEYS, _SKIPPED_KNOWN
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default=None)
     parser.add_argument("--seed-from", nargs="*", default=None,
@@ -1928,7 +2006,49 @@ def main() -> None:
         "--skip-urls", default=None,
         help="JSON array of URL keys to skip (jobs.json / blocked / prior listing)",
     )
+    parser.add_argument(
+        "--slug-file", default=None,
+        help="JSON list of platform:slug pairs — exact poll fetch; skips extract/guess/cold",
+    )
     args = parser.parse_args()
+
+    if args.slug_file:
+        for env_name in ("JOBHUNTER_ATS_COLD_SHARD", "JOBHUNTER_ATS_COLD_TIER1_ONLY"):
+            if (os.environ.get(env_name) or "").strip():
+                raise SystemExit(
+                    f"--slug-file incompatible with {env_name} "
+                    "(poll must fetch exact slug list)"
+                )
+        slug_path = Path(args.slug_file)
+        try:
+            raw = json.loads(slug_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"invalid --slug-file: {exc}") from exc
+        tasks: list[tuple[str, str]] = []
+        if isinstance(raw, list):
+            for row in raw:
+                if isinstance(row, str) and ":" in row:
+                    ats, slug = row.split(":", 1)
+                    tasks.append((ats.strip(), slug.strip()))
+                elif isinstance(row, dict) and row.get("platform") and row.get("slug"):
+                    tasks.append((str(row["platform"]).strip(), str(row["slug"]).strip()))
+        if not tasks:
+            raise SystemExit("--slug-file empty or unparseable")
+        platforms = sorted({t[0] for t in tasks})
+        out_path = Path(args.out) if args.out else Path(__file__).parent.parent / "listings" / "poll" / f"{date.today().isoformat()}-ats-slugfile.json"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        _SKIP_URL_KEYS = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
+        _SKIPPED_KNOWN = 0
+        if _SKIP_URL_KEYS:
+            log(f"skip-urls: {len(_SKIP_URL_KEYS)} known key(s)")
+        seen = _seed_seen_from_out(out_path)
+        log(f"--slug-file: fetching {len(tasks)} exact board(s) (no extract_slugs)")
+        fetch_board_listings(tasks, seen, out_path)
+        if _SKIPPED_KNOWN:
+            log(f"skipped {_SKIPPED_KNOWN} already-known URL(s)")
+        out_path.write_text(json.dumps(list(seen.values()), indent=2, default=str))
+        log(f"wrote {len(seen)} listings -> {out_path}")
+        return
 
     platforms = list(args.platforms) if args.platforms else list(SLUG_PATTERNS)
     if not platforms:
@@ -1939,7 +2059,9 @@ def main() -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     registry = load_registry()
-    seed_paths = [Path(p) for p in args.seed_from] if args.seed_from else sorted((ROOT / "listings").glob("*.json"))
+    seed_paths = discover_listing_seed_paths(
+        [Path(p) for p in args.seed_from] if args.seed_from else None,
+    )
     # Snapshot before URL extract so HOT mode can include only new seeds.
     pre_extract = {ats: set(registry.get(ats) or []) for ats in platforms}
     # Phase: extract — listing URLs only; never Workday.
@@ -1948,7 +2070,6 @@ def main() -> None:
         log(f"discovered {added} new company slug(s) from listing URLs in {len(seed_paths)} file(s)")
         save_registry(registry)
 
-    global _SKIP_URL_KEYS, _SKIPPED_KNOWN
     _SKIP_URL_KEYS = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     _SKIPPED_KNOWN = 0
     if _SKIP_URL_KEYS:

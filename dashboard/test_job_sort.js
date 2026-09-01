@@ -5,6 +5,11 @@ const {
   datePostedTime,
   jobPostedDisplay,
   postedAgeLabel,
+  compactRelativeAge,
+  formatAbsoluteTimestamp,
+  jobPulledDisplayLine,
+  jobPostedDisplayLine,
+  jobListDateLines,
 } = require("./static/job_sort.js");
 
 function order(jobs) {
@@ -74,6 +79,91 @@ assert.strictEqual(
   ),
   "3d",
 );
+
+// Compact relative: minutes / hours+mins / days+hours+mins; date-only stays day-granular.
+{
+  const now = Date.parse("2026-09-01T12:00:00Z");
+  assert.strictEqual(compactRelativeAge(now - 45 * 60000, { now }), "45m");
+  assert.strictEqual(compactRelativeAge(now - (5 * 60 + 12) * 60000, { now }), "5h12m");
+  assert.strictEqual(compactRelativeAge(now - 5 * 3600000, { now }), "5h");
+  assert.strictEqual(
+    compactRelativeAge(now - ((2 * 24 * 60) + (3 * 60) + 5) * 60000, { now }),
+    "2d3h5m",
+  );
+  const dayOnlyMs = new Date(2026, 7, 30).getTime(); // local Aug 30
+  const dayRef = new Date(2026, 8, 1, 15, 0, 0).getTime(); // local Sep 1
+  assert.strictEqual(
+    compactRelativeAge(dayOnlyMs, { dateOnly: true, now: dayRef }),
+    "2d",
+  );
+  // Same-day date-only / zero minutes → omit relative crumb.
+  assert.strictEqual(
+    compactRelativeAge(dayOnlyMs, {
+      dateOnly: true,
+      now: new Date(2026, 7, 30, 23, 0, 0).getTime(),
+    }),
+    "",
+  );
+  assert.strictEqual(compactRelativeAge(now, { now }), "");
+}
+
+assert.strictEqual(formatAbsoluteTimestamp("2026-08-30"), "2026-08-30");
+
+{
+  const now = Date.parse("2026-09-01T08:29:00Z");
+  const pulled = jobPulledDisplayLine(
+    { created_at: "2026-09-01T06:15:00Z" },
+    now,
+  );
+  assert.match(pulled, /^Pulled 2026-09-01 \d{2}:\d{2} · \d+h?\d*m? ago$/);
+  assert.strictEqual(
+    jobPostedDisplayLine(
+      { date_posted: "2026-08-30" },
+      new Date(2026, 8, 1, 12, 0, 0).getTime(),
+    ),
+    "Posted 2026-08-30 · 2d",
+  );
+  // Date-only posted today: absolute only — no `- 0d`.
+  assert.strictEqual(
+    jobPostedDisplayLine(
+      { date_posted: "2026-09-01" },
+      new Date(2026, 8, 1, 18, 0, 0).getTime(),
+    ),
+    "Posted 2026-09-01",
+  );
+  assert.match(
+    jobPostedDisplayLine(
+      { date_posted: "2026-08-30T14:02:00Z" },
+      Date.parse("2026-09-01T17:07:00Z"),
+    ),
+    /^Posted 2026-08-30 \d{2}:\d{2} · /,
+  );
+  assert.match(
+    jobPostedDisplayLine(
+      { date_posted_fallback: "2026-08-30", date_posted_source: "discovered_at" },
+      new Date(2026, 8, 1, 12, 0, 0).getTime(),
+    ),
+    /^Posted ~2026-08-30 · 2d$/,
+  );
+  const lines = jobListDateLines(
+    {
+      created_at: "2026-09-01T06:15:00Z",
+      date_posted: "2026-08-30T14:02:00Z",
+    },
+    Date.parse("2026-09-01T08:29:00Z"),
+  );
+  assert.match(lines.pulled, /^Pulled /);
+  assert.match(lines.posted, /^Posted /);
+  // Missing posted still yields pulled.
+  assert.strictEqual(
+    jobListDateLines({ created_at: "2026-09-01T06:15:00Z" }, now).posted,
+    "",
+  );
+  assert.match(
+    jobListDateLines({ created_at: "2026-09-01T06:15:00Z" }, now).pulled,
+    /^Pulled /,
+  );
+}
 
 // Date-only "today" stays 0d through late local evening (not UTC-midnight 1d).
 {

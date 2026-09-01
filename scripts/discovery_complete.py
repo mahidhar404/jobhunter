@@ -36,6 +36,9 @@ COMPLETION_PHASES: tuple[str, ...] = (
     "prune",
 )
 
+# Statuses where manual Discover holds the pipeline — continuous poll must yield.
+DISCOVERY_ACTIVE_STATUSES = frozenset({"running", "completing", "incomplete"})
+
 CHECKPOINT_VERSION = 2
 
 # Rule-based prune only — no HTTP closed-posting liveness on auto paths.
@@ -122,6 +125,15 @@ def mark_phase_done(completion: dict[str, bool] | None, phase: str) -> dict[str,
     return comp
 
 
+def listing_path_key(path: Path | str) -> str:
+    """Stable identity for listing paths (symlink vs realpath, rel vs abs)."""
+    p = Path(path)
+    try:
+        return str(p.resolve())
+    except OSError:
+        return os.path.normpath(str(p))
+
+
 def listing_file_nonempty(path: Path) -> bool:
     if not path.is_file():
         return False
@@ -171,7 +183,10 @@ def _infer_source_id_from_listing(name: str, day: str) -> str | None:
     if not name.startswith(prefix) or not name.endswith(".json"):
         return None
     body = name[len(prefix):-5]
-    if "-qualified-" in body:
+    if body.startswith("qualified-") or "-qualified-" in body:
+        return None
+    # Poller writes under listings/poll/; never treat those names as Discover sources.
+    if body.startswith("poll-") or body == "poll":
         return None
     if body.startswith("ats-"):
         return body[4:]
@@ -192,12 +207,12 @@ def scan_orphan_listings(
     enabled_ids: Iterable[str] | None = None,
 ) -> list[tuple[str, Path]]:
     """Nonempty source listing files for *date* not yet in *merged_paths*."""
-    merged = {str(p) for p in (merged_paths or ())}
+    merged = {listing_path_key(p) for p in (merged_paths or ())}
     seen: set[str] = set()
     out: list[tuple[str, Path]] = []
 
     def _add(sid: str, path: Path) -> None:
-        key = str(path)
+        key = listing_path_key(path)
         if key in merged or key in seen:
             return
         if not listing_file_nonempty(path):
@@ -215,6 +230,10 @@ def scan_orphan_listings(
     enabled_set = set(enabled_ids) if enabled_ids is not None else None
     if listings_dir.is_dir():
         for path in sorted(listings_dir.glob(f"{date}-*.json")):
+            # listings/poll/ is a subdirectory; this glob is non-recursive on
+            # purpose so poll outputs never merge into Discover.
+            if path.parent.name == "poll":
+                continue
             sid = _infer_source_id_from_listing(path.name, date)
             if not sid:
                 continue
@@ -461,8 +480,29 @@ def main() -> int:
             srv.run_scout_scrape_then_dedup()
         return 0
 
-    srv._run_discovery_completion_pipeline(from_phase=args.from_phase)
-    return 0
+    if not ck:
+        if not args.quiet:
+            print("no incomplete discovery checkpoint")
+        return 0
+
+    if not scrape_work_remaining(ck) and not needs_completion(ck):
+        # Scrape + completion already done (e.g. soft-fail source still
+        # marked failed). Close the checkpoint instead of leaving incomplete.
+        today = srv._today_local_iso()
+        srv._prepare_checkpoint_meta_from_disk(ck, today=today)
+        srv._close_idle_completed_checkpoint(ck, trigger="cli")
+        return 0
+
+    if ck:
+        today = str(ck.get("date") or srv._today_local_iso())
+        srv._prepare_checkpoint_meta_from_disk(ck, today=today)
+        if not srv._begin_completion_only(resumed=True):
+            if not args.quiet:
+                print("discovery already running — not starting completion", file=sys.stderr)
+            return 1
+    ok = srv._run_discovery_completion_pipeline(from_phase=args.from_phase)
+    srv._finish_completion_recovery_run(ok=ok, trigger="cli")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

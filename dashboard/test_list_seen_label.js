@@ -25,6 +25,12 @@ const ctx = vm.createContext({
   jobMinYoeDisplay: () => ({ n: null, approx: false }),
   jobSalaryDisplay: () => ({ min: null, max: null, approx: false }),
   jobPostedDisplay: () => ({ time: null, iso: null, approx: false }),
+  jobListDateLines: () => ({
+    posted: "Posted 2026-08-30 · 2d",
+    pulled: "Pulled 2026-09-01 06:15 · 2h14m ago",
+  }),
+  jobPulledDisplayParts: () => ({ abs: "2026-09-01 06:15", rel: "2h14m", relSuffix: " ago" }),
+  jobPostedDisplayParts: () => ({ abs: "2026-08-30", rel: "2d", relSuffix: "" }),
   formatDate: () => "",
   formatWorkMode: (m) => m,
   formatYoeLabel: () => "",
@@ -36,6 +42,10 @@ const ctx = vm.createContext({
   queueBucket: () => "open",
   companyApplyCountBadgeHtml: () => "",
   sourceChipsHtml: () => "",
+  escapeAttr: (s) => String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;"),
   escapeHtml: (s) => String(s == null ? "" : s)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -48,6 +58,7 @@ const ctx = vm.createContext({
 vm.runInContext(
   [
     extractFunction("pushUniqueListTag"),
+    extractFunction("jobDatesTrailingHtml"),
     extractFunction("renderJobRow"),
   ].join("\n"),
   ctx,
@@ -65,6 +76,7 @@ function test_unseen_row_has_no_seen_label() {
   const html = ctx.renderJobRow(job, {});
   assert.doesNotMatch(html, /seen-label/);
   assert.doesNotMatch(html, />seen</);
+  assert.match(html, /class="job-age-rel"[^>]*>2h14m ago<\/span>/);
 }
 
 function test_seen_row_shows_plain_green_seen() {
@@ -72,6 +84,11 @@ function test_seen_row_shows_plain_green_seen() {
   const html = ctx.renderJobRow(job, {});
   assert.match(html, /class="seen-label">seen<\/span>/);
   assert.match(html, /class="row-trailing"/);
+  // Compact green relative at top-right; no Pulled/Posted absolute lines on list.
+  assert.match(html, /class="job-age-rel"[^>]*>2h14m ago<\/span>/);
+  assert.doesNotMatch(html, /job-dates/);
+  assert.doesNotMatch(html, /Pulled /);
+  assert.doesNotMatch(html, /Posted /);
   assert.doesNotMatch(html, /seen-label[^>]*border/);
   assert.doesNotMatch(html, /badge.*seen/);
 }

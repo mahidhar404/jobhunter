@@ -1074,6 +1074,13 @@
     gap: 1px;
     min-width: 2.5em;
   }
+  .job-row .job-age-rel {
+    font-family: var(--mono);
+    font-size: 9px;
+    color: var(--green);
+    line-height: 1.2;
+    white-space: nowrap;
+  }
   .job-row .seen-label {
     font-family: var(--mono);
     font-size: 9px;
@@ -1087,6 +1094,18 @@
     padding-top: 2px;
     white-space: nowrap; /* keep "~7d" tilde visible; don't clip */
     text-align: right;
+  }
+  .id-meta .meta-posted,
+  .id-meta .meta-pulled {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--text-mute);
+  }
+  .id-meta .meta-abs {
+    color: var(--text-mute);
+  }
+  .id-meta .meta-rel {
+    color: var(--green);
   }
   /* Expanded group-by children: continuous orange left rail (matches Stuck/Progress). */
   .group-children {
@@ -2484,6 +2503,144 @@
   }
   #cron-label.cron-on, #partyrock-label.pr-on { color: var(--green); font-weight: 600; }
   #cron-label.cron-off, #partyrock-label.pr-off { color: var(--red); font-weight: 600; }
+  #continuous-poll-label.poll-on { color: var(--green); font-weight: 600; }
+  #continuous-poll-label.poll-off { color: var(--red); font-weight: 600; }
+  .dp-continuous-switch {
+    flex-shrink: 0;
+    gap: 6px;
+    font-size: 11px;
+  }
+  .dp-continuous-switch .ios-switch-track {
+    width: 36px; height: 20px; border-radius: 20px;
+  }
+  .dp-continuous-switch .ios-switch-knob {
+    width: 16px; height: 16px; top: 2px; left: 2px;
+  }
+  .dp-continuous-switch input:checked + .ios-switch-track .ios-switch-knob {
+    transform: translateX(16px);
+  }
+  .dp-poll-req-counts {
+    font-family: ui-monospace, SF Mono, Menlo, monospace;
+    font-size: 10px;
+    color: #86efac;
+    opacity: 0.92;
+    white-space: nowrap;
+    flex-shrink: 0;
+    letter-spacing: 0.02em;
+  }
+  .continuous-poll-log {
+    margin-top: 8px;
+    border: 1px solid #1a4030;
+    background: #0a1210;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .continuous-poll-log-head {
+    font-size: 10px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--green);
+    padding: 4px 8px;
+    border-bottom: 1px solid #1a4030;
+    background: #0d1a14;
+  }
+  .continuous-poll-log-body {
+    margin: 0;
+    max-height: 140px;
+    overflow: auto;
+    padding: 6px 8px;
+    font-family: ui-monospace, SF Mono, Menlo, monospace;
+    font-size: 10px;
+    line-height: 1.35;
+    color: #b7c0c8;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  /* Compact log in Pools column — half Tracker→PRE_ATS height; ticks stay one line */
+  .continuous-poll-live-strip {
+    margin: 0;
+    border: 1px solid #166534;
+    background: #052e16ee;
+    border-radius: 6px;
+    padding: 4px 8px;
+    color: #86efac;
+    max-width: 100%;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    box-shadow: 0 4px 18px #0008;
+    z-index: 4;
+  }
+  .continuous-poll-live-strip[hidden] { display: none !important; }
+  .continuous-poll-strip-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    margin-bottom: 2px;
+    flex: 0 0 auto;
+  }
+  .continuous-poll-strip-badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-family: ui-monospace, SF Mono, Menlo, monospace;
+    font-size: 10px; font-weight: 650; letter-spacing: 0.04em;
+  }
+  .continuous-poll-strip-badge .dp-live-dot {
+    width: 6px; height: 6px; border-radius: 50%; background: #86efac;
+    box-shadow: 0 0 8px #86efac; animation: dp-pulse 1.2s ease-in-out infinite;
+  }
+  .continuous-poll-strip-meta {
+    font-size: 9px; color: #a7f3d0; opacity: 0.9;
+    font-family: ui-monospace, SF Mono, Menlo, monospace;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    max-width: 55%;
+  }
+  .continuous-poll-strip-body {
+    margin: 0;
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: auto;
+    font-family: ui-monospace, SF Mono, Menlo, monospace;
+    font-size: 9px;
+    line-height: 1.3;
+    color: #bbf7d0;
+    /* Keep each tick on one line; wider Pools col covers typical board paths */
+    white-space: pre;
+    word-break: normal;
+    overflow-wrap: normal;
+  }
+  .ios-switch {
+    display: inline-flex; align-items: center; gap: 10px;
+    cursor: pointer; user-select: none; font-size: 12px; color: var(--text);
+  }
+  .ios-switch input {
+    position: absolute; opacity: 0; width: 0; height: 0; pointer-events: none;
+  }
+  .ios-switch-track {
+    position: relative; flex-shrink: 0;
+    width: 51px; height: 31px; border-radius: 31px;
+    background: var(--red);
+    transition: background 0.22s ease;
+  }
+  .ios-switch input:checked + .ios-switch-track { background: var(--green); }
+  .ios-switch input:disabled + .ios-switch-track { opacity: 0.55; cursor: not-allowed; }
+  .ios-switch-knob {
+    position: absolute; top: 2px; left: 2px;
+    width: 27px; height: 27px; border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    transition: transform 0.22s ease;
+  }
+  .ios-switch input:checked + .ios-switch-track .ios-switch-knob {
+    transform: translateX(20px);
+  }
+  .ios-switch:focus-within .ios-switch-track {
+    outline: 2px solid var(--cyan); outline-offset: 2px;
+  }
   .test-mode-popover, .discover-popover, .add-job-popover {
     display: none; position: absolute; top: calc(100% + 6px); right: 0;
     z-index: 50; padding: 10px; border: 1px solid var(--border);
@@ -2835,27 +2992,33 @@
     display: flex;
     flex-direction: column;
   }
+  #continuous-poll-live-strip {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
   .dp-run-actions {
     display: flex;
     align-items: center;
     gap: 6px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    min-width: 0;
   }
   .dp-run-actions .dp-run-phase {
     font-size: 10px;
     color: var(--text-dim);
-    max-width: 14em;
+    max-width: 10em;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    flex-shrink: 1;
   }
-  .dp-settings-wrap, .dp-prune-wrap { position: relative; }
+  .dp-settings-wrap, .dp-prune-wrap { position: relative; flex-shrink: 0; z-index: 45; }
   .dp-settings-panel, .dp-prune-panel {
     display: none;
-    position: absolute;
-    top: calc(100% + 6px);
-    right: 0;
-    z-index: 30;
+    /* fixed: .dp-toolbar-row overflow-x:auto makes overflow-y compute to auto
+       and clips position:absolute dropdowns below the toolbar. */
+    position: fixed;
+    z-index: 200;
     width: min(360px, calc(100vw - 24px));
     max-height: min(70vh, 520px);
     overflow: auto;
@@ -2883,6 +3046,28 @@
   .discover-controls-panel .discover-src-opt .src-days {
     display: none;
   }
+  .poll-src-list { display: flex; flex-direction: column; gap: 6px; margin: 0 0 4px; }
+  .poll-src-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; min-height: 28px;
+  }
+  .poll-src-row .poll-src-name {
+    font-size: 12px; color: var(--text); min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .poll-src-row.src-forced-off { opacity: 0.45; }
+  .poll-src-switch { flex-shrink: 0; gap: 6px; font-size: 10px; font-weight: 650; letter-spacing: 0.04em; }
+  .poll-src-switch .ios-switch-track {
+    width: 36px; height: 20px; border-radius: 20px;
+  }
+  .poll-src-switch .ios-switch-knob {
+    width: 16px; height: 16px; top: 2px; left: 2px;
+  }
+  .poll-src-switch input:checked + .ios-switch-track .ios-switch-knob {
+    transform: translateX(16px);
+  }
+  .poll-src-switch .poll-src-state.poll-on { color: var(--green); }
+  .poll-src-switch .poll-src-state.poll-off { color: var(--red); }
   .discover-popover-slim {
     padding: 12px 14px;
     max-width: 280px;

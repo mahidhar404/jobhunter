@@ -163,6 +163,20 @@ def _fetch_cursor_pages(
             params["cursor"] = cursor
         url = f"{API_URL}?{urlencode(params)}"
         data = fetch_json(url)
+        try:
+            from poll_log import emit_metrics
+
+            emit_metrics({
+                "type": "request",
+                "url_class": "aggregator_list",
+                "source_id": "himalayas",
+                "platform": "himalayas",
+                "query": q if q else "latest",
+                "status": 200 if data else 0,
+                "error_type": "none" if data else "other",
+            })
+        except Exception:
+            pass
         if not isinstance(data, dict):
             break
         batch = data.get("jobs") or []

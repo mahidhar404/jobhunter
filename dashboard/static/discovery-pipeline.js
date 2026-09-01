@@ -179,6 +179,11 @@
       liveRunId: null,
       /** In-flight + recently spawned Live particles (for JOB FLOW chrome). */
       liveParticleCount: 0,
+      /** Continuous poll overlay (independent of Discover). */
+      continuousPollRunning: false,
+      continuousPollActiveSources: [],
+      continuousPollBySource: {},
+      continuousPollFingerprint: null,
     };
   }
 
@@ -824,6 +829,17 @@
         next = [...new Set(next.concat(fromSources))];
       }
     }
+    // Continuous poll lanes stay lit alongside Discover when both are active.
+    if (!state.demoMode && state.continuousPollRunning) {
+      const pollRows = (state.continuousPollActiveSources || []).map((id) => ({
+        id,
+        status: "collecting",
+      }));
+      const fromPoll = nodesForCollectingSources(pollRows);
+      if (fromPoll.length) {
+        next = [...new Set(next.concat(fromPoll))];
+      }
+    }
     const prev = (state.activeNodeIds || []).join(",");
     const prevPhase = state.activePhase;
     state.activePhase = phase;
@@ -846,6 +862,71 @@
     return metricsChanged || prev !== next.join(",") || prevPhase !== phase;
   }
 
+  /**
+   * Overlay continuous-poll activity onto Live architecture chips/lanes.
+   * Does not wipe Discover metrics — only merges active poll sources.
+   * @returns {{ changed: boolean, spawnIds: string[] }}
+   */
+  function applyContinuousPollActivity(state, activity) {
+    const out = { changed: false, spawnIds: [] };
+    if (!state || !activity || typeof activity !== "object") return out;
+    const running = !!activity.running;
+    const active = Array.isArray(activity.active_sources)
+      ? activity.active_sources.filter(Boolean)
+      : [];
+    const bySource =
+      activity.by_source && typeof activity.by_source === "object"
+        ? activity.by_source
+        : {};
+    const fp = [
+      running ? "1" : "0",
+      activity.last_tick_at || "",
+      activity.last_unit || "",
+      activity.last_outcome || "",
+      active.join(","),
+    ].join("|");
+    const prevFp = state.continuousPollFingerprint;
+    state.continuousPollRunning = running;
+    state.continuousPollActiveSources = active;
+    state.continuousPollBySource = bySource;
+    state.continuousPollFingerprint = fp;
+    if (fp === prevFp) return out;
+    out.changed = true;
+
+    if (state.demoMode) return out;
+
+    // Merge poll status into chips without clobbering active Discover collecting.
+    if (!state.sourceStatus) state.sourceStatus = {};
+    if (!state.sourceIn) state.sourceIn = emptyBySource();
+    for (const id of active) {
+      const n = Number(bySource[id]) || 1;
+      const curSt = state.sourceStatus[id] || "";
+      if (!state.liveRunning || !curSt || curSt === "idle" || curSt === "skipped") {
+        state.sourceStatus[id] = "collecting";
+      }
+      if (!state.liveRunning) {
+        state.sourceIn[id] = Math.max(Number(state.sourceIn[id]) || 0, n);
+      }
+      out.spawnIds.push(id);
+    }
+
+    const pollRows = active.map((id) => ({ id, status: "collecting" }));
+    const fromPoll = nodesForCollectingSources(pollRows);
+    if (fromPoll.length) {
+      const merged = new Set(state.activeNodeIds || []);
+      for (const id of fromPoll) merged.add(id);
+      if (!state.liveRunning) {
+        // Lean poll path: sources → pools → merge (no full Discover finish pipeline).
+        merged.add("merge");
+      }
+      state.activeNodeIds = [...merged];
+    } else if (!state.liveRunning && !running) {
+      // Clear poll-only highlights when stopped and Discover idle.
+      state.activeNodeIds = [];
+    }
+    return out;
+  }
+
   function shareSegments(row) {
     const tot = Math.max(1, sumBySource(row));
     return SOURCES.map((s) => {
@@ -865,17 +946,15 @@
     root.classList.add("dp-root");
     root.innerHTML = `
       <div class="dp-toolbar">
-        <div class="dp-toolbar-left">
+        <div class="dp-toolbar-row">
           <div class="dp-badges">
             <span class="dp-demo-badge" data-dp="demo-badge" title="Simulated particle counts — not live /api/status">DEMO</span>
             <span class="dp-live-badge" data-dp="live-badge" hidden title="Live metrics + job particles from /api/status">LIVE</span>
             <span class="dp-live-sim" data-dp="sim-badge"><span class="dp-live-dot"></span> <span data-dp="sim-label">SIM RUNNING</span></span>
             <span class="dp-live-flow" data-dp="live-flow" hidden title="Particles track real discovery deltas"><span class="dp-live-dot"></span> <span data-dp="live-flow-label">JOB FLOW</span></span>
+            <span class="dp-live-flow dp-continuous-flow" data-dp="continuous-flow" hidden title="Continuous poll hitting sources"><span class="dp-live-dot"></span> <span data-dp="continuous-flow-label">POLL</span></span>
             <span class="dp-phase-badge" data-dp="phase-badge" hidden></span>
           </div>
-          <p class="dp-caption" data-dp="caption">${caption}</p>
-        </div>
-        <div class="dp-toolbar-right">
           <div class="dp-run-slot" data-dp="run-slot"></div>
           <div class="dp-mode-toggle" role="group" aria-label="Data mode">
             <button type="button" class="dp-mode-btn" data-dp="mode-demo" aria-pressed="false">Demo</button>
@@ -884,6 +963,7 @@
           <button type="button" class="dp-btn" data-dp="pause">Pause</button>
           <button type="button" class="dp-btn" data-dp="reset">Reset</button>
         </div>
+        <p class="dp-caption" data-dp="caption">${caption}</p>
       </div>
       <div class="dp-body">
         <div class="dp-stage-wrap" data-dp="wrap">
@@ -892,118 +972,140 @@
           <div class="dp-topo" data-dp="topo" role="img" aria-label="Discovery architecture topology">
             <div class="dp-lane-col">
               <div class="dp-col-label">Sources (parallel)</div>
-              <div class="dp-node" data-node="tracker">
-                <div class="dp-node-name">Tracker</div>
-                <div class="dp-node-n" data-n="tracker">0</div>
-                ${NODE_FLOW_HTML}
-                <div class="dp-node-hint">Tracked companies</div>
-              </div>
-              <div class="dp-node dp-lane scout" data-node="scout">
-                <div class="dp-node-name">Scout lane</div>
-                <div class="dp-node-n" data-n="scout">0</div>
-                ${NODE_FLOW_HTML}
-                <div class="dp-node-hint">indeed · linkedin</div>
-                <div class="dp-lane-srcs" data-lane-srcs="scout" aria-label="Scout sources"></div>
-              </div>
-              <div class="dp-node dp-lane feeds" data-node="feeds">
-                <div class="dp-node-name">Feeds lane</div>
-                <div class="dp-node-n" data-n="feeds">0</div>
-                ${NODE_FLOW_HTML}
-                <div class="dp-node-hint">builtin · feeds · rss · …</div>
-                <div class="dp-lane-srcs" data-lane-srcs="feeds" aria-label="Feeds sources"></div>
-              </div>
-              <div class="dp-node dp-lane ats" data-node="ats">
-                <div class="dp-node-name">ATS lane</div>
-                <div class="dp-node-n" data-n="ats">0</div>
-                ${NODE_FLOW_HTML}
-                <div class="dp-node-hint">greenhouse · lever · ashby · …</div>
-                <div class="dp-overlap-note">∥ PRE_ATS · all sources start together</div>
-                <div class="dp-lane-srcs" data-lane-srcs="ats" aria-label="ATS sources"></div>
+              <div class="dp-lane-body">
+                <div class="dp-node" data-node="tracker">
+                  <div class="dp-node-name">Tracker</div>
+                  <div class="dp-node-n" data-n="tracker">0</div>
+                  ${NODE_FLOW_HTML}
+                  <div class="dp-node-hint">Tracked companies</div>
+                </div>
+                <div class="dp-node dp-lane scout" data-node="scout">
+                  <div class="dp-node-name">Scout lane</div>
+                  <div class="dp-node-n" data-n="scout">0</div>
+                  ${NODE_FLOW_HTML}
+                  <div class="dp-node-hint">indeed · linkedin</div>
+                  <div class="dp-lane-srcs" data-lane-srcs="scout" aria-label="Scout sources"></div>
+                </div>
+                <div class="dp-node dp-lane feeds" data-node="feeds">
+                  <div class="dp-node-name">Feeds lane</div>
+                  <div class="dp-node-n" data-n="feeds">0</div>
+                  ${NODE_FLOW_HTML}
+                  <div class="dp-node-hint">builtin · feeds · rss · …</div>
+                  <div class="dp-lane-srcs" data-lane-srcs="feeds" aria-label="Feeds sources"></div>
+                </div>
+                <div class="dp-node dp-lane ats" data-node="ats">
+                  <div class="dp-node-name">ATS lane</div>
+                  <div class="dp-node-n" data-n="ats">0</div>
+                  ${NODE_FLOW_HTML}
+                  <div class="dp-node-hint">greenhouse · lever · ashby · …</div>
+                  <div class="dp-overlap-note">∥ PRE_ATS · all sources start together</div>
+                  <div class="dp-lane-srcs" data-lane-srcs="ats" aria-label="ATS sources"></div>
+                </div>
               </div>
             </div>
             <div class="dp-pool-col">
               <div class="dp-col-label">Pools</div>
-              <div class="dp-node dp-pool" data-node="pre_ats">
-                <div class="dp-node-name">PRE_ATS</div>
-                <div class="dp-node-n" data-n="pre_ats">0</div>
-                ${NODE_FLOW_HTML}
-                <div class="dp-node-hint">Listings</div>
-                <div class="dp-share" data-share="pre_ats"></div>
-              </div>
-              <div class="dp-node dp-pool" data-node="ats_pool">
-                <div class="dp-node-name">ATS pool</div>
-                <div class="dp-node-n" data-n="ats_pool">0</div>
-                ${NODE_FLOW_HTML}
-                <div class="dp-node-hint">Board listings</div>
-                <div class="dp-share" data-share="ats_pool"></div>
+              <div class="dp-poll-log-host" data-dp="poll-log-host" aria-label="Continuous poll log"></div>
+              <div class="dp-pool-stack">
+                <div class="dp-node dp-pool" data-node="pre_ats">
+                  <div class="dp-node-name">PRE_ATS</div>
+                  <div class="dp-node-n" data-n="pre_ats">0</div>
+                  ${NODE_FLOW_HTML}
+                  <div class="dp-node-hint">Listings</div>
+                  <div class="dp-share" data-share="pre_ats"></div>
+                </div>
+                <div class="dp-node dp-pool" data-node="ats_pool">
+                  <div class="dp-node-name">ATS pool</div>
+                  <div class="dp-node-n" data-n="ats_pool">0</div>
+                  ${NODE_FLOW_HTML}
+                  <div class="dp-node-hint">Board listings</div>
+                  <div class="dp-share" data-share="ats_pool"></div>
+                </div>
               </div>
             </div>
             <div class="dp-merge-col">
               <div class="dp-col-label">Merge</div>
-              <div class="dp-node dp-loop" data-node="merge">
-                <div class="dp-node-name">Merge cycle</div>
-                <div class="dp-loop-body">
-                  <span class="dp-loop-a">Dedup listings</span>
-                  <span class="dp-loop-arrows" aria-hidden="true">⇄</span>
-                  <span class="dp-loop-b">Write</span>
+              <div class="dp-col-upper-spacer" aria-hidden="true"></div>
+              <div class="dp-pool-peer-slot">
+                <div class="dp-node dp-loop" data-node="merge">
+                  <div class="dp-node-name">Merge cycle</div>
+                  <div class="dp-loop-body">
+                    <span class="dp-loop-a">Dedup listings</span>
+                    <span class="dp-loop-arrows" aria-hidden="true">⇄</span>
+                    <span class="dp-loop-b">Write</span>
+                  </div>
+                  <div class="dp-node-n" data-n="merge">0</div>
+                  ${NODE_FLOW_HTML}
+                  <div class="dp-node-hint">Not two serial stages — one loop</div>
+                  <div class="dp-share" data-share="merge"></div>
                 </div>
-                <div class="dp-node-n" data-n="merge">0</div>
-                ${NODE_FLOW_HTML}
-                <div class="dp-node-hint">Not two serial stages — one loop</div>
-                <div class="dp-share" data-share="merge"></div>
               </div>
             </div>
             <div class="dp-mid-col">
               <div class="dp-col-label">Jobs</div>
-              <div class="dp-node" data-node="dedup_jobs">
-                <div class="dp-node-name">Dedup jobs</div>
-                <div class="dp-node-n" data-n="dedup_jobs">0</div>
-                ${NODE_FLOW_HTML}
-                <div class="dp-share" data-share="dedup_jobs"></div>
+              <div class="dp-col-upper-spacer" aria-hidden="true"></div>
+              <div class="dp-pool-peer-slot">
+                <div class="dp-node" data-node="dedup_jobs">
+                  <div class="dp-node-name">Dedup jobs</div>
+                  <div class="dp-node-n" data-n="dedup_jobs">0</div>
+                  ${NODE_FLOW_HTML}
+                  <div class="dp-share" data-share="dedup_jobs"></div>
+                </div>
               </div>
             </div>
             <div class="dp-fork-col">
               <div class="dp-col-label">Fork (parallel)</div>
-              <div class="dp-fork-stack">
-                <div class="dp-node dp-fork jd" data-node="backfill_jd">
-                  <div class="dp-node-name">Backfill JD</div>
-                  <div class="dp-node-n" data-n="backfill_jd">0</div>
-                  ${NODE_FLOW_HTML}
-                </div>
-                <div class="dp-fork-join" aria-hidden="true">‖</div>
-                <div class="dp-node dp-fork resolve" data-node="resolve">
-                  <div class="dp-node-name">Resolve URL</div>
-                  <div class="dp-node-n" data-n="resolve">0</div>
-                  ${NODE_FLOW_HTML}
+              <div class="dp-col-upper-spacer" aria-hidden="true"></div>
+              <div class="dp-pool-peer-slot">
+                <div class="dp-fork-stack">
+                  <div class="dp-node dp-fork jd" data-node="backfill_jd">
+                    <div class="dp-node-name">Backfill JD</div>
+                    <div class="dp-node-n" data-n="backfill_jd">0</div>
+                    ${NODE_FLOW_HTML}
+                  </div>
+                  <div class="dp-fork-join" aria-hidden="true">‖</div>
+                  <div class="dp-node dp-fork resolve" data-node="resolve">
+                    <div class="dp-node-name">Resolve URL</div>
+                    <div class="dp-node-n" data-n="resolve">0</div>
+                    ${NODE_FLOW_HTML}
+                  </div>
                 </div>
               </div>
             </div>
             <div class="dp-finish-col">
               <div class="dp-col-label">Finish</div>
-              <div class="dp-node" data-node="tag">
-                <div class="dp-node-name">Tag</div>
-                <div class="dp-node-n" data-n="tag">0</div>
-                ${NODE_FLOW_HTML}
-              </div>
-              <div class="dp-node" data-node="prune">
-                <div class="dp-node-name">Prune</div>
-                <div class="dp-node-n" data-n="prune">0</div>
-                ${NODE_FLOW_HTML}
-                <div class="dp-node-hint">Fails drift ↓</div>
+              <div class="dp-col-upper-spacer" aria-hidden="true"></div>
+              <div class="dp-pool-peer-slot">
+                <div class="dp-node" data-node="tag">
+                  <div class="dp-node-name">Tag</div>
+                  <div class="dp-node-n" data-n="tag">0</div>
+                  ${NODE_FLOW_HTML}
+                </div>
+                <div class="dp-node" data-node="prune">
+                  <div class="dp-node-name">Prune</div>
+                  <div class="dp-node-n" data-n="prune">0</div>
+                  ${NODE_FLOW_HTML}
+                  <div class="dp-node-hint">Fails drift off-path</div>
+                </div>
               </div>
             </div>
             <div class="dp-sink-col">
               <div class="dp-col-label">Sinks</div>
-              <div class="dp-node dp-sink-open" data-node="open" data-dp="open">
-                <div class="dp-node-name">Open queue <span class="dp-open-total" data-dp="open-total">0</span></div>
-                ${NODE_FLOW_HTML}
-                <div class="dp-open-bars" data-dp="open-bars"></div>
-              </div>
-              <div class="dp-node dp-sink-drop" data-node="dropped" data-dp="dropped">
-                <div class="dp-node-name">Dropped <span class="dp-drop-hint">off-path</span></div>
-                <div class="dp-node-n" data-n="dropped">0</div>
-                ${NODE_FLOW_HTML}
-                <div class="dp-prune-chips" data-dp="prunes"></div>
+              <div class="dp-col-upper-spacer" aria-hidden="true"></div>
+              <div class="dp-pool-peer-slot">
+                <div class="dp-sink-main">
+                  <div class="dp-node dp-sink-drop" data-node="dropped" data-dp="dropped">
+                    <div class="dp-node-name">Dropped <span class="dp-drop-hint">off-path</span></div>
+                    <div class="dp-node-n" data-n="dropped">0</div>
+                    ${NODE_FLOW_HTML}
+                    <div class="dp-prune-chips" data-dp="prunes"></div>
+                  </div>
+                  <div class="dp-node dp-sink-open" data-node="open" data-dp="open">
+                    <div class="dp-node-name">Open queue <span class="dp-open-total" data-dp="open-total">0</span></div>
+                    ${NODE_FLOW_HTML}
+                    <div class="dp-open-bars" data-dp="open-bars"></div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1013,6 +1115,7 @@
     return {
       sources: root.querySelectorAll("[data-lane-srcs]"),
       runSlot: root.querySelector('[data-dp="run-slot"]'),
+      pollLogHost: root.querySelector('[data-dp="poll-log-host"]'),
       topo: root.querySelector('[data-dp="topo"]'),
       canvas: root.querySelector('[data-dp="canvas"]'),
       edges: root.querySelector('[data-dp="edges"]'),
@@ -1029,6 +1132,8 @@
       simLabel: root.querySelector('[data-dp="sim-label"]'),
       liveFlow: root.querySelector('[data-dp="live-flow"]'),
       liveFlowLabel: root.querySelector('[data-dp="live-flow-label"]'),
+      continuousFlow: root.querySelector('[data-dp="continuous-flow"]'),
+      continuousFlowLabel: root.querySelector('[data-dp="continuous-flow-label"]'),
       demoBadge: root.querySelector('[data-dp="demo-badge"]'),
       liveBadge: root.querySelector('[data-dp="live-badge"]'),
       caption: root.querySelector('[data-dp="caption"]'),
@@ -1062,18 +1167,31 @@
           const st = (state.sourceStatus && state.sourceStatus[s.id]) || "";
           const n = state.sourceIn[s.id] || 0;
           if (state.liveRunning) return true;
+          if (state.continuousPollRunning && (
+            (state.continuousPollActiveSources || []).includes(s.id) ||
+            (state.continuousPollBySource && state.continuousPollBySource[s.id])
+          )) return true;
           return n > 0 || !!st || SOURCE_BY_ID[s.id];
         })
         .map((s) => {
           const n = state.sourceIn[s.id] || 0;
           const st = (state.sourceStatus && state.sourceStatus[s.id]) || "";
+          const pollActive = !!(
+            state.continuousPollRunning &&
+            ((state.continuousPollActiveSources || []).includes(s.id) ||
+              (state.continuousPollBySource && state.continuousPollBySource[s.id]))
+          );
           const stCls = st ? ` dp-src-${st}` : "";
-          const canAbort = !state.demoMode && (st === "collecting" || st === "pending");
+          const pollCls = pollActive ? " dp-src-polling" : "";
+          const canAbort = !state.demoMode && (st === "collecting" || st === "pending") && !pollActive;
           const abortHtml = canAbort
             ? `<button type="button" class="dp-src-abort" data-abort-src="${s.id}" title="Stop ${s.name}">Abort</button>`
             : "";
+          const titleExtra = pollActive
+            ? (st ? ` · ${st} · continuous` : " · continuous poll")
+            : (st ? ` · ${st}` : "");
           return (
-            `<div class="dp-src${stCls}${canAbort ? " dp-src-abortable" : ""}" data-src="${s.id}" style="--src:${s.hex}" title="${s.name}${st ? " · " + st : ""}">` +
+            `<div class="dp-src${stCls}${pollCls}${canAbort ? " dp-src-abortable" : ""}" data-src="${s.id}" style="--src:${s.hex}" title="${s.name}${titleExtra}">` +
             `<span class="dp-src-dot" style="background:${s.hex}"></span>` +
             `<span class="dp-src-name">${s.name}</span>` +
             `<span class="dp-src-n">${n}</span>` +
@@ -1231,19 +1349,38 @@
       els.liveFlow.hidden = !showFlow;
       if (showFlow && els.liveFlowLabel) {
         els.liveFlowLabel.textContent = state.liveRunning
-          ? "JOB FLOW"
+          ? "DISCOVER"
           : "LAST FLOW";
       }
       els.liveFlow.classList.toggle("dp-paused", live && !state.liveRunning);
     }
+    if (els.continuousFlow) {
+      const showCont = live && !!state.continuousPollRunning;
+      els.continuousFlow.hidden = !showCont;
+      if (showCont && els.continuousFlowLabel) {
+        els.continuousFlowLabel.textContent = "POLL";
+      }
+    }
     if (els.pauseBtn) els.pauseBtn.hidden = live;
     if (els.resetBtn) els.resetBtn.hidden = live;
     if (els.caption) {
-      els.caption.textContent = live
-        ? (opts.liveCaption ||
-          "Live architecture — job particles from /api/status deltas · active phase highlighted")
-        : (opts.caption ||
-          "Architecture flow — parallel lanes, merge loop, Backfill JD → Tag · DEMO counts");
+      const cont = !!state.continuousPollRunning;
+      if (live && state.liveRunning) {
+        els.caption.textContent =
+          opts.liveCaption ||
+          "Live architecture — job particles from /api/status deltas · active phase highlighted";
+      } else if (live && cont) {
+        els.caption.textContent =
+          "Continuous poll — source chips pulse from /api/continuous-poll/activity";
+      } else if (live) {
+        els.caption.textContent =
+          opts.liveCaption ||
+          "Live architecture — job particles from /api/status deltas · active phase highlighted";
+      } else {
+        els.caption.textContent =
+          opts.caption ||
+          "Architecture flow — parallel lanes, merge loop, Backfill JD → Tag · DEMO counts";
+      }
     }
     // Keep canvas fully visible in Live — particles ARE the live signal.
     if (els.canvas) els.canvas.style.opacity = "1";
@@ -1423,10 +1560,11 @@
       }
       let drop = "";
       if (anchors.prune && dropAnchor.cx) {
+        // Dropped sits above Open queue (off-path aside); arc up from Prune.
         drop = `<path class="dp-edge dp-edge-drop" d="${edgePath(
-          attachPoint(anchors.prune, "bottom", 0.55),
-          attachPoint(dropAnchor, "top", 0.35),
-          50
+          attachPoint(anchors.prune, "right", 0.12),
+          attachPoint(dropAnchor, "left", 0.72),
+          -36
         )}" fill="none"/>`;
       }
       let loop = "";
@@ -2219,6 +2357,38 @@
       return changed;
     }
 
+    /** Live overlay from /api/continuous-poll/activity (does not replace Discover). */
+    function applyContinuousPoll(activity) {
+      if (!activity || typeof activity !== "object") return false;
+      const wasDemo = state.demoMode;
+      // Auto-switch to Live when continuous poll is running and Discover is idle.
+      if (activity.running && state.demoMode && !state.liveRunning) {
+        setMode("live", lastStatusPayload);
+      }
+      const result = applyContinuousPollActivity(state, activity);
+      if (state.demoMode) {
+        renderModeChrome(els, state, opts);
+        return result.changed;
+      }
+      if (result.changed && result.spawnIds && result.spawnIds.length) {
+        // A few particles so the flow visibly moves when poll hits boards.
+        let budget = 10;
+        for (const id of result.spawnIds) {
+          if (budget <= 0) break;
+          const n = Math.min(2, budget, Number((activity.by_source || {})[id]) || 1);
+          const made = spawnLiveFromSource(id, n);
+          budget -= made;
+        }
+        syncLiveParticleCount();
+      }
+      if (result.changed || wasDemo !== state.demoMode) {
+        renderAll();
+        return true;
+      }
+      renderModeChrome(els, state, opts);
+      return false;
+    }
+
     els.pauseBtn?.addEventListener("click", () => {
       if (state.running) pause();
       else resume();
@@ -2302,6 +2472,10 @@
       ingestFromStatus(status) {
         return applyStatus(status);
       },
+      /** Continuous poll activity → source pulse + CONTINUOUS badge. */
+      ingestContinuousPoll(activity) {
+        return applyContinuousPoll(activity);
+      },
       setActivePhase(phase) {
         return applyStatus({ discovery: { running: !!phase, phase } });
       },
@@ -2347,12 +2521,17 @@
   background: #000;
 }
 .dp-toolbar {
-  display: flex; align-items: flex-start; justify-content: space-between;
-  gap: 12px; padding: 10px 14px; border-bottom: 1px solid #222; flex-shrink: 0;
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 8px 12px 6px; border-bottom: 1px solid #222; flex-shrink: 0;
+  position: relative; z-index: 40; overflow: visible;
+}
+.dp-toolbar-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
+  min-width: 0; overflow-x: auto; -webkit-overflow-scrolling: touch;
 }
 .dp-toolbar-left { min-width: 0; }
 .dp-toolbar-right { display: flex; gap: 8px; flex-shrink: 0; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
-.dp-badges { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+.dp-badges { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex-shrink: 0; margin-bottom: 0; }
 .dp-demo-badge {
   font-family: ui-monospace, SF Mono, Menlo, monospace; font-size: 11px; font-weight: 700;
   letter-spacing: .1em; color: #0a0a0a; background: #f5c542; border: 1px solid #c9a020;
@@ -2369,6 +2548,9 @@
   color: #3dbf8a; background: #3dbf8a1a; border: 1px solid #1a4030;
   border-radius: 999px; padding: 3px 10px;
 }
+.dp-continuous-flow {
+  color: #86efac; background: #14532d44; border-color: #166534;
+}
 /* display:inline-flex above would otherwise override the HTML [hidden] UA rule */
 .dp-live-sim[hidden], .dp-live-flow[hidden],
 .dp-demo-badge[hidden], .dp-live-badge[hidden], .dp-phase-badge[hidden] {
@@ -2380,13 +2562,16 @@
   width: 7px; height: 7px; border-radius: 50%; background: #3dbf8a;
   box-shadow: 0 0 8px #3dbf8a; animation: dp-pulse 1.2s ease-in-out infinite;
 }
+.dp-continuous-flow .dp-live-dot {
+  background: #86efac; box-shadow: 0 0 8px #86efac;
+}
 .dp-phase-badge {
   font-family: ui-monospace, SF Mono, Menlo, monospace; font-size: 10px; font-weight: 650;
   letter-spacing: .06em; color: #3b9eff; background: #3b9eff22; border: 1px solid #3b9eff55;
   border-radius: 4px; padding: 3px 8px; text-transform: uppercase;
 }
 @keyframes dp-pulse { 0%,100%{opacity:1} 50%{opacity:.35} }
-.dp-caption { margin: 0; font-size: 12px; color: #7a828c; max-width: 78ch; }
+.dp-caption { margin: 0; font-size: 11px; color: #7a828c; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dp-mode-toggle {
   display: inline-flex; border: 1px solid #333; border-radius: 6px; overflow: hidden;
 }
@@ -2427,6 +2612,15 @@
   color: #fff; font-variant-numeric: tabular-nums;
 }
 .dp-src-collecting { border-color: #3b9eff55; background: #0a1520; }
+.dp-src-polling {
+  border-color: #86efac66; background: #052e1688;
+  box-shadow: 0 0 0 1px #14532d inset;
+  animation: dp-poll-pulse 1.6s ease-in-out infinite;
+}
+@keyframes dp-poll-pulse {
+  0%,100% { border-color: #86efac44; }
+  50% { border-color: #86efacaa; }
+}
 .dp-src-completed, .dp-src-merged { border-color: #1a4030; }
 .dp-src-failed { border-color: #5a2828; }
 .dp-src-stopped { border-color: #525860; opacity: .75; }
@@ -2439,11 +2633,11 @@
 .dp-src-abortable:hover .dp-src-abort,
 .dp-src-abortable:focus-within .dp-src-abort { display: inline-flex; }
 .dp-src-abort:hover { background: #3a1515; border-color: #e05555; color: #fff; }
-.dp-run-slot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dp-run-slot { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex: 1 1 auto; min-width: 0; overflow: visible; }
 .dp-chip-empty { color: #525860 !important; background: #111 !important; border-color: #222 !important; }
 .dp-chip-empty b { display: none; }
 .dp-stage-wrap {
-  position: relative; min-height: 0; display: flex; flex-direction: column;
+  position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column;
   background:
     radial-gradient(ellipse at 10% 20%, #0a1520 0%, transparent 45%),
     radial-gradient(ellipse at 85% 80%, #1a1008 0%, transparent 40%),
@@ -2468,18 +2662,25 @@
 .dp-topo {
   position: relative; z-index: 2; flex: 1; min-height: 0;
   display: grid;
-  grid-template-columns: minmax(110px, 1.05fr) minmax(100px, .95fr) minmax(130px, 1.15fr) minmax(90px, .85fr) minmax(110px, 1fr) minmax(90px, .85fr) minmax(140px, 1.1fr);
-  gap: 10px 8px;
-  padding: 14px 12px 16px;
-  align-content: center;
+  /* Pools col wider so continuous-poll log lines stay single-line (e.g. greenhouse/cloverhealth). */
+  grid-template-columns: minmax(120px, 1.05fr) minmax(260px, 1.35fr) minmax(140px, 1.15fr) minmax(100px, .85fr) minmax(120px, 1fr) minmax(100px, .85fr) minmax(150px, 1.1fr);
+  /* label | log row (Tracker top) | PRE_ATS+ATS peer row — log host caps at half row height */
+  grid-template-rows: auto minmax(96px, 1fr) auto;
+  gap: 10px 14px;
+  padding: 20px 16px 22px;
+  align-content: stretch;
   overflow: hidden;
 }
 @media (max-width: 900px) {
   .dp-toolbar {
     flex-direction: column;
     align-items: stretch;
-    gap: 8px;
+    gap: 6px;
     padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+  .dp-toolbar-row {
+    flex-wrap: wrap;
+    gap: 6px;
   }
   .dp-toolbar-left { width: 100%; }
   .dp-toolbar-right {
@@ -2490,10 +2691,10 @@
   .dp-run-slot {
     flex: 1 1 100%;
     width: 100%;
-    order: -1;
+    flex-wrap: wrap;
   }
   .dp-caption { display: none; }
-  .dp-badges { margin-bottom: 4px; gap: 6px; }
+  .dp-badges { margin-bottom: 0; gap: 6px; }
   .dp-mode-btn,
   .dp-btn {
     min-height: 36px;
@@ -2503,19 +2704,62 @@
   .dp-stage-wrap { min-height: min(52vh, 420px); }
   .dp-topo {
     grid-template-columns: 1fr 1fr !important;
+    grid-template-rows: none;
     overflow-x: auto;
     overflow-y: hidden;
     -webkit-overflow-scrolling: touch;
-    padding: 10px 8px 12px;
-    gap: 8px 6px;
+    padding: 12px 8px 14px;
+    gap: 12px 10px;
     align-content: center;
   }
   .dp-node { padding: 10px 8px; }
   .dp-node-name { font-size: 12px; }
   .dp-node-n { font-size: 14px; }
   .dp-node-hint { white-space: normal; }
-  .dp-pool-col, .dp-merge-col, .dp-mid-col, .dp-fork-col, .dp-finish-col {
+  .dp-lane-col, .dp-pool-col, .dp-merge-col, .dp-mid-col, .dp-fork-col, .dp-finish-col, .dp-sink-col {
+    display: flex !important;
+    flex-direction: column;
+    grid-column: auto !important;
+    grid-row: auto !important;
+    grid-template-rows: none;
     padding-top: 0;
+    gap: 12px;
+  }
+  .dp-lane-col > .dp-col-label,
+  .dp-lane-body,
+  .dp-pool-col > .dp-col-label,
+  .dp-pool-col > .dp-poll-log-host,
+  .dp-pool-col > .dp-pool-stack,
+  .dp-merge-col > .dp-col-label,
+  .dp-merge-col > .dp-col-upper-spacer,
+  .dp-merge-col > .dp-pool-peer-slot,
+  .dp-mid-col > .dp-col-label,
+  .dp-mid-col > .dp-col-upper-spacer,
+  .dp-mid-col > .dp-pool-peer-slot,
+  .dp-fork-col > .dp-col-label,
+  .dp-fork-col > .dp-col-upper-spacer,
+  .dp-fork-col > .dp-pool-peer-slot,
+  .dp-finish-col > .dp-col-label,
+  .dp-finish-col > .dp-col-upper-spacer,
+  .dp-finish-col > .dp-pool-peer-slot,
+  .dp-sink-col > .dp-col-label,
+  .dp-sink-col > .dp-col-upper-spacer,
+  .dp-sink-col > .dp-pool-peer-slot {
+    grid-column: auto !important;
+    grid-row: auto !important;
+  }
+  .dp-lane-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .dp-col-upper-spacer { display: none; }
+  .dp-poll-log-host { flex: 0 0 auto; max-height: 120px; }
+  .dp-pool-peer-slot { flex: 0 0 auto; }
+  .dp-pool-stack { display: flex; flex-direction: column; gap: 10px; }
+  .dp-sink-main > .dp-sink-drop {
+    position: static;
+    margin-bottom: 0;
   }
   .dp-settings-panel, .dp-prune-panel {
     position: fixed !important;
@@ -2532,16 +2776,108 @@
 }
 .dp-col-label {
   font-size: 9px; letter-spacing: .1em; text-transform: uppercase;
-  color: #525860; margin-bottom: 6px; font-weight: 650;
+  color: #525860; margin-bottom: 0; font-weight: 650;
 }
 .dp-lane-col, .dp-pool-col, .dp-merge-col, .dp-mid-col, .dp-fork-col, .dp-finish-col, .dp-sink-col {
-  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  display: flex; flex-direction: column; gap: 12px; min-width: 0;
 }
-.dp-pool-col { justify-content: center; padding-top: 28px; }
-.dp-merge-col, .dp-mid-col { justify-content: center; padding-top: 36px; }
-.dp-fork-col { justify-content: center; padding-top: 20px; }
-.dp-finish-col { justify-content: center; gap: 10px; padding-top: 28px; }
-.dp-sink-col { justify-content: space-between; }
+/* Lane uses subgrid so label shares row 1 with Pools/Merge; body top = Continuous log top. */
+.dp-lane-col {
+  grid-column: 1;
+  grid-row: 1 / -1;
+  display: grid;
+  grid-template-rows: subgrid;
+  gap: 10px;
+  min-width: 0;
+}
+.dp-lane-col > .dp-col-label {
+  grid-row: 1;
+  align-self: end;
+}
+.dp-lane-body {
+  grid-row: 2 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  min-width: 0;
+}
+.dp-pool-col, .dp-merge-col, .dp-mid-col, .dp-fork-col, .dp-finish-col, .dp-sink-col {
+  display: contents;
+}
+.dp-pool-col > .dp-col-label { grid-column: 2; grid-row: 1; align-self: end; }
+.dp-pool-col > .dp-poll-log-host {
+  grid-column: 2;
+  grid-row: 2;
+  min-height: 0;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  /* Top with Tracker; half the Tracker→PRE_ATS gap (was full stretch). */
+  align-self: start;
+  max-height: 50%;
+  height: 50%;
+}
+.dp-pool-col > .dp-poll-log-host:empty,
+.dp-pool-col > .dp-poll-log-host:has(> [hidden]) {
+  display: none;
+}
+.dp-pool-stack {
+  grid-column: 2;
+  grid-row: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  align-self: stretch;
+}
+.dp-merge-col > .dp-col-label { grid-column: 3; grid-row: 1; align-self: end; }
+.dp-mid-col > .dp-col-label { grid-column: 4; grid-row: 1; align-self: end; }
+.dp-fork-col > .dp-col-label { grid-column: 5; grid-row: 1; align-self: end; }
+.dp-finish-col > .dp-col-label { grid-column: 6; grid-row: 1; align-self: end; }
+.dp-sink-col > .dp-col-label { grid-column: 7; grid-row: 1; align-self: end; }
+.dp-col-upper-spacer {
+  grid-row: 2;
+  min-height: 0;
+  pointer-events: none;
+}
+.dp-merge-col > .dp-col-upper-spacer { grid-column: 3; }
+.dp-mid-col > .dp-col-upper-spacer { grid-column: 4; }
+.dp-fork-col > .dp-col-upper-spacer { grid-column: 5; }
+.dp-finish-col > .dp-col-upper-spacer { grid-column: 6; }
+.dp-sink-col > .dp-col-upper-spacer { grid-column: 7; }
+/* Peer slot shares row 3 height with PRE_ATS+ATS stack → center Merge / Dedup / Fork / Finish / Open. */
+.dp-pool-peer-slot {
+  grid-row: 3;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  align-self: stretch;
+}
+.dp-merge-col > .dp-pool-peer-slot { grid-column: 3; }
+.dp-mid-col > .dp-pool-peer-slot { grid-column: 4; }
+.dp-fork-col > .dp-pool-peer-slot { grid-column: 5; }
+.dp-finish-col > .dp-pool-peer-slot { grid-column: 6; gap: 14px; }
+.dp-sink-col > .dp-pool-peer-slot { grid-column: 7; overflow: visible; }
+/* Dropped floats ~1in above Open so it reads as an off-path aside, not a stage. */
+.dp-sink-main {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dp-sink-main > .dp-sink-drop {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  margin-bottom: 96px;
+  z-index: 4;
+}
 .dp-node {
   border: 1px solid #222; border-radius: 8px; background: #000000e6;
   padding: 8px 8px 7px; min-width: 0;
@@ -2626,7 +2962,7 @@
   font-family: ui-monospace, SF Mono, Menlo, monospace;
 }
 .dp-loop-arrows { color: #f5c542; font-size: 14px; }
-.dp-fork-stack { display: flex; flex-direction: column; gap: 4px; }
+.dp-fork-stack { display: flex; flex-direction: column; gap: 4px; width: 100%; }
 .dp-fork-join {
   text-align: center; color: #525860; font-size: 14px;
   font-family: ui-monospace, SF Mono, Menlo, monospace; line-height: 1;
@@ -2687,6 +3023,7 @@
     nodesForCollectingSources,
     SCRAPE_LIKE_PHASES,
     applyLiveMetrics,
+    applyContinuousPollActivity,
     buildNodeMetrics,
     renderNodeMetrics,
     // Exported for unit tests / console debugging.

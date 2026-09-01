@@ -42,6 +42,29 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(j["job_url"], "https://www.adzuna.in/details/123")
         self.assertTrue(j["search_term"].startswith("india:adzuna"))
 
+    def test_normalize_adzuna_description_strips_html(self):
+        raw = "Build &amp; ship <b>ML</b> systems.\n\nMore   text."
+        self.assertEqual(
+            sa.normalize_adzuna_description(raw),
+            "Build & ship ML systems. More text.",
+        )
+
+    def test_normalize_results_stores_adzuna_id_and_cleaned_description(self):
+        data = {
+            "results": [{
+                "id": 5857140767,
+                "title": "ML Engineer",
+                "company": {"display_name": "Acme"},
+                "location": {"display_name": "Remote"},
+                "created": "2026-08-01T10:00:00Z",
+                "redirect_url": "https://www.adzuna.com/land/ad/5857140767",
+                "description": "Ship models &amp; pipelines…",
+            }]
+        }
+        jobs = sa.normalize_results(data, search_term="ml", country="us")
+        self.assertEqual(jobs[0]["adzuna_id"], "5857140767")
+        self.assertEqual(jobs[0]["description"], "Ship models & pipelines…")
+
     def test_normalize_us_results(self):
         data = {
             "results": [{

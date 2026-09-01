@@ -57,44 +57,39 @@ class RemotiveTests(unittest.TestCase):
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["title"], "Data Scientist")
 
-    def test_query_urls_use_live_category_slugs(self):
+    def test_query_urls_single_untagged(self):
         urls = sr.query_urls()
-        joined = " ".join(urls)
-        self.assertIn(sr.API_URL, urls)
-        self.assertIn("category=software-development", joined)
-        self.assertIn("category=data", joined)
-        self.assertIn("category=artificial-intelligence", joined)
-        self.assertNotIn("limit=", joined)
+        self.assertEqual(urls, [sr.API_URL])
+        self.assertEqual(sr.query_urls(poll_mode=True), [sr.API_URL])
+        self.assertEqual(sr.query_urls(poll_mode=False), [sr.API_URL])
 
-    def test_scrape_unions_categories_keeps_title_filter(self):
-        def fake_fetch(url: str):
-            if "software-development" in url:
-                return {"jobs": [{
+    def test_scrape_title_filter_from_untagged_feed(self):
+        payload = {
+            "jobs": [
+                {
                     "id": 1,
                     "title": "Data Engineer",
                     "url": "https://remotive.com/j/1",
                     "company_name": "A",
-                }, {
-                    "id": 3,
-                    "title": "Office Manager",
-                    "url": "https://remotive.com/j/3",
-                }]}
-            if "category=data" in url:
-                return {"jobs": [{
-                    "id": 1,
-                    "title": "Data Engineer",
-                    "url": "https://remotive.com/j/1",
-                    "company_name": "A",
-                }, {
+                },
+                {
                     "id": 2,
                     "title": "Machine Learning Engineer",
                     "url": "https://remotive.com/j/2",
                     "company_name": "B",
-                }]}
-            return {"jobs": []}
+                },
+                {
+                    "id": 3,
+                    "title": "Office Manager",
+                    "url": "https://remotive.com/j/3",
+                    "company_name": "C",
+                },
+            ]
+        }
 
         def fake_many(urls):
-            return [(url, fake_fetch(url)) for url in urls]
+            self.assertEqual(list(urls), [sr.API_URL])
+            return [(sr.API_URL, payload)]
 
         with mock.patch.object(sr, "fetch_json_many", side_effect=fake_many):
             jobs = sr.scrape()

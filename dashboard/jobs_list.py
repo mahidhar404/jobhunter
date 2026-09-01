@@ -14,9 +14,12 @@ from pathlib import Path
 from typing import Any
 
 _SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
-if str(_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS))
+_DASH = Path(__file__).resolve().parent
+for _p in (_DASH, _SCRIPTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 from jd_quality import looks_truncated_jd, preview_points_to_jd_full  # noqa: E402
+from job_list_dates import attach_list_date_displays  # noqa: E402
 
 
 _jobs_list_cache_lock = threading.Lock()
@@ -106,6 +109,7 @@ def slim_job_for_list(
             out["resume_path"] = str(disk)
     elif job.get("resume_path"):
         out["resume_path"] = job.get("resume_path")
+    attach_list_date_displays(out, job)
     return out
 
 

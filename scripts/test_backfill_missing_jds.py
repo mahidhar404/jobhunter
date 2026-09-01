@@ -43,6 +43,43 @@ class NeedsJdTests(unittest.TestCase):
         }
         self.assertEqual(bf.skip_reason(job), "linkedin")
 
+    def test_linkedin_in_alts_does_not_skip_ats_apply(self):
+        job = {
+            "id": "ats-1",
+            "job_description": "",
+            "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
+            "alternate_urls": [
+                "https://www.adzuna.com/land/ad/1",
+                "https://www.linkedin.com/jobs/view/999",
+            ],
+        }
+        self.assertIsNone(bf.skip_reason(job))
+
+    def test_adzuna_shell_skips_playwright_pass(self):
+        job = {
+            "id": "adz-1",
+            "source": "adzuna",
+            "job_description": "x" * 100,
+            "apply_url": "https://www.adzuna.com/land/ad/123",
+            "job_url": "https://www.adzuna.com/land/ad/123",
+        }
+        land_html = (
+            "<html><body><h1>Redirecting</h1>"
+            "<script>window.location.replace("
+            "'https://click.appcast.io/t/abc');</script></body></html>"
+        )
+        with mock.patch.object(bf, "fetch_via_source_api", return_value=""):
+            with mock.patch.object(bf, "extract_posting", return_value=None) as ex:
+                with mock.patch.object(bf, "fetch_html", return_value=land_html):
+                    text, method = bf.fetch_description_for_job(
+                        job, retry_on_block=False
+                    )
+        self.assertEqual(text, "")
+        self.assertIn(method, ("none", "skip:challenge", "skip:blocked"))
+        self.assertTrue(ex.called)
+        for call in ex.call_args_list:
+            self.assertFalse(call.kwargs.get("allow_playwright", True))
+
     def test_jazzhr_fetch_uses_html_not_only_ldjson(self):
         job = {
             "id": "zea-1",

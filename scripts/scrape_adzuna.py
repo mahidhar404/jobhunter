@@ -18,6 +18,13 @@ per search term (150/term, ~1s delay between requests, 14 US terms ≈ 42
 calls). India stays 1 page unless ``--max-pages`` is set. Hard cap is 5
 pages so a CLI typo cannot hammer the API.
 
+JD quality: the search API returns a truncated ``description`` (~500 chars,
+often ending in ``…``). There is no fuller detail endpoint; ``/land/ad/{id}``
+is a click-tracker (often Appcast) and ``/details/{id}`` is frequently 404.
+This scraper stores the cleaned API snippet as best-available text and sets
+``adzuna_id`` for identity. Full JDs come from ATS apply-URL resolve +
+``backfill_missing_jds`` (not from extra Adzuna API calls).
+
 Incremental Discover runs:
   * ``--max-days`` → Adzuna ``max_days_old`` (recency window)
   * ``sort_by=date`` so pages are newest-first
@@ -35,7 +42,9 @@ Writes a JSON array of listings (same schema as the other scrapers) to --out
 from __future__ import annotations
 
 import argparse
+import html as html_module
 import os
+import re
 from datetime import date
 from pathlib import Path
 
@@ -111,6 +120,21 @@ def _resolve_keys() -> tuple[str | None, str | None]:
     return (app_id or None), (app_key or None)
 
 
+def normalize_adzuna_description(raw: str | None) -> str:
+    """Clean Adzuna API description (HTML entities / tags → plain text).
+
+    The Jobs search API truncates descriptions at ~500 characters with a
+    trailing ellipsis. There is no official fuller-text field or detail
+    endpoint — callers must upgrade via ATS apply URL / extract.
+    """
+    text = html_module.unescape(raw or "")
+    text = re.sub(r"(?is)<script[^>]*>.*?</script>", " ", text)
+    text = re.sub(r"(?is)<style[^>]*>.*?</style>", " ", text)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
 def normalize_results(
     data: dict | None, *, search_term: str = "", country: str = "in",
 ) -> list[dict]:
@@ -132,18 +156,22 @@ def normalize_results(
         )
         created = job.get("created") or ""
         prefix = COUNTRY_CONFIG[country]["search_term_prefix"]
-        out.append({
+        adzuna_id = job.get("id")
+        row = {
             "title": job.get("title") or "",
             "company": company or "",
             "site": SITE,
             "job_url": url,
             "job_url_direct": url,
-            "description": job.get("description") or "",
+            "description": normalize_adzuna_description(job.get("description")),
             "date_posted": created[:10] if isinstance(created, str) and created else None,
             "job_type": "fulltime",
             "location": location,
             "search_term": f"{prefix}:{search_term}" if search_term else prefix,
-        })
+        }
+        if adzuna_id is not None and str(adzuna_id).strip():
+            row["adzuna_id"] = str(adzuna_id).strip()
+        out.append(row)
     return out
 
 
@@ -163,6 +191,7 @@ def scrape(
     max_pages: int,
     max_days: int | None = None,
     skip_keys: set[str] | None = None,
+    terms: list[str] | None = None,
 ) -> list[dict]:
     """Fetch Adzuna search pages; optionally skip known URLs and early-stop.
 
@@ -174,7 +203,7 @@ def scrape(
     cfg = COUNTRY_CONFIG[country]
     api_base = cfg["api_base"]
     log_label = cfg["log_label"]
-    terms = SEARCH_TERMS if country == "in" else US_SEARCH_TERMS
+    terms = terms or (SEARCH_TERMS if country == "in" else US_SEARCH_TERMS)
     known = skip_keys or set()
     listings: list[dict] = []
     for term in terms:
@@ -188,9 +217,21 @@ def scrape(
                 f"&content-type=application/json"
             )
             if max_days:
-                # Adzuna API name is max_days_old (not max_days) — wrong name → HTTP 400.
                 params += f"&max_days_old={int(max_days)}"
-            data = fetch_json(f"{api_base}/{page}?{params}")
+            url = f"{api_base}/{page}?{params}"
+            data = fetch_json(url)
+            try:
+                from poll_log import emit_quota
+                emit_quota({
+                    "provider": "adzuna",
+                    "term": term,
+                    "page": page,
+                    "status": "ok" if data else "empty",
+                    "calls_today": None,
+                    "daily_budget": 45,
+                })
+            except Exception:
+                pass
             rows = normalize_results(data, search_term=term, country=country)
             if not rows:
                 break
@@ -242,6 +283,10 @@ def main() -> None:
         "--skip-urls", default=None,
         help="JSON array of URL keys to drop (jobs.json / blocked / prior listing)",
     )
+    parser.add_argument(
+        "--terms", nargs="+", default=None,
+        help="Search term subset (continuous poll round-robin)",
+    )
     args = parser.parse_args()
 
     country = args.country
@@ -271,6 +316,7 @@ def main() -> None:
         max_pages=resolve_max_pages(country, args.max_pages),
         max_days=args.max_days if args.max_days and args.max_days > 0 else None,
         skip_keys=skip_keys,
+        terms=args.terms,
     )
     # Belt-and-suspenders: scrape() already drops known rows when skip_keys
     # is set; re-filter covers the no-skip path and any race with rebuild.

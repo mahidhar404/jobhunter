@@ -500,6 +500,38 @@ class FixtureScrapeTests(unittest.TestCase):
         self.assertEqual(jobs[0]["location"], "Austin, TX")
         self.assertEqual(jobs[0]["date_posted"], "2026-07-01")
 
+    def test_jazzhr_skips_detail_fetch_for_known_url(self):
+        board_html = '''
+        <html><body>
+        <a href="https://acme.applytojob.com/apply/pIuCcNu1fu/AI-Data-Engineer">
+            AI Data Engineer
+        </a>
+        </body></html>
+        '''
+        from blocked_urls import block_keys_for_url
+
+        calls: list[str] = []
+
+        def fake_html(url: str) -> str | None:
+            calls.append(url)
+            if url.rstrip("/").endswith("/apply"):
+                return board_html
+            raise AssertionError(f"unexpected detail fetch: {url}")
+
+        sa._SKIP_URL_KEYS = set(block_keys_for_url(
+            "https://acme.applytojob.com/apply/pIuCcNu1fu/AI-Data-Engineer"
+        ))
+        sa._SKIPPED_KNOWN = 0
+        try:
+            with mock.patch.object(sa, "fetch_html", side_effect=fake_html):
+                jobs = sa.scrape_jazzhr("acme")
+            self.assertEqual(jobs, [])
+            self.assertEqual(sa._SKIPPED_KNOWN, 1)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0].endswith("/apply"))
+        finally:
+            sa._SKIP_URL_KEYS = set()
+
     def test_jazzhr_html_description_when_no_jobposting_ldjson(self):
         """Zealogics-style boards: Organization ld+json only; JD is #job-description."""
         board_html = '''

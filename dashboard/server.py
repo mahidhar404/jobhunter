@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -129,6 +129,7 @@ from discovery_complete import (  # noqa: E402
     default_completion,
     discovery_auto_resolve_enabled,
     discovery_backfill_jd_enabled,
+    listing_path_key,
     maintenance_needs_work,
     mark_phase_done,
     needs_completion,
@@ -580,6 +581,13 @@ _restart_requested = False
 _preserve_fill_cft_on_exit = False
 _http_server: ThreadingHTTPServer | None = None
 RESTART_FLAG_PATH = ROOT / "logs" / "dashboard_restart.flag"
+CONTINUOUS_POLL_SUPERVISED_SH = ROOT / "scripts" / "run_continuous_poll_supervised.sh"
+CONTINUOUS_POLL_PID_FILE = ROOT / "logs" / "continuous_poll_supervised.pid"
+CONTINUOUS_POLL_LOCK_FILE = ROOT / "logs" / "continuous_poll_supervised.lock"
+CONTINUOUS_POLL_LOG = ROOT / "logs" / "continuous_poll_supervised.out"
+CONTINUOUS_POLL_STATE_FILE = ROOT / "logs" / "continuous_poll_state.json"
+POLL_METRICS_FILE = ROOT / "logs" / "poll_metrics.jsonl"
+_continuous_poll_lock = threading.Lock()
 LAUNCHER_PID_PATH = ROOT / "logs" / "dashboard_launcher.pid"
 LAUNCH_DASHBOARD_SH = Path(__file__).resolve().parent / "launch_dashboard.sh"
 # Dedicated Chrome profiles / CDP — never the user's daily Chrome profile.
@@ -752,9 +760,19 @@ _discovery_maintenance_last_run: str | None = None
 
 
 def _discovery_auto_maintenance_enabled() -> bool:
-    """Startup recovery + periodic maintenance (off by default)."""
+    """Periodic completion maintenance loop (off by default)."""
     v = (os.environ.get("JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE") or "").strip().lower()
     return v in ("1", "true", "yes", "on")
+
+
+def _discovery_auto_resume_enabled() -> bool:
+    """Startup auto-resume of incomplete Discover (on by default).
+
+    Opt out with ``JOBHUNTER_DISCOVERY_AUTO_RESUME=0``. Independent of
+    periodic ``JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE`` (still off by default).
+    """
+    raw = (os.environ.get("JOBHUNTER_DISCOVERY_AUTO_RESUME") or "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
 
 
 def _discovery_maintenance_interval_s() -> int:
@@ -857,6 +875,20 @@ _DISCOVERY_COMPLETION_PHASES = frozenset({
 _DISCOVERY_SOURCE_INCOMPLETE = frozenset({"pending", "collecting", "stopped"})
 # Statuses that mean scrape+merge finished for a source (safe to skip on resume).
 _DISCOVERY_SOURCE_DONE = frozenset({"completed", "merged", "skipped"})
+
+
+def _source_row_is_complete(src: dict | None) -> bool:
+    """True when a source should not hold Discover incomplete.
+
+    Soft-fail (``failed``) with listings already merged is complete for the
+    run — resume must not re-scrape and finish must not stay incomplete.
+    """
+    if not isinstance(src, dict):
+        return False
+    st = str(src.get("status") or "").strip().lower()
+    if st in _DISCOVERY_SOURCE_DONE:
+        return True
+    return st == "failed" and bool(src.get("merged"))
 
 
 def gateway_running_session_keys() -> set[str]:
@@ -1489,8 +1521,11 @@ def _discovery_compute_outcome(
         sources = [dict(s) for s in (_discovery_state.get("sources") or [])]
         jobs_added = int(_discovery_checkpoint_meta.get("jobs_added") or 0)
     enabled = [s for s in sources if s.get("enabled")]
-    completed = sum(1 for s in enabled if s.get("status") in _DISCOVERY_SOURCE_DONE)
-    failed = sum(1 for s in enabled if s.get("status") == "failed")
+    completed = sum(1 for s in enabled if _source_row_is_complete(s))
+    failed = sum(
+        1 for s in enabled
+        if s.get("status") == "failed" and not s.get("merged")
+    )
     incomplete = sum(
         1 for s in enabled
         if s.get("status") in _DISCOVERY_SOURCE_INCOMPLETE
@@ -1747,7 +1782,7 @@ def _sync_live_source_merge_status(*, date: str | None = None) -> None:
                 continue
             if listing not in merged:
                 continue
-            if src.get("status") in ("completed", "collecting", "pending", "stopped", "merged"):
+            if src.get("status") in ("completed", "collecting", "pending", "stopped", "merged", "failed"):
                 n = int(src.get("count") or 0)
                 src["status"] = "merged"
                 if "merged" not in (src.get("detail") or "").lower():
@@ -1799,24 +1834,30 @@ def _sources_from_checkpoint(
                 st = "completed"
             else:
                 st = "skipped"
+        if scrape_done and st == "failed" and is_merged:
+            st = "merged"
 
         if st == "merged" or (st == "completed" and is_merged and scrape_done):
             src["status"] = "merged"
             src["count"] = n
+            src["merged"] = True
             src["detail"] = info.get("detail") or (
                 f"{n} listings · merged" if n else "Merged"
             )
         elif st == "completed":
             src["status"] = "completed"
             src["count"] = n
+            src["merged"] = is_merged
             src["detail"] = info.get("detail") or (f"{n} listings" if n else "Done")
         elif st == "skipped":
             src["status"] = "skipped"
             src["count"] = n
+            src["merged"] = False
             src["detail"] = info.get("detail") or "No listings"
         elif st in ("stopped", "failed", "collecting", "pending"):
             src["status"] = "stopped" if st == "collecting" else st
             src["count"] = n
+            src["merged"] = is_merged
             src["detail"] = info.get("detail") or (
                 "Interrupted" if st in ("collecting", "pending", "stopped") else ""
             )
@@ -1892,10 +1933,10 @@ def _flush_discovery_checkpoint(status: str = "running") -> None:
 
 
 def _hydrate_discovery_resume_banner() -> None:
-    """On server start: surface incomplete discovery for click-to-resume.
+    """On server start: surface incomplete discovery for click-to-resume / auto-resume.
 
-    Prefer explicit Discover click over auto-resume (safer after a crash —
-    user may have closed the dashboard intentionally mid-run).
+    Normalizes stuck ``running`` / mid-flight ``completing`` to a resumable
+    disk state so reopen never leaves a forever-running checkpoint.
     """
     checkpoint = _load_discovery_checkpoint()
     if not checkpoint:
@@ -1903,9 +1944,9 @@ def _hydrate_discovery_resume_banner() -> None:
     if not _checkpoint_still_resumable(checkpoint):
         _clear_discovery_checkpoint()
         return
-    if checkpoint.get("status") not in ("running", "incomplete"):
+    if checkpoint.get("status") not in ("running", "incomplete", "completing"):
         return
-    # Process died while status said running → normalize to incomplete.
+    # Process died while status said running → normalize collecting sources.
     sources = checkpoint.get("sources") or {}
     if isinstance(sources, dict):
         changed = checkpoint.get("status") == "running"
@@ -1918,7 +1959,17 @@ def _hydrate_discovery_resume_banner() -> None:
                     info["detail"] = "Interrupted"
                 changed = True
         if changed:
-            checkpoint["status"] = "incomplete"
+            # Prefer incomplete for scrape leftover; completing when only
+            # post-scrape phases remain (both are resumable).
+            scrape_left = scrape_work_remaining(
+                checkpoint,
+                set(checkpoint.get("enabled_sources") or DISCOVERY_SOURCE_IDS),
+                enabled_regions=enabled_discovery_regions(),
+                logs_dir=_discovery_logs_dir(),
+            )
+            checkpoint["status"] = "incomplete" if scrape_left else (
+                "completing" if needs_completion(checkpoint) else "incomplete"
+            )
             checkpoint["updated_at"] = now_iso()
             _record_last_interruption(
                 kind="shutdown",
@@ -1950,6 +2001,7 @@ def _hydrate_discovery_resume_banner() -> None:
             )
             completion = _load_checkpoint_completion(checkpoint)
             next_phase = next_incomplete_phase(completion) or "completing"
+            auto = _discovery_auto_resume_enabled()
             with _discovery_lock:
                 if _discovery_state.get("running"):
                     return
@@ -1961,7 +2013,11 @@ def _hydrate_discovery_resume_banner() -> None:
                     "finished_at": None,
                     "last_finished_at": _discovery_state.get("last_finished_at"),
                     "ok": False,
-                    "error": "Completing previous run…",
+                    "error": (
+                        "Completing previous run…"
+                        if auto
+                        else "Completing previous run — click Discover to continue"
+                    ),
                     "last_outcome": "interrupted",
                     "last_summary": f"Will finish {next_phase.replace('_', ' ')}",
                     "last_jobs_added": checkpoint.get("jobs_added"),
@@ -1982,9 +2038,10 @@ def _hydrate_discovery_resume_banner() -> None:
                 completion=completion,
             )
             return
-        _clear_discovery_checkpoint()
+        _close_idle_completed_checkpoint(checkpoint, trigger="hydrate")
         return
     rows = _sources_from_checkpoint(checkpoint, enabled)
+    auto = _discovery_auto_resume_enabled()
     with _discovery_lock:
         if _discovery_state.get("running"):
             return
@@ -2002,7 +2059,11 @@ def _hydrate_discovery_resume_banner() -> None:
             "finished_at": None,
             "last_finished_at": last_finished,
             "ok": False,
-            "error": "Incomplete — click Discover to continue",
+            "error": (
+                "Incomplete — auto-resuming…"
+                if auto
+                else "Incomplete — click Discover to continue"
+            ),
             "last_outcome": last_outcome if last_outcome != "success" else "interrupted",
             "last_summary": last_summary or "Incomplete — will continue",
             "last_jobs_added": jobs_added,
@@ -2038,9 +2099,12 @@ def _discovery_unmerged_nonempty_paths(
     """
     day = date or _discovery_checkpoint_meta.get("date") or _today_local_iso()
     merged = set(
-        merged_paths
-        if merged_paths is not None
-        else (_discovery_checkpoint_meta.get("merged_paths") or ())
+        listing_path_key(p)
+        for p in (
+            merged_paths
+            if merged_paths is not None
+            else (_discovery_checkpoint_meta.get("merged_paths") or ())
+        )
     )
     if enabled_ids is None:
         with _discovery_lock:
@@ -2055,11 +2119,11 @@ def _discovery_unmerged_nonempty_paths(
             listing = _source_listing_path(str(day), sid)
         except ValueError:
             continue
-        key = str(listing)
+        key = listing_path_key(listing)
         if key in merged:
             continue
         if _listing_file_nonempty(listing):
-            out.append(key)
+            out.append(str(listing))
     return out
 
 
@@ -2070,12 +2134,16 @@ def _discovery_run_fully_complete() -> bool:
     enabled_rows = [s for s in sources if s.get("enabled")]
     if enabled_rows:
         for src in enabled_rows:
-            if src.get("status") not in _DISCOVERY_SOURCE_DONE:
+            if not _source_row_is_complete(src):
                 return False
         merged = set(_discovery_checkpoint_meta.get("merged_paths") or ())
         date = _discovery_checkpoint_meta.get("date") or _today_local_iso()
         for src in enabled_rows:
-            if src.get("status") not in ("completed", "merged"):
+            st = src.get("status")
+            ingested = st in ("completed", "merged") or (
+                st == "failed" and src.get("merged")
+            )
+            if not ingested:
                 continue
             if int(src.get("count") or 0) <= 0:
                 continue
@@ -2086,7 +2154,8 @@ def _discovery_run_fully_complete() -> bool:
                 listing = _source_listing_path(str(date), sid)
             except ValueError:
                 continue
-            if str(listing) not in merged:
+            listing_keys = {listing_path_key(p) for p in merged}
+            if listing_path_key(listing) not in listing_keys and str(listing) not in merged:
                 return False
     if not completion_all_done(_checkpoint_completion()):
         return False
@@ -2155,6 +2224,14 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
                     if sid in region_gaps:
                         src["status"] = "pending"
                         src["detail"] = f"Region gap: {', '.join(region_gaps[sid])}"
+                        continue
+                    # Soft-fail but already merged: do not re-queue scrape.
+                    # scrape_work_remaining skips these; keep UI status.
+                    if (
+                        src.get("status") == "failed"
+                        and src.get("merged")
+                        and sid not in region_gaps
+                    ):
                         continue
                     if src.get("status") in _DISCOVERY_SOURCE_INCOMPLETE or src.get("status") == "failed":
                         src["status"] = "pending"
@@ -2295,7 +2372,12 @@ def _finish_discovery(ok: bool, error: str | None = None) -> None:
         _flush_discovery_checkpoint("incomplete")
         with _discovery_lock:
             if not _discovery_state.get("error"):
-                _discovery_state["error"] = "Incomplete — click Discover to continue"
+                if _discovery_auto_resume_enabled():
+                    _discovery_state["error"] = (
+                        "Incomplete — will auto-resume on reopen"
+                    )
+                else:
+                    _discovery_state["error"] = "Incomplete — click Discover to continue"
 
 
 def normalize_source_days(value, *, default: int = SOURCE_DAYS_DEFAULT) -> int:
@@ -2493,10 +2575,58 @@ def enabled_sources_from_settings() -> set[str]:
     return enabled if enabled else set(DISCOVERY_SOURCE_IDS)
 
 
+def _apply_discover_http_env() -> None:
+    """Discover never sends If-None-Match / fingerprint-gates listings."""
+    os.environ["JOBHUNTER_LISTING_CONDITIONAL"] = "0"
+    os.environ["JOBHUNTER_FINGERPRINT_GATE"] = "0"
+
+
 def _apply_dashboard_env_defaults() -> None:
     """Sync persisted discovery settings into child-process env defaults."""
     settings = load_discovery_settings()
     os.environ["JOBHUNTER_ATS_FETCH_MODE"] = settings.get("ats_fetch_mode") or "hot"
+    _apply_discover_http_env()
+
+
+_discovery_skip_urls_cache: dict = {"key": None}
+
+
+def _discovery_skip_urls_fingerprint(
+    skip_urls_file: Path, listing_paths: list[Path],
+) -> tuple:
+    db = ROOT / "data" / "jobs.db"
+    try:
+        db_mtime = db.stat().st_mtime if db.is_file() else 0.0
+    except OSError:
+        db_mtime = 0.0
+    listing_sig = tuple(
+        (str(p), (p.stat().st_mtime if p.is_file() else 0.0))
+        for p in listing_paths
+    )
+    return (str(skip_urls_file), db_mtime, listing_sig)
+
+
+def _write_discovery_skip_urls(
+    skip_urls_file: Path,
+    listing_paths: list[Path],
+    *,
+    force: bool = False,
+) -> None:
+    """Write skip-urls; skip rebuild when jobs.db + listing mtimes match last write."""
+    key = _discovery_skip_urls_fingerprint(skip_urls_file, listing_paths)
+    if (
+        not force
+        and skip_urls_file.is_file()
+        and _discovery_skip_urls_cache.get("key") == key
+    ):
+        print("discovery skip-urls: reused (jobs/listings unchanged)")
+        return
+    from known_job_urls import load_known_url_keys, write_skip_urls_file
+
+    known = load_known_url_keys(extra_listing_paths=listing_paths)
+    write_skip_urls_file(skip_urls_file, known)
+    _discovery_skip_urls_cache["key"] = key
+    print(f"discovery skip-urls: {len(known)} known key(s) -> {skip_urls_file}")
 
 
 def save_discovery_settings(payload: dict) -> dict:
@@ -2583,6 +2713,7 @@ def save_discovery_settings(payload: dict) -> dict:
         tmp.write_text(json.dumps(settings, indent=2) + "\n")
         tmp.replace(DISCOVERY_SETTINGS_FILE)
     os.environ["JOBHUNTER_ATS_FETCH_MODE"] = ats_fetch_mode
+    _apply_discover_http_env()
     return settings
 
 
@@ -2918,11 +3049,27 @@ _kill_discovery_process_tree = _kill_process_tree
 
 
 def _pid_is_alive(pid: int) -> bool:
+    """True if *pid* is a live (non-zombie) process.
+
+    ``os.kill(pid, 0)`` succeeds for zombies; treat ``Z`` state as dead so
+    supervised stop/status (continuous poll, etc.) clear after SIGTERM/KILL
+    when the parent has not reaped yet.
+    """
     try:
         os.kill(pid, 0)
-        return True
     except (ProcessLookupError, PermissionError, OSError):
         return False
+    try:
+        state = subprocess.check_output(
+            ["ps", "-p", str(pid), "-o", "state="],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if state.upper().startswith("Z"):
+            return False
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return True
 
 
 def _fill_chrome_pids_for_job(job_id: str | None) -> list[int]:
@@ -3537,8 +3684,7 @@ def shutdown_dashboard_stack(reason: str, client_id: str | None = None) -> bool:
         if _discovery_state.get("running"):
             request_discovery_abort()
             # Flush before process exit — discovery thread may not finish.
-            _mark_incomplete_sources_stopped()
-            _flush_discovery_checkpoint("incomplete")
+            _persist_discovery_interrupted_on_exit(reason)
     except Exception as e:
         print(f"warn: discovery abort on shutdown: {e}")
     # Orphaned Playwright windows left after process-group kill.
@@ -4890,7 +5036,7 @@ def _begin_cleanup() -> bool:
         _discovery_state.update({
             "running": True,
             "phase": "completing",
-            "phase_label": DISCOVERY_PHASE_LABELS["completing"],
+            "phase_label": "Cleaning up…",
             "started_at": now_iso(),
             "finished_at": None,
             "last_finished_at": last_finished,
@@ -5049,7 +5195,12 @@ def _begin_completion_only(*, resumed: bool = True) -> bool:
 
 
 def _run_completion_backfill_jd(*, limit: int | None = None) -> bool:
-    """Bounded missing-JD backfill batches. Returns True when nothing left."""
+    """Bounded missing-JD backfill batches. Returns True when budget finished.
+
+    Soft-fail batches (script exit > 0 after a normal run, or filled=0) must
+    not abort Discover — drip / later batches continue. Negative exit codes
+    (timeout / SIGTERM) still fail the phase so shutdown can leave incomplete.
+    """
     script = ROOT / "scripts" / "backfill_missing_jds.py"
     if not script.is_file():
         return True
@@ -5069,9 +5220,17 @@ def _run_completion_backfill_jd(*, limit: int | None = None) -> bool:
             allow_abort=True,
             protect_from_abort=True,
         )
-        if exit_code != 0:
+        if exit_code < 0:
+            # Killed / timed out — leave phase incomplete for resume.
             print(f"warn: completion backfill_jd batch {batch} exit={exit_code}")
             return False
+        if exit_code != 0:
+            # Soft batch outcome (legacy exit-1 when filled=0/failed>0).
+            print(
+                f"warn: completion backfill_jd batch {batch} exit={exit_code} "
+                "(soft — continuing Discover completion)"
+            )
+            continue
     return True
 
 
@@ -5287,7 +5446,6 @@ def _run_discovery_completion_pipeline(
     if merges_ok is None:
         merges_ok = int(_discovery_checkpoint_meta.get("merges_ok") or 0)
     completion = _checkpoint_completion()
-    overall_ok = True
     start_idx = 0
     if from_phase and from_phase in COMPLETION_PHASES:
         start_idx = COMPLETION_PHASES.index(from_phase)
@@ -5355,9 +5513,14 @@ def _run_discovery_completion_pipeline(
                 protect_from_abort=True,
                 log_parse_mode="dedup_jobs",
             )
-            if exit_code != 0 and not _discovery_abort_requested():
+            if exit_code < 0 or _discovery_abort_requested():
                 _flush_discovery_checkpoint("incomplete")
                 return False
+            if exit_code != 0:
+                print(
+                    f"warn: completion dedup_jobs exit={exit_code} "
+                    "(soft — continuing Discover completion)"
+                )
 
         elif phase == "backfill_jd":
             if not _discovery_backfill_jd_enabled():
@@ -5405,8 +5568,8 @@ def _run_discovery_completion_pipeline(
                 if resolve_failed:
                     if resolve_err is not None:
                         print(f"warn: parallel resolve failed: {resolve_err}")
-                    _flush_discovery_checkpoint("incomplete")
-                    return False
+                    else:
+                        print("warn: parallel resolve returned error (soft — continuing)")
                 _mark_completion_phase_done("resolve")
                 completion = _checkpoint_completion()
                 _flush_discovery_checkpoint("completing")
@@ -5414,20 +5577,14 @@ def _run_discovery_completion_pipeline(
                     if _discovery_abort_requested():
                         _flush_discovery_checkpoint("incomplete")
                         return False
-                    overall_ok = False
-                    _flush_discovery_checkpoint("incomplete")
-                    completion = _checkpoint_completion()
-                    continue
+                    print("warn: completion backfill_jd incomplete (soft — continuing)")
             else:
                 bf_ok = _run_completion_backfill_jd()
                 if not bf_ok:
                     if _discovery_abort_requested():
                         _flush_discovery_checkpoint("incomplete")
                         return False
-                    overall_ok = False
-                    _flush_discovery_checkpoint("incomplete")
-                    completion = _checkpoint_completion()
-                    continue
+                    print("warn: completion backfill_jd incomplete (soft — continuing)")
 
         elif phase == "resolve":
             if not _discovery_auto_resolve_enabled():
@@ -5439,21 +5596,26 @@ def _run_discovery_completion_pipeline(
                 completion = _checkpoint_completion()
                 continue
             _set_discovery_phase("resolving")
-            _run_discovery_apply_resolve()
+            try:
+                _run_discovery_apply_resolve()
+            except Exception as e:
+                print(f"warn: completion resolve failed: {e}")
 
         elif phase == "tag":
             _run_completion_tag_sweep()
 
         elif phase == "prune":
             if not _run_completion_prune():
-                _flush_discovery_checkpoint("incomplete")
-                return False
+                if _discovery_abort_requested():
+                    _flush_discovery_checkpoint("incomplete")
+                    return False
+                print("warn: completion prune failed (soft — continuing)")
 
         _mark_completion_phase_done(phase)
         completion = _checkpoint_completion()
         _flush_discovery_checkpoint("completing")
 
-    return overall_ok and completion_all_done(completion)
+    return completion_all_done(completion)
 
 
 def _discovery_actively_running() -> bool:
@@ -5509,6 +5671,42 @@ def _prepare_checkpoint_meta_from_disk(checkpoint: dict | None, *, today: str) -
     return enabled
 
 
+def _close_idle_completed_checkpoint(checkpoint: dict, *, trigger: str) -> None:
+    """Clear a scrape+completion-done checkpoint left at status=incomplete.
+
+    Soft-fail sources that already merged must not keep Discover incomplete.
+    """
+    jobs_added = int(checkpoint.get("jobs_added") or 0)
+    finished = now_iso()
+    summary = {
+        "startup": "Completed on startup",
+        "maintenance": "Completed (maintenance)",
+        "hydrate": "Completed",
+        "cli": "Completed (cli)",
+        "cleanup": "Cleanup finished",
+    }.get(trigger, f"Completed ({trigger})")
+    with _discovery_lock:
+        _discovery_state["running"] = False
+        _discovery_state["phase"] = None
+        _discovery_state["phase_label"] = None
+        _discovery_state["finished_at"] = finished
+        _discovery_state["last_finished_at"] = finished
+        _discovery_state["resumed"] = False
+        _discovery_state["ok"] = True
+        _discovery_state["error"] = None
+        _discovery_state["last_outcome"] = "success"
+        _discovery_state["last_summary"] = summary
+        _discovery_state["last_jobs_added"] = jobs_added
+        _discovery_state["last_successful_jobs_added"] = jobs_added
+        _discovery_state["resume_available"] = False
+    _persist_discovery_last_run(
+        finished, True, outcome="success", summary=summary, jobs_added=jobs_added,
+    )
+    _record_successful_discover(finished, jobs_added=jobs_added)
+    _clear_discovery_checkpoint()
+    _reset_checkpoint_meta()
+
+
 def _finish_completion_recovery_run(*, ok: bool, trigger: str) -> None:
     """Clear discovery running state after a completion-only pipeline pass."""
     with _discovery_lock:
@@ -5519,26 +5717,40 @@ def _finish_completion_recovery_run(*, ok: bool, trigger: str) -> None:
         _discovery_state["last_finished_at"] = _discovery_state["finished_at"]
         _discovery_state["resumed"] = False
     if ok and _discovery_run_fully_complete():
+        jobs_added = int(_discovery_checkpoint_meta.get("jobs_added") or 0)
+        finished = _discovery_state.get("finished_at") or now_iso()
+        summary = {
+            "startup": "Completed on startup",
+            "maintenance": "Completed (maintenance)",
+            "cleanup": "Cleanup finished",
+            "cli": "Completed (cli)",
+            "hydrate": "Completed",
+        }.get(trigger, f"Completed ({trigger})")
         _clear_discovery_checkpoint()
         _reset_checkpoint_meta()
         with _discovery_lock:
             _discovery_state["ok"] = True
             _discovery_state["error"] = None
             _discovery_state["last_outcome"] = "success"
-            summary = {
-                "startup": "Completed on startup",
-                "maintenance": "Completed (maintenance)",
-                "cleanup": "Cleanup finished",
-            }.get(trigger, f"Completed ({trigger})")
             _discovery_state["last_summary"] = summary
+            _discovery_state["last_jobs_added"] = jobs_added
+            _discovery_state["last_successful_jobs_added"] = jobs_added
             _discovery_state["resume_available"] = False
+        _persist_discovery_last_run(
+            str(finished), True, outcome="success", summary=summary, jobs_added=jobs_added,
+        )
+        _record_successful_discover(str(finished), jobs_added=jobs_added)
     else:
         _flush_discovery_checkpoint("incomplete")
         with _discovery_lock:
             _discovery_state["ok"] = False
             _discovery_state["resume_available"] = True
             if not _discovery_state.get("error"):
-                _discovery_state["error"] = "Incomplete — resuming on reopen"
+                _discovery_state["error"] = (
+                    "Incomplete — will auto-resume on reopen"
+                    if _discovery_auto_resume_enabled()
+                    else "Incomplete — click Discover to continue"
+                )
 
 
 def _run_completion_recovery(*, trigger: str = "startup") -> bool:
@@ -5559,6 +5771,15 @@ def _run_completion_recovery(*, trigger: str = "startup") -> bool:
         merged_paths=merged_paths,
         enabled_ids=enabled,
     ):
+        if (
+            checkpoint
+            and not scrape_work_remaining(checkpoint, enabled)
+            and not needs_completion(checkpoint)
+            and not _discovery_actively_running()
+        ):
+            print(f"{trigger}: closing completed checkpoint (was incomplete)")
+            _close_idle_completed_checkpoint(checkpoint, trigger=trigger)
+            return True
         return False
 
     print(f"{trigger}: running completion pipeline…")
@@ -5606,7 +5827,7 @@ def _discovery_maintenance_loop() -> None:
 
 def _startup_discovery_recovery() -> None:
     """On dashboard startup: auto-resume scrape or run completion pipeline."""
-    if not _discovery_auto_maintenance_enabled():
+    if not _discovery_auto_resume_enabled():
         return
     global _discovery_recovery_started
     time.sleep(0.75)  # let HTTP bind; do not block listen()
@@ -5638,6 +5859,38 @@ def _startup_discovery_recovery() -> None:
     except Exception as e:
         print(f"warn: startup discovery recovery failed: {e}")
         _flush_discovery_checkpoint("incomplete")
+
+
+def _persist_discovery_interrupted_on_exit(reason: str = "shutdown") -> None:
+    """Ensure checkpoint is never left forever-``running`` after process exit."""
+    try:
+        with _discovery_lock:
+            running = bool(_discovery_state.get("running"))
+        ck = _load_discovery_checkpoint()
+        ck_status = (ck or {}).get("status") if ck else None
+        if not running and ck_status not in ("running", "completing"):
+            return
+        _mark_incomplete_sources_stopped()
+        scrape_left = bool(
+            ck and scrape_work_remaining(
+                ck,
+                set((ck or {}).get("enabled_sources") or DISCOVERY_SOURCE_IDS),
+                enabled_regions=enabled_discovery_regions(),
+                logs_dir=_discovery_logs_dir(),
+            )
+        )
+        status = "incomplete"
+        if ck and not scrape_left and needs_completion(ck):
+            status = "completing"
+        _record_last_interruption(
+            kind="shutdown",
+            detail=f"Discovery interrupted ({reason})",
+            phase=status,
+        )
+        _flush_discovery_checkpoint(status if status == "completing" else "incomplete")
+        print(f"discovery: checkpoint marked {status} on exit ({reason})")
+    except Exception as e:
+        print(f"warn: discovery exit checkpoint flush failed: {e}")
 
 
 def _run_discovery_scrape_phases(
@@ -5754,6 +6007,7 @@ def run_scout_scrape_then_dedup() -> None:
     streaming = False
     try:
         today = _discovery_run_date()
+        _apply_dashboard_env_defaults()
         _ensure_hot_allowlist_snapshot()
         enabled = _discovery_enabled_set()
         checkpoint = _load_discovery_checkpoint()
@@ -5791,27 +6045,27 @@ def run_scout_scrape_then_dedup() -> None:
             sources_snap = [dict(s) for s in (_discovery_state.get("sources") or [])]
         skip_ids = {
             s["id"] for s in sources_snap
-            if s.get("enabled") and s.get("status") in _DISCOVERY_SOURCE_DONE
+            if s.get("enabled") and (
+                s.get("status") in _DISCOVERY_SOURCE_DONE
+                # Soft-fail but already ingested — do not re-scrape on resume.
+                or (s.get("status") == "failed" and s.get("merged"))
+            )
         }
         merged_paths: set[str] = set(_discovery_checkpoint_meta.get("merged_paths") or ())
         merges_ok = int(_discovery_checkpoint_meta.get("merges_ok") or 0)
 
         # Known URLs — scrapers skip detail fetches / duplicate rows.
         skip_urls_file = ROOT / "logs" / "discovery_skip_urls.json"
+        listing_paths_for_skip: list[Path] = []
+        for sid in enabled:
+            try:
+                listing_paths_for_skip.append(_source_listing_path(today, sid))
+            except ValueError:
+                pass
         try:
-            from known_job_urls import (  # noqa: E402
-                load_known_url_keys,
-                write_skip_urls_file,
+            _write_discovery_skip_urls(
+                skip_urls_file, listing_paths_for_skip, force=True,
             )
-            listing_paths = []
-            for sid in enabled:
-                try:
-                    listing_paths.append(_source_listing_path(today, sid))
-                except ValueError:
-                    pass
-            known = load_known_url_keys(extra_listing_paths=listing_paths)
-            write_skip_urls_file(skip_urls_file, known)
-            print(f"discovery skip-urls: {len(known)} known key(s) -> {skip_urls_file}")
         except Exception as e:
             print(f"warn: building discovery skip-urls failed: {e}")
             skip_urls_file = None
@@ -6012,22 +6266,13 @@ def run_scout_scrape_then_dedup() -> None:
             if skip_urls_file is None:
                 return
             try:
-                from known_job_urls import (  # noqa: E402
-                    load_known_url_keys,
-                    write_skip_urls_file,
-                )
                 listing_paths = []
                 for sid in enabled:
                     try:
                         listing_paths.append(_source_listing_path(today, sid))
                     except ValueError:
                         pass
-                known = load_known_url_keys(extra_listing_paths=listing_paths)
-                write_skip_urls_file(skip_urls_file, known)
-                print(
-                    f"discovery skip-urls: rebuilt {len(known)} known key(s) "
-                    f"-> {skip_urls_file}"
-                )
+                _write_discovery_skip_urls(skip_urls_file, listing_paths)
             except Exception as e:
                 print(f"warn: rebuilding discovery skip-urls failed: {e}")
 
@@ -10463,6 +10708,538 @@ _TAIL_LINE_RE = re.compile(
 )
 
 
+def _read_continuous_poll_pid() -> int | None:
+    try:
+        raw = CONTINUOUS_POLL_PID_FILE.read_text(encoding="utf-8").strip()
+        if not raw:
+            return None
+        pid = int(raw)
+        return pid if pid > 0 else None
+    except (OSError, ValueError):
+        return None
+
+
+def _find_orphan_continuous_poll_pid() -> int | None:
+    """Locate a live continuous_poll.py when the supervised pid file is missing."""
+    try:
+        out = subprocess.check_output(
+            ["pgrep", "-f", "scripts/continuous_poll.py"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    for line in out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            pid = int(line)
+        except ValueError:
+            continue
+        if pid > 0 and _pid_is_alive(pid):
+            return pid
+    return None
+
+
+def _cleanup_continuous_poll_stale_files() -> None:
+    """Remove pid file when the supervised loop is not alive."""
+    pid = _read_continuous_poll_pid()
+    if pid is not None and _pid_is_alive(pid):
+        return
+    # Recover if poller survived a dashboard restart without rewriting the pid file.
+    orphan = _find_orphan_continuous_poll_pid()
+    if orphan is not None:
+        try:
+            CONTINUOUS_POLL_PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+            CONTINUOUS_POLL_PID_FILE.write_text(str(orphan), encoding="utf-8")
+        except OSError:
+            pass
+        return
+    try:
+        CONTINUOUS_POLL_PID_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def continuous_poll_status() -> dict:
+    """Return supervised continuous poll process state for the dashboard."""
+    _cleanup_continuous_poll_stale_files()
+    pid = _read_continuous_poll_pid()
+    running = pid is not None and _pid_is_alive(pid)
+    return {"running": running, "pid": pid if running else None}
+
+
+def _continuous_poll_mod():
+    import continuous_poll as cp  # noqa: E402
+    return cp
+
+
+def continuous_poll_sources_payload() -> dict:
+    """GET /api/continuous-poll/sources — current per-source ON/OFF map."""
+    return _continuous_poll_mod().poll_sources_api_get()
+
+
+def save_continuous_poll_sources(payload: dict | None) -> dict:
+    """POST/PATCH /api/continuous-poll/sources — set one or all sources."""
+    return _continuous_poll_mod().poll_sources_api_save(payload)
+
+
+def _poll_hhmm(ts: str | None) -> str:
+    """Format ISO ts as local HH:MM for compact activity lines."""
+    if not ts:
+        return "--:--"
+    try:
+        raw = str(ts).strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        local = dt.astimezone()
+        return local.strftime("%H:%M")
+    except Exception:
+        return str(ts)[11:16] if len(str(ts)) >= 16 else "--:--"
+
+
+def _poll_source_from_unit(unit_id: str | None, platform: str | None = None) -> str | None:
+    if platform:
+        return str(platform).strip() or None
+    uid = str(unit_id or "").strip()
+    if not uid:
+        return None
+    if ":" in uid:
+        return uid.split(":", 1)[0] or None
+    return uid or None
+
+
+def _parse_poll_ts(ts: str | None) -> datetime | None:
+    """Parse poll metrics ISO timestamp to aware UTC datetime."""
+    if not ts:
+        return None
+    try:
+        raw = str(ts).strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _count_poll_requests(
+    metrics_rows: list[dict],
+    *,
+    now: datetime | None = None,
+    window_s: float = 600.0,
+) -> dict:
+    """Count ``type=request`` lines: total in rows + last ``window_s`` seconds.
+
+    Also returns a per-source breakdown for future UI use.
+    """
+    now_dt = now or datetime.now(timezone.utc)
+    cutoff = now_dt - timedelta(seconds=window_s)
+    total = 0
+    recent = 0
+    by_source: dict[str, int] = {}
+    by_source_10m: dict[str, int] = {}
+    for row in metrics_rows:
+        if row.get("type") != "request":
+            continue
+        total += 1
+        src = _poll_source_from_unit(
+            row.get("unit_id"), row.get("platform") or row.get("source_id")
+        ) or row.get("host") or "unknown"
+        src = str(src)
+        by_source[src] = by_source.get(src, 0) + 1
+        ts = _parse_poll_ts(row.get("ts"))
+        if ts is not None and ts >= cutoff:
+            recent += 1
+            by_source_10m[src] = by_source_10m.get(src, 0) + 1
+    return {
+        "request_count_total": total,
+        "request_count_10m": recent,
+        "request_count_by_source": by_source,
+        "request_count_by_source_10m": by_source_10m,
+    }
+
+
+def _format_poll_activity_line(row: dict) -> str | None:
+    """Human-readable one-liner for the continuous-poll log window."""
+    rtype = row.get("type")
+    hhmm = _poll_hhmm(row.get("ts"))
+    if rtype == "tick":
+        scheduled = row.get("units_scheduled")
+        if scheduled is None:
+            scheduled = row.get("units_planned")
+        completed = row.get("units_completed")
+        if completed is None:
+            completed = row.get("units_run")
+        new_urls = row.get("new_urls")
+        relevant = row.get("relevant_new")
+        parts = [f"tick {scheduled if scheduled is not None else '?'} units"]
+        if completed is not None:
+            parts[0] = f"tick {completed}/{scheduled if scheduled is not None else '?'} units"
+        extras = []
+        if new_urls is not None:
+            extras.append(f"{new_urls} new")
+        if relevant is not None:
+            extras.append(f"{relevant} relevant")
+        if extras:
+            parts.append(", ".join(extras))
+        if row.get("discover_yielded"):
+            parts.append("(yielded to Discover)")
+        return f"{hhmm} {' · '.join(parts)}"
+    if rtype == "board":
+        src = _poll_source_from_unit(row.get("unit_id"), row.get("platform") or row.get("source_id"))
+        unit = row.get("unit_id") or src or "?"
+        # Prefer short label: greenhouse/okta over greenhouse:okta
+        label = str(unit).replace(":", "/", 1) if unit else "?"
+        outcome = row.get("outcome") or "unknown"
+        bits = [f"{hhmm} {label} → {outcome}"]
+        new_urls = row.get("new_urls")
+        relevant = row.get("relevant_new")
+        if outcome == "changed" and (new_urls is not None or relevant is not None):
+            detail = []
+            if new_urls is not None:
+                detail.append(f"+{new_urls} new")
+            if relevant is not None:
+                detail.append(f"{relevant} relevant")
+            if detail:
+                bits.append(f"({', '.join(detail)})")
+        return " ".join(bits)
+    if rtype == "yield":
+        status = row.get("discover_status") or "running"
+        return f"{hhmm} yield → Discover ({status})"
+    if rtype == "request":
+        src = row.get("source_id") or row.get("platform") or row.get("host") or "request"
+        status = row.get("status")
+        err = row.get("error_type")
+        if row.get("was_304"):
+            return f"{hhmm} {src} → unchanged (304)"
+        if err:
+            return f"{hhmm} {src} → failed ({err})"
+        if status:
+            return f"{hhmm} {src} → HTTP {status}"
+        return f"{hhmm} {src} → request"
+    return None
+
+
+def _compact_poll_event(row: dict) -> dict:
+    """Strip bulky fields; keep UI-relevant keys only (no secrets)."""
+    keep = (
+        "type", "ts", "platform", "unit_id", "source_id", "outcome",
+        "new_urls", "relevant_new", "urls_seen", "last_change_at",
+        "tick_ms", "units_scheduled", "units_completed", "units_planned",
+        "units_run", "discover_yielded", "discover_status", "host",
+        "status", "was_304", "error_type", "url_class",
+    )
+    out = {k: row[k] for k in keep if k in row and row[k] is not None}
+    return out
+
+
+def continuous_poll_activity(*, limit: int = 80) -> dict:
+    """Recent continuous-poll activity for the live dashboard panel.
+
+    Combines ``logs/poll_metrics.jsonl`` (tick/board/yield + request summary)
+    with recent unit/source updates from ``logs/continuous_poll_state.json``.
+    """
+    limit = max(10, min(int(limit or 80), 200))
+    status = continuous_poll_status()
+
+    metrics_rows: list[dict] = []
+    # Large tail so request totals / 10m window stay accurate (file rotates ~10MB).
+    metrics_scan_rows: list[dict] = []
+    try:
+        from poll_log import read_tail
+
+        metrics_scan_rows = read_tail(POLL_METRICS_FILE, max_lines=50_000)
+        metrics_rows = metrics_scan_rows[-max(limit * 4, 200):]
+    except Exception:
+        metrics_rows = []
+        metrics_scan_rows = []
+
+    request_counts = _count_poll_requests(metrics_scan_rows or metrics_rows)
+
+    preferred: list[dict] = []
+    request_summary: list[dict] = []
+    for row in metrics_rows:
+        rtype = row.get("type")
+        if rtype in ("tick", "board", "yield", "scheduler_decision", "circuit"):
+            preferred.append(row)
+        elif rtype == "request":
+            request_summary.append(row)
+
+    # Prefer tick/board; fill remaining slots with a thin request sample.
+    selected = preferred[-limit:]
+    if len(selected) < limit and request_summary:
+        need = limit - len(selected)
+        # Keep only one request per host/status to avoid noise.
+        seen_req: set[tuple] = set()
+        thin: list[dict] = []
+        for row in reversed(request_summary):
+            key = (row.get("host"), row.get("status"), row.get("error_type"), row.get("source_id"))
+            if key in seen_req:
+                continue
+            seen_req.add(key)
+            thin.append(row)
+            if len(thin) >= need:
+                break
+        selected = list(reversed(thin)) + selected
+        selected = selected[-limit:]
+
+    # Recent units/sources from state (board events may not be emitted yet).
+    recent_units: list[dict] = []
+    recent_sources: list[dict] = []
+    state_updated_at = None
+    try:
+        if CONTINUOUS_POLL_STATE_FILE.is_file():
+            raw_state = json.loads(
+                CONTINUOUS_POLL_STATE_FILE.read_text(encoding="utf-8")
+            )
+            if isinstance(raw_state, dict):
+                state_updated_at = raw_state.get("updated_at")
+                units = raw_state.get("units") or {}
+                if isinstance(units, dict):
+                    scored: list[tuple[str, str, dict]] = []
+                    for uid, rec in units.items():
+                        if not isinstance(rec, dict):
+                            continue
+                        ts = rec.get("last_checked_at") or ""
+                        if not ts:
+                            continue
+                        scored.append((str(ts), str(uid), rec))
+                    scored.sort(key=lambda x: x[0], reverse=True)
+                    for ts, uid, rec in scored[:40]:
+                        platform = _poll_source_from_unit(uid)
+                        recent_units.append({
+                            "unit_id": uid,
+                            "platform": platform,
+                            "outcome": rec.get("outcome"),
+                            "ts": ts,
+                            "tier": rec.get("tier"),
+                            "runs": rec.get("runs"),
+                        })
+                sources = raw_state.get("sources") or {}
+                if isinstance(sources, dict):
+                    src_scored: list[tuple[str, str, dict]] = []
+                    for sid, rec in sources.items():
+                        if not isinstance(rec, dict):
+                            continue
+                        ts = rec.get("last_checked_at") or ""
+                        if not ts:
+                            continue
+                        src_scored.append((str(ts), str(sid), rec))
+                    src_scored.sort(key=lambda x: x[0], reverse=True)
+                    for ts, sid, rec in src_scored[:20]:
+                        recent_sources.append({
+                            "source_id": sid,
+                            "outcome": rec.get("outcome"),
+                            "ts": ts,
+                            "last_exit_code": rec.get("last_exit_code"),
+                            "runs": rec.get("runs"),
+                        })
+    except Exception:
+        pass
+
+    # Synthesize board-like lines from state when metrics lack board events.
+    has_board = any(r.get("type") == "board" for r in selected)
+    synthetic_boards: list[dict] = []
+    if not has_board:
+        for u in recent_units[:25]:
+            synthetic_boards.append({
+                "type": "board",
+                "ts": u.get("ts"),
+                "unit_id": u.get("unit_id"),
+                "platform": u.get("platform"),
+                "outcome": u.get("outcome") or "unknown",
+                "relevant_new": None,
+                "synthetic": True,
+            })
+        for s in recent_sources[:10]:
+            synthetic_boards.append({
+                "type": "board",
+                "ts": s.get("ts"),
+                "unit_id": s.get("source_id"),
+                "platform": s.get("source_id"),
+                "source_id": s.get("source_id"),
+                "outcome": s.get("outcome") or (
+                    "changed" if s.get("last_exit_code") == 0 else "unknown"
+                ),
+                "relevant_new": None,
+                "synthetic": True,
+            })
+
+    display_rows = list(selected)
+    if synthetic_boards:
+        # Merge + sort by ts, keep last `limit`
+        display_rows = sorted(
+            display_rows + synthetic_boards,
+            key=lambda r: str(r.get("ts") or ""),
+        )[-limit:]
+
+    lines: list[dict] = []
+    for row in display_rows:
+        text = _format_poll_activity_line(row)
+        if not text:
+            continue
+        lines.append({
+            "ts": row.get("ts"),
+            "kind": row.get("type") or "event",
+            "text": text,
+            "source_id": _poll_source_from_unit(
+                row.get("unit_id"), row.get("platform") or row.get("source_id")
+            ),
+            "outcome": row.get("outcome"),
+            "synthetic": bool(row.get("synthetic")),
+        })
+
+    by_source: dict[str, int] = {}
+    for row in display_rows:
+        if row.get("type") not in ("board", "request") and not row.get("synthetic"):
+            continue
+        src = _poll_source_from_unit(
+            row.get("unit_id"), row.get("platform") or row.get("source_id")
+        )
+        if not src:
+            continue
+        by_source[src] = by_source.get(src, 0) + 1
+    for u in recent_units[:20]:
+        src = u.get("platform")
+        if src:
+            by_source[src] = by_source.get(src, 0) + 1
+
+    # Last outcome / unit / tick from newest preferred data.
+    last_tick_at = None
+    last_unit = None
+    last_source = None
+    last_outcome = None
+    new_urls = None
+    relevant_new = None
+    for row in reversed(display_rows):
+        if row.get("type") == "tick" and last_tick_at is None:
+            last_tick_at = row.get("ts")
+        if row.get("type") == "board" and last_unit is None:
+            last_unit = row.get("unit_id")
+            last_source = _poll_source_from_unit(
+                row.get("unit_id"), row.get("platform") or row.get("source_id")
+            )
+            last_outcome = row.get("outcome")
+            if row.get("new_urls") is not None:
+                new_urls = row.get("new_urls")
+            if row.get("relevant_new") is not None:
+                relevant_new = row.get("relevant_new")
+        if last_tick_at and last_unit:
+            break
+    if last_tick_at is None and state_updated_at:
+        last_tick_at = state_updated_at
+    if last_unit is None and recent_units:
+        last_unit = recent_units[0].get("unit_id")
+        last_source = recent_units[0].get("platform")
+        last_outcome = recent_units[0].get("outcome")
+
+    active_sources = sorted(by_source.keys(), key=lambda s: (-by_source[s], s))[:12]
+
+    return {
+        **status,
+        "last_tick_at": last_tick_at,
+        "last_source": last_source,
+        "last_unit": last_unit,
+        "last_outcome": last_outcome,
+        "new_urls": new_urls,
+        "relevant_new": relevant_new,
+        "by_source": by_source,
+        "active_sources": active_sources,
+        "lines": lines[-limit:],
+        "events": [_compact_poll_event(r) for r in selected[-min(40, limit):]],
+        "recent_units": recent_units[:25],
+        "state_updated_at": state_updated_at,
+        "request_count_total": request_counts["request_count_total"],
+        "request_count_10m": request_counts["request_count_10m"],
+        "request_count_by_source": request_counts["request_count_by_source"],
+        "request_count_by_source_10m": request_counts["request_count_by_source_10m"],
+    }
+
+
+def _start_continuous_poll_supervised() -> tuple[dict, int]:
+    with _continuous_poll_lock:
+        status = continuous_poll_status()
+        if status["running"]:
+            return {"ok": False, "error": "already running", **status}, 409
+        if not CONTINUOUS_POLL_SUPERVISED_SH.is_file():
+            return {"ok": False, "error": "supervised script missing"}, 500
+        CONTINUOUS_POLL_LOG.parent.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env["JOBHUNTER_CONTINUOUS_POLL"] = "1"
+        try:
+            log_f = open(CONTINUOUS_POLL_LOG, "a", encoding="utf-8")  # noqa: SIM115
+            subprocess.Popen(
+                ["/bin/bash", str(CONTINUOUS_POLL_SUPERVISED_SH)],
+                cwd=str(ROOT),
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                env=env,
+            )
+        except Exception as e:
+            return {"ok": False, "error": str(e)}, 500
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            status = continuous_poll_status()
+            if status["running"]:
+                return {"ok": True, **status}, 200
+            time.sleep(0.1)
+        return {
+            "ok": False,
+            "error": "start timed out (check logs/continuous_poll_supervised.out)",
+            **continuous_poll_status(),
+        }, 500
+
+
+def _stop_continuous_poll_supervised() -> tuple[dict, int]:
+    with _continuous_poll_lock:
+        pid = _read_continuous_poll_pid()
+        if pid is None or not _pid_is_alive(pid):
+            _cleanup_continuous_poll_stale_files()
+            return {"ok": True, **continuous_poll_status()}, 200
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
+        except ProcessLookupError:
+            _cleanup_continuous_poll_stale_files()
+            return {"ok": True, **continuous_poll_status()}, 200
+        except OSError:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                _cleanup_continuous_poll_stale_files()
+                return {"ok": True, **continuous_poll_status()}, 200
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            if not _pid_is_alive(pid):
+                try:
+                    os.waitpid(pid, os.WNOHANG)
+                except (ChildProcessError, OSError):
+                    pass
+                _cleanup_continuous_poll_stale_files()
+                return {"ok": True, **continuous_poll_status()}, 200
+            time.sleep(0.1)
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+        except (ProcessLookupError, OSError):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except (ChildProcessError, OSError):
+            pass
+        _cleanup_continuous_poll_stale_files()
+        return {"ok": True, "forced": True, **continuous_poll_status()}, 200
+
+
 def _find_cron_job() -> dict | None:
     """The daily discovery schedule, as a cron-job-shaped dict.
 
@@ -11599,6 +12376,30 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send_json({"error": str(e)}, 500)
             return
+        if parts == ["api", "continuous-poll"]:
+            try:
+                self._send_json(continuous_poll_status())
+            except Exception as e:
+                self._send_json({"error": str(e)}, 500)
+            return
+        if parts == ["api", "continuous-poll", "sources"]:
+            try:
+                self._send_json(continuous_poll_sources_payload())
+            except Exception as e:
+                self._send_json({"error": str(e)}, 500)
+            return
+        if parts == ["api", "continuous-poll", "activity"]:
+            try:
+                qs = parse_qs(parsed.query or "")
+                limit_raw = (qs.get("limit") or ["80"])[0]
+                try:
+                    limit = int(limit_raw)
+                except (TypeError, ValueError):
+                    limit = 80
+                self._send_json(continuous_poll_activity(limit=limit))
+            except Exception as e:
+                self._send_json({"error": str(e)}, 500)
+            return
         if parts == ["api", "metrics", "timeline"]:
             self._send_json(_metrics_timeline_payload())
             return
@@ -11720,7 +12521,20 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "cron", "schedule"]:
             self._handle_cron_schedule(payload)
             return
+        if parts == ["api", "continuous-poll", "start"]:
+            self._handle_continuous_poll_start()
+            return
+        if parts == ["api", "continuous-poll", "stop"]:
+            self._handle_continuous_poll_stop()
+            return
+        if parts == ["api", "continuous-poll", "sources"]:
+            self._handle_continuous_poll_sources(payload)
+            return
         self._send_json({"error": "not found"}, 404)
+
+    def do_PATCH(self):
+        """PATCH /api/continuous-poll/sources — same body as POST."""
+        self.do_POST()
 
     # ------------------------------------------------------------- DELETE
     def do_DELETE(self):
@@ -13238,6 +14052,25 @@ class Handler(BaseHTTPRequestHandler):
             ),
         })
 
+    def _handle_continuous_poll_start(self):
+        body, code = _start_continuous_poll_supervised()
+        self._send_json(body, code)
+
+    def _handle_continuous_poll_stop(self):
+        body, code = _stop_continuous_poll_supervised()
+        self._send_json(body, code)
+
+    def _handle_continuous_poll_sources(self, payload=None):
+        try:
+            body = save_continuous_poll_sources(payload if isinstance(payload, dict) else {})
+        except ValueError as e:
+            self._send_json({"error": str(e)}, 400)
+            return
+        except Exception as e:
+            self._send_json({"error": str(e)}, 500)
+            return
+        self._send_json(body)
+
     def _handle_cron_toggle(self, payload):
         enable = bool(payload.get("enable"))
         try:
@@ -14332,12 +15165,18 @@ def main():
         daemon=True,
         name="startup-reconcile",
     ).start()
-    if _discovery_auto_maintenance_enabled():
+    if _discovery_auto_resume_enabled():
         threading.Thread(
             target=_startup_discovery_recovery,
             daemon=True,
             name="discovery-startup-recovery",
         ).start()
+    else:
+        print(
+            "discovery auto-resume: disabled "
+            "(unset JOBHUNTER_DISCOVERY_AUTO_RESUME or set =1 to re-enable)"
+        )
+    if _discovery_auto_maintenance_enabled():
         threading.Thread(
             target=_discovery_maintenance_loop,
             daemon=True,
@@ -14346,7 +15185,7 @@ def main():
     else:
         print(
             "discovery auto-maintenance: disabled "
-            "(set JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE=1 to enable startup/periodic completion)"
+            "(set JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE=1 for periodic completion)"
         )
     threading.Thread(target=reconcile_loop, daemon=True).start()
     threading.Thread(target=notify_stuck_jobs_loop, daemon=True).start()
@@ -14435,6 +15274,13 @@ def main():
     try:
         server.serve_forever()
     finally:
+        # Belt-and-suspenders: never leave Discover forever-running on disk.
+        try:
+            _persist_discovery_interrupted_on_exit(
+                _shutdown_reason or "serve_forever returned"
+            )
+        except Exception as e:
+            print(f"warn: discovery exit flush: {e}")
         # Belt-and-suspenders: kill any children still registered if shutdown
         # raced or HTTP stopped without going through shutdown_dashboard_stack.
         # CHR3-001/002: Refresh + hold must keep fill procs and fill CfT.
