@@ -10,10 +10,15 @@ from __future__ import annotations
 import concurrent.futures
 import contextvars
 import fcntl
+import hashlib
+import hmac
 import html
 import json
 import os
 import re
+import secrets
+import urllib.error
+import urllib.request
 import shutil
 import signal
 import socket
@@ -120,6 +125,7 @@ from adaptive_recency import (  # noqa: E402
     snap_builtin_days,
 )
 from jd_quality import looks_truncated_jd  # noqa: E402
+import dashboard_auth as _dashboard_auth_mod  # noqa: E402
 from discovery_complete import (  # noqa: E402
     cleanup_needs_work,
     AUTO_PRUNE_REASONS,
@@ -180,22 +186,64 @@ _dashboard_bound_port: int = 8787
 
 
 def _compute_dashboard_build_id() -> str:
-    """Short stamp for cache-bust + /api/build (git hash or startup epoch)."""
-    env = (os.environ.get("JOBHUNTER_BUILD_ID") or "").strip()
-    if env:
-        return env
-    try:
-        out = subprocess.check_output(
-            ["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=2,
-        ).strip()
-        if out:
-            return out
-    except (subprocess.SubprocessError, OSError, FileNotFoundError):
-        pass
-    return f"t{int(time.time())}"
+    """Short stamp for cache-bust + /api/build (git + static digest)."""
+    return _dashboard_auth_mod.compute_dashboard_build_id(ROOT, STATIC_DIR)
+
+
+# Auth helpers (tests + launch scripts import these from server).
+SESSION_IDLE_TIMEOUT_S = _dashboard_auth_mod.SESSION_IDLE_TIMEOUT_S
+
+
+def _dashboard_password() -> str | None:
+    return _dashboard_auth_mod.dashboard_password(ROOT)
+
+
+def _dashboard_guest_password() -> str | None:
+    return _dashboard_auth_mod.dashboard_guest_password(ROOT)
+
+
+def _auth_required() -> bool:
+    return _dashboard_auth_mod.auth_required(ROOT)
+
+
+def _open_bind_needs_auth(host: str) -> bool:
+    return _dashboard_auth_mod.open_bind_needs_auth(host, ROOT)
+
+
+def _assert_bind_allowed(host: str) -> None:
+    _dashboard_auth_mod.assert_bind_allowed(host, ROOT)
+
+
+def _session_signing_key() -> bytes:
+    return _dashboard_auth_mod.session_signing_key(ROOT)
+
+
+def _issue_session_token(role: str) -> str:
+    return _dashboard_auth_mod.issue_session_token(ROOT, role)
+
+
+def _parse_session_token(token: str) -> tuple[bool, str | None]:
+    return _dashboard_auth_mod.parse_session_token(ROOT, token)
+
+
+def _session_token_valid(token: str) -> bool:
+    return _dashboard_auth_mod.session_token_valid(ROOT, token)
+
+
+def _session_token_role(token: str) -> str | None:
+    return _dashboard_auth_mod.session_token_role(ROOT, token)
+
+
+def _session_token_idle_exp(token: str) -> int | None:
+    return _dashboard_auth_mod.session_token_idle_exp(token)
+
+
+def _guest_runtime_status() -> dict:
+    return _dashboard_auth_mod.guest_runtime_status()
+
+
+def _guest_discovery_status() -> dict:
+    return _dashboard_auth_mod.guest_discovery_status()
 
 
 DASHBOARD_BUILD_ID = _compute_dashboard_build_id()
@@ -210,6 +258,7 @@ class DashboardHTTPServer(ThreadingHTTPServer):
 def _remember_bound_port(port: int) -> None:
     global _dashboard_bound_port
     _dashboard_bound_port = int(port)
+    _dashboard_auth_mod.remember_bound_port(port)
     try:
         DASHBOARD_PORT_FILE.parent.mkdir(parents=True, exist_ok=True)
         DASHBOARD_PORT_FILE.write_text(str(int(port)), encoding="utf-8")
@@ -9469,15 +9518,26 @@ def _run_hybrid_fill_dummy_body(
         raise RuntimeError("fast fill refuse: must not invoke tailor_resume")
     if _job_fill_aborted(job_id):
         return
-    exit_code, timed_out = _run_fill_subprocess_streaming(
-        cmd,
-        job_id=job_id,
-        session_key=session_key,
-        log_path=log_path,
-        env=env,
-        timeout_s=timeout_s,
-        preserve_activity=preserve_activity,
-    )
+    if _fill_worker_configured() and use_playwright:
+        exit_code, timed_out = _run_fill_via_remote_worker(
+            job_id=job_id,
+            apply_url=apply_url,
+            test_mode=test_mode,
+            headed=headed,
+            timeout_s=timeout_s,
+            preserve_activity=preserve_activity,
+            log_path=log_path,
+        )
+    else:
+        exit_code, timed_out = _run_fill_subprocess_streaming(
+            cmd,
+            job_id=job_id,
+            session_key=session_key,
+            log_path=log_path,
+            env=env,
+            timeout_s=timeout_s,
+            preserve_activity=preserve_activity,
+        )
 
     # Don't clobber Cancel / Skip / Delete / Applied issued while we were running.
     with _lock:
@@ -11948,31 +12008,141 @@ def migrate_triage_holding_pen_once() -> dict:
 # Same-origin UI is served from this loopback port; anything else presenting a
 # cross-origin browser Origin on /api/* gets 403. Requests with no Origin
 # header (curl/CLI/same-origin GET navigations) are always allowed.
-DASHBOARD_ALLOWED_ORIGINS = (
-    "http://127.0.0.1:8787",
-    "http://localhost:8787",
-)
+DASHBOARD_ALLOWED_ORIGINS = _dashboard_auth_mod.DASHBOARD_ALLOWED_ORIGINS
 
 
 def _dashboard_loopback_origins() -> frozenset[str]:
     """Loopback origins for the bound dashboard port (CSRF guard)."""
-    port = int(_dashboard_bound_port)
-    origins = {
-        f"http://127.0.0.1:{port}",
-        f"http://localhost:{port}",
-    }
-    origins.update(DASHBOARD_ALLOWED_ORIGINS)
-    host = (os.environ.get("JOBHUNTER_DASHBOARD_HOST") or "127.0.0.1").strip()
-    if host and host not in ("0.0.0.0", "::"):
-        origins.add(f"http://{host}:{port}")
-    return frozenset(origins)
+    return _dashboard_auth_mod.dashboard_loopback_origins()
 
 
 def _origin_allowed(origin: str | None) -> bool:
-    """Allow no-Origin requests + the dashboard's own loopback origins."""
-    if not origin:
-        return True
-    return origin.strip().rstrip("/") in _dashboard_loopback_origins()
+    """Allow no-Origin requests, loopback, Tailscale CGNAT, and configured hosts."""
+    return _dashboard_auth_mod.origin_allowed(origin)
+
+
+# Remote fill worker (Mac Chrome) — when set, fast_fill runs on the worker host.
+_fill_worker_events: dict[str, threading.Event] = {}
+_fill_worker_results: dict[str, tuple[int, bool]] = {}
+_fill_worker_events_lock = threading.Lock()
+
+
+def _fill_worker_url() -> str:
+    return (os.environ.get("JOBHUNTER_FILL_WORKER_URL") or "").strip().rstrip("/")
+
+
+def _fill_worker_token() -> str:
+    return (os.environ.get("JOBHUNTER_FILL_WORKER_TOKEN") or "").strip()
+
+
+def _fill_worker_configured() -> bool:
+    return bool(_fill_worker_url() and _fill_worker_token())
+
+
+def _fill_worker_callback_url() -> str:
+    host = (os.environ.get("JOBHUNTER_FILL_WORKER_CALLBACK_HOST") or "127.0.0.1").strip()
+    port = int((os.environ.get("JOBHUNTER_DASHBOARD_PORT") or "8787").strip() or "8787")
+    return f"http://{host}:{port}/api/fill-worker/report"
+
+
+def _register_fill_worker_wait(job_id: str) -> threading.Event:
+    ev = threading.Event()
+    with _fill_worker_events_lock:
+        _fill_worker_events[job_id] = ev
+        _fill_worker_results.pop(job_id, None)
+    return ev
+
+
+def _complete_fill_worker_wait(job_id: str, exit_code: int, timed_out: bool) -> None:
+    with _fill_worker_events_lock:
+        _fill_worker_results[job_id] = (exit_code, timed_out)
+        ev = _fill_worker_events.pop(job_id, None)
+    if ev is not None:
+        ev.set()
+
+
+def _run_fill_via_remote_worker(
+    *,
+    job_id: str,
+    apply_url: str,
+    test_mode: bool,
+    headed: bool,
+    timeout_s: int,
+    preserve_activity: bool,
+    log_path: Path,
+) -> tuple[int, bool]:
+    """Delegate fast_fill to Mac (or other) HTTP worker; wait for callback."""
+    if not preserve_activity:
+        clear_fill_activity(job_id)
+    append_fill_activity(
+        job_id,
+        event="fill",
+        detail="Dispatching fast_fill to remote worker…",
+    )
+    payload = {
+        "job_id": job_id,
+        "apply_url": apply_url,
+        "test_mode": bool(test_mode),
+        "headed": bool(headed),
+        "timeout_s": int(timeout_s),
+        "callback_url": _fill_worker_callback_url(),
+        "log_name": log_path.name,
+    }
+    body = json.dumps(payload).encode()
+    req = urllib.request.Request(
+        f"{_fill_worker_url()}/fill",
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {_fill_worker_token()}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            if resp.status not in (200, 202):
+                raise RuntimeError(f"worker HTTP {resp.status}")
+    except Exception as e:
+        append_fill_activity(
+            job_id,
+            event="error",
+            detail=f"Remote fill worker dispatch failed: {e}"[:200],
+        )
+        return -1, False
+
+    ev = _register_fill_worker_wait(job_id)
+    deadline = time.monotonic() + max(1, int(timeout_s))
+    timed_out = False
+    exit_code = -1
+    while True:
+        if _job_fill_hard_aborted(job_id):
+            append_fill_activity(
+                job_id,
+                event="abort",
+                detail="Fill stopped while waiting on remote worker.",
+            )
+            return FILL_ABORT_EXIT, False
+        if ev.wait(timeout=1.0):
+            with _fill_worker_events_lock:
+                result = _fill_worker_results.pop(job_id, None)
+            if result is not None:
+                exit_code, timed_out = result
+            break
+        if time.monotonic() >= deadline:
+            timed_out = True
+            append_fill_activity(
+                job_id,
+                event="error",
+                detail=f"Remote fill worker timed out after {timeout_s}s.",
+            )
+            exit_code = -1
+            break
+    append_fill_activity(
+        job_id,
+        event="run_end",
+        detail=f"Remote worker exited {exit_code}" + (" (timed out)" if timed_out else ""),
+    )
+    return exit_code, timed_out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -11988,6 +12158,8 @@ class Handler(BaseHTTPRequestHandler):
             hdrs = getattr(self, "headers", None)
             if hdrs is not None and not _origin_allowed(hdrs.get("Origin")):
                 self._send_json({"error": "origin not allowed"}, 403)
+                return
+            if self._reject_if_unauthenticated():
                 return
             body, etag = _cached_jobs_list_response()
             self.send_response(200)
@@ -12040,6 +12212,192 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Expires", "0")
         self.end_headers()
 
+    def _parse_cookies(self) -> dict[str, str]:
+        raw = self.headers.get("Cookie") or ""
+        out: dict[str, str] = {}
+        for part in raw.split(";"):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            out[k.strip()] = v.strip()
+        return out
+
+    def _request_host_header(self) -> str:
+        return (self.headers.get("Host") or "").split(":", 1)[0].strip().lower()
+
+    def _request_client_is_loopback(self) -> bool:
+        peer = (self.client_address or ("", 0))[0]
+        return peer in ("127.0.0.1", "::1")
+
+    def _request_host_is_loopback(self) -> bool:
+        host = self._request_host_header()
+        return host in ("127.0.0.1", "localhost", "::1")
+
+    def _request_is_local_owner_bypass(self) -> bool:
+        if not _auth_required():
+            return False
+        return self._request_client_is_loopback() and self._request_host_is_loopback()
+
+    def _resolve_request_role(self) -> str | None:
+        if self._request_is_local_owner_bypass():
+            return "owner"
+        cookies = self._parse_cookies()
+        token = cookies.get(_dashboard_auth_mod.SESSION_COOKIE_NAME)
+        if token and _session_token_valid(token):
+            role = _session_token_role(token) or "owner"
+            self._pending_session_token = _issue_session_token(role)
+            return role
+        bearer = _dashboard_auth_mod.bearer_role(ROOT, self.headers.get("Authorization"))
+        if bearer:
+            return bearer
+        return None
+
+    def _request_role(self) -> str | None:
+        role = getattr(self, "_cached_request_role", None)
+        if role is not None:
+            return role
+        role = self._resolve_request_role()
+        self._cached_request_role = role
+        return role
+
+    def _request_authenticated(self) -> bool:
+        return self._request_role() is not None or not _auth_required()
+
+    def _request_is_guest(self) -> bool:
+        return self._request_role() == "guest"
+
+    def _reject_if_unauthenticated(self) -> bool:
+        if not _auth_required():
+            return False
+        if self._request_is_local_owner_bypass():
+            return False
+        if self._request_role() is not None:
+            return False
+        self._clear_session_cookie()
+        self._send_json({"error": "authentication required"}, 401)
+        return True
+
+    def _reject_if_guest(self, action: str = "modify dashboard state") -> bool:
+        if not self._request_is_guest():
+            return False
+        self._send_json(
+            {"error": "forbidden", "role": "guest", "action": action},
+            403,
+        )
+        return True
+
+    def _reject_if_not_owner(self, action: str = "modify dashboard state") -> bool:
+        if self._reject_if_unauthenticated():
+            return True
+        if self._reject_if_guest(action=action):
+            return True
+        return False
+
+    def _request_is_https(self) -> bool:
+        proto = (self.headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+        if proto == "https":
+            return True
+        return (self.headers.get("X-Forwarded-Ssl") or "").lower() == "on"
+
+    def _set_session_cookie(self, token: str) -> None:
+        parts = [
+            f"{_dashboard_auth_mod.SESSION_COOKIE_NAME}={token}",
+            "HttpOnly",
+            "Path=/",
+            "SameSite=Lax",
+            f"Max-Age={SESSION_IDLE_TIMEOUT_S}",
+        ]
+        if self._request_is_https():
+            parts.append("Secure")
+        self.send_header("Set-Cookie", "; ".join(parts))
+
+    def _clear_session_cookie(self) -> None:
+        parts = [
+            f"{_dashboard_auth_mod.SESSION_COOKIE_NAME}=",
+            "HttpOnly",
+            "Path=/",
+            "SameSite=Lax",
+            "Max-Age=0",
+        ]
+        if self._request_is_https():
+            parts.append("Secure")
+        self.send_header("Set-Cookie", "; ".join(parts))
+
+    def _flush_session_cookie_header(self) -> None:
+        token = getattr(self, "_pending_session_token", None)
+        if token:
+            self._set_session_cookie(token)
+            self._pending_session_token = None
+
+    def _login_wants_html_redirect(self) -> bool:
+        ct = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        return ct == "application/x-www-form-urlencoded"
+
+    def _handle_login(self, payload: dict) -> None:
+        password = str(payload.get("password") or "")
+        role = _dashboard_auth_mod.password_role(ROOT, password)
+        if role is None:
+            self._send_json({"error": "invalid password"}, 401)
+            return
+        token = _issue_session_token(role)
+        if self._login_wants_html_redirect():
+            self.send_response(302)
+            self._set_session_cookie(token)
+            self.send_header("Location", "/")
+            self.end_headers()
+            return
+        self._set_session_cookie(token)
+        self._send_json({"ok": True, "role": role})
+
+    def _handle_logout(self) -> None:
+        self._send_json({"ok": True})
+        self._clear_session_cookie()
+
+    def _handle_session_info(self) -> None:
+        role = self._request_role()
+        if role is None and _auth_required() and not self._request_is_local_owner_bypass():
+            self._reject_if_unauthenticated()
+            return
+        if role is None and not _auth_required():
+            role = "owner"
+        self._send_json({"ok": True, "role": role or "owner", "auth_required": _auth_required()})
+
+    def _handle_fill_worker_report(self, payload: dict) -> None:
+        token = (self.headers.get("Authorization") or "").strip()
+        expected = f"Bearer {_fill_worker_token()}"
+        if not _fill_worker_token() or token != expected:
+            self._send_json({"error": "forbidden"}, 403)
+            return
+        job_id = str(payload.get("job_id") or "").strip()
+        if not job_id:
+            self._send_json({"error": "job_id required"}, 400)
+            return
+        event = str(payload.get("event") or "fill").strip() or "fill"
+        detail = str(payload.get("detail") or "").strip()
+        if detail:
+            append_fill_activity(job_id, event=event, detail=detail[:500])
+        if event == "run_end":
+            try:
+                exit_code = int(payload.get("exit_code", 0))
+            except (TypeError, ValueError):
+                exit_code = 0
+            timed_out = bool(payload.get("timed_out"))
+            _complete_fill_worker_wait(job_id, exit_code, timed_out)
+        self._send_json({"ok": True})
+
+    def _serve_login_or_index(self) -> None:
+        if _auth_required() and not self._request_authenticated():
+            if self._request_is_local_owner_bypass():
+                self._send_file(STATIC_DIR / "index.html", "text/html")
+                return
+            login_path = STATIC_DIR / "login.html"
+            if login_path.is_file():
+                self._send_file(login_path, "text/html")
+            else:
+                self._send_json({"error": "authentication required"}, 401)
+            return
+        self._send_file(STATIC_DIR / "index.html", "text/html")
+
     def _reject_if_origin_blocked(self) -> bool:
         """Return True after sending 403 when Origin is not allowed."""
         hdrs = getattr(self, "headers", None)
@@ -12049,6 +12407,7 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def _send_json(self, obj=None, status=200, *, headers=None, body_bytes=None):
+        self._flush_session_cookie_header()
         body = body_bytes if body_bytes is not None else json.dumps(obj).encode()
         hdrs = getattr(self, "headers", None)
         if hdrs is not None and not _origin_allowed(hdrs.get("Origin")):
@@ -12064,7 +12423,7 @@ class Handler(BaseHTTPRequestHandler):
         if body:
             self.wfile.write(body)
 
-    def _send_file(self, path: Path, content_type: str, inline_filename: str | None = None, *, extra_headers: dict[str, str] | None = None):
+    def _send_file(self, path: Path, content_type: str, inline_filename: str | None = None, *, attachment: bool = False, extra_headers: dict[str, str] | None = None):
         if not path.exists():
             self._send_json({"error": "not found"}, 404)
             return
@@ -12105,7 +12464,8 @@ class Handler(BaseHTTPRequestHandler):
             # rather than opening it in the tab - explicit "inline" (not
             # "attachment") forces the view-in-tab behavior regardless of
             # the browser's own default.
-            self.send_header("Content-Disposition", f'inline; filename="{inline_filename}"')
+            disp = "attachment" if attachment else "inline"
+            self.send_header("Content-Disposition", f'{disp}; filename="{inline_filename}"')
         for name, value in (extra_headers or {}).items():
             self.send_header(name, value)
         self.end_headers()
@@ -12157,7 +12517,14 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in parsed.path.split("/") if p]
 
         if not parts:
-            self._send_file(STATIC_DIR / "index.html", "text/html")
+            self._serve_login_or_index()
+            return
+        if parts == ["login"]:
+            login_path = STATIC_DIR / "login.html"
+            if login_path.is_file():
+                self._send_file(login_path, "text/html")
+            else:
+                self._send_json({"error": "not found"}, 404)
             return
         # Classic UI retired — keep bookmark redirects to Ops `/`.
         if parts[0] in ("classic", "classic.html", "classic.js"):
@@ -12211,12 +12578,19 @@ class Handler(BaseHTTPRequestHandler):
         ):
             self._send_file(STATIC_DIR / "icons" / parts[1], "image/png")
             return
+        if parts == ["api", "session"]:
+            self._handle_session_info()
+            return
         if parts == ["api", "stats"]:
+            if self._reject_if_unauthenticated():
+                return
             with _lock:
                 data = read_jobs()
             self._send_json(aggregate_stats(data.get("jobs", [])))
             return
         if len(parts) == 2 and parts[0] == "resume":
+            if self._reject_if_unauthenticated():
+                return
             with _lock:
                 data = read_jobs()
             job = self._job(data, parts[1])
@@ -12228,9 +12602,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "not found"}, 404)
                 return
             filename = disk.name
-            self._send_file(disk, "application/pdf", inline_filename=filename)
+            qs = parse_qs(parsed.query)
+            want_download = (qs.get("download") or [""])[0].lower() in ("1", "true", "yes")
+            self._send_file(
+                disk,
+                "application/pdf",
+                inline_filename=filename,
+                attachment=want_download,
+            )
             return
         if parts == ["api", "jobs"]:
+            if self._reject_if_unauthenticated():
+                return
             # Do not take `_lock` — backfills hold it for minutes while
             # scanning jd_full; list must stay instant from stamps/cache.
             body, etag = _cached_jobs_list_response()
@@ -12243,6 +12626,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(headers=headers, body_bytes=body)
             return
         if parts == ["api", "jobs", "search"]:
+            if self._reject_if_unauthenticated():
+                return
             # Lightweight JD grep — separate from cold /api/jobs list.
             qs = parse_qs(parsed.query)
             raw_q = (qs.get("q") or [""])[0]
@@ -12273,18 +12658,32 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
         if parts == ["api", "status"]:
+            if self._reject_if_unauthenticated():
+                return
+            if self._request_is_guest():
+                self._send_json(_guest_runtime_status())
+                return
             self._send_json(runtime_status())
             return
         if parts == ["api", "build"]:
             self._send_json(dashboard_build_info())
             return
         if parts == ["api", "discover"]:
+            if self._reject_if_unauthenticated():
+                return
+            if self._request_is_guest():
+                self._send_json(_guest_discovery_status())
+                return
             self._send_json(discovery_status())
             return
         if parts == ["api", "discover", "settings"]:
+            if self._reject_if_unauthenticated() or self._reject_if_guest():
+                return
             self._send_json(load_discovery_settings())
             return
         if parts == ["api", "prune", "settings"]:
+            if self._reject_if_unauthenticated() or self._reject_if_guest():
+                return
             self._send_json(load_prune_settings())
             return
         if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "description":
@@ -12361,12 +12760,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"events": get_job_activity(job, tail=200)})
             return
         if parts == ["api", "profile"]:
+            if self._reject_if_unauthenticated() or self._reject_if_guest():
+                return
             if PROFILE_FILE.exists():
                 self._send_json(json.loads(PROFILE_FILE.read_text()))
             else:
                 self._send_json({})
             return
         if parts == ["api", "cron"]:
+            if self._reject_if_unauthenticated() or self._reject_if_guest():
+                return
             try:
                 job = _find_cron_job()
                 if not job:
@@ -12377,18 +12780,24 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(e)}, 500)
             return
         if parts == ["api", "continuous-poll"]:
+            if self._reject_if_unauthenticated() or self._reject_if_guest():
+                return
             try:
                 self._send_json(continuous_poll_status())
             except Exception as e:
                 self._send_json({"error": str(e)}, 500)
             return
         if parts == ["api", "continuous-poll", "sources"]:
+            if self._reject_if_unauthenticated() or self._reject_if_guest():
+                return
             try:
                 self._send_json(continuous_poll_sources_payload())
             except Exception as e:
                 self._send_json({"error": str(e)}, 500)
             return
         if parts == ["api", "continuous-poll", "activity"]:
+            if self._reject_if_unauthenticated() or self._reject_if_guest():
+                return
             try:
                 qs = parse_qs(parsed.query or "")
                 limit_raw = (qs.get("limit") or ["80"])[0]
@@ -12401,6 +12810,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(e)}, 500)
             return
         if parts == ["api", "metrics", "timeline"]:
+            if self._reject_if_unauthenticated() or self._reject_if_guest():
+                return
             self._send_json(_metrics_timeline_payload())
             return
         self._send_json({"error": "not found"}, 404)
@@ -12412,9 +12823,39 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         # Multipart resume upload — do not JSON-parse the body.
         if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "resume":
+            if self._reject_if_not_owner():
+                return
             self._handle_resume_upload(parts[2], length)
             return
         raw = self.rfile.read(length) if length else b"{}"
+
+        if parts == ["api", "login"]:
+            ct = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ct == "application/x-www-form-urlencoded" and raw.strip():
+                payload = {k: (v[0] if v else "") for k, v in parse_qs(raw.decode("utf-8", errors="replace")).items()}
+            else:
+                try:
+                    payload = json.loads(raw) if raw.strip() else {}
+                except json.JSONDecodeError:
+                    payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            self._handle_login(payload)
+            return
+        if parts == ["api", "logout"]:
+            self._handle_logout()
+            return
+        if parts == ["api", "fill-worker", "report"]:
+            try:
+                payload = json.loads(raw) if raw.strip() else {}
+            except json.JSONDecodeError:
+                self._send_json({"error": "bad json"}, 400)
+                return
+            if not isinstance(payload, dict):
+                payload = {}
+            self._handle_fill_worker_report(payload)
+            return
+
         try:
             payload = json.loads(raw) if raw.strip() else {}
         except json.JSONDecodeError:
@@ -12435,12 +12876,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(body, code)
             return
         if parts == ["api", "open-url"]:
-            if self._reject_if_origin_blocked():
+            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
                 return
             self._handle_open_url(payload)
             return
         if parts == ["api", "shutdown"]:
-            if self._reject_if_origin_blocked():
+            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
                 return
             body, code = request_ui_shutdown(
                 str(payload.get("client_id") or "") or None,
@@ -12449,7 +12890,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(body, code)
             return
         if parts == ["api", "restart"]:
-            if self._reject_if_origin_blocked():
+            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
                 return
             body, code = request_ui_restart(
                 str(payload.get("client_id") or "") or None,
@@ -12459,6 +12900,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[0:2] == ["api", "jobs"]:
             route = self._JOB_ACTION_POST.get(parts[3])
             if route is not None:
+                if self._reject_if_not_owner():
+                    return
                 if parts[3] == "start" and self._reject_if_origin_blocked():
                     return
                 method_name, takes_payload = route
@@ -12469,65 +12912,93 @@ class Handler(BaseHTTPRequestHandler):
                     handler(parts[2])
                 return
         if parts == ["api", "profile"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_profile_update(payload)
             return
         if parts == ["api", "jobs", "add"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_add_job(payload)
             return
         if parts == ["api", "jobs", "empty-deleted"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_empty_deleted()
             return
         if parts == ["api", "jobs", "empty-deleted-reason"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_empty_deleted_reason(payload)
             return
         if parts == ["api", "jobs", "export", "pdf"]:
-            if self._reject_if_origin_blocked():
+            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
                 return
             self._handle_jobs_export_pdf(payload)
             return
         if parts == ["api", "jobs", "export", "xlsx"]:
-            if self._reject_if_origin_blocked():
+            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
                 return
             self._handle_jobs_export_xlsx(payload)
             return
         if parts == ["api", "prune"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_prune(payload)
             return
         if parts == ["api", "prune", "settings"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_prune_settings(payload)
             return
         if parts == ["api", "discover"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_discover(payload)
             return
         if parts == ["api", "discover", "settings"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_discover_settings(payload)
             return
         if parts == ["api", "discover", "abort"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_discover_abort(payload)
             return
         if parts == ["api", "discover", "resolve-links"]:
-            if self._reject_if_origin_blocked():
+            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
                 return
             self._handle_discover_resolve_links(payload)
             return
         if parts == ["api", "discover", "cleanup"]:
-            if self._reject_if_origin_blocked():
+            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
                 return
             self._handle_discover_cleanup(payload)
             return
         if parts == ["api", "cron", "toggle"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_cron_toggle(payload)
             return
         if parts == ["api", "cron", "schedule"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_cron_schedule(payload)
             return
         if parts == ["api", "continuous-poll", "start"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_continuous_poll_start()
             return
         if parts == ["api", "continuous-poll", "stop"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_continuous_poll_stop()
             return
         if parts == ["api", "continuous-poll", "sources"]:
+            if self._reject_if_not_owner():
+                return
             self._handle_continuous_poll_sources(payload)
             return
         self._send_json({"error": "not found"}, 404)
@@ -12538,7 +13009,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------- DELETE
     def do_DELETE(self):
-        if self._reject_if_origin_blocked():
+        if self._reject_if_origin_blocked() or self._reject_if_not_owner():
             return
         parsed = urlparse(self.path)
         parts = [p for p in parsed.path.split("/") if p]
@@ -15248,6 +15719,7 @@ def main():
     # Sticky port: never hop to :8788+ from this process — launcher must pass
     # JOBHUNTER_DASHBOARD_PORT=8787 (or explicit override).
     _bind_host = (os.environ.get("JOBHUNTER_DASHBOARD_HOST") or "127.0.0.1").strip()
+    _assert_bind_allowed(_bind_host)
     try:
         _bind_port = int((os.environ.get("JOBHUNTER_DASHBOARD_PORT") or "8787").strip())
     except ValueError:

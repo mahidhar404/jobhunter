@@ -880,8 +880,11 @@ via `JOBHUNTER_ALLOW_PORT_HOP=1` or an explicit `JOBHUNTER_DASHBOARD_PORT`.
 
 ### Tailscale phone access (Phase 1)
 
-Reach the Mac dashboard from an Android phone on the same Tailscale account
-without exposing port 8787 to the public internet.
+Reach the **Windows-hosted** dashboard from Mac or Android **on or off home Wi‑Fi**
+via the same Tailscale account — no public-internet exposure of `:8787`.
+
+See also: **Remote access (Mac + phone off-LAN)** and **Windows LAN server + Mac
+fill client** below for WSL + portproxy + fill-worker wiring.
 
 **Password (required for any non-loopback bind):**
 
@@ -927,15 +930,15 @@ polls/clicks refresh). Localhost bypass is unchanged (no login, no idle).
 Origin allowlist includes Tailscale CGNAT `100.64.0.0/10` so POSTs from
 `http://100.x.y.z:8787` on the phone are not CSRF-blocked.
 
-**Mac + Android checklist:**
+**Mac + Android checklist (Windows host):**
 
-1. Install Tailscale on Mac and Android; sign in with the **same** account.
-2. Both devices show **Connected**.
-3. On Mac: `tailscale ip -4` (or Tailscale menu → IP) → note `100.x.y.z`.
-4. Set dashboard password (above); restart dashboard.
-5. If not using Serve: `export JOBHUNTER_DASHBOARD_HOST=0.0.0.0` (or the
-   Tailscale IP) and restart — only after password is set.
-6. On phone browser: open `http://100.x.y.z:8787/` → sign in with the password.
+1. Install Tailscale on **Windows laptop**, Mac, and Android; same account.
+2. All devices show **Connected** (works off-LAN — coffee shop, LTE, etc.).
+3. On Windows: `tailscale ip -4` in PowerShell → note `100.x.y.z` (Windows tailnet IP).
+4. WSL dashboard running with password set (see Windows LAN section); portproxy refreshed.
+5. **Option A (best for phone):** Tailscale Serve on Windows → HTTPS MagicDNS URL.
+6. **Option B:** phone browser → `http://100.x.y.z:8787/` → owner or guest login.
+7. Guest password → view-only; owner password → full ops (Discover, Fill dispatch, etc.).
 
 ```bash
 curl -sS http://127.0.0.1:8787/api/build | python3 -m json.tool
@@ -952,6 +955,160 @@ curl -sS 'http://127.0.0.1:8787/api/jobs/search?q=python' | head -c 200
 curl -sS http://127.0.0.1:8787/api/discover | python3 -c \
   'import sys,json; d=json.load(sys.stdin); print(d.get("adzuna_keys_configured"), d.get("adzuna_keys_detail"))'
 ```
+
+## Windows LAN server + Mac fill client
+
+**Split architecture:** Windows/WSL runs the server (dashboard, `jobs.db`, Discover,
+continuous poll, PartyRock tailor/PDF). Mac is a thin client — browser to the
+Windows dashboard; **only** headed `fast_fill` runs locally on Mac Chrome.
+
+| Role | Host | Runs |
+|------|------|------|
+| Server | Windows 10 (`10.0.0.110`) / WSL `~/job-hunter` | Dashboard `:8787`, discovery, poll, PartyRock |
+| Fill client | Mac | `scripts/run_fill_worker.sh` on `:8791`, Mac Chrome for autofill |
+
+### Windows (WSL) — start dashboard
+
+```bash
+# In WSL (repo at ~/job-hunter)
+umask 077
+printf '%s\n' 'YOUR-OWNER-PASSWORD' > logs/dashboard_password
+printf '%s\n' 'YOUR-GUEST-PASSWORD'  > logs/dashboard_guest_password
+chmod 600 logs/dashboard_password logs/dashboard_guest_password
+
+~/job-hunter/scripts/run_dashboard_wsl.sh
+# Binds 0.0.0.0:8787 inside WSL; refuses open bind without password.
+```
+
+After **every WSL reboot**, refresh Windows portproxy (elevated PowerShell on Windows):
+
+```powershell
+cd C:\Users\...\job-hunter   # or wherever the repo lives on Windows
+powershell -ExecutionPolicy Bypass -File scripts\windows_portproxy_dashboard.ps1
+```
+
+LAN clients (same Wi‑Fi): `http://10.0.0.110:8787/` → login (owner full access,
+guest view-only).
+
+### Mac — fill worker (headed fast_fill only)
+
+PartyRock stays on Windows. When you click Start/Fast fill, Windows dispatches
+the Playwright step to Mac when these env vars are set **on the Windows/WSL
+dashboard process**:
+
+```bash
+export JOBHUNTER_FILL_WORKER_URL=http://MAC_LAN_IP:8791
+export JOBHUNTER_FILL_WORKER_TOKEN='shared-secret-with-mac'
+# Optional: Windows callback host if not loopback (usually 127.0.0.1 is fine from WSL→Windows→portproxy)
+export JOBHUNTER_FILL_WORKER_CALLBACK_HOST=127.0.0.1
+```
+
+On Mac:
+
+```bash
+export JOBHUNTER_FILL_WORKER_TOKEN='shared-secret-with-mac'
+# Bind 0.0.0.0 if Windows must reach Mac over LAN; default 127.0.0.1 for local-only tests
+export JOBHUNTER_FILL_WORKER_HOST=0.0.0.0
+./scripts/run_fill_worker.sh
+# Health: curl -sS http://127.0.0.1:8791/health
+```
+
+Mac firewall: allow inbound **8791** from Windows LAN IP only (or Tailscale IP if
+using tailnet routing for fill dispatch).
+
+**Interim:** if fill worker is not running, disable Start/Fast fill from remote
+LAN until Mac worker is up — owner UI will error on dispatch.
+
+### Auth paths (server-side)
+
+| Path | Purpose |
+|------|---------|
+| `logs/dashboard_password` | Owner password (or `JOBHUNTER_DASHBOARD_PASSWORD`) |
+| `logs/dashboard_guest_password` | Guest view-only (or `JOBHUNTER_DASHBOARD_GUEST_PASSWORD`) |
+| `POST /api/login` | Session cookie (`owner` \| `guest`) |
+| `GET /api/session` | Role for UI (`role-guest` hides mutating controls) |
+| `POST /api/logout` | Clear session |
+
+Loopback (`127.0.0.1` client + Host) → owner bypass (no login). Tailscale MagicDNS
+or `100.x` Host → login required (see `dashboard/test_dashboard_auth.py`).
+Open bind (`0.0.0.0`) without password → server refuses to start.
+
+Tests: `.venv/bin/python3 dashboard/test_dashboard_auth.py`
+
+## Remote access (Mac + phone off-LAN)
+
+Use when Mac/phone are **not** on the same Wi‑Fi as the Windows laptop (travel,
+LTE, different network). **Do not** port-forward `:8787` on your home router to
+the public internet — use Tailscale.
+
+**Ranked options:**
+
+1. **Tailscale Serve (recommended for phone)** — HTTPS on tailnet MagicDNS;
+   no browser mixed-content issues; cookie `Secure` when `X-Forwarded-Proto: https`.
+2. **Direct Tailscale IP** — `http://100.x.y.z:8787` with password auth
+   (owner / guest). CSRF allowlist includes Tailscale CGNAT `100.64.0.0/10`.
+3. **SSH tunnel from Mac (fallback, not for phone)** — `ssh -L 8787:127.0.0.1:8787
+   yoges@10.0.0.110` then `http://127.0.0.1:8787` on Mac. Requires VPN to home
+   or direct LAN reachability to `10.0.0.110`.
+
+### Step-by-step: Windows WSL + portproxy + Tailscale
+
+**On Windows laptop (server):**
+
+1. Install [Tailscale for Windows](https://tailscale.com/download/windows); sign in.
+2. WSL Ubuntu: clone/pull `job-hunter`, set password files (above), start dashboard:
+   `~/job-hunter/scripts/run_dashboard_wsl.sh`
+3. Elevated PowerShell: `scripts\windows_portproxy_dashboard.ps1` (LAN + tailnet
+   reach Windows `:8787` → WSL).
+4. **Firewall:** allow inbound TCP **8787** on **Private** profile and/or
+   Tailscale adapter — **not** exposed to the public internet. The portproxy script
+   adds a generic rule; tighten in Windows Defender Firewall if needed so only
+   Tailscale + private LAN can connect.
+5. Note Windows tailnet IP: `tailscale ip -4` → e.g. `100.x.y.z`.
+
+**Option A — Tailscale Serve (HTTPS, best for Android):**
+
+```powershell
+# On Windows (Tailscale 1.52+). Proxies tailnet HTTPS → local dashboard.
+tailscale serve --bg --https=443 http://127.0.0.1:8787
+# Open the MagicDNS URL Tailscale prints (e.g. https://win-laptop.tailXXXX.ts.net)
+```
+
+Login with owner password (full ops) or guest password (view jobs + JD only).
+MagicDNS Host still requires login — localhost bypass does **not** apply through Serve.
+
+**Option B — Direct Tailscale IP (HTTP):**
+
+On phone/Mac browser: `http://100.x.y.z:8787/` → login page.
+
+```bash
+# Smoke from Mac (off-LAN, on tailnet):
+curl -sS -o /dev/null -w '%{http_code}\n' http://100.x.y.z:8787/api/jobs
+# expect 401 without auth
+curl -sS -H "Authorization: Bearer OWNER_PASSWORD" http://100.x.y.z:8787/api/jobs | head -c 80
+# expect 200 JSON
+curl -sS -X POST -H "Authorization: Bearer GUEST_PASSWORD" http://100.x.y.z:8787/api/discover
+# expect 403 forbidden for guest
+```
+
+**On Mac (browser client):**
+
+- Open Serve URL or `http://100.x.y.z:8787/`; sign in once (30 min idle timeout).
+- Stop Mac-local dashboard/poll if still running — Windows is source of truth.
+- Start fill worker if using Start/Fast fill dispatch.
+
+**On Android phone:**
+
+- Install Tailscale; same account as Windows.
+- Serve URL (preferred) or `http://100.x.y.z:8787/`.
+- **Guest login** for view-only job browsing; **owner** for full control.
+
+**Security reminders:**
+
+- Never bind `0.0.0.0` without owner password configured.
+- Never commit `logs/dashboard_password` or guest file (gitignored).
+- Guest role cannot POST discover/fill/prune (403).
+- Fill worker token is separate from dashboard password — rotate independently.
 
 **`GET /api/jobs` law:** stamp-only + ETag; no `jd_full` reads; no JD re-parse.
 Heavy JD grep is `/api/jobs/search` only (bare tokens). Incomplete-JD / tag
