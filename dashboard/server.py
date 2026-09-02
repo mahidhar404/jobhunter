@@ -12346,7 +12346,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Location", "/")
             self.end_headers()
             return
-        self._set_session_cookie(token)
+        self._pending_session_token = token
         self._send_json({"ok": True, "role": role})
 
     def _handle_logout(self) -> None:
@@ -12407,13 +12407,13 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def _send_json(self, obj=None, status=200, *, headers=None, body_bytes=None):
-        self._flush_session_cookie_header()
         body = body_bytes if body_bytes is not None else json.dumps(obj).encode()
         hdrs = getattr(self, "headers", None)
         if hdrs is not None and not _origin_allowed(hdrs.get("Origin")):
             body = json.dumps({"error": "origin not allowed"}).encode()
             status = 403
         self.send_response(status)
+        self._flush_session_cookie_header()
         if status != 304:
             self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
