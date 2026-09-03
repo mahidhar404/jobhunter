@@ -108,7 +108,11 @@ def main(argv: list[str] | None = None) -> int:
             roles.write_heartbeat("worker")
             last_beat = now
         did = run_once()
-        last_backfill = _maybe_backfill(last_backfill)
+        if time.monotonic() - last_backfill >= _BACKFILL_INTERVAL_S:
+            roles.write_heartbeat("worker")
+            last_backfill = _maybe_backfill(last_backfill)
+            roles.write_heartbeat("worker")
+            last_beat = time.monotonic()
         if not did:
             time.sleep(_POLL_S)
     roles.clear_role("worker")
