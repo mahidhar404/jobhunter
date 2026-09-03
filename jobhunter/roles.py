@@ -13,7 +13,7 @@ from jobhunter.platform.paths import logs_dir
 from jobhunter.platform.process import pid_alive
 
 ROLES = ("web", "poll", "worker")
-STALE_S = 45.0
+STALE_S = 180.0
 
 
 def _role_path(role: str) -> Path:
