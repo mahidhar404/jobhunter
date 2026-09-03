@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextvars
-import fcntl
 import hashlib
 import hmac
 import html
+import gzip
 import json
 import os
 import re
@@ -36,9 +36,11 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).parent.parent
 DASHBOARD_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(DASHBOARD_DIR))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "fastfill"))
+from jobhunter.platform.lock import LOCK_EX, LOCK_SH, LOCK_UN, flock  # noqa: E402
 from partyrock_config import (  # noqa: E402
     load_partyrock_urls,
     partyrock_mode_label,
@@ -50,6 +52,8 @@ from partyrock_tabs import (  # noqa: E402
 )
 from chrome_for_testing import (  # noqa: E402
     ensure_partyrock_browser_direct,
+    partyrock_exclude_markers,
+    partyrock_user_data_dir,
 )
 # OpenClaw-free replacement modules (sibling files in dashboard/). These make
 # the whole pipeline run with the `openclaw` binary/runtime completely absent:
@@ -82,6 +86,23 @@ from discovery_sources import (  # noqa: E402
     adzuna_api_keys_present,
     discovery_source_health,
 )
+from discovery_normalize import (  # noqa: E402
+    BUILTIN_DEFAULT_DAYS,
+    BUILTIN_SUPPORTED_DAYS,
+    SOURCE_DAYS_DEFAULT,
+    SOURCE_DAYS_MAX,
+    SOURCE_DAYS_MIN,
+    clamp_source_days as _clamp_source_days,
+    coerce_bool as _coerce_bool,
+    load_source_days_from_raw as _load_source_days_from_raw,
+    normalize_ats_fetch_mode as _normalize_ats_fetch_mode,
+    normalize_builtin_days_since_updated,
+    normalize_default_days,
+    normalize_source_days,
+    normalize_source_days_map,
+)
+import poll_discovery_pause as _poll_discovery_pause  # noqa: E402
+import poll_orchestrator as _poll_orchestrator  # noqa: E402
 from jobs_list import (  # noqa: E402
     cached_jobs_list_response as _cached_jobs_list_response_impl,
     invalidate_jobs_list_cache as _invalidate_jobs_list_cache_impl,
@@ -303,11 +324,7 @@ CRON_JOB_NAME = "job-hunter-daily"
 DISCOVERY_SESSION_KEY = "agent:job-hunter:discovery"
 DISCOVERY_LAST_RUN_FILE = Path(__file__).parent / "discovery_last_run.json"
 DISCOVERY_SETTINGS_FILE = ROOT / "logs" / "discovery_settings.json"
-SOURCE_DAYS_MIN = 1
-SOURCE_DAYS_MAX = 10
-SOURCE_DAYS_DEFAULT = 7
-BUILTIN_SUPPORTED_DAYS = tuple(range(SOURCE_DAYS_MIN, SOURCE_DAYS_MAX + 1))
-BUILTIN_DEFAULT_DAYS = SOURCE_DAYS_DEFAULT
+# SOURCE_DAYS_* / BUILTIN_* imported from discovery_normalize (stable re-export).
 # Incomplete checkpoints older than this are cleared on hydrate (not resumable).
 CHECKPOINT_MAX_AGE_DAYS = 7
 # Auto-abort when the same discovery phase shows no progress this long.
@@ -317,6 +334,7 @@ DISCOVERY_STUCK_ABORT_S = 90
 PRUNE_SETTINGS_FILE = ROOT / "logs" / "prune_settings.json"
 PRUNE_REASON_CODES = (
     "management_track",
+    "not_relevant",
     "non_us_location",
     "clearance_or_intel",
     "excessive_yoe",
@@ -345,6 +363,10 @@ CLOSED_POSTING_PRUNE_CONCURRENCY = 6
 CLOSED_POSTING_PRUNE_TIMEOUT_S = 12.0
 STALE_LISTING_MAX_AGE_DAYS = 10
 PRUNE_INTERVALS_S = (0, 300, 900, 3600, 86400)
+# Heal scans today plus this many prior calendar days for unmerged listings.
+# Day-roll otherwise strands yesterday's Discover files forever (Sep 2 orphans).
+STRANDED_LISTING_LOOKBACK_DAYS = 3
+LISTINGS_MERGED_STAMP_FILE = ROOT / "logs" / "listings_merged_stamp.json"
 # Per-source progress for crash/quit resume (under logs/ — gitignored).
 DISCOVERY_CHECKPOINT_FILE = ROOT / "logs" / "discovery_checkpoint.json"
 SCOUT_TIMEOUT_S = 1500  # raised alongside SEARCH_TERMS growing from 6 to 14 terms
@@ -612,7 +634,7 @@ _prune_schedule_wakeup = threading.Event()
 # Keyed by job_id; independent of OpenClaw session tail used by Start/agent.
 _fill_activity_lock = threading.Lock()
 _fill_activity: dict[str, list[dict]] = {}
-_FILL_ACTIVITY_MAX = 500
+_FILL_ACTIVITY_MAX = 200
 
 # UI lifecycle: after the first dashboard tab heartbeats, the server exits when
 # every client goes quiet (tab closed or crashed). Closing one of N tabs does
@@ -635,8 +657,15 @@ CONTINUOUS_POLL_PID_FILE = ROOT / "logs" / "continuous_poll_supervised.pid"
 CONTINUOUS_POLL_LOCK_FILE = ROOT / "logs" / "continuous_poll_supervised.lock"
 CONTINUOUS_POLL_LOG = ROOT / "logs" / "continuous_poll_supervised.out"
 CONTINUOUS_POLL_STATE_FILE = ROOT / "logs" / "continuous_poll_state.json"
+# While Discover runs, continuous poll is forced OFF; this file remembers
+# whether to turn it back ON when Discover finishes (success/fail/abort).
+CONTINUOUS_POLL_DISCOVERY_PAUSE_FILE = ROOT / "logs" / "continuous_poll_discovery_pause.json"
+CONTINUOUS_POLL_ORCHESTRATOR_FILE = ROOT / "logs" / "continuous_poll_orchestrator.json"
 POLL_METRICS_FILE = ROOT / "logs" / "poll_metrics.jsonl"
 _continuous_poll_lock = threading.Lock()
+# Catch-up lookback override for resolve_discovery_recency (days).
+_catchup_lookback_override_days: int | None = None
+_catchup_active = False
 LAUNCHER_PID_PATH = ROOT / "logs" / "dashboard_launcher.pid"
 LAUNCH_DASHBOARD_SH = Path(__file__).resolve().parent / "launch_dashboard.sh"
 # Dedicated Chrome profiles / CDP — never the user's daily Chrome profile.
@@ -645,9 +674,11 @@ DASHBOARD_CHROME_PROFILE = ROOT / "dashboard_chrome_profile"  # legacy (Google C
 # /Applications/Google Chrome.app stays free for the user's daily profile.
 DASHBOARD_UI_PROFILE = ROOT / "dashboard_ui_profile"
 PARTYROCK_CHROME_PROFILE = ROOT / "partyrock_chrome_profile"
-# OpenClaw managed browser (PartyRock tailor via tailor_resume.py CDP).
-OPENCLAW_BROWSER_USER_DATA = Path.home() / ".openclaw" / "browser" / "openclaw" / "user-data"
+# PartyRock tailor browser (Windows ChromePartyRock on WSL; OpenClaw CfT on Mac).
+# Override: PARTYROCK_CHROME_USER_DATA_DIR / JOB_HUNTER_PARTYROCK_USER_DATA.
+OPENCLAW_BROWSER_USER_DATA = partyrock_user_data_dir()
 OPENCLAW_BROWSER_CDP_PORT = 18800
+PARTYROCK_EXCLUDE_MARKERS = partyrock_exclude_markers()
 # Each job gets its **own** PartyRock CDP tab via /json/new (see partyrock_tabs.py).
 # Tabs close after the resume is collected; Cancel/stuck closes that job's
 # target early. Parallel tailor + fill across jobs is allowed.
@@ -700,6 +731,11 @@ _DEDUP_MERGED_RE = re.compile(r"merged as duplicates:\s*(\d+)")
 _DEDUP_QUALIFIED_RE = re.compile(r"qualified:\s*(\d+)")
 _DEDUP_SKIPPED_RE = re.compile(r"skipped \(([^)]+)\):\s*(\d+)")
 _DEDUP_JOBS_MERGED_RE = re.compile(r"merged (\d+) duplicate")
+_BACKFILL_JD_PROGRESS_RE = re.compile(
+    r"progress:\s*(\d+)/(\d+)"
+    r"(?:\s+filled=(\d+))?(?:\s+failed=(\d+))?"
+    r"(?:\s+skipped=(\d+))?(?:\s+remaining=(\d+))?"
+)
 _ADZUNA_SKIP_KEYS_RE = re.compile(
     r"disabled/skipped \((adzuna(?:-us)?)\): no Adzuna API keys",
     re.IGNORECASE,
@@ -809,16 +845,21 @@ _discovery_maintenance_last_run: str | None = None
 
 
 def _discovery_auto_maintenance_enabled() -> bool:
-    """Periodic completion maintenance loop (off by default)."""
-    v = (os.environ.get("JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE") or "").strip().lower()
-    return v in ("1", "true", "yes", "on")
+    """Periodic completion / stranded-heal loop (on by default).
+
+    Open must stay clean without babysitting — merge orphans, finish
+    missed completion phases, reconcile pause. Opt out with
+    ``JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE=0``.
+    """
+    v = (os.environ.get("JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE") or "1").strip().lower()
+    return v not in ("0", "false", "no", "off")
 
 
 def _discovery_auto_resume_enabled() -> bool:
     """Startup auto-resume of incomplete Discover (on by default).
 
     Opt out with ``JOBHUNTER_DISCOVERY_AUTO_RESUME=0``. Independent of
-    periodic ``JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE`` (still off by default).
+    periodic ``JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE`` (on by default).
     """
     raw = (os.environ.get("JOBHUNTER_DISCOVERY_AUTO_RESUME") or "1").strip().lower()
     return raw not in ("0", "false", "no", "off")
@@ -1157,22 +1198,61 @@ def _latest_discovery_log(mode: str) -> Path | None:
 
 
 def _enrich_discovery_progress_from_logs_unlocked() -> None:
-    """Fill dedup counters from disk logs only when memory has none yet."""
+    """Fill progress counters from disk logs only when memory has none yet."""
     phase = _discovery_state.get("phase")
-    if phase != "dedup":
+    if phase == "dedup":
+        prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+        if int(prog.get("qualified") or 0) > 0 or int(prog.get("input_listings") or 0) > 0:
+            return
+        log_path = _latest_discovery_log("dedup")
+        if not log_path or not log_path.is_file():
+            return
+        try:
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        for line in text.splitlines():
+            _parse_discovery_log_line(line, "dedup")
         return
-    prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
-    if int(prog.get("qualified") or 0) > 0 or int(prog.get("input_listings") or 0) > 0:
-        return
-    log_path = _latest_discovery_log("dedup")
-    if not log_path or not log_path.is_file():
-        return
-    try:
-        text = log_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return
-    for line in text.splitlines():
-        _parse_discovery_log_line(line, "dedup")
+    if phase == "backfill_jd":
+        prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+        if prog.get("step_done") is not None and prog.get("step_total") is not None:
+            return
+        # Prefer newest completion backfill log under ROOT/logs.
+        logs = ROOT / "logs"
+        if not logs.is_dir():
+            return
+        candidates = sorted(
+            logs.glob("backfill_missing_jds_completion_*.log"),
+            key=lambda p: p.stat().st_mtime if p.is_file() else 0,
+        )
+        if not candidates:
+            return
+        try:
+            raw = candidates[-1].read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        # Apply unlocked — caller already holds ``_discovery_lock``.
+        for line in raw.splitlines():
+            m = _BACKFILL_JD_PROGRESS_RE.search(line)
+            if not m:
+                continue
+            kwargs = {
+                "step_done": int(m.group(1)),
+                "step_total": int(m.group(2)),
+            }
+            if m.group(3) is not None:
+                kwargs["filled"] = int(m.group(3))
+            if m.group(4) is not None:
+                kwargs["failed"] = int(m.group(4))
+            if m.group(5) is not None:
+                kwargs["skipped"] = int(m.group(5))
+            if m.group(6) is not None:
+                kwargs["remaining"] = int(m.group(6))
+            detail_m = re.search(r"\bdetail=(\S+(?:\s+\S+)*)", line or "")
+            if detail_m:
+                kwargs["detail"] = detail_m.group(1)[:120]
+            _set_discovery_write_progress_unlocked(**kwargs)
 
 
 def _enrich_discovery_progress_from_sources() -> None:
@@ -1206,6 +1286,40 @@ def _touch_discovery_scrape_heartbeat() -> None:
         prog["heartbeat_at"] = now_iso()
 
 
+def _set_discovery_write_progress_unlocked(
+    *,
+    step_done: int | None = None,
+    step_total: int | None = None,
+    added: int | None = None,
+    pruned: int | None = None,
+    skipped: int | None = None,
+    filled: int | None = None,
+    failed: int | None = None,
+    remaining: int | None = None,
+    detail: str | None = None,
+) -> None:
+    """Set write/tagging counters; caller must hold ``_discovery_lock`` when needed."""
+    prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
+    if step_done is not None:
+        prog["step_done"] = int(step_done)
+    if step_total is not None:
+        prog["step_total"] = int(step_total)
+    if added is not None:
+        prog["added"] = int(added)
+    if pruned is not None:
+        prog["pruned"] = int(pruned)
+    if skipped is not None:
+        prog["skipped"] = int(skipped)
+    if filled is not None:
+        prog["filled"] = int(filled)
+    if failed is not None:
+        prog["failed"] = int(failed)
+    if remaining is not None:
+        prog["remaining"] = int(remaining)
+    if detail is not None:
+        prog["detail"] = str(detail)
+
+
 def _set_discovery_write_progress(
     *,
     step_done: int | None = None,
@@ -1213,23 +1327,24 @@ def _set_discovery_write_progress(
     added: int | None = None,
     pruned: int | None = None,
     skipped: int | None = None,
+    filled: int | None = None,
+    failed: int | None = None,
+    remaining: int | None = None,
     detail: str | None = None,
 ) -> None:
     """Set (not accumulate) write/tagging counters from live subprocess logs."""
     with _discovery_lock:
-        prog = _discovery_state.setdefault("progress", _discovery_progress_defaults())
-        if step_done is not None:
-            prog["step_done"] = int(step_done)
-        if step_total is not None:
-            prog["step_total"] = int(step_total)
-        if added is not None:
-            prog["added"] = int(added)
-        if pruned is not None:
-            prog["pruned"] = int(pruned)
-        if skipped is not None:
-            prog["skipped"] = int(skipped)
-        if detail is not None:
-            prog["detail"] = str(detail)
+        _set_discovery_write_progress_unlocked(
+            step_done=step_done,
+            step_total=step_total,
+            added=added,
+            pruned=pruned,
+            skipped=skipped,
+            filled=filled,
+            failed=failed,
+            remaining=remaining,
+            detail=detail,
+        )
 
 
 def _seed_tagging_progress(qualified_file: Path) -> None:
@@ -2351,6 +2466,12 @@ def _begin_discovery(enabled: set[str] | None = None, *, fresh: bool = False) ->
         jobs_added=jobs_added, completion=completion,
     )
     _flush_discovery_checkpoint("running")
+    # Discover and continuous poll must not run together: stop poll first and
+    # remember whether to restore when this run finishes.
+    try:
+        _pause_continuous_poll_for_discovery()
+    except Exception as e:
+        print(f"warn: pause continuous poll for discovery failed: {e}")
     return True
 
 
@@ -2427,107 +2548,55 @@ def _finish_discovery(ok: bool, error: str | None = None) -> None:
                     )
                 else:
                     _discovery_state["error"] = "Incomplete — click Discover to continue"
-
-
-def normalize_source_days(value, *, default: int = SOURCE_DAYS_DEFAULT) -> int:
-    """Validate a per-source lookback: integer 1–10 inclusive."""
-    if value is None:
-        return int(default)
+    # Catch-up completion: never leave orch stuck in catchup when intent stays
+    # ON — partial/incomplete catch-up still flips to lean polling (P0 coverage).
+    global _catchup_lookback_override_days, _catchup_active
+    was_catchup = _catchup_active or (
+        (_discovery_state.get("mode") == "catchup")
+        if isinstance(_discovery_state, dict) else False
+    )
     try:
-        days = int(value)
-    except (TypeError, ValueError):
-        raise ValueError(
-            f"source days must be an integer from {SOURCE_DAYS_MIN} to {SOURCE_DAYS_MAX}"
-        ) from None
-    if days < SOURCE_DAYS_MIN or days > SOURCE_DAYS_MAX:
-        raise ValueError(
-            f"source days must be an integer from {SOURCE_DAYS_MIN} to {SOURCE_DAYS_MAX}"
-        )
-    return days
-
-
-def normalize_default_days(value) -> int | None:
-    """Blanket recency for all filterable sources (None = adaptive)."""
-    if value is None:
-        return None
-    if isinstance(value, str):
-        v = value.strip().lower()
-        if v in ("", "auto", "adaptive"):
-            return None
-    return normalize_source_days(value)
-
-
-def _clamp_source_days(value, *, default: int = SOURCE_DAYS_DEFAULT) -> int:
-    """Load-time clamp for corrupt / legacy values (e.g. Built In's old 30)."""
-    if value is None:
-        return int(default)
+        with _discovery_lock:
+            was_catchup = was_catchup or (_discovery_state.get("mode") == "catchup")
+            _discovery_state.pop("mode", None)
+    except Exception:
+        pass
+    orch = _poll_orchestrator.read_orchestrator(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+    intent_on = (orch.get("intent") == "on") or was_catchup
+    if was_catchup and intent_on and not aborted:
+        if fully_done:
+            try:
+                _seed_poll_after_catchup()
+            except Exception as e:
+                print(f"warn: catch-up seed failed: {e}")
+        try:
+            _poll_orchestrator.mark_catchup_done_polling(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+        except Exception as e:
+            print(f"warn: orchestrator catchup→polling failed: {e}")
+        # Partial catch-up must not strand an incomplete merge forever — clear
+        # so lean poll is not blocked by a dead checkpoint waiting for resume.
+        if not fully_done:
+            try:
+                _backup_discovery_checkpoint(suffix="catchup-partial")
+                _heal_stranded_discovery_checkpoint(reason="catchup_partial")
+            except Exception as e:
+                print(f"warn: catch-up partial checkpoint heal failed: {e}")
+    _catchup_lookback_override_days = None
+    _catchup_active = False
     try:
-        days = int(value)
-    except (TypeError, ValueError):
-        return int(default)
-    return max(SOURCE_DAYS_MIN, min(SOURCE_DAYS_MAX, days))
-
-
-def normalize_source_days_map(raw, *, current: dict | None = None) -> dict:
-    """Merge recency-capable pins. Unknown / full-board ids are ignored."""
-    out = dict(current or {})
-    if raw is None:
-        return {sid: out[sid] for sid in RECENCY_SOURCE_IDS if sid in out}
-    if not isinstance(raw, dict):
-        raise ValueError("source_days must be an object")
-    for sid, val in raw.items():
-        if sid not in RECENCY_SOURCE_IDS:
-            continue
-        if val is None:
-            out.pop(sid, None)
-            continue
-        out[sid] = normalize_source_days(val)
-    return {sid: out[sid] for sid in RECENCY_SOURCE_IDS if sid in out}
-
-
-def normalize_builtin_days_since_updated(value) -> int:
-    """Validate Built In lookback (1–10). Alias of per-source days."""
+        _restore_continuous_poll_after_discovery()
+    except Exception as e:
+        print(f"warn: restore continuous poll after discovery failed: {e}")
     try:
-        return normalize_source_days(value, default=BUILTIN_DEFAULT_DAYS)
-    except ValueError:
-        raise ValueError(
-            f"builtin_days_since_updated must be an integer from "
-            f"{SOURCE_DAYS_MIN} to {SOURCE_DAYS_MAX}"
-        ) from None
+        _drain_cleanup_pending()
+    except Exception as e:
+        print(f"warn: drain cleanup after discovery failed: {e}")
 
 
-def _load_source_days_from_raw(raw: dict) -> dict:
-    source_days: dict[str, int] = {}
-    raw_map = raw.get("source_days")
-    has_map = isinstance(raw_map, dict)
-    if has_map:
-        for sid in RECENCY_SOURCE_IDS:
-            if sid in raw_map:
-                source_days[sid] = _clamp_source_days(raw_map[sid])
-    # Legacy files (no source_days object) treated Built In's global
-    # days field as an explicit pin.
-    if (
-        "builtin" not in source_days
-        and not has_map
-        and "builtin_days_since_updated" in raw
-    ):
-        source_days["builtin"] = _clamp_source_days(
-            raw.get("builtin_days_since_updated")
-        )
-    return source_days
-
-
-def _coerce_bool(value, default: bool) -> bool:
-    """Best-effort bool from JSON / query values; ``default`` when absent."""
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return bool(value)
-    if isinstance(value, str):
-        return value.strip().lower() in ("1", "true", "yes", "on")
-    return default
+# normalize_source_days / normalize_default_days / normalize_source_days_map /
+# normalize_builtin_days_since_updated / _clamp_source_days / _coerce_bool /
+# _load_source_days_from_raw / _normalize_ats_fetch_mode live in
+# discovery_normalize.py (imported above; names kept for callers/tests).
 
 
 def load_discovery_settings() -> dict:
@@ -2602,13 +2671,7 @@ def _normalize_discover_sources_map(raw: dict) -> dict[str, bool]:
     return out
 
 
-def _normalize_ats_fetch_mode(raw) -> str:
-    v = (str(raw or "hot")).strip().lower()
-    if v in ("hot", "delta", "allowlist"):
-        return "hot"
-    if v in ("full", "cold"):
-        return "full"
-    return "hot"
+# _normalize_ats_fetch_mode imported from discovery_normalize
 
 
 def enabled_sources_from_settings() -> set[str]:
@@ -2632,8 +2695,21 @@ def _apply_discover_http_env() -> None:
 
 def _apply_dashboard_env_defaults() -> None:
     """Sync persisted discovery settings into child-process env defaults."""
-    settings = load_discovery_settings()
-    os.environ["JOBHUNTER_ATS_FETCH_MODE"] = settings.get("ats_fetch_mode") or "hot"
+    # Only override ATS mode when the key was explicitly persisted — empty/missing
+    # settings keep an operator env (e.g. JOBHUNTER_ATS_FETCH_MODE=full).
+    explicit_mode = None
+    try:
+        raw = json.loads(DISCOVERY_SETTINGS_FILE.read_text())
+        if isinstance(raw, dict) and "ats_fetch_mode" in raw:
+            explicit_mode = _normalize_ats_fetch_mode(raw.get("ats_fetch_mode"))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        explicit_mode = None
+    if explicit_mode:
+        os.environ["JOBHUNTER_ATS_FETCH_MODE"] = explicit_mode
+    else:
+        os.environ.setdefault("JOBHUNTER_ATS_FETCH_MODE", "hot")
+    # Stamp-first write path is the dashboard default unless the operator unset it.
+    os.environ.setdefault("WRITE_DISCOVERED_STAMP_FIRST", "1")
     _apply_discover_http_env()
 
 
@@ -2796,7 +2872,12 @@ def _last_successful_discover_at() -> str | None:
 
 
 def resolve_discovery_recency(*, now: datetime | None = None) -> dict:
-    """Adaptive lookback for this Discover pass (floor 7, cap 10, N+1)."""
+    """Adaptive lookback for this Discover pass (floor 7, cap 10, N+1).
+
+    Catch-up override: when CONTINUOUS turns ON after an off-gap, lookback is
+    exactly the off-duration in days (clamped to Discover's 7–10d band via
+    ``_catchup_lookback_override_days``), not the adaptive floor-7 default.
+    """
     settings = load_discovery_settings()
     last_s = _last_successful_discover_at()
     last_dt = parse_iso_datetime(last_s)
@@ -2805,8 +2886,17 @@ def resolve_discovery_recency(*, now: datetime | None = None) -> dict:
         jobs_gap = newest_job_age_days_from_file(JOBS_FILE, now=now)
     days = adaptive_recency_days(last_dt, now=now, jobs_gap_days=jobs_gap)
     days = max(SOURCE_DAYS_MIN, min(SOURCE_DAYS_MAX, int(days)))
+    if _catchup_lookback_override_days is not None:
+        days = max(
+            SOURCE_DAYS_MIN,
+            min(SOURCE_DAYS_MAX, int(_catchup_lookback_override_days)),
+        )
     pinned = settings.get("source_days") or {}
     blanket = settings.get("default_days")
+    # During catch-up, ignore pinned source_days so off-duration wins.
+    if _catchup_lookback_override_days is not None:
+        pinned = {}
+        blanket = days
     source_days: dict[str, int] = {}
     source_hours: dict[str, int] = {}
     for sid in RECENCY_SOURCE_IDS:
@@ -2834,6 +2924,7 @@ def resolve_discovery_recency(*, now: datetime | None = None) -> dict:
         "jobs_gap_days": jobs_gap,
         "floor": ADAPTIVE_DAYS_FLOOR,
         "cap": ADAPTIVE_DAYS_CAP,
+        "catchup_override": _catchup_lookback_override_days is not None,
     }
 
 
@@ -2902,6 +2993,11 @@ def enabled_discovery_regions() -> list[str]:
 
 def _discovery_status_in_memory() -> dict:
     _maybe_abort_hung_discovery()
+    # Healed/cleared checkpoints must not keep an Incomplete click-Discover CTA.
+    try:
+        _reconcile_discovery_resume_against_checkpoint()
+    except Exception as e:
+        print(f"warn: reconcile discovery resume CTA failed: {e}")
     # Snapshot streaming counts *before* _discovery_lock — enqueue() holds pool._lock
     # and status must never wait on it while holding _discovery_lock (deadlock).
     stream_snap: dict | None = None
@@ -3238,25 +3334,10 @@ def _kill_all_tracked_child_procs(*, preserve_fill_procs: bool = False) -> None:
 
 
 def _pgrep_f_pids(pattern: str) -> list[int]:
-    """PIDs matching ``pgrep -f pattern`` (best-effort; empty on miss/error)."""
-    try:
-        out = subprocess.check_output(
-            ["/usr/bin/pgrep", "-f", "--", pattern],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
-        return []
-    pids: list[int] = []
-    for line in out.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            pids.append(int(line.split(None, 1)[0]))
-        except ValueError:
-            continue
-    return pids
+    """PIDs matching a command-line pattern (adapter; no raw pgrep here)."""
+    from jobhunter.platform.process import pids_matching
+
+    return pids_matching(pattern)
 
 
 def _signal_pids(pids: list[int], sig: int) -> list[int]:
@@ -3298,9 +3379,9 @@ def _kill_pids_term_then_kill(pids: list[int], *, wait_s: float = 5.0) -> list[i
 def _fill_cft_exclude_markers() -> tuple[str, ...]:
     """Argv markers for CfT mains that are NOT Playwright form-fill (CHR3-003).
 
-    Dashboard UI and OpenClaw PartyRock share the Chrome-for-Testing binary;
-    counting/killing them as fill Chrome orphans login tabs or false-caps.
-    LinkedIn resolve profile is also excluded (dedicated login; not fill).
+    Dashboard UI and PartyRock share Chromium binaries; counting/killing them
+    as fill Chrome orphans login tabs or false-caps. LinkedIn resolve profile
+    is also excluded (dedicated login; not fill).
     """
     try:
         from linkedin_resolve_profile import linkedin_resolve_profile_dir
@@ -3308,16 +3389,30 @@ def _fill_cft_exclude_markers() -> tuple[str, ...]:
         li_profile = str(linkedin_resolve_profile_dir())
     except Exception:
         li_profile = str(ROOT / "linkedin_resolve_profile")
-    return (
+    markers = [
         f"--user-data-dir={DASHBOARD_UI_PROFILE}",
         "--app=http://127.0.0.1:8787",
         f"--user-data-dir={OPENCLAW_BROWSER_USER_DATA}",
         f"--remote-debugging-port={OPENCLAW_BROWSER_CDP_PORT}",
         "openclaw/user-data",
+        "ChromePartyRock",
+        "JobHunter\\ChromePartyRock",
+        "JobHunter/ChromePartyRock",
         f"--user-data-dir={li_profile}",
         "linkedin_resolve_profile",
         "--remote-debugging-port=18801",
-    )
+    ]
+    try:
+        markers.extend(PARTYROCK_EXCLUDE_MARKERS)
+    except NameError:
+        pass
+    seen: set[str] = set()
+    out: list[str] = []
+    for m in markers:
+        if m and m not in seen:
+            seen.add(m)
+            out.append(m)
+    return tuple(out)
 
 
 def _chrome_for_testing_main_pids() -> list[int]:
@@ -3329,16 +3424,10 @@ def _chrome_for_testing_main_pids() -> list[int]:
     ``_stop_openclaw_managed_browser`` only.
     """
     exclude = _fill_cft_exclude_markers()
-    try:
-        out = subprocess.check_output(
-            ["/usr/bin/pgrep", "-lf", "Google Chrome for Testing"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
-        return []
+    from jobhunter.platform.process import cmdlines_matching
+
     pids: list[int] = []
-    for line in out.splitlines():
+    for pid, line in cmdlines_matching("Google Chrome for Testing"):
         if "Helper" in line or "crashpad" in line:
             continue
         if "MacOS/Google Chrome for Testing" not in line and not re.search(
@@ -3347,13 +3436,7 @@ def _chrome_for_testing_main_pids() -> list[int]:
             continue
         if any(marker in line for marker in exclude):
             continue
-        parts = line.strip().split(None, 1)
-        if not parts:
-            continue
-        try:
-            pids.append(int(parts[0]))
-        except ValueError:
-            continue
+        pids.append(int(pid))
     return pids
 
 
@@ -3470,21 +3553,15 @@ def _fill_hold_browser_active_uncached() -> bool:
                     return True
             except OSError:
                 pass
+    from jobhunter.platform.process import pids_matching
+
     for pattern in (
         "fast_fill.py",
         "run_fill_visible.sh",
         "hybrid_fill.py",
         "real_job_test.py",
     ):
-        try:
-            out = subprocess.check_output(
-                ["/usr/bin/pgrep", "-lf", pattern],
-                text=True,
-                stderr=subprocess.DEVNULL,
-            )
-        except (subprocess.CalledProcessError, FileNotFoundError, OSError):
-            continue
-        if out.strip():
+        if pids_matching(pattern):
             return True
     # Fill CfT only — PartyRock OpenClaw alone must not look like a fill hold.
     return bool(_chrome_for_testing_main_pids())
@@ -3598,8 +3675,9 @@ def _spawn_relaunch_fallback() -> None:
         return
     log_path = ROOT / "logs" / "dashboard_launcher.out"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_f = open(log_path, "a", encoding="utf-8")  # noqa: SIM115 — kept for child lifetime
+    log_f = None
     try:
+        log_f = open(log_path, "a", encoding="utf-8")
         subprocess.Popen(
             ["/bin/bash", str(LAUNCH_DASHBOARD_SH), "--restart"],
             cwd=str(ROOT),
@@ -3611,10 +3689,9 @@ def _spawn_relaunch_fallback() -> None:
         print("spawned launch_dashboard.sh --restart (no live launcher)")
     except Exception as e:
         print(f"warn: could not spawn relaunch: {e}")
-        try:
+    finally:
+        if log_f is not None:
             log_f.close()
-        except Exception:
-            pass
 
 
 def ui_lifecycle_enabled() -> bool:
@@ -4099,6 +4176,24 @@ def _parse_discovery_log_line(line: str, mode: str | None) -> None:
         m = _DEDUP_JOBS_MERGED_RE.search(line)
         if m:
             _merge_discovery_progress(merged=int(m.group(1)))
+        return
+    if mode == "backfill_jd":
+        m = _BACKFILL_JD_PROGRESS_RE.search(line)
+        if m:
+            done, total = int(m.group(1)), int(m.group(2))
+            kwargs: dict = {"step_done": done, "step_total": total}
+            if m.group(3) is not None:
+                kwargs["filled"] = int(m.group(3))
+            if m.group(4) is not None:
+                kwargs["failed"] = int(m.group(4))
+            if m.group(5) is not None:
+                kwargs["skipped"] = int(m.group(5))
+            if m.group(6) is not None:
+                kwargs["remaining"] = int(m.group(6))
+            detail_m = re.search(r"\bdetail=(\S+(?:\s+\S+)*)", line or "")
+            if detail_m:
+                kwargs["detail"] = detail_m.group(1)[:120]
+            _set_discovery_write_progress(**kwargs)
         return
 
 
@@ -5074,6 +5169,66 @@ def _run_resolve_links_standalone(*, limit: int | None = None) -> None:
         _finish_resolve_links(False, error=str(e))
 
 
+_cleanup_pending = False
+
+
+def _queue_cleanup_pending() -> None:
+    """Remember a Cleanup click that arrived while resolve/discovery was busy."""
+    global _cleanup_pending
+    _cleanup_pending = True
+
+
+def _drain_cleanup_pending() -> bool:
+    """Start a queued cleanup pass if idle. Returns True when a start was attempted."""
+    global _cleanup_pending
+    if not _cleanup_pending:
+        return False
+    with _discovery_lock:
+        if _discovery_state.get("running"):
+            return False
+    _cleanup_pending = False
+    if not _begin_cleanup():
+        # Lost the race — re-queue for the next finish drain.
+        _cleanup_pending = True
+        return True
+    threading.Thread(
+        target=_run_cleanup_manual,
+        daemon=True,
+        name="discovery-cleanup-queued",
+    ).start()
+    return True
+
+
+def _preempt_cleanup_for_discovery() -> bool:
+    """Abort an in-flight cleanup-only pass so Discover can start; re-queue cleanup."""
+    global _cleanup_pending
+    with _discovery_lock:
+        if not _discovery_state.get("running"):
+            return True
+        if not _discovery_state.get("cleanup_only"):
+            return False
+        _discovery_state["abort_requested"] = True
+    try:
+        _kill_all_discovery_procs()
+    except Exception as e:
+        print(f"warn: preempt cleanup kill failed: {e}")
+    # Wait briefly for cleanup worker to clear running (tests patch sleep/kill).
+    for _ in range(50):
+        with _discovery_lock:
+            if not _discovery_state.get("running"):
+                break
+        time.sleep(0.05)
+    with _discovery_lock:
+        _discovery_state["running"] = False
+        _discovery_state["cleanup_only"] = False
+        _discovery_state["abort_requested"] = False
+        _discovery_state["phase"] = None
+        _discovery_state["phase_label"] = None
+        _discovery_state["can_abort"] = False
+    _cleanup_pending = True
+    return True
+
+
 def _begin_cleanup() -> bool:
     """Mark a manual cleanup pass running. Returns False if busy."""
     with _discovery_lock:
@@ -5132,6 +5287,10 @@ def _finish_cleanup(
                 "resolve_only": False,
             })
         print("cleanup: already clean")
+        try:
+            _drain_cleanup_pending()
+        except Exception as e:
+            print(f"warn: drain cleanup after cleanup failed: {e}")
         return
     if error:
         with _discovery_lock:
@@ -5142,6 +5301,10 @@ def _finish_cleanup(
         _discovery_state["resolve_only"] = False
         if ok and not _discovery_state.get("last_summary"):
             _discovery_state["last_summary"] = "Cleanup finished"
+    try:
+        _drain_cleanup_pending()
+    except Exception as e:
+        print(f"warn: drain cleanup after cleanup failed: {e}")
 
 
 def _run_cleanup_manual() -> None:
@@ -5851,14 +6014,22 @@ def _run_discovery_maintenance_once() -> bool:
     with _discovery_maintenance_lock:
         if _discovery_actively_running():
             return False
+        healed = False
+        try:
+            # Always attempt stranded-listing / pause / incomplete self-heal
+            # even when the full completion pipeline has nothing to resume.
+            heal = _run_coverage_self_heal_once(reason="maintenance")
+            healed = bool((heal.get("merge") or {}).get("merged"))
+        except Exception as e:
+            print(f"warn: coverage self-heal during maintenance failed: {e}")
         try:
             ran = _run_completion_recovery(trigger="maintenance")
             if ran:
                 print("discovery maintenance: completion pipeline finished")
-            return ran
+            return bool(ran or healed)
         except Exception as e:
             print(f"warn: discovery maintenance failed: {e}")
-            return False
+            return healed
 
 
 def _discovery_maintenance_loop() -> None:
@@ -5876,7 +6047,16 @@ def _discovery_maintenance_loop() -> None:
 
 def _startup_discovery_recovery() -> None:
     """On dashboard startup: auto-resume scrape or run completion pipeline."""
+    try:
+        # Merge stranded listings before any checkpoint clear/heal.
+        _ingest_stranded_listings(reason="startup")
+    except Exception as e:
+        print(f"warn: startup stranded listing merge failed: {e}")
     if not _discovery_auto_resume_enabled():
+        try:
+            _run_coverage_self_heal_once(reason="startup_no_autoresume")
+        except Exception as e:
+            print(f"warn: continuous poll pause reconcile failed: {e}")
         return
     global _discovery_recovery_started
     time.sleep(0.75)  # let HTTP bind; do not block listen()
@@ -5902,12 +6082,21 @@ def _startup_discovery_recovery() -> None:
                     daemon=True,
                     name="discovery-auto-resume",
                 ).start()
-            return
-
-        _run_completion_recovery(trigger="startup")
+        else:
+            _run_completion_recovery(trigger="startup")
     except Exception as e:
         print(f"warn: startup discovery recovery failed: {e}")
         _flush_discovery_checkpoint("incomplete")
+    # After resume/completion attempt: timeout heal + pause reconcile so lean
+    # poll is never left blocked by a dead catch-up / orphaned pause.
+    try:
+        _heal_stale_catchup_if_needed(force=True)
+    except Exception as e:
+        print(f"warn: startup stale catch-up heal failed: {e}")
+    try:
+        _reconcile_continuous_poll_discovery_pause()
+    except Exception as e:
+        print(f"warn: continuous poll pause reconcile failed: {e}")
 
 
 def _persist_discovery_interrupted_on_exit(reason: str = "shutdown") -> None:
@@ -6732,7 +6921,7 @@ def read_jobs() -> dict:
         return {"jobs": []}
     JOBS_LOCK_FILE.touch(exist_ok=True)
     with open(JOBS_LOCK_FILE, "r+") as lockfile:
-        fcntl.flock(lockfile, fcntl.LOCK_SH)
+        flock(lockfile, LOCK_SH)
         try:
             try:
                 data = _parse_jobs_payload(JOBS_FILE.read_text(encoding="utf-8"))
@@ -6741,7 +6930,7 @@ def read_jobs() -> dict:
             except json.JSONDecodeError as e:
                 print(f"warn: jobs.json corrupt ({e})")
         finally:
-            fcntl.flock(lockfile, fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)
     recovered = _recover_jobs_json_from_backup()
     if recovered is not None:
         return recovered
@@ -7179,6 +7368,9 @@ def sync_job_resume_on_disk(job: dict) -> bool:
     return True
 
 
+_RUNTIME_JOB_SNAPSHOT_MAX = 32
+
+
 def _remember_runtime_job(job: dict) -> None:
     session_key = job.get("session_key")
     if not session_key:
@@ -7186,6 +7378,11 @@ def _remember_runtime_job(job: dict) -> None:
         if not job_id:
             return
         session_key = f"agent:job-hunter:job-{job_id}"
+    if len(_runtime_job_snapshots) >= _RUNTIME_JOB_SNAPSHOT_MAX:
+        try:
+            _runtime_job_snapshots.pop(next(iter(_runtime_job_snapshots)))
+        except StopIteration:
+            pass
     _runtime_job_snapshots[session_key] = {
         "id": job.get("id") or session_key.rsplit("job-", 1)[-1],
         "company": job.get("company") or "",
@@ -7249,7 +7446,7 @@ def write_jobs(data: dict, *, allow_purge: bool = False) -> None:
         return
     JOBS_LOCK_FILE.touch(exist_ok=True)
     with open(JOBS_LOCK_FILE, "r+") as lockfile:
-        fcntl.flock(lockfile, fcntl.LOCK_EX)
+        flock(lockfile, LOCK_EX)
         try:
             on_disk_n = 0
             if JOBS_FILE.exists():
@@ -7271,7 +7468,7 @@ def write_jobs(data: dict, *, allow_purge: bool = False) -> None:
             )
             _invalidate_jobs_list_cache()
         finally:
-            fcntl.flock(lockfile, fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)
 
 
 @contextmanager
@@ -10779,23 +10976,46 @@ def _read_continuous_poll_pid() -> int | None:
         return None
 
 
-def _find_orphan_continuous_poll_pid() -> int | None:
-    """Locate a live continuous_poll.py when the supervised pid file is missing."""
+def _systemd_jobhunter_poll_enabled() -> bool:
+    """True when the WSL system unit is enabled (canonical poller)."""
+    try:
+        r = subprocess.run(
+            ["systemctl", "is-enabled", "--quiet", "jobhunter-poll.service"],
+            timeout=2,
+        )
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _systemd_jobhunter_poll_pid() -> int | None:
+    """PID of system ``jobhunter-poll.service`` if active (canonical WSL poller)."""
     try:
         out = subprocess.check_output(
-            ["pgrep", "-f", "scripts/continuous_poll.py"],
+            ["systemctl", "show", "-p", "MainPID", "--value", "jobhunter-poll.service"],
             text=True,
             stderr=subprocess.DEVNULL,
+            timeout=2,
         )
-    except (OSError, subprocess.CalledProcessError):
+        pid = int((out or "0").strip() or 0)
+    except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return None
-    for line in out.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            pid = int(line)
-        except ValueError:
+    if pid > 0 and _pid_is_alive(pid):
+        return pid
+    return None
+
+
+def _find_orphan_continuous_poll_pid() -> int | None:
+    """Locate a live continuous_poll.py when the supervised pid file is missing.
+
+    Never returns the systemd ``jobhunter-poll`` MainPID — that process is owned
+    by systemctl and must not be adopted/killed by the dashboard helper.
+    """
+    systemd_pid = _systemd_jobhunter_poll_pid()
+    from jobhunter.platform.process import pids_matching
+
+    for pid in pids_matching("scripts/continuous_poll.py"):
+        if systemd_pid is not None and pid == systemd_pid:
             continue
         if pid > 0 and _pid_is_alive(pid):
             return pid
@@ -10822,12 +11042,213 @@ def _cleanup_continuous_poll_stale_files() -> None:
         pass
 
 
-def continuous_poll_status() -> dict:
+def _poll_pid_uptime_s(pid: int | None) -> float | None:
+    """Elapsed seconds for a live poll PID (best-effort via ``ps -o etimes``)."""
+    if not pid:
+        return None
+    try:
+        out = subprocess.check_output(
+            ["ps", "-p", str(int(pid)), "-o", "etimes="],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if not out:
+            return None
+        return float(out.split()[0])
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return None
+
+
+def _continuous_poll_health_snapshot() -> dict:
+    """Cheap state-file snapshot for POLL hover (no due-scheduler work)."""
+    out: dict = {
+        "poll_started_at": None,
+        "state_updated_at": None,
+        "unit_count": 0,
+        "source_count": 0,
+        "open_circuits": [],
+        "adzuna_us": None,
+        "adzuna": None,
+        "ats_due_count": None,
+    }
+    try:
+        if not CONTINUOUS_POLL_STATE_FILE.is_file():
+            return out
+        raw = json.loads(CONTINUOUS_POLL_STATE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return out
+        out["poll_started_at"] = raw.get("started_at")
+        out["state_updated_at"] = raw.get("updated_at")
+        units = raw.get("units") if isinstance(raw.get("units"), dict) else {}
+        sources = raw.get("sources") if isinstance(raw.get("sources"), dict) else {}
+        out["unit_count"] = len(units)
+        out["source_count"] = len(sources)
+        now = datetime.now(timezone.utc)
+        due = 0
+        circuits: list[dict] = []
+        for uid, rec in units.items():
+            if not isinstance(rec, dict):
+                continue
+            nd = _parse_poll_ts(rec.get("next_due_at"))
+            if nd is not None and nd <= now:
+                due += 1
+            cu = _parse_poll_ts(rec.get("circuit_open_until"))
+            if cu is not None and cu > now:
+                circuits.append({
+                    "id": str(uid),
+                    "kind": "unit",
+                    "reason": rec.get("circuit_reason"),
+                    "until": rec.get("circuit_open_until"),
+                })
+        for sid, rec in sources.items():
+            if not isinstance(rec, dict):
+                continue
+            nd = _parse_poll_ts(rec.get("next_due_at") or rec.get("due_at"))
+            if nd is not None and nd <= now:
+                due += 1
+            cu = _parse_poll_ts(rec.get("circuit_open_until"))
+            if cu is not None and cu > now:
+                circuits.append({
+                    "id": str(sid),
+                    "kind": "source",
+                    "reason": rec.get("circuit_reason"),
+                    "until": rec.get("circuit_open_until"),
+                })
+            if sid in ("adzuna_us", "adzuna"):
+                out[sid] = {
+                    "last_checked_at": rec.get("last_checked_at"),
+                    "last_exit_code": rec.get("last_exit_code"),
+                    "runs": rec.get("runs"),
+                    "circuit_open_until": rec.get("circuit_open_until"),
+                    "circuit_reason": rec.get("circuit_reason"),
+                    "outcome": rec.get("outcome"),
+                }
+        out["ats_due_count"] = due
+        out["open_circuits"] = circuits[:12]
+        out["adzuna_term_idx"] = raw.get("adzuna_term_idx")
+    except Exception as e:
+        print(f"warn: continuous poll health snapshot failed: {e}")
+    return out
+
+
+def continuous_poll_status(*, schedule_heal: bool = True) -> dict:
     """Return supervised continuous poll process state for the dashboard."""
+    if schedule_heal:
+        try:
+            _schedule_stale_catchup_heal_if_needed()
+        except Exception as e:
+            print(f"warn: stale catch-up heal schedule failed: {e}")
+        try:
+            _schedule_poll_wedge_heal_if_needed()
+        except Exception as e:
+            print(f"warn: poll wedge heal schedule failed: {e}")
     _cleanup_continuous_poll_stale_files()
+    systemd_pid = _systemd_jobhunter_poll_pid()
     pid = _read_continuous_poll_pid()
-    running = pid is not None and _pid_is_alive(pid)
-    return {"running": running, "pid": pid if running else None}
+    running = (pid is not None and _pid_is_alive(pid)) or systemd_pid is not None
+    pause = _read_continuous_poll_discovery_pause()
+    discovery_running = _discovery_running_blocks_poll()
+    orch = _poll_orchestrator.read_orchestrator(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+    fields = _poll_orchestrator.status_fields(orch)
+    catchup = bool(fields.get("catchup")) or (_catchup_active and discovery_running)
+    live_pid = systemd_pid or (pid if (pid is not None and _pid_is_alive(pid)) else None)
+    health = _continuous_poll_health_snapshot()
+    return {
+        "running": running or catchup,
+        "pid": live_pid,
+        "uptime_s": _poll_pid_uptime_s(live_pid) if live_pid else None,
+        # True only when Discover forced poll OFF (restore intent on disk).
+        "paused_for_discovery": bool(pause.get("active")) and not catchup,
+        "restore_after_discovery": bool(pause.get("restore")) if pause.get("active") else False,
+        # True while any discovery session is running (blocks poll start).
+        "discovery_running": discovery_running,
+        **fields,
+        "catchup": catchup,
+        "state_updated_at": health.get("state_updated_at"),
+        "poll_started_at": health.get("poll_started_at"),
+        "ats_due_count": health.get("ats_due_count"),
+        "open_circuits": health.get("open_circuits") or [],
+    }
+
+
+def _discovery_running_blocks_poll() -> bool:
+    """True while Discover (or any discovery session) owns the pipeline."""
+    with _discovery_lock:
+        return bool(_discovery_state.get("running"))
+
+
+def _read_continuous_poll_discovery_pause() -> dict:
+    """Load Discover↔poll pause intent from disk (survives dashboard restart)."""
+    return _poll_discovery_pause.read_pause_file(CONTINUOUS_POLL_DISCOVERY_PAUSE_FILE)
+
+
+def _write_continuous_poll_discovery_pause(*, active: bool, restore: bool) -> dict:
+    return _poll_discovery_pause.write_pause_file(
+        CONTINUOUS_POLL_DISCOVERY_PAUSE_FILE,
+        active=active,
+        restore=restore,
+        now_iso=now_iso,
+        warn=print,
+    )
+
+
+def _pause_continuous_poll_for_discovery() -> dict:
+    """Force continuous poll OFF for Discover; remember prior ON/OFF for restore.
+
+    Idempotent: if already paused for Discover, keep the existing restore flag
+    (do not treat the already-stopped process as "was off").
+    """
+    existing = _read_continuous_poll_discovery_pause()
+    if existing.get("active"):
+        # Ensure poll is still stopped while Discover owns the pipeline.
+        status = continuous_poll_status()
+        if status.get("running"):
+            _stop_continuous_poll_supervised()
+        return existing
+    was_running = bool(continuous_poll_status().get("running"))
+    if was_running:
+        body, code = _stop_continuous_poll_supervised()
+        if code >= 400:
+            print(f"warn: stop continuous poll for Discover failed: {body}")
+    return _write_continuous_poll_discovery_pause(active=True, restore=was_running)
+
+
+def _restore_continuous_poll_after_discovery() -> dict:
+    """After Discover finishes, turn continuous poll back ON only if it was ON."""
+    pause = _read_continuous_poll_discovery_pause()
+    if not pause.get("active"):
+        return {"ok": True, "restored": False, "reason": "not paused"}
+    restore = bool(pause.get("restore"))
+    _write_continuous_poll_discovery_pause(active=False, restore=False)
+    if not restore:
+        return {"ok": True, "restored": False, "reason": "was off"}
+    if _discovery_running_blocks_poll():
+        # Another Discover started before we restored — re-arm pause as ON.
+        _write_continuous_poll_discovery_pause(active=True, restore=True)
+        return {"ok": True, "restored": False, "reason": "discovery still running"}
+    body, code = _start_continuous_poll_supervised()
+    if code == 409 and body.get("error") == "already running":
+        return {"ok": True, "restored": True, "already_running": True, **body}
+    if code >= 400:
+        print(f"warn: restore continuous poll after Discover failed: {body}")
+        return {"ok": False, "restored": False, "error": body.get("error"), **body}
+    return {"ok": True, "restored": True, **body}
+
+
+def _reconcile_continuous_poll_discovery_pause() -> None:
+    """If pause file is orphaned (Discover not running), restore or clear it."""
+    pause = _read_continuous_poll_discovery_pause()
+    if not pause.get("active"):
+        return
+    if _discovery_running_blocks_poll() or is_session_running(DISCOVERY_SESSION_KEY):
+        # Ensure poll stays off while Discover owns the pipeline.
+        if continuous_poll_status().get("running"):
+            _stop_continuous_poll_supervised()
+        return
+    try:
+        _restore_continuous_poll_after_discovery()
+    except Exception as e:
+        print(f"warn: reconcile continuous poll discovery pause failed: {e}")
 
 
 def _continuous_poll_mod():
@@ -11202,6 +11623,11 @@ def continuous_poll_activity(*, limit: int = 80) -> dict:
 
     active_sources = sorted(by_source.keys(), key=lambda s: (-by_source[s], s))[:12]
 
+    health = _continuous_poll_health_snapshot()
+    # Prefer activity-derived state_updated_at when present.
+    if state_updated_at and not health.get("state_updated_at"):
+        health["state_updated_at"] = state_updated_at
+
     return {
         **status,
         "last_tick_at": last_tick_at,
@@ -11215,26 +11641,1020 @@ def continuous_poll_activity(*, limit: int = 80) -> dict:
         "lines": lines[-limit:],
         "events": [_compact_poll_event(r) for r in selected[-min(40, limit):]],
         "recent_units": recent_units[:25],
-        "state_updated_at": state_updated_at,
+        "state_updated_at": state_updated_at or health.get("state_updated_at"),
         "request_count_total": request_counts["request_count_total"],
         "request_count_10m": request_counts["request_count_10m"],
         "request_count_by_source": request_counts["request_count_by_source"],
         "request_count_by_source_10m": request_counts["request_count_by_source_10m"],
+        "poll_started_at": health.get("poll_started_at"),
+        "unit_count": health.get("unit_count"),
+        "source_count": health.get("source_count"),
+        "ats_due_count": health.get("ats_due_count"),
+        "open_circuits": health.get("open_circuits") or [],
+        "adzuna_us": health.get("adzuna_us"),
+        "adzuna": health.get("adzuna"),
+        "adzuna_term_idx": health.get("adzuna_term_idx"),
     }
 
 
-def _start_continuous_poll_supervised() -> tuple[dict, int]:
-    with _continuous_poll_lock:
+def _backup_discovery_checkpoint(*, suffix: str = "heal") -> str | None:
+    """Copy checkpoint aside before a heal/clear. Returns backup path or None."""
+    try:
+        if not DISCOVERY_CHECKPOINT_FILE.is_file():
+            return None
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        safe = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(suffix or "heal")).strip("-") or "heal"
+        dest = DISCOVERY_CHECKPOINT_FILE.with_name(
+            f"{DISCOVERY_CHECKPOINT_FILE.name}.bak.{safe}.{stamp}"
+        )
+        dest.write_bytes(DISCOVERY_CHECKPOINT_FILE.read_bytes())
+        return str(dest)
+    except Exception as e:
+        print(f"warn: checkpoint backup failed: {e}")
+        return None
+
+
+def _stranded_listing_dates(
+    *,
+    today: str | None = None,
+    lookback_days: int | None = None,
+) -> list[str]:
+    """Calendar days to scan for stranded Discover listings (newest first)."""
+    ck = None
+    try:
+        ck = _load_discovery_checkpoint()
+    except Exception:
+        ck = None
+    anchor = str(
+        today
+        or (ck or {}).get("date")
+        or _discovery_checkpoint_meta.get("date")
+        or _today_local_iso()
+    )
+    try:
+        base = datetime.fromisoformat(anchor[:10]).date()
+    except ValueError:
+        base = datetime.now().date()
+        anchor = base.isoformat()
+    n = STRANDED_LISTING_LOOKBACK_DAYS if lookback_days is None else max(0, int(lookback_days))
+    days = [(base - timedelta(days=i)).isoformat() for i in range(n + 1)]
+    # Always include checkpoint date even if outside lookback window.
+    ck_day = str((ck or {}).get("date") or "").strip()
+    if ck_day and ck_day not in days:
+        days.append(ck_day)
+    return days
+
+
+def _merged_paths_for_stranded_day(
+    day: str,
+    *,
+    merged_paths: set[str] | None = None,
+    ck: dict | None = None,
+) -> set[str]:
+    """Merged listing keys for one day (checkpoint + multi-day stamp)."""
+    if merged_paths is not None:
+        raw_merged = set(merged_paths)
+    else:
+        raw_merged = set(_discovery_checkpoint_meta.get("merged_paths") or ())
+        if isinstance(ck, dict) and str(ck.get("date") or "") == str(day):
+            raw_merged |= set(ck.get("merged_paths") or ())
+        try:
+            stamp_path = LISTINGS_MERGED_STAMP_FILE
+            if stamp_path.is_file():
+                stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+                if isinstance(stamp, dict):
+                    by_date = stamp.get("by_date")
+                    if isinstance(by_date, dict):
+                        raw_merged |= set(by_date.get(str(day)) or ())
+                    elif str(stamp.get("date") or "") == str(day):
+                        # Legacy single-day stamp format.
+                        raw_merged |= set(stamp.get("merged_paths") or ())
+        except Exception:
+            pass
+    return {listing_path_key(p) for p in raw_merged}
+
+
+def _collect_stranded_listing_pairs(
+    *,
+    today: str | None = None,
+    merged_paths: set[str] | None = None,
+    lookback_days: int | None = None,
+) -> tuple[str, list[tuple[str, Path]]]:
+    """Discover listing files that still need ingest (orphans + unmerged).
+
+    Scans today plus ``STRANDED_LISTING_LOOKBACK_DAYS`` prior days so day-roll
+    cannot strand yesterday's qualified/raw listings (e.g. Sep 2 after Sep 3).
+    """
+    ck = None
+    try:
+        ck = _load_discovery_checkpoint()
+    except Exception:
+        ck = None
+    days = _stranded_listing_dates(today=today, lookback_days=lookback_days)
+    primary = days[0] if days else _today_local_iso()
+    enabled = _discovery_enabled_set() or set(DISCOVERY_SOURCE_IDS)
+    pending: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+    for day in days:
+        merged = _merged_paths_for_stranded_day(
+            day, merged_paths=merged_paths, ck=ck if isinstance(ck, dict) else None,
+        )
+        orphans = scan_orphan_listings(
+            LISTINGS_DIR,
+            date=day,
+            merged_paths=merged,
+            enabled_ids=enabled,
+        )
+        for sid, path in orphans:
+            key = listing_path_key(path)
+            if key in seen or key in merged:
+                continue
+            pending.append((sid, path))
+            seen.add(key)
+        try:
+            unmerged = _discovery_unmerged_nonempty_paths(date=day, merged_paths=merged)
+        except Exception:
+            unmerged = []
+        for path_str in unmerged:
+            path = Path(path_str)
+            key = listing_path_key(path)
+            if key in seen or key in merged:
+                continue
+            sid = path.name.replace(f"{day}-", "").replace(".json", "")
+            if sid.startswith("adzuna-us"):
+                sid = "adzuna_us"
+            elif sid.startswith("adzuna-in"):
+                sid = "adzuna"
+            pending.append((sid, path))
+            seen.add(key)
+    return primary, pending
+
+
+def _record_listings_merged_stamp(day: str, paths: list[Path] | list[str]) -> None:
+    """Remember merged listing paths after heal (multi-day stamp)."""
+    stamp_path = LISTINGS_MERGED_STAMP_FILE
+    existing: dict = {}
+    try:
+        if stamp_path.is_file():
+            raw = json.loads(stamp_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                existing = raw
+    except Exception:
+        existing = {}
+    by_date: dict = {}
+    if isinstance(existing.get("by_date"), dict):
+        by_date = {
+            str(k): list(v)
+            for k, v in existing["by_date"].items()
+            if isinstance(v, list)
+        }
+    # Migrate legacy single-day shape into by_date.
+    legacy_day = str(existing.get("date") or "").strip()
+    if legacy_day and legacy_day not in by_date:
+        by_date[legacy_day] = list(existing.get("merged_paths") or [])
+    merged = {listing_path_key(p) for p in (by_date.get(str(day)) or [])}
+    merged |= {listing_path_key(p) for p in paths}
+    by_date[str(day)] = sorted(merged)
+    # Keep a rolling window so the stamp file cannot grow forever.
+    keep_days = max(7, STRANDED_LISTING_LOOKBACK_DAYS + 2)
+    try:
+        ranked = sorted(by_date.keys(), reverse=True)
+        by_date = {k: by_date[k] for k in ranked[:keep_days]}
+    except Exception:
+        pass
+    payload = {
+        "date": str(day),
+        "merged_at": now_iso(),
+        "merged_paths": by_date.get(str(day)) or [],
+        "by_date": by_date,
+    }
+    try:
+        stamp_path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_json(stamp_path, payload)
+    except Exception as e:
+        print(f"warn: listings merge stamp write failed: {e}")
+
+
+def _nest_prune_reasons_from_settings() -> set[str]:
+    """Enabled Nest reasons from prune_settings (never invent unresolved)."""
+    try:
+        settings = load_prune_settings()
+        reasons = set(settings.get("reasons") or [])
+    except Exception:
+        reasons = set(AUTO_PRUNE_REASONS)
+    # Safety: unresolved_apply_url only when explicitly present in settings.
+    return {r for r in reasons if r in PRUNE_REASON_CODES}
+
+
+def _run_post_ingest_cleanup(*, reason: str = "heal") -> dict:
+    """After stranded merge: dedup_jobs then Nest prune (same as Discover end)."""
+    out: dict = {"ok": True, "reason": reason}
+    if _discovery_actively_running() or _discovery_running_blocks_poll():
+        out["ok"] = False
+        out["skipped"] = "discovery_running"
+        return out
+    try:
+        exit_code, log_path = _run_subprocess_step(
+            [PYTHON_BIN, "-u", str(ROOT / "scripts" / "dedup_jobs.py")],
+            f"heal_dedup_jobs_{reason}.log",
+            DEDUP_JOBS_TIMEOUT_S,
+            track_key=f"{DISCOVERY_SESSION_KEY}:heal_dedup",
+            log_parse_mode="dedup_jobs",
+        )
+        out["dedup_exit"] = exit_code
+        out["dedup_log"] = str(log_path) if log_path else None
+        if exit_code != 0:
+            out["ok"] = False
+            print(f"warn: post-ingest dedup_jobs exit={exit_code} ({log_path})")
+    except Exception as e:
+        out["ok"] = False
+        out["dedup_error"] = str(e)
+        print(f"warn: post-ingest dedup failed ({reason}): {e}")
+    try:
+        reasons = _nest_prune_reasons_from_settings()
+        # Prefer Nest auto set when settings empty; still respect unresolved opt-in.
+        if not reasons:
+            reasons = set(AUTO_PRUNE_REASONS)
+        summary = _run_prune_once({"reasons": sorted(reasons)}, manual=False)
+        out["prune"] = summary
+        print(
+            f"coverage heal [{reason}]: post-ingest prune "
+            f"moved={summary.get('moved')} by_reason={summary.get('by_reason') or {}}"
+        )
+    except Exception as e:
+        out["ok"] = False
+        out["prune_error"] = str(e)
+        print(f"warn: post-ingest prune failed ({reason}): {e}")
+    return out
+
+
+def _ingest_stranded_listings(*, reason: str = "heal") -> dict:
+    """Merge recent unmerged Discover listing files (never strands on timeout).
+
+    Uses the same ``_batch_merge_listings`` path as Discover completion.
+    Safe while Discover is *not* actively owning the pipeline.
+    Scans today + ``STRANDED_LISTING_LOOKBACK_DAYS`` prior days.
+    """
+    if _discovery_actively_running() or _discovery_running_blocks_poll():
+        return {"ok": False, "reason": "discovery_running", "merged": 0, "paths": []}
+    try:
+        day, pending = _collect_stranded_listing_pairs()
+    except Exception as e:
+        return {"ok": False, "error": str(e), "merged": 0, "paths": [], "reason": reason}
+    if not pending:
+        return {"ok": True, "reason": "none", "merged": 0, "paths": [], "date": day}
+
+    skip_file = ROOT / "logs" / "tracked-companies-skip.json"
+    if not skip_file.exists():
+        try:
+            skip_file.parent.mkdir(parents=True, exist_ok=True)
+            skip_file.write_text("[]\n", encoding="utf-8")
+        except OSError as e:
+            return {
+                "ok": False,
+                "error": f"skip file: {e}",
+                "merged": 0,
+                "paths": [],
+                "reason": reason,
+            }
+
+    # Group by listing date so write_discovered gets the correct day stamp.
+    by_day: dict[str, list[tuple[str, Path]]] = {}
+    for sid, path in pending:
+        # Prefer date prefix on filename (YYYY-MM-DD-…).
+        name = path.name
+        file_day = name[:10] if len(name) >= 10 and name[4] == "-" and name[7] == "-" else day
+        by_day.setdefault(file_day, []).append((sid, path))
+
+    print(
+        f"coverage heal [{reason}]: merging {len(pending)} stranded listing(s) "
+        f"across {sorted(by_day.keys())}"
+    )
+    # Heal must not burn hours on Playwright JD fetches — stamp rows first;
+    # JD backfill / poll_batch_pipeline fill descriptions afterward.
+    os.environ.setdefault("WRITE_DISCOVERED_STAMP_FIRST", "1")
+    merged_listings: list[Path] = []
+    try:
+        for file_day, group in sorted(by_day.items()):
+            merged_listings.extend(
+                _batch_merge_listings(
+                    group, file_day, skip_file, phase_tag=f"heal_{reason}_{file_day}",
+                )
+            )
+    except Exception as e:
+        print(f"warn: stranded listing merge failed ({reason}): {e}")
+        return {
+            "ok": False,
+            "error": str(e),
+            "merged": len(merged_listings),
+            "paths": [str(p) for p in merged_listings],
+            "reason": reason,
+            "date": day,
+            "pending": len(pending),
+        }
+
+    # Best-effort: record merged_paths on disk checkpoint / in-memory meta so
+    # a later heal does not re-ingest the same files forever.
+    merged_paths = set(_discovery_checkpoint_meta.get("merged_paths") or ())
+    merges_ok = int(_discovery_checkpoint_meta.get("merges_ok") or 0)
+    for listing in merged_listings:
+        key = listing_path_key(listing)
+        if key not in merged_paths:
+            merged_paths.add(key)
+            merges_ok += 1
+    _discovery_checkpoint_meta["merged_paths"] = merged_paths
+    _discovery_checkpoint_meta["merges_ok"] = merges_ok
+    if _discovery_checkpoint_meta.get("date") is None:
+        _discovery_checkpoint_meta["date"] = day
+    try:
+        ck = _load_discovery_checkpoint()
+        if isinstance(ck, dict) and ck.get("status") in (
+            "incomplete", "completing", "running",
+        ):
+            ck_merged = set(ck.get("merged_paths") or [])
+            ck_merged |= {listing_path_key(p) for p in merged_listings}
+            ck["merged_paths"] = sorted(ck_merged)
+            ck["merges_ok"] = max(int(ck.get("merges_ok") or 0), merges_ok)
+            ck["updated_at"] = now_iso()
+            _atomic_write_json(DISCOVERY_CHECKPOINT_FILE, ck)
+    except Exception as e:
+        print(f"warn: checkpoint merged_paths update after heal merge failed: {e}")
+
+    paths = [str(p) for p in merged_listings]
+    for file_day, group in by_day.items():
+        try:
+            group_merged = [
+                p for p in merged_listings
+                if any(listing_path_key(p) == listing_path_key(gp) for _, gp in group)
+            ]
+            if group_merged:
+                _record_listings_merged_stamp(file_day, group_merged)
+        except Exception as e:
+            print(f"warn: merge stamp after heal failed ({file_day}): {e}")
+    print(f"coverage heal [{reason}]: merged {len(paths)} listing(s)")
+    return {
+        "ok": True,
+        "reason": reason,
+        "merged": len(paths),
+        "paths": paths,
+        "date": day,
+        "dates": sorted(by_day.keys()),
+        "pending": len(pending),
+    }
+
+
+def _run_coverage_self_heal_once(*, reason: str = "periodic") -> dict:
+    """Startup/periodic: merge stranded listings; clear dead pause; stale ck heal.
+
+    Never leaves lean poll blocked by an orphaned ``pause_active`` when Discover
+    is not live. Incomplete checkpoints are cleared only via the stale/timeout
+    heal (or when already idle with nothing left to merge) — not on every tick.
+    After a successful stranded merge, runs dedup_jobs + Nest prune (same cleanup
+    Discover completion uses) so Open does not accumulate dirt.
+    """
+    out: dict = {"ok": True, "reason": reason}
+    try:
+        out["merge"] = _ingest_stranded_listings(reason=reason)
+    except Exception as e:
+        out["merge"] = {"ok": False, "error": str(e)}
+        out["ok"] = False
+    merged_n = int((out.get("merge") or {}).get("merged") or 0)
+    if merged_n > 0:
+        try:
+            out["cleanup"] = _run_post_ingest_cleanup(reason=reason)
+            if not (out["cleanup"] or {}).get("ok", True):
+                out["ok"] = False
+        except Exception as e:
+            out["cleanup"] = {"ok": False, "error": str(e)}
+            out["ok"] = False
+            print(f"warn: coverage self-heal post-ingest cleanup failed: {e}")
+    try:
+        _reconcile_continuous_poll_discovery_pause()
+        out["pause_reconciled"] = True
+    except Exception as e:
+        out["pause_reconciled"] = False
+        out["pause_error"] = str(e)
+        print(f"warn: coverage self-heal pause reconcile failed: {e}")
+    # Stale catch-up / incomplete (timer-based) — merges already attempted above.
+    try:
+        stale = _heal_stale_catchup_if_needed(force=(reason.startswith("startup")))
+        if stale:
+            out["stale_heal"] = stale
+    except Exception as e:
+        out["stale_heal"] = {"ok": False, "error": str(e)}
+        print(f"warn: coverage self-heal stale catch-up failed: {e}")
+    # Idle incomplete with nothing left to merge/scrape → close so poll is free.
+    if not _discovery_actively_running() and not _discovery_running_blocks_poll():
+        try:
+            ck = _load_discovery_checkpoint()
+            if isinstance(ck, dict) and ck.get("status") in (
+                "incomplete", "completing", "running",
+            ):
+                day = str(ck.get("date") or _today_local_iso())
+                merged = set(ck.get("merged_paths") or [])
+                # Also honor multi-day heal stamp so idle clear is accurate.
+                merged |= _merged_paths_for_stranded_day(day, ck=ck)
+                orphans = scan_orphan_listings(
+                    LISTINGS_DIR,
+                    date=day,
+                    merged_paths=merged,
+                    enabled_ids=_discovery_enabled_set() or set(DISCOVERY_SOURCE_IDS),
+                )
+                scrape_left = False
+                try:
+                    scrape_left = bool(
+                        scrape_work_remaining(ck, _discovery_enabled_set() or None)
+                    )
+                except Exception:
+                    scrape_left = False
+                if not orphans and not scrape_left:
+                    heal = _heal_stranded_discovery_checkpoint(
+                        reason=f"selfheal_idle_{reason}",
+                    )
+                    out["checkpoint_heal"] = heal
+        except Exception as e:
+            out["checkpoint_heal"] = {"ok": False, "error": str(e)}
+            print(f"warn: coverage self-heal idle checkpoint clear failed: {e}")
+    return out
+
+
+def _clear_discovery_resume_cta() -> None:
+    """Drop click-to-resume Incomplete banner after checkpoint heal/clear.
+
+    Orch/catch-up heals clear the on-disk checkpoint but historically left
+    ``resume_available`` + ``Incomplete — click Discover…`` in memory, which
+    the Discovery toolbar still renders even when merge coverage hides Discover.
+    """
+    with _discovery_lock:
+        if _discovery_state.get("running"):
+            return
+        _discovery_state["resume_available"] = False
+        err = _discovery_state.get("error")
+        if not isinstance(err, str):
+            return
+        low = err.lower()
+        if (
+            err.startswith("Incomplete")
+            or err.startswith("Completing previous")
+            or "click discover" in low
+            or "auto-resum" in low
+        ):
+            _discovery_state["error"] = None
+
+
+def _reconcile_discovery_resume_against_checkpoint() -> None:
+    """If no resumable checkpoint remains on disk, drop the Incomplete CTA."""
+    with _discovery_lock:
+        if _discovery_state.get("running"):
+            return
+        wants_resume = bool(_discovery_state.get("resume_available"))
+        err = _discovery_state.get("error")
+        stale_cta = isinstance(err, str) and (
+            err.startswith("Incomplete")
+            or err.startswith("Completing previous")
+            or "click discover" in err.lower()
+            or "auto-resum" in err.lower()
+        )
+        if not wants_resume and not stale_cta:
+            return
+    checkpoint = _load_discovery_checkpoint()
+    if checkpoint and _checkpoint_still_resumable(checkpoint):
+        status = checkpoint.get("status")
+        if status in ("incomplete", "completing", "running"):
+            return
+    _clear_discovery_resume_cta()
+
+
+def _heal_stranded_discovery_checkpoint(*, reason: str = "poll_off") -> dict:
+    """Clear or close stranded incomplete checkpoints so poll never starves.
+
+    Never leaves status=incomplete with empty ownership when coverage is OFF.
+    Always clears the in-memory Incomplete / click-Discover CTA when the
+    checkpoint is gone (including already-healed ``no_checkpoint``).
+    """
+    global _catchup_lookback_override_days, _catchup_active
+    _catchup_lookback_override_days = None
+    _catchup_active = False
+    if _discovery_running_blocks_poll():
+        return {"ok": False, "reason": "discovery_running"}
+    checkpoint = _load_discovery_checkpoint()
+    if not checkpoint:
+        _clear_discovery_resume_cta()
+        return {"ok": True, "reason": "no_checkpoint"}
+    status = checkpoint.get("status")
+    if status not in ("incomplete", "completing", "running"):
+        _clear_discovery_resume_cta()
+        return {"ok": True, "reason": f"status_{status}"}
+    backup = _backup_discovery_checkpoint(suffix=reason)
+    sources = checkpoint.get("sources") or {}
+    scrape_left = False
+    try:
+        scrape_left = bool(_checkpoint_has_leftover(checkpoint, set(DISCOVERY_SOURCE_IDS)))
+    except Exception:
+        scrape_left = bool(sources)
+    needs_completion = False
+    try:
+        needs_completion = bool(_checkpoint_needs_completion(checkpoint))
+    except Exception:
+        needs_completion = False
+    # Corrupt / empty incomplete: clear.
+    if not scrape_left and not needs_completion:
+        try:
+            _clear_discovery_checkpoint()
+        except Exception as e:
+            return {"ok": False, "error": str(e), "backup": backup}
+        _clear_discovery_resume_cta()
+        return {
+            "ok": True,
+            "reason": "cleared_empty",
+            "trigger": reason,
+            "backup": backup,
+        }
+    # Prefer closing idle completed (completion done but status stuck).
+    try:
+        if hasattr(sys.modules[__name__], "_close_idle_completed_checkpoint"):
+            _close_idle_completed_checkpoint(checkpoint, trigger="heal")
+            if not _load_discovery_checkpoint():
+                _clear_discovery_resume_cta()
+                return {
+                    "ok": True,
+                    "reason": "closed_idle",
+                    "trigger": reason,
+                    "backup": backup,
+                }
+    except Exception:
+        pass
+    # Still stranded: clear rather than leave incomplete forever (P0).
+    try:
+        _clear_discovery_checkpoint()
+    except Exception as e:
+        return {"ok": False, "error": str(e), "backup": backup}
+    _clear_discovery_resume_cta()
+    return {
+        "ok": True,
+        "reason": "cleared_stranded",
+        "trigger": reason,
+        "had_scrape": scrape_left,
+        "backup": backup,
+    }
+
+
+_last_stale_catchup_heal_check_mono: float = 0.0
+_STALE_CATCHUP_HEAL_CHECK_INTERVAL_S = 30.0
+_stale_catchup_heal_active = False
+_stale_catchup_heal_schedule_lock = threading.Lock()
+_stale_catchup_heal_thread: threading.Thread | None = None
+
+
+def _schedule_stale_catchup_heal_if_needed(*, force: bool = False) -> None:
+    """Kick timer heal on a daemon thread — never block status/activity GET."""
+    global _stale_catchup_heal_thread
+    if _stale_catchup_heal_active:
+        return
+    now_mono = time.monotonic()
+    if not force and (now_mono - _last_stale_catchup_heal_check_mono) < _STALE_CATCHUP_HEAL_CHECK_INTERVAL_S:
+        return
+    with _stale_catchup_heal_schedule_lock:
+        if _stale_catchup_heal_active:
+            return
+        t = _stale_catchup_heal_thread
+        if t is not None and t.is_alive():
+            return
+
+        def _run() -> None:
+            try:
+                _heal_stale_catchup_if_needed(force=force)
+            except Exception as e:
+                print(f"warn: stale catch-up heal thread failed: {e}")
+
+        _stale_catchup_heal_thread = threading.Thread(
+            target=_run,
+            daemon=True,
+            name="stale-catchup-heal",
+        )
+        _stale_catchup_heal_thread.start()
+
+
+_POLL_WEDGE_STALE_S = 900.0
+_last_poll_wedge_heal_check_mono: float = 0.0
+_POLL_WEDGE_HEAL_CHECK_INTERVAL_S = 60.0
+_poll_wedge_heal_active = False
+_poll_wedge_heal_schedule_lock = threading.Lock()
+_poll_wedge_heal_thread: threading.Thread | None = None
+
+
+def _poll_state_stale_seconds() -> float | None:
+    """Seconds since continuous_poll_state.json updated_at (None if unknown)."""
+    try:
+        if not CONTINUOUS_POLL_STATE_FILE.is_file():
+            return None
+        raw = json.loads(CONTINUOUS_POLL_STATE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        ts = _parse_poll_ts(raw.get("updated_at"))
+        if ts is None:
+            return None
+        return max(0.0, (datetime.now(timezone.utc) - ts).total_seconds())
+    except Exception:
+        return None
+
+
+def _heal_wedged_poll_if_needed(*, force: bool = False) -> dict | None:
+    """Restart poll when PID is alive but state file stopped updating."""
+    global _last_poll_wedge_heal_check_mono, _poll_wedge_heal_active
+    if _poll_wedge_heal_active:
+        return None
+    now_mono = time.monotonic()
+    if not force and (now_mono - _last_poll_wedge_heal_check_mono) < _POLL_WEDGE_HEAL_CHECK_INTERVAL_S:
+        return None
+    _last_poll_wedge_heal_check_mono = now_mono
+
+    pause = _read_continuous_poll_discovery_pause()
+    if pause.get("active"):
+        return None
+    if _discovery_running_blocks_poll():
+        return None
+    orch = _poll_orchestrator.read_orchestrator(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+    if str(orch.get("intent") or "").lower() != "on":
+        return None
+    pid = _read_continuous_poll_pid()
+    if pid is None or not _pid_is_alive(pid):
+        return None
+    if _catchup_active or bool(orch.get("state") == "catchup"):
+        return None
+    stale_s = _poll_state_stale_seconds()
+    if stale_s is None or stale_s < _POLL_WEDGE_STALE_S:
+        return None
+
+    print(f"coverage: wedged poll heal (state stale {int(stale_s)}s) — restarting")
+    _poll_wedge_heal_active = True
+    try:
+        stop_body, stop_code = _stop_continuous_poll_supervised()
+        start_body, start_code = _start_continuous_poll_supervised()
+        return {
+            "ok": start_code < 400,
+            "reason": "wedged_poll",
+            "stale_s": int(stale_s),
+            "stop": stop_body,
+            "start": start_body,
+            "start_code": start_code,
+        }
+    finally:
+        _poll_wedge_heal_active = False
+
+
+def _schedule_poll_wedge_heal_if_needed(*, force: bool = False) -> None:
+    """Kick wedged-poll heal on a daemon thread — never block status GET."""
+    global _poll_wedge_heal_thread
+    if _poll_wedge_heal_active:
+        return
+    now_mono = time.monotonic()
+    if not force and (now_mono - _last_poll_wedge_heal_check_mono) < _POLL_WEDGE_HEAL_CHECK_INTERVAL_S:
+        return
+    with _poll_wedge_heal_schedule_lock:
+        if _poll_wedge_heal_active:
+            return
+        t = _poll_wedge_heal_thread
+        if t is not None and t.is_alive():
+            return
+
+        def _run() -> None:
+            try:
+                _heal_wedged_poll_if_needed(force=force)
+            except Exception as e:
+                print(f"warn: poll wedge heal thread failed: {e}")
+
+        _poll_wedge_heal_thread = threading.Thread(
+            target=_run,
+            daemon=True,
+            name="poll-wedge-heal",
+        )
+        _poll_wedge_heal_thread.start()
+
+
+def _heal_stale_catchup_if_needed(*, force: bool = False) -> dict | None:
+    """Timeout heal: stranded catch-up / incomplete merge → force polling.
+
+    Soft timer (default 45m): when Discover is *not* live. Hard timer
+    (default 360m): also force-finishes a live hung catch-up. Runs at most
+    every ~30s from status polls (or immediately when ``force``).
+    """
+    global _last_stale_catchup_heal_check_mono, _catchup_lookback_override_days
+    global _catchup_active, _stale_catchup_heal_active
+    if _stale_catchup_heal_active:
+        return None
+    now_mono = time.monotonic()
+    if not force and (now_mono - _last_stale_catchup_heal_check_mono) < _STALE_CATCHUP_HEAL_CHECK_INTERVAL_S:
+        return None
+    _last_stale_catchup_heal_check_mono = now_mono
+
+    if not _poll_orchestrator.merge_enabled():
+        return None
+    discovery_running = bool(
+        _discovery_running_blocks_poll() or is_session_running(DISCOVERY_SESSION_KEY)
+    )
+    orch = _poll_orchestrator.read_orchestrator(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+    checkpoint = None
+    try:
+        checkpoint = _load_discovery_checkpoint()
+    except Exception:
+        checkpoint = None
+    should, reason = _poll_orchestrator.should_force_polling_heal(
+        orch,
+        checkpoint,
+        discovery_running=discovery_running,
+    )
+    if not should:
+        return None
+
+    print(f"coverage: stale catch-up/incomplete heal ({reason}) — forcing polling")
+    _stale_catchup_heal_active = True
+    try:
+        _catchup_lookback_override_days = None
+        _catchup_active = False
+        # Hard timeout while Discover is live: force-finish the hung catch-up.
+        if reason == "hard_timeout_live_catchup" and discovery_running:
+            try:
+                _force_finish_stuck_discovery_abort(
+                    detail=f"Aborted — catch-up hard timeout ({reason})",
+                )
+            except Exception as e:
+                print(f"warn: force-finish hung catch-up failed: {e}")
+        # Merge any listing files from this run *before* clearing checkpoint /
+        # marking polling — timeout must never mean "success with orphans".
+        merge_result: dict = {"ok": True, "merged": 0, "reason": "skipped"}
+        try:
+            merge_result = _ingest_stranded_listings(reason=f"timeout_{reason}")
+        except Exception as e:
+            merge_result = {"ok": False, "error": str(e), "merged": 0}
+            print(f"warn: timeout heal merge failed: {e}")
+        backup = None
+        try:
+            backup = _backup_discovery_checkpoint(suffix=f"stale-{reason}")
+        except Exception:
+            backup = None
+        heal = {"ok": True, "reason": reason, "backup": backup}
+        try:
+            heal = _heal_stranded_discovery_checkpoint(reason=f"stale_{reason}")
+            if backup and not heal.get("backup"):
+                heal["backup"] = backup
+        except Exception as e:
+            heal = {"ok": False, "error": str(e), "reason": reason, "backup": backup}
+        try:
+            _write_continuous_poll_discovery_pause(active=False, restore=False)
+        except Exception:
+            pass
+        try:
+            orch_out = _poll_orchestrator.mark_catchup_timed_out_polling(
+                CONTINUOUS_POLL_ORCHESTRATOR_FILE,
+                reason=reason,
+            )
+        except Exception:
+            try:
+                orch_out = _poll_orchestrator.mark_catchup_done_polling(
+                    CONTINUOUS_POLL_ORCHESTRATOR_FILE
+                )
+            except Exception as e:
+                orch_out = {"error": str(e)}
+                try:
+                    orch_out = _poll_orchestrator.mark_polling(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+                except Exception as e2:
+                    orch_out = {"error": str(e2)}
+        poll_body: dict = {}
+        try:
+            pid = _read_continuous_poll_pid()
+            if pid is None or not _pid_is_alive(pid):
+                poll_body, code = _start_continuous_poll_supervised()
+                poll_body = {**poll_body, "start_code": code}
+            else:
+                poll_body = {"ok": True, "already_running": True, "pid": pid}
+        except Exception as e:
+            poll_body = {"ok": False, "error": str(e)}
+        return {
+            "ok": bool(heal.get("ok")),
+            "reason": reason,
+            "merge": merge_result,
+            "checkpoint_heal": heal,
+            "orchestrator": {
+                "state": (orch_out or {}).get("state") if isinstance(orch_out, dict) else None,
+                "intent": (orch_out or {}).get("intent") if isinstance(orch_out, dict) else None,
+            },
+            "poll": poll_body,
+        }
+    finally:
+        _stale_catchup_heal_active = False
+
+
+def _seed_poll_after_catchup() -> None:
+    try:
+        import continuous_poll as cp
+        cp.seed_poll_freshness_after_catchup()
+    except Exception as e:
+        print(f"warn: seed poll freshness after catch-up failed: {e}")
+
+
+def _catchup_gap_history() -> dict:
+    """Alternate stamps when orchestrator lacks ``last_poll_stopped_at``.
+
+    Prefer poll tick / discover finished over inventing Discover-max lookback.
+    """
+    tick_candidates: list[str | None] = []
+    try:
+        if CONTINUOUS_POLL_STATE_FILE.is_file():
+            raw = json.loads(CONTINUOUS_POLL_STATE_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                tick_candidates.append(raw.get("updated_at"))
+                sources = raw.get("sources") or {}
+                if isinstance(sources, dict):
+                    for rec in sources.values():
+                        if not isinstance(rec, dict):
+                            continue
+                        tick_candidates.append(rec.get("last_ok_at"))
+                        tick_candidates.append(rec.get("last_checked_at"))
+                units = raw.get("units") or {}
+                if isinstance(units, dict):
+                    for rec in units.values():
+                        if not isinstance(rec, dict):
+                            continue
+                        tick_candidates.append(rec.get("last_ok_at"))
+                        tick_candidates.append(rec.get("last_checked_at"))
+    except Exception as e:
+        print(f"warn: catch-up gap history from poll state failed: {e}")
+
+    discover_candidates: list[str | None] = []
+    try:
+        ck = _load_discovery_checkpoint()
+        if isinstance(ck, dict):
+            discover_candidates.extend([
+                ck.get("finished_at"),
+                ck.get("last_finished_at"),
+                ck.get("updated_at"),
+            ])
+    except Exception:
+        pass
+    try:
+        if DISCOVERY_LAST_RUN_FILE.is_file():
+            data = json.loads(DISCOVERY_LAST_RUN_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                discover_candidates.extend([
+                    data.get("last_successful_discover_at"),
+                    data.get("finished_at"),
+                    data.get("last_finished_at"),
+                ])
+    except Exception as e:
+        print(f"warn: catch-up gap history from discovery_last_run failed: {e}")
+    try:
+        discover_candidates.append(_last_successful_discover_at())
+    except Exception:
+        pass
+    try:
+        discover_candidates.extend([
+            _discovery_state.get("last_finished_at"),
+            _discovery_state.get("finished_at"),
+        ])
+    except Exception:
+        pass
+
+    return {
+        "last_poll_tick_at": _poll_orchestrator.latest_iso(*tick_candidates),
+        "last_discover_finished_at": _poll_orchestrator.latest_iso(*discover_candidates),
+    }
+
+
+def _start_coverage_with_catchup() -> tuple[dict, int]:
+    """CONTINUOUS ON: catch-up for off-duration, then lean poll (merge flag)."""
+    global _catchup_lookback_override_days, _catchup_active
+    if not _poll_orchestrator.merge_enabled():
+        return _start_continuous_poll_supervised()
+
+    orch = _poll_orchestrator.read_orchestrator(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+    incomplete = False
+    try:
+        ck = _load_discovery_checkpoint()
+        incomplete = bool(ck and ck.get("status") in ("incomplete", "completing"))
+    except Exception:
+        incomplete = False
+    history = _catchup_gap_history()
+    plan = _poll_orchestrator.plan_start(
+        orch,
+        incomplete_checkpoint=incomplete,
+        history=history,
+    )
+
+    if plan.get("action") != "catchup":
+        _poll_orchestrator.mark_polling(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+        return _start_continuous_poll_supervised()
+
+    lookback = int(plan["catchup_lookback_days"])
+    gap = float(plan["gap_hours"] or 0)
+    if _discovery_running_blocks_poll():
         status = continuous_poll_status()
-        if status["running"]:
+        return {
+            "ok": False,
+            **status,
+            "error": "catch-up already running",
+        }, 409
+
+    # Force restore=True so finish starts lean poll even if poll was off.
+    _write_continuous_poll_discovery_pause(active=True, restore=True)
+    _catchup_lookback_override_days = lookback
+    _catchup_active = True
+    enabled = enabled_sources_from_settings()
+    regions = enabled_discovery_regions()
+    if "india" not in regions:
+        enabled = {sid for sid in enabled if sid not in INDIA_ONLY_SOURCE_IDS}
+    # Scout stays off unless already in enabled settings / poll scout on.
+    if not continuous_poll_status().get("running"):
+        try:
+            import continuous_poll as cp
+            if not cp.continuous_poll_scout_enabled():
+                enabled = {sid for sid in enabled if sid not in ("indeed", "linkedin")}
+        except Exception:
+            enabled = {sid for sid in enabled if sid not in ("indeed", "linkedin")}
+
+    if not enabled:
+        _catchup_lookback_override_days = None
+        _catchup_active = False
+        _write_continuous_poll_discovery_pause(active=False, restore=False)
+        return {"ok": False, "error": "no catch-up sources enabled"}, 400
+
+    if not _begin_discovery(enabled, fresh=False):
+        # If already running, surface status
+        _catchup_lookback_override_days = None
+        _catchup_active = False
+        return {"ok": False, "error": "discovery is already running", **continuous_poll_status()}, 409
+
+    with _discovery_lock:
+        _discovery_state["mode"] = "catchup"
+        _discovery_state["phase_label"] = (
+            f"Catching up ({lookback}d off-window)…"
+        )
+        run_id = _discovery_state.get("run_id")
+
+    _poll_orchestrator.mark_intent_on_catchup(
+        CONTINUOUS_POLL_ORCHESTRATOR_FILE,
+        gap_hours=gap,
+        lookback_days=lookback,
+        run_id=run_id,
+    )
+    threading.Thread(target=run_scout_scrape_then_dedup, daemon=True).start()
+    body = {
+        "ok": True,
+        "started": True,
+        "state": "catchup",
+        "gap_hours": gap,
+        "catchup_lookback_days": lookback,
+        "gap_anchor": plan.get("gap_anchor"),
+        **continuous_poll_status(),
+    }
+    return body, 200
+
+
+def _start_continuous_poll_supervised() -> tuple[dict, int]:
+    # Discover owns the pipeline: refuse start until Discover finishes (API
+    # clients cannot race the UI toggle back on mid-run).
+    # Catch-up path uses _start_coverage_with_catchup instead.
+    if _discovery_running_blocks_poll() and not _catchup_active:
+        status = continuous_poll_status()
+        return {
+            "ok": False,
+            **status,
+            "paused_for_discovery": True,
+            "error": "discovery is running — continuous poll stays off until Discover finishes",
+        }, 409
+    with _continuous_poll_lock:
+        if _discovery_running_blocks_poll() and not _catchup_active:
+            status = continuous_poll_status(schedule_heal=False)
+            return {
+                "ok": False,
+                **status,
+                "paused_for_discovery": True,
+                "error": "discovery is running — continuous poll stays off until Discover finishes",
+            }, 409
+        status = continuous_poll_status(schedule_heal=False)
+        systemd_pid = _systemd_jobhunter_poll_pid()
+        if systemd_pid is not None or _systemd_jobhunter_poll_enabled():
+            return {
+                "ok": False,
+                "error": "already running",
+                "via": "systemd",
+                "pid": systemd_pid,
+                **status,
+            }, 409
+        # status["running"] is True during catchup label — only block on real pid
+        pid = _read_continuous_poll_pid()
+        if pid is not None and _pid_is_alive(pid):
             return {"ok": False, "error": "already running", **status}, 409
         if not CONTINUOUS_POLL_SUPERVISED_SH.is_file():
             return {"ok": False, "error": "supervised script missing"}, 500
         CONTINUOUS_POLL_LOG.parent.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
         env["JOBHUNTER_CONTINUOUS_POLL"] = "1"
+        # Modest ATS drain budget (overridable); keeps --status/unit batches moving.
+        env.setdefault("JOBHUNTER_UNITS_PER_TICK", "64")
+        log_f = None
         try:
-            log_f = open(CONTINUOUS_POLL_LOG, "a", encoding="utf-8")  # noqa: SIM115
+            log_f = open(CONTINUOUS_POLL_LOG, "a", encoding="utf-8")
             subprocess.Popen(
                 ["/bin/bash", str(CONTINUOUS_POLL_SUPERVISED_SH)],
                 cwd=str(ROOT),
@@ -11245,36 +12665,56 @@ def _start_continuous_poll_supervised() -> tuple[dict, int]:
             )
         except Exception as e:
             return {"ok": False, "error": str(e)}, 500
+        finally:
+            # The detached child inherits its descriptor; do not leak the
+            # dashboard's copy on each fallback start.
+            if log_f is not None:
+                log_f.close()
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline:
-            status = continuous_poll_status()
-            if status["running"]:
-                return {"ok": True, **status}, 200
+            status = continuous_poll_status(schedule_heal=False)
+            pid = _read_continuous_poll_pid()
+            if pid is not None and _pid_is_alive(pid):
+                _poll_orchestrator.mark_polling(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+                return {"ok": True, "state": "polling", **continuous_poll_status(schedule_heal=False)}, 200
             time.sleep(0.1)
         return {
             "ok": False,
             "error": "start timed out (check logs/continuous_poll_supervised.out)",
-            **continuous_poll_status(),
+            **continuous_poll_status(schedule_heal=False),
         }, 500
 
 
 def _stop_continuous_poll_supervised() -> tuple[dict, int]:
     with _continuous_poll_lock:
+        systemd_pid = _systemd_jobhunter_poll_pid()
         pid = _read_continuous_poll_pid()
+        # Never SIGTERM the system unit — Discover pause yields inside the poller.
+        if pid is not None and systemd_pid is not None and pid == systemd_pid:
+            try:
+                CONTINUOUS_POLL_PID_FILE.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return {
+                "ok": True,
+                "skipped_systemd": True,
+                "pid": systemd_pid,
+                **continuous_poll_status(schedule_heal=False),
+            }, 200
         if pid is None or not _pid_is_alive(pid):
             _cleanup_continuous_poll_stale_files()
-            return {"ok": True, **continuous_poll_status()}, 200
+            return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
         try:
             os.killpg(os.getpgid(pid), signal.SIGTERM)
         except ProcessLookupError:
             _cleanup_continuous_poll_stale_files()
-            return {"ok": True, **continuous_poll_status()}, 200
+            return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
         except OSError:
             try:
                 os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
                 _cleanup_continuous_poll_stale_files()
-                return {"ok": True, **continuous_poll_status()}, 200
+                return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
             if not _pid_is_alive(pid):
@@ -11283,7 +12723,7 @@ def _stop_continuous_poll_supervised() -> tuple[dict, int]:
                 except (ChildProcessError, OSError):
                     pass
                 _cleanup_continuous_poll_stale_files()
-                return {"ok": True, **continuous_poll_status()}, 200
+                return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
             time.sleep(0.1)
         try:
             os.killpg(os.getpgid(pid), signal.SIGKILL)
@@ -11297,7 +12737,7 @@ def _stop_continuous_poll_supervised() -> tuple[dict, int]:
         except (ChildProcessError, OSError):
             pass
         _cleanup_continuous_poll_stale_files()
-        return {"ok": True, "forced": True, **continuous_poll_status()}, 200
+        return {"ok": True, "forced": True, **continuous_poll_status(schedule_heal=False)}, 200
 
 
 def _find_cron_job() -> dict | None:
@@ -11357,8 +12797,8 @@ STALE_AFTER_S = 90
 STARTUP_ORPHAN_GRACE_S = 120
 NOTIFY_STATUSES = {"stuck", "blocked_captcha"}
 NOTIFY_INTERVAL_S = 5
-# Prune sweep cadence default — manual-only policy (2026-08): user clicks Prune.
-# Interval 0 = off; persisted settings may still enable auto sweep if desired.
+# Nest prune default when prune_settings.json is missing. Live settings use
+# interval_s=86400 (daily). 0 = off until Nest settings enable a schedule.
 AUTO_DELETE_SWEEP_INTERVAL_S = 0
 _notified_fingerprints: dict[str, str] = {}
 
@@ -12016,9 +13456,9 @@ def _dashboard_loopback_origins() -> frozenset[str]:
     return _dashboard_auth_mod.dashboard_loopback_origins()
 
 
-def _origin_allowed(origin: str | None) -> bool:
-    """Allow no-Origin requests, loopback, Tailscale CGNAT, and configured hosts."""
-    return _dashboard_auth_mod.origin_allowed(origin)
+def _origin_allowed(origin: str | None, request_host: str | None = None) -> bool:
+    """Allow no-Origin requests, loopback, Tailscale, RFC1918 LAN, and configured hosts."""
+    return _dashboard_auth_mod.origin_allowed(origin, request_host)
 
 
 # Remote fill worker (Mac Chrome) — when set, fast_fill runs on the worker host.
@@ -12156,7 +13596,7 @@ class Handler(BaseHTTPRequestHandler):
         # Match GET /api/jobs so probes do not 404 while the list endpoint works.
         if parts == ["api", "jobs"]:
             hdrs = getattr(self, "headers", None)
-            if hdrs is not None and not _origin_allowed(hdrs.get("Origin")):
+            if hdrs is not None and not _origin_allowed(hdrs.get("Origin"), hdrs.get("Host")):
                 self._send_json({"error": "origin not allowed"}, 403)
                 return
             if self._reject_if_unauthenticated():
@@ -12226,7 +13666,8 @@ class Handler(BaseHTTPRequestHandler):
         return (self.headers.get("Host") or "").split(":", 1)[0].strip().lower()
 
     def _request_client_is_loopback(self) -> bool:
-        peer = (self.client_address or ("", 0))[0]
+        # Handler.__new__ unit tests may omit client_address; treat as non-loopback.
+        peer = (getattr(self, "client_address", None) or ("", 0))[0]
         return peer in ("127.0.0.1", "::1")
 
     def _request_host_is_loopback(self) -> bool:
@@ -12312,6 +13753,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Set-Cookie", "; ".join(parts))
 
     def _clear_session_cookie(self) -> None:
+        """Queue a session-clear cookie for the next ``_send_json`` / response.
+
+        Must NOT call ``send_header`` before ``send_response`` — BaseHTTP would
+        emit ``Set-Cookie`` before the status line, which breaks Windows
+        portproxy / Tailscale Serve (protocol violation → 502).
+        """
+        self._pending_session_token = None
+        self._pending_clear_session_cookie = True
+
+    def _emit_clear_session_cookie(self) -> None:
         parts = [
             f"{_dashboard_auth_mod.SESSION_COOKIE_NAME}=",
             "HttpOnly",
@@ -12328,13 +13779,18 @@ class Handler(BaseHTTPRequestHandler):
         if token:
             self._set_session_cookie(token)
             self._pending_session_token = None
+            self._pending_clear_session_cookie = False
+            return
+        if getattr(self, "_pending_clear_session_cookie", False):
+            self._emit_clear_session_cookie()
+            self._pending_clear_session_cookie = False
 
     def _login_wants_html_redirect(self) -> bool:
         ct = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         return ct == "application/x-www-form-urlencoded"
 
     def _handle_login(self, payload: dict) -> None:
-        password = str(payload.get("password") or "")
+        password = str(payload.get("password") or "").strip()
         role = _dashboard_auth_mod.password_role(ROOT, password)
         if role is None:
             self._send_json({"error": "invalid password"}, 401)
@@ -12346,12 +13802,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Location", "/")
             self.end_headers()
             return
+        self._pending_clear_session_cookie = False
         self._pending_session_token = token
         self._send_json({"ok": True, "role": role})
 
     def _handle_logout(self) -> None:
-        self._send_json({"ok": True})
         self._clear_session_cookie()
+        self._send_json({"ok": True})
 
     def _handle_session_info(self) -> None:
         role = self._request_role()
@@ -12401,7 +13858,7 @@ class Handler(BaseHTTPRequestHandler):
     def _reject_if_origin_blocked(self) -> bool:
         """Return True after sending 403 when Origin is not allowed."""
         hdrs = getattr(self, "headers", None)
-        if hdrs is not None and not _origin_allowed(hdrs.get("Origin")):
+        if hdrs is not None and not _origin_allowed(hdrs.get("Origin"), hdrs.get("Host")):
             self._send_json({"error": "origin not allowed"}, 403)
             return True
         return False
@@ -12409,19 +13866,39 @@ class Handler(BaseHTTPRequestHandler):
     def _send_json(self, obj=None, status=200, *, headers=None, body_bytes=None):
         body = body_bytes if body_bytes is not None else json.dumps(obj).encode()
         hdrs = getattr(self, "headers", None)
-        if hdrs is not None and not _origin_allowed(hdrs.get("Origin")):
+        if hdrs is not None and not _origin_allowed(hdrs.get("Origin"), hdrs.get("Host")):
             body = json.dumps({"error": "origin not allowed"}).encode()
             status = 403
+        # Gzip large JSON for phone/Tailscale polls (stamp lists can be multi-MB).
+        # Tailscale Serve often omits Accept-Encoding when proxying upstream; without
+        # forced gzip, a ~30MB /api/jobs body 502s on Serve/portproxy. Browsers and
+        # modern curl (--compressed) accept Content-Encoding: gzip.
+        accept = ""
+        host = ""
+        if hdrs is not None:
+            accept = (hdrs.get("Accept-Encoding") or "").lower()
+            host = (hdrs.get("Host") or "").lower()
+        force_gzip = len(body) >= 512_000  # Serve/portproxy choke on multi-MB plaintext
+        client_gzip = "gzip" in accept or host.endswith(".ts.net")
+        use_gzip = (
+            status != 304
+            and len(body) >= 2048
+            and (client_gzip or force_gzip)
+        )
+        out = gzip.compress(body, compresslevel=6) if use_gzip else body
         self.send_response(status)
         self._flush_session_cookie_header()
         if status != 304:
             self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(out)))
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.end_headers()
-        if body:
-            self.wfile.write(body)
+        if out:
+            self.wfile.write(out)
 
     def _send_file(self, path: Path, content_type: str, inline_filename: str | None = None, *, attachment: bool = False, extra_headers: dict[str, str] | None = None):
         if not path.exists():
@@ -12434,6 +13911,10 @@ class Handler(BaseHTTPRequestHandler):
             body = body.replace(
                 b'src="/job_sort.js"',
                 b'src="/job_sort.js?v=' + stamp + b'"',
+            )
+            body = body.replace(
+                b'src="/discovery-pipeline.js"',
+                b'src="/discovery-pipeline.js?v=' + stamp + b'"',
             )
             body = body.replace(
                 b'src="/app.js"',
@@ -12509,6 +13990,7 @@ class Handler(BaseHTTPRequestHandler):
         "start": ("_handle_start", True),
         "resolve-apply": ("_handle_resolve_apply", True),
         "fetch-jd": ("_handle_fetch_jd", True),
+        "enrich": ("_handle_enrich", True),
     }
 
     # ---------------------------------------------------------------- GET
@@ -12667,6 +14149,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parts == ["api", "build"]:
             self._send_json(dashboard_build_info())
+            return
+        if parts == ["api", "health"]:
+            from jobhunter import roles as _jh_roles
+            from jobhunter.health import health_payload
+
+            try:
+                _jh_roles.write_heartbeat("web")
+            except Exception:
+                pass
+            self._send_json(health_payload(role="web"))
             return
         if parts == ["api", "discover"]:
             if self._reject_if_unauthenticated():
@@ -13450,6 +14942,21 @@ class Handler(BaseHTTPRequestHandler):
             print(f"warn: PartyRock tab close on mark-applied for {job_id}: {e}")
         self._send_json({"ok": True, "status": "applied"})
 
+    @staticmethod
+    def _job_needs_enrich_resolve(job: dict) -> bool:
+        """True when apply URL is still LinkedIn/aggregator and worth resolving."""
+        try:
+            import resolve_apply_urls as rau
+        except ImportError:
+            return False
+        if rau.is_easy_apply_job(job):
+            return False
+        if job.get("unresolved_apply_url"):
+            return True
+        if rau.apply_url_still_linkedin(job):
+            return True
+        return rau.needs_apply_resolution(job)
+
     def _handle_resolve_apply(self, job_id, payload=None):
         """Resolve company ATS apply URL (LinkedIn session redirect and/or public search).
 
@@ -13458,7 +14965,11 @@ class Handler(BaseHTTPRequestHandler):
         host / Workday-iCIMS / CAPTCHA stay as-is. Default write=True (user
         clicked); pass ``{"write": false}`` for dry-run.
         """
+        from jobhunter.runtime import try_dispatch
+
         payload = payload or {}
+        if try_dispatch(self, "resolve-apply", job_id, payload):
+            return
         write = True if "write" not in payload else bool(payload.get("write"))
         try:
             import resolve_apply_urls as rau
@@ -13482,7 +14993,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_fetch_jd(self, job_id, payload=None):
         """Fetch full JD from apply URL (API/HTML extract; never submit, never CAPTCHA)."""
+        from jobhunter.runtime import try_dispatch
+
         payload = payload or {}
+        if try_dispatch(self, "fetch-jd", job_id, payload):
+            return
         force = bool(payload.get("force"))
         try:
             import backfill_missing_jds as bfm
@@ -13561,6 +15076,158 @@ class Handler(BaseHTTPRequestHandler):
             "source": "jd_full.txt",
             "job": response_job,
         })
+
+    def _handle_enrich(self, job_id, payload=None):
+        """Resolve ATS apply URL if needed, then fetch JD if incomplete."""
+        from jobhunter.runtime import try_dispatch
+
+        payload = payload or {}
+        if try_dispatch(self, "enrich", job_id, payload):
+            return
+        force_jd = bool(payload.get("force"))
+        write = True if "write" not in payload else bool(payload.get("write"))
+        result: dict = {
+            "ok": True,
+            "resolved": False,
+            "jd_filled": False,
+            "resolve_method": None,
+            "jd_method": None,
+            "error": None,
+        }
+        with _lock:
+            data = read_jobs()
+            job = Handler._job(self, data, job_id)
+            if job is None:
+                self._send_json({"error": "not found"}, 404)
+                return
+            snap = dict(job)
+
+        resolve_out: dict | None = None
+        if Handler._job_needs_enrich_resolve(snap):
+            try:
+                import resolve_apply_urls as rau
+            except ImportError as e:
+                self._send_json({"error": f"resolver unavailable: {e}"}, 500)
+                return
+            try:
+                resolve_out = rau.resolve_job_id(str(job_id), write=write)
+            except Exception as e:
+                self._send_json({**result, "ok": False, "error": str(e)[:300]}, 500)
+                return
+            if not isinstance(resolve_out, dict) or not resolve_out.get("ok"):
+                err = str((resolve_out or {}).get("error") or "resolve failed")
+                code = 404 if "no job found" in err.lower() else 400
+                self._send_json({**result, "ok": False, "error": err}, code)
+                return
+            result["resolve_method"] = resolve_out.get("method") or resolve_out.get("reason")
+            conf = str(resolve_out.get("confidence") or "")
+            if conf == "high" and resolve_out.get("url"):
+                result["resolved"] = True
+            elif str(resolve_out.get("reason") or "") not in ("", "not_needed"):
+                result["error"] = (
+                    resolve_out.get("message") or resolve_out.get("reason")
+                )
+            with _lock:
+                data = read_jobs()
+                job = Handler._job(self, data, job_id)
+                if job is None:
+                    self._send_json({"error": "not found"}, 404)
+                    return
+                snap = dict(job)
+
+        try:
+            import backfill_missing_jds as bfm
+        except ImportError as e:
+            self._send_json({"error": f"fetch unavailable: {e}"}, 500)
+            return
+
+        jd_out: dict | None = None
+        if force_jd or bfm.needs_jd(snap):
+            fetch_timeout_s = 85
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(bfm.fetch_jd_for_job_record, snap, force=force_jd)
+                try:
+                    jd_out = future.result(timeout=fetch_timeout_s)
+                except concurrent.futures.TimeoutError:
+                    self._send_json(
+                        {
+                            **result,
+                            "ok": False,
+                            "error": (
+                                "Fetch JD timed out — try again or paste the JD manually."
+                            ),
+                            "jd_method": "timeout",
+                        },
+                        504,
+                    )
+                    return
+            if jd_out.get("skipped"):
+                pass
+            elif not jd_out.get("ok"):
+                reason = str(jd_out.get("reason") or "")
+                if jd_out.get("stamp_blocked") or reason in (
+                    "blocked",
+                    "challenge",
+                    "captcha",
+                    "jd_fetch_blocked",
+                    "jd_fetch_challenge",
+                ):
+                    with self._locked_job(job_id) as (_data, job):
+                        if job is not None:
+                            bfm.stamp_jd_fetch_blocked(job, reason)
+                            result["job"] = slim_job_for_list(job)
+                    _invalidate_jobs_list_cache()
+                result["jd_method"] = jd_out.get("method") or reason or None
+                jd_err = jd_out.get("message") or reason or "fetch failed"
+                result["error"] = result["error"] or jd_err
+                if not result["resolved"]:
+                    code = 404 if reason == "missing job id" else 400
+                    self._send_json({**result, **jd_out}, code)
+                    return
+            else:
+                text = (jd_out.get("text") or "").strip()
+                with self._locked_job(job_id) as (_data, job):
+                    if job is None:
+                        self._send_json({"error": "not found"}, 404)
+                        return
+                    bfm.write_full_description(job_id, text)
+                    bfm.apply_jd_fields(job, text)
+                    job.pop("jd_fetch_status", None)
+                    job.pop("jd_fetch_reason", None)
+                    job.pop("jd_fetch_message", None)
+                    job.pop("jd_fetch_at", None)
+                    job["updated_at"] = now_iso()
+                    result["job"] = slim_job_for_list(job)
+                    result["job_description"] = sanitize_job_description_for_display(text)
+                    result["source"] = "jd_full.txt"
+                    result["chars"] = jd_out.get("chars")
+                _invalidate_jobs_list_cache()
+                result["jd_filled"] = True
+                result["jd_method"] = jd_out.get("method")
+
+        if resolve_out:
+            for key in (
+                "apply_url",
+                "confidence",
+                "url",
+                "apply_resolve_status",
+                "apply_resolve_reason",
+                "apply_resolve_at",
+                "apply_resolve_message",
+            ):
+                if key in resolve_out:
+                    result[key] = resolve_out[key]
+
+        if (
+            not result["resolved"]
+            and not result["jd_filled"]
+            and not force_jd
+            and not Handler._job_needs_enrich_resolve(snap)
+            and not bfm.needs_jd(snap)
+        ):
+            result["message"] = "Apply URL and JD already look complete."
+
+        self._send_json(result)
 
     def _handle_apply_url_edit(self, job_id, payload):
         try:
@@ -13969,6 +15636,20 @@ class Handler(BaseHTTPRequestHandler):
         # no longer needs to block this (jobs.json writes are properly
         # file-locked across processes now, see scripts/jobs_lock.py).
         payload = payload if isinstance(payload, dict) else {}
+        # Product lock: no independent Discover when merge is on — use CONTINUOUS.
+        if not _poll_orchestrator.independent_discover_allowed():
+            self._send_json(
+                {
+                    "error": (
+                        "Independent Discover is disabled — use the CONTINUOUS "
+                        "coverage toggle (catch-up + lean poll)."
+                    ),
+                    "discovery": discovery_status(),
+                    "independent_discover_allowed": False,
+                },
+                409,
+            )
+            return
         parsed = _parse_enabled_sources(payload)
         enabled = enabled_sources_from_settings() if parsed is None else parsed
         # Persist any region toggles / Built In days / source toggles in POST.
@@ -14007,11 +15688,12 @@ class Handler(BaseHTTPRequestHandler):
             resolve_only = bool(_discovery_state.get("resolve_only"))
             busy = bool(_discovery_state.get("running"))
         if busy and cleanup_only:
-            self._send_json(
-                {"error": "cleanup is already running", "discovery": discovery_status()},
-                409,
-            )
-            return
+            if not _preempt_cleanup_for_discovery():
+                self._send_json(
+                    {"error": "cleanup is already running", "discovery": discovery_status()},
+                    409,
+                )
+                return
         if busy and resolve_only:
             self._send_json(
                 {"error": "resolve links is already running", "discovery": discovery_status()},
@@ -14103,12 +15785,18 @@ class Handler(BaseHTTPRequestHandler):
             cleanup_only = bool(_discovery_state.get("cleanup_only"))
         if busy:
             if cleanup_only:
-                msg = "cleanup is already running"
-            elif resolve_only:
-                msg = "resolve links is already running"
-            else:
-                msg = "discovery is already running"
-            self._send_json({"error": msg, "discovery": discovery_status()}, 409)
+                self._send_json(
+                    {"error": "cleanup is already running", "discovery": discovery_status()},
+                    409,
+                )
+                return
+            # Queue behind resolve/discovery — Discover must not wait on Cleanup.
+            _queue_cleanup_pending()
+            self._send_json({
+                "ok": True,
+                "queued": True,
+                "discovery": discovery_status(),
+            })
             return
         if not _begin_cleanup():
             self._send_json(
@@ -14524,11 +16212,36 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _handle_continuous_poll_start(self):
-        body, code = _start_continuous_poll_supervised()
+        body, code = _start_coverage_with_catchup()
         self._send_json(body, code)
 
     def _handle_continuous_poll_stop(self):
+        # Abort catch-up Discover if owning the pipeline.
+        global _catchup_lookback_override_days, _catchup_active
+        was_catchup = _catchup_active or (
+            _poll_orchestrator.read_orchestrator(CONTINUOUS_POLL_ORCHESTRATOR_FILE).get("state")
+            == "catchup"
+        )
+        if was_catchup and _discovery_running_blocks_poll():
+            try:
+                with _discovery_lock:
+                    _discovery_state["abort_requested"] = True
+            except Exception:
+                pass
         body, code = _stop_continuous_poll_supervised()
+        _poll_orchestrator.mark_off(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+        _catchup_lookback_override_days = None
+        _catchup_active = False
+        try:
+            heal = _heal_stranded_discovery_checkpoint(reason="poll_off")
+            body = {**body, "checkpoint_heal": heal}
+        except Exception as e:
+            body = {**body, "checkpoint_heal": {"ok": False, "error": str(e)}}
+        # Clear pause so we don't auto-restore after abort.
+        try:
+            _write_continuous_poll_discovery_pause(active=False, restore=False)
+        except Exception:
+            pass
         self._send_json(body, code)
 
     def _handle_continuous_poll_sources(self, payload=None):
@@ -15186,6 +16899,32 @@ def load_prune_settings() -> dict:
                 key = _PRUNE_REASON_ALIASES.get(key, key)
                 if key in PRUNE_REASON_CODES:
                     requested.add(key)
+            # One-shot: enable new default ``not_relevant`` when the saved file
+            # still looks like the previous full default set (not a custom
+            # subset). User can uncheck afterward; ``migrated_not_relevant``
+            # prevents re-adding.
+            _prior_defaults = frozenset(DEFAULT_PRUNE_REASONS) - {"not_relevant"}
+            if (
+                "not_relevant" in DEFAULT_PRUNE_REASONS
+                and "not_relevant" not in requested
+                and not raw.get("migrated_not_relevant")
+                and _prior_defaults
+                and _prior_defaults.issubset(requested)
+            ):
+                requested.add("not_relevant")
+                try:
+                    raw["reasons"] = [
+                        code for code in PRUNE_REASON_CODES if code in requested
+                    ]
+                    raw["migrated_not_relevant"] = True
+                    PRUNE_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = PRUNE_SETTINGS_FILE.with_suffix(
+                        PRUNE_SETTINGS_FILE.suffix + ".tmp"
+                    )
+                    tmp.write_text(json.dumps(raw, indent=2) + "\n")
+                    tmp.replace(PRUNE_SETTINGS_FILE)
+                except OSError:
+                    pass
             reasons = [code for code in PRUNE_REASON_CODES if code in requested]
     except (AttributeError, TypeError, ValueError):
         return defaults
@@ -15213,12 +16952,42 @@ def save_prune_settings(payload: dict) -> dict:
 
 
 def _auto_delete_sweep_once(reasons: set[str] | None = None) -> tuple[int, dict[str, int]]:
-    """Move untouched discovered jobs that match prune rules into Deleted."""
+    """Move untouched discovered jobs that match prune rules into Deleted.
+
+    Retries a few times on jobs RMW conflicts so Nest daily sweeps do not
+    silently no-op while poll/heal writers are active.
+    """
     enabled_reasons = set(PRUNE_REASON_CODES if reasons is None else reasons)
     if not enabled_reasons:
         return 0, {}
+    last_err: Exception | None = None
+    for attempt in range(1, 4):
+        try:
+            return _auto_delete_sweep_once_unlocked(enabled_reasons)
+        except Exception as e:
+            last_err = e
+            msg = str(e).lower()
+            if "rmw conflict" in msg or "concurrent writer" in msg:
+                print(
+                    f"warn: auto-delete sweep RMW conflict "
+                    f"(attempt {attempt}/3); retrying"
+                )
+                time.sleep(min(2 * attempt, 5))
+                continue
+            print(f"warn: auto-delete sweep failed: {e}")
+            return 0, {}
+    print(f"warn: auto-delete sweep failed after retries: {last_err}")
+    return 0, {}
+
+
+def _auto_delete_sweep_once_unlocked(enabled_reasons: set[str]) -> tuple[int, dict[str, int]]:
+    """Single Nest sweep attempt (caller handles RMW retries)."""
     try:
-        from discovery_filters import auto_delete_reason, stamp_clearance_us_person_tags
+        from discovery_filters import (
+            auto_delete_reason,
+            not_relevant_prune_reason,
+            stamp_clearance_us_person_tags,
+        )
     except Exception as e:
         print(f"warn: auto_delete_reason import failed: {e}")
         return 0, {}
@@ -15235,137 +17004,168 @@ def _auto_delete_sweep_once(reasons: set[str] | None = None) -> tuple[int, dict[
             tombstone_unresolved = tombstone_unresolved_apply_url
         except Exception as e:
             print(f"warn: unresolved_apply_url prune import failed: {e}")
-    try:
-        moved = 0
-        by_reason: dict[str, int] = {}
-        to_block: list[dict] = []
-        with _lock:
-            with locked_jobs_for_write() as data:
-                now_dt = datetime.now(timezone.utc)
-                now = now_dt.isoformat()
-                regions = enabled_discovery_regions()
-                for i, job in enumerate(data.get("jobs") or []):
-                    # Cooperative abort: Abort mid-prune must not spin forever
-                    # on a large jobs.json (known stuck-abort failure mode).
-                    if i % 25 == 0 and _discovery_abort_requested():
-                        print(
-                            f"auto-delete sweep: abort requested after {i} job(s) "
-                            f"— stopping early (moved={moved})"
+    moved = 0
+    by_reason: dict[str, int] = {}
+    to_block: list[dict] = []
+    with _lock:
+        with locked_jobs_for_write() as data:
+            now_dt = datetime.now(timezone.utc)
+            now = now_dt.isoformat()
+            regions = enabled_discovery_regions()
+            for i, job in enumerate(data.get("jobs") or []):
+                # Cooperative abort: Abort mid-prune must not spin forever
+                # on a large jobs.json (known stuck-abort failure mode).
+                if i % 25 == 0 and _discovery_abort_requested():
+                    print(
+                        f"auto-delete sweep: abort requested after {i} job(s) "
+                        f"— stopping early (moved={moved})"
+                    )
+                    break
+                if job.get("status") != "discovered":
+                    continue
+                desc = _job_desc_for_backfill(job)
+                tags = stamp_clearance_us_person_tags(
+                    title=job.get("title"),
+                    company=job.get("company"),
+                    location=job.get("location"),
+                    description=desc,
+                    url=job.get("apply_url") or job.get("job_url"),
+                    job_type=job.get("job_type"),
+                )
+                job["clearance"] = tags["clearance"]
+                job["us_person"] = tags["us_person"]
+                job["staffing_agency"] = tags["staffing_agency"]
+                job["c2c"] = tags["c2c"]
+                reason = auto_delete_reason(
+                    title=job.get("title"),
+                    location=job.get("location"),
+                    company=job.get("company"),
+                    description=desc,
+                    url=job.get("apply_url") or job.get("job_url"),
+                    job_type=job.get("job_type"),
+                    regions=regions,
+                )
+                if not reason and "not_relevant" in enabled_reasons:
+                    reason = not_relevant_prune_reason(
+                        title=job.get("title"),
+                        description=desc,
+                    )
+                # Excluded job types (intern/…) always prune via contract;
+                # staffing/C2C stay Open with chips above.
+                if reason == "contract":
+                    pass
+                elif reason not in enabled_reasons:
+                    reason = None
+                if not reason and "stale_listing" in enabled_reasons:
+                    # Exact date_posted only (same as isStaleListing).
+                    # Never created_at; date_posted_fallback (~) never prunes.
+                    posted = job.get("date_posted")
+                    try:
+                        posted_dt = datetime.fromisoformat(
+                            str(posted or "").replace("Z", "+00:00")
                         )
-                        break
-                    if job.get("status") != "discovered":
-                        continue
-                    desc = _job_desc_for_backfill(job)
-                    tags = stamp_clearance_us_person_tags(
-                        title=job.get("title"),
-                        company=job.get("company"),
-                        location=job.get("location"),
-                        description=desc,
-                        url=job.get("apply_url") or job.get("job_url"),
-                        job_type=job.get("job_type"),
-                    )
-                    job["clearance"] = tags["clearance"]
-                    job["us_person"] = tags["us_person"]
-                    job["staffing_agency"] = tags["staffing_agency"]
-                    job["c2c"] = tags["c2c"]
-                    reason = auto_delete_reason(
-                        title=job.get("title"),
-                        location=job.get("location"),
-                        company=job.get("company"),
-                        description=desc,
-                        url=job.get("apply_url") or job.get("job_url"),
-                        job_type=job.get("job_type"),
-                        regions=regions,
-                    )
-                    # Excluded job types (intern/…) always prune via contract;
-                    # staffing/C2C stay Open with chips above.
-                    if reason == "contract":
+                        if posted_dt.tzinfo is None:
+                            posted_dt = posted_dt.replace(tzinfo=timezone.utc)
+                        if (now_dt - posted_dt.astimezone(timezone.utc)).total_seconds() > (
+                            STALE_LISTING_MAX_AGE_DAYS * 86400
+                        ):
+                            reason = "stale_listing"
+                    except (TypeError, ValueError):
                         pass
-                    elif reason not in enabled_reasons:
-                        reason = None
-                    if not reason and "stale_listing" in enabled_reasons:
-                        # Exact date_posted only (same as isStaleListing).
-                        # Never created_at; date_posted_fallback (~) never prunes.
-                        posted = job.get("date_posted")
-                        try:
-                            posted_dt = datetime.fromisoformat(
-                                str(posted or "").replace("Z", "+00:00")
-                            )
-                            if posted_dt.tzinfo is None:
-                                posted_dt = posted_dt.replace(tzinfo=timezone.utc)
-                            if (now_dt - posted_dt.astimezone(timezone.utc)).total_seconds() > (
-                                STALE_LISTING_MAX_AGE_DAYS * 86400
-                            ):
-                                reason = "stale_listing"
-                        except (TypeError, ValueError):
-                            pass
-                    if (
-                        not reason
-                        and tombstone_unresolved is not None
-                        and should_prune_unresolved is not None
-                        and should_prune_unresolved(job)
-                    ):
-                        # Sets deleted_reason / chip / status_detail (sanitized).
-                        tombstone_unresolved(job)
-                        reason = "unresolved_apply_url"
-                    if not reason:
-                        continue
-                    if reason != "unresolved_apply_url":
-                        job["status"] = "deleted"
-                        job["deleted_at"] = now
-                        job["deleted_reason"] = reason
-                        job["updated_at"] = now
-                    moved += 1
-                    by_reason[str(reason or "unknown")] = (
-                        by_reason.get(str(reason or "unknown"), 0) + 1
-                    )
-                    # Snapshot for tombstones AFTER releasing _lock + jobs EX
-                    # flock — block_deleted_job takes its own blocked_urls flock
-                    # and must not run while we hold the jobs write lock.
-                    to_block.append({
-                        "id": job.get("id"),
-                        "apply_url": job.get("apply_url"),
-                        "job_url": job.get("job_url"),
-                        "alternate_urls": list(job.get("alternate_urls") or []),
-                    })
-        for snap in to_block:
+                if (
+                    not reason
+                    and tombstone_unresolved is not None
+                    and should_prune_unresolved is not None
+                    and should_prune_unresolved(job)
+                ):
+                    # Sets deleted_reason / chip / status_detail (sanitized).
+                    tombstone_unresolved(job)
+                    reason = "unresolved_apply_url"
+                if not reason:
+                    continue
+                if reason != "unresolved_apply_url":
+                    job["status"] = "deleted"
+                    job["deleted_at"] = now
+                    job["deleted_reason"] = reason
+                    job["updated_at"] = now
+                moved += 1
+                by_reason[str(reason or "unknown")] = (
+                    by_reason.get(str(reason or "unknown"), 0) + 1
+                )
+                # Snapshot for tombstones AFTER releasing _lock + jobs EX
+                # flock — block_deleted_job takes its own blocked_urls flock
+                # and must not run while we hold the jobs write lock.
+                to_block.append({
+                    "id": job.get("id"),
+                    "apply_url": job.get("apply_url"),
+                    "job_url": job.get("job_url"),
+                    "alternate_urls": list(job.get("alternate_urls") or []),
+                })
+    for snap in to_block:
+        try:
+            block_deleted_job(snap, keep_tombstone=True)
+        except TypeError:
             try:
-                block_deleted_job(snap, keep_tombstone=True)
-            except TypeError:
-                try:
-                    block_deleted_job(snap)
-                except Exception as e:
-                    print(f"warn: block on auto-delete {snap.get('id')}: {e}")
+                block_deleted_job(snap)
             except Exception as e:
                 print(f"warn: block on auto-delete {snap.get('id')}: {e}")
-        if moved:
-            print(
-                f"auto-delete sweep: moved={moved} "
-                f"by_reason={by_reason or {}}"
-            )
-        return moved, by_reason
-    except Exception as e:
-        print(f"warn: auto-delete sweep failed: {e}")
-        return 0, {}
+        except Exception as e:
+            print(f"warn: block on auto-delete {snap.get('id')}: {e}")
+    if moved:
+        print(
+            f"auto-delete sweep: moved={moved} "
+            f"by_reason={by_reason or {}}"
+        )
+    return moved, by_reason
 
 
 def _backfill_auto_delete_loop() -> None:
-    """Disabled — dead-link / filter prune is manual-only (Prune button).
+    """Background Nest prune on ``prune_settings.json`` interval.
 
-    Policy (2026-08): user triggers prune via dashboard Prune button or
-    ``POST /api/prune``. Persisted interval > 0 could re-enable auto sweep
-    here; default interval is 0 (off).
+    When ``interval_s`` > 0 (e.g. daily 86400), runs Nest reasons from settings
+    without requiring a Prune button click. ``interval_s`` 0 parks until
+    settings change wakes the loop. Manual Prune still runs closed_posting HTTP
+    sweep; this auto path uses ``_run_prune_once(..., manual=False)``.
+
+    Runs one sweep soon after boot (so restart clears debt), then sleeps the
+    configured interval between subsequent sweeps.
     """
+    _wait_jobs_list_boot()
+    print("nest auto-prune: loop started (interval from prune_settings.json)")
+    first_pass = True
     while True:
         _prune_schedule_wakeup.clear()
         settings = load_prune_settings()
         interval_s = int(settings.get("interval_s") or 0)
         if interval_s <= 0:
+            print("nest auto-prune: idle (interval_s=0); waiting for settings")
+            first_pass = True
             _prune_schedule_wakeup.wait()
             continue
-        changed = _prune_schedule_wakeup.wait(interval_s)
-        if not changed:
-            _run_prune_once(settings, manual=False)
+        if first_pass:
+            # Brief settle so list boot / stranded startup heal can finish.
+            _prune_schedule_wakeup.wait(15)
+            first_pass = False
+        else:
+            print(f"nest auto-prune: sleeping {interval_s}s then sweeping")
+            changed = _prune_schedule_wakeup.wait(interval_s)
+            if changed:
+                # Settings changed — re-read interval next iteration.
+                continue
+        try:
+            # Heal stranded listings before Nest sweep so day-roll orphans
+            # are ingested, then Nest-pruned in the same maintenance window.
+            try:
+                _run_coverage_self_heal_once(reason="nest_interval")
+            except Exception as e:
+                print(f"warn: nest-interval coverage heal failed: {e}")
+            summary = _run_prune_once(settings, manual=False)
+            print(
+                f"nest auto-prune: moved={summary.get('moved')} "
+                f"by_reason={summary.get('by_reason') or {}}"
+            )
+        except Exception as e:
+            print(f"warn: nest auto-prune sweep failed: {e}")
 
 
 def _run_closed_posting_liveness_once(
@@ -15580,16 +17380,8 @@ def _startup_reconcile_async() -> None:
             )
     except Exception as e:
         print(f"warn: triage holding-pen migration failed: {e}")
-    try:
-        from resolve_apply_urls import sweep_unresolved_apply_urls
-
-        swept = sweep_unresolved_apply_urls(write=True)
-        moved = int(swept.get("moved") or 0)
-        if moved:
-            print(f"unresolved_apply_url sweep: moved={moved}")
-            _invalidate_jobs_list_cache()
-    except Exception as e:
-        print(f"warn: unresolved_apply_url sweep failed: {e}")
+    # Do NOT call sweep_unresolved_apply_urls on startup. Unresolved apply URLs
+    # stay in Open with a chip; soft-delete only via opt-in Prune checkbox.
     # No startup HTTP closed-posting prune — rule-based only in completion pipeline.
 
 
@@ -15647,6 +17439,12 @@ def main():
             "discovery auto-resume: disabled "
             "(unset JOBHUNTER_DISCOVERY_AUTO_RESUME or set =1 to re-enable)"
         )
+        # Still heal stranded catch-up / incomplete merge + pause reconcile.
+        threading.Thread(
+            target=_startup_discovery_recovery,
+            daemon=True,
+            name="discovery-startup-heal",
+        ).start()
     if _discovery_auto_maintenance_enabled():
         threading.Thread(
             target=_discovery_maintenance_loop,
@@ -15656,12 +17454,13 @@ def main():
     else:
         print(
             "discovery auto-maintenance: disabled "
-            "(set JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE=1 for periodic completion)"
+            "(set JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE=0 to disable)"
         )
     threading.Thread(target=reconcile_loop, daemon=True).start()
     threading.Thread(target=notify_stuck_jobs_loop, daemon=True).start()
-    # OpenClaw-free daily discovery scheduler (replaces `openclaw cron`). POSTs
-    # /api/discover at the configured local time while the dashboard is up.
+    # OpenClaw-free daily coverage scheduler (replaces `openclaw cron`).
+    # Merge on → POST /api/continuous-poll/start (catch-up+poll); never raw Discover.
+    # Merge off → legacy POST /api/discover.
     try:
         _bind_host_env = (os.environ.get("JOBHUNTER_DASHBOARD_HOST") or "127.0.0.1").strip()
         _sched_host = "127.0.0.1" if _bind_host_env in ("", "0.0.0.0") else _bind_host_env
@@ -15678,11 +17477,18 @@ def main():
         daemon=True,
         name="company-key-backfill",
     ).start()
-    threading.Thread(
-        target=_backfill_missing_jds_loop,
-        daemon=True,
-        name="missing-jd-backfill",
-    ).start()
+    if (os.environ.get("JOBHUNTER_SEPARATE_WORKER") or "").strip() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        print("missing JD backfill: owned by jobhunter worker (not web)")
+    else:
+        threading.Thread(
+            target=_backfill_missing_jds_loop,
+            daemon=True,
+            name="missing-jd-backfill",
+        ).start()
     threading.Thread(
         target=_backfill_multi_opening_loop,
         daemon=True,
@@ -15703,6 +17509,13 @@ def main():
         daemon=True,
         name="clearance-us-person-backfill",
     ).start()
+    # Nest auto-prune: honors logs/prune_settings.json interval_s (>0 → schedule).
+    # Was defined but never started — Open Nest debt piled up for weeks.
+    threading.Thread(
+        target=_backfill_auto_delete_loop,
+        daemon=True,
+        name="nest-auto-prune",
+    ).start()
     # Auto prune on startup/completion pipeline; manual Prune still runs full HTTP sweep.
     # apply-resolve backlog thread removed — resolution runs in completion pipeline.
     # PID file for launch_dashboard.sh wait/cleanup (best-effort).
@@ -15714,6 +17527,13 @@ def main():
         pid_path.write_text(str(os.getpid()))
     except OSError as e:
         print(f"warn: could not write dashboard pid file: {e}")
+    try:
+        from jobhunter import roles as _jh_roles
+
+        os.environ.setdefault("JOBHUNTER_ROLE", "web")
+        _jh_roles.write_heartbeat("web")
+    except Exception as e:
+        print(f"warn: could not write web role heartbeat: {e}")
     # Host/port default to loopback:8787 (unchanged macOS behavior). Containers
     # set JOBHUNTER_DASHBOARD_HOST=0.0.0.0 so the port is reachable from the host.
     # Sticky port: never hop to :8788+ from this process — launcher must pass

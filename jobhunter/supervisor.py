@@ -1,0 +1,206 @@
+"""Supervise web + poll + worker. Singleton lock. Restart with backoff."""
+
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import IO
+
+from jobhunter.platform.lock import LOCK_EX, LOCK_NB, LOCK_UN, LockBusy, flock
+from jobhunter.platform.paths import logs_dir, python_bin, repo_root
+from jobhunter.platform.process import pid_alive
+from jobhunter.platform.spawn import terminate_pid
+
+ROLES = ("web", "poll", "worker")
+_BACKOFF = (1.0, 2.0, 5.0, 10.0, 20.0, 30.0)
+_STOP = False
+
+
+class Supervisor:
+    def __init__(
+        self,
+        roles: tuple[str, ...] = ROLES,
+        *,
+        python: Path | None = None,
+        root: Path | None = None,
+    ) -> None:
+        self.roles = tuple(roles)
+        self.python = Path(python) if python else python_bin()
+        self.root = Path(root) if root else repo_root()
+        self.children: dict[str, subprocess.Popen] = {}
+        self.restarts: dict[str, int] = {r: 0 for r in self.roles}
+        self._lock_fh: IO | None = None
+        self._lock_path = logs_dir() / "run_locks" / "jobhunter-supervisor.lock"
+
+    def acquire_singleton(self) -> None:
+        self._lock_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock_path.touch(exist_ok=True)
+        fh = open(self._lock_path, "r+")
+        if not _try_exclusive(fh):
+            fh.close()
+            raise LockBusy("jobhunter already running (supervisor lock held)")
+        fh.seek(0)
+        fh.write(str(os.getpid()))
+        fh.truncate()
+        fh.flush()
+        self._lock_fh = fh
+
+    def release_singleton(self) -> None:
+        if self._lock_fh is None:
+            return
+        try:
+            flock(self._lock_fh, LOCK_UN)
+        except OSError:
+            pass
+        try:
+            self._lock_fh.close()
+        except OSError:
+            pass
+        self._lock_fh = None
+
+    def _argv(self, role: str) -> list[str]:
+        py = str(self.python)
+        if role == "web":
+            return [py, "-u", str(self.root / "dashboard" / "server.py")]
+        if role == "poll":
+            return [py, "-u", str(self.root / "scripts" / "continuous_poll.py")]
+        if role == "worker":
+            return [py, "-u", "-m", "jobhunter.worker"]
+        raise ValueError(role)
+
+    def _env(self, role: str) -> dict[str, str]:
+        env = os.environ.copy()
+        env["JOBHUNTER_ROLE"] = role
+        env.setdefault("JOBS_STORE", "sqlite")
+        env.setdefault("JOBHUNTER_DASHBOARD_HOST", "0.0.0.0")
+        env.setdefault("JOBHUNTER_DASHBOARD_PORT", "8787")
+        if role == "web":
+            env["JOBHUNTER_SEPARATE_WORKER"] = "1"
+        if role == "poll":
+            env.setdefault("JOBHUNTER_CONTINUOUS_POLL", "1")
+        env["PYTHONPATH"] = os.pathsep.join(
+            [
+                str(self.root),
+                str(self.root / "scripts"),
+                str(self.root / "dashboard"),
+                env.get("PYTHONPATH") or "",
+            ]
+        ).rstrip(os.pathsep)
+        return env
+
+    def _log_path(self, role: str) -> Path:
+        logs_dir().mkdir(parents=True, exist_ok=True)
+        return logs_dir() / f"jobhunter-{role}.log"
+
+    def spawn(self, role: str) -> subprocess.Popen:
+        log = self._log_path(role)
+        fh = open(log, "a", encoding="utf-8")
+        proc = subprocess.Popen(
+            self._argv(role),
+            cwd=str(self.root),
+            env=self._env(role),
+            stdout=fh,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        self.children[role] = proc
+        print(f"jobhunter: started {role} pid={proc.pid}", flush=True)
+        return proc
+
+    def stop_children(self) -> None:
+        for role, proc in list(self.children.items()):
+            if proc.poll() is None:
+                terminate_pid(proc.pid)
+                try:
+                    proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            print(f"jobhunter: stopped {role}", flush=True)
+        self.children.clear()
+
+    def _reap_and_restart(self) -> None:
+        for role in self.roles:
+            proc = self.children.get(role)
+            if proc is None:
+                self.spawn(role)
+                continue
+            rc = proc.poll()
+            if rc is None:
+                continue
+            n = self.restarts.get(role, 0)
+            delay = _BACKOFF[min(n, len(_BACKOFF) - 1)]
+            self.restarts[role] = n + 1
+            print(
+                f"jobhunter: {role} exited {rc}; restart in {delay:.0f}s "
+                f"(#{n + 1})",
+                flush=True,
+            )
+            time.sleep(delay)
+            if _STOP:
+                return
+            self.spawn(role)
+
+    def run_forever(self) -> int:
+        self.acquire_singleton()
+        try:
+            for role in self.roles:
+                self.spawn(role)
+            while not _STOP:
+                self._reap_and_restart()
+                time.sleep(1.0)
+            self.stop_children()
+            return 0
+        finally:
+            self.release_singleton()
+
+
+def _try_exclusive(fh: IO) -> bool:
+    try:
+        flock(fh, LOCK_EX | LOCK_NB)
+        return True
+    except (LockBusy, OSError, BlockingIOError):
+        return False
+
+
+def request_stop(_signum=None, _frame=None) -> None:
+    global _STOP
+    _STOP = True
+
+
+def supervisor_pid() -> int | None:
+    path = logs_dir() / "run_locks" / "jobhunter-supervisor.lock"
+    if not path.is_file():
+        return None
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+        pid = int(raw.split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return pid if pid_alive(pid) else None
+
+
+def stop_supervisor() -> bool:
+    pid = supervisor_pid()
+    if pid is None:
+        return False
+    return terminate_pid(pid)
+
+
+def main(roles: tuple[str, ...] = ROLES) -> int:
+    global _STOP
+    _STOP = False
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, request_stop)
+        except (ValueError, OSError):
+            pass
+    sup = Supervisor(roles=roles)
+    try:
+        return sup.run_forever()
+    except LockBusy as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2

@@ -1,0 +1,178 @@
+"""Portable process / port / CDP probes. pgrep lives here only."""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+
+def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        return _win_pid_alive(pid)
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _win_pid_alive(pid: int) -> bool:
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def cmdlines_matching(pattern: str) -> list[tuple[int, str]]:
+    """Return ``(pid, cmdline)`` pairs whose command line contains ``pattern``."""
+    if not pattern:
+        return []
+    if os.name == "nt":
+        return _win_cmdlines_matching(pattern)
+    found = _proc_cmdlines_matching(pattern)
+    if found:
+        return found
+    return _pgrep_cmdlines(pattern)
+
+
+def pids_matching(pattern: str) -> list[int]:
+    """Return PIDs whose command line contains ``pattern``.
+
+    POSIX: prefer ``/proc`` walk, then ``pgrep -f --``. Windows: WMIC/CIM.
+    Business logic must call this instead of shelling pgrep/pkill.
+    """
+    return [pid for pid, _cmd in cmdlines_matching(pattern)]
+
+
+def _proc_cmdlines_matching(pattern: str) -> list[tuple[int, str]]:
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return []
+    found: list[tuple[int, str]] = []
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        name = entry.name
+        if not name.isdigit():
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        cmd = raw.replace(b"\x00", b" ").decode("utf-8", errors="replace")
+        if pattern in cmd:
+            found.append((int(name), cmd))
+    return found
+
+
+def _pgrep_cmdlines(pattern: str) -> list[tuple[int, str]]:
+    pgrep = Path("/usr/bin/pgrep")
+    exe = str(pgrep) if pgrep.is_file() else "pgrep"
+    try:
+        out = subprocess.check_output(
+            [exe, "-lf", "--", pattern],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+        return []
+    found: list[tuple[int, str]] = []
+    for line in out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if not parts[0].isdigit():
+            continue
+        found.append((int(parts[0]), parts[1] if len(parts) > 1 else ""))
+    return found
+
+
+def _win_cmdlines_matching(pattern: str) -> list[tuple[int, str]]:
+    try:
+        out = subprocess.check_output(
+            ["wmic", "process", "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+        return []
+    found: list[tuple[int, str]] = []
+    current_cmd = ""
+    for raw in out.splitlines():
+        line = raw.strip()
+        if line.startswith("CommandLine="):
+            current_cmd = line.split("=", 1)[1]
+        elif line.startswith("ProcessId="):
+            pid_s = line.split("=", 1)[1].strip()
+            if pid_s.isdigit() and pattern in current_cmd:
+                found.append((int(pid_s), current_cmd))
+            current_cmd = ""
+    return found
+
+
+def port_in_use(port: int, host: str = "127.0.0.1") -> bool:
+    try:
+        port_i = int(port)
+    except (TypeError, ValueError):
+        return False
+    if port_i <= 0:
+        return False
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.4)
+            return sock.connect_ex((host, port_i)) == 0
+    except OSError:
+        return False
+
+
+def cdp_reachable(url: str | None = None, timeout_s: float = 1.5) -> bool:
+    """True if Chrome DevTools HTTP endpoint answers. Never kills Chrome."""
+    target = (url or "").strip() or _default_cdp_url()
+    if not target.startswith("http"):
+        target = f"http://{target}"
+    target = target.rstrip("/")
+    probe = target + "/json/version"
+    try:
+        req = urllib.request.Request(probe, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            return 200 <= int(resp.status) < 300
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return False
+
+
+def _default_cdp_url() -> str:
+    env = (
+        os.environ.get("JOB_HUNTER_LINKEDIN_RESOLVE_CDP_URL")
+        or os.environ.get("JOBHUNTER_LINKEDIN_CDP_URL")
+        or ""
+    ).strip()
+    if env:
+        return env
+    raw = (os.environ.get("JOB_HUNTER_LINKEDIN_RESOLVE_CDP_PORT") or "18801").strip()
+    try:
+        port = int(raw)
+    except ValueError:
+        port = 18801
+    return f"http://127.0.0.1:{port}"
+
+
+# Keep sys imported for Windows exe detection in tests.
+_ = sys

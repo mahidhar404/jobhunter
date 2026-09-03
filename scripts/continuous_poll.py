@@ -14,7 +14,9 @@ Goals (v1):
   * Persist ``last_checked_at`` (and optional ATS fingerprint stub) in
     ``logs/continuous_poll_state.json``
   * US-only unless India enabled; always skip Hirist/Cutshort
-  * Manual Discover remains the full catch-up path
+  * Manual Discover is merged into CONTINUOUS catch-up (no independent product)
+  * Per-batch pipeline: merge → resolve → deferred JD→tag→prune for new ids
+  * Yield only while Discover live-owns the pipeline (not stranded incomplete)
 
 Does **not** submit applications, solve CAPTCHAs, or touch fastfill.
 Fingerprint-delta short-circuit for ATS boards is phased (state field ready).
@@ -23,7 +25,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -35,6 +36,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock  # noqa: E402
 SCRIPTS = ROOT / "scripts"
 LOGS = ROOT / "logs"
 LISTINGS = ROOT / "listings"
@@ -53,7 +57,10 @@ _skip_urls_cache: dict[str, Any] = {"path": None, "built_at": 0.0, "jobs_mtime":
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(ROOT / "dashboard"))
 
-from discovery_complete import DISCOVERY_ACTIVE_STATUSES  # noqa: E402
+from discovery_complete import (  # noqa: E402
+    DISCOVERY_ACTIVE_STATUSES,
+    DISCOVERY_LIVE_STATUSES,
+)
 from discovery_sources import (  # noqa: E402
     ATS_SOURCE_IDS,
     BROKEN_SOURCE_IDS,
@@ -66,12 +73,14 @@ from discovery_sources import (  # noqa: E402
     US_FEED_SOURCE_IDS,
     adzuna_api_keys_present,
 )
+from poll_units import INTERVAL_ADZUNA_TERM_S  # noqa: E402
 
 POLL_SOURCE_LABELS = {sid: label for sid, label in DISCOVERY_SOURCE_DEFS}
 
 # ---------------------------------------------------------------------------
 # Intervals (seconds) — staggered through the day
-# ATS VIP/hot 30m–2h; aggregators 2–6h. Documented in TOOLS.md.
+# Adzuna/Built In 45m (1 term/tick round-robin); ATS VIP 1h; feeds 4–6h.
+# Documented in TOOLS.md + FINAL_PLAN.md.
 # ---------------------------------------------------------------------------
 
 # Technique buckets for docs / adaptive flags (not separate schedulers).
@@ -85,14 +94,15 @@ BUCKET_E = "E"  # feeds: light dumps + skip-known
 ATS_VIP_IDS = frozenset({"greenhouse", "lever", "ashby"})
 
 DEFAULT_INTERVALS_S: dict[str, int] = {
-    # Bucket B — Chrome-heavy; off by default via CONTINUOUS_POLL_SCOUT
-    "indeed": 4 * 3600,
+    # Bucket B — Scout slow-lane (ON by default via CONTINUOUS_POLL_SCOUT);
+    # Indeed/LinkedIn staggered so they rarely share a tick.
+    "indeed": 3 * 3600,
     "linkedin": 4 * 3600,
-    "builtin": 45 * 60,
+    "builtin": 30 * 60,
     "expresskaam": 4 * 3600,
-    # Bucket A
-    "adzuna_us": 2 * 3600,
-    "adzuna": 4 * 3600,
+    # Bucket A — 1 term/tick, round-robin ~45m (INTERVAL_ADZUNA_TERM_S)
+    "adzuna_us": INTERVAL_ADZUNA_TERM_S,
+    "adzuna": INTERVAL_ADZUNA_TERM_S,
     # Bucket C
     "himalayas": 2 * 3600,
     # Bucket E
@@ -175,8 +185,8 @@ def continuous_poll_enabled() -> bool:
 
 
 def continuous_poll_scout_enabled() -> bool:
-    """Indeed/LinkedIn in continuous mode — default OFF (Chrome/rate limits)."""
-    return env_truthy("JOBHUNTER_CONTINUOUS_POLL_SCOUT", "0")
+    """Indeed/LinkedIn lean slow-lane — default ON (sparse terms + long interval)."""
+    return env_truthy("JOBHUNTER_CONTINUOUS_POLL_SCOUT", "1")
 
 
 def continuous_poll_merge_enabled() -> bool:
@@ -204,16 +214,37 @@ def empty_source_state() -> dict[str, Any]:
         "listings_path": None,
         "fingerprint": None,  # ATS id-delta (phased)
         "runs": 0,
+        "circuit_open_until": None,
+        "circuit_reason": None,
+        "interval_s": None,
+        "consecutive_unchanged": 0,
+        "consecutive_failed": 0,
+        "outcome": None,
+        "ewma": None,
     }
 
 
 def default_state() -> dict[str, Any]:
+    try:
+        from poll_adaptive import empty_network_throttle
+        throttle = empty_network_throttle()
+    except Exception:
+        throttle = {
+            "units_per_tick": 64,
+            "healthy_streak": 0,
+            "stress_streak": 0,
+            "reason": "ok",
+            "prefer_hot": False,
+            "severe_429_storm": False,
+            "latency_window": [],
+        }
     return {
         "version": STATE_VERSION,
         "updated_at": None,
         "started_at": None,
         "sources": {},
         "units": {},
+        "network_throttle": throttle,
     }
 
 
@@ -238,6 +269,13 @@ def _migrate_state(raw: dict[str, Any]) -> dict[str, Any]:
     for k, v in raw.items():
         if k not in out and k != "version":
             out[k] = v
+    nt = raw.get("network_throttle")
+    if isinstance(nt, dict):
+        merged = out.get("network_throttle")
+        if isinstance(merged, dict):
+            merged.update(nt)
+        else:
+            out["network_throttle"] = nt
     return out
 
 
@@ -286,7 +324,7 @@ def save_state(
         return
 
     with open(lock, "r+") as lockfile:
-        fcntl.flock(lockfile.fileno(), fcntl.LOCK_EX)
+        flock(lockfile, LOCK_EX)
         try:
             _write()
         finally:
@@ -295,7 +333,7 @@ def save_state(
                     tmp.unlink()
                 except OSError:
                     pass
-            fcntl.flock(lockfile.fileno(), fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)
 
 
 @contextlib.contextmanager
@@ -306,13 +344,13 @@ def state_lock(path: Path | None = None) -> Iterator[dict[str, Any]]:
     lock.parent.mkdir(parents=True, exist_ok=True)
     lock.touch(exist_ok=True)
     with open(lock, "r+") as lockfile:
-        fcntl.flock(lockfile.fileno(), fcntl.LOCK_EX)
+        flock(lockfile, LOCK_EX)
         state = load_state(path)
         try:
             yield state
             save_state(state, path, _lock_held=True)
         finally:
-            fcntl.flock(lockfile.fileno(), fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)
 
 
 def source_record(state: dict[str, Any], source_id: str) -> dict[str, Any]:
@@ -334,7 +372,10 @@ def mark_checked(
     listings_path: str | None = None,
     fingerprint: str | None = None,
     outcome: str | None = None,
+    relevant_new: int = 0,
+    base_interval_s: int | None = None,
     now: datetime | None = None,
+    latency_ms: float | None = None,
 ) -> dict[str, Any]:
     """Update last_checked_at (+ ok/error/outcome fields) for one source."""
     now = now or _now_utc()
@@ -344,14 +385,53 @@ def mark_checked(
     rec["runs"] = int(rec.get("runs") or 0) + 1
     rec["last_exit_code"] = exit_code
     rec["last_error"] = error
-    if outcome is not None:
-        rec["outcome"] = outcome
     if listings_path is not None:
         rec["listings_path"] = listings_path
     if fingerprint is not None:
         rec["fingerprint"] = fingerprint
+    if outcome is None:
+        if ok and int(relevant_new or 0) > 0:
+            outcome = "changed"
+        elif ok:
+            outcome = "unchanged"
+        else:
+            outcome = "failed"
+    rec["outcome"] = outcome
     if ok:
         rec["last_ok_at"] = stamp
+    base_iv = int(
+        base_interval_s
+        if base_interval_s is not None
+        else DEFAULT_INTERVALS_S.get(source_id, 4 * 3600)
+    )
+    try:
+        from poll_units import update_source_after_check
+        from poll_adaptive import severe_429_storm
+        update_source_after_check(
+            rec,
+            source_id=source_id,
+            outcome=outcome,
+            now=now,
+            base_interval_s=base_iv,
+            relevant_new=int(relevant_new or 0),
+            latency_ms=latency_ms,
+            storm=severe_429_storm(state),
+        )
+    except Exception as e:
+        print(f"continuous_poll: warn source backoff update failed: {e}", flush=True)
+    if not ok and source_id in SCOUT_SOURCE_IDS:
+        # 429 / CAPTCHA / challenge → open circuit 24–48h; never solve CAPTCHA.
+        try:
+            from poll_units import open_scout_circuit, scout_error_is_challenge
+            if scout_error_is_challenge(error):
+                open_scout_circuit(rec, now, reason=error)
+                print(
+                    f"continuous_poll: {source_id} scout circuit OPEN "
+                    f"until {rec.get('circuit_open_until')} (challenge/rate)",
+                    flush=True,
+                )
+        except Exception as e:
+            print(f"continuous_poll: warn scout circuit update failed: {e}", flush=True)
     return rec
 
 
@@ -393,7 +473,11 @@ def default_poll_sources_map(
     india: bool | None = None,
     scout: bool | None = None,
 ) -> dict[str, bool]:
-    """ON for sources the poller already schedules; scout/India stay OFF."""
+    """ON for sources the poller schedules; India stays OFF unless region on.
+
+    Scout (Indeed/LinkedIn) follows ``JOBHUNTER_CONTINUOUS_POLL_SCOUT``
+    (default ON) as a slow lane.
+    """
     india = False if india is None else bool(india)
     scout = continuous_poll_scout_enabled() if scout is None else bool(scout)
     on = set(catalog_source_ids(india=india, scout=scout))
@@ -412,7 +496,11 @@ def _normalize_poll_sources_map(raw: dict[str, Any] | None) -> dict[str, bool]:
 
 
 def load_poll_sources_map(path: Path | None = None) -> dict[str, bool]:
-    """Persisted per-source poll enablement; missing keys use defaults."""
+    """Persisted per-source poll enablement; missing keys use defaults.
+
+    Version < 2 + scout env ON migrates Indeed/LinkedIn to ON once (old
+    defaults wrote them False).
+    """
     path = path or POLL_SOURCES_FILE
     if not path.is_file():
         return default_poll_sources_map()
@@ -422,8 +510,25 @@ def load_poll_sources_map(path: Path | None = None) -> dict[str, bool]:
         return default_poll_sources_map()
     if not isinstance(raw, dict):
         return default_poll_sources_map()
+    version = int(raw.get("version") or 1)
     stored = raw.get("sources") if "sources" in raw else raw
-    return _normalize_poll_sources_map(stored if isinstance(stored, dict) else None)
+    out = _normalize_poll_sources_map(stored if isinstance(stored, dict) else None)
+    if version < 2 and continuous_poll_scout_enabled():
+        for sid in SCOUT_SOURCE_IDS:
+            out[sid] = True
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "version": 2,
+                "updated_at": _iso(),
+                "sources": out,
+            }
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            pass
+    return out
 
 
 def save_poll_sources_map(
@@ -437,14 +542,14 @@ def save_poll_sources_map(
     lock.touch(exist_ok=True)
     known = set(pollable_source_ids())
     with open(lock, "r+") as lockfile:
-        fcntl.flock(lockfile.fileno(), fcntl.LOCK_EX)
+        flock(lockfile, LOCK_EX)
         try:
             current = load_poll_sources_map(path)
             for sid, val in (patch or {}).items():
                 if sid in known:
                     current[sid] = bool(val)
             payload = {
-                "version": 1,
+                "version": 2,
                 "updated_at": _iso(),
                 "sources": current,
             }
@@ -452,7 +557,7 @@ def save_poll_sources_map(
             tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
             os.replace(tmp, path)
         finally:
-            fcntl.flock(lockfile.fileno(), fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)
     return current
 
 
@@ -527,7 +632,11 @@ def poll_sources_api_save(
 
 
 def discovery_is_running(checkpoint_path: Path | None = None) -> str | None:
-    """Return active Discover status if poll should yield, else None."""
+    """Legacy helper: return checkpoint status if ∈ ACTIVE (includes incomplete).
+
+    Prefer ``discovery_blocks_poll`` for yield decisions — bare ``incomplete``
+    must not starve the poller forever.
+    """
     path = checkpoint_path or DISCOVERY_CHECKPOINT_FILE
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -539,6 +648,270 @@ def discovery_is_running(checkpoint_path: Path | None = None) -> str | None:
     if status in DISCOVERY_ACTIVE_STATUSES:
         return str(status)
     return None
+
+
+def _pause_file_active(pause_path: Path | None = None) -> bool:
+    path = pause_path or (LOGS / "continuous_poll_discovery_pause.json")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return False
+    return bool(isinstance(raw, dict) and raw.get("active"))
+
+
+def heal_stale_discovery_pause(
+    *,
+    pause_path: Path | None = None,
+    checkpoint_path: Path | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """Clear orphaned pause_active when Discover is not live.
+
+    Returns True when a pause file was cleared. Lean poll must not yield forever
+    on a leftover pause after WSL reboot / hung catch-up / dashboard crash.
+    """
+    path = pause_path or (LOGS / "continuous_poll_discovery_pause.json")
+    if not _pause_file_active(path):
+        return False
+    ck_path = checkpoint_path or DISCOVERY_CHECKPOINT_FILE
+    try:
+        raw = json.loads(ck_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        raw = None
+    # Live Discover (running/completing + fresh heartbeat) still owns pause.
+    if isinstance(raw, dict):
+        status = raw.get("status")
+        if status in DISCOVERY_LIVE_STATUSES and _checkpoint_heartbeat_fresh(
+            raw, now=now,
+        ):
+            return False
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as e:
+        print(f"continuous_poll: warn clearing stale pause: {e}", flush=True)
+        return False
+    print(
+        "continuous_poll: cleared orphaned pause_active "
+        "(Discover not live) — continuing",
+        flush=True,
+    )
+    return True
+
+
+def _checkpoint_heartbeat_fresh(
+    raw: dict,
+    *,
+    now: datetime | None = None,
+    max_age_s: int = 15 * 60,
+) -> bool:
+    """True if checkpoint looks like a live Discover session (recent stamp)."""
+    now = now or _now_utc()
+    for key in ("updated_at", "heartbeat_at", "started_at"):
+        ts = raw.get(key)
+        if not ts or not isinstance(ts, str):
+            continue
+        try:
+            dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if (now - dt).total_seconds() <= max_age_s:
+            return True
+    return False
+
+
+def discovery_blocks_poll(
+    checkpoint_path: Path | None = None,
+    *,
+    pause_path: Path | None = None,
+    discovery_running_flag: bool | None = None,
+    now: datetime | None = None,
+) -> str | None:
+    """Return a reason string if poll should yield this tick, else None.
+
+    Yields when:
+      * pause file active (Discover/catch-up owns pipeline), or
+      * caller says discovery_running_flag=True, or
+      * disk status is running/completing **and** heartbeat is fresh
+
+    Does **not** yield on stranded ``incomplete`` alone (P0).
+    """
+    if discovery_running_flag:
+        return "discovery_running"
+    if _pause_file_active(pause_path):
+        return "pause_active"
+
+    path = checkpoint_path or DISCOVERY_CHECKPOINT_FILE
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    status = raw.get("status")
+    if status in DISCOVERY_LIVE_STATUSES and _checkpoint_heartbeat_fresh(raw, now=now):
+        return str(status)
+    # Bare incomplete / stale running without heartbeat → do not block.
+    return None
+
+
+def merge_listing(listing: Path) -> tuple[bool, str, int]:
+    """dedup_listings → write_discovered_jobs for one poll listing.
+
+    On success with new ``added_id`` lines, runs the per-N pipeline for those jobs.
+    Apply-URL resolve runs on the tick first; JD backfill (+ tag/prune) is
+    deferred off the tick by default. Set ``JOBHUNTER_POLL_DEFER_JD=0`` for
+    synchronous resolve→JD on the tick.
+
+    Returns ``(ok, detail, relevant_new)`` where ``relevant_new`` is the count
+    of newly added job ids (0 when none / skipped / failed before write).
+    """
+    if not _listing_nonempty(listing):
+        return True, "empty listing — skip merge", 0
+    day = date.today().isoformat()
+    qualified = LISTINGS_POLL / f"{day}-qualified-poll-{listing.stem}.json"
+    py = python_bin()
+    dedup = subprocess.run(
+        [py, "-u", str(SCRIPTS / "dedup_listings.py"), str(listing), "--out", str(qualified)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    if dedup.returncode != 0:
+        return False, f"dedup_listings exit={dedup.returncode}: {(dedup.stderr or dedup.stdout)[-400:]}", 0
+    if not _listing_nonempty(qualified):
+        return True, "no qualified rows after dedup", 0
+    write = subprocess.run(
+        [py, "-u", str(SCRIPTS / "write_discovered_jobs.py"), str(qualified)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    if write.returncode != 0:
+        return False, f"write_discovered exit={write.returncode}: {(write.stderr or write.stdout)[-400:]}", 0
+    out_text = write.stdout or ""
+    last = out_text.strip().splitlines()[-1] if out_text.strip() else "merged"
+    relevant_new = 0
+    try:
+        from poll_batch_pipeline import parse_added_job_ids, run_poll_batch_pipeline
+        added_ids = parse_added_job_ids(out_text)
+        relevant_new = len(added_ids)
+        if added_ids:
+            pipe = run_poll_batch_pipeline(added_ids)
+            defer = pipe.get("deferred_enrichment") or {}
+            if defer.get("deferred"):
+                last = (
+                    f"{last}; batch_pipeline n={len(added_ids)} "
+                    f"jd_deferred pid={defer.get('pid')}"
+                )
+            else:
+                last = (
+                    f"{last}; batch_pipeline n={len(added_ids)} "
+                    f"prune={pipe.get('prune', {}).get('moved', 0)}"
+                )
+    except Exception as e:
+        print(f"continuous_poll: batch pipeline warn: {e}", flush=True)
+    return True, last, relevant_new
+
+
+def _emit_relevant_metrics(
+    *,
+    source_id: str | None = None,
+    platform: str | None = None,
+    unit_id: str | None = None,
+    outcome: str | None = None,
+    relevant_new: int = 0,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    """Write a board/source metrics row with ``relevant_new`` for analyze tools."""
+    try:
+        from poll_log import emit_metrics
+        row: dict[str, Any] = {
+            "type": "board",
+            "outcome": outcome or "unknown",
+            "relevant_new": int(relevant_new or 0),
+        }
+        if source_id:
+            row["source_id"] = source_id
+        if platform:
+            row["platform"] = platform
+        if unit_id:
+            row["unit_id"] = unit_id
+        if extra:
+            row.update(extra)
+        emit_metrics(row)
+    except Exception:
+        pass
+
+
+def seed_poll_freshness_after_catchup(
+    *,
+    state_path: Path | None = None,
+    source_ids: list[str] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Bump last_checked_at for poll sources/units covered by catch-up.
+
+    Prevents same-hour double-scrape when lean poll starts after catch-up.
+    """
+    now = now or _now_utc()
+    ts = _iso(now)
+    with state_lock(state_path) as state:
+        sources = state.setdefault("sources", {})
+        enabled = source_ids or enabled_poll_sources()
+        for sid in enabled:
+            if sid in ATS_SOURCE_IDS:
+                continue
+            rec = source_record(state, sid)
+            rec["last_checked_at"] = ts
+            rec["outcome"] = rec.get("outcome") or "unchanged"
+            sources[sid] = rec
+        # Advance Adzuna term cursor past a full rotation so catch-up fanout
+        # is not immediately repeated term-by-term.
+        try:
+            from poll_units import ADZUNA_CONTINUOUS_TERMS
+            state["adzuna_term_idx"] = 0
+            state["catchup_adzuna_done_at"] = ts
+            _ = ADZUNA_CONTINUOUS_TERMS
+        except Exception:
+            pass
+        units = state.setdefault("units", {})
+        from poll_units import (
+            compute_tier,
+            empty_unit_state,
+            load_hot_slugs,
+            unit_backoff_base_s,
+            _active_set,
+        )
+        hot_plats: set[str] = set()
+        try:
+            active = _active_set()
+            for plat, slug in load_hot_slugs():
+                hot_plats.add(plat)
+                key = f"{plat}:{slug}"
+                u = units.get(key) or empty_unit_state()
+                tier = compute_tier(plat, slug, active=active)
+                u["last_checked_at"] = ts
+                u["outcome"] = u.get("outcome") or "unchanged"
+                u["tier"] = tier
+                # A catch-up just covered this board. Seed its normal tier
+                # cadence; never use the removed "HOT" pseudo-tier, which
+                # silently mapped to the COLD 12-hour floor.
+                u["interval_s"] = unit_backoff_base_s(tier, plat)
+                units[key] = u
+        except Exception:
+            pass
+        # Board rows for ATS platforms covered by hot-unit seed (avoid last=never).
+        for plat in sorted(hot_plats):
+            if plat not in ATS_SOURCE_IDS:
+                continue
+            rec = source_record(state, plat)
+            rec["last_checked_at"] = ts
+            rec["outcome"] = rec.get("outcome") or "unchanged"
+            sources[plat] = rec
+        state["last_catchup_seeded_at"] = ts
+    return {"ok": True, "seeded_at": ts}
 
 
 def catalog_source_ids(*, india: bool = False, scout: bool = False) -> list[str]:
@@ -580,10 +953,11 @@ def enabled_poll_sources(
     """Sources eligible for this tick.
 
     ``poll_sources`` is the dashboard per-source ON/OFF map (missing keys use
-    defaults: currently-polled ON, scout/India OFF). ``scout`` remains an
-    env default for that map; an explicit True in ``poll_sources`` opts a
-    scout source in. India-only boards still require the India region.
-    ``discover_sources`` is ignored (manual Discover checkboxes are separate).
+    defaults: currently-polled ON, scout follows CONTINUOUS_POLL_SCOUT default
+    ON). ``scout`` remains an env default for that map; an explicit False in
+    ``poll_sources`` opts a scout source out. India-only boards still require
+    the India region. ``discover_sources`` is ignored (manual Discover
+    checkboxes are separate).
     """
     india = load_discover_india() if india is None else india
     if poll_sources is None:
@@ -614,8 +988,25 @@ def is_due(
 ) -> bool:
     now = now or _now_utc()
     intervals = intervals or DEFAULT_INTERVALS_S
-    interval = int(intervals.get(source_id, 4 * 3600))
-    rec = (state.get("sources") or {}).get(source_id) or {}
+    base = int(intervals.get(source_id, 4 * 3600))
+    try:
+        from poll_units import (
+            effective_interval_s,
+            is_circuit_open,
+            source_floor_interval_s,
+        )
+        rec = (state.get("sources") or {}).get(source_id) or {}
+        stored = rec.get("interval_s") if isinstance(rec, dict) else None
+        interval = int(stored) if stored else base
+        interval = max(interval, source_floor_interval_s(source_id), base)
+        interval = effective_interval_s(interval, now)
+        is_circuit_open_fn = is_circuit_open
+    except Exception:
+        interval = base
+        is_circuit_open_fn = None  # type: ignore[assignment]
+        rec = (state.get("sources") or {}).get(source_id) or {}
+    if is_circuit_open_fn is not None and isinstance(rec, dict) and is_circuit_open_fn(rec, now):
+        return False
     last = parse_iso(rec.get("last_checked_at") if isinstance(rec, dict) else None)
     if last is None:
         return True
@@ -725,18 +1116,46 @@ def build_scrape_cmd(
     skip_urls: Path | None,
     slug_file: Path | None = None,
     adzuna_term: str | None = None,
+    hours_old: int | None = None,
+    scout_terms: list[str] | None = None,
 ) -> list[str]:
     py = python_bin()
-    hours_old = max(24, int(lookback_days) * 24)
+    # lookback_days kept in signature for callers/logging; lean recipes below
+    # pin recency windows (scout=24h, builtin/adzuna/express=1d) rather than
+    # multiplying lookback. Catch-up Discover still uses off-duration×24 via
+    # dashboard/server.py.
+    _ = lookback_days
 
     if source_id in SCOUT_SOURCE_IDS:
+        from poll_units import (
+            SCOUT_CONTINUOUS_TERMS,
+            SCOUT_LEAN_HOURS_OLD,
+            scout_results_per_term,
+            scout_terms_per_run,
+        )
+        # Lean continuous Scout: always past 24h → LinkedIn f_TPR=r86400,
+        # Indeed dateOnIndeed start=24h. Optional hours_old override is for
+        # explicit callers only (e.g. future catch-up-through-poll).
+        # Early applicant / Under-10 (LinkedIn f_EA): NOT set — JobSpy has no
+        # param; only easy_apply→f_AL exists, and we do not automate Easy Apply.
+        scout_hours = (
+            int(hours_old) if hours_old is not None else int(SCOUT_LEAN_HOURS_OLD)
+        )
+        terms = list(scout_terms) if scout_terms else None
+        if not terms:
+            terms = list(SCOUT_CONTINUOUS_TERMS[: scout_terms_per_run()])
         cmd = [
             py, "-u", str(SCRIPTS / "scout.py"),
             "--sites", source_id,
             "--out", str(listing),
-            "--hours-old", str(hours_old),
+            "--hours-old", str(max(1, scout_hours)),
             "--regions", "us",
+            "--results-per-term", str(scout_results_per_term()),
+            "--terms", *terms,
         ]
+        if source_id == "linkedin":
+            # Lean poll: skip expensive per-job description fetch.
+            cmd.append("--no-linkedin-description")
         if skip_urls is not None:
             cmd.extend(["--skip-urls", str(skip_urls)])
         return cmd
@@ -832,34 +1251,6 @@ def _listing_nonempty(path: Path) -> bool:
     return bool(data)
 
 
-def merge_listing(listing: Path) -> tuple[bool, str]:
-    """dedup_listings → write_discovered_jobs for one poll listing."""
-    if not _listing_nonempty(listing):
-        return True, "empty listing — skip merge"
-    day = date.today().isoformat()
-    qualified = LISTINGS_POLL / f"{day}-qualified-poll-{listing.stem}.json"
-    py = python_bin()
-    dedup = subprocess.run(
-        [py, "-u", str(SCRIPTS / "dedup_listings.py"), str(listing), "--out", str(qualified)],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-    )
-    if dedup.returncode != 0:
-        return False, f"dedup_listings exit={dedup.returncode}: {(dedup.stderr or dedup.stdout)[-400:]}"
-    if not _listing_nonempty(qualified):
-        return True, "no qualified rows after dedup"
-    write = subprocess.run(
-        [py, "-u", str(SCRIPTS / "write_discovered_jobs.py"), str(qualified)],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-    )
-    if write.returncode != 0:
-        return False, f"write_discovered exit={write.returncode}: {(write.stderr or write.stdout)[-400:]}"
-    return True, (write.stdout or "").strip().splitlines()[-1] if write.stdout else "merged"
-
-
 RunResult = dict[str, Any]
 
 
@@ -872,6 +1263,8 @@ def run_one_source(
     skip_urls: Path | None = None,
     now: datetime | None = None,
     run_cmd: Callable[..., subprocess.CompletedProcess] | None = None,
+    scout_terms: list[str] | None = None,
+    adzuna_term: str | None = None,
 ) -> RunResult:
     """Scrape one due source; update state. Returns a result dict."""
     now = now or _now_utc()
@@ -894,6 +1287,7 @@ def run_one_source(
     try:
         cmd = build_scrape_cmd(
             source_id, listing, lookback_days=lookback, skip_urls=skip_urls,
+            scout_terms=scout_terms, adzuna_term=adzuna_term,
         )
     except ValueError as e:
         mark_checked(state, source_id, ok=False, error=str(e), now=now)
@@ -901,14 +1295,18 @@ def run_one_source(
         return result
 
     result["cmd"] = cmd
+    if scout_terms:
+        result["scout_terms"] = list(scout_terms)
     print(
         f"continuous_poll: [{bucket}] {source_id} lookback={lookback}d "
         f"interval={interval // 60}m → {listing.name}",
         flush=True,
     )
+    t0 = time.monotonic()
     if dry_run:
         result["ok"] = True
         result["skipped"] = "dry_run"
+        result["latency_ms"] = 0
         return result
 
     LISTINGS.mkdir(parents=True, exist_ok=True)
@@ -921,8 +1319,10 @@ def run_one_source(
         mark_checked(
             state, source_id, ok=False, error=str(e),
             listings_path=str(listing), now=now,
+            latency_ms=int((time.monotonic() - t0) * 1000),
         )
         result["error"] = str(e)
+        result["latency_ms"] = int((time.monotonic() - t0) * 1000)
         return result
 
     exit_code = int(proc.returncode)
@@ -932,23 +1332,32 @@ def run_one_source(
     err = None
     if not ok:
         err = ((proc.stderr or proc.stdout or "")[-500:] or f"exit {exit_code}")
+        result["stderr"] = err
         print(f"continuous_poll: {source_id} scrape failed: {err}", flush=True)
     else:
         outcome = "changed" if _listing_nonempty(listing) else "unchanged"
 
     merge_msg = None
+    relevant_new = 0
     if ok and merge:
-        merge_ok, merge_msg = merge_listing(listing)
+        merge_ok, merge_msg, relevant_new = merge_listing(listing)
         result["merge_ok"] = merge_ok
         result["merge_detail"] = merge_msg
+        result["relevant_new"] = relevant_new
         if not merge_ok:
             ok = False
             outcome = "failed"
             err = merge_msg
             print(f"continuous_poll: {source_id} merge failed: {merge_msg}", flush=True)
-        elif merge_msg and "empty" in merge_msg:
-            outcome = "unchanged"
+        elif merge_ok:
+            # A non-empty scrape can still produce no newly-added jobs when
+            # all rows are known or filtered. Back off based on merge yield,
+            # not raw listing size.
+            outcome = "changed" if relevant_new > 0 else "unchanged"
 
+    interval = DEFAULT_INTERVALS_S.get(source_id, 4 * 3600)
+    latency_ms = int((time.monotonic() - t0) * 1000)
+    result["latency_ms"] = latency_ms
     mark_checked(
         state,
         source_id,
@@ -957,8 +1366,18 @@ def run_one_source(
         error=err,
         listings_path=str(listing),
         outcome=outcome,
+        relevant_new=relevant_new,
+        base_interval_s=interval,
         now=now,
+        latency_ms=latency_ms,
     )
+    if ok:
+        _emit_relevant_metrics(
+            source_id=source_id,
+            platform=source_id,
+            outcome=outcome,
+            relevant_new=relevant_new,
+        )
     result["ok"] = ok
     if merge_msg:
         print(f"continuous_poll: {source_id} {merge_msg}", flush=True)
@@ -993,19 +1412,23 @@ def _due_ats_units(
     now: datetime,
     limit: int,
     enabled: list[str] | set[str] | None = None,
-) -> list[tuple[str, str]]:
+    prefer_hot: bool = False,
+) -> tuple[list[tuple[str, str]], int]:
     from poll_units import (
         compute_tier,
+        effective_interval_s,
         floor_for_tier,
         is_circuit_open,
         load_hot_slugs,
+        should_skip_zero_yield_unit,
+        tier_sort_rank,
         _active_set,
     )
 
     enabled_set = set(enabled) if enabled is not None else None
     units = state.get("units") or {}
     active = _active_set()
-    due: list[tuple[datetime, str, str]] = []
+    due: list[tuple[int, datetime, str, str]] = []
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     for plat, slug in load_hot_slugs():
         if enabled_set is not None and plat not in enabled_set:
@@ -1015,13 +1438,23 @@ def _due_ats_units(
         if is_circuit_open(rec, now):
             continue
         tier = compute_tier(plat, slug, active=active)
-        interval = int(rec.get("interval_s") or floor_for_tier(tier))
+        if should_skip_zero_yield_unit(plat, slug, tier):
+            continue
+        interval = effective_interval_s(
+            int(rec.get("interval_s") or floor_for_tier(tier)), now
+        )
         last = parse_iso(rec.get("last_checked_at"))
         if last is not None and (now - last).total_seconds() < interval:
             continue
-        due.append((last or epoch, plat, slug))
-    due.sort(key=lambda t: t[0])
-    return [(p, s) for _, p, s in due[:limit]]
+        due.append((tier_sort_rank(tier), last or epoch, plat, slug))
+    due.sort(key=lambda t: (t[0], t[1]))
+    if prefer_hot:
+        hot = [row for row in due if row[0] <= 1]
+        if hot:
+            due = hot
+    selected = [(p, s) for _, _, p, s in due[:limit]]
+    deferred = max(0, len(due) - len(selected))
+    return selected, deferred
 
 
 def _next_adzuna_term(state: dict[str, Any]) -> str:
@@ -1070,23 +1503,79 @@ def run_ats_batch(
         result["ok"] = True
         return result
     LISTINGS_POLL.mkdir(parents=True, exist_ok=True)
+    t0 = time.monotonic()
     proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
+    batch_latency_ms = int((time.monotonic() - t0) * 1000)
+    result["latency_ms"] = batch_latency_ms
     ok = proc.returncode == 0
-    merge_ok, merge_msg = (True, "")
+    merge_ok, merge_msg, batch_relevant_new = (True, "", 0)
     if ok:
-        merge_ok, merge_msg = merge_listing(listing)
+        merge_ok, merge_msg, batch_relevant_new = merge_listing(listing)
         ok = merge_ok
-    outcome = "changed" if ok and _listing_nonempty(listing) else ("unchanged" if ok else "failed")
+    # Prefer per-board outcomes from scrape_ats sidecar. Falling back to a
+    # single batch-wide "changed" poisoned backoff for every quiet board.
+    board_outcomes: dict[str, str] = {}
+    try:
+        from scrape_ats import board_outcomes_path
+
+        op = board_outcomes_path(listing)
+        if op.is_file():
+            raw_out = json.loads(op.read_text(encoding="utf-8"))
+            if isinstance(raw_out, dict):
+                board_outcomes = {
+                    str(k): str(v)
+                    for k, v in raw_out.items()
+                    if str(v) in ("changed", "unchanged", "failed")
+                }
+    except Exception:
+        board_outcomes = {}
+
     from poll_units import compute_tier, update_unit_after_check
+    from poll_adaptive import severe_429_storm
 
     units = state.setdefault("units", {})
+    remaining_new = int(batch_relevant_new or 0)
+    per_unit_ms = batch_latency_ms / max(1, len(tasks))
+    storm = severe_429_storm(state)
     for plat, slug in tasks:
         key = f"{plat}:{slug}"
+        if key in board_outcomes:
+            outcome = board_outcomes[key]
+        elif ok:
+            # Sidecar missing (older scraper): do not mark every unit changed
+            # just because the batch listing has any row — default unchanged.
+            outcome = "unchanged"
+        else:
+            outcome = "failed"
         rec = units.setdefault(key, {})
+        rec["unit_key"] = key
         tier = compute_tier(plat, slug)
-        update_unit_after_check(rec, outcome=outcome, tier=tier, now=now)
+        unit_new = 0
+        if outcome == "changed" and remaining_new:
+            unit_new = remaining_new
+            remaining_new = 0
+        update_unit_after_check(
+            rec,
+            outcome=outcome,
+            tier=tier,
+            now=now,
+            platform=plat,
+            relevant_new=unit_new,
+            latency_ms=per_unit_ms,
+            storm=storm,
+        )
         units[key] = rec
-        if ok and outcome == "changed":
+        _emit_relevant_metrics(
+            source_id=plat,
+            platform=plat,
+            unit_id=key,
+            outcome=outcome,
+            relevant_new=unit_new,
+        )
+        # Promote pending listing fingerprints after a successful board check
+        # (changed or unchanged). Skip on failed so merge/fetch errors do not
+        # lock in a stale pending hash.
+        if outcome in ("changed", "unchanged"):
             try:
                 from http_cache import promote_fingerprint
                 from scrape_ats import PROBE_URLS
@@ -1095,8 +1584,51 @@ def run_ats_batch(
                     promote_fingerprint(url)
             except Exception:
                 pass
+    # Stamp ATS platform board rows so --status last= reflects unit batches
+    # (units update state.units; without this, sources stay last=never).
+    for plat in sorted({p for p, _ in tasks}):
+        if plat not in ATS_SOURCE_IDS:
+            continue
+        plat_outcomes = [
+            board_outcomes.get(f"{p}:{s}")
+            or ("unchanged" if ok else "failed")
+            for p, s in tasks
+            if p == plat
+        ]
+        if any(o == "changed" for o in plat_outcomes):
+            plat_outcome = "changed"
+        elif any(o == "unchanged" for o in plat_outcomes):
+            plat_outcome = "unchanged"
+        else:
+            plat_outcome = "failed"
+        mark_checked(
+            state,
+            plat,
+            ok=plat_outcome != "failed",
+            exit_code=0 if plat_outcome != "failed" else (proc.returncode if proc else 1),
+            listings_path=str(listing),
+            outcome=plat_outcome,
+            relevant_new=0,
+            now=now,
+        )
+    # If no board changed but merge still added jobs, emit a batch rollup row.
+    if remaining_new and batch_relevant_new:
+        _emit_relevant_metrics(
+            source_id="ats_batch",
+            platform="ats",
+            unit_id="ats_batch",
+            outcome="changed" if ok else "failed",
+            relevant_new=int(batch_relevant_new),
+        )
     result["ok"] = ok
     result["merge_detail"] = merge_msg
+    result["relevant_new"] = int(batch_relevant_new or 0)
+    result["board_outcomes"] = board_outcomes
+    err_blob = (proc.stderr or proc.stdout or "")[-800:]
+    if err_blob:
+        result["stderr"] = err_blob
+        if not ok:
+            result["error"] = err_blob
     return result
 
 
@@ -1117,7 +1649,11 @@ def poll_once(
         )
         return []
 
-    discover_status = discovery_is_running()
+    discover_status = discovery_blocks_poll()
+    if discover_status == "pause_active":
+        # Self-heal: dead pause must not starve lean poll forever.
+        if heal_stale_discovery_pause():
+            discover_status = discovery_blocks_poll()
     if discover_status:
         print(f"continuous_poll: Discover is {discover_status} — yielding this tick", flush=True)
         try:
@@ -1129,14 +1665,29 @@ def poll_once(
 
     results: list[RunResult] = []
     now = _now_utc()
+    unit_limit = 0
+    ats_tasks: list[tuple[str, str]] = []
+    ats_deferred = 0
+    throttle_row: dict[str, Any] | None = None
     with state_lock(state_path) as state:
-        from poll_units import UNITS_PER_TICK, ramp_limit
+        from poll_units import ramp_limit, units_per_tick
+        from poll_adaptive import (
+            apply_network_throttle,
+            prefer_hot_tier,
+            summarize_tick_errors,
+        )
 
         _ensure_units(state, now)
         enabled = enabled_poll_sources()
         skip = None if dry_run else prepare_skip_urls(force=False)
-        unit_limit = ramp_limit(state, now) if not dry_run else UNITS_PER_TICK
-        ats_tasks = _due_ats_units(state, now, unit_limit, enabled=enabled)
+        unit_limit = ramp_limit(state, now) if not dry_run else units_per_tick()
+        ats_tasks, ats_deferred = _due_ats_units(
+            state,
+            now,
+            unit_limit,
+            enabled=enabled,
+            prefer_hot=prefer_hot_tier(state),
+        )
         if ats_tasks:
             results.append(
                 run_ats_batch(state, ats_tasks, dry_run=dry_run, skip_urls=skip, now=now)
@@ -1147,43 +1698,66 @@ def poll_once(
         # forever while HOT ATS units remain continuously due.
         due_non_ats = [sid for sid in due if sid not in ATS_SOURCE_IDS]
         slots = max_sources
+        from poll_units import next_scout_terms
+
         for i, sid in enumerate(due_non_ats[:slots]):
             if i > 0 and not dry_run:
                 time.sleep(DEFAULT_STAGGER_S)
-            adzuna_term = _next_adzuna_term(state) if sid == "adzuna_us" else None
-            lookback = lookback_days_for_source(sid, state, now=now)
-            listing = listing_path_for(sid)
-            try:
-                cmd = build_scrape_cmd(
-                    sid, listing, lookback_days=lookback, skip_urls=skip,
+            adzuna_term = _next_adzuna_term(state) if sid in ("adzuna_us", "adzuna") else None
+            scout_terms = (
+                next_scout_terms(state, sid) if sid in SCOUT_SOURCE_IDS else None
+            )
+            results.append(
+                run_one_source(
+                    sid,
+                    state,
+                    dry_run=dry_run,
+                    skip_urls=skip,
+                    now=now,
+                    scout_terms=scout_terms,
                     adzuna_term=adzuna_term,
                 )
-            except ValueError:
-                continue
-            if dry_run:
-                results.append({"source_id": sid, "cmd": cmd, "ok": True, "dry_run": True})
-                continue
-            proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
-            ok = proc.returncode == 0
-            outcome = "failed" if not ok else ("changed" if _listing_nonempty(listing) else "unchanged")
-            if ok and continuous_poll_merge_enabled():
-                merge_ok, _ = merge_listing(listing)
-                if not merge_ok:
-                    ok = False
-                    outcome = "failed"
-            mark_checked(state, sid, ok=ok, exit_code=proc.returncode, outcome=outcome, now=now)
-            results.append({"source_id": sid, "ok": ok, "outcome": outcome})
+            )
+
+        tick_ms = int((time.monotonic() - tick_start) * 1000)
+        if not dry_run:
+            errs = summarize_tick_errors(results)
+            latencies = [
+                float(r["latency_ms"])
+                for r in results
+                if isinstance(r, dict) and r.get("latency_ms") is not None
+            ]
+            throttle_row = apply_network_throttle(
+                state,
+                tick_ms=tick_ms,
+                tick_interval_s=DEFAULT_TICK_S,
+                latency_samples=latencies,
+                http_429=errs["http_429"],
+                http_503=errs["http_503"],
+                connect_errors=errs["connect"],
+            )
 
     tick_ms = int((time.monotonic() - tick_start) * 1000)
+    relevant_new_total = sum(int(r.get("relevant_new") or 0) for r in results)
     try:
         from poll_log import emit_metrics
-        emit_metrics({
+        row: dict[str, Any] = {
             "type": "tick",
             "tick_ms": tick_ms,
+            "units_planned": unit_limit,
+            "units_run": len(ats_tasks),
+            "units_deferred_bucket": ats_deferred,
             "units_scheduled": len(results),
             "units_completed": sum(1 for r in results if r.get("ok")),
             "discover_yielded": False,
-        })
+            "relevant_new_total": relevant_new_total,
+            "relevant_new": relevant_new_total,
+        }
+        if throttle_row:
+            row["units_per_tick"] = int(throttle_row.get("units_per_tick") or unit_limit)
+            row["throttle_reason"] = throttle_row.get("reason")
+            row["prefer_hot"] = bool(throttle_row.get("prefer_hot"))
+        emit_metrics(row)
     except Exception:
         pass
     return results
@@ -1212,6 +1786,13 @@ def run_loop(
         flush=True,
     )
     while True:
+        try:
+            from jobhunter import roles as _jh_roles
+
+            os.environ.setdefault("JOBHUNTER_ROLE", "poll")
+            _jh_roles.write_heartbeat("poll")
+        except Exception:
+            pass
         try:
             poll_once(
                 dry_run=dry_run,
@@ -1267,12 +1848,44 @@ def main(argv: list[str] | None = None) -> int:
         print(f"enabled={len(enabled)} due={len(due)}")
         print(f"JOBHUNTER_CONTINUOUS_POLL={int(continuous_poll_enabled())}")
         print(f"scout={int(continuous_poll_scout_enabled())} india={int(load_discover_india())}")
+        try:
+            from poll_units import (
+                NIGHT_INTERVAL_MULTIPLIER,
+                NIGHT_QUIET_END_HOUR,
+                NIGHT_QUIET_START_HOUR,
+                in_night_quiet_hours,
+                night_interval_multiplier,
+                poll_tz,
+            )
+            quiet = in_night_quiet_hours()
+            print(
+                f"night_quiet={int(quiet)} tz={poll_tz().key} "
+                f"window={NIGHT_QUIET_START_HOUR:02d}:00-{NIGHT_QUIET_END_HOUR:02d}:00 "
+                f"mult={night_interval_multiplier():.2f}"
+            )
+            if not quiet:
+                print(f"  (day rates active; night mult={NIGHT_INTERVAL_MULTIPLIER})")
+        except Exception as exc:
+            print(f"night_quiet=? ({exc})")
         for sid in enabled:
             rec = (state.get("sources") or {}).get(sid) or {}
             last = rec.get("last_checked_at") or "never"
             iv = DEFAULT_INTERVALS_S.get(sid, 0) // 60
             flag = "DUE" if sid in due else "ok"
             print(f"  [{flag}] {sid:18} every {iv:4}m  last={last}  bucket={SOURCE_BUCKET.get(sid)}")
+        # ATS units: source-level last= is stamped on batch; also summarize
+        # never-checked unit rows so operators see drain progress.
+        try:
+            units = state.get("units") or {}
+            if isinstance(units, dict) and units:
+                never_n = sum(
+                    1 for rec in units.values()
+                    if isinstance(rec, dict) and not rec.get("last_checked_at")
+                )
+                checked_n = len(units) - never_n
+                print(f"ats_units total={len(units)} checked={checked_n} never={never_n}")
+        except Exception as exc:
+            print(f"ats_units=? ({exc})")
         return 0
 
     run_loop(

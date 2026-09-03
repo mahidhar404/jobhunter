@@ -16,13 +16,18 @@ JSON writers safely.
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import shutil
+import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from jobhunter.platform.lock import LOCK_EX, LOCK_SH, LOCK_UN, flock  # noqa: E402
 
 JOBS_FILE = Path(__file__).parent.parent / "jobs.json"
 LOCK_FILE = JOBS_FILE.with_suffix(".json.lock")
@@ -33,7 +38,9 @@ _COLLAPSE_MIN_ON_DISK = 10
 _COLLAPSE_RATIO = 0.5
 
 # Optional JSON export after DB writes (set JOBS_JSON_EXPORT=1).
+# Leave OFF in prod WSL (HOT Discover/poll) — dual-write thrash; use CLI export.
 _EXPORT_ENV = "JOBS_JSON_EXPORT"
+_export_warned = False
 
 
 class JobsWriteRefused(RuntimeError):
@@ -149,10 +156,22 @@ def use_jobs_db() -> bool:
 
 
 def maybe_export_jobs_json() -> None:
-    """Best-effort export DB → jobs.json when JOBS_JSON_EXPORT is truthy."""
+    """Best-effort export DB → jobs.json when JOBS_JSON_EXPORT is truthy.
+
+    Prod WSL dashboard must leave this OFF (dual-write thrash during HOT).
+    Use ``jobs_db export`` CLI for intentional backups.
+    """
+    global _export_warned
     flag = (os.environ.get(_EXPORT_ENV) or "").strip().lower()
     if flag not in ("1", "true", "yes", "on"):
         return
+    if not _export_warned:
+        print(
+            "warn: JOBS_JSON_EXPORT is on — DB writes also rewrite jobs.json "
+            "(avoid during HOT Discover/poll; prefer jobs_db export CLI)",
+            flush=True,
+        )
+        _export_warned = True
     try:
         _jobs_db().export_to_jobs_json(JOBS_FILE)
     except OSError:
@@ -201,7 +220,7 @@ def locked_jobs_for_write(*, allow_purge: bool = False):
 
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
-        fcntl.flock(lockfile, fcntl.LOCK_EX)
+        flock(lockfile, LOCK_EX)
         try:
             data = _read_jobs_unlocked()
             on_disk_n = jobs_list_count(data)
@@ -217,7 +236,7 @@ def locked_jobs_for_write(*, allow_purge: bool = False):
             data["revision"] = int(data.get("revision") or 0) + 1
             _write_jobs_atomic(data)
         finally:
-            fcntl.flock(lockfile, fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)
 
 
 @contextmanager
@@ -234,11 +253,11 @@ def locked_jobs_for_read():
 
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
-        fcntl.flock(lockfile, fcntl.LOCK_SH)
+        flock(lockfile, LOCK_SH)
         try:
             if not JOBS_FILE.exists():
                 yield {"jobs": []}
             else:
                 yield json.loads(JOBS_FILE.read_text(encoding="utf-8"))
         finally:
-            fcntl.flock(lockfile, fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)
