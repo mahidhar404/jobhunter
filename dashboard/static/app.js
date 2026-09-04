@@ -1835,19 +1835,23 @@ function filtersToggleTitle(active, visible) {
 
 /** Match total for `FILTERS · N · M` — never the loaded ~80-row page.
  *  Prefer /api/jobs `total` (current queue query) or store-wide `counts[queue]`.
+ *  Open `total` must match `counts.open` (URL-bearing); never exceed the tab badge.
  *  When the full queue is in memory, client-side visibleJobs() is exact. */
 function listFilterMatchTotal(loadedVisible) {
   const loaded = loadedVisible == null
     ? (typeof visibleJobs === "function" ? visibleJobs().length : 0)
     : loadedVisible;
   if (!_queueHasMore && _jobsPagesComplete) return loaded;
-  if (typeof jobsListTotal === "number" && Number.isFinite(jobsListTotal)) {
-    return jobsListTotal;
-  }
   const bucket = (typeof queue === "string" && queue && queue !== "all") ? queue : "";
-  if (bucket && jobsListCounts && typeof jobsListCounts[bucket] === "number") {
-    return jobsListCounts[bucket];
+  const badge = bucket && jobsListCounts && typeof jobsListCounts[bucket] === "number"
+    ? jobsListCounts[bucket]
+    : null;
+  if (typeof jobsListTotal === "number" && Number.isFinite(jobsListTotal)) {
+    // Clamp to tab badge: older APIs returned open+stubs as total (~6061) while
+    // counts.open stayed URL-bearing (~3826). Match count must be ≤ Open badge.
+    return badge == null ? jobsListTotal : Math.min(jobsListTotal, badge);
   }
+  if (badge != null) return badge;
   return loaded;
 }
 

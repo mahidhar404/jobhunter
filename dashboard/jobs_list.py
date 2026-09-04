@@ -339,15 +339,22 @@ def jobs_list_counts(jobs: list) -> dict[str, int]:
 
 
 def jobs_for_queue(jobs: list, queue: str | None) -> list:
-    """Filter stamps for one sidebar tab. ``None`` / ``all`` keep the full list."""
+    """Filter stamps for one sidebar tab. ``None`` / ``all`` keep the full list.
+
+    Open matches the Open badge / ``counts.open``: exclude needs_url stubs so
+    paged ``total`` is the URL-bearing Open universe, not open+stubs.
+    """
     if not queue or queue == "all":
         return list(jobs)
     out: list = []
     for job in jobs:
         if not isinstance(job, dict):
             continue
-        if queue_bucket(job.get("status")) == queue:
-            out.append(job)
+        if queue_bucket(job.get("status")) != queue:
+            continue
+        if queue == "open" and _is_needs_url_stub(job):
+            continue
+        out.append(job)
     return out
 
 

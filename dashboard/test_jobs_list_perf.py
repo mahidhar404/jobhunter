@@ -677,6 +677,27 @@ def test_jobs_list_queue_pages_and_full_counts():
     assert ready["counts"]["ready"] == 1
 
 
+def test_jobs_list_open_total_excludes_needs_url_stubs():
+    """Open paged total must match counts.open (URL-bearing), not open+stubs."""
+    import jobs_list as jl
+
+    jobs = [
+        {"id": "o1", "status": "discovered", "apply_url": "https://example.com/a"},
+        {"id": "o2", "status": "discovered", "job_url": "https://example.com/b"},
+        {"id": "stub", "status": "discovered", "needs_url": True, "source": "recovered"},
+        {"id": "a1", "status": "applied"},
+    ]
+    data = {"revision": 1, "jobs": jobs}
+    slim = lambda j: {"id": j["id"], "status": j["status"]}
+    open_page = jl.jobs_list_response(
+        data, fill_hold=False, slim=slim, limit=80, offset=0, queue="open"
+    )
+    assert open_page["counts"]["open"] == 2
+    assert open_page["total"] == 2
+    assert [j["id"] for j in open_page["jobs"]] == ["o1", "o2"]
+    assert open_page["has_more"] is False
+
+
 def test_jobs_list_unpaged_returns_all_stamps():
     import jobs_list as jl
 

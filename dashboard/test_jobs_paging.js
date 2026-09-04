@@ -77,12 +77,21 @@ assert.strictEqual(
   matchCtx.filtersToggleLabel(1, matchCtx.listFilterMatchTotal(80)),
   "Filters · 1 · 450",
 );
+// Stale API: total includes needs_url stubs; counts.open is URL-bearing Open badge.
+matchCtx.jobsListTotal = 6061;
+matchCtx.jobsListCounts = { open: 3826, applied: 32 };
+assert.strictEqual(
+  matchCtx.listFilterMatchTotal(80),
+  3826,
+  "FILTERS match must clamp to Open badge when total still includes stubs",
+);
 matchCtx._queueHasMore = false;
 matchCtx._jobsPagesComplete = true;
 assert.strictEqual(matchCtx.listFilterMatchTotal(12), 12, "fully loaded queue uses client-side filtered count");
 matchCtx._queueHasMore = true;
 matchCtx._jobsPagesComplete = false;
 matchCtx.jobsListTotal = null;
+matchCtx.jobsListCounts = { open: 450, applied: 32 };
 assert.strictEqual(matchCtx.listFilterMatchTotal(80), 450, "paged fallback is store-wide counts[queue]");
 matchCtx.queue = "applied";
 assert.strictEqual(matchCtx.listFilterMatchTotal(80), 32);
