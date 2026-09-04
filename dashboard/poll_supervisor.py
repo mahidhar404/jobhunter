@@ -88,6 +88,42 @@ def _supervisor_poll_heartbeat() -> tuple[int | None, bool]:
     return (pid if pid > 0 else None), bool(alive)
 
 
+def _poll_really_alive() -> bool:
+    """True only when a real continuous_poll PID / fresh heartbeat exists.
+
+    Used by start/stop so we never claim "already running" from sticky pref,
+    owner env, or a stale pid file alone.
+    """
+    if _systemd_jobhunter_poll_pid() is not None:
+        return True
+    pid = _read_continuous_poll_pid()
+    if pid is not None and _pid_is_alive(pid):
+        return True
+    if _supervisor_owns_poll():
+        hb_pid, hb_alive = _supervisor_poll_heartbeat()
+        if hb_alive and hb_pid:
+            return True
+    return _find_orphan_continuous_poll_pid() is not None
+
+
+def _clear_stale_poll_runtime_files() -> None:
+    """Drop pid + role heartbeat when no live poll process remains."""
+    try:
+        CONTINUOUS_POLL_PID_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass
+    try:
+        from jobhunter import roles
+
+        hb_pid, hb_alive = _supervisor_poll_heartbeat()
+        if not hb_alive:
+            roles.clear_role("poll")
+        elif hb_pid and not _pid_is_alive(hb_pid):
+            roles.clear_role("poll")
+    except Exception:
+        pass
+
+
 def _find_orphan_continuous_poll_pid() -> int | None:
     """Locate a live continuous_poll.py when the supervised pid file is missing.
 
@@ -236,7 +272,8 @@ def continuous_poll_status(*, schedule_heal: bool = True) -> dict:
     if _supervisor_owns_poll():
         hb_pid, hb_alive = _supervisor_poll_heartbeat()
     file_alive = pid is not None and _pid_is_alive(pid)
-    process_alive = hb_alive or file_alive or systemd_pid is not None
+    # Honest process liveness (diagnostics) — independent of sticky pref.
+    process_alive = bool(hb_alive or file_alive or systemd_pid is not None)
     pause = _read_continuous_poll_discovery_pause()
     discovery_running = _discovery_running_blocks_poll()
     orch = _poll_orchestrator.read_orchestrator(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
@@ -252,21 +289,18 @@ def continuous_poll_status(*, schedule_heal: bool = True) -> dict:
     # Sticky OmniDex Off: process may still be winding down under supervisor —
     # never report running=true when the user has poll disabled (except catch-up
     # which is an explicit On path that re-enables the pref).
-    if not user_enabled:
-        # Ignore stale heartbeats / recycled PIDs while Off.
-        process_alive = False
-        hb_alive = False
-        file_alive = False
-        systemd_pid = None
     running = bool(catchup) if not user_enabled else (process_alive or catchup)
     live_pid = None
-    if running:
+    if process_alive:
         if hb_alive and hb_pid:
             live_pid = hb_pid
         elif systemd_pid is not None:
             live_pid = systemd_pid
         elif file_alive:
             live_pid = pid
+    # While sticky Off, do not advertise a pid as "the running poll".
+    if not user_enabled and not catchup:
+        live_pid = None
     health = _continuous_poll_health_snapshot()
     return {
         "running": running,
@@ -344,6 +378,13 @@ def _restore_continuous_poll_after_discovery() -> dict:
         _write_continuous_poll_discovery_pause(active=True, restore=True)
         return {"ok": True, "restored": False, "reason": "discovery still running"}
     body, code = _start_continuous_poll_supervised()
+    if code < 400:
+        return {
+            **body,
+            "ok": True,
+            "restored": True,
+            "already_running": bool(body.get("already_running")),
+        }
     if code == 409 and body.get("error") == "already running":
         return {**body, "ok": True, "restored": True, "already_running": True}
     if code >= 400:
@@ -1617,21 +1658,97 @@ def _start_continuous_poll_supervised() -> tuple[dict, int]:
                 "paused_for_discovery": True,
                 "error": "discovery is running — continuous poll stays off until Discover finishes",
             }, 409
-        status = continuous_poll_status(schedule_heal=False)
+
+        # Drop dead pid/heartbeat before deciding "already running".
+        _cleanup_continuous_poll_stale_files()
+        if not _poll_really_alive():
+            _clear_stale_poll_runtime_files()
+
         owner = _external_poll_owner()
-        systemd_pid = _systemd_jobhunter_poll_pid()
-        if owner:
+
+        # Idempotent success when a real poll PID / fresh heartbeat is alive.
+        # Never 409 "already running" from owner env alone (that was the OmniDex
+        # Off→On bug under JOBHUNTER_SUPERVISOR=1).
+        if _poll_really_alive():
+            _poll_orchestrator.mark_polling(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+            status = continuous_poll_status(schedule_heal=False)
+            return {
+                "ok": True,
+                "already_running": True,
+                "started": False,
+                "via": owner or "dashboard",
+                "state": "polling",
+                **status,
+            }, 200
+
+        if owner == "supervisor":
+            # Sticky pref is ON; supervisor's 1s loop spawns the poll child.
+            # Never bash-start — wait briefly for heartbeat/pid.
+            deadline = time.monotonic() + 6.0
+            while time.monotonic() < deadline:
+                if _poll_really_alive():
+                    _poll_orchestrator.mark_polling(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+                    status = continuous_poll_status(schedule_heal=False)
+                    return {
+                        "ok": True,
+                        "started": True,
+                        "via": "supervisor",
+                        "state": "polling",
+                        **status,
+                    }, 200
+                time.sleep(0.2)
+            # Pref enabled; supervisor will spawn on next reap even if we timed out.
+            _poll_orchestrator.mark_polling(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+            status = continuous_poll_status(schedule_heal=False)
+            return {
+                "ok": True,
+                "started": True,
+                "pending_supervisor": True,
+                "via": "supervisor",
+                "state": "polling",
+                **status,
+            }, 200
+
+        if owner == "systemd":
+            # Unit owns poll — ask systemd to start; never bash-start.
+            try:
+                subprocess.run(
+                    ["systemctl", "start", "jobhunter-poll.service"],
+                    timeout=10,
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except (OSError, subprocess.TimeoutExpired) as e:
+                status = continuous_poll_status(schedule_heal=False)
+                return {
+                    "ok": False,
+                    "error": f"systemd start failed: {e}",
+                    "via": "systemd",
+                    **status,
+                }, 500
+            deadline = time.monotonic() + 6.0
+            while time.monotonic() < deadline:
+                if _poll_really_alive():
+                    _poll_orchestrator.mark_polling(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+                    status = continuous_poll_status(schedule_heal=False)
+                    return {
+                        "ok": True,
+                        "started": True,
+                        "via": "systemd",
+                        "state": "polling",
+                        **status,
+                    }, 200
+                time.sleep(0.2)
+            status = continuous_poll_status(schedule_heal=False)
             return {
                 "ok": False,
-                "error": "already running",
-                "via": owner,
-                "pid": systemd_pid or status.get("pid"),
+                "error": "systemd jobhunter-poll did not become active",
+                "via": "systemd",
                 **status,
-            }, 409
-        # status["running"] is True during catchup label — only block on real pid
-        pid = _read_continuous_poll_pid()
-        if pid is not None and _pid_is_alive(pid):
-            return {"ok": False, "error": "already running", **status}, 409
+            }, 500
+
+        # Dashboard-owned bash supervised helper (non-supervisor hosts).
         if not CONTINUOUS_POLL_SUPERVISED_SH.is_file():
             return {"ok": False, "error": "supervised script missing"}, 500
         CONTINUOUS_POLL_LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -1710,10 +1827,7 @@ def _stop_continuous_poll_supervised(
                 # (supervisor would respawn mid-Discover). Pause file is enough.
                 pass
             if persist_user_off:
-                try:
-                    CONTINUOUS_POLL_PID_FILE.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                _clear_stale_poll_runtime_files()
             return {
                 "ok": True,
                 "user_poll_enabled": False if persist_user_off else True,
@@ -1736,6 +1850,7 @@ def _stop_continuous_poll_supervised(
             }, 200
         if pid is None or not _pid_is_alive(pid):
             _cleanup_continuous_poll_stale_files()
+            _clear_stale_poll_runtime_files()
             return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
         from jobhunter.platform.spawn import terminate_process_group
 

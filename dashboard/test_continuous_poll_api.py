@@ -160,14 +160,18 @@ def test_start_spawns_supervised_script() -> None:
         assert pid_file.read_text().strip() == str(pid)
 
 
-def test_start_already_running_returns_409() -> None:
+def test_start_already_running_is_idempotent_200() -> None:
     td, pid_file, _script, patches, _pause = _isolated_poll_paths()
     with td, ExitStack() as _ps:
         _enter_poll_patches(_ps, patches)
         pid_file.write_text(str(os.getpid()), encoding="utf-8")
         body, code = srv._start_continuous_poll_supervised()
-        assert code == 409
-        assert body["error"] == "already running"
+        assert code == 200, body
+        assert body.get("ok") is True
+        assert body.get("already_running") is True
+        assert body.get("error") != "already running"
+        assert body.get("user_poll_enabled") is True
+        assert body.get("running") is True
 
 
 def test_start_and_stop_supervised_loop() -> None:
@@ -192,13 +196,14 @@ def test_start_and_stop_supervised_loop() -> None:
         _enter_poll_patches(_ps, patches, mock.patch.object(srv, "_pid_is_alive", side_effect=fake_is_alive), mock.patch("jobhunter.platform.spawn.terminate_process_group", side_effect=fake_terminate))
         pid_file.write_text("424242", encoding="utf-8")
         body, code = srv._start_continuous_poll_supervised()
-        assert code == 409
-        assert body["error"] == "already running"
+        assert code == 200, body
+        assert body.get("already_running") is True
         pid_file.write_text("424242", encoding="utf-8")
         alive["v"] = True
         stop_body, stop_code = srv._stop_continuous_poll_supervised()
         assert stop_code == 200
         assert stop_body["running"] is False
+        assert stop_body.get("user_poll_enabled") is False
         assert not pid_file.exists()
 
 
@@ -209,6 +214,63 @@ def test_stop_when_not_running_is_ok() -> None:
         body, code = srv._stop_continuous_poll_supervised()
         assert code == 200
         assert body["running"] is False
+        assert body.get("user_poll_enabled") is False
+
+
+def test_start_from_stopped_enables_pref_and_runs() -> None:
+    """Toggle On from sticky Off: enable pref, spawn, running=true."""
+    with _isolated_poll_context() as (_td, pid_file, _script, _patches, _pause):
+        from jobhunter.poll_pref import read_poll_enabled, write_poll_enabled
+
+        write_poll_enabled(False)
+        assert read_poll_enabled() is False
+        status0 = srv.continuous_poll_status(schedule_heal=False)
+        assert status0["running"] is False
+        assert status0["user_poll_enabled"] is False
+
+        body, code = srv._start_continuous_poll_supervised()
+        assert code == 200, body
+        assert body.get("ok") is True
+        assert body.get("user_poll_enabled") is True
+        assert body.get("running") is True
+        assert body.get("error") != "already running"
+        assert read_poll_enabled() is True
+        assert pid_file.is_file()
+
+
+def test_off_from_running_disables_pref() -> None:
+    with _isolated_poll_context() as (_td, pid_file, _script, _patches, _pause):
+        from jobhunter.poll_pref import read_poll_enabled
+
+        start_body, start_code = srv._start_continuous_poll_supervised()
+        assert start_code == 200, start_body
+        assert read_poll_enabled() is True
+        stop_body, stop_code = srv._stop_continuous_poll_supervised()
+        assert stop_code == 200
+        assert stop_body.get("user_poll_enabled") is False
+        assert stop_body.get("running") is False
+        assert read_poll_enabled() is False
+        assert not pid_file.exists()
+
+
+def test_sticky_off_survives_status_heal_no_respawn() -> None:
+    """Recover/heal must not treat sticky Off as running or force-start."""
+    td, pid_file, _script, patches, _pause = _isolated_poll_paths()
+    with td, ExitStack() as _ps:
+        _enter_poll_patches(_ps, patches)
+        from jobhunter.poll_pref import read_poll_enabled, write_poll_enabled
+
+        write_poll_enabled(False)
+        pid_file.write_text("999999999", encoding="utf-8")  # stale
+        status = srv.continuous_poll_status(schedule_heal=False)
+        assert status["running"] is False
+        assert status["user_poll_enabled"] is False
+        assert read_poll_enabled() is False
+        assert not pid_file.exists()  # stale cleared
+        # Heal helpers must no-op while Off.
+        wedge = srv._heal_wedged_poll_if_needed(force=True)
+        assert wedge is None
+        assert read_poll_enabled() is False
 
 
 def test_discover_pauses_poll_and_blocks_start() -> None:
@@ -625,6 +687,8 @@ def test_ui_wires_continuous_poll_toggle() -> None:
     assert "request_count_total" in js
     assert "request_count_10m" in js
     assert "req " in js and "/10m" in js
+    assert "user_poll_enabled" in js
+    assert "already_running" in js
     assert "ios-switch" in html
     assert "continuous-poll-toggle" in js
     assert "dp-continuous-switch" in js
@@ -805,10 +869,13 @@ def test_supervisor_owns_poll_does_not_bash_start_or_sigterm() -> None:
                 with mock.patch("jobhunter.platform.spawn.terminate_pid") as term:
                     with mock.patch.object(srv.os, "kill") as kill:
                         body, code = srv._start_continuous_poll_supervised()
-                        assert code == 409, body
-                        assert body.get("error") == "already running"
+                        assert code == 200, body
+                        assert body.get("ok") is True
+                        assert body.get("already_running") is True
+                        assert body.get("error") != "already running"
                         assert body.get("via") == "supervisor"
-                        assert body.get("user_poll_enabled") is not False
+                        assert body.get("user_poll_enabled") is True
+                        assert body.get("running") is True
 
                         stop_body, stop_code = srv._stop_continuous_poll_supervised()
                         assert stop_code == 200
@@ -830,6 +897,107 @@ def test_supervisor_owns_poll_does_not_bash_start_or_sigterm() -> None:
                         assert status["paused_for_discovery"] is True
                         assert pause_file.is_file()
                         assert status.get("user_poll_enabled") is True
+    finally:
+        if prev is None:
+            os.environ.pop("JOBHUNTER_SUPERVISOR", None)
+        else:
+            os.environ["JOBHUNTER_SUPERVISOR"] = prev
+
+
+def test_supervisor_start_when_stopped_waits_for_heartbeat() -> None:
+    """Toggle On under supervisor with no live PID: enable pref, no bash, no 409."""
+    td, pid_file, _script, patches, _pause = _isolated_poll_paths()
+    prev = os.environ.get("JOBHUNTER_SUPERVISOR")
+    os.environ["JOBHUNTER_SUPERVISOR"] = "1"
+    try:
+        with td, ExitStack() as _ps:
+            _enter_poll_patches(
+                _ps,
+                patches,
+                mock.patch.object(srv, "_supervisor_poll_heartbeat", return_value=(None, False)),
+                mock.patch.object(srv, "_pid_is_alive", return_value=False),
+            )
+            from jobhunter.poll_pref import read_poll_enabled, write_poll_enabled
+
+            write_poll_enabled(False)
+            alive_calls = {"n": 0}
+
+            def really_alive() -> bool:
+                alive_calls["n"] += 1
+                # Simulate supervisor spawning after a couple of polls.
+                if alive_calls["n"] >= 3:
+                    pid_file.write_text("515151", encoding="utf-8")
+                    return True
+                return False
+
+            real_popen = srv.subprocess.Popen
+
+            def guarded_popen(args, *a, **kw):
+                if args and str(args[0]) == "/bin/bash":
+                    raise AssertionError(f"bash start must not run under supervisor: {args}")
+                return real_popen(args, *a, **kw)
+
+            with mock.patch.object(srv, "_poll_really_alive", side_effect=really_alive):
+                with mock.patch.object(srv.subprocess, "Popen", side_effect=guarded_popen):
+                    with mock.patch.object(srv.time, "sleep", return_value=None):
+                        with mock.patch.object(
+                            srv, "_supervisor_poll_heartbeat",
+                            side_effect=lambda: (
+                                (515151, True) if alive_calls["n"] >= 3 else (None, False)
+                            ),
+                        ):
+                            with mock.patch.object(
+                                srv, "_pid_is_alive",
+                                side_effect=lambda p: int(p) == 515151 and alive_calls["n"] >= 3,
+                            ):
+                                body, code = srv._start_continuous_poll_supervised()
+            assert code == 200, body
+            assert body.get("ok") is True
+            assert body.get("error") != "already running"
+            assert body.get("via") == "supervisor"
+            assert body.get("user_poll_enabled") is True
+            assert read_poll_enabled() is True
+            assert body.get("already_running") is not True
+    finally:
+        if prev is None:
+            os.environ.pop("JOBHUNTER_SUPERVISOR", None)
+        else:
+            os.environ["JOBHUNTER_SUPERVISOR"] = prev
+
+
+def test_supervisor_start_when_dead_never_claims_already_running() -> None:
+    """Owner=supervisor + dead process must not 409 'already running'."""
+    td, _pid, _script, patches, _pause = _isolated_poll_paths()
+    prev = os.environ.get("JOBHUNTER_SUPERVISOR")
+    os.environ["JOBHUNTER_SUPERVISOR"] = "1"
+    try:
+        with td, ExitStack() as _ps:
+            _enter_poll_patches(
+                _ps,
+                patches,
+                mock.patch.object(srv, "_supervisor_poll_heartbeat", return_value=(None, False)),
+                mock.patch.object(srv, "_pid_is_alive", return_value=False),
+                mock.patch.object(srv, "_poll_really_alive", return_value=False),
+            )
+            from jobhunter.poll_pref import write_poll_enabled
+
+            write_poll_enabled(False)
+            with mock.patch.object(srv.time, "sleep", return_value=None):
+                # Collapse the wait loop by making monotonic jump past deadline.
+                mono = {"t": 0.0}
+
+                def fake_mono() -> float:
+                    mono["t"] += 10.0
+                    return mono["t"]
+
+                with mock.patch.object(srv.time, "monotonic", side_effect=fake_mono):
+                    body, code = srv._start_continuous_poll_supervised()
+            assert code == 200, body
+            assert body.get("ok") is True
+            assert body.get("pending_supervisor") is True
+            assert body.get("user_poll_enabled") is True
+            assert body.get("error") != "already running"
+            assert "already running" not in str(body.get("error") or "")
     finally:
         if prev is None:
             os.environ.pop("JOBHUNTER_SUPERVISOR", None)
@@ -928,15 +1096,20 @@ if __name__ == "__main__":
     test_isolated_poll_context_stops_child_on_failure()
     test_continuous_poll_status_recovers_orphan_pid()
     test_start_spawns_supervised_script()
-    test_start_already_running_returns_409()
+    test_start_already_running_is_idempotent_200()
     test_start_and_stop_supervised_loop()
     test_stop_when_not_running_is_ok()
+    test_start_from_stopped_enables_pref_and_runs()
+    test_off_from_running_disables_pref()
+    test_sticky_off_survives_status_heal_no_respawn()
     test_discover_pauses_poll_and_blocks_start()
     test_discover_restore_turns_poll_back_on_when_was_on()
     test_discover_restore_leaves_poll_off_when_was_off()
     test_finish_discovery_restores_continuous_poll()
     test_discover_pause_idempotent_keeps_restore_true()
     test_supervisor_owns_poll_does_not_bash_start_or_sigterm()
+    test_supervisor_start_when_stopped_waits_for_heartbeat()
+    test_supervisor_start_when_dead_never_claims_already_running()
     test_user_poll_off_status_not_running_while_process_alive()
     test_supervisor_owns_poll_restore_does_not_bash_start()
     test_continuous_poll_status_uses_supervisor_heartbeat_when_pid_file_missing()

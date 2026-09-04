@@ -9081,7 +9081,9 @@ function updateDiscoveryChip() {
   if (mergeOn) {
     const catchup = !!(continuousPollState && continuousPollState.catchup);
     const pollOn = !!(continuousPollState && (
-      continuousPollState.running || continuousPollState.catchup
+      continuousPollState.user_poll_enabled === true
+      || continuousPollState.running
+      || continuousPollState.catchup
     ));
     const catchupDays = continuousPollState && continuousPollState.catchup_lookback_days != null
       ? Number(continuousPollState.catchup_lookback_days) : null;
@@ -9179,7 +9181,9 @@ function renderDiscoverPopover(disc) {
   const settingsWasOpen = !!runSlot.querySelector(".dp-settings-wrap.open");
   const pruneWasOpen = !!runSlot.querySelector(".dp-prune-wrap.open");
   const pollOn = !!(continuousPollState && (
-    continuousPollState.running || continuousPollState.catchup
+    continuousPollState.user_poll_enabled === true
+    || continuousPollState.running
+    || continuousPollState.catchup
   ));
   const pollCatchup = !!(continuousPollState && continuousPollState.catchup);
   const pollPaused = !!(continuousPollState && continuousPollState.paused_for_discovery)
@@ -10934,6 +10938,13 @@ function syncContinuousPollUI(running, hint, meta) {
     || !!(discoveryState && discoveryState.running && !running);
   const willRestore = !!(meta && meta.restore_after_discovery);
   const catchup = !!(meta && meta.catchup);
+  const userEnabled = meta && typeof meta.user_poll_enabled === "boolean"
+    ? !!meta.user_poll_enabled
+    : null;
+  // Sticky pref drives the toggle; running/catchup are live process signals.
+  const showOn = userEnabled != null
+    ? (userEnabled || catchup)
+    : (!!running || catchup);
   continuousPollState = {
     ...(continuousPollState || {}),
     ...(meta && typeof meta === "object" ? meta : {}),
@@ -10945,16 +10956,16 @@ function syncContinuousPollUI(running, hint, meta) {
   };
   const el = document.getElementById("continuous-poll-toggle");
   if (el) {
-    el.checked = !!running || catchup;
+    el.checked = showOn;
     el.disabled = paused && !catchup;
   }
   const label = document.getElementById("continuous-poll-label");
   if (label) {
     label.textContent = catchup
       ? "CATCHING UP"
-      : ((paused && !running) ? "PAUSED" : "POLL");
-    label.classList.toggle("poll-on", !!running || catchup);
-    label.classList.toggle("poll-off", !running && !catchup);
+      : ((paused && !running && !showOn) ? "PAUSED" : "POLL");
+    label.classList.toggle("poll-on", showOn);
+    label.classList.toggle("poll-off", !showOn);
   }
   const hintEl = document.getElementById("continuous-poll-hint");
   if (hintEl) {
@@ -10964,19 +10975,19 @@ function syncContinuousPollUI(running, hint, meta) {
       ? (willRestore
         ? "Paused while coverage catch-up runs — continuous poll will resume when it finishes."
         : "Paused while coverage catch-up runs — continuous poll stays off until it finishes.")
-      : (running
+      : (showOn
         ? "Coverage ON — lean continuous poll (catch-up on enable after downtime)."
         : "Off — turn ON for catch-up + lean continuous coverage.")));
     hintEl.textContent = `${base} Use the CONTINUOUS toggle on the toolbar.`;
   }
   const logWrap = document.getElementById("continuous-poll-log");
-  if (logWrap) logWrap.hidden = !(running || catchup);
+  if (logWrap) logWrap.hidden = !showOn;
   const strip = document.getElementById("continuous-poll-live-strip");
   if (strip) {
-    strip.hidden = !(running || catchup);
-    strip.classList.toggle("poll-on", !!running || catchup);
+    strip.hidden = !showOn;
+    strip.classList.toggle("poll-on", showOn);
   }
-  ensureContinuousPollActivityPolling(!!(running || catchup));
+  ensureContinuousPollActivityPolling(showOn);
   try { updateDiscoveryChip(); } catch (_) { /* ignore */ }
   try { pushCoverageHealthToPipeline(); } catch (_) { /* ignore */ }
 }
@@ -11310,11 +11321,12 @@ async function loadContinuousPoll() {
     }
     const paused = !!data.paused_for_discovery;
     const willRestore = !!data.restore_after_discovery;
+    const userOn = data.user_poll_enabled !== false;
     const hint = paused
       ? (willRestore
         ? "Paused while Discover runs — continuous poll will resume when Discover finishes."
         : "Paused while Discover runs — continuous poll stays off until Discover finishes.")
-      : (data.running
+      : ((data.running || userOn)
         ? "Background adaptive poll active (paused automatically during Discover)."
         : "Off by default — HOT ATS + aggregator delta polling.");
     syncContinuousPollUI(!!data.running, hint, data);
@@ -11333,18 +11345,23 @@ async function toggleContinuousPoll() {
         && !(continuousPollState && continuousPollState.catchup)
         && continuousPollState && continuousPollState.independent_discover_allowed !== false) {
       alert("Continuous poll stays off while Discover is running.");
-      if (el) el.checked = false;
       await loadContinuousPoll();
       return;
     }
     const path = wantOn ? "/api/continuous-poll/start" : "/api/continuous-poll/stop";
     const { ok, data, status } = await apiPost(path, {}, { alertOnError: false });
-    if (!ok) {
+    // Idempotent On while already live is success (never leave toast+Off mismatch).
+    const alreadyOk = wantOn && data && (
+      data.already_running === true
+      || data.error === "already running"
+    );
+    if (!ok && !alreadyOk) {
       alert(data.error || `Could not ${wantOn ? "start" : "stop"} continuous poll (${status})`);
     }
   } catch (e) {
     alert(String(e));
   }
+  // Always re-sync toggle from status (pref + live PID) — never leave optimistic drift.
   await loadContinuousPoll();
 }
 window.toggleContinuousPoll = toggleContinuousPoll;
