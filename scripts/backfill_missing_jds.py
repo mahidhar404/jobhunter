@@ -876,6 +876,14 @@ def fetch_jd_for_job_record(
             out["stamp_quality"] = "template"
         return out
     if not text or not is_upgrade(old, text):
+        if old.strip() and classify_jd_text(old) == "ok":
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "already_complete",
+                "message": "JD already looks complete.",
+                "chars": len(old),
+            }
         kind = classify_jd_text(text) if text else "fetch_failed"
         if kind == "ok":
             kind = "incomplete"

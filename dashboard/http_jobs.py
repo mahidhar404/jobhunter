@@ -999,25 +999,30 @@ def _handle_enrich(self, job_id, payload=None):
             pass
         elif not jd_out.get("ok"):
             reason = str(jd_out.get("reason") or "")
-            if jd_out.get("stamp_blocked") or reason in (
-                "blocked",
-                "challenge",
-                "captcha",
-                "jd_fetch_blocked",
-                "jd_fetch_challenge",
-            ):
-                with self._locked_job(job_id) as (_data, job):
-                    if job is not None:
-                        bfm.stamp_jd_fetch_blocked(job, reason)
-                        result["job"] = slim_job_for_list(job)
-                _invalidate_jobs_list_cache()
-            result["jd_method"] = jd_out.get("method") or reason or None
-            jd_err = jd_out.get("message") or reason or "fetch failed"
-            result["error"] = result["error"] or jd_err
-            if not result["resolved"]:
-                code = 404 if reason == "missing job id" else 400
-                self._send_json({**result, **jd_out}, code)
-                return
+            if reason == "no_upgrade":
+                # Stored JD is already as full as extract could get — do not
+                # fail Resolve & Fetch just because nothing fuller was found.
+                result["jd_method"] = jd_out.get("method") or "no_upgrade"
+            else:
+                if jd_out.get("stamp_blocked") or reason in (
+                    "blocked",
+                    "challenge",
+                    "captcha",
+                    "jd_fetch_blocked",
+                    "jd_fetch_challenge",
+                ):
+                    with self._locked_job(job_id) as (_data, job):
+                        if job is not None:
+                            bfm.stamp_jd_fetch_blocked(job, reason)
+                            result["job"] = slim_job_for_list(job)
+                    _invalidate_jobs_list_cache()
+                result["jd_method"] = jd_out.get("method") or reason or None
+                jd_err = jd_out.get("message") or reason or "fetch failed"
+                result["error"] = result["error"] or jd_err
+                if not result["resolved"]:
+                    code = 404 if reason == "missing job id" else 400
+                    self._send_json({**result, **jd_out}, code)
+                    return
         else:
             text = (jd_out.get("text") or "").strip()
             with self._locked_job(job_id) as (_data, job):

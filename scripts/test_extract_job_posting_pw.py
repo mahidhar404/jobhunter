@@ -206,6 +206,16 @@ def test_aggregator_landing_skips_appcast_click_tracking() -> None:
     assert dests == []
 
 
+def test_aggregator_landing_finds_sprockets_apply_href() -> None:
+    sprockets = (
+        "https://jobs.sprockets.ai/en-US/roseinternational/ap-in/"
+        "eyJfcmFpbHMiOnsibWVzc2FnZSI6Ik1lWWpnNak01In19"
+    )
+    html = f'<html><body><a href="{sprockets}">Apply for this job</a></body></html>'
+    dests = ejp.aggregator_landing_destinations(html, "https://www.adzuna.com/details/5870516267")
+    assert any("sprockets.ai" in d for d in dests)
+
+
 def test_jd_fetch_urls_rewrites_adzuna_land_to_details() -> None:
     land = (
         "https://www.adzuna.com/land/ad/5857140767"
@@ -334,6 +344,7 @@ if __name__ == "__main__":
     test_lever_skips_playwright_on_apply_url_after_api_and_html_miss()
     test_allow_playwright_false()
     test_aggregator_landing_destinations_parses_js_redirect()
+    test_aggregator_landing_finds_sprockets_apply_href()
     test_extract_unwraps_aggregator_to_ziprecruiter_http()
     test_extract_rejects_ibegin_spa_template_shell()
     test_extract_keeps_normal_jd_paragraph()

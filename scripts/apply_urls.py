@@ -96,6 +96,7 @@ ATS_HOST_HINTS = (
     "gem.com",
     "dover.io",
     "phenom.com",
+    "sprockets.ai",
     "greenhouse.com",
     "jobs.lever.co",
     "boards.greenhouse.io",
