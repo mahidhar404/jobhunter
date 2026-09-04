@@ -10992,6 +10992,12 @@ function pushContinuousPollToPipeline(activity) {
     coverage_health_title: h.title,
   };
   try {
+    // Coverage +N today (ET) — same definition as the Coverage chip.
+    if (typeof countOpenPulledToday === "function" && typeof jobs !== "undefined") {
+      payload.open_pulled_today = countOpenPulledToday(jobs);
+    }
+  } catch (_) { /* ignore */ }
+  try {
     if (typeof _discoveryPipelineHandle.ingestContinuousPoll === "function") {
       _discoveryPipelineHandle.ingestContinuousPoll(payload);
     } else if (typeof _discoveryPipelineHandle.setCoverageHealth === "function") {
@@ -11482,9 +11488,23 @@ function markDashboardPainted() {
   }
 }
 
+/** Tailscale / LAN OmniDex — closing a browser tab must not kill Windows :8787. */
+function isRemoteDashboardHost() {
+  try {
+    const h = String(window.location.hostname || "").toLowerCase();
+    if (!h) return false;
+    if (h === "127.0.0.1" || h === "localhost" || h === "::1") return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 function shouldRunUiLifecycle() {
   if (isGuestRole()) return false;
-  return !isEmbeddedDashboardView();
+  if (isEmbeddedDashboardView()) return false;
+  if (isRemoteDashboardHost()) return false;
+  return true;
 }
 
 const REFRESH_BTN_ICON_HTML = `

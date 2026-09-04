@@ -437,6 +437,331 @@ def _count_poll_requests(
     }
 
 
+def _poll_day_lane_for_source(source_id: str) -> str:
+    """Map poll source id → discovery graph lane (scout / feeds / ats)."""
+    sid = str(source_id or "").strip().lower()
+    if sid in ("indeed", "linkedin"):
+        return "scout"
+    ats = {
+        "greenhouse", "lever", "ashby", "recruitee", "personio",
+        "smartrecruiters", "workable", "rippling", "breezy", "bamboohr",
+        "teamtailor", "jazzhr", "pinpoint", "workday", "icims", "jobvite",
+    }
+    if sid in ats:
+        return "ats"
+    return "feeds"
+
+
+def _empty_pipeline_module_row() -> dict[str, int]:
+    return {"in": 0, "fwd": 0, "drop": 0, "waiting": 0, "completed": 0}
+
+
+def _poll_daily_log_path(day_iso: str, *, logs_dir: Path | None = None) -> Path:
+    """``logs/poll_daily_YYYY-MM-DD.json`` — one file per local calendar day."""
+    base = logs_dir
+    if base is None:
+        try:
+            base = Path(POLL_METRICS_FILE).parent
+        except Exception:
+            base = Path("logs")
+    return Path(base) / f"poll_daily_{day_iso}.json"
+
+
+# Throttle disk writes from frequent /activity polls (same day, unchanged).
+_last_poll_daily_write_fp: str | None = None
+_last_poll_daily_write_mono: float = 0.0
+_POLL_DAILY_WRITE_MIN_INTERVAL_S = 30.0
+
+
+def _source_day_bucket() -> dict[str, int]:
+    return {
+        "changed": 0,
+        "unchanged": 0,
+        "failed": 0,
+        "relevant_new": 0,
+        "boards": 0,
+    }
+
+
+def _aggregate_poll_day_totals(
+    metrics_rows: list[dict],
+    *,
+    now: datetime | None = None,
+    open_pulled_today: int | None = None,
+) -> dict:
+    """Midnight→midnight poll activity for the discovery graph (poll TZ).
+
+    Uses ``JOBHUNTER_POLL_TZ`` / America/New_York. Counts ``type=board``
+    checks and ``relevant_new`` merges from ``poll_metrics.jsonl`` for today's
+    local calendar date only — not the current idle Discover tick.
+
+    Canonical logged shape (also nested under the richer UI payload)::
+
+        {date, tz, sources: {sid: {changed, unchanged, failed, relevant_new}},
+         nodes: {merge: {in,fwd,...}, ...}}
+    """
+    try:
+        from poll_units import poll_tz
+        tz = poll_tz()
+        tz_name = getattr(tz, "key", None) or str(tz)
+    except Exception:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("America/New_York")
+        tz_name = "America/New_York"
+
+    now_dt = now or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    today = now_dt.astimezone(tz).date()
+    today_iso = today.isoformat()
+
+    sources: dict[str, dict[str, int]] = {}
+    boards_total = 0
+    boards_changed = 0
+    boards_unchanged = 0
+    boards_failed = 0
+    relevant_new = 0
+    ticks = 0
+    rows_today = 0
+
+    # Prefer newest→oldest so a truncated metrics window still covers "today"
+    # until we cross midnight, then stop (older days not needed).
+    for row in reversed(metrics_rows or []):
+        if not isinstance(row, dict):
+            continue
+        ts = _parse_poll_ts(row.get("ts"))
+        if ts is None:
+            continue
+        local_day = ts.astimezone(tz).date()
+        if local_day > today:
+            continue
+        if local_day < today:
+            break
+        rows_today += 1
+        rtype = row.get("type")
+        if rtype == "tick":
+            ticks += 1
+            continue
+        if rtype != "board":
+            continue
+        boards_total += 1
+        outcome = str(row.get("outcome") or "unknown")
+        src = _poll_source_from_unit(
+            row.get("unit_id"), row.get("platform") or row.get("source_id")
+        ) or "unknown"
+        src = str(src)
+        bucket = sources.setdefault(src, _source_day_bucket())
+        bucket["boards"] += 1
+        if outcome == "changed":
+            boards_changed += 1
+            bucket["changed"] += 1
+        elif outcome == "unchanged":
+            boards_unchanged += 1
+            bucket["unchanged"] += 1
+        elif outcome == "failed":
+            boards_failed += 1
+            bucket["failed"] += 1
+        try:
+            rn = int(row.get("relevant_new") or 0)
+        except (TypeError, ValueError):
+            rn = 0
+        if rn:
+            relevant_new += rn
+            bucket["relevant_new"] += rn
+
+    by_source = {sid: int(b["boards"]) for sid, b in sources.items()}
+    by_source_changed = {
+        sid: int(b["changed"]) for sid, b in sources.items() if b["changed"]
+    }
+
+    lane_boards = {"scout": 0, "feeds": 0, "ats": 0}
+    lane_by_source: dict[str, dict[str, int]] = {
+        "scout": {}, "feeds": {}, "ats": {},
+    }
+    for sid, n in by_source.items():
+        lane = _poll_day_lane_for_source(sid)
+        lane_boards[lane] = lane_boards.get(lane, 0) + int(n)
+        lane_by_source.setdefault(lane, {})[sid] = int(n)
+
+    pulled = 0
+    try:
+        if open_pulled_today is not None:
+            pulled = max(0, int(open_pulled_today))
+    except (TypeError, ValueError):
+        pulled = 0
+    # Prefer honest Open ingest count when metrics relevant_new is zero
+    # (common when merge attribution lagged) but boards still ran.
+    jobs_new = max(relevant_new, pulled)
+
+    def _row(inn: int, fwd: int | None = None, *, completed: int | None = None) -> dict:
+        out = _empty_pipeline_module_row()
+        inn_i = max(0, int(inn or 0))
+        fwd_i = inn_i if fwd is None else max(0, int(fwd))
+        out["in"] = inn_i
+        out["fwd"] = fwd_i
+        out["completed"] = inn_i if completed is None else max(0, int(completed))
+        return out
+
+    scout_n = lane_boards["scout"]
+    feeds_n = lane_boards["feeds"]
+    ats_n = lane_boards["ats"]
+    pre_n = scout_n + feeds_n
+    nodes = {
+        "tracker": _row(0),
+        "scout": _row(scout_n),
+        "feeds": _row(feeds_n),
+        "ats": _row(ats_n),
+        "pre_ats": _row(pre_n),
+        "ats_pool": _row(ats_n),
+        # Board checks in → jobs newly opened (when known) forwarded.
+        "merge": _row(boards_total, jobs_new, completed=jobs_new),
+        "dedup_jobs": _row(jobs_new),
+        "backfill_jd": _row(0),
+        "resolve": _row(0),
+        # Tag/prune/dropped stay 0 unless a separate event stream exists —
+        # do not invent from board checks.
+        "tag": _row(0),
+        "prune": _row(0),
+        # Open.completed left 0 so UI keeps store-wide Open queue size.
+        "open": _row(jobs_new, jobs_new, completed=0),
+        "dropped": _row(0),
+    }
+    for lane, lane_sources in lane_by_source.items():
+        if lane in nodes and lane_sources:
+            nodes[lane]["by_source"] = {
+                sid: {"in": n, "fwd": n, "drop": 0, "waiting": 0, "completed": n}
+                for sid, n in lane_sources.items()
+            }
+    if lane_by_source.get("scout") or lane_by_source.get("feeds"):
+        pre_bs: dict[str, dict] = {}
+        for sid, n in {
+            **lane_by_source.get("scout", {}),
+            **lane_by_source.get("feeds", {}),
+        }.items():
+            pre_bs[sid] = {"in": n, "fwd": n, "drop": 0, "waiting": 0, "completed": n}
+        nodes["pre_ats"]["by_source"] = pre_bs
+    if lane_by_source.get("ats"):
+        nodes["ats_pool"]["by_source"] = {
+            sid: {"in": n, "fwd": n, "drop": 0, "waiting": 0, "completed": n}
+            for sid, n in lane_by_source["ats"].items()
+        }
+
+    # Compact sources map for the on-disk schema (no listing bodies / PII).
+    sources_out = {
+        sid: {
+            "changed": int(b["changed"]),
+            "unchanged": int(b["unchanged"]),
+            "failed": int(b["failed"]),
+            "relevant_new": int(b["relevant_new"]),
+            "boards": int(b["boards"]),
+        }
+        for sid, b in sorted(sources.items())
+    }
+
+    return {
+        # Canonical logged fields (preferred shared schema).
+        "date": today_iso,
+        "tz": tz_name,
+        "sources": sources_out,
+        "nodes": nodes,
+        # UI / activity extras (same midnight window).
+        "day": today_iso,
+        "rows_today": rows_today,
+        "ticks": ticks,
+        "boards_total": boards_total,
+        "boards_changed": boards_changed,
+        "boards_unchanged": boards_unchanged,
+        "boards_failed": boards_failed,
+        "relevant_new": relevant_new,
+        "jobs_new": jobs_new,
+        "open_pulled_today": pulled,
+        "by_source": by_source,
+        "by_source_changed": by_source_changed,
+        "lane_boards": lane_boards,
+        "pipeline_counts": nodes,
+    }
+
+
+def _persist_poll_day_totals(
+    day_totals: dict,
+    *,
+    force: bool = False,
+    logs_dir: Path | None = None,
+) -> Path | None:
+    """Write ``logs/poll_daily_YYYY-MM-DD.json`` (atomic replace). Keep prior days.
+
+    Throttled so frequent /activity polls do not hammer disk; midnight rollover
+    always creates a new file via the date in the filename.
+    """
+    global _last_poll_daily_write_fp, _last_poll_daily_write_mono
+    if not isinstance(day_totals, dict):
+        return None
+    day_iso = str(day_totals.get("date") or day_totals.get("day") or "").strip()
+    if not day_iso:
+        return None
+    path = _poll_daily_log_path(day_iso, logs_dir=logs_dir)
+    sources = day_totals.get("sources") if isinstance(day_totals.get("sources"), dict) else {}
+    nodes = day_totals.get("nodes") or day_totals.get("pipeline_counts") or {}
+    if not isinstance(nodes, dict):
+        nodes = {}
+    # Fingerprint for throttle (counts only — no secrets).
+    fp = "|".join([
+        day_iso,
+        str(day_totals.get("boards_total") or 0),
+        str(day_totals.get("relevant_new") or 0),
+        str(day_totals.get("jobs_new") or 0),
+        str(day_totals.get("open_pulled_today") or 0),
+        str(len(sources)),
+        str(sum(int((s or {}).get("boards") or 0) for s in sources.values())),
+    ])
+    now_mono = time.monotonic()
+    if (
+        not force
+        and fp == _last_poll_daily_write_fp
+        and (now_mono - _last_poll_daily_write_mono) < _POLL_DAILY_WRITE_MIN_INTERVAL_S
+    ):
+        return path if path.is_file() else None
+
+    payload = {
+        "date": day_iso,
+        "tz": day_totals.get("tz") or "America/New_York",
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "sources": sources,
+        "nodes": {
+            nid: {
+                "in": int((nrow or {}).get("in") or 0),
+                "fwd": int((nrow or {}).get("fwd") or 0),
+                "drop": int((nrow or {}).get("drop") or 0),
+                "completed": int((nrow or {}).get("completed") or 0),
+            }
+            for nid, nrow in nodes.items()
+            if isinstance(nrow, dict)
+        },
+        "boards_total": int(day_totals.get("boards_total") or 0),
+        "boards_changed": int(day_totals.get("boards_changed") or 0),
+        "boards_unchanged": int(day_totals.get("boards_unchanged") or 0),
+        "boards_failed": int(day_totals.get("boards_failed") or 0),
+        "ticks": int(day_totals.get("ticks") or 0),
+        "relevant_new": int(day_totals.get("relevant_new") or 0),
+        "jobs_new": int(day_totals.get("jobs_new") or 0),
+        "open_pulled_today": int(day_totals.get("open_pulled_today") or 0),
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+        _last_poll_daily_write_fp = fp
+        _last_poll_daily_write_mono = now_mono
+        return path
+    except OSError as e:
+        print(f"warn: poll_daily log write failed: {e}")
+        return None
+
+
 def _format_poll_activity_line(row: dict) -> str | None:
     """Human-readable one-liner for the continuous-poll log window."""
     rtype = row.get("type")
@@ -533,6 +858,11 @@ def continuous_poll_activity(*, limit: int = 80) -> dict:
         metrics_scan_rows = []
 
     request_counts = _count_poll_requests(metrics_scan_rows or metrics_rows)
+    day_totals = _aggregate_poll_day_totals(metrics_scan_rows or metrics_rows)
+    try:
+        _persist_poll_day_totals(day_totals)
+    except Exception as e:
+        print(f"warn: poll_daily persist skipped: {e}")
 
     preferred: list[dict] = []
     request_summary: list[dict] = []
@@ -736,6 +1066,7 @@ def continuous_poll_activity(*, limit: int = 80) -> dict:
         "request_count_10m": request_counts["request_count_10m"],
         "request_count_by_source": request_counts["request_count_by_source"],
         "request_count_by_source_10m": request_counts["request_count_by_source_10m"],
+        "day_totals": day_totals,
         "poll_started_at": health.get("poll_started_at"),
         "unit_count": health.get("unit_count"),
         "source_count": health.get("source_count"),

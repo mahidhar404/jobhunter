@@ -395,6 +395,8 @@ def test_continuous_poll_activity_from_metrics_and_state() -> None:
         assert act["request_count_total"] >= 1
         assert "request_count_10m" in act
         assert isinstance(act["request_count_by_source"], dict)
+        assert "day_totals" in act
+        assert isinstance(act["day_totals"], dict)
 
 
 def test_continuous_poll_activity_empty_files() -> None:
@@ -414,6 +416,123 @@ def test_continuous_poll_activity_empty_files() -> None:
         assert act["request_count_10m"] == 0
         assert act["request_count_by_source"] == {}
         assert act["request_count_by_source_10m"] == {}
+        assert "day_totals" in act
+        assert act["day_totals"]["boards_total"] == 0
+
+
+def test_poll_day_totals_midnight_et_and_daily_log() -> None:
+    """Day totals use America/New_York midnight and persist poll_daily_YYYY-MM-DD.json."""
+    td = tempfile.TemporaryDirectory()
+    base = Path(td.name)
+    metrics = base / "poll_metrics.jsonl"
+    # 2026-09-04 00:30 ET = 04:30 UTC; prior evening is yesterday ET.
+    now = datetime(2026, 9, 4, 14, 0, 0, tzinfo=timezone.utc)
+    today_board = "2026-09-04T04:30:00+00:00"
+    today_later = "2026-09-04T13:00:00+00:00"
+    yesterday = "2026-09-04T03:59:00+00:00"  # still 2026-09-03 ET
+    lines = [
+        {
+            "type": "board",
+            "platform": "greenhouse",
+            "unit_id": "greenhouse:old",
+            "outcome": "changed",
+            "relevant_new": 9,
+            "ts": yesterday,
+        },
+        {
+            "type": "board",
+            "platform": "greenhouse",
+            "unit_id": "greenhouse:acme",
+            "outcome": "changed",
+            "relevant_new": 2,
+            "ts": today_board,
+        },
+        {
+            "type": "board",
+            "platform": "greenhouse",
+            "unit_id": "greenhouse:quiet",
+            "outcome": "unchanged",
+            "relevant_new": 0,
+            "ts": today_later,
+        },
+        {
+            "type": "board",
+            "platform": "ashby",
+            "unit_id": "ashby:x",
+            "outcome": "failed",
+            "relevant_new": 0,
+            "ts": today_later,
+        },
+        {
+            "type": "board",
+            "platform": "himalayas",
+            "source_id": "himalayas",
+            "outcome": "changed",
+            "relevant_new": 1,
+            "ts": today_later,
+        },
+        {
+            "type": "tick",
+            "units_scheduled": 2,
+            "units_completed": 2,
+            "ts": today_later,
+        },
+    ]
+    metrics.write_text(
+        "".join(json.dumps(r) + "\n" for r in lines),
+        encoding="utf-8",
+    )
+    # Reset write throttle so the first persist always lands.
+    srv._last_poll_daily_write_fp = None
+    srv._last_poll_daily_write_mono = 0.0
+    with td, \
+            mock.patch.object(srv, "POLL_METRICS_FILE", metrics), \
+            mock.patch.object(srv, "CONTINUOUS_POLL_STATE_FILE", base / "missing_state.json"), \
+            mock.patch.object(srv, "CONTINUOUS_POLL_PID_FILE", base / "missing.pid"), \
+            mock.patch.object(srv, "_find_orphan_continuous_poll_pid", return_value=None), \
+            mock.patch.object(srv, "_last_poll_daily_write_fp", None), \
+            mock.patch.object(srv, "_last_poll_daily_write_mono", 0.0):
+        rows = [json.loads(x) for x in metrics.read_text(encoding="utf-8").splitlines() if x.strip()]
+        totals = srv._aggregate_poll_day_totals(rows, now=now, open_pulled_today=5)
+        assert totals["date"] == "2026-09-04"
+        assert totals["tz"] == "America/New_York"
+        assert totals["boards_total"] == 4  # yesterday excluded
+        assert totals["boards_changed"] == 2
+        assert totals["boards_unchanged"] == 1
+        assert totals["boards_failed"] == 1
+        assert totals["relevant_new"] == 3  # 2+1; not yesterday's 9
+        assert totals["jobs_new"] == 5  # max(relevant_new, open_pulled_today)
+        assert totals["sources"]["greenhouse"]["changed"] == 1
+        assert totals["sources"]["greenhouse"]["unchanged"] == 1
+        assert totals["sources"]["greenhouse"]["relevant_new"] == 2
+        assert totals["sources"]["ashby"]["failed"] == 1
+        assert totals["lane_boards"]["ats"] == 3
+        assert totals["lane_boards"]["feeds"] == 1
+        assert totals["nodes"]["merge"]["in"] == 4
+        assert totals["nodes"]["merge"]["fwd"] == 5
+        assert totals["nodes"]["scout"]["in"] == 0
+        assert totals["nodes"]["tag"]["in"] == 0  # not invented
+
+        path = srv._persist_poll_day_totals(totals, force=True, logs_dir=base)
+        assert path is not None
+        assert path.name == "poll_daily_2026-09-04.json"
+        logged = json.loads(path.read_text(encoding="utf-8"))
+        assert logged["date"] == "2026-09-04"
+        assert logged["tz"] == "America/New_York"
+        assert "sources" in logged and "nodes" in logged
+        assert logged["sources"]["greenhouse"]["changed"] == 1
+        assert logged["nodes"]["merge"]["in"] == 4
+        # Prior-day file must not be deleted when writing today.
+        prior = base / "poll_daily_2026-09-03.json"
+        prior.write_text('{"date":"2026-09-03"}\n', encoding="utf-8")
+        srv._persist_poll_day_totals(totals, force=True, logs_dir=base)
+        assert prior.is_file()
+
+        act = srv.continuous_poll_activity(limit=20)
+        assert "day_totals" in act
+        # Activity uses wall-clock "now", so may not match frozen now — still a dict.
+        assert isinstance(act["day_totals"], dict)
+        assert "date" in act["day_totals"] or "day" in act["day_totals"]
 
 
 def test_continuous_poll_activity_request_counts() -> None:
@@ -776,6 +895,7 @@ if __name__ == "__main__":
     test_restore_defers_when_discovery_still_running()
     test_continuous_poll_activity_from_metrics_and_state()
     test_continuous_poll_activity_empty_files()
+    test_poll_day_totals_midnight_et_and_daily_log()
     test_continuous_poll_activity_request_counts()
     test_ui_wires_continuous_poll_toggle()
     test_poll_sources_api_roundtrip()

@@ -56,6 +56,8 @@ def test_live_particle_hooks_present() -> None:
     # WRITE mapping + sticky peaks.
     assert "peakSourceIn" in src
     assert "pipelineCounts" in src or "pipeline_counts" in src
+    assert "function applyPollDayTotals" in src
+    assert "day_totals" in src
     assert "spawnLiveFromRoute" in src
     assert "buildPathForSteps" in src
     assert "effectiveListings" in src

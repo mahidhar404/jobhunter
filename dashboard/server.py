@@ -1578,6 +1578,11 @@ _poll_wedge_heal_active = False
 _poll_wedge_heal_schedule_lock = threading.Lock()
 _poll_wedge_heal_thread: threading.Thread | None = None
 
+# Throttle logs/poll_daily_YYYY-MM-DD.json writes from /api/continuous-poll/activity.
+_last_poll_daily_write_fp: str | None = None
+_last_poll_daily_write_mono: float = 0.0
+_POLL_DAILY_WRITE_MIN_INTERVAL_S = 30.0
+
 
 def _find_cron_job() -> dict | None:
     """The daily discovery schedule, as a cron-job-shaped dict.

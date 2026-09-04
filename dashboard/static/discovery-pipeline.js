@@ -328,9 +328,9 @@
 
   const NODE_FLOW_HTML =
     `<div class="dp-node-flow">` +
-    `<span class="dp-st" data-st="in" title="Processed this run">in <b>0</b></span>` +
-    `<span class="dp-st" data-st="fwd" title="Forwarded to next stage">→ <b>0</b></span>` +
-    `<span class="dp-st" data-st="drop" title="Dropped at this stage">↓ <b>0</b></span>` +
+    `<span class="dp-st" data-st="in" title="Processed today (local midnight→midnight)">in <b>0</b></span>` +
+    `<span class="dp-st" data-st="fwd" title="Forwarded to next stage today">→ <b>0</b></span>` +
+    `<span class="dp-st" data-st="drop" title="Dropped at this stage today">↓ <b>0</b></span>` +
     `</div>` +
     `<div class="dp-node-detail" data-dp="detail">` +
     `<div class="dp-node-detail-body" data-dp="detail-body"></div></div>`;
@@ -870,6 +870,8 @@
   /**
    * Overlay continuous-poll activity onto Live architecture chips/lanes.
    * Does not wipe Discover metrics — only merges active poll sources.
+   * When Discover is idle, applies midnight→midnight ``day_totals`` so node
+   * big numbers / in→fwd reflect today's poll activity (not a zero tick).
    * @returns {{ changed: boolean, spawnIds: string[] }}
    */
   function applyContinuousPollActivity(state, activity) {
@@ -883,6 +885,28 @@
       activity.by_source && typeof activity.by_source === "object"
         ? activity.by_source
         : {};
+    const dayTotals =
+      activity.day_totals && typeof activity.day_totals === "object"
+        ? activity.day_totals
+        : null;
+    const openPulledToday =
+      activity.open_pulled_today != null
+        ? Number(activity.open_pulled_today)
+        : dayTotals && dayTotals.open_pulled_today != null
+          ? Number(dayTotals.open_pulled_today)
+          : null;
+    const dayFp = dayTotals
+      ? [
+          dayTotals.day || dayTotals.date || "",
+          dayTotals.boards_total || 0,
+          dayTotals.relevant_new || 0,
+          dayTotals.jobs_new || 0,
+          openPulledToday != null && !Number.isNaN(openPulledToday)
+            ? openPulledToday
+            : "",
+          JSON.stringify(dayTotals.by_source || dayTotals.sources || {}),
+        ].join("|")
+      : "";
     const fp = [
       running ? "1" : "0",
       activity.last_tick_at || "",
@@ -890,11 +914,13 @@
       activity.last_outcome || "",
       active.join(","),
       activity.coverage_health || "",
+      dayFp,
     ].join("|");
     const prevFp = state.continuousPollFingerprint;
     state.continuousPollRunning = running;
     state.continuousPollActiveSources = active;
     state.continuousPollBySource = bySource;
+    state.pollDayTotals = dayTotals;
     state.continuousPollFingerprint = fp;
     if (activity.coverage_health === "ok" || activity.coverage_health === "off" || activity.coverage_health === "issue") {
       state.coverageHealth = activity.coverage_health;
@@ -936,7 +962,159 @@
       // Clear poll-only highlights when stopped and Discover idle.
       state.activeNodeIds = [];
     }
+
+    // Idle Discover: show today's poll day totals on the graph (reset at midnight).
+    if (!state.liveRunning && dayTotals) {
+      applyPollDayTotals(state, dayTotals, {
+        openPulledToday:
+          openPulledToday != null && !Number.isNaN(openPulledToday)
+            ? openPulledToday
+            : null,
+      });
+    }
     return out;
+  }
+
+  /**
+   * Apply midnight→midnight poll day_totals onto nodeDisplay / presence / flow.
+   * Preserves store-wide Open queue size. Does not invent tag/prune/dropped.
+   */
+  function applyPollDayTotals(state, dayTotals, opts) {
+    opts = opts || {};
+    if (!state || !dayTotals || typeof dayTotals !== "object") return;
+
+    let bySource = {};
+    if (dayTotals.by_source && typeof dayTotals.by_source === "object") {
+      bySource = dayTotals.by_source;
+    } else if (dayTotals.sources && typeof dayTotals.sources === "object") {
+      for (const [sid, row] of Object.entries(dayTotals.sources)) {
+        bySource[sid] = Number((row && row.boards) || 0);
+      }
+    }
+    const sourceIn = emptyBySource();
+    const extraPresence = {};
+    for (const [id, raw] of Object.entries(bySource)) {
+      const n = Number(raw) || 0;
+      if (sourceIn[id] != null) sourceIn[id] = n;
+      else {
+        sourceIn[id] = n;
+        extraPresence[id] = n;
+      }
+    }
+    state.sourceIn = sourceIn;
+    if (!state.sourceStatus) state.sourceStatus = {};
+
+    const byNode = Object.fromEntries(NODES.map((n) => [n.id, emptyBySource()]));
+    for (const s of SOURCES) {
+      const n = sourceIn[s.id] || 0;
+      const entry = laneEntryNodes(s.lane);
+      byNode.tracker[s.id] = 0;
+      byNode[entry[0]][s.id] = n;
+      byNode[entry[1]][s.id] = n;
+    }
+    let scoutExtra = 0;
+    let feedsExtra = 0;
+    let atsExtra = 0;
+    for (const [id, n] of Object.entries(extraPresence)) {
+      const lane = laneForSourceId(id);
+      if (lane === "scout") scoutExtra += n;
+      else if (lane === "ats") atsExtra += n;
+      else feedsExtra += n;
+      const entry = laneEntryNodes(lane);
+      byNode[entry[0]][id] = n;
+      byNode[entry[1]][id] = n;
+    }
+
+    const laneBoards = dayTotals.lane_boards || {};
+    const scoutN =
+      laneBoards.scout != null
+        ? Number(laneBoards.scout) || 0
+        : sumBySource(byNode.scout) + scoutExtra;
+    const feedsN =
+      laneBoards.feeds != null
+        ? Number(laneBoards.feeds) || 0
+        : sumBySource(byNode.feeds) + feedsExtra;
+    const atsN =
+      laneBoards.ats != null
+        ? Number(laneBoards.ats) || 0
+        : sumBySource(byNode.ats) + atsExtra;
+    const boardsTotal = Number(dayTotals.boards_total) || scoutN + feedsN + atsN;
+    const relevantNew = Number(dayTotals.relevant_new) || 0;
+    const pulled =
+      opts.openPulledToday != null && !Number.isNaN(Number(opts.openPulledToday))
+        ? Math.max(0, Number(opts.openPulledToday))
+        : Number(dayTotals.open_pulled_today) || 0;
+    const jobsNew = Math.max(
+      Number(dayTotals.jobs_new) || 0,
+      relevantNew,
+      pulled
+    );
+
+    const display = Object.assign({}, state.nodeDisplay || {});
+    display.tracker = "opt";
+    display.scout = String(scoutN);
+    display.feeds = String(feedsN);
+    display.ats = String(atsN);
+    display.pre_ats = String(scoutN + feedsN);
+    display.ats_pool = String(atsN);
+    display.merge = String(boardsTotal);
+    display.dedup_jobs = String(jobsNew);
+    display.backfill_jd = "—";
+    display.resolve = "—";
+    // Honest zeros when no day event stream for finish stages.
+    if (display.tag == null || display.tag === "✓") display.tag = "0";
+    if (display.prune == null) display.prune = "0";
+    if (display.dropped == null) display.dropped = "0";
+    // Keep store-wide Open (do not replace with today's +N).
+    const openKeep =
+      state.openTotal != null && state.openTotal !== ""
+        ? Number(state.openTotal)
+        : Number(display.open) || 0;
+    display.open = String(Math.max(0, openKeep || 0));
+    state.openTotal = Math.max(0, openKeep || 0);
+
+    const pipeSrc =
+      (dayTotals.pipeline_counts && typeof dayTotals.pipeline_counts === "object"
+        ? dayTotals.pipeline_counts
+        : null) ||
+      (dayTotals.nodes && typeof dayTotals.nodes === "object"
+        ? dayTotals.nodes
+        : null);
+    if (pipeSrc) {
+      const pipeIn = JSON.parse(JSON.stringify(pipeSrc));
+      if (pipeIn.merge) {
+        pipeIn.merge.in = boardsTotal;
+        pipeIn.merge.fwd = jobsNew;
+        pipeIn.merge.completed = jobsNew;
+      }
+      if (pipeIn.dedup_jobs) {
+        pipeIn.dedup_jobs.in = jobsNew;
+        pipeIn.dedup_jobs.fwd = jobsNew;
+        pipeIn.dedup_jobs.completed = jobsNew;
+      }
+      if (pipeIn.open) {
+        pipeIn.open.in = jobsNew;
+        pipeIn.open.fwd = jobsNew;
+        pipeIn.open.completed = 0;
+      }
+      state.pipelineCounts = pipeIn;
+    }
+
+    for (const n of NODES) {
+      const presence = state.nodePresence[n.id] || emptyBySource();
+      const model = byNode[n.id] || emptyBySource();
+      for (const s of SOURCES) {
+        presence[s.id] = model[s.id] || 0;
+      }
+      for (const [id, nVal] of Object.entries(model)) {
+        if (SOURCE_BY_ID[id]) continue;
+        presence[id] = nVal || 0;
+      }
+      state.nodePresence[n.id] = presence;
+    }
+    state.byNode = byNode;
+    state.nodeDisplay = display;
+    state.nodeMetrics = buildNodeMetrics(state);
   }
 
   function shareSegments(row) {
@@ -3196,6 +3374,7 @@
     SCRAPE_LIKE_PHASES,
     applyLiveMetrics,
     applyContinuousPollActivity,
+    applyPollDayTotals,
     buildNodeMetrics,
     renderNodeMetrics,
     // Exported for unit tests / console debugging.
