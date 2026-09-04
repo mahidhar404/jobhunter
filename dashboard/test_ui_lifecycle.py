@@ -502,6 +502,8 @@ def test_app_js_cmd_q_shutdown_hooks() -> None:
     assert "_dashboardCmdQInFlight" in life
     assert 'e.key || "").toLowerCase() === "q"' in life
     assert "beaconUiShutdown" in life
+    assert "isRemoteDashboardHost" in life
+    assert "127.0.0.1" in life
     assert 'addEventListener("pagehide"' in life
     assert 'addEventListener("beforeunload"' in life
     assert 'addEventListener("unload"' in life

@@ -170,6 +170,12 @@ class Supervisor:
             self._stop_role("poll", reason="user pref off")
         elif proc is not None and proc.poll() is not None:
             self.children.pop("poll", None)
+        try:
+            from jobhunter import roles
+
+            roles.clear_role("poll")
+        except Exception:
+            pass
         if not self._poll_user_off_logged:
             print(
                 "jobhunter: poll not started (user pref off — OmniDex Off sticks)",

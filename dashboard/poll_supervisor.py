@@ -252,6 +252,12 @@ def continuous_poll_status(*, schedule_heal: bool = True) -> dict:
     # Sticky OmniDex Off: process may still be winding down under supervisor —
     # never report running=true when the user has poll disabled (except catch-up
     # which is an explicit On path that re-enables the pref).
+    if not user_enabled:
+        # Ignore stale heartbeats / recycled PIDs while Off.
+        process_alive = False
+        hb_alive = False
+        file_alive = False
+        systemd_pid = None
     running = bool(catchup) if not user_enabled else (process_alive or catchup)
     live_pid = None
     if running:

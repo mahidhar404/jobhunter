@@ -130,6 +130,9 @@ function Invoke-JobHunterStart {
     $env:PYTHONUTF8 = '1'
     $env:PYTHONIOENCODING = 'utf-8'
     Import-JobHunterRuntimeEnv
+    # Native Windows is the Tailscale server. OmniDex/phone are thin clients —
+    # last-tab pagehide / refresh must not POST /api/shutdown and kill :8787.
+    $env:JOB_HUNTER_UI_LIFECYCLE = '0'
     if (Test-BuildOurs) {
         Write-StartLog 'skip: :8787 already ours'
         exit 0
