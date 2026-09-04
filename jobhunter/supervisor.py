@@ -85,6 +85,8 @@ class Supervisor:
     def _env(self, role: str) -> dict[str, str]:
         env = os.environ.copy()
         env["JOBHUNTER_ROLE"] = role
+        # Dashboard must yield (not bash-start / SIGTERM) while this tree owns poll.
+        env["JOBHUNTER_SUPERVISOR"] = "1"
         env.setdefault("JOBS_STORE", "sqlite")
         env.setdefault("JOBHUNTER_DASHBOARD_HOST", "0.0.0.0")
         env.setdefault("JOBHUNTER_DASHBOARD_PORT", "8787")

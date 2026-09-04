@@ -16,6 +16,27 @@ def _read_continuous_poll_pid() -> int | None:
         return None
 
 
+def _supervisor_owns_poll() -> bool:
+    """True when ``python -m jobhunter start`` is parent of web+poll+worker.
+
+    Native Windows prod: supervisor always respawns ``continuous_poll.py``.
+    Dashboard must only yield (pause file / checkpoint mutex) — never
+    bash-start ``run_continuous_poll_supervised.sh`` and never SIGTERM the
+    supervisor's poll child. Rollback: that script stays on disk unused.
+    """
+    raw = (os.environ.get("JOBHUNTER_SUPERVISOR") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def _external_poll_owner() -> str | None:
+    """Who owns the poll process, if not the dashboard bash helper."""
+    if _supervisor_owns_poll():
+        return "supervisor"
+    if _systemd_jobhunter_poll_pid() is not None or _systemd_jobhunter_poll_enabled():
+        return "systemd"
+    return None
+
+
 def _systemd_jobhunter_poll_enabled() -> bool:
     """True when the WSL system unit is enabled (canonical poller)."""
     try:
@@ -262,10 +283,10 @@ def _restore_continuous_poll_after_discovery() -> dict:
         return {"ok": True, "restored": False, "reason": "discovery still running"}
     body, code = _start_continuous_poll_supervised()
     if code == 409 and body.get("error") == "already running":
-        return {"ok": True, "restored": True, "already_running": True, **body}
+        return {**body, "ok": True, "restored": True, "already_running": True}
     if code >= 400:
         print(f"warn: restore continuous poll after Discover failed: {body}")
-        return {"ok": False, "restored": False, "error": body.get("error"), **body}
+        return {**body, "ok": False, "restored": False, "error": body.get("error")}
     return {"ok": True, "restored": True, **body}
 
 
@@ -763,6 +784,17 @@ def _heal_wedged_poll_if_needed(*, force: bool = False) -> dict | None:
     if stale_s is None or stale_s < _POLL_WEDGE_STALE_S:
         return None
 
+    if _supervisor_owns_poll():
+        print(
+            f"coverage: wedged poll heal skipped (supervisor owns poll, "
+            f"state stale {int(stale_s)}s) — yield only"
+        )
+        return {
+            "ok": True,
+            "reason": "wedged_poll_yield_only",
+            "stale_s": int(stale_s),
+            "skipped_supervisor": True,
+        }
     print(f"coverage: wedged poll heal (state stale {int(stale_s)}s) — restarting")
     _poll_wedge_heal_active = True
     try:
@@ -1109,13 +1141,14 @@ def _start_continuous_poll_supervised() -> tuple[dict, int]:
                 "error": "discovery is running — continuous poll stays off until Discover finishes",
             }, 409
         status = continuous_poll_status(schedule_heal=False)
+        owner = _external_poll_owner()
         systemd_pid = _systemd_jobhunter_poll_pid()
-        if systemd_pid is not None or _systemd_jobhunter_poll_enabled():
+        if owner:
             return {
                 "ok": False,
                 "error": "already running",
-                "via": "systemd",
-                "pid": systemd_pid,
+                "via": owner,
+                "pid": systemd_pid or status.get("pid"),
                 **status,
             }, 409
         # status["running"] is True during catchup label — only block on real pid
@@ -1166,6 +1199,16 @@ def _stop_continuous_poll_supervised() -> tuple[dict, int]:
     with _continuous_poll_lock:
         systemd_pid = _systemd_jobhunter_poll_pid()
         pid = _read_continuous_poll_pid()
+        # Supervisor owns poll: yield only. Never SIGTERM the child (it respawns
+        # mid-Discover). Discover pause is the checkpoint/pause-file mutex.
+        if _supervisor_owns_poll():
+            return {
+                "ok": True,
+                "skipped_supervisor": True,
+                "yield_only": True,
+                "pid": pid,
+                **continuous_poll_status(schedule_heal=False),
+            }, 200
         # Never SIGTERM the system unit — Discover pause yields inside the poller.
         if pid is not None and systemd_pid is not None and pid == systemd_pid:
             try:

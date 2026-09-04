@@ -644,6 +644,92 @@ def test_restore_defers_when_discovery_still_running() -> None:
         assert not pid_file.exists()
 
 
+def test_supervisor_owns_poll_does_not_bash_start_or_sigterm() -> None:
+    """Native supervisor parent: dashboard yields; never bash-start or SIGTERM."""
+    td, pid_file, _script, patches, pause_file = _isolated_poll_paths()
+    prev = os.environ.get("JOBHUNTER_SUPERVISOR")
+    os.environ["JOBHUNTER_SUPERVISOR"] = "1"
+    try:
+        with td, ExitStack() as _ps:
+            _enter_poll_patches(
+                _ps,
+                patches,
+                mock.patch.object(srv, "_pid_is_alive", return_value=True),
+            )
+            pid_file.write_text("424242", encoding="utf-8")
+            real_popen = srv.subprocess.Popen
+
+            def guarded_popen(args, *a, **kw):
+                if args and str(args[0]) == "/bin/bash":
+                    raise AssertionError(f"bash start must not run under supervisor: {args}")
+                return real_popen(args, *a, **kw)
+
+            with mock.patch.object(srv.subprocess, "Popen", side_effect=guarded_popen):
+                with mock.patch.object(srv.os, "killpg") as killpg:
+                    with mock.patch.object(srv.os, "kill") as kill:
+                        body, code = srv._start_continuous_poll_supervised()
+                        assert code == 409, body
+                        assert body.get("error") == "already running"
+                        assert body.get("via") == "supervisor"
+
+                        stop_body, stop_code = srv._stop_continuous_poll_supervised()
+                        assert stop_code == 200
+                        assert stop_body.get("skipped_supervisor") is True
+                        assert stop_body.get("yield_only") is True
+                        killpg.assert_not_called()
+                        kill.assert_not_called()
+                        assert pid_file.is_file()
+                        assert pid_file.read_text(encoding="utf-8").strip() == "424242"
+
+                        pause = srv._pause_continuous_poll_for_discovery()
+                        assert pause["active"] is True
+                        assert pause["restore"] is True
+                        killpg.assert_not_called()
+                        status = srv.continuous_poll_status(schedule_heal=False)
+                        assert status["running"] is True
+                        assert status["paused_for_discovery"] is True
+                        assert pause_file.is_file()
+    finally:
+        if prev is None:
+            os.environ.pop("JOBHUNTER_SUPERVISOR", None)
+        else:
+            os.environ["JOBHUNTER_SUPERVISOR"] = prev
+
+
+def test_supervisor_owns_poll_restore_does_not_bash_start() -> None:
+    td, pid_file, _script, patches, pause_file = _isolated_poll_paths()
+    prev = os.environ.get("JOBHUNTER_SUPERVISOR")
+    os.environ["JOBHUNTER_SUPERVISOR"] = "1"
+    try:
+        with td, ExitStack() as _ps:
+            _enter_poll_patches(
+                _ps,
+                patches,
+                mock.patch.object(srv, "_pid_is_alive", return_value=True),
+            )
+            pid_file.write_text("424242", encoding="utf-8")
+            srv._write_continuous_poll_discovery_pause(active=True, restore=True)
+            real_popen = srv.subprocess.Popen
+
+            def guarded_popen(args, *a, **kw):
+                if args and str(args[0]) == "/bin/bash":
+                    raise AssertionError(f"bash start must not run under supervisor: {args}")
+                return real_popen(args, *a, **kw)
+
+            with mock.patch.object(srv.subprocess, "Popen", side_effect=guarded_popen):
+                result = srv._restore_continuous_poll_after_discovery()
+            assert result.get("ok") is True
+            assert result.get("restored") is True
+            assert result.get("already_running") is True or result.get("via") == "supervisor"
+            assert not pause_file.exists()
+            assert srv.continuous_poll_status(schedule_heal=False)["running"] is True
+    finally:
+        if prev is None:
+            os.environ.pop("JOBHUNTER_SUPERVISOR", None)
+        else:
+            os.environ["JOBHUNTER_SUPERVISOR"] = prev
+
+
 if __name__ == "__main__":
     test_continuous_poll_status_stopped_when_no_pid()
     test_continuous_poll_status_running_when_pid_alive()
@@ -659,6 +745,8 @@ if __name__ == "__main__":
     test_discover_restore_leaves_poll_off_when_was_off()
     test_finish_discovery_restores_continuous_poll()
     test_discover_pause_idempotent_keeps_restore_true()
+    test_supervisor_owns_poll_does_not_bash_start_or_sigterm()
+    test_supervisor_owns_poll_restore_does_not_bash_start()
     test_restore_when_not_paused_is_noop()
     test_restore_defers_when_discovery_still_running()
     test_continuous_poll_activity_from_metrics_and_state()

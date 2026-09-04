@@ -2,18 +2,20 @@
 #
 # Scheduled task JobHunterNativeStart should run the sibling .bat, which sets
 # PYTHONUTF8=1 / PYTHONIOENCODING=utf-8 then execs this script.
-# Task triggers: AtStartup (2m delay) + AtLogon + SessionUnlock/ConsoleConnect
-# + every 5 min. RestartCount 999. InteractiveToken cannot start at boot
-# before a desktop session; Fast Startup power-off also skips Boot/Logon.
+# Task triggers: AtStartup (2m delay) + AtLogon + SessionUnlock/ConsoleConnect.
+# RestartCount 999. InteractiveToken cannot start at boot before a desktop
+# session; Fast Startup power-off also skips Boot/Logon.
+# Periodic keepalive is JobHunterNativeRecover (S4U, every 10 min) — not a
+# 5-min NativeStart calendar repeat. See scripts/windows_jobhunter_recover.ps1.
 #
 # Trampoline: .venv-win\Scripts\python.exe is a venv launcher stub that stays
 # alive as parent of Python311\python.exe. That pair is ONE process tree —
 # never taskkill one "duplicate" python. Stop with `python -m jobhunter stop`
 # (taskkill /T on the supervisor), not by picking a stub vs interpreter.
 #
-# Singleton: no-op (exit 0) if :8787 is already ours, supervisor lock is held,
-# or `-m jobhunter start` is already running. Otherwise:
-#   C:\Users\yoges\job-hunter\.venv-win\Scripts\python.exe -m jobhunter start
+# Singleton: no-op (exit 0) only if GET /api/build returns JobHunter JSON.
+# If the supervisor lock is held (or start is running) but /api/build is down:
+#   python -m jobhunter stop, then start. Doctor FAILs on a stranger :8787.
 #
 # Do not re-enable JobHunterWSLWatchdog. Do not start WSL units.
 param(
@@ -75,27 +77,89 @@ function Test-StartAlreadyRunning {
     return ($procs.Count -gt 0)
 }
 
+function Import-JobHunterEnvFile([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue | ForEach-Object {
+        $line = $_.Trim()
+        if (-not $line -or $line.StartsWith('#')) { return }
+        if ($line.StartsWith('export ')) { $line = $line.Substring(7).Trim() }
+        $eq = $line.IndexOf('=')
+        if ($eq -lt 1) { return }
+        $key = $line.Substring(0, $eq).Trim()
+        $val = $line.Substring($eq + 1).Trim()
+        if (($val.StartsWith('"') -and $val.EndsWith('"')) -or ($val.StartsWith("'") -and $val.EndsWith("'"))) {
+            if ($val.Length -ge 2) { $val = $val.Substring(1, $val.Length - 2) }
+        }
+        # WSL leftovers confuse native start/fill (LinkedIn Chrome itself is untouched).
+        if ($val -match '/mnt/c/' -or $val -match '172\.17\.16\.1') { return }
+        if ($key -match '^[A-Za-z_][A-Za-z0-9_]*$') {
+            Set-Item -Path "Env:$key" -Value $val
+        }
+    }
+}
+
+function Import-FillWorkerTokenFile([string]$Path) {
+    if ($env:JOBHUNTER_FILL_WORKER_TOKEN) { return }
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $tok = (Get-Content -LiteralPath $Path -Raw -ErrorAction SilentlyContinue)
+    if ($null -eq $tok) { return }
+    $tok = $tok.Trim()
+    if ($tok) { $env:JOBHUNTER_FILL_WORKER_TOKEN = $tok }
+}
+
+function Import-JobHunterRuntimeEnv {
+    Import-JobHunterEnvFile (Join-Path $Repo 'logs\dashboard.env')
+    Import-JobHunterEnvFile (Join-Path $Repo 'logs\fill-worker.env')
+    Import-FillWorkerTokenFile (Join-Path $Repo 'logs\fill_worker_token')
+    if (-not $env:JOBHUNTER_FILL_WORKER_URL) {
+        $env:JOBHUNTER_FILL_WORKER_URL = 'http://100.88.62.64:8791'
+    }
+    if (-not $env:JOBHUNTER_FILL_WORKER_CALLBACK_HOST) {
+        $env:JOBHUNTER_FILL_WORKER_CALLBACK_HOST = '100.105.181.12'
+    }
+}
+
+function Invoke-JobHunterStopThenStartPrep {
+    if (-not (Test-Path -LiteralPath $Py)) { return }
+    Write-StartLog 'stop: /api/build not ours — python -m jobhunter stop then start'
+    & $Py -m jobhunter stop
+    Start-Sleep -Seconds 2
+}
+
 function Invoke-JobHunterStart {
     $env:PYTHONUTF8 = '1'
     $env:PYTHONIOENCODING = 'utf-8'
+    Import-JobHunterRuntimeEnv
     if (Test-BuildOurs) {
         Write-StartLog 'skip: :8787 already ours'
         exit 0
     }
-    if (Test-SupervisorLockHeld) {
-        Write-StartLog 'skip: supervisor lock held'
-        exit 0
-    }
     if (Test-StartAlreadyRunning) {
-        Write-StartLog 'skip: jobhunter start already running'
-        exit 0
+        $waited = $false
+        for ($i = 0; $i -lt 15; $i++) {
+            Start-Sleep -Seconds 1
+            if (Test-BuildOurs) {
+                Write-StartLog 'skip: :8787 became ours while start running'
+                exit 0
+            }
+            $waited = $true
+        }
+        if ($waited) {
+            Write-StartLog 'start running but /api/build still down after 15s'
+        }
+        Invoke-JobHunterStopThenStartPrep
+    } elseif (Test-SupervisorLockHeld) {
+        Invoke-JobHunterStopThenStartPrep
     }
     if (-not (Test-Path -LiteralPath $Py)) {
         Write-StartLog "error: missing $Py"
         exit 1
     }
     Set-Location -LiteralPath $Repo
-    Write-StartLog "exec: $Py -m jobhunter start (PYTHONUTF8=1 PYTHONIOENCODING=utf-8)"
+    $fillUrl = $env:JOBHUNTER_FILL_WORKER_URL
+    $fillHost = $env:JOBHUNTER_FILL_WORKER_CALLBACK_HOST
+    $fillTok = if ($env:JOBHUNTER_FILL_WORKER_TOKEN) { 'set' } else { 'MISSING' }
+    Write-StartLog "exec: $Py -m jobhunter start fill_url=$fillUrl callback_host=$fillHost token=$fillTok"
     & $Py -m jobhunter start
     $rc = $LASTEXITCODE
     if ($rc -eq 2) {
@@ -142,12 +206,9 @@ function Install-NativeStartTask {
     $startup.Delay = 'PT2M'
     # Fast Startup / Start-menu power-off does NOT fire Boot or Logon (kernel
     # hibernates; session is restored). SessionUnlock covers the lock screen
-    # after resume. 5-min repeat covers CTRL+C / 0xC000013A: Task Scheduler
-    # treats that as a *stop*, so RestartOnFailure never runs.
-    $repeat = New-ScheduledTaskTrigger -Once -At ((Get-Date).Date) `
-        -RepetitionInterval (New-TimeSpan -Minutes 5) `
-        -RepetitionDuration (New-TimeSpan -Days 3650)
-    $triggers = @($startup, $logon, $repeat)
+    # after resume. Periodic probe is JobHunterNativeRecover (10 min S4U),
+    # not a NativeStart calendar repeat (that re-fired while Running).
+    $triggers = @($startup, $logon)
     foreach ($state in @(8, 1)) {
         # 8 = SessionUnlock, 1 = ConsoleConnect
         try {
@@ -180,7 +241,7 @@ function Install-NativeStartTask {
     # Keep existing principal (InteractiveToken). S4U / RunWhetherUserLoggedOn
     # has failed on this box without storing a password — do not force it.
     # InteractiveToken + BootTrigger cannot start before a desktop session exists;
-    # Delay + Unlock + 5-min repeat close that gap without storing a password.
+    # Delay + Unlock close that gap. Recover (10 min) is the periodic probe.
     try {
         Set-ScheduledTask -TaskName 'JobHunterNativeStart' `
             -Action $action -Trigger $triggers -Settings $settings | Out-Null
@@ -189,7 +250,7 @@ function Install-NativeStartTask {
         # Retry without session-state triggers (UserId mapping can fail).
         try {
             Set-ScheduledTask -TaskName 'JobHunterNativeStart' `
-                -Action $action -Trigger @($startup, $logon, $repeat) `
+                -Action $action -Trigger @($startup, $logon) `
                 -Settings $settings | Out-Null
             Write-Host 'JobHunterNativeStart updated without session-state triggers'
         } catch {

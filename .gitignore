@@ -71,6 +71,7 @@ dashboard/discovery_last_run.json
 
 # OS / editor
 .DS_Store
+._*
 .idea/
 .vscode/
 

@@ -306,6 +306,16 @@ class SingletonLockTests(unittest.TestCase):
                 self.assertTrue(supervisor_mod.stop_supervisor())
                 term.assert_called_once_with(120276)
 
+    def test_supervisor_env_marks_children_for_dashboard_yield(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp) / "logs"
+            logs.mkdir()
+            with mock.patch.object(supervisor_mod, "logs_dir", return_value=logs):
+                sup = supervisor_mod.Supervisor(roles=("web",))
+                env = sup._env("web")
+                self.assertEqual(env.get("JOBHUNTER_SUPERVISOR"), "1")
+                self.assertEqual(env.get("JOBHUNTER_ROLE"), "web")
+
     def test_supervisor_pid_reads_sidecar_when_lock_unreadable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             logs = Path(tmp) / "logs"
@@ -507,6 +517,34 @@ class ServerImportHygieneTests(unittest.TestCase):
             header = src.split("def ", 1)[0]
             self.assertNotRegex(src, r"(?m)^import fcntl\s*$", msg=rel)
             self.assertNotIn("import fcntl", header, msg=rel)
+
+    def test_gitignore_ignores_appledouble(self) -> None:
+        src = (ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("._*", src)
+
+    def test_native_start_ps1_fill_env_and_recover_contracts(self) -> None:
+        start_src = (ROOT / "scripts" / "windows_jobhunter_start.ps1").read_text(
+            encoding="utf-8"
+        )
+        recover_src = (ROOT / "scripts" / "windows_jobhunter_recover.ps1").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Import-JobHunterRuntimeEnv", start_src)
+        self.assertIn("fill-worker.env", start_src)
+        self.assertIn("JOBHUNTER_FILL_WORKER_URL", start_src)
+        self.assertIn("http://100.88.62.64:8791", start_src)
+        self.assertIn("JOBHUNTER_FILL_WORKER_CALLBACK_HOST", start_src)
+        self.assertIn("100.105.181.12", start_src)
+        self.assertIn("fill_worker_token", start_src)
+        self.assertIn("stop then start", start_src)
+        self.assertIn("Test-BuildOurs", start_src)
+        self.assertNotIn("skip: supervisor lock held", start_src)
+        self.assertNotRegex(start_src, r"New-TimeSpan -Minutes 5")
+        self.assertIn("JobHunterNativeRecover", start_src)
+        self.assertIn("Test-BuildOurs", recover_src)
+        self.assertIn("-Minutes 10", recover_src)
+        self.assertNotIn("Test-PortOurs", recover_src)
+        self.assertIn("JobHunterWSLWatchdog", recover_src)
 
     def test_server_does_not_import_extract_at_module_header(self) -> None:
         header = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")

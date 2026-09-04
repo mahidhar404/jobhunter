@@ -10,11 +10,15 @@ Skills define _how_ tools work. This file is for _your_ specifics — the stuff 
 | **Fill client** | Mac · Tailscale `100.88.62.64` | `scripts/run_fill_worker_supervised.sh` on `:8791` (headed fast_fill only) |
 | **UI thin client** | Mac Desktop **OmniDex** · phone | Opens `https://spiderman.tail393012.ts.net` — does **not** start a Mac-local dashboard |
 
-**This host (Windows native):** Task Scheduler `JobHunterNativeStart` (AtStartup + AtLogon + SessionUnlock + every 5 min; RestartCount 999) → `scripts\windows_jobhunter_start.bat` (sets `PYTHONUTF8=1` + `PYTHONIOENCODING=utf-8`, no-ops if lock held / `:8787` already ours) → `.venv-win\Scripts\python.exe -m jobhunter start`.
+**This host (Windows native):** Task Scheduler `JobHunterNativeStart` (InteractiveToken; AtStartup + AtLogon + SessionUnlock — **no 5-min calendar repeat**) → `scripts\windows_jobhunter_start.bat` (loads `logs\dashboard.env` + `logs\fill-worker.env` + `logs\fill_worker_token`; skip only if `/api/build` is ours; if lock held and build is down: `python -m jobhunter stop` then start) → `.venv-win\Scripts\python.exe -m jobhunter start`.
+
+**After reboot while Yogesh is away:** Chrome Remote Desktop dies at the Windows password screen (do not store the login password / auto-unlock). SSH still works: `ssh -i ~/.ssh/jobhunter_win yoges@100.105.181.12` — OpenSSH Server + Tailscale are Automatic LocalSystem and come up without a desktop. OmniDex (`https://spiderman.tail393012.ts.net`) comes back via S4U task `JobHunterNativeRecover` (no stored password; runs the same bat at startup + **every 10 min** — the only periodic probe). If `:8787` is still down: text us, then from SSH `powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\yoges\job-hunter\scripts\windows_jobhunter_recover.ps1` or `schtasks /Run /TN JobHunterNativeRecover`. `schtasks /Run /TN JobHunterNativeStart` only works after an interactive login. Do not recreate or enable `JobHunterWSLWatchdog`. CRD unattended host (`chromoting` Automatic + `ProgramData\...\host.json`) stays installed; we cannot finish Google PIN UI over SSH. CRD may still fail at the lock / Winlogon screen.
+
+**Remote Desktop (password screen):** Settings are on (`fDenyTSConnections=0`, NLA `UserAuthentication=1`, `TermService` Automatic) with firewall rule `JobHunter RDP Tailscale only` — TCP **3389** inbound, **Private** profile only, local `100.105.181.12`, remote Tailscale CGNAT `100.64.0.0/10` (not Public, not `0.0.0.0`). This PC is **Windows Home** (`EditionID=Core`), so Microsoft **does not bind 3389** and Windows App / Microsoft Remote Desktop **cannot** type the password until the SKU is Pro (or higher). After a Pro upgrade, from Mac/iPhone: install **Windows App** (App Store; formerly Microsoft Remote Desktop) → connect to `100.105.181.12` (Tailscale must be on) as `spiderman\yoges` (or `yoges`) with the existing Windows password. Do not enable auto-logon / `DefaultPassword`. Do not store the Windows password in Task Scheduler.
 
 **Trampoline:** `.venv-win\Scripts\python.exe` is a venv stub that stays parent of `Python311\python.exe`. That pair is **one process tree** — never taskkill one as a leftover duplicate. Stop only with `python -m jobhunter stop`.
 
-**WSL systemd trio is DISABLED.** Do **not** start `jobhunter-dashboard` / `jobhunter-poll` / `jobhunter-worker`. Do **not** enable `JobHunterWSLWatchdog`. Do **not** run `python -m jobhunter start` on Mac while Windows owns `jobs.db`. `%USERPROFILE%\.wslconfig` `vmIdleTimeout` must be `60000` (or similar), never `-1`.
+**WSL is rollback only — never start it for prod.** Keep Ubuntu installed (and `data\jobs.db.bak-*`) for rollback, but do **not** `wsl` / start Ubuntu, do **not** start `jobhunter-dashboard` / `jobhunter-poll` / `jobhunter-worker`, do **not** run `python -m jobhunter start` inside WSL, and do **not** recreate `JobHunterWSLWatchdog` or `jobhunter_wsl_*.bat` keepalive loops. Prod tasks are `JobHunterNativeStart` + `JobHunterNativeRecover` only. Do **not** run `python -m jobhunter start` on Mac while Windows owns `jobs.db`. `%USERPROFILE%\.wslconfig` `vmIdleTimeout` is `60000` — never `-1` (that pins ~6GB idle). `wsl --manage Ubuntu --set-sparse` is VHD compaction, not autostart; skip it. Windows has no separate “don’t auto-start Ubuntu” knob; Windows Terminal default profile is PowerShell and has no `startOnUserLogin` — leave Terminal alone. If `vmmemWSL` is present while native `:8787` already returns 200, `wsl --shutdown` (do not uninstall the distro or WSL itself).
 
 `JOBS_STORE=sqlite` in prod. Leave `JOBS_JSON_EXPORT` unset (dual-write thrash). Intentional backup: `.venv-win\Scripts\python.exe scripts\jobs_db.py export`. Keep `data\jobs.db.bak-native-*`.
 
@@ -23,11 +27,11 @@ Skills define _how_ tools work. This file is for _your_ specifics — the stuff 
 **Clients:** `https://spiderman.tail393012.ts.net` (Tailscale Serve → Windows `:8787`). Verify: `curl -sf https://spiderman.tail393012.ts.net/api/build`.
 
 **Chrome (Windows):** `JobHunterLinkedInLogin` → ChromeLinkedInResolve **`:18801`** (still Windows Chrome). PartyRock = `ChromePartyRock` on demand. Regular Chrome is unrelated.
-Fill worker URL on Windows: `JOBHUNTER_FILL_WORKER_URL=http://100.88.62.64:8791`
+Fill worker URL on Windows: `JOBHUNTER_FILL_WORKER_URL=http://100.88.62.64:8791` (loaded by `windows_jobhunter_start.ps1` from `logs\fill-worker.env` / `logs\dashboard.env`; token from `logs\fill_worker_token` — never commit).
 Mac LaunchAgent: `scripts/com.jobhunter.fill-worker.plist`
 Device map: `ARCHITECTURE.md`. Debt: `TECH_DEBT.md`.
 
-**Rollback to WSL** (last resort — from cutover notes): stop `JobHunterNativeStart`, then enable WSL units + portproxy + watchdog:
+**Rollback to WSL** (last resort only — never for prod): stop `JobHunterNativeStart`, then enable WSL units + portproxy + watchdog:
 
 ```bash
 wsl -d Ubuntu -u yoges -- ~/job-hunter/scripts/install_wsl_systemd.sh
@@ -44,6 +48,7 @@ Then verify `https://spiderman.tail393012.ts.net/api/build`. Do not leave native
 | Function | Command | Host |
 |----------|---------|------|
 | **Prod start** | Task `JobHunterNativeStart` → `scripts\windows_jobhunter_start.bat` | Windows |
+| **Prod recover (no desktop)** | Task `JobHunterNativeRecover` (S4U) or `scripts\windows_jobhunter_recover.ps1` | Windows |
 | **Mac fill worker** | `./scripts/run_fill_worker_supervised.sh` or LaunchAgent `com.jobhunter.fill-worker.plist` | Mac |
 | **Critical tests** | `./scripts/run_critical_tests.sh` | Mac |
 | **Thorough tests** | `./scripts/run_thorough_tests.sh` | Mac |
@@ -51,7 +56,7 @@ Then verify `https://spiderman.tail393012.ts.net/api/build`. Do not leave native
 | **Rollback: portproxy** | `powershell -ExecutionPolicy Bypass -File scripts\windows_portproxy_dashboard.ps1` | Windows (elevated; rollback only) |
 | **Rollback: watchdog** | `powershell -ExecutionPolicy Bypass -File scripts\windows_install_wsl_keepalive_task.ps1` | Windows (elevated; rollback only) |
 
-**Not production:** WSL systemd trio, `JobHunterWSLWatchdog`, `run_dashboard_wsl.sh`, `run_dashboard_wsl_supervised.sh`, `run_continuous_poll_supervised.sh`, Mac `python -m jobhunter start`, `dashboard/launch_dashboard.sh`, `dashboard/run_dashboard_supervised.sh`. Do not reinstall `JobHunterWSLKeepAlive*` bat loops or `JobHunterWSLWatchdogBoot`.
+**Not production:** WSL systemd trio, `JobHunterWSLWatchdog` (deleted; do not recreate unless rolling back), `run_dashboard_wsl.sh`, `run_dashboard_wsl_supervised.sh`, `run_continuous_poll_supervised.sh`, Mac `python -m jobhunter start`, `dashboard/launch_dashboard.sh`, `dashboard/run_dashboard_supervised.sh`. Do not reinstall `JobHunterWSLKeepAlive*` bat loops or `JobHunterWSLWatchdogBoot`.
 
 ## Dashboard desktop app
 
@@ -1080,7 +1085,7 @@ Mac is **not** the PartyRock browser for this split architecture.
 
 **Production:** `JobHunterNativeStart` + `.venv-win` at `C:\Users\yoges\job-hunter` (see Production run).
 Auth files (once): `logs/dashboard_password`, `logs/dashboard_guest_password` (mode 600).
-Do **not** start the WSL systemd trio. Do **not** enable `JobHunterWSLWatchdog`.
+Do **not** start the WSL systemd trio. Do **not** recreate or enable `JobHunterWSLWatchdog`. Never start Ubuntu/WSL for prod.
 Never run `python -m jobhunter start` on Mac while Windows owns `jobs.db`.
 
 LAN clients (same Wi‑Fi): `http://10.0.0.110:8787/` → login (owner full access,
@@ -1095,10 +1100,10 @@ the Playwright step to Mac when these env vars are set **on the Windows
 dashboard process**:
 
 ```bash
-# Prefer Tailscale Mac IP (stable off-LAN). Do not leave a stale LAN IP here.
+# Prefer Tailscale Mac IP (stable off-LAN). Native start.ps1 loads these from
+# logs/fill-worker.env + logs/fill_worker_token (never commit the token).
 export JOBHUNTER_FILL_WORKER_URL=http://100.88.62.64:8791
 export JOBHUNTER_FILL_WORKER_TOKEN='shared-secret-with-mac'
-# Optional: Windows callback host if not loopback (usually 127.0.0.1 on native Windows)
 export JOBHUNTER_FILL_WORKER_CALLBACK_HOST=100.105.181.12
 ```
 
@@ -1157,7 +1162,7 @@ the public internet — use Tailscale.
 
 1. Install [Tailscale for Windows](https://tailscale.com/download/windows); sign in.
 2. Runtime is `C:\Users\yoges\job-hunter` + `.venv-win` + `JobHunterNativeStart`. Set password files (above).
-3. Do **not** start WSL systemd or enable `JobHunterWSLWatchdog`. (Rollback: units + portproxy + watchdog — see Production run.)
+3. Do **not** start Ubuntu/WSL or the systemd trio, and do **not** recreate `JobHunterWSLWatchdog`. (Rollback only: units + portproxy + watchdog — see Production run.)
 4. **Firewall:** allow inbound TCP **8787** on **Private** profile and/or
    Tailscale adapter — **not** exposed to the public internet.
 5. Note Windows tailnet IP: `tailscale ip -4` → e.g. `100.x.y.z`.
