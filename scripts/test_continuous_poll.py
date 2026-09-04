@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import queue
 import sys
 import tempfile
 import threading
@@ -824,6 +825,162 @@ class ParallelFamilyTests(unittest.TestCase):
         self.assertIn("merge", seen)
         for fam in cp.SOURCE_FAMILIES:
             self.assertIn(fam, seen)
+
+
+class EncodingPoisonHealTests(unittest.TestCase):
+    def test_load_state_heals_86400_feeds_not_vip_units(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "state.json"
+            path.write_text(json.dumps({
+                "version": 2,
+                "units": {
+                    "greenhouse:acme": {
+                        "interval_s": 1200,
+                        "ewma": {
+                            "relevant_new": 2.5,
+                            "empty_streak": 0,
+                            "error_rate": 0.1,
+                        },
+                    }
+                },
+                "sources": {
+                    "indeed": {
+                        "interval_s": 86400,
+                        "consecutive_failed": 6,
+                        "ewma": {"empty_streak": 8, "error_rate": 0.9},
+                    },
+                    "adzuna_us": {"interval_s": 86400, "consecutive_failed": 4},
+                    "remoteok": {"interval_s": 86400, "consecutive_failed": 2},
+                    "builtin": {"interval_s": 1800, "consecutive_failed": 0},
+                    "linkedin": {
+                        "interval_s": 86400,
+                        "consecutive_failed": 3,
+                    },
+                    "greenhouse": {"interval_s": 86400, "consecutive_failed": 5},
+                },
+            }), encoding="utf-8")
+            loaded = cp.load_state(path)
+            self.assertEqual(loaded["sources"]["indeed"]["interval_s"], 3 * 3600)
+            self.assertEqual(loaded["sources"]["indeed"]["consecutive_failed"], 0)
+            self.assertEqual(loaded["sources"]["indeed"]["ewma"]["empty_streak"], 0)
+            self.assertEqual(loaded["sources"]["adzuna_us"]["interval_s"], 45 * 60)
+            self.assertEqual(loaded["sources"]["remoteok"]["interval_s"], 4 * 3600)
+            self.assertEqual(loaded["sources"]["linkedin"]["interval_s"], 4 * 3600)
+            self.assertEqual(loaded["sources"]["builtin"]["interval_s"], 1800)
+            self.assertEqual(loaded["sources"]["greenhouse"]["interval_s"], 86400)
+            vip = loaded["units"]["greenhouse:acme"]
+            self.assertEqual(vip["interval_s"], 1200)
+            self.assertEqual(vip["ewma"]["relevant_new"], 2.5)
+            self.assertEqual(vip["ewma"]["error_rate"], 0.1)
+
+    def test_linkedin_unchanged_stretch_not_healed(self):
+        rec = {
+            "interval_s": 8 * 3600,
+            "consecutive_failed": 0,
+            "last_error": None,
+        }
+        self.assertFalse(cp.source_interval_is_poisoned("linkedin", rec))
+
+    def test_encoding_error_does_not_fail_stretch(self):
+        state = cp.default_state()
+        now = datetime(2026, 9, 4, 16, 0, tzinfo=timezone.utc)
+        cp.mark_checked(
+            state,
+            "remoteok",
+            ok=False,
+            error="charmap codec can't encode character",
+            now=now,
+            base_interval_s=4 * 3600,
+        )
+        rec = state["sources"]["remoteok"]
+        self.assertEqual(rec["interval_s"], 4 * 3600)
+        self.assertEqual(rec["consecutive_failed"], 0)
+        self.assertTrue(cp.is_encoding_poison_error(rec["last_error"]))
+
+
+class MergeQueueDropTests(unittest.TestCase):
+    def test_requeue_when_discover_writing_and_not_blocking(self):
+        q = queue.Queue()
+        with tempfile.TemporaryDirectory() as td:
+            listing = Path(td) / "x.json"
+            listing.write_text("[{}]", encoding="utf-8")
+            q.put({"listing": str(listing), "source_id": "remoteok"})
+            with mock.patch.object(cp, "discovery_blocks_poll", return_value="running"), \
+                 mock.patch.object(cp, "merge_listing") as merge:
+                n = cp.consume_merge_queue(q, block_on_discover=False)
+            self.assertEqual(n, 0)
+            merge.assert_not_called()
+            self.assertFalse(q.empty())
+            item = q.get_nowait()
+            self.assertEqual(item["listing"], str(listing))
+
+    def test_blocks_then_merges_without_drop(self):
+        q = queue.Queue()
+        calls = {"n": 0}
+
+        def blocks():
+            calls["n"] += 1
+            return "running" if calls["n"] < 2 else None
+
+        with tempfile.TemporaryDirectory() as td:
+            listing = Path(td) / "x.json"
+            listing.write_text("[{}]", encoding="utf-8")
+            q.put({"listing": str(listing), "source_id": "remoteok"})
+            with mock.patch.object(cp, "discovery_blocks_poll", side_effect=blocks), \
+                 mock.patch.object(
+                     cp, "merge_listing", return_value=(True, "ok", 1),
+                 ) as merge, \
+                 mock.patch.object(cp.time, "sleep"):
+                n = cp.consume_merge_queue(q, block_on_discover=True)
+            self.assertEqual(n, 1)
+            merge.assert_called_once()
+            self.assertTrue(q.empty())
+
+
+class FamilyTickMetricsTests(unittest.TestCase):
+    def test_family_tick_emits_type_tick(self):
+        emitted: list[dict] = []
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "state.json"
+            with mock.patch.object(cp, "discovery_blocks_poll", return_value=None), \
+                 mock.patch.object(cp, "_ensure_units"), \
+                 mock.patch.object(
+                     cp, "select_family_work",
+                     return_value={
+                         "family": "feeds",
+                         "ats_tasks": [],
+                         "deferred": 0,
+                         "sources": ["remoteok"],
+                     },
+                 ), \
+                 mock.patch.object(
+                     cp, "run_family_work",
+                     return_value=[{
+                         "source_id": "remoteok",
+                         "ok": True,
+                         "relevant_new": 2,
+                         "family": "feeds",
+                     }],
+                 ), \
+                 mock.patch.object(
+                     cp, "enabled_poll_sources", return_value=["remoteok"],
+                 ), \
+                 mock.patch.object(cp, "prepare_skip_urls", return_value=None), \
+                 mock.patch(
+                     "poll_log.emit_metrics",
+                     side_effect=lambda r, **_k: emitted.append(dict(r)),
+                 ):
+                results = cp.family_tick(
+                    "feeds", state_path=state_path, force_enabled=True,
+                )
+        self.assertTrue(results)
+        ticks = [r for r in emitted if r.get("type") == "tick"]
+        self.assertEqual(len(ticks), 1)
+        self.assertEqual(ticks[0]["family"], "feeds")
+        self.assertEqual(ticks[0]["relevant_new"], 2)
+        self.assertEqual(ticks[0]["ok"], 1)
+        self.assertEqual(ticks[0]["fail"], 0)
+        self.assertIn("tick_ms", ticks[0])
 
 
 if __name__ == "__main__":

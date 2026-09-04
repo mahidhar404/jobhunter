@@ -153,6 +153,30 @@ SOURCE_BUCKET: dict[str, str] = {
 # Always skipped — public APIs dead/gated (see discovery_sources.BROKEN_SOURCE_DETAIL).
 ALWAYS_SKIP_IDS = frozenset(BROKEN_SOURCE_IDS) | frozenset({"hirist", "cutshort"})
 
+# Encoding-era Windows write failures stretched these SOURCE intervals to 24h.
+# Heal source-level interval_s / fail-backoff only — never VIP unit EWMA.
+SOURCE_INTERVAL_HEAL_IDS = frozenset({
+    "indeed",
+    "remoteok",
+    "remotive",
+    "jobicy",
+    "rss_feeds",
+    "expresskaam",
+    "himalayas",
+    "adzuna_us",
+    "adzuna",
+})
+_ENCODING_POISON_MARKERS = (
+    "charmap",
+    "unicodeencode",
+    "unicodedecode",
+    "codec can't encode",
+    "codec can't decode",
+    "unexpected keyword argument 'encoding'",
+    'unexpected keyword argument "encoding"',
+    "write_listing_text",
+)
+
 DEFAULT_TICK_S = 60
 DEFAULT_STAGGER_S = 15  # pause between source runs when catching up
 POLL_LOOKBACK_DAYS_FLOOR = 1
@@ -236,6 +260,68 @@ def empty_source_state() -> dict[str, Any]:
     }
 
 
+def is_encoding_poison_error(error: str | None) -> bool:
+    """True when a scrape/write died on Windows encoding, not source health."""
+    blob = (error or "").lower()
+    if not blob:
+        return False
+    return any(m in blob for m in _ENCODING_POISON_MARKERS)
+
+
+def _stored_interval_s(rec: dict[str, Any]) -> int | None:
+    raw = rec.get("interval_s") if isinstance(rec, dict) else None
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def source_interval_is_poisoned(source_id: str, rec: dict[str, Any]) -> bool:
+    """Encoding-era 24h / failed-stretch SOURCE rows that should snap to default."""
+    default = DEFAULT_INTERVALS_S.get(source_id)
+    if default is None or not isinstance(rec, dict):
+        return False
+    stored = _stored_interval_s(rec)
+    failed = int(rec.get("consecutive_failed") or 0)
+    encoding = is_encoding_poison_error(rec.get("last_error"))
+    stretched = stored is not None and stored > int(default)
+    hit_cap = stored is not None and stored >= 24 * 3600
+    if source_id == "linkedin":
+        return bool(stretched and (failed > 0 or encoding or hit_cap))
+    if source_id not in SOURCE_INTERVAL_HEAL_IDS:
+        return False
+    return bool(hit_cap or stretched or failed > 0 or encoding)
+
+
+def heal_poisoned_source_intervals(state: dict[str, Any]) -> list[str]:
+    """Reset poisoned feed/scout SOURCE intervals to DEFAULT_INTERVALS_S.
+
+    Clears source-level fail/empty backoff so the next check cannot immediately
+    re-stretch to 86400s. Does **not** touch ``state['units']`` (VIP EWMA).
+    """
+    sources = state.get("sources")
+    if not isinstance(sources, dict):
+        return []
+    healed: list[str] = []
+    for sid, rec in list(sources.items()):
+        if not isinstance(sid, str) or not isinstance(rec, dict):
+            continue
+        if not source_interval_is_poisoned(sid, rec):
+            continue
+        default = int(DEFAULT_INTERVALS_S.get(sid, 4 * 3600))
+        rec["interval_s"] = default
+        rec["consecutive_failed"] = 0
+        rec["consecutive_unchanged"] = 0
+        ewma = rec.get("ewma")
+        if isinstance(ewma, dict):
+            ewma["error_rate"] = 0.0
+            ewma["empty_streak"] = 0
+        healed.append(sid)
+    return healed
+
+
 def default_state() -> dict[str, Any]:
     try:
         from poll_adaptive import empty_network_throttle
@@ -275,6 +361,7 @@ def _migrate_state(raw: dict[str, Any]) -> dict[str, Any]:
             row = empty_source_state()
             row.update({k: rec.get(k) for k in row if k in rec})
             out["sources"][sid] = row
+        heal_poisoned_source_intervals(out)
     units = raw.get("units")
     if isinstance(units, dict):
         out["units"] = dict(units)
@@ -457,6 +544,16 @@ def _mark_checked_unlocked(
         if base_interval_s is not None
         else DEFAULT_INTERVALS_S.get(source_id, 4 * 3600)
     )
+    if not ok and is_encoding_poison_error(error):
+        rec["consecutive_failed"] = 0
+        rec["consecutive_unchanged"] = 0
+        rec["interval_s"] = base_iv
+        print(
+            f"continuous_poll: {source_id} encoding/write glitch — "
+            f"interval kept at {base_iv}s (no fail-stretch)",
+            flush=True,
+        )
+        return rec
     try:
         from poll_units import update_source_after_check
         from poll_adaptive import severe_429_storm
@@ -1750,10 +1847,15 @@ def enqueue_merge_result(merge_q: queue.Queue | None, result: dict[str, Any]) ->
 def consume_merge_queue(
     merge_q: queue.Queue,
     *,
-    block_on_discover: bool = False,
+    block_on_discover: bool = True,
     stop: threading.Event | None = None,
 ) -> int:
-    """Single jobs.db writer. Does not fetch. Skips empty / unchanged."""
+    """Single jobs.db writer. Never drops a queued listing.
+
+    Waits while Discover owns the pipeline. If ``block_on_discover`` is False
+    (tests / one-shot drain that must not hang), re-queue the item and return
+    so the caller still holds it. Shutdown re-queues the in-flight item.
+    """
     merged = 0
     while True:
         if stop is not None and stop.is_set() and merge_q.empty():
@@ -1778,15 +1880,15 @@ def consume_merge_queue(
             status = discovery_blocks_poll()
             if not status:
                 break
+            print(
+                f"continuous_poll: merge paused ({status}) — "
+                f"{'re-queue' if not block_on_discover else 'waiting'} {listing}",
+                flush=True,
+            )
             if not block_on_discover:
-                print(
-                    f"continuous_poll: merge paused ({status}) — listing kept {listing}",
-                    flush=True,
-                )
-                break
+                merge_q.put(item)
+                return merged
             time.sleep(2.0)
-        if discovery_blocks_poll():
-            continue
         ok, detail, _n = merge_listing(Path(str(listing)))
         print(
             f"continuous_poll: merge writer {item.get('source_id')} "
@@ -1900,6 +2002,34 @@ def run_family_work(
     return results
 
 
+def _emit_family_tick_metrics(
+    family: str,
+    *,
+    tick_ms: int,
+    results: list[dict[str, Any]] | None = None,
+    error: str | None = None,
+) -> None:
+    """Per-family ``type=tick`` so 48h logs are measurable (family loops had none)."""
+    try:
+        from poll_log import emit_metrics
+        rows = [r for r in (results or []) if isinstance(r, dict)]
+        ok_n = sum(1 for r in rows if r.get("ok"))
+        fail_n = sum(1 for r in rows if not r.get("ok"))
+        if error:
+            fail_n = max(fail_n, 1)
+        relevant = sum(int(r.get("relevant_new") or 0) for r in rows)
+        emit_metrics({
+            "type": "tick",
+            "family": family,
+            "tick_ms": int(tick_ms),
+            "relevant_new": relevant,
+            "ok": ok_n,
+            "fail": fail_n,
+        })
+    except Exception:
+        pass
+
+
 def family_tick(
     family: str,
     *,
@@ -1931,16 +2061,14 @@ def family_tick(
             vip_only=vip_only,
         )
         scratch = _scratch_from_state(state)
-        if family == "ats":
-            scratch_work = dict(work)
-        else:
-            scratch_work = dict(work)
+        scratch_work = dict(work)
 
     if family == "ats" and not work.get("ats_tasks"):
         return []
     if family != "ats" and not work.get("sources"):
         return []
 
+    t0 = time.monotonic()
     results = run_family_work(
         family,
         scratch_work,
@@ -1954,6 +2082,12 @@ def family_tick(
     )
     with state_lock(state_path) as state:
         _apply_scratch_state(state, scratch)
+    if not dry_run:
+        _emit_family_tick_metrics(
+            family,
+            tick_ms=int((time.monotonic() - t0) * 1000),
+            results=results,
+        )
     return results
 
 
@@ -1988,6 +2122,13 @@ def family_loop(
                 )
         except Exception as exc:
             print(f"continuous_poll: {family} tick error: {exc}", flush=True)
+            if not dry_run:
+                _emit_family_tick_metrics(
+                    family,
+                    tick_ms=int((time.monotonic() - t0) * 1000),
+                    results=[],
+                    error=str(exc),
+                )
         elapsed = time.monotonic() - t0
         stop.wait(max(5.0, wake - elapsed) if elapsed < wake else 5.0)
 
@@ -2135,7 +2276,7 @@ def poll_once(
                 skip_urls=skip,
                 now=now,
                 merge=False,
-                merge_q=merge_q if merge_now else None,
+                merge_q=merge_q if not dry_run else None,
                 max_sources=cap,
             )
 
@@ -2147,9 +2288,6 @@ def poll_once(
         else:
             for fam in SOURCE_FAMILIES:
                 results.extend(_run_fam(fam))
-
-        if merge_now and not dry_run:
-            consume_merge_queue(merge_q, block_on_discover=False)
 
         tick_ms = int((time.monotonic() - tick_start) * 1000)
         if not dry_run:
@@ -2168,6 +2306,9 @@ def poll_once(
                 http_503=errs["http_503"],
                 connect_errors=errs["connect"],
             )
+
+    if not dry_run:
+        consume_merge_queue(merge_q, block_on_discover=True)
 
     tick_ms = int((time.monotonic() - tick_start) * 1000)
     relevant_new_total = sum(int(r.get("relevant_new") or 0) for r in results)
@@ -2222,6 +2363,15 @@ def run_loop(
         f"state={state_path or STATE_FILE}",
         flush=True,
     )
+    if not dry_run:
+        with state_lock(state_path) as state:
+            healed = heal_poisoned_source_intervals(state)
+            if healed:
+                print(
+                    "continuous_poll: healed source intervals "
+                    + ",".join(healed),
+                    flush=True,
+                )
     if once or dry_run or not parallel:
         while True:
             try:
@@ -2297,37 +2447,46 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.status:
-        state = load_state(args.state)
-        enabled = enabled_poll_sources()
-        due = due_sources(state, enabled=enabled)
-        print(f"enabled={len(enabled)} due={len(due)}")
-        print(f"JOBHUNTER_CONTINUOUS_POLL={int(continuous_poll_enabled())}")
-        print(f"scout={int(continuous_poll_scout_enabled())} india={int(load_discover_india())}")
-        try:
-            from poll_units import (
-                NIGHT_INTERVAL_MULTIPLIER,
-                NIGHT_QUIET_END_HOUR,
-                NIGHT_QUIET_START_HOUR,
-                in_night_quiet_hours,
-                night_interval_multiplier,
-                poll_tz,
-            )
-            quiet = in_night_quiet_hours()
-            print(
-                f"night_quiet={int(quiet)} tz={poll_tz().key} "
-                f"window={NIGHT_QUIET_START_HOUR:02d}:00-{NIGHT_QUIET_END_HOUR:02d}:00 "
-                f"mult={night_interval_multiplier():.2f}"
-            )
-            if not quiet:
-                print(f"  (day rates active; night mult={NIGHT_INTERVAL_MULTIPLIER})")
-        except Exception as exc:
-            print(f"night_quiet=? ({exc})")
-        for sid in enabled:
-            rec = (state.get("sources") or {}).get(sid) or {}
-            last = rec.get("last_checked_at") or "never"
-            iv = DEFAULT_INTERVALS_S.get(sid, 0) // 60
-            flag = "DUE" if sid in due else "ok"
-            print(f"  [{flag}] {sid:18} every {iv:4}m  last={last}  bucket={SOURCE_BUCKET.get(sid)}")
+        with state_lock(args.state) as state:
+            healed = heal_poisoned_source_intervals(state)
+            if healed:
+                print(f"healed_source_intervals={','.join(healed)}")
+            enabled = enabled_poll_sources()
+            due = due_sources(state, enabled=enabled)
+            print(f"enabled={len(enabled)} due={len(due)}")
+            print(f"JOBHUNTER_CONTINUOUS_POLL={int(continuous_poll_enabled())}")
+            print(f"scout={int(continuous_poll_scout_enabled())} india={int(load_discover_india())}")
+            try:
+                from poll_units import (
+                    NIGHT_INTERVAL_MULTIPLIER,
+                    NIGHT_QUIET_END_HOUR,
+                    NIGHT_QUIET_START_HOUR,
+                    in_night_quiet_hours,
+                    night_interval_multiplier,
+                    poll_tz,
+                )
+                quiet = in_night_quiet_hours()
+                print(
+                    f"night_quiet={int(quiet)} tz={poll_tz().key} "
+                    f"window={NIGHT_QUIET_START_HOUR:02d}:00-{NIGHT_QUIET_END_HOUR:02d}:00 "
+                    f"mult={night_interval_multiplier():.2f}"
+                )
+                if not quiet:
+                    print(f"  (day rates active; night mult={NIGHT_INTERVAL_MULTIPLIER})")
+            except Exception as exc:
+                print(f"night_quiet=? ({exc})")
+            for sid in enabled:
+                rec = (state.get("sources") or {}).get(sid) or {}
+                last = rec.get("last_checked_at") or "never"
+                stored = _stored_interval_s(rec)
+                default_s = int(DEFAULT_INTERVALS_S.get(sid, 0))
+                interval_s = stored if stored is not None else default_s
+                flag = "DUE" if sid in due else "ok"
+                print(
+                    f"  [{flag}] {sid:18} every {interval_s // 60:4}m  "
+                    f"last={last}  bucket={SOURCE_BUCKET.get(sid)}  "
+                    f"interval_s={interval_s} failed={int(rec.get('consecutive_failed') or 0)}"
+                )
         # ATS units: source-level last= is stamped on batch; also summarize
         # never-checked unit rows so operators see drain progress.
         try:
