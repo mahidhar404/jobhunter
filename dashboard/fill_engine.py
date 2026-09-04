@@ -2903,7 +2903,8 @@ def _run_tailor_then_fill_body(
                 detail = (
                     f"PartyRock generate-resume failed (exit {tailor_exit}). "
                     f"See {Path(tailor_log).name}. Use Retry or open "
-                    "./open_partyrock.sh then Retry."
+                    "scripts\\open_partyrock_windows.ps1 "
+                    "(schtasks /IT interactive Chrome) then Retry."
                 )
                 append_fill_activity(job_id, event="error", detail=detail)
                 if not _job_fill_aborted(job_id):

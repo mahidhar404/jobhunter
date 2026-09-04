@@ -408,6 +408,99 @@ def _clear_stale_singleton(profile: Path) -> None:
             pass
 
 
+PARTYROCK_SCHTASK_NAME = "JobHunterPartyRockChrome"
+
+
+def open_partyrock_windows_ps1() -> Path:
+    """Path to the Windows interactive PartyRock launcher."""
+    here = Path(__file__).resolve().parent / "open_partyrock_windows.ps1"
+    if here.is_file():
+        return here
+    return Path(r"C:\Users\yoges\job-hunter\scripts\open_partyrock_windows.ps1")
+
+
+def _powershell_exe() -> str:
+    if sys.platform == "win32":
+        return "powershell.exe"
+    # WSL / interop — PartyRock Chrome lives on the Windows host.
+    return shutil.which("powershell.exe") or "powershell.exe"
+
+
+def launch_partyrock_interactive_windows(
+    *,
+    url: str | None = None,
+    wait_s: float = 45.0,
+) -> dict:
+    """Launch PartyRock Chrome on the interactive desktop via schtasks /IT.
+
+    OmniDex worker/web often run in Session 0 (Recover S4U). Direct
+    ``subprocess.Popen(chrome.exe)`` from Session 0 is invisible on AnyDesk
+    even when CDP :18800 answers. ``open_partyrock_windows.ps1`` uses the
+    LinkedIn pattern: space-free ``.bat`` as ``/TR`` + ``/IT``.
+    """
+    ps1 = open_partyrock_windows_ps1()
+    result: dict = {
+        "ok": False,
+        "via": "schtasks_it",
+        "ps1": str(ps1),
+        "cdp_port": OPENCLAW_CDP_PORT,
+        "started": False,
+        "error": None,
+    }
+    if not ps1.is_file():
+        result["error"] = f"missing open_partyrock_windows.ps1: {ps1}"
+        return result
+    # On WSL, PowerShell needs a Windows path for -File.
+    ps1_arg = str(ps1)
+    if is_wsl():
+        try:
+            ps1_arg = (
+                subprocess.check_output(["wslpath", "-w", str(ps1)], text=True).strip()
+                or ps1_arg
+            )
+        except (OSError, subprocess.CalledProcessError):
+            ps1_arg = r"C:\Users\yoges\job-hunter\scripts\open_partyrock_windows.ps1"
+    cmd = [
+        _powershell_exe(),
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        ps1_arg,
+    ]
+    if url:
+        cmd.extend(["-Url", url])
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=max(60.0, wait_s + 30.0),
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        result["error"] = f"open_partyrock_windows.ps1 failed: {e}"[:300]
+        return result
+    out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    result["stdout_tail"] = out[-800:] if out else ""
+    result["returncode"] = proc.returncode
+    # Wait for CDP even if PS1 already slept — Session 0 kill+relaunch can lag.
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if cdp_port_open(OPENCLAW_CDP_PORT):
+            result["started"] = True
+            result["ok"] = proc.returncode == 0 or "CDP_OK" in out
+            if not result["ok"] and cdp_port_open(OPENCLAW_CDP_PORT):
+                # CDP up after Session 0 kill is success even if PS1 warned.
+                result["ok"] = True
+            return result
+        time.sleep(0.35)
+    result["error"] = (
+        f"CDP :{OPENCLAW_CDP_PORT} did not come up after schtasks /IT launch "
+        f"(rc={proc.returncode})"
+    )
+    return result
+
+
 def launch_cft_with_openclaw_profile(
     cft: Path,
     *,
@@ -415,7 +508,20 @@ def launch_cft_with_openclaw_profile(
     cdp_port: int = OPENCLAW_CDP_PORT,
     url: str | None = None,
 ) -> None:
-    """Start PartyRock Chrome against the persistent user-data dir + CDP port."""
+    """Start PartyRock Chrome against the persistent user-data dir + CDP port.
+
+    On Windows/WSL, prefer schtasks /IT (interactive Session 1) so Chrome is
+    visible on the desktop — never spawn chrome.exe from Session 0.
+    """
+    if is_windows_partyrock_host():
+        launched = launch_partyrock_interactive_windows(url=url)
+        if launched.get("ok"):
+            return
+        # Never fall through to Session 0 Popen on Windows — invisible Chrome
+        # with a live CDP is worse than a hard failure (Play App / no window).
+        err = launched.get("error") or "interactive PartyRock launch failed"
+        raise RuntimeError(err)
+
     profile = user_data if user_data is not None else partyrock_user_data_dir()
     try:
         profile.mkdir(parents=True, exist_ok=True)
@@ -467,8 +573,9 @@ def ensure_partyrock_browser_direct(
     """PartyRock CDP: launch the configured Chrome against the persistent profile.
 
     Windows/WSL uses Google Chrome + ``ChromePartyRock`` user-data (login
-    cookies persist forever). macOS uses Chrome-for-Testing + OpenClaw
-    user-data. Never wipes the profile directory.
+    cookies persist forever) launched via schtasks ``/IT`` so the window is
+    on the interactive desktop (Session 1), not Session 0. macOS uses
+    Chrome-for-Testing + OpenClaw user-data. Never wipes the profile directory.
     """
     cft = resolve_partyrock_browser()
     profile = partyrock_user_data_dir()
@@ -488,6 +595,33 @@ def ensure_partyrock_browser_direct(
             "JOB_HUNTER_PARTYROCK_BROWSER to chrome.exe, or on macOS install "
             "CfT: python3 -m playwright install chromium"
         )
+        return result
+
+    # Windows/WSL: always go through the /IT launcher. It detects Session 0
+    # CDP (invisible), kills it, and relaunches on the interactive desktop.
+    if is_windows_partyrock_host():
+        launched = launch_partyrock_interactive_windows(
+            url=url,
+            wait_s=max(wait_s, 45.0),
+        )
+        result.update({k: v for k, v in launched.items() if k != "error" or v})
+        if launched.get("ok") and cdp_port_open(OPENCLAW_CDP_PORT):
+            result["ok"] = True
+            result["started"] = True
+            result["via"] = launched.get("via") or "schtasks_it"
+            return result
+        if not cdp_port_open(OPENCLAW_CDP_PORT):
+            result["error"] = launched.get("error") or (
+                f"CDP :{OPENCLAW_CDP_PORT} did not come up (interactive launch)"
+            )
+            result["ok"] = False
+            return result
+        # CDP up but PS1 returned non-zero (e.g. still Session 0) — fail loudly.
+        result["error"] = launched.get("error") or (
+            "PartyRock Chrome CDP is up but not on the interactive desktop. "
+            "Run scripts\\open_partyrock_windows.ps1 while logged in via AnyDesk."
+        )
+        result["ok"] = False
         return result
 
     if cdp_port_open(OPENCLAW_CDP_PORT):

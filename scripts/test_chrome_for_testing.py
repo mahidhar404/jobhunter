@@ -86,6 +86,31 @@ class ChromeMarkerTests(unittest.TestCase):
         self.assertIn("if url:", block)
         self.assertIn("CFT_QUIET_QUIT_ARGS", block)
         self.assertIn("cft_quiet_quit_env", block)
+        # Windows must use schtasks /IT — never Session 0 Popen.
+        self.assertIn("is_windows_partyrock_host", block)
+        self.assertIn("launch_partyrock_interactive_windows", block)
+        self.assertIn("Never fall through to Session 0", block)
+
+    def test_windows_partyrock_ensure_uses_schtasks_it(self) -> None:
+        src = (ROOT / "scripts" / "chrome_for_testing.py").read_text(encoding="utf-8")
+        self.assertIn("PARTYROCK_SCHTASK_NAME", src)
+        self.assertIn("JobHunterPartyRockChrome", src)
+        self.assertIn("launch_partyrock_interactive_windows", src)
+        ensure = src.split("def ensure_partyrock_browser_direct(", 1)[1].split(
+            "\ndef ensure_openclaw_partyrock_browser", 1
+        )[0]
+        self.assertIn("schtasks_it", ensure)
+        self.assertIn("is_windows_partyrock_host", ensure)
+        bat = ROOT / "scripts" / "open_partyrock_windows.bat"
+        self.assertTrue(bat.is_file(), "open_partyrock_windows.bat required for /TR")
+        bat_txt = bat.read_text(encoding="utf-8")
+        self.assertIn("ChromePartyRock", bat_txt)
+        self.assertIn("18800", bat_txt)
+        self.assertIn('start "" "%CHROME%"', bat_txt)
+        ps1 = (ROOT / "scripts" / "open_partyrock_windows.ps1").read_text(encoding="utf-8")
+        self.assertIn("/IT", ps1)
+        self.assertIn("JobHunterPartyRockChrome", ps1)
+        self.assertIn("Session 0", ps1)
 
     def test_playwright_chromium_revision_from_path(self):
         self.assertEqual(
