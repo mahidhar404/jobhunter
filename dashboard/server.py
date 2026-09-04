@@ -114,6 +114,9 @@ from http_jobs import (  # noqa: E402
     handle_get_jobs as _http_get_jobs,
     handle_head_jobs as _http_head_jobs,
 )
+from http_jobs_detail import (  # noqa: E402
+    try_handle_get as _http_jobs_detail_get,
+)
 from http_discovery import (  # noqa: E402
     try_handle_get as _http_discovery_get,
     try_handle_post as _http_discovery_post,
@@ -7480,6 +7483,23 @@ def _cached_jobs_list_response(
     )
 
 
+def _http_read_job_list_for_search() -> list:
+    """Unlocked job list for JD grep. Never builds the slim stamp response."""
+    try:
+        data = read_jobs()
+        return data.get("jobs", [])
+    except Exception:
+        return []
+
+
+def _http_load_job_dict(handler, job_id: str) -> dict | None:
+    """Snapshot one job under ``_lock`` for per-job GET routes."""
+    with _lock:
+        data = read_jobs()
+        job = handler._job(data, job_id)
+        return dict(job) if job else None
+
+
 def write_jobs(data: dict, *, allow_purge: bool = False) -> None:
     """Write jobs store under exclusive lock with collapse protection.
 
@@ -14151,38 +14171,6 @@ class Handler(BaseHTTPRequestHandler):
                 cached_response=_cached_jobs_list_response,
             )
             return
-        if parts == ["api", "jobs", "search"]:
-            if self._reject_if_unauthenticated():
-                return
-            # Lightweight JD grep — separate from cold /api/jobs list.
-            qs = parse_qs(parsed.query)
-            raw_q = (qs.get("q") or [""])[0]
-            tokens = re.split(r"[\s,]+", raw_q.strip()) if raw_q else []
-            try:
-                timeout_s = float((qs.get("timeout") or ["2.5"])[0])
-            except (TypeError, ValueError):
-                timeout_s = 2.5
-            try:
-                limit = int((qs.get("limit") or ["8000"])[0])
-            except (TypeError, ValueError):
-                limit = 8000
-            # Prefer in-memory jobs when cache is warm; else a plain read.
-            # Never builds the slim list response or re-stamps chips.
-            try:
-                data = read_jobs()
-                job_list = data.get("jobs", [])
-            except Exception:
-                job_list = []
-            t0 = time.monotonic()
-            hits = search_jobs_jd_tokens(
-                tokens, jobs=job_list, timeout_s=timeout_s, limit=limit
-            )
-            self._send_json({
-                "q": raw_q,
-                "hits": hits,
-                "ms": int((time.monotonic() - t0) * 1000),
-            })
-            return
         if parts == ["api", "status"]:
             if self._reject_if_unauthenticated():
                 return
@@ -14198,8 +14186,9 @@ class Handler(BaseHTTPRequestHandler):
             _http_get_health(self)
             return
         # /api/discover, /api/discover/settings, /api/prune/settings,
-        # /api/continuous-poll* — URL contracts live in http_discovery /
-        # http_settings / http_poll (guest vs owner gates unchanged).
+        # /api/continuous-poll*, /api/jobs/search and per-job GET —
+        # URL contracts live in http_discovery / http_settings / http_poll /
+        # http_jobs_detail (guest vs owner gates unchanged).
         if _http_discovery_get(
             self,
             parts,
@@ -14223,78 +14212,21 @@ class Handler(BaseHTTPRequestHandler):
             activity=continuous_poll_activity,
         ):
             return
-        if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "description":
-            # File-first: do not parse jobs.json on the hot click path.
-            raw, source = fetch_job_description_for_api(parts[2])
-            if raw is None:
-                self._send_json({"error": "not found"}, 404)
-                return
-            cleaned = sanitize_job_description_for_display(raw)
-            self._send_json({
-                "id": parts[2],
-                "job_description": cleaned,
-                "source": source,
-                "chars": len(cleaned),
-            })
-            return
-        if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "copy-kit":
-            qs = parse_qs(parsed.query)
-            if "test_mode" not in qs:
-                self._send_json(
-                    {
-                        "error": (
-                            "test_mode required (true = dummy identity, "
-                            "false = real profile)"
-                        )
-                    },
-                    400,
-                )
-                return
-            try:
-                test_mode = _parse_test_mode({"test_mode": qs.get("test_mode", [""])[0]})
-            except ValueError as e:
-                self._send_json({"error": str(e)}, 400)
-                return
-            with _lock:
-                data = read_jobs()
-                job = self._job(data, parts[2])
-                job = dict(job) if job else None
-            if not job:
-                self._send_json({"error": "not found"}, 404)
-                return
-            self._send_json(_copy_kit_for_job(job, test_mode=test_mode))
-            return
-        if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "resume-latex":
-            with _lock:
-                data = read_jobs()
-            job = self._job(data, parts[2])
-            if not job:
-                self._send_json({"error": "not found"}, 404)
-                return
-            payload = _resume_latex_for_job(job)
-            payload["id"] = job["id"]
-            status = 409 if payload.get("missing_tex") else 200
-            self._send_json(payload, status)
-            return
-        if len(parts) == 3 and parts[0:2] == ["api", "jobs"]:
-            with _lock:
-                data = read_jobs()
-            job = self._job(data, parts[2])
-            if not job:
-                self._send_json({"error": "not found"}, 404)
-                return
-            self._send_json(slim_job_for_list(job))
-            return
-        if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "activity":
-            with _lock:
-                data = read_jobs()
-            job = self._job(data, parts[2])
-            if not job:
-                self._send_json({"error": "not found"}, 404)
-                return
-            # Lifecycle timeline: live fill while running, else jobs.json
-            # timeline / synthesized fields. Never OpenClaw session.tail here.
-            self._send_json({"events": get_job_activity(job, tail=200)})
+        if _http_jobs_detail_get(
+            self,
+            parts,
+            parsed,
+            search_jobs=search_jobs_jd_tokens,
+            read_job_list=_http_read_job_list_for_search,
+            fetch_description=fetch_job_description_for_api,
+            sanitize_description=sanitize_job_description_for_display,
+            load_job=lambda job_id: _http_load_job_dict(self, job_id),
+            copy_kit=_copy_kit_for_job,
+            parse_test_mode=_parse_test_mode,
+            resume_latex=_resume_latex_for_job,
+            slim_job=slim_job_for_list,
+            job_activity=get_job_activity,
+        ):
             return
         if parts == ["api", "profile"]:
             if self._reject_if_unauthenticated() or self._reject_if_guest():

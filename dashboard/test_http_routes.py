@@ -25,6 +25,7 @@ import http_discovery  # noqa: E402
 import http_enrich  # noqa: E402
 import http_health  # noqa: E402
 import http_jobs  # noqa: E402
+import http_jobs_detail  # noqa: E402
 import http_poll  # noqa: E402
 import http_settings  # noqa: E402
 from jobs_list import parse_jobs_list_query  # noqa: E402
@@ -41,6 +42,7 @@ def test_extracted_modules_have_no_fcntl():
     for name in (
         "http_health.py",
         "http_jobs.py",
+        "http_jobs_detail.py",
         "http_enrich.py",
         "http_discovery.py",
         "http_settings.py",
@@ -55,6 +57,7 @@ def test_server_imports_route_modules():
     assert "import fcntl" not in header
     assert "from http_health import" in header
     assert "from http_jobs import" in header
+    assert "from http_jobs_detail import" in header
     assert "from http_enrich import" in header
     assert "from http_discovery import" in header
     assert "from http_settings import" in header
@@ -66,12 +69,17 @@ def test_server_imports_route_modules():
     disc = (HERE / "http_discovery.py").read_text(encoding="utf-8")
     settings = (HERE / "http_settings.py").read_text(encoding="utf-8")
     poll = (HERE / "http_poll.py").read_text(encoding="utf-8")
+    detail = (HERE / "http_jobs_detail.py").read_text(encoding="utf-8")
     assert '["api", "discover"]' in disc
     assert '["api", "discover", "abort"]' in disc
     assert '["api", "discover", "settings"]' in settings
     assert '["api", "prune", "settings"]' in settings
     assert '["api", "continuous-poll"]' in poll
     assert '["api", "continuous-poll", "activity"]' in poll
+    assert '["api", "jobs", "search"]' in detail
+    assert 'parts[3] == "description"' in detail
+    assert 'parts[3] == "copy-kit"' in detail
+    assert 'parts[3] == "activity"' in detail
 
 
 class _HeadHandler:
@@ -450,6 +458,133 @@ def test_poll_post_start_stop_sources():
     assert guest.json_calls[0][0] == 403
 
 
+def _detail_kwargs(**overrides):
+    jobs = {"j1": {"id": "j1", "title": "Eng"}}
+    kw = {
+        "search_jobs": lambda tokens, jobs=None, timeout_s=2.5, limit=8000: {
+            "q": tokens
+        },
+        "read_job_list": lambda: [{"id": "j1"}],
+        "fetch_description": lambda job_id: ("raw jd", "file"),
+        "sanitize_description": lambda text: text.upper(),
+        "load_job": lambda job_id: jobs.get(job_id),
+        "copy_kit": lambda job, *, test_mode: {"id": job["id"], "dummy": test_mode},
+        "parse_test_mode": lambda payload: str(
+            (payload or {}).get("test_mode")
+        ).lower()
+        in ("1", "true", "yes"),
+        "resume_latex": lambda job: {"tex": "x", "missing_tex": False},
+        "slim_job": lambda job: {"id": job["id"], "slim": True},
+        "job_activity": lambda job, tail=200: [{"event": "fill", "tail": tail}],
+    }
+    kw.update(overrides)
+    return kw
+
+
+def test_jobs_detail_search_and_description():
+    h = _RouteHandler()
+    parsed = urlparse("/api/jobs/search?q=sponsorship&timeout=nope&limit=12")
+    seen = {}
+
+    def search_jobs(tokens, jobs=None, timeout_s=2.5, limit=8000):
+        seen["tokens"] = tokens
+        seen["timeout_s"] = timeout_s
+        seen["limit"] = limit
+        seen["jobs"] = jobs
+        return {"sponsorship": ["j1"]}
+
+    assert http_jobs_detail.try_handle_get(
+        h,
+        ["api", "jobs", "search"],
+        parsed,
+        **_detail_kwargs(search_jobs=search_jobs),
+    )
+    assert seen["tokens"] == ["sponsorship"]
+    assert seen["timeout_s"] == 2.5
+    assert seen["limit"] == 12
+    assert h.json_calls[0][1]["hits"] == {"sponsorship": ["j1"]}
+
+    guest = _RouteHandler(authed=False)
+    assert http_jobs_detail.try_handle_get(
+        guest,
+        ["api", "jobs", "search"],
+        parsed,
+        **_detail_kwargs(),
+    )
+    assert guest.json_calls[0][0] == 401
+
+    desc = _RouteHandler()
+    assert http_jobs_detail.try_handle_get(
+        desc,
+        ["api", "jobs", "j1", "description"],
+        urlparse("/api/jobs/j1/description"),
+        **_detail_kwargs(),
+    )
+    body = desc.json_calls[0][1]
+    assert body["job_description"] == "RAW JD"
+    assert body["source"] == "file"
+    assert body["chars"] == 6
+
+
+def test_jobs_detail_copy_kit_resume_activity_and_stamp():
+    missing = _RouteHandler()
+    assert http_jobs_detail.try_handle_get(
+        missing,
+        ["api", "jobs", "j1", "copy-kit"],
+        urlparse("/api/jobs/j1/copy-kit"),
+        **_detail_kwargs(),
+    )
+    assert missing.json_calls[0][0] == 400
+
+    kit = _RouteHandler()
+    assert http_jobs_detail.try_handle_get(
+        kit,
+        ["api", "jobs", "j1", "copy-kit"],
+        urlparse("/api/jobs/j1/copy-kit?test_mode=true"),
+        **_detail_kwargs(),
+    )
+    assert kit.json_calls[0][1] == {"id": "j1", "dummy": True}
+
+    missing_job = _RouteHandler()
+    assert http_jobs_detail.try_handle_get(
+        missing_job,
+        ["api", "jobs", "gone"],
+        urlparse("/api/jobs/gone"),
+        **_detail_kwargs(),
+    )
+    assert missing_job.json_calls[0][0] == 404
+
+    stamp = _RouteHandler()
+    assert http_jobs_detail.try_handle_get(
+        stamp,
+        ["api", "jobs", "j1"],
+        urlparse("/api/jobs/j1"),
+        **_detail_kwargs(),
+    )
+    assert stamp.json_calls[0][1] == {"id": "j1", "slim": True}
+
+    tex = _RouteHandler()
+    assert http_jobs_detail.try_handle_get(
+        tex,
+        ["api", "jobs", "j1", "resume-latex"],
+        urlparse("/api/jobs/j1/resume-latex"),
+        **_detail_kwargs(
+            resume_latex=lambda job: {"tex": "x", "missing_tex": True}
+        ),
+    )
+    assert tex.json_calls[0][0] == 409
+    assert tex.json_calls[0][1]["id"] == "j1"
+
+    act = _RouteHandler()
+    assert http_jobs_detail.try_handle_get(
+        act,
+        ["api", "jobs", "j1", "activity"],
+        urlparse("/api/jobs/j1/activity"),
+        **_detail_kwargs(),
+    )
+    assert act.json_calls[0][1] == {"events": [{"event": "fill", "tail": 200}]}
+
+
 def test_unknown_paths_fall_through():
     h = _RouteHandler()
     assert http_discovery.try_handle_get(
@@ -459,6 +594,12 @@ def test_unknown_paths_fall_through():
         h, ["api", "discover"], load_discovery=lambda: {}, load_prune=lambda: {}
     ) is False
     assert http_poll.try_handle_post(h, ["api", "discover"], {}) is False
+    assert http_jobs_detail.try_handle_get(
+        h,
+        ["api", "jobs"],
+        urlparse("/api/jobs"),
+        **_detail_kwargs(),
+    ) is False
 
 
 if __name__ == "__main__":
@@ -480,5 +621,7 @@ if __name__ == "__main__":
     test_settings_get_and_post_contracts()
     test_poll_get_status_and_activity_limit()
     test_poll_post_start_stop_sources()
+    test_jobs_detail_search_and_description()
+    test_jobs_detail_copy_kit_resume_activity_and_stamp()
     test_unknown_paths_fall_through()
     print("OK test_http_routes")

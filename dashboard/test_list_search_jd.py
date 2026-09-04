@@ -103,12 +103,12 @@ def test_api_jobs_search_route_returns_token_hits():
 def test_api_jobs_list_unchanged_no_jd_scan_on_search_helper_name():
     """Cold list path must stay stamp-only; search is a separate helper."""
     src = SERVER_PATH.read_text(encoding="utf-8")
+    detail = (HERE / "http_jobs_detail.py").read_text(encoding="utf-8")
     assert "def search_jobs_jd_tokens(" in src
-    assert 'parts == ["api", "jobs", "search"]' in src
+    assert 'parts == ["api", "jobs", "search"]' in detail
+    assert "_http_jobs_detail_get" in src
     # List handler still uses cache, not search_jobs_jd_tokens
     list_idx = src.index('parts == ["api", "jobs"]')
-    search_idx = src.index('parts == ["api", "jobs", "search"]')
-    assert search_idx != list_idx
     snippet = src[list_idx : list_idx + 400]
     assert "search_jobs_jd_tokens" not in snippet
 
