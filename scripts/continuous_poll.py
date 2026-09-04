@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import queue
@@ -110,6 +111,7 @@ FAMILY_WAKE_S: dict[str, float] = {
 FEEDS_FAMILY_IDS = frozenset(US_FEED_SOURCE_IDS) | frozenset({"expresskaam", "internshala"})
 _STATE_MU = threading.Lock()
 _MERGE_SENTINEL = object()
+_merge_seq = itertools.count()
 
 DEFAULT_INTERVALS_S: dict[str, int] = {
     # Bucket B — Scout slow-lane (ON by default via CONTINUOUS_POLL_SCOUT);
@@ -911,6 +913,25 @@ def discovery_blocks_poll(
     return None
 
 
+MERGE_CHUNK_ROWS = 250
+
+
+def _chunk_qualified_listing(path: Path, chunk_s: int = MERGE_CHUNK_ROWS) -> list[Path]:
+    """Split a large qualified listing so one merge cannot 502 the dashboard."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return [path]
+    if not isinstance(data, list) or len(data) <= chunk_s:
+        return [path]
+    out: list[Path] = []
+    for i in range(0, len(data), chunk_s):
+        dest = path.with_name(f"{path.stem}-chunk{i // chunk_s}{path.suffix}")
+        dest.write_text(json.dumps(data[i:i + chunk_s], indent=2) + "\n", encoding="utf-8")
+        out.append(dest)
+    return out
+
+
 def merge_listing(listing: Path) -> tuple[bool, str, int]:
     """dedup_listings → write_discovered_jobs for one poll listing.
 
@@ -937,15 +958,21 @@ def merge_listing(listing: Path) -> tuple[bool, str, int]:
         return False, f"dedup_listings exit={dedup.returncode}: {(dedup.stderr or dedup.stdout)[-400:]}", 0
     if not _listing_nonempty(qualified):
         return True, "no qualified rows after dedup", 0
-    write = subprocess.run(
-        [py, "-u", str(SCRIPTS / "write_discovered_jobs.py"), str(qualified)],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-    )
-    if write.returncode != 0:
-        return False, f"write_discovered exit={write.returncode}: {(write.stderr or write.stdout)[-400:]}", 0
-    out_text = write.stdout or ""
+    chunks = _chunk_qualified_listing(qualified)
+    out_parts: list[str] = []
+    write = None
+    for chunk in chunks:
+        write = subprocess.run(
+            [py, "-u", str(SCRIPTS / "write_discovered_jobs.py"), str(chunk)],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+        )
+        if write.returncode != 0:
+            return False, f"write_discovered exit={write.returncode}: {(write.stderr or write.stdout)[-400:]}", 0
+        if write.stdout:
+            out_parts.append(write.stdout)
+    out_text = "\n".join(out_parts)
     last = out_text.strip().splitlines()[-1] if out_text.strip() else "merged"
     relevant_new = 0
     try:
@@ -1134,6 +1161,81 @@ def enabled_poll_sources(
     return out
 
 
+def source_due_info(
+    source_id: str,
+    state: dict[str, Any],
+    *,
+    now: datetime | None = None,
+    intervals: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Due decision plus flags for probe logs (watchdog / anchor / T_max)."""
+    now = now or _now_utc()
+    intervals = intervals or DEFAULT_INTERVALS_S
+    base = int(intervals.get(source_id, 4 * 3600))
+    info: dict[str, Any] = {
+        "due": False,
+        "watchdog": False,
+        "anchor": None,
+        "interval_s": base,
+        "mean_s": base,
+        "t_max_s": base,
+        "night_quiet": False,
+    }
+    try:
+        from poll_units import (
+            SCOUT_SOURCE_ID_SET,
+            clamp_interval_to_tmax,
+            effective_interval_s,
+            in_night_quiet_hours,
+            is_circuit_open,
+            is_fast_poll_source,
+            scout_due_now,
+            source_floor_interval_s,
+            source_mean_s,
+            source_tmax_s,
+            watchdog_force_due,
+            which_floor_anchor,
+        )
+        rec = (state.get("sources") or {}).get(source_id) or {}
+        mean = source_mean_s(source_id)
+        tmax = source_tmax_s(source_id)
+        stored = rec.get("interval_s") if isinstance(rec, dict) else None
+        interval = int(stored) if stored else base
+        interval = max(interval, source_floor_interval_s(source_id), base)
+        interval = clamp_interval_to_tmax(interval, tmax, floor_s=source_floor_interval_s(source_id) or 1)
+        interval = effective_interval_s(interval, now, source_id=source_id)
+        info.update(
+            interval_s=interval,
+            mean_s=mean,
+            t_max_s=tmax,
+            night_quiet=in_night_quiet_hours(now),
+        )
+        if isinstance(rec, dict) and is_circuit_open(rec, now):
+            return info
+        last = parse_iso(rec.get("last_checked_at") if isinstance(rec, dict) else None)
+        elapsed = None if last is None else (now - last).total_seconds()
+        interval_due = last is None or elapsed >= interval or elapsed >= tmax
+        watchdog = watchdog_force_due(rec if isinstance(rec, dict) else {}, now, mean_s=mean, tmax_s=tmax)
+        due = bool(interval_due or watchdog)
+        anchor = None
+        if not is_fast_poll_source(source_id):
+            anchor = which_floor_anchor(now, source_id)
+            if anchor and not due:
+                due = last is None or (elapsed or 0) >= mean
+        if source_id in SCOUT_SOURCE_ID_SET:
+            due = scout_due_now(now, due, source_id)
+            if not due:
+                anchor = None
+                watchdog = False
+        info.update(due=due, watchdog=bool(watchdog and due), anchor=anchor if due else None)
+        return info
+    except Exception:
+        rec = (state.get("sources") or {}).get(source_id) or {}
+        last = parse_iso(rec.get("last_checked_at") if isinstance(rec, dict) else None)
+        info["due"] = last is None or (now - last).total_seconds() >= base
+        return info
+
+
 def is_due(
     source_id: str,
     state: dict[str, Any],
@@ -1141,31 +1243,7 @@ def is_due(
     now: datetime | None = None,
     intervals: dict[str, int] | None = None,
 ) -> bool:
-    now = now or _now_utc()
-    intervals = intervals or DEFAULT_INTERVALS_S
-    base = int(intervals.get(source_id, 4 * 3600))
-    try:
-        from poll_units import (
-            effective_interval_s,
-            is_circuit_open,
-            source_floor_interval_s,
-        )
-        rec = (state.get("sources") or {}).get(source_id) or {}
-        stored = rec.get("interval_s") if isinstance(rec, dict) else None
-        interval = int(stored) if stored else base
-        interval = max(interval, source_floor_interval_s(source_id), base)
-        interval = effective_interval_s(interval, now, source_id=source_id)
-        is_circuit_open_fn = is_circuit_open
-    except Exception:
-        interval = base
-        is_circuit_open_fn = None  # type: ignore[assignment]
-        rec = (state.get("sources") or {}).get(source_id) or {}
-    if is_circuit_open_fn is not None and isinstance(rec, dict) and is_circuit_open_fn(rec, now):
-        return False
-    last = parse_iso(rec.get("last_checked_at") if isinstance(rec, dict) else None)
-    if last is None:
-        return True
-    return (now - last).total_seconds() >= interval
+    return bool(source_due_info(source_id, state, now=now, intervals=intervals)["due"])
 
 
 def due_sources(
@@ -1273,6 +1351,7 @@ def build_scrape_cmd(
     adzuna_term: str | None = None,
     hours_old: int | None = None,
     scout_terms: list[str] | None = None,
+    poll_mode: bool | None = None,
 ) -> list[str]:
     py = python_bin()
     # lookback_days kept in signature for callers/logging; lean recipes below
@@ -1382,8 +1461,15 @@ def build_scrape_cmd(
         return cmd
 
     if source_id in US_FEED_SOURCE_IDS and source_id in US_FEED_SOURCE_SCRIPTS:
+        from poll_units import SHALLOW_FEED_SOURCE_IDS
+
         script = US_FEED_SOURCE_SCRIPTS[source_id]
-        cmd = [py, "-u", str(script), "--out", str(listing), "--poll-mode"]
+        cmd = [py, "-u", str(script), "--out", str(listing)]
+        use_poll = True if poll_mode is None else bool(poll_mode)
+        if source_id in SHALLOW_FEED_SOURCE_IDS and poll_mode is False:
+            use_poll = False
+        if use_poll:
+            cmd.append("--poll-mode")
         if skip_urls is not None:
             cmd.extend(["--skip-urls", str(skip_urls)])
         return cmd
@@ -1463,10 +1549,21 @@ def run_one_source(
         "ok": False,
     }
 
+    due_info = source_due_info(source_id, state, now=now)
+    full_feed = False
+    try:
+        from poll_units import SHALLOW_FEED_SOURCE_IDS, wants_full_feed_scrape
+
+        rec0 = source_record(state, source_id)
+        full_feed = wants_full_feed_scrape(source_id, rec0, now)
+    except Exception:
+        full_feed = False
+    poll_mode = False if full_feed else None
     try:
         cmd = build_scrape_cmd(
             source_id, listing, lookback_days=lookback, skip_urls=skip_urls,
             scout_terms=scout_terms, adzuna_term=adzuna_term,
+            poll_mode=poll_mode,
         )
     except ValueError as e:
         mark_checked(state, source_id, ok=False, error=str(e), now=now)
@@ -1524,7 +1621,7 @@ def run_one_source(
             and fingerprint == prev_fp
         )
         if hash_unchanged:
-            outcome = "unchanged"
+            outcome = "hash_skip"
         else:
             outcome = "changed" if _listing_nonempty(listing) else "unchanged"
 
@@ -1555,6 +1652,8 @@ def run_one_source(
     interval = DEFAULT_INTERVALS_S.get(source_id, 4 * 3600)
     latency_ms = int((time.monotonic() - t0) * 1000)
     result["latency_ms"] = latency_ms
+    log_outcome = outcome
+    backoff_outcome = "unchanged" if outcome in ("hash_skip", "skipped_304") else outcome
     mark_checked(
         state,
         source_id,
@@ -1563,20 +1662,65 @@ def run_one_source(
         error=err,
         listings_path=str(listing),
         fingerprint=fingerprint if ok else None,
-        outcome=outcome,
+        outcome=backoff_outcome,
         relevant_new=relevant_new,
         base_interval_s=interval,
         now=now,
         latency_ms=latency_ms,
     )
+    rec = source_record(state, source_id)
+    try:
+        from poll_units import SHALLOW_FEED_SOURCE_IDS, DRIP_SOURCE_IDS, source_mean_s
+
+        if source_id in SHALLOW_FEED_SOURCE_IDS:
+            if full_feed and ok:
+                rec["last_full_scrape_at"] = _iso(now)
+                rec["pending_full_scrape"] = False
+            elif ok and relevant_new > 0 and not full_feed:
+                rec["pending_full_scrape"] = True
+        mean_s = int(due_info.get("mean_s") or source_mean_s(source_id))
+        next_iv = int(rec.get("interval_s") or interval)
+        jitter_s = None
+        if source_id in DRIP_SOURCE_IDS:
+            jitter_s = next_iv - mean_s
+    except Exception:
+        mean_s = int(due_info.get("mean_s") or interval)
+        next_iv = int(rec.get("interval_s") or interval)
+        jitter_s = None
+    family = "scouts" if source_id in SCOUT_SOURCE_IDS else (
+        "builtin" if source_id == "builtin" else "feeds"
+    )
+    try:
+        from poll_log import emit_probe
+
+        emit_probe(
+            family=family,
+            source_id=source_id,
+            outcome=log_outcome,
+            relevant_new=relevant_new,
+            latency_ms=latency_ms,
+            was_304=False,
+            interval_s=next_iv,
+            mean_s=mean_s,
+            t_max_s=due_info.get("t_max_s"),
+            jitter_s=jitter_s,
+            anchor=due_info.get("anchor"),
+            watchdog=bool(due_info.get("watchdog")),
+            night_quiet=bool(due_info.get("night_quiet")),
+            merge_queued=bool(ok and merge and not hash_unchanged and relevant_new >= 0 and not result.get("merge_skipped")),
+            merge_ok=result.get("merge_ok") if "merge_ok" in result else None,
+        )
+    except Exception:
+        pass
     if ok:
         _emit_relevant_metrics(
             source_id=source_id,
             platform=source_id,
-            outcome=outcome,
+            outcome=log_outcome,
             relevant_new=relevant_new,
         )
     result["ok"] = ok
+    result["outcome"] = log_outcome
     if merge_msg:
         print(f"continuous_poll: {source_id} {merge_msg}", flush=True)
     return result
@@ -1615,14 +1759,20 @@ def _due_ats_units(
 ) -> tuple[list[tuple[str, str]], int]:
     from poll_units import (
         ATS_VIP_PLATFORMS,
+        ats_slot_split,
         compute_tier,
         effective_interval_s,
         floor_for_tier,
+        in_night_quiet_hours,
         is_circuit_open,
+        is_coverage_ats,
         load_hot_slugs,
-        night_non_vip_cap,
+        source_mean_s,
+        source_tmax_s,
         should_skip_zero_yield_unit,
         tier_sort_rank,
+        watchdog_force_due,
+        which_floor_anchor,
         _active_set,
     )
 
@@ -1630,8 +1780,11 @@ def _due_ats_units(
     units = state.get("units") or {}
     active = _active_set()
     vip_due: list[tuple[int, datetime, str, str]] = []
-    other_due: list[tuple[int, datetime, str, str]] = []
+    coverage_due: list[tuple[datetime, int, str, str]] = []
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    meta: dict[str, dict[str, Any]] = {}
+    night = in_night_quiet_hours(now)
+
     for plat, slug in load_hot_slugs():
         if enabled_set is not None and plat not in enabled_set:
             continue
@@ -1642,33 +1795,85 @@ def _due_ats_units(
         tier = compute_tier(plat, slug, active=active)
         if should_skip_zero_yield_unit(plat, slug, tier):
             continue
+        mean = source_mean_s(plat)
+        tmax = source_tmax_s(plat, tier=tier)
         interval = effective_interval_s(
             int(rec.get("interval_s") or floor_for_tier(tier)),
             now,
             platform=plat,
         )
         last = parse_iso(rec.get("last_checked_at"))
-        if last is not None and (now - last).total_seconds() < interval:
+        elapsed = None if last is None else (now - last).total_seconds()
+        interval_due = last is None or (elapsed is not None and (elapsed >= interval or elapsed >= tmax))
+        watchdog = watchdog_force_due(rec, now, mean_s=mean, tmax_s=tmax)
+        coverage = is_coverage_ats(plat, tier)
+        anchor = None if (plat in ATS_VIP_PLATFORMS and not coverage) else which_floor_anchor(now, key)
+        due = interval_due or watchdog
+        if coverage and anchor and not due:
+            due = last is None or (elapsed or 0) >= mean
+        if not due:
             continue
-        row = (tier_sort_rank(tier), last or epoch, plat, slug)
-        if plat in ATS_VIP_PLATFORMS:
-            vip_due.append(row)
-        else:
-            other_due.append(row)
+        if coverage and night and not watchdog and not (elapsed is not None and elapsed >= tmax):
+            continue
+        last_ok = parse_iso(rec.get("last_ok_at")) or last or epoch
+        flags = {
+            "coverage_slot": False,
+            "watchdog": bool(watchdog),
+            "anchor": anchor if due else None,
+            "mean_s": mean,
+            "t_max_s": tmax,
+            "night_quiet": night,
+        }
+        if coverage:
+            coverage_due.append((last_ok, 0 if tier == "COLD" else 1, plat, slug))
+            meta[key] = flags
+        elif plat in ATS_VIP_PLATFORMS:
+            vip_due.append((tier_sort_rank(tier), last or epoch, plat, slug))
+            meta[key] = flags
+
     vip_due.sort(key=lambda t: (t[0], t[1]))
-    other_due.sort(key=lambda t: (t[0], t[1]))
+    # Least-recent last_success first; COLD before other ATS.
+    coverage_due.sort(key=lambda t: (t[0], t[1]))
     if vip_only:
-        other_due = []
-    elif prefer_hot:
-        hot = [row for row in other_due if row[0] <= 1]
-        if hot:
-            other_due = hot
+        coverage_due = []
+
     cap = max(1, int(limit))
-    vip_selected = vip_due[:cap]
-    other_cap = night_non_vip_cap(cap, len(vip_selected), now)
-    other_selected = other_due[:other_cap]
-    selected = [(p, s) for _, _, p, s in vip_selected + other_selected]
-    deferred = max(0, len(vip_due) + len(other_due) - len(selected))
+    vip_slots, cov_slots = ats_slot_split(cap)
+    if night:
+        cov_slots = min(cov_slots, 2)
+    vip_sel = vip_due[:vip_slots]
+    cov_sel = coverage_due[:cov_slots]
+    remainder = vip_slots - len(vip_sel)
+    extra: list[tuple[datetime, int, str, str]] = []
+    if remainder > 0 and not vip_only:
+        taken = {(p, s) for _, _, p, s in cov_sel}
+        pool = [row for row in coverage_due if (row[2], row[3]) not in taken]
+        if prefer_hot:
+            warmish = [row for row in pool if row[1] <= 1]
+            if warmish:
+                pool = warmish
+        extra = pool[:remainder]
+
+    selected: list[tuple[str, str]] = []
+    for _, _, p, s in vip_sel:
+        selected.append((p, s))
+    for _, _, p, s in cov_sel:
+        key = f"{p}:{s}"
+        if key in meta:
+            meta[key]["coverage_slot"] = True
+        selected.append((p, s))
+    for _, _, p, s in extra:
+        selected.append((p, s))
+
+    state["_ats_probe_meta"] = meta
+    n_vip = len(vip_sel)
+    n_cov = len(cov_sel)
+    print(
+        f"continuous_poll: ats_batch vip={n_vip} coverage={n_cov} "
+        f"total={len(selected)} reserved={vip_slots}+{cov_slots}",
+        flush=True,
+    )
+    deferred = max(0, len(vip_due) + len(coverage_due) - len(selected))
     return selected, deferred
 
 
@@ -1794,6 +1999,31 @@ def run_ats_batch(
             outcome=outcome,
             relevant_new=unit_new,
         )
+        flags = (state.get("_ats_probe_meta") or {}).get(key) or {}
+        try:
+            from poll_log import emit_probe
+            from poll_units import source_mean_s, source_tmax_s
+
+            emit_probe(
+                family="ats",
+                source_id=plat,
+                unit_id=key,
+                outcome=outcome,
+                relevant_new=unit_new,
+                latency_ms=int(per_unit_ms),
+                was_304=outcome == "skipped_304",
+                interval_s=int(rec.get("interval_s") or 0),
+                mean_s=int(flags.get("mean_s") or source_mean_s(plat)),
+                t_max_s=int(flags.get("t_max_s") or source_tmax_s(plat, tier=tier)),
+                anchor=flags.get("anchor"),
+                coverage_slot=bool(flags.get("coverage_slot")),
+                watchdog=bool(flags.get("watchdog")),
+                night_quiet=bool(flags.get("night_quiet")),
+                merge_queued=bool(outcome == "changed" and merge),
+                merge_ok=bool(merge_ok) if outcome == "changed" else None,
+            )
+        except Exception:
+            pass
         # Promote pending listing fingerprints after a successful board check
         # (changed or unchanged). Skip on failed so merge/fetch errors do not
         # lock in a stale pending hash.
@@ -1885,11 +2115,32 @@ def result_should_enqueue(result: dict[str, Any] | None) -> bool:
 def enqueue_merge_result(merge_q: queue.Queue | None, result: dict[str, Any]) -> None:
     if merge_q is None or not result_should_enqueue(result):
         return
-    merge_q.put({
+    payload = {
         "listing": result.get("listing"),
         "source_id": result.get("source_id"),
         "family": result.get("family"),
-    })
+    }
+    try:
+        from poll_units import in_peak_hours, merge_priority
+
+        pri = merge_priority(result.get("source_id"), result.get("family"))
+        if in_peak_hours():
+            merge_q.put((pri, next(_merge_seq), payload))
+            return
+    except Exception:
+        pass
+    merge_q.put(payload)
+
+
+def _unpack_merge_item(item: Any) -> dict[str, Any] | None:
+    if item is _MERGE_SENTINEL or item is None:
+        return None
+    if isinstance(item, dict):
+        return item
+    if isinstance(item, tuple) and len(item) == 3:
+        payload = item[2]
+        return payload if isinstance(payload, dict) else None
+    return None
 
 
 def consume_merge_queue(
@@ -1909,42 +2160,69 @@ def consume_merge_queue(
         if stop is not None and stop.is_set() and merge_q.empty():
             break
         try:
-            item = merge_q.get(timeout=0.2)
+            first = merge_q.get(timeout=0.2)
         except queue.Empty:
             if stop is None:
                 break
             continue
-        if item is _MERGE_SENTINEL or item is None:
-            break
-        if not isinstance(item, dict):
-            continue
-        listing = item.get("listing")
-        if not listing:
-            continue
+        raw_batch = [first]
         while True:
-            if stop is not None and stop.is_set():
-                merge_q.put(item)
-                return merged
-            status = discovery_blocks_poll()
-            if not status:
+            try:
+                raw_batch.append(merge_q.get_nowait())
+            except queue.Empty:
                 break
+        pending: list[dict[str, Any]] = []
+        saw_sentinel = False
+        for raw in raw_batch:
+            if raw is _MERGE_SENTINEL or raw is None:
+                saw_sentinel = True
+                continue
+            unpacked = _unpack_merge_item(raw)
+            if unpacked and unpacked.get("listing"):
+                pending.append(unpacked)
+        try:
+            from poll_units import in_peak_hours, merge_priority
+
+            if in_peak_hours() and len(pending) > 1:
+                pending.sort(
+                    key=lambda it: merge_priority(it.get("source_id"), it.get("family"))
+                )
+        except Exception:
+            pass
+        if not pending:
+            if saw_sentinel or stop is None:
+                break
+            continue
+        for item in pending:
+            listing = item.get("listing")
+            if not listing:
+                continue
+            while True:
+                if stop is not None and stop.is_set():
+                    merge_q.put(item)
+                    return merged
+                status = discovery_blocks_poll()
+                if not status:
+                    break
+                print(
+                    f"continuous_poll: merge paused ({status}) — "
+                    f"{'re-queue' if not block_on_discover else 'waiting'} {listing}",
+                    flush=True,
+                )
+                if not block_on_discover:
+                    merge_q.put(item)
+                    return merged
+                time.sleep(2.0)
+            ok, detail, _n = merge_listing(Path(str(listing)))
             print(
-                f"continuous_poll: merge paused ({status}) — "
-                f"{'re-queue' if not block_on_discover else 'waiting'} {listing}",
+                f"continuous_poll: merge writer {item.get('source_id')} "
+                f"{'ok' if ok else 'fail'} {detail}",
                 flush=True,
             )
-            if not block_on_discover:
-                merge_q.put(item)
-                return merged
-            time.sleep(2.0)
-        ok, detail, _n = merge_listing(Path(str(listing)))
-        print(
-            f"continuous_poll: merge writer {item.get('source_id')} "
-            f"{'ok' if ok else 'fail'} {detail}",
-            flush=True,
-        )
-        if ok:
-            merged += 1
+            if ok:
+                merged += 1
+        if saw_sentinel:
+            break
     return merged
 
 
@@ -2136,6 +2414,12 @@ def family_tick(
             tick_ms=int((time.monotonic() - t0) * 1000),
             results=results,
         )
+        try:
+            from poll_log import maybe_write_daily_rollup
+
+            maybe_write_daily_rollup(now)
+        except Exception:
+            pass
     return results
 
 
@@ -2357,6 +2641,12 @@ def poll_once(
 
     if not dry_run:
         consume_merge_queue(merge_q, block_on_discover=True)
+        try:
+            from poll_log import maybe_write_daily_rollup
+
+            maybe_write_daily_rollup(now)
+        except Exception:
+            pass
 
     tick_ms = int((time.monotonic() - tick_start) * 1000)
     relevant_new_total = sum(int(r.get("relevant_new") or 0) for r in results)

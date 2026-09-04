@@ -47,6 +47,13 @@ REQUIRED_BY_TYPE: dict[str, frozenset[str]] = {
     "backoff": frozenset({
         "kind", "failures", "interval_s",
     }),
+    "probe": frozenset({
+        "source_id", "outcome", "relevant_new", "was_304",
+        "coverage_slot", "watchdog", "night_quiet",
+    }),
+    "daily_rollup": frozenset({
+        "day", "tz", "sources", "totals",
+    }),
     "network_throttle": frozenset({
         "units_per_tick", "reason", "stressed",
     }),

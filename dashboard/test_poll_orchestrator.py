@@ -151,6 +151,30 @@ class GapLookbackTests(unittest.TestCase):
         self.assertTrue(orch.merge_enabled())
         self.assertFalse(orch.independent_discover_allowed())
 
+    def test_plan_start_skips_catchup_during_peak_et(self):
+        """Noon ET weekday must not auto-start Discover catch-up."""
+        now = datetime(2026, 9, 2, 16, 0, tzinfo=timezone.utc)  # 12:00 ET Wednesday
+        state = orch.default_orchestrator()
+        state["last_poll_stopped_at"] = "2026-09-01T16:00:00+00:00"
+        plan = orch.plan_start(state, now=now)
+        self.assertEqual(plan["action"], "polling")
+        self.assertIn("peak", plan["reason"])
+
+    def test_plan_start_skips_catchup_weekend(self):
+        now = datetime(2026, 9, 5, 12, 0, tzinfo=timezone.utc)  # Saturday 08:00 ET
+        state = orch.default_orchestrator()
+        state["last_poll_stopped_at"] = "2026-09-04T12:00:00+00:00"
+        plan = orch.plan_start(state, now=now)
+        self.assertEqual(plan["action"], "polling")
+        self.assertIn("weekend", plan["reason"])
+
+    def test_plan_start_allows_catchup_off_peak_weekday(self):
+        now = datetime(2026, 9, 2, 12, 0, tzinfo=timezone.utc)  # 08:00 ET Wednesday
+        state = orch.default_orchestrator()
+        state["last_poll_stopped_at"] = "2026-09-01T12:00:00+00:00"
+        plan = orch.plan_start(state, now=now)
+        self.assertEqual(plan["action"], "catchup")
+
     def test_stale_catchup_forces_polling_heal(self):
         """Stranded catch-up / incomplete merge past N minutes → force polling."""
         now = datetime(2026, 9, 2, 14, 0, tzinfo=timezone.utc)

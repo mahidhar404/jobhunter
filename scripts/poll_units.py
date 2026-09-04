@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -29,6 +30,9 @@ CEILING_COLD_S = 24 * 3600
 CEILING_S = CEILING_ACTIVE_S  # backward-compat alias (ACTIVE)
 UNITS_PER_TICK_DEFAULT = 64
 UNITS_PER_TICK = UNITS_PER_TICK_DEFAULT  # overridden by units_per_tick()
+# Reserved ATS mix: never "leftover after VIP fills 64".
+ATS_VIP_SLOTS = 56
+ATS_COVERAGE_SLOTS = 8
 RAMP_FRACTION = 0.10
 RAMP_DURATION_S = 3600
 CIRCUIT_FAILURES = 5
@@ -48,6 +52,30 @@ NIGHT_EXEMPT_SOURCE_IDS = frozenset({"builtin", "rss_feeds", "himalayas"})
 DRIP_SOURCE_IDS = frozenset({"rss_feeds", "himalayas"})
 # JSON poll-mode is already one/few GETs — drip hourly, not 20m full crawls.
 SHALLOW_FEED_SOURCE_IDS = frozenset({"jobicy", "remotive"})
+# Fast recency sources ignore peak floor-anchors (own mean cadence).
+FAST_POLL_SOURCE_IDS = frozenset({
+    "greenhouse", "lever", "ashby", "builtin",
+    "adzuna_us", "adzuna", "rss_feeds", "himalayas",
+})
+SCOUT_SOURCE_ID_SET = frozenset({"indeed", "linkedin"})
+# Two-phase HTML: page-1 on the 1h drip; full pass at T_max / anchor / new IDs.
+SHALLOW_FEED_FULL_TMAX_S = 8 * 3600
+REMOTEOK_TMAX_S = 12 * 3600
+EXPRESSKAAM_TMAX_S = 8 * 3600
+ADZUNA_TMAX_S = 9 * 3600  # full K=12 × 45m
+DRIP_JITTER_MIN_MULT = 0.5
+DRIP_JITTER_MAX_MULT = 1.5
+# Peak merge / scout-run-now window (weekdays).
+PEAK_START_HM = (9, 30)
+PEAK_END_HM = (16, 30)
+# Slow/floor forced-due anchors + up to 20 min deterministic jitter.
+FLOOR_ANCHORS_HM: tuple[tuple[int, int], ...] = ((9, 10), (12, 15), (15, 40))
+FLOOR_ANCHOR_JITTER_S = 20 * 60
+FLOOR_ANCHOR_WINDOW_S = 3 * 60
+# Auto Discover catch-up: 19:00–08:30 ET weekdays only.
+CATCHUP_START_HM = (19, 0)
+CATCHUP_END_HM = (8, 30)
+FRIDAY_FLOOR_CUTOFF_HM = (16, 0)
 
 # Tier-0 hot feeds: never schedule faster than this SLA when backing off.
 HOT_TIER0_SOURCE_IDS = frozenset({"linkedin", "builtin", "himalayas"})
@@ -363,6 +391,7 @@ def empty_unit_state(*, interval_s: int = FLOOR_WARM_S) -> dict[str, Any]:
         "circuit_open_until": None,
         "fingerprint": None,
         "runs": 0,
+        "last_ok_at": None,
         "ewma": ewma,
     }
 
@@ -527,16 +556,9 @@ def source_floor_interval_s(source_id: str) -> int:
 
 
 def source_backoff_max_s(source_id: str, base_s: int) -> int:
-    """Ceiling for per-source adaptive interval."""
-    from poll_backoff import MAX_INTERVAL_S
-
-    if source_id in DRIP_SOURCE_IDS:
-        return DRIP_CEILING_S
-    if source_id in SHALLOW_FEED_SOURCE_IDS:
-        return SHALLOW_FEED_CEILING_S
-    if source_id in HOT_TIER0_SOURCE_IDS:
-        return max(source_floor_interval_s(source_id), TIER0_BACKOFF_MAX_S)
-    return MAX_INTERVAL_S
+    """Ceiling for per-source adaptive interval — never above T_max."""
+    _ = base_s
+    return source_tmax_s(source_id)
 
 
 def next_interval(
@@ -597,6 +619,335 @@ def night_non_vip_cap(total_limit: int, vip_taken: int, now: datetime | None = N
     if not in_night_quiet_hours(now):
         return remaining
     return min(remaining, night_units_limit(total_limit, now))
+
+
+def _local_et(now: datetime | None = None) -> datetime:
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(poll_tz())
+
+
+def _hm_minutes(hour: int, minute: int) -> int:
+    return int(hour) * 60 + int(minute)
+
+
+def local_minutes(now: datetime | None = None) -> int:
+    local = _local_et(now)
+    return _hm_minutes(local.hour, local.minute)
+
+
+def in_peak_hours(now: datetime | None = None) -> bool:
+    """Weekday 9:30–16:30 America/New_York (merge-priority + scout run-now)."""
+    local = _local_et(now)
+    if local.weekday() >= 5:
+        return False
+    mins = _hm_minutes(local.hour, local.minute)
+    start = _hm_minutes(*PEAK_START_HM)
+    end = _hm_minutes(*PEAK_END_HM)
+    return start <= mins < end
+
+
+def is_weekend(now: datetime | None = None) -> bool:
+    return _local_et(now).weekday() >= 5
+
+
+def is_friday_after_floor_cutoff(now: datetime | None = None) -> bool:
+    local = _local_et(now)
+    if local.weekday() != 4:
+        return False
+    return (local.hour, local.minute) >= FRIDAY_FLOOR_CUTOFF_HM
+
+
+def floor_blitz_allowed(now: datetime | None = None) -> bool:
+    """No extra floor/anchor blitz Fri ≥16:00 ET or weekend."""
+    if is_weekend(now) or is_friday_after_floor_cutoff(now):
+        return False
+    return True
+
+
+def auto_catchup_allowed(now: datetime | None = None) -> tuple[bool, str]:
+    """Discover catch-up auto-start: weekday 19:00–08:30 ET only.
+
+    Never 9:30–16:30. Never Fri ≥16:00. Never weekend.
+    """
+    local = _local_et(now)
+    if local.weekday() >= 5:
+        return False, "weekend"
+    if local.weekday() == 4 and (local.hour, local.minute) >= FRIDAY_FLOOR_CUTOFF_HM:
+        return False, "friday_afternoon"
+    if in_peak_hours(now):
+        return False, "peak_hours"
+    mins = _hm_minutes(local.hour, local.minute)
+    start = _hm_minutes(*CATCHUP_START_HM)
+    end = _hm_minutes(*CATCHUP_END_HM)
+    if mins >= start or mins < end:
+        return True, "off_peak"
+    return False, "outside_catchup_window"
+
+
+def ats_slot_split(limit: int) -> tuple[int, int]:
+    """Return (vip_slots, coverage_slots). Coverage is reserved, not leftover."""
+    limit = max(1, int(limit))
+    if limit >= UNITS_PER_TICK_DEFAULT:
+        cov = min(ATS_COVERAGE_SLOTS, limit)
+        return limit - cov, cov
+    if limit < 8:
+        return limit, 0
+    cov = max(
+        1,
+        min(
+            ATS_COVERAGE_SLOTS,
+            round(ATS_COVERAGE_SLOTS * limit / UNITS_PER_TICK_DEFAULT),
+        ),
+    )
+    cov = min(cov, limit - 1)
+    return limit - cov, cov
+
+
+def source_mean_s(source_id: str) -> int:
+    sid = (source_id or "").strip().lower()
+    if sid in ATS_VIP_PLATFORMS:
+        return VIP_UNIT_BASE_S
+    mapping = {
+        "builtin": INTERVAL_BUILTIN_S,
+        "adzuna_us": INTERVAL_ADZUNA_TERM_S,
+        "adzuna": INTERVAL_ADZUNA_TERM_S,
+        "himalayas": INTERVAL_DRIP_HIMALAYAS_S,
+        "rss_feeds": INTERVAL_DRIP_RSS_S,
+        "jobicy": INTERVAL_SHALLOW_FEED_S,
+        "remotive": INTERVAL_SHALLOW_FEED_S,
+        "remoteok": 4 * 3600,
+        "expresskaam": 4 * 3600,
+        "indeed": INTERVAL_SCOUT_INDEED_S,
+        "linkedin": INTERVAL_SCOUT_LINKEDIN_S,
+        "internshala": 6 * 3600,
+    }
+    if sid in mapping:
+        return int(mapping[sid])
+    # Other ATS boards: 2h day mean.
+    return FLOOR_WARM_S
+
+
+def source_tmax_s(source_id: str, *, tier: str | None = None) -> int:
+    """Coverage ceiling — stretch never exceeds this."""
+    sid = (source_id or "").strip().lower()
+    t = (tier or "").upper()
+    if sid in ATS_VIP_PLATFORMS:
+        if t == "COLD":
+            return FLOOR_COLD_S
+        return VIP_BACKOFF_MAX_S
+    mapping = {
+        "builtin": INTERVAL_BUILTIN_S,
+        "adzuna_us": ADZUNA_TMAX_S,
+        "adzuna": ADZUNA_TMAX_S,
+        "himalayas": DRIP_CEILING_S,
+        "rss_feeds": DRIP_CEILING_S,
+        "jobicy": SHALLOW_FEED_FULL_TMAX_S,
+        "remotive": SHALLOW_FEED_FULL_TMAX_S,
+        "remoteok": REMOTEOK_TMAX_S,
+        "expresskaam": EXPRESSKAAM_TMAX_S,
+        "indeed": INTERVAL_SCOUT_INDEED_S,
+        "linkedin": INTERVAL_SCOUT_LINKEDIN_S,
+        "internshala": 12 * 3600,
+    }
+    if sid in mapping:
+        return int(mapping[sid])
+    return FLOOR_COLD_S
+
+
+def watchdog_threshold_s(mean_s: int, tmax_s: int) -> int:
+    return max(1, min(max(1, int(mean_s)) * 3, max(1, int(tmax_s))))
+
+
+def parse_stamp(value: str | None) -> datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def last_success_at(rec: dict[str, Any] | None) -> datetime | None:
+    rec = rec if isinstance(rec, dict) else {}
+    for key in ("last_ok_at", "last_success_at"):
+        dt = parse_stamp(rec.get(key) if isinstance(rec.get(key), str) else None)
+        if dt is not None:
+            return dt
+    outcome = rec.get("outcome")
+    if outcome in ("changed", "unchanged"):
+        return parse_stamp(rec.get("last_checked_at") if isinstance(rec.get("last_checked_at"), str) else None)
+    return None
+
+
+def watchdog_force_due(
+    rec: dict[str, Any] | None,
+    now: datetime,
+    *,
+    mean_s: int,
+    tmax_s: int,
+) -> bool:
+    """True when there has been no success for min(3×mean, T_max) and the last
+    probe itself is at least ``mean`` old — one extra probe, not a tight loop.
+    Encoding/write failures do not stretch; this still recovers hours of silence.
+    """
+    rec = rec if isinstance(rec, dict) else {}
+    threshold = watchdog_threshold_s(mean_s, tmax_s)
+    last_ok = last_success_at(rec)
+    last_chk = parse_stamp(rec.get("last_checked_at") if isinstance(rec.get("last_checked_at"), str) else None)
+    basis = last_ok or last_chk
+    if basis is None:
+        return False
+    if (now - basis).total_seconds() < threshold:
+        return False
+    if last_chk is not None and (now - last_chk).total_seconds() < max(1, int(mean_s)):
+        return False
+    return True
+
+
+def clamp_interval_to_tmax(interval_s: int, tmax_s: int, *, floor_s: int = 1) -> int:
+    return max(int(floor_s), min(int(tmax_s), int(interval_s)))
+
+
+def drip_next_wait_s(
+    source_id: str,
+    *,
+    mean_s: int | None = None,
+    rng: random.Random | None = None,
+) -> int:
+    """Next drip wait: uniform 0.5–1.5× mean, ≥15m floor, ≤ T_max 2h."""
+    sid = (source_id or "").strip().lower()
+    mean = int(mean_s if mean_s is not None else source_mean_s(sid))
+    tmax = source_tmax_s(sid)
+    floor = FLOOR_TIER0_S
+    lo = max(floor, int(mean * DRIP_JITTER_MIN_MULT))
+    hi = min(tmax, max(lo, int(mean * DRIP_JITTER_MAX_MULT)))
+    picker = rng if rng is not None else random
+    if hi <= lo:
+        return lo
+    return int(picker.uniform(lo, hi))
+
+
+def anchor_offset_s(key: str, day_iso: str) -> int:
+    """0–20 min deterministic jitter so anchors are not a :00 metronome."""
+    h = int(hashlib.sha256(f"{key}:{day_iso}".encode()).hexdigest()[:8], 16)
+    return h % (FLOOR_ANCHOR_JITTER_S + 1)
+
+
+def jittered_anchor_seconds(key: str, day_iso: str) -> list[int]:
+    offset = anchor_offset_s(key, day_iso)
+    out: list[int] = []
+    for hour, minute in FLOOR_ANCHORS_HM:
+        out.append(hour * 3600 + minute * 60 + offset)
+    return out
+
+
+def which_floor_anchor(now: datetime, key: str) -> str | None:
+    """Return ``09:10`` / ``12:15`` / ``15:40`` when ``now`` is in that jittered window."""
+    if not floor_blitz_allowed(now):
+        return None
+    local = _local_et(now)
+    now_s = local.hour * 3600 + local.minute * 60 + local.second
+    day_iso = local.date().isoformat()
+    offset = anchor_offset_s(key, day_iso)
+    for hour, minute in FLOOR_ANCHORS_HM:
+        target = hour * 3600 + minute * 60 + offset
+        if abs(now_s - target) <= FLOOR_ANCHOR_WINDOW_S:
+            return f"{hour:02d}:{minute:02d}"
+    return None
+
+
+def in_floor_anchor_window(now: datetime, key: str) -> bool:
+    """True near a jittered 9:10 / 12:15 / 15:40 ET anchor (slow sources only)."""
+    return which_floor_anchor(now, key) is not None
+
+
+def is_fast_poll_source(source_id: str | None, platform: str | None = None) -> bool:
+    sid = (source_id or "").strip().lower()
+    plat = (platform or sid).strip().lower()
+    if plat in ATS_VIP_PLATFORMS:
+        return True
+    return sid in FAST_POLL_SOURCE_IDS
+
+
+def scout_due_now(now: datetime, interval_due: bool, source_id: str) -> bool:
+    """Overnight due → delay to next weekday ~9:10. Peak 9:30–16:30 → run now."""
+    if not interval_due:
+        return False
+    if in_night_quiet_hours(now):
+        return False
+    if in_peak_hours(now):
+        return True
+    if in_floor_anchor_window(now, source_id):
+        return True
+    return False
+
+
+def wants_full_feed_scrape(
+    source_id: str,
+    rec: dict[str, Any] | None,
+    now: datetime,
+) -> bool:
+    """Jobicy/Remotive: full crawl only if new IDs pending, T_max, or floor anchor."""
+    sid = (source_id or "").strip().lower()
+    if sid not in SHALLOW_FEED_SOURCE_IDS:
+        return False
+    rec = rec if isinstance(rec, dict) else {}
+    if rec.get("pending_full_scrape"):
+        return True
+    last_full = parse_stamp(
+        rec.get("last_full_scrape_at") if isinstance(rec.get("last_full_scrape_at"), str) else None
+    )
+    tmax = source_tmax_s(sid)
+    if last_full is None:
+        # First full happens at first T_max / anchor, not on the opening page-1 drip.
+        if in_floor_anchor_window(now, sid):
+            return True
+        last_chk = parse_stamp(
+            rec.get("last_checked_at") if isinstance(rec.get("last_checked_at"), str) else None
+        )
+        if last_chk is not None and (now - last_chk).total_seconds() >= tmax:
+            return True
+        return False
+    if (now - last_full).total_seconds() >= tmax:
+        return True
+    if in_floor_anchor_window(now, sid):
+        return True
+    return False
+
+
+def merge_priority(source_id: str | None, family: str | None = None) -> int:
+    """Lower is first. Peak 9:30–16:30: VIP → Built In → Adzuna → drips → COLD → scouts."""
+    sid = (source_id or "").strip().lower()
+    fam = (family or "").strip().lower()
+    if sid in ATS_VIP_PLATFORMS or sid == "ats_batch" or fam == "ats":
+        return 0
+    if sid == "builtin" or fam == "builtin":
+        return 1
+    if sid in ("adzuna_us", "adzuna"):
+        return 2
+    if sid in DRIP_SOURCE_IDS:
+        return 3
+    if sid in SCOUT_SOURCE_ID_SET or fam == "scouts":
+        return 5
+    return 4
+
+
+def is_coverage_ats(platform: str, tier: str) -> bool:
+    """COLD boards and non-VIP ATS occupy the reserved 8 coverage slots."""
+    plat = (platform or "").strip().lower()
+    if plat not in ATS_VIP_PLATFORMS:
+        return True
+    return (tier or "").upper() == "COLD"
 
 
 def zero_yield_skip_threshold(tier: str) -> int:
@@ -660,6 +1011,8 @@ def update_unit_after_check(
     rec["runs"] = int(rec.get("runs") or 0) + 1
     rec["tier"] = tier
     rec["outcome"] = outcome
+    if outcome in ("changed", "unchanged"):
+        rec["last_ok_at"] = rec["last_checked_at"]
     if fingerprint is not None:
         rec["fingerprint"] = fingerprint
     prev_interval = int(rec.get("interval_s") or unit_backoff_base_s(tier, plat))
@@ -671,7 +1024,7 @@ def update_unit_after_check(
         rec["interval_s"] = next_interval(
             prev_interval, "changed", tier, platform=plat or None,
         )
-    elif outcome == "unchanged":
+    elif outcome in ("unchanged", "hash_skip", "skipped_304"):
         rec["consecutive_unchanged"] = int(rec.get("consecutive_unchanged") or 0) + 1
         rec["consecutive_failed"] = 0
         streak = int(rec["consecutive_unchanged"])
@@ -733,6 +1086,11 @@ def update_unit_after_check(
             source_id=plat or None,
             storm=storm,
         )
+        rec["interval_s"] = clamp_interval_to_tmax(
+            int(rec.get("interval_s") or 0),
+            source_tmax_s(plat, tier=tier),
+            floor_s=unit_backoff_base_s(tier, plat),
+        )
     except Exception:
         pass
 
@@ -758,7 +1116,7 @@ def update_source_after_check(
         rec["consecutive_unchanged"] = 0
         rec["consecutive_failed"] = 0
         rec["interval_s"] = floor
-    elif outcome == "unchanged":
+    elif outcome in ("unchanged", "hash_skip", "skipped_304"):
         rec["consecutive_unchanged"] = int(rec.get("consecutive_unchanged") or 0) + 1
         rec["consecutive_failed"] = 0
         streak = int(rec["consecutive_unchanged"])
@@ -806,3 +1164,15 @@ def update_source_after_check(
         )
     except Exception:
         pass
+    tmax = source_tmax_s(source_id)
+    floor_s = max(int(base_interval_s), source_floor_interval_s(source_id))
+    if source_id in DRIP_SOURCE_IDS and outcome == "changed":
+        rec["interval_s"] = drip_next_wait_s(source_id, mean_s=floor_s)
+    elif source_id in DRIP_SOURCE_IDS:
+        rec["interval_s"] = clamp_interval_to_tmax(
+            int(rec.get("interval_s") or floor_s), tmax, floor_s=FLOOR_TIER0_S,
+        )
+    else:
+        rec["interval_s"] = clamp_interval_to_tmax(
+            int(rec.get("interval_s") or floor_s), tmax, floor_s=floor_s,
+        )

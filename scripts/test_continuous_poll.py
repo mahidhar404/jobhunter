@@ -647,7 +647,10 @@ class MergeYieldOutcomeTests(unittest.TestCase):
             base_interval_s=INTERVAL_DRIP_RSS_S,
             relevant_new=2,
         )
-        self.assertEqual(rec["interval_s"], INTERVAL_DRIP_RSS_S)
+        self.assertGreaterEqual(int(rec["interval_s"]), 15 * 60)
+        self.assertLessEqual(int(rec["interval_s"]), DRIP_CEILING_S)
+        # Hit snaps back to a jittered drip around the mean, not the 2h ceiling.
+        self.assertLess(int(rec["interval_s"]), DRIP_CEILING_S)
 
 
 class PerBoardAtsOutcomeTests(unittest.TestCase):

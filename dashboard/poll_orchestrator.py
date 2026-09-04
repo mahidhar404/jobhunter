@@ -248,7 +248,20 @@ def plan_start(
     )
     gap = gap_hours_since(stamp, now=now)
     lookback = catchup_lookback_days(gap)
-    # Always catch-up for off-duration (product lock). Also force if stranded incomplete.
+    try:
+        from poll_units import auto_catchup_allowed
+
+        allowed, why = auto_catchup_allowed(now)
+    except Exception:
+        allowed, why = True, "off_duration"
+    if not allowed:
+        return {
+            "action": "polling",
+            "reason": f"catchup_deferred_{why}",
+            "gap_hours": round(gap, 3),
+            "catchup_lookback_days": lookback,
+            "gap_anchor": anchor,
+        }
     return {
         "action": "catchup",
         "reason": "incomplete_checkpoint" if incomplete_checkpoint else "off_duration",

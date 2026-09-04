@@ -317,7 +317,9 @@ class ZeroYieldSkipTests(unittest.TestCase):
             "poll_units._active_set", return_value=set()
         ), mock.patch("poll_units.should_skip_zero_yield_unit", return_value=False):
             due, _ = cp._due_ats_units(state, now, limit=10, prefer_hot=True)
-        self.assertEqual(due, [("breezy", "warm")])
+        # Reserved coverage slot takes COLD; leftover VIP slots may take WARM.
+        self.assertIn(("breezy", "cold"), due)
+        self.assertIn(("breezy", "warm"), due)
 
 
 class ScoutSlowLaneTests(unittest.TestCase):
@@ -366,7 +368,8 @@ class ScoutSlowLaneTests(unittest.TestCase):
         self.assertFalse(
             cp.is_due("linkedin", state, now=now, intervals={"linkedin": 60})
         )
-        later = now + __import__("datetime").timedelta(hours=40)
+        # Peak ET weekday so overnight scout-delay does not hide the reset.
+        later = datetime(2026, 9, 4, 16, 0, tzinfo=timezone.utc)  # 12:00 ET
         self.assertFalse(pu.is_circuit_open(rec, later))
         self.assertTrue(
             cp.is_due("linkedin", state, now=later, intervals={"linkedin": 60})
@@ -383,6 +386,132 @@ class ScoutSlowLaneTests(unittest.TestCase):
         self.assertNotIn("devops", pu.REMOTEOK_CONTINUOUS_TAGS)
         self.assertNotIn("engineering", pu.JOBICY_CONTINUOUS_INDUSTRIES)
         self.assertNotIn("admin", pu.JOBICY_CONTINUOUS_INDUSTRIES)
+
+
+class AtsSlotSplitTests(unittest.TestCase):
+    def test_64_is_56_plus_8(self):
+        self.assertEqual(pu.ats_slot_split(64), (56, 8))
+        self.assertEqual(pu.ATS_VIP_SLOTS + pu.ATS_COVERAGE_SLOTS, 64)
+
+    def test_due_ats_reserves_coverage_when_vip_fills_budget(self):
+        now = datetime(2026, 9, 4, 16, 0, tzinfo=ZoneInfo("UTC"))  # 12:00 ET weekday
+        state = cp.default_state()
+        slugs = [("greenhouse", f"vip{i}") for i in range(70)]
+        slugs += [("workable", f"cold{i}") for i in range(20)]
+        for plat, slug in slugs:
+            state["units"][f"{plat}:{slug}"] = {
+                "interval_s": 60,
+                "last_checked_at": "2020-01-01T00:00:00+00:00",
+                "last_ok_at": "2020-01-01T00:00:00+00:00",
+            }
+
+        def tier_side_effect(plat, slug, **kwargs):
+            return "COLD" if plat == "workable" else "ACTIVE"
+
+        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+            "poll_units.compute_tier", side_effect=tier_side_effect
+        ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
+            "poll_units.should_skip_zero_yield_unit", return_value=False
+        ):
+            due, deferred = cp._due_ats_units(state, now, limit=64)
+        vip = [(p, s) for p, s in due if p == "greenhouse"]
+        cov = [(p, s) for p, s in due if p == "workable"]
+        self.assertEqual(len(vip), 56, due)
+        self.assertEqual(len(cov), 8, due)
+        self.assertEqual(len(due), 64)
+        self.assertGreater(deferred, 0)
+
+
+class TmaxAndWatchdogTests(unittest.TestCase):
+    def test_stretch_never_exceeds_tmax(self):
+        rec = pu.empty_unit_state(interval_s=20 * 60)
+        now = datetime(2026, 9, 4, 16, 0, tzinfo=ZoneInfo("UTC"))
+        for _ in range(12):
+            pu.update_source_after_check(
+                rec,
+                source_id="himalayas",
+                outcome="unchanged",
+                now=now,
+                base_interval_s=20 * 60,
+            )
+        self.assertLessEqual(int(rec["interval_s"]), pu.source_tmax_s("himalayas"))
+        self.assertEqual(pu.source_tmax_s("himalayas"), pu.DRIP_CEILING_S)
+
+    def test_watchdog_forces_probe_after_silence(self):
+        now = datetime(2026, 9, 4, 16, 0, tzinfo=ZoneInfo("UTC"))
+        rec = {
+            "last_ok_at": "2026-09-04T13:00:00+00:00",  # 3h ago
+            "last_checked_at": "2026-09-04T13:00:00+00:00",
+            "interval_s": 2 * 3600,
+            "outcome": "unchanged",
+        }
+        self.assertTrue(
+            pu.watchdog_force_due(rec, now, mean_s=20 * 60, tmax_s=2 * 3600)
+        )
+        rec["last_checked_at"] = "2026-09-04T15:50:00+00:00"  # probed 10m ago
+        self.assertFalse(
+            pu.watchdog_force_due(rec, now, mean_s=20 * 60, tmax_s=2 * 3600)
+        )
+
+
+class ScoutDelayVsPeakTests(unittest.TestCase):
+    def test_overnight_due_is_delayed(self):
+        state = cp.default_state()
+        # 02:00 ET Thursday
+        now = datetime(2026, 9, 3, 6, 0, tzinfo=ZoneInfo("UTC"))
+        last = datetime(2026, 9, 2, 20, 0, tzinfo=ZoneInfo("UTC"))
+        cp.mark_checked(state, "indeed", ok=True, now=last, base_interval_s=3 * 3600)
+        state["sources"]["indeed"]["interval_s"] = 3 * 3600
+        self.assertTrue(pu.in_night_quiet_hours(now))
+        self.assertFalse(cp.is_due("indeed", state, now=now, intervals={"indeed": 3 * 3600}))
+
+    def test_peak_due_runs_now(self):
+        state = cp.default_state()
+        now = datetime(2026, 9, 3, 16, 0, tzinfo=ZoneInfo("UTC"))  # 12:00 ET
+        last = datetime(2026, 9, 3, 11, 0, tzinfo=ZoneInfo("UTC"))  # 5h ago
+        cp.mark_checked(state, "indeed", ok=True, now=last, base_interval_s=3 * 3600)
+        state["sources"]["indeed"]["interval_s"] = 3 * 3600
+        self.assertTrue(pu.in_peak_hours(now))
+        self.assertTrue(cp.is_due("indeed", state, now=now, intervals={"indeed": 3 * 3600}))
+
+
+class DripJitterBoundsTests(unittest.TestCase):
+    def test_himalayas_jitter_clamped(self):
+        rng = __import__("random").Random(0)
+        mean = pu.INTERVAL_DRIP_HIMALAYAS_S
+        for _ in range(200):
+            wait = pu.drip_next_wait_s("himalayas", mean_s=mean, rng=rng)
+            self.assertGreaterEqual(wait, pu.FLOOR_TIER0_S)
+            self.assertLessEqual(wait, pu.DRIP_CEILING_S)
+            self.assertGreaterEqual(wait, int(mean * pu.DRIP_JITTER_MIN_MULT) if mean * 0.5 >= pu.FLOOR_TIER0_S else pu.FLOOR_TIER0_S)
+            self.assertLessEqual(wait, max(int(mean * pu.DRIP_JITTER_MAX_MULT), pu.FLOOR_TIER0_S))
+
+    def test_rss_jitter_around_mean(self):
+        rng = __import__("random").Random(1)
+        mean = pu.INTERVAL_DRIP_RSS_S
+        samples = [pu.drip_next_wait_s("rss_feeds", mean_s=mean, rng=rng) for _ in range(80)]
+        self.assertTrue(min(samples) >= pu.FLOOR_TIER0_S)
+        self.assertTrue(max(samples) <= pu.DRIP_CEILING_S)
+        self.assertTrue(min(samples) < mean < max(samples) or min(samples) == max(samples))
+
+
+class AnchorJitterTests(unittest.TestCase):
+    def test_anchors_are_jittered_not_metronome(self):
+        offsets = {pu.anchor_offset_s(f"remoteok:{i}", "2026-09-04") for i in range(40)}
+        self.assertGreater(len(offsets), 5)
+        self.assertTrue(all(0 <= o <= pu.FLOOR_ANCHOR_JITTER_S for o in offsets))
+        # No exact :00 hour metronome — anchors themselves are 9:10 / 12:15 / 15:40.
+        for hour, minute in pu.FLOOR_ANCHORS_HM:
+            self.assertNotEqual(minute, 0)
+
+    def test_window_hits_jittered_910(self):
+        key = "remoteok"
+        day = "2026-09-04"
+        offset = pu.anchor_offset_s(key, day)
+        local = datetime(2026, 9, 4, 9, 10, tzinfo=ET) + __import__("datetime").timedelta(seconds=offset)
+        self.assertEqual(pu.which_floor_anchor(local, key), "09:10")
+        self.assertFalse(pu.is_fast_poll_source("remoteok"))
+        self.assertTrue(pu.is_fast_poll_source("himalayas"))
 
 
 if __name__ == "__main__":
