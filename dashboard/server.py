@@ -129,6 +129,30 @@ from http_poll import (  # noqa: E402
     try_handle_get as _http_poll_get,
     try_handle_post as _http_poll_post,
 )
+from http_ops import (  # noqa: E402
+    try_handle_get as _http_ops_get,
+    try_handle_post as _http_ops_post,
+    try_handle_post_raw as _http_ops_post_raw,
+)
+from http_cron import (  # noqa: E402
+    try_handle_get as _http_cron_get,
+    try_handle_post as _http_cron_post,
+)
+from http_profile import (  # noqa: E402
+    try_handle_get as _http_profile_get,
+    try_handle_post as _http_profile_post,
+)
+from http_jobs_write import (  # noqa: E402
+    JOB_ACTION_POST as _JOB_ACTION_POST_TABLE,
+    try_handle_delete as _http_jobs_write_delete,
+    try_handle_get as _http_jobs_write_get,
+    try_handle_post as _http_jobs_write_post,
+    try_handle_resume_upload as _http_jobs_write_resume_upload,
+)
+from http_static import (  # noqa: E402
+    try_handle_get as _http_static_get,
+    try_handle_head as _http_static_head,
+)
 from jobs_list import (  # noqa: E402
     DEFAULT_PAGE_SIZE as _JOBS_LIST_DEFAULT_PAGE_SIZE,
     QUEUE_PAGE_SIZE as _JOBS_LIST_QUEUE_PAGE_SIZE,
@@ -13675,48 +13699,9 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "build"] or parts == ["api", "health"]:
             _http_head_probe(self, parts, dashboard_build_info)
             return
-        if not parts:
-            path, ctype = STATIC_DIR / "index.html", "text/html"
-        elif parts[0] == "app.js":
-            path, ctype = STATIC_DIR / "app.js", "application/javascript"
-        elif parts[0] == "job_sort.js":
-            path, ctype = STATIC_DIR / "job_sort.js", "application/javascript"
-        elif parts[0] in ("pipeline-demo", "pipeline-demo.html"):
-            path, ctype = STATIC_DIR / "pipeline-demo.html", "text/html"
-        elif parts[0] == "pipeline-demo.js":
-            path, ctype = STATIC_DIR / "pipeline-demo.js", "application/javascript"
-        elif parts[0] in ("pipeline-demo-particles", "pipeline-demo-particles.html"):
-            path, ctype = STATIC_DIR / "pipeline-demo-particles.html", "text/html"
-        elif parts[0] == "pipeline-demo-particles.js":
-            path, ctype = STATIC_DIR / "pipeline-demo-particles.js", "application/javascript"
-        elif parts[0] == "discovery-pipeline.js":
-            path, ctype = STATIC_DIR / "discovery-pipeline.js", "application/javascript"
-        elif parts[0] == "manifest.webmanifest":
-            path, ctype = STATIC_DIR / "manifest.webmanifest", "application/manifest+json"
-        elif parts[0] == "service-worker.js":
-            path, ctype = STATIC_DIR / "service-worker.js", "application/javascript"
-        elif len(parts) == 2 and parts[0] == "icons" and parts[1] in (
-            "icon-192.png",
-            "icon-512.png",
-            "apple-touch-icon.png",
-        ):
-            path, ctype = STATIC_DIR / "icons" / parts[1], "image/png"
-        else:
-            self.send_response(404)
-            self.end_headers()
+        if _http_static_head(self, parts, static_dir=STATIC_DIR):
             return
-        if not path.exists():
-            self.send_response(404)
-            self.end_headers()
-            return
-        body = path.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        if ctype in ("text/html", "application/javascript"):
-            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-            self.send_header("Pragma", "no-cache")
-            self.send_header("Expires", "0")
+        self.send_response(404)
         self.end_headers()
 
     def _parse_cookies(self) -> dict[str, str]:
@@ -14042,123 +14027,24 @@ class Handler(BaseHTTPRequestHandler):
     # routes below exactly as an unmatched `if` chain did. (The multipart
     # `resume` upload is intentionally absent — it is routed before the body is
     # read, above.)
-    _JOB_ACTION_POST = {
-        "answer": ("_handle_answer", True),
-        "approve_command": ("_handle_approve_command", True),
-        "cancel": ("_handle_cancel", False),
-        "skip": ("_handle_skip", True),
-        "restore": ("_handle_restore", False),
-        "edit": ("_handle_edit_applied", True),
-        "apply-url": ("_handle_apply_url_edit", True),
-        "jd": ("_handle_jd_edit", True),
-        "submitted": ("_handle_mark_submitted", False),
-        "claim-ready-announcement": ("_handle_claim_ready_announcement", False),
-        "resume-latex": ("_handle_resume_latex_save", True),
-        "start": ("_handle_start", True),
-        "resolve-apply": ("_handle_resolve_apply", True),
-        "fetch-jd": ("_handle_fetch_jd", True),
-        "enrich": ("_handle_enrich", True),
-    }
+    _JOB_ACTION_POST = _JOB_ACTION_POST_TABLE
 
     # ---------------------------------------------------------------- GET
     def do_GET(self):
         parsed = urlparse(self.path)
         parts = [p for p in parsed.path.split("/") if p]
-
-        if not parts:
-            self._serve_login_or_index()
+        if _http_static_get(self, parts, static_dir=STATIC_DIR):
             return
-        if parts == ["login"]:
-            login_path = STATIC_DIR / "login.html"
-            if login_path.is_file():
-                self._send_file(login_path, "text/html")
-            else:
-                self._send_json({"error": "not found"}, 404)
-            return
-        # Classic UI retired — keep bookmark redirects to Ops `/`.
-        if parts[0] in ("classic", "classic.html", "classic.js"):
-            self.send_response(302)
-            self.send_header("Location", "/")
-            self.end_headers()
-            return
-        # Ops preview merged into `/` — redirect so bookmarks still work.
-        if parts[0] in ("ops-preview", "ops-preview.html"):
-            self.send_response(302)
-            self.send_header("Location", "/")
-            self.end_headers()
-            return
-        if parts[0] == "app.js":
-            self._send_file(STATIC_DIR / "app.js", "application/javascript")
-            return
-        if parts[0] == "job_sort.js":
-            self._send_file(STATIC_DIR / "job_sort.js", "application/javascript")
-            return
-        # Dummy Discovery Pipeline UI comparison (A/B/C) — no real Discover wiring.
-        if parts[0] in ("pipeline-demo", "pipeline-demo.html"):
-            self._send_file(STATIC_DIR / "pipeline-demo.html", "text/html")
-            return
-        if parts[0] == "pipeline-demo.js":
-            self._send_file(STATIC_DIR / "pipeline-demo.js", "application/javascript")
-            return
-        # Enhanced particle pipeline demo (per-source share) — also used by in-app Discovery tab.
-        if parts[0] in ("pipeline-demo-particles", "pipeline-demo-particles.html"):
-            self._send_file(STATIC_DIR / "pipeline-demo-particles.html", "text/html")
-            return
-        if parts[0] == "pipeline-demo-particles.js":
-            self._send_file(STATIC_DIR / "pipeline-demo-particles.js", "application/javascript")
-            return
-        if parts[0] == "discovery-pipeline.js":
-            self._send_file(STATIC_DIR / "discovery-pipeline.js", "application/javascript")
-            return
-        if parts[0] == "manifest.webmanifest":
-            self._send_file(STATIC_DIR / "manifest.webmanifest", "application/manifest+json")
-            return
-        if parts[0] == "service-worker.js":
-            self._send_file(
-                STATIC_DIR / "service-worker.js",
-                "application/javascript",
-                extra_headers={"Service-Worker-Allowed": "/"},
-            )
-            return
-        if len(parts) == 2 and parts[0] == "icons" and parts[1] in (
-            "icon-192.png",
-            "icon-512.png",
-            "apple-touch-icon.png",
+        if _http_ops_get(
+            self,
+            parts,
+            lock=_lock,
+            read_jobs=read_jobs,
+            aggregate_stats=aggregate_stats,
+            guest_status=_guest_runtime_status,
+            owner_status=runtime_status,
+            metrics_timeline=_metrics_timeline_payload,
         ):
-            self._send_file(STATIC_DIR / "icons" / parts[1], "image/png")
-            return
-        if parts == ["api", "session"]:
-            self._handle_session_info()
-            return
-        if parts == ["api", "stats"]:
-            if self._reject_if_unauthenticated():
-                return
-            with _lock:
-                data = read_jobs()
-            self._send_json(aggregate_stats(data.get("jobs", [])))
-            return
-        if len(parts) == 2 and parts[0] == "resume":
-            if self._reject_if_unauthenticated():
-                return
-            with _lock:
-                data = read_jobs()
-            job = self._job(data, parts[1])
-            if not job:
-                self._send_json({"error": "not found"}, 404)
-                return
-            disk = _ensure_conventional_resume_pdf(job["id"])
-            if disk is None:
-                self._send_json({"error": "not found"}, 404)
-                return
-            filename = disk.name
-            qs = parse_qs(parsed.query)
-            want_download = (qs.get("download") or [""])[0].lower() in ("1", "true", "yes")
-            self._send_file(
-                disk,
-                "application/pdf",
-                inline_filename=filename,
-                attachment=want_download,
-            )
             return
         if parts == ["api", "jobs"]:
             # Stamp-only paged list — never opens resumes/<id>/jd_full.txt.
@@ -14171,24 +14057,12 @@ class Handler(BaseHTTPRequestHandler):
                 cached_response=_cached_jobs_list_response,
             )
             return
-        if parts == ["api", "status"]:
-            if self._reject_if_unauthenticated():
-                return
-            if self._request_is_guest():
-                self._send_json(_guest_runtime_status())
-                return
-            self._send_json(runtime_status())
-            return
         if parts == ["api", "build"]:
             _http_get_build(self, dashboard_build_info)
             return
         if parts == ["api", "health"]:
             _http_get_health(self)
             return
-        # /api/discover, /api/discover/settings, /api/prune/settings,
-        # /api/continuous-poll*, /api/jobs/search and per-job GET —
-        # URL contracts live in http_discovery / http_settings / http_poll /
-        # http_jobs_detail (guest vs owner gates unchanged).
         if _http_discovery_get(
             self,
             parts,
@@ -14228,30 +14102,29 @@ class Handler(BaseHTTPRequestHandler):
             job_activity=get_job_activity,
         ):
             return
-        if parts == ["api", "profile"]:
-            if self._reject_if_unauthenticated() or self._reject_if_guest():
-                return
-            if PROFILE_FILE.exists():
-                self._send_json(json.loads(PROFILE_FILE.read_text()))
-            else:
-                self._send_json({})
+        if _http_profile_get(
+            self,
+            parts,
+            load_profile=lambda: (
+                json.loads(PROFILE_FILE.read_text()) if PROFILE_FILE.exists() else {}
+            ),
+        ):
             return
-        if parts == ["api", "cron"]:
-            if self._reject_if_unauthenticated() or self._reject_if_guest():
-                return
-            try:
-                job = _find_cron_job()
-                if not job:
-                    self._send_json({"error": "not found"}, 404)
-                else:
-                    self._send_json(_cron_job_public(job))
-            except Exception as e:
-                self._send_json({"error": str(e)}, 500)
+        if _http_cron_get(
+            self,
+            parts,
+            find_job=_find_cron_job,
+            public_job=_cron_job_public,
+        ):
             return
-        if parts == ["api", "metrics", "timeline"]:
-            if self._reject_if_unauthenticated() or self._reject_if_guest():
-                return
-            self._send_json(_metrics_timeline_payload())
+        if _http_jobs_write_get(
+            self,
+            parts,
+            parsed,
+            lock=_lock,
+            read_jobs=read_jobs,
+            ensure_resume_pdf=_ensure_conventional_resume_pdf,
+        ):
             return
         self._send_json({"error": "not found"}, 404)
 
@@ -14260,41 +14133,11 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         parts = [p for p in parsed.path.split("/") if p]
         length = int(self.headers.get("Content-Length", 0))
-        # Multipart resume upload — do not JSON-parse the body.
-        if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "resume":
-            if self._reject_if_not_owner():
-                return
-            self._handle_resume_upload(parts[2], length)
+        if _http_jobs_write_resume_upload(self, parts, length):
             return
         raw = self.rfile.read(length) if length else b"{}"
-
-        if parts == ["api", "login"]:
-            ct = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-            if ct == "application/x-www-form-urlencoded" and raw.strip():
-                payload = {k: (v[0] if v else "") for k, v in parse_qs(raw.decode("utf-8", errors="replace")).items()}
-            else:
-                try:
-                    payload = json.loads(raw) if raw.strip() else {}
-                except json.JSONDecodeError:
-                    payload = {}
-            if not isinstance(payload, dict):
-                payload = {}
-            self._handle_login(payload)
+        if _http_ops_post_raw(self, parts, raw):
             return
-        if parts == ["api", "logout"]:
-            self._handle_logout()
-            return
-        if parts == ["api", "fill-worker", "report"]:
-            try:
-                payload = json.loads(raw) if raw.strip() else {}
-            except json.JSONDecodeError:
-                self._send_json({"error": "bad json"}, 400)
-                return
-            if not isinstance(payload, dict):
-                payload = {}
-            self._handle_fill_worker_report(payload)
-            return
-
         try:
             payload = json.loads(raw) if raw.strip() else {}
         except json.JSONDecodeError:
@@ -14309,95 +14152,24 @@ class Handler(BaseHTTPRequestHandler):
                     return
         if not isinstance(payload, dict):
             payload = {}
-
-        if parts == ["api", "heartbeat"]:
-            body, code = record_ui_heartbeat(str(payload.get("client_id") or ""))
-            self._send_json(body, code)
+        if _http_ops_post(
+            self,
+            parts,
+            payload,
+            record_heartbeat=record_ui_heartbeat,
+            request_shutdown=request_ui_shutdown,
+            request_restart=request_ui_restart,
+        ):
             return
-        if parts == ["api", "open-url"]:
-            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
-                return
-            self._handle_open_url(payload)
+        if _http_jobs_write_post(self, parts, payload):
             return
-        if parts == ["api", "shutdown"]:
-            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
-                return
-            body, code = request_ui_shutdown(
-                str(payload.get("client_id") or "") or None,
-                force=bool(payload.get("force")),
-            )
-            self._send_json(body, code)
-            return
-        if parts == ["api", "restart"]:
-            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
-                return
-            body, code = request_ui_restart(
-                str(payload.get("client_id") or "") or None,
-            )
-            self._send_json(body, code)
-            return
-        if len(parts) == 4 and parts[0:2] == ["api", "jobs"]:
-            route = self._JOB_ACTION_POST.get(parts[3])
-            if route is not None:
-                if self._reject_if_not_owner():
-                    return
-                if parts[3] == "start" and self._reject_if_origin_blocked():
-                    return
-                method_name, takes_payload = route
-                handler = getattr(self, method_name)
-                if takes_payload:
-                    handler(parts[2], payload)
-                else:
-                    handler(parts[2])
-                return
-        if parts == ["api", "profile"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_profile_update(payload)
-            return
-        if parts == ["api", "jobs", "add"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_add_job(payload)
-            return
-        if parts == ["api", "jobs", "empty-deleted"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_empty_deleted()
-            return
-        if parts == ["api", "jobs", "empty-deleted-reason"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_empty_deleted_reason(payload)
-            return
-        if parts == ["api", "jobs", "export", "pdf"]:
-            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
-                return
-            self._handle_jobs_export_pdf(payload)
-            return
-        if parts == ["api", "jobs", "export", "xlsx"]:
-            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
-                return
-            self._handle_jobs_export_xlsx(payload)
-            return
-        if parts == ["api", "prune"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_prune(payload)
+        if _http_profile_post(self, parts, payload):
             return
         if _http_settings_post(self, parts, payload):
             return
         if _http_discovery_post(self, parts, payload):
             return
-        if parts == ["api", "cron", "toggle"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_cron_toggle(payload)
-            return
-        if parts == ["api", "cron", "schedule"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_cron_schedule(payload)
+        if _http_cron_post(self, parts, payload):
             return
         if _http_poll_post(self, parts, payload):
             return
@@ -14413,55 +14185,53 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         parts = [p for p in parsed.path.split("/") if p]
-        if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "resume":
-            self._handle_resume_clear(parts[2])
-            return
-        if len(parts) == 3 and parts[0:2] == ["api", "jobs"]:
-            job_id = parts[2]
-            removed = None
-            blocked = []
-            session_key = None
-            with locked_jobs_for_write() as data:
-                for j in data["jobs"]:
-                    if j.get("id") == job_id:
-                        removed = j
-                        break
-                if removed is None:
-                    self._send_json({"error": "not found"}, 404)
-                    return
-                session_key = removed.get("session_key")
-                # Soft-delete: keep row for Deleted trash view; block URLs now.
-                if removed.get("status") != "deleted":
-                    _bump_job_fill_gen_locked(removed)
-                    _mark_job_soft_deleted(
-                        removed,
-                        deleted_reason="user",
-                        status_detail="Deleted by user from dashboard.",
-                    )
-            # Kill any in-flight fill/tailor so it cannot undelete at fill-end.
-            _graceful_stop_fill_session(session_key, job_id=job_id)
-            if session_key:
-                abort_gateway_session(session_key)
-            try:
-                close_job_partyrock_tab(job_id, RESUMES_DIR / job_id)
-            except Exception as e:
-                print(f"warn: PartyRock tab close on delete for {job_id}: {e}")
-            try:
-                blocked = block_deleted_job(removed, keep_tombstone=True)
-            except TypeError:
-                blocked = block_deleted_job(removed)
-            except Exception as e:
-                print(f"warn: block_deleted_job failed: {e}")
-            self._send_json({
-                "ok": True,
-                "deleted": True,
-                "soft": True,
-                "blocked_urls": blocked,
-            })
+        if _http_jobs_write_delete(self, parts):
             return
         self._send_json({"error": "not found"}, 404)
 
     # ----------------------------------------------------------- handlers
+    def _handle_job_delete(self, job_id):
+        removed = None
+        blocked = []
+        session_key = None
+        with locked_jobs_for_write() as data:
+            for j in data["jobs"]:
+                if j.get("id") == job_id:
+                    removed = j
+                    break
+            if removed is None:
+                self._send_json({"error": "not found"}, 404)
+                return
+            session_key = removed.get("session_key")
+            # Soft-delete: keep row for Deleted trash view; block URLs now.
+            if removed.get("status") != "deleted":
+                _bump_job_fill_gen_locked(removed)
+                _mark_job_soft_deleted(
+                    removed,
+                    deleted_reason="user",
+                    status_detail="Deleted by user from dashboard.",
+                )
+        # Kill any in-flight fill/tailor so it cannot undelete at fill-end.
+        _graceful_stop_fill_session(session_key, job_id=job_id)
+        if session_key:
+            abort_gateway_session(session_key)
+        try:
+            close_job_partyrock_tab(job_id, RESUMES_DIR / job_id)
+        except Exception as e:
+            print(f"warn: PartyRock tab close on delete for {job_id}: {e}")
+        try:
+            blocked = block_deleted_job(removed, keep_tombstone=True)
+        except TypeError:
+            blocked = block_deleted_job(removed)
+        except Exception as e:
+            print(f"warn: block_deleted_job failed: {e}")
+        self._send_json({
+            "ok": True,
+            "deleted": True,
+            "soft": True,
+            "blocked_urls": blocked,
+        })
+
     def _handle_answer(self, job_id, payload):
         answer = payload.get("answer", "")
         if not submit_job_answer(job_id, answer):

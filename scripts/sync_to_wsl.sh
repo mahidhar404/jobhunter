@@ -83,10 +83,16 @@ else
     "$ROOT/dashboard/dashboard_auth.py" \
     "$ROOT/dashboard/http_health.py" \
     "$ROOT/dashboard/http_jobs.py" \
+    "$ROOT/dashboard/http_jobs_detail.py" \
+    "$ROOT/dashboard/http_jobs_write.py" \
     "$ROOT/dashboard/http_enrich.py" \
     "$ROOT/dashboard/http_discovery.py" \
     "$ROOT/dashboard/http_settings.py" \
     "$ROOT/dashboard/http_poll.py" \
+    "$ROOT/dashboard/http_ops.py" \
+    "$ROOT/dashboard/http_cron.py" \
+    "$ROOT/dashboard/http_profile.py" \
+    "$ROOT/dashboard/http_static.py" \
     "$ROOT/dashboard/test_http_routes.py" \
     "$ROOT/dashboard/jobs_list.py" \
     "$ROOT/dashboard/stats_aggregate.py" \
