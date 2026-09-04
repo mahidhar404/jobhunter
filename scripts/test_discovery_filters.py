@@ -745,6 +745,22 @@ def test_yoe_extract_and_excessive():
     assert not requires_excessive_experience(
         description="We have 15 years of experience serving customers."
     )
+    # Basic + Preferred: chip takes the higher floor; prune still uses hard only.
+    lillyish = (
+        "Basic Requirements:\n"
+        "3+ years of experience in data engineering or data analytics\n"
+        "Preferred Qualifications:\n"
+        "5+ years of experience in data engineering or data analytics\n"
+    )
+    assert extract_min_required_yoe(description=lillyish) == 5
+    assert not requires_excessive_experience(description=lillyish)
+    # Preferred can raise the stamp above 6 without pruning when Basic is ≤6.
+    high_pref = (
+        "Basic Requirements: 3+ years of experience.\n"
+        "Preferred Qualifications: 8+ years of experience."
+    )
+    assert extract_min_required_yoe(description=high_pref) == 8
+    assert not requires_excessive_experience(description=high_pref)
     assert should_keep_listing(
         title="Data Scientist",
         location="Remote, US",
@@ -756,6 +772,19 @@ def test_yoe_extract_and_excessive():
         description="Requires 8+ years of experience in ML.",
     )
 
+
+
+def test_yoe_prefers_higher_preferred_over_basic():
+    """Eli Lilly-style Basic 3+ / Preferred 5+ → chip stamps 5 (max floor)."""
+    jd = (
+        "Basic Requirements:\n"
+        "3+ years of experience in data engineering or data analytics.\n"
+        "Preferred Qualifications:\n"
+        "5+ years of experience in data engineering or data analytics.\n"
+    )
+    assert extract_min_required_yoe(description=jd) == 5
+    assert extract_min_required_yoe_fallback(description=jd) is None
+    assert not requires_excessive_experience(description=jd)
 
 def test_yoe_fallback_display_only():
     # Hyphenated adjectives — strict \w+ misses "hands-on"; fallback catches
@@ -1264,15 +1293,15 @@ def test_yoe_fallback_does_not_prune():
 
 
 def test_approx_yoe_never_prunes_via_auto_delete_reason():
-    """Narrative / preferred / fallback-only YOE must not prune; strict required does.
+    """Narrative / preferred / fallback-only YOE must not prune; hard required does.
 
     UI may show ``~7`` from extract_min_required_yoe_fallback; that path is
     display-only. auto_delete_reason / requires_excessive_experience use
-    extract_min_required_yoe (strict) only.
+    hard floors only (preferred never prunes).
     """
     preferred = "Preferred qualifications: 8+ years of experience."
+    # Preferred-only: no invent — chip stays empty; never prune.
     assert extract_min_required_yoe(description=preferred) is None
-    # Preferred prefix is treated as tenure/soft — no strict or fallback prune signal
     assert extract_min_required_yoe_fallback(description=preferred) is None
     assert auto_delete_reason(
         title="Data Scientist",
@@ -1440,6 +1469,7 @@ if __name__ == "__main__":
     test_civilian_security_engineer_kept()
     test_should_keep_listing()
     test_yoe_extract_and_excessive()
+    test_yoe_prefers_higher_preferred_over_basic()
     test_yoe_fallback_display_only()
     test_work_mode_fallback()
     test_citizenship_and_greencard()

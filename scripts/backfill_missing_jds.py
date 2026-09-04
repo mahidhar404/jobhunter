@@ -21,6 +21,7 @@ Usage:
   .venv/bin/python scripts/backfill_missing_jds.py [--dry-run] [--limit N]
   .venv/bin/python scripts/backfill_missing_jds.py --source adzuna --force
   .venv/bin/python scripts/backfill_missing_jds.py --stamp-marker
+  .venv/bin/python scripts/backfill_missing_jds.py --restamp-ids ID [ID ...]
 
 Marker: logs/missing_jd_backfill_v1.done (skip auto-run once stamped).
 """
@@ -734,6 +735,74 @@ def apply_jd_fields(job: dict, full_text: str) -> str | None:
     return maybe_prune_discovered_job(job, full_text)
 
 
+def restamp_ids(job_ids: list[str], *, dry_run: bool = False) -> int:
+    """Re-apply JD stamps from on-disk jd_full.txt for specific job ids.
+
+    Safe for YOE/work_mode/salary chip refresh — reads jd_full only, never
+    profile/credentials/resumes PII, never fetches the network.
+    """
+    wanted = {str(x).strip() for x in job_ids if str(x).strip()}
+    if not wanted:
+        return 0
+    updated = 0
+    to_block: list[dict] = []
+    if dry_run:
+        with locked_jobs_for_read() as data:
+            for job in data.get("jobs") or []:
+                jid = str(job.get("id") or "")
+                if jid not in wanted:
+                    continue
+                disk = stored_jd_text({"id": jid, "job_description": ""})
+                if not (disk or "").strip():
+                    log(f"restamp skip {jid}: no jd_full.txt")
+                    continue
+                yoe = extract_min_required_yoe(
+                    title=job.get("title") or "", description=disk
+                )
+                log(
+                    f"restamp dry-run {jid}: min_yoe {job.get('min_yoe')!r} -> {yoe!r} "
+                    f"({len(disk)} chars jd_full)"
+                )
+                updated += 1
+        return updated
+    with locked_jobs_for_write() as locked:
+        for job in locked.get("jobs") or []:
+            jid = str(job.get("id") or "")
+            if jid not in wanted:
+                continue
+            disk = stored_jd_text({"id": jid, "job_description": ""})
+            if not (disk or "").strip():
+                log(f"restamp skip {jid}: no jd_full.txt")
+                continue
+            reason = apply_jd_fields(job, disk)
+            updated += 1
+            log(
+                f"restamp {jid}: min_yoe={job.get('min_yoe')!r} "
+                f"work_mode={job.get('work_mode')!r}"
+            )
+            if reason:
+                to_block.append({
+                    "id": job.get("id"),
+                    "company": job.get("company"),
+                    "title": job.get("title"),
+                    "apply_url": job.get("apply_url"),
+                    "job_url": job.get("job_url"),
+                    "alternate_urls": list(job.get("alternate_urls") or []),
+                })
+    for snap in to_block:
+        try:
+            block_deleted_job(snap, keep_tombstone=True)
+        except TypeError:
+            try:
+                block_deleted_job(snap)
+            except Exception as e:
+                log(f"warn: block on restamp prune {snap.get('id')}: {e}")
+        except Exception as e:
+            log(f"warn: block on restamp prune {snap.get('id')}: {e}")
+    return updated
+
+
+
 def stamp_marker() -> None:
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     MARKER.write_text(
@@ -929,6 +998,14 @@ def main() -> int:
         action="store_true",
         help="Run even if marker exists",
     )
+    parser.add_argument(
+        "--restamp-ids",
+        nargs="+",
+        default=[],
+        metavar="ID",
+        help="Re-stamp min_yoe/work_mode/salary from existing jd_full.txt only "
+        "(no network fetch). Example: --restamp-ids abc123",
+    )
     args = parser.parse_args()
 
     source_filters = [s.strip().lower() for s in (args.source or []) if s and s.strip()]
@@ -937,6 +1014,11 @@ def main() -> int:
         stamp_marker()
         log(f"wrote {MARKER}")
         return 0
+
+    if args.restamp_ids:
+        n = restamp_ids(list(args.restamp_ids), dry_run=bool(args.dry_run))
+        log(f"restamped {n} job(s) from jd_full")
+        return 0 if n else 1
 
     if MARKER.exists() and not args.force and not args.dry_run:
         log(f"marker exists ({MARKER.name}); pass --force to re-run")

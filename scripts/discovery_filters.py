@@ -698,6 +698,8 @@ _YOE_LABEL_RE = re.compile(
 
 # Company-history / tenure blurbs — not candidate requirements.
 # e.g. "holding company with more than 20 years of experience"
+# Preferred / nice-to-have section headers are *not* tenure — they feed the
+# display max when a hard floor also exists (see extract_min_required_yoe).
 _YOE_TENURE_BEFORE_RE = re.compile(
     r"(?:"
     r"(?:more|over)\s+than|"
@@ -706,8 +708,7 @@ _YOE_TENURE_BEFORE_RE = re.compile(
     r"(?:founded|established|celebrating)|"
     r"(?:company|holding|firm|business|organization|leader|provider)"
     r"(?:\s+\w+){0,4}\s+with|"
-    r"(?:our\s+team\s+has|we\s+have)|"
-    r"(?:preferred\s+qualifications?|nice\s+to\s+have)\s*:"
+    r"(?:our\s+team\s+has|we\s+have)"
     r")\s*$",
     re.I,
 )
@@ -718,7 +719,27 @@ _YOE_TENURE_AFTER_RE = re.compile(
     re.I,
 )
 
-# Preferred / approximate YOE near a match — never a hard prune.
+# Approximate YOE (~N years) — never a hard floor or display stamp.
+_YOE_APPROX_BEFORE_RE = re.compile(r"~.{0,100}$", re.I | re.S)
+
+# Preferred / nice-to-have YOE — display max may include these; prune never does.
+_YOE_PREFERRED_BEFORE_RE = re.compile(
+    r"(?:"
+    r"\b(?:preferred|desired|ideally|optional|bonus)\b|"
+    r"\bideal(?:ly)?(?:\s+candidate)?\b|"
+    r"\bnice\s+to\s+have\b|"
+    r"\ba\s+plus\b|"
+    r"\bexcited\s+if\s+you\s+have\b|"
+    r"\bwe(?:['’]re|\s+are)\s+excited\s+if\b"
+    r").{0,100}$",
+    re.I | re.S,
+)
+_YOE_PREFERRED_AFTER_RE = re.compile(
+    r"^\s*(?:is\s+)?(?:preferred|desired|a\s+plus|nice\s+to\s+have|bonus)\b",
+    re.I,
+)
+
+# Back-compat aliases used by older tests / callers.
 _YOE_SOFT_BEFORE_RE = re.compile(
     r"(?:"
     r"~|"
@@ -731,26 +752,40 @@ _YOE_SOFT_BEFORE_RE = re.compile(
     r").{0,100}$",
     re.I | re.S,
 )
-_YOE_SOFT_AFTER_RE = re.compile(
-    r"^\s*(?:is\s+)?(?:preferred|desired|a\s+plus|nice\s+to\s+have|bonus)\b",
-    re.I,
-)
+_YOE_SOFT_AFTER_RE = _YOE_PREFERRED_AFTER_RE
 
 
-def _yoe_match_is_soft(blob: str, start: int, end: int | None = None) -> bool:
-    """True when the YOE hit is tenure, preferred, or approximate — not required."""
-    if _yoe_match_is_company_tenure(blob, start, end):
-        return True
+def _yoe_match_is_preferred(blob: str, start: int, end: int | None = None) -> bool:
+    """True when the YOE hit is under preferred / nice-to-have wording."""
     pre = blob[max(0, start - 100) : start]
-    if _YOE_SOFT_BEFORE_RE.search(pre):
+    if _YOE_PREFERRED_BEFORE_RE.search(pre):
         return True
-    if end is not None and _YOE_SOFT_AFTER_RE.search(blob[end : end + 48]):
+    if end is not None and _YOE_PREFERRED_AFTER_RE.search(blob[end : end + 48]):
+        return True
+    return False
+
+
+def _yoe_match_is_approx(blob: str, start: int, end: int | None = None) -> bool:
+    """True for approximate (~) or 'or equivalent' YOE — never stamped/pruned."""
+    pre = blob[max(0, start - 100) : start]
+    if _YOE_APPROX_BEFORE_RE.search(pre):
         return True
     window_end = len(blob) if end is None else min(len(blob), end + 48)
     chunk = blob[start:window_end]
     if re.search(r"\bequivalent\b", chunk, re.I) and re.search(
         r"\bor\s+$", blob[max(0, start - 24) : start], re.I
     ):
+        return True
+    return False
+
+
+def _yoe_match_is_soft(blob: str, start: int, end: int | None = None) -> bool:
+    """True when the YOE hit is tenure, preferred, or approximate — not required."""
+    if _yoe_match_is_company_tenure(blob, start, end):
+        return True
+    if _yoe_match_is_preferred(blob, start, end):
+        return True
+    if _yoe_match_is_approx(blob, start, end):
         return True
     return False
 
@@ -1208,36 +1243,54 @@ def _yoe_match_is_company_tenure(
     return False
 
 
-def extract_min_required_yoe(
+def _yoe_blob(
     text: str | None = None,
     *,
     title: str | None = None,
     description: str | None = None,
-) -> int | None:
-    """Return the highest explicit minimum YOE found, or None if undetermined.
-
-    Ranges use the **lower** bound; ``N+`` uses N. Across matches, take the
-    max of those mins (any line requiring ≥7 → excessive via helper below).
-    Ignores company-tenure blurbs like "with more than 20 years of experience".
-    """
+) -> str:
     blob = " ".join(
         str(part or "")
         for part in (text, title, description)
         if part
     )
     if not blob.strip():
-        return None
+        return ""
     # Normalize markdown escapes so "2\+ years" parses like "2+ years".
-    blob = blob.replace("\\+", "+").replace("\\-", "-")
-    mins: list[int] = []
-    # Spans covered by range matches — skip plain matches that only re-hit
-    # the upper bound of "5-7 years".
+    return blob.replace("\\+", "+").replace("\\-", "-")
+
+
+def _sane_yoe_max(mins: list[int]) -> int | None:
+    sane = [n for n in mins if 0 < n <= 40]
+    return max(sane) if sane else None
+
+
+def _collect_strict_yoe_pools(blob: str) -> tuple[list[int], list[int]]:
+    """Return (hard_mins, preferred_mins) from strict YOE patterns.
+
+    Tenure / approximate / ``or equivalent`` hits are dropped. Preferred and
+    nice-to-have floors go into ``preferred_mins`` so display can take the max
+    with hard floors without feeding prune.
+    """
+    hard: list[int] = []
+    preferred: list[int] = []
     range_spans: list[tuple[int, int]] = []
+
+    def _take(n: int, start: int, end: int) -> None:
+        if _yoe_match_is_company_tenure(blob, start, end):
+            return
+        if _yoe_match_is_approx(blob, start, end):
+            return
+        if _yoe_match_is_preferred(blob, start, end):
+            preferred.append(n)
+        else:
+            hard.append(n)
+
     for m in _YOE_RANGE_RE.finditer(blob):
-        if _yoe_match_is_soft(blob, m.start(), m.end()):
-            continue
         lo, hi = int(m.group(1)), int(m.group(2))
-        mins.append(min(lo, hi))
+        _take(min(lo, hi), m.start(), m.end())
+        # Always record span so plain matches don't re-hit the upper bound,
+        # even when the range itself was soft/preferred.
         range_spans.append(m.span())
     for rx in (
         _YOE_MIN_PLUS_RE,
@@ -1250,14 +1303,49 @@ def extract_min_required_yoe(
             start, end = m.span()
             if any(rs <= start < re_ for rs, re_ in range_spans):
                 continue
-            if _yoe_match_is_soft(blob, start, end):
-                continue
-            mins.append(int(m.group(1)))
-    if not mins:
+            _take(int(m.group(1)), start, end)
+    return hard, preferred
+
+
+def extract_min_required_yoe(
+    text: str | None = None,
+    *,
+    title: str | None = None,
+    description: str | None = None,
+) -> int | None:
+    """Return the highest YOE floor for the UI chip, or None if undetermined.
+
+    Ranges use the **lower** bound; ``N+`` uses N. Across matches, take the
+    **max** of those mins. When a hard (Basic / required) floor and a
+    preferred floor both appear, preferred can raise the stamp (e.g. Basic 3+
+    + Preferred 5+ → 5). Preferred-only text still returns None so we do not
+    invent a requirement. Ignores company-tenure blurbs and ``~`` / equivalent.
+    """
+    blob = _yoe_blob(text, title=title, description=description)
+    if not blob:
         return None
-    # Ignore absurd OCR/noise (e.g. 99 years)
-    sane = [n for n in mins if 0 < n <= 40]
-    return max(sane) if sane else None
+    hard, preferred = _collect_strict_yoe_pools(blob)
+    if not hard:
+        return None
+    return _sane_yoe_max(hard + preferred)
+
+
+def extract_min_required_yoe_hard(
+    text: str | None = None,
+    *,
+    title: str | None = None,
+    description: str | None = None,
+) -> int | None:
+    """Highest **required** YOE floor only (preferred / soft never included).
+
+    Used by prune / ``requires_excessive_experience``. Display chips use
+    ``extract_min_required_yoe`` which may raise via preferred floors.
+    """
+    blob = _yoe_blob(text, title=title, description=description)
+    if not blob:
+        return None
+    hard, _preferred = _collect_strict_yoe_pools(blob)
+    return _sane_yoe_max(hard)
 
 
 def extract_min_required_yoe_fallback(
@@ -1273,14 +1361,9 @@ def extract_min_required_yoe_fallback(
     """
     if extract_min_required_yoe(text, title=title, description=description) is not None:
         return None
-    blob = " ".join(
-        str(part or "")
-        for part in (text, title, description)
-        if part
-    )
-    if not blob.strip():
+    blob = _yoe_blob(text, title=title, description=description)
+    if not blob:
         return None
-    blob = blob.replace("\\+", "+").replace("\\-", "-")
     mins: list[int] = []
     range_spans: list[tuple[int, int]] = []
     for m in _YOE_FALLBACK_RANGE_RE.finditer(blob):
@@ -1311,8 +1394,7 @@ def extract_min_required_yoe_fallback(
             mins.append(int(m.group(1)))
     if not mins:
         return None
-    sane = [n for n in mins if 0 < n <= 40]
-    return max(sane) if sane else None
+    return _sane_yoe_max(mins)
 
 
 def requires_excessive_experience(
@@ -1321,11 +1403,11 @@ def requires_excessive_experience(
     description: str | None = None,
     text: str | None = None,
 ) -> bool:
-    """True when an explicit minimum required YOE is > MAX_ACCEPTABLE_MIN_YOE.
+    """True when an explicit **required** minimum YOE is > MAX_ACCEPTABLE_MIN_YOE.
 
-    Uses **strict** extract only — fallback YOE never triggers prune.
+    Uses hard floors only — preferred / fallback YOE never triggers prune.
     """
-    ymin = extract_min_required_yoe(text, title=title, description=description)
+    ymin = extract_min_required_yoe_hard(text, title=title, description=description)
     return ymin is not None and ymin > MAX_ACCEPTABLE_MIN_YOE
 
 

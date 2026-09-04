@@ -2750,7 +2750,7 @@ MISSING_JD_BACKFILL_LIMIT = 5
 
 # Bump when detection / full-JD backfill logic changes so stamps get
 # another pass (including previously wrong tags, not only undetermined).
-_YOE_WM_BACKFILL_MARKER = ROOT / "logs" / "yoe_wm_full_jd_backfill_v4.done"
+_YOE_WM_BACKFILL_MARKER = ROOT / "logs" / "yoe_wm_full_jd_backfill_v5.done"
 # Tier-2 display fallbacks (min_yoe_fallback / work_mode_fallback) — separate
 # marker so an older strict pass is not the only refresh.
 _YOE_WM_FALLBACK_MARKER = ROOT / "logs" / "yoe_wm_fallback_v4.done"
