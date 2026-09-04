@@ -918,15 +918,9 @@ class TestResolveWithSessionFn(unittest.TestCase):
 
     def test_playwright_session_errors_when_non_cdp_browser_holds_profile(self):
         """Non-CDP Chromium on the profile blocks attach — never kill it."""
-        with patch.object(
-            lra,
-            "ensure_linkedin_resolve_browser",
-            return_value={
-                "ok": False,
-                "error": lrp.profile_in_use_message(Path("/tmp/fake-li-locked")),
-                "already_open_no_cdp": True,
-            },
-        ):
+        with patch.object(lra, "cdp_http_ready", return_value=False), patch.object(
+            lra, "cdp_port_open", return_value=False
+        ), patch.object(lra, "profile_has_live_browser", return_value=True):
             snap = lra.playwright_session_fn(
                 LINKEDIN_JOB,
                 Path("/tmp/fake-li-locked"),
@@ -934,13 +928,40 @@ class TestResolveWithSessionFn(unittest.TestCase):
         self.assertEqual(snap.get("reason"), "profile_in_use")
         self.assertIn("without CDP", snap.get("error") or "")
 
+    def test_playwright_session_fails_fast_when_chrome_not_attached(self):
+        """Dead CDP must not launch Chrome or hang on connect — fail in ~1s."""
+        with patch.object(lra, "cdp_http_ready", return_value=False), patch.object(
+            lra, "cdp_port_open", return_value=False
+        ), patch.object(lra, "profile_has_live_browser", return_value=False):
+            snap = lra.playwright_session_fn(
+                LINKEDIN_JOB,
+                Path("/tmp/fake-li-missing"),
+            )
+        self.assertEqual(snap.get("reason"), "chrome_not_attached")
+        self.assertIn("Chrome not attached", snap.get("error") or "")
+
+    def test_cdp_tab_timeouts_are_hard_capped(self):
+        """On-demand LinkedIn CDP must fail in 8–15s, not wait 30–120s."""
+        import inspect
+
+        self.assertLessEqual(lra.CDP_CONNECT_TIMEOUT_MS, 5_000)
+        self.assertGreaterEqual(lra.EXTRACT_NAV_TIMEOUT_MS, 8_000)
+        self.assertLessEqual(lra.EXTRACT_NAV_TIMEOUT_MS, 15_000)
+        self.assertLessEqual(lra.CDP_SEMA_WAIT_S, 5.0)
+        src = inspect.getsource(lra.playwright_session_fn)
+        self.assertIn("CDP_CONNECT_TIMEOUT_MS", src)
+        self.assertIn("chrome_not_attached", src)
+        self.assertIn("cdp_http_ready", src)
+        self.assertNotIn("timeout=120", src)
+
     def test_playwright_session_uses_cdp_ensure(self):
-        """Live path must ensure CDP then connect — never launch_persistent_context."""
+        """Live path must attach over CDP — never launch_persistent_context."""
         import inspect
 
         src = inspect.getsource(lra.playwright_session_fn)
-        self.assertIn("ensure_linkedin_resolve_browser", src)
         self.assertIn("connect_over_cdp", src)
+        self.assertIn("cdp_http_ready", src)
+        self.assertIn("CDP_CONNECT_TIMEOUT_MS", src)
         self.assertNotIn(".launch_persistent_context(", src)
         self.assertNotIn("browser.close(", src)
         self.assertIn("_close_resolve_tabs", src)
@@ -948,7 +969,6 @@ class TestResolveWithSessionFn(unittest.TestCase):
         self.assertIn("_open_job_page_background", src)
         self.assertNotIn("bring_to_front", src)
         self.assertNotIn("osascript", src)
-        self.assertIn("steal_focus=False", src)
         bg_src = inspect.getsource(lra._open_job_page_background)
         self.assertIn("Target.createTarget", bg_src)
         self.assertIn("background", bg_src)
@@ -1001,12 +1021,13 @@ class TestResolveWithSessionFn(unittest.TestCase):
         browser.contexts[0].new_page.assert_not_called()
 
     def test_resolve_ensure_never_steals_focus(self):
-        """Dashboard resolve path must call ensure with steal_focus=False."""
+        """Dashboard resolve path must not launch/activate Chrome."""
         import inspect
 
         src = inspect.getsource(lra.playwright_session_fn)
-        self.assertIn("steal_focus=False", src)
         self.assertNotIn("steal_focus=True", src)
+        self.assertNotIn("bring_to_front", src)
+        self.assertIn("cdp_http_ready", src)
 
 
 class TestResolveProfileNoActivate(unittest.TestCase):

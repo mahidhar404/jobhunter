@@ -5955,7 +5955,7 @@ function jdFetchButtonHtml(job, { placement = "toolbar" } = {}) {
     onclick="${escapeAttr(`event.stopPropagation(); enrichJob('${jid}')`)}">${label}</button>`;
 }
 
-const ENRICH_TIMEOUT_MS = 180_000;
+const ENRICH_TIMEOUT_MS = 28_000;
 
 async function enrichJob(jobId) {
   if (enrichInflight.has(jobId)) return;
@@ -5963,6 +5963,19 @@ async function enrichJob(jobId) {
   if (selectedId === jobId) renderDossier();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), ENRICH_TIMEOUT_MS);
+  const paintEnrichFailure = (msg) => {
+    const existing = (typeof jdCache !== "undefined" && jdCache.get)
+      ? jdCache.get(jobId)
+      : null;
+    jdCache.set(jobId, {
+      loading: false,
+      text: (existing && existing.text) || "",
+      error: msg || "Resolve & Fetch failed.",
+      source: (existing && existing.source) || null,
+    });
+    enrichInflight.delete(jobId);
+    if (selectedId === jobId) renderDossier();
+  };
   try {
     const localJob = (typeof jobs !== "undefined" && Array.isArray(jobs))
       ? jobs.find(j => j && j.id === jobId)
@@ -5979,8 +5992,16 @@ async function enrichJob(jobId) {
     );
     if (redirectToLoginIfUnauthorized(res)) return;
     const data = await res.json().catch(() => ({}));
+    if (res.status === 202 || (data && data.queued)) {
+      const msg = (data && (data.message || data.error))
+        || "Worker is down — queued; retry when Chrome is attached.";
+      paintEnrichFailure(msg);
+      showToast(msg, { title: "Resolve & Fetch" });
+      return;
+    }
     if (!res.ok) {
       const msg = (data && (data.message || data.error)) || `Resolve & Fetch failed (${res.status}).`;
+      paintEnrichFailure(msg);
       showToast(msg, { title: "Resolve & Fetch failed" });
       return;
     }
@@ -6034,9 +6055,12 @@ async function enrichJob(jobId) {
     await poll();
   } catch (e) {
     if (e && e.name === "AbortError") {
+      paintEnrichFailure("Timed out — try again or paste the JD manually.");
       showToast("Timed out — try again or paste the JD manually.", { title: "Resolve & Fetch timed out" });
     } else {
-      showToast((e && e.message) || "Resolve & Fetch failed.", { title: "Resolve & Fetch failed" });
+      const msg = (e && e.message) || "Resolve & Fetch failed.";
+      paintEnrichFailure(msg);
+      showToast(msg, { title: "Resolve & Fetch failed" });
     }
   } finally {
     clearTimeout(timeoutId);

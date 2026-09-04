@@ -9,7 +9,7 @@ from jobhunter import queue as work_queue
 from jobhunter import roles
 
 _KIND_TIMEOUT = {
-    "enrich": 180.0,
+    "enrich": 25.0,
     "fetch-jd": 90.0,
     "resolve-apply": 90.0,
     "backfill": 600.0,

@@ -48,12 +48,14 @@ from jd_quality import (  # noqa: E402
     looks_like_unrendered_template,
 )
 from linkedin_resolve_profile import (  # noqa: E402
-    ensure_linkedin_resolve_browser,
+    cdp_http_ready,
+    cdp_port_open,
     linkedin_resolve_cdp_ws_endpoint,
     linkedin_resolve_profile_dir,
     load_linkedin_cookies,
     login_required_message,
     profile_has_li_at,
+    profile_has_live_browser,
     profile_session_ready,
     profile_in_use_message,
 )
@@ -85,6 +87,10 @@ _SIGNIN_URL_HINTS = (
 
 DEFAULT_TIMEOUT_MS = 45_000
 NAV_TIMEOUT_MS = 30_000
+# On-demand Resolve & Fetch: fail in ~8–15s, never hang on connect_over_cdp.
+CDP_CONNECT_TIMEOUT_MS = 3_000
+EXTRACT_NAV_TIMEOUT_MS = 12_000
+CDP_SEMA_WAIT_S = 3.0
 DEFAULT_RESOLVE_CONCURRENCY = 2
 MAX_RESOLVE_CONCURRENCY = 3
 DEFAULT_HTTP_CONCURRENCY = 36
@@ -1490,15 +1496,16 @@ def playwright_session_fn(
     *,
     click_label: str | None = None,
     headless: bool = False,
-    timeout_ms: int = DEFAULT_TIMEOUT_MS,
+    timeout_ms: int = EXTRACT_NAV_TIMEOUT_MS,
 ) -> dict:
     """Open LinkedIn job via CDP attach to the long-lived resolve browser.
 
-    PartyRock pattern: ``ensure_linkedin_resolve_browser`` then
-    ``connect_over_cdp`` — never one-shot Playwright persistent relaunch.
-    Always headed. ``headless=True`` is ignored. Never close the CDP browser
-    process (disconnect only; close per-job tabs in ``finally``).
-    Opens the job tab in the **background** (no dashboard focus steal).
+    Fail fast if DevTools is down (``Chrome not attached``) — never wait 25s
+    for ``ensure_linkedin_resolve_browser`` to launch Chrome. Then
+    ``connect_over_cdp`` with a hard timeout — never one-shot Playwright
+    persistent relaunch. Always headed. ``headless=True`` is ignored. Never
+    close the CDP browser process (disconnect only; close per-job tabs in
+    ``finally``). Opens the job tab in the **background**.
     Hard-capped by ``LINKEDIN_RESOLVE_CONCURRENCY`` (default 2, max 3).
     """
     # LinkedIn session resolve must never run headless.
@@ -1506,44 +1513,54 @@ def playwright_session_fn(
     global _owned_cdp_tabs
 
     profile_dir = Path(profile_dir)
-    # Resolve path: never steal_focus (dashboard stays frontmost).
-    ensured = ensure_linkedin_resolve_browser(profile=profile_dir, steal_focus=False)
-    if not ensured.get("ok"):
-        reason = "profile_in_use" if ensured.get("already_open_no_cdp") else "browser_error"
+    nav_ms = max(1_000, min(int(timeout_ms or EXTRACT_NAV_TIMEOUT_MS), EXTRACT_NAV_TIMEOUT_MS))
+
+    # Dead CDP: do not launch Chrome (ensure waits up to 25s). Fail in ~1.5s.
+    if not cdp_http_ready():
+        if profile_has_live_browser(profile_dir) and not cdp_port_open():
+            return {
+                "current_url": "",
+                "page_text": "",
+                "apply_labels": [],
+                "error": profile_in_use_message(profile_dir),
+                "reason": "profile_in_use",
+            }
         return {
             "current_url": "",
             "page_text": "",
             "apply_labels": [],
-            "error": str(ensured.get("error") or "LinkedIn CDP failed"),
-            "reason": reason,
+            "error": "Chrome not attached",
+            "reason": "chrome_not_attached",
         }
 
     from playwright.sync_api import sync_playwright
 
     conc = resolve_concurrency_from_env()
     sem = _cdp_semaphore()
-    acquired = sem.acquire(blocking=True, timeout=120)
+    acquired = sem.acquire(blocking=True, timeout=CDP_SEMA_WAIT_S)
     if not acquired:
         return {
             "current_url": "",
             "page_text": "",
             "apply_labels": [],
-            "error": "CDP tab semaphore timeout",
-            "reason": "browser_error",
+            "error": "Chrome not attached (CDP tab busy)",
+            "reason": "chrome_not_attached",
         }
 
     cdp_url = linkedin_resolve_cdp_ws_endpoint()
     with sync_playwright() as p:
         try:
-            browser = p.chromium.connect_over_cdp(cdp_url)
+            browser = p.chromium.connect_over_cdp(
+                cdp_url, timeout=CDP_CONNECT_TIMEOUT_MS
+            )
         except Exception as e:
             sem.release()
             return {
                 "current_url": "",
                 "page_text": "",
                 "apply_labels": [],
-                "error": f"CDP connect failed: {e}"[:300],
-                "reason": "browser_error",
+                "error": f"Chrome not attached: {e}"[:300],
+                "reason": "chrome_not_attached",
             }
         context = None
         pages_before: list = []
@@ -1574,14 +1591,14 @@ def playwright_session_fn(
             with _cdp_tab_lock:
                 _owned_cdp_tabs += 1
             owned_page = _open_job_page_background(
-                browser, context, job_url, timeout_ms=NAV_TIMEOUT_MS
+                browser, context, job_url, timeout_ms=nav_ms
             )
             page = owned_page
             # Keep OmniDex / dashboard focused — do not raise the CfT window.
-            page.set_default_timeout(min(timeout_ms, NAV_TIMEOUT_MS))
+            page.set_default_timeout(nav_ms)
             # Fast path fallback: domcontentloaded only (skip full network idle).
             try:
-                page.wait_for_load_state("domcontentloaded", timeout=8000)
+                page.wait_for_load_state("domcontentloaded", timeout=min(8000, nav_ms))
             except Exception:
                 pass
 

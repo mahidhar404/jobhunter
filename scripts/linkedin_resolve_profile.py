@@ -162,6 +162,17 @@ def cdp_port_open(port: int | None = None, host: str | None = None) -> bool:
         return False
 
 
+def cdp_http_ready(timeout_s: float = 1.5) -> bool:
+    """True if DevTools ``/json/version`` answers. Never kills Chrome."""
+    url = linkedin_resolve_cdp_http().rstrip("/") + "/json/version"
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=max(0.2, float(timeout_s))) as resp:
+            return 200 <= int(resp.status) < 300
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return False
+
+
 def wait_for_profile_unlock(
     profile: Path | None = None,
     *,

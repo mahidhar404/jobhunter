@@ -247,6 +247,24 @@ def run_enrich(job_id: str, payload: dict | None = None) -> tuple[int, dict[str,
                 "reason": "blocked_captcha",
                 "captcha": True,
             }
+        listing_reason = str(listing.get("reason") or "")
+        if listing_reason in ("chrome_not_attached", "profile_in_use", "browser_error"):
+            msg = (
+                listing.get("message")
+                or listing.get("error")
+                or (
+                    "Chrome not attached"
+                    if listing_reason == "chrome_not_attached"
+                    else listing_reason
+                )
+            )
+            code = 504 if listing_reason == "chrome_not_attached" else 400
+            return code, {
+                **result,
+                "ok": False,
+                "error": str(msg)[:300],
+                "reason": listing_reason,
+            }
         persisted = _persist_linkedin_listing(job_id, listing)
         if listing.get("apply_url") and listing.get("confidence") == "high":
             result["resolved"] = True

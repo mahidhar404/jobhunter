@@ -237,7 +237,7 @@ def test_ui_exposes_fetch_jd_action():
     assert "jobFetchJdNeedsAttention" in src
     assert "jobNeedsJdFetch" in src
     assert 'busy ? "Working…" : "Resolve & Fetch"' in src
-    assert "ENRICH_TIMEOUT_MS = 180_000" in src
+    assert "ENRICH_TIMEOUT_MS =" in src
     assert 'jdFetchButtonHtml(job, { placement: "action" })' in src
     assert "enrich-act" in src
     assert "attention" in src[src.index("function jdFetchButtonHtml"):src.index("const ENRICH_TIMEOUT_MS")]
@@ -259,6 +259,26 @@ def test_ui_exposes_fetch_jd_action():
     poll_i = success.index("await poll()")
     assert cache_i < delete_i < paint_i < poll_i
     assert "loading: false" in success
+
+
+def test_ui_clears_working_on_202_timeout_without_waiting_for_poll():
+    """WORKING must drop on 202/504/abort; do not wait for the jobs-list poll."""
+    src = APP_JS.read_text(encoding="utf-8")
+    enrich_fn = src.split("async function enrichJob(", 1)[1].split(
+        "\nasync function ", 1
+    )[0]
+    timeout_line = [
+        ln for ln in src.splitlines() if ln.strip().startswith("const ENRICH_TIMEOUT_MS")
+    ][0]
+    timeout_ms = int(timeout_line.split("=")[1].strip().rstrip(";").replace("_", ""))
+    assert timeout_ms <= 30_000
+    assert "res.status === 202" in enrich_fn or "res.status == 202" in enrich_fn
+    # Error / queued / abort paths return before the success-path poll.
+    before_success = enrich_fn.split("stampResolveApplyFields", 1)[0]
+    assert "await poll()" not in before_success
+    assert "enrichInflight.delete(jobId)" in enrich_fn.split("finally {", 1)[1]
+    assert "jdCache.set" in before_success
+    assert "AbortError" in enrich_fn
 
 
 def test_ui_fetch_jd_action_always_when_url():

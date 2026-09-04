@@ -386,6 +386,11 @@ class EnrichWorkerTests(unittest.TestCase):
         self.assertEqual(got["status"], "done")
         self.assertTrue(got["result"]["body"]["resolved"])
 
+    def test_enrich_wait_timeout_matches_cdp_budget(self) -> None:
+        """Web must not wait 3 minutes for a LinkedIn CDP tab that should finish in ~15s."""
+        self.assertLessEqual(runtime._KIND_TIMEOUT["enrich"], 30.0)
+        self.assertGreaterEqual(runtime._KIND_TIMEOUT["enrich"], 15.0)
+
     def test_enqueue_and_wait_uses_worker_result(self) -> None:
         def _worker() -> None:
             time.sleep(0.05)
@@ -576,6 +581,41 @@ class EnrichWorkerTests(unittest.TestCase):
         self.assertEqual(body.get("jd_method"), "linkedin_cdp")
         self.assertIn("amazon.jobs", body.get("url") or "")
         self.assertFalse(listing.get("followed_ats"))
+
+    def test_enrich_chrome_not_attached_skips_second_hop(self) -> None:
+        """Dead CDP must fail immediately — no resolve_job_id / ATS fetch hang."""
+        from jobhunter import tasks
+
+        snap = {
+            "id": "li-dead-1",
+            "source": "linkedin",
+            "apply_url": "https://www.linkedin.com/jobs/view/1",
+            "job_url": "https://www.linkedin.com/jobs/view/1",
+            "job_description": "",
+        }
+        listing = {
+            "ok": False,
+            "jd_text": "",
+            "apply_url": None,
+            "confidence": "low",
+            "reason": "chrome_not_attached",
+            "message": "Chrome not attached",
+            "captcha": False,
+            "followed_ats": False,
+        }
+        with mock.patch.object(tasks, "_read_job", return_value=dict(snap)):
+            with mock.patch(
+                "linkedin_resolve_apply.extract_linkedin_listing",
+                return_value=listing,
+            ):
+                with mock.patch.object(tasks, "run_resolve") as resolve:
+                    with mock.patch.object(tasks, "run_fetch_jd") as fetch:
+                        code, body = tasks.run_enrich("li-dead-1", {"force": False})
+        self.assertEqual(code, 504)
+        resolve.assert_not_called()
+        fetch.assert_not_called()
+        self.assertIn("Chrome not attached", body.get("error") or "")
+        self.assertEqual(body.get("reason"), "chrome_not_attached")
 
 
 class ServerImportHygieneTests(unittest.TestCase):
