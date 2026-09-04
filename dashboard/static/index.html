@@ -633,9 +633,9 @@
   .list-search-icon svg { width: 14px; height: 14px; display: block; }
   .filters-popover-today {
     width: 100%;
-    background: var(--cyan);
-    border: 1px solid var(--cyan);
-    color: var(--bg);
+    background: transparent;
+    border: 1px solid var(--blue-edge);
+    color: var(--cyan);
     padding: 6px 8px;
     font-size: 11px;
     font-weight: 700;
@@ -646,6 +646,11 @@
     border-radius: var(--radius-sm);
   }
   .filters-popover-today:hover { filter: brightness(1.08); }
+  .filters-popover-today.is-active {
+    background: var(--cyan);
+    border-color: var(--cyan);
+    color: var(--bg);
+  }
   .filters-popover-clear {
     width: 100%;
     background: transparent;
@@ -4617,7 +4622,7 @@
       </button>
       <div class="filters-popover" id="filters-popover" role="dialog" aria-label="List filters">
         <button type="button" class="filters-popover-today" id="filters-today"
-          title="US · ≤5 YOE · posted last 2 days">Today</button>
+          title="US · ≤5 YOE · posted last 2 days" aria-pressed="false">Today</button>
         <select id="source-filter" aria-label="Filter by source" tabindex="3">
           <option value="">All sources</option>
         </select>

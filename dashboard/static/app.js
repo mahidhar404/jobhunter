@@ -1833,14 +1833,43 @@ function filtersToggleTitle(active, visible) {
   return `${filterPart} · ${jobPart}`;
 }
 
-/** Match total for `FILTERS · N · M` — never the loaded ~80-row page.
- *  Prefer /api/jobs `total` (current queue query) or store-wide `counts[queue]`.
- *  Open `total` must match `counts.open` (URL-bearing); never exceed the tab badge.
- *  When the full queue is in memory, client-side visibleJobs() is exact. */
+/** True when client list filters can shrink rows below the tab/API total.
+ *  Open's default Region=US alone is NOT narrowing for match-total purposes
+ *  (use /api/jobs total ≈ Open badge). Mode/YOE/Posted/search/etc. are. */
+function listFiltersNarrowBeyondTabDefault() {
+  if (typeof searchText === "string" && searchText.trim()) return true;
+  if (sourceFilter) return true;
+  if (workModeFilter) return true;
+  if (yoeFilter) return true;
+  if (dateFilter) return true;
+  if (salaryFilter) return true;
+  if (applyFilter || extrasFilter) return true;
+  if (postedAccuracyFilter) return true;
+  if (flagsFilter) return true;
+  if (deletedReasonFilter) return true;
+  const fam = typeof filterFamilyForQueue === "function"
+    ? filterFamilyForQueue(queue)
+    : "open";
+  const def = typeof defaultFilterStateForFamily === "function"
+    ? defaultFilterStateForFamily(fam)
+    : {};
+  const defRegion = def.region != null ? String(def.region) : "";
+  // Region only narrows the chip when it differs from the family default
+  // (Open default "us" → keep API total; india / other → visibleJobs).
+  if (regionFilter && regionFilter !== defRegion) return true;
+  return false;
+}
+
+/** Match total for `FILTERS · N · M`.
+ *  Same source of truth as the sidebar list when client filters narrow:
+ *  visibleJobs().length (exact for the loaded+filtered set).
+ *  With only tab defaults (Open + Region=US), use /api/jobs total / counts
+ *  so the chip is not stuck at the ~80-row page size. */
 function listFilterMatchTotal(loadedVisible) {
   const loaded = loadedVisible == null
     ? (typeof visibleJobs === "function" ? visibleJobs().length : 0)
     : loadedVisible;
+  if (listFiltersNarrowBeyondTabDefault()) return loaded;
   if (!_queueHasMore && _jobsPagesComplete) return loaded;
   const bucket = (typeof queue === "string" && queue && queue !== "all") ? queue : "";
   const badge = bucket && jobsListCounts && typeof jobsListCounts[bucket] === "number"
@@ -1848,11 +1877,31 @@ function listFilterMatchTotal(loadedVisible) {
     : null;
   if (typeof jobsListTotal === "number" && Number.isFinite(jobsListTotal)) {
     // Clamp to tab badge: older APIs returned open+stubs as total (~6061) while
-    // counts.open stayed URL-bearing (~3826). Match count must be ≤ Open badge.
+    // counts.open stayed URL-bearing (~3826).
     return badge == null ? jobsListTotal : Math.min(jobsListTotal, badge);
   }
   if (badge != null) return badge;
   return loaded;
+}
+
+
+/** True when list filters match the Today preset (US · ≤5 YOE · posted ≤2d).
+ *  The Today button is a one-shot preset, not its own filter dim — pressed
+ *  state follows whether those dims are currently active. */
+function todayPresetActive() {
+  const p = TODAY_FILTER_PRESET;
+  return regionFilter === (p.region || "us")
+    && yoeFilter === (p.yoe || "")
+    && dateFilter === (p.date || "")
+    && (workModeFilter || "") === (p.mode || "")
+    && (sourceFilter || "") === (p.source || "")
+    && (salaryFilter || "") === (p.salary || "")
+    && (applyFilter || "") === (p.apply || "")
+    && (extrasFilter || "") === (p.extras || "")
+    && (postedAccuracyFilter || "") === (p.postedAccuracy || "")
+    && (flagsFilter || "") === (p.flags || "")
+    && (groupBy || "none") === (p.group || "none")
+    && (sortBy || "pulled") === (p.sort || "pulled");
 }
 
 function updateFiltersChrome(visibleCount) {
@@ -1861,6 +1910,7 @@ function updateFiltersChrome(visibleCount) {
   const label = document.getElementById("filters-toggle-label");
   const toggle = document.getElementById("filters-toggle");
   const popClear = document.getElementById("filters-popover-clear");
+  const todayBtn = document.getElementById("filters-today");
   const title = filtersToggleTitle(n, vis);
   if (label) label.textContent = filtersToggleLabel(n, vis);
   if (toggle) {
@@ -1869,6 +1919,11 @@ function updateFiltersChrome(visibleCount) {
     toggle.setAttribute("aria-label", title);
   }
   if (popClear) popClear.disabled = n === 0;
+  if (todayBtn && typeof todayPresetActive === "function") {
+    const on = todayPresetActive();
+    todayBtn.classList.toggle("is-active", on);
+    todayBtn.setAttribute("aria-pressed", on ? "true" : "false");
+  }
 }
 
 const FILTERS_HOVER_OPEN_MS = 667;
@@ -5366,6 +5421,8 @@ function renderList() {
   populateDeletedReasonFilter();
   const visible = visibleJobs();
   updateFiltersChrome(visible.length);
+  // Client filters can leave a short list with more stamp pages pending.
+  if (typeof maybeFetchMoreQueue === "function") maybeFetchMoreQueue();
   const emptyEl = document.getElementById("filter-empty");
   if (!visible.length) {
     _listRowPlan = [];
@@ -10361,6 +10418,12 @@ async function fetchMoreQueueJobs() {
     } else if (typeof syncListSelection === "function") {
       syncListSelection();
     }
+    // Continue filling when filters leave a short list (no scroll room).
+    if (_queueHasMore) {
+      queueMicrotask(() => {
+        if (typeof maybeFetchMoreQueue === "function") maybeFetchMoreQueue();
+      });
+    }
   } catch (_e) {
     /* next scroll/poll retries */
   } finally {
@@ -10371,7 +10434,13 @@ async function fetchMoreQueueJobs() {
 function maybeFetchMoreQueue() {
   const list = document.getElementById("job-list");
   if (!list || !_queueHasMore || _queueFetchInFlight) return;
-  if (list.scrollHeight - list.scrollTop - list.clientHeight < 320) {
+  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 320;
+  // Heavy client filters can leave <1 screen of rows so scroll never fires —
+  // keep pulling stamp pages until the queue is exhausted or the list fills.
+  const shortFiltered = typeof listFiltersNarrowBeyondTabDefault === "function"
+    && listFiltersNarrowBeyondTabDefault()
+    && list.scrollHeight <= list.clientHeight + 48;
+  if (nearBottom || shortFiltered) {
     fetchMoreQueueJobs();
   }
 }

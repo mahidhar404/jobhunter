@@ -62,6 +62,9 @@ assert.strictEqual(ctx.countBucket("applied", false), 0);
 ctx.jobs.push({ id: "a1", status: "applied" });
 assert.strictEqual(ctx.countBucket("applied", false), 1);
 
+assert.ok(src.includes("listFiltersNarrowBeyondTabDefault"));
+assert.ok(src.includes("todayPresetActive"));
+
 const matchCtx = vm.createContext({
   queue: "open",
   _queueHasMore: true,
@@ -69,9 +72,26 @@ const matchCtx = vm.createContext({
   jobsListTotal: 450,
   jobsListCounts: { open: 450, applied: 32 },
   visibleJobs: () => Array.from({ length: 80 }, (_, i) => ({ id: `p${i}` })),
+  // Open tab default only (Region=US) — chip uses API total, not page size.
+  searchText: "",
+  sourceFilter: "",
+  workModeFilter: "",
+  yoeFilter: "",
+  dateFilter: "",
+  salaryFilter: "",
+  applyFilter: "",
+  extrasFilter: "",
+  postedAccuracyFilter: "",
+  flagsFilter: "",
+  deletedReasonFilter: "",
+  regionFilter: "us",
+  filterFamilyForQueue: (q) => (q === "applied" ? "applied" : "open"),
+  defaultFilterStateForFamily: (fam) => (fam === "open" ? { region: "us" } : {}),
 });
 vm.runInContext(extractFunction("filtersToggleLabel"), matchCtx);
+vm.runInContext(extractFunction("listFiltersNarrowBeyondTabDefault"), matchCtx);
 vm.runInContext(extractFunction("listFilterMatchTotal"), matchCtx);
+assert.strictEqual(matchCtx.listFiltersNarrowBeyondTabDefault(), false);
 assert.strictEqual(matchCtx.listFilterMatchTotal(80), 450, "paged Open must use API total, not page size");
 assert.strictEqual(
   matchCtx.filtersToggleLabel(1, matchCtx.listFilterMatchTotal(80)),
@@ -85,6 +105,17 @@ assert.strictEqual(
   3826,
   "FILTERS match must clamp to Open badge when total still includes stubs",
 );
+// Mode=Remote narrows: chip must mirror visibleJobs (e.g. 5), not Open badge.
+matchCtx.workModeFilter = "remote";
+matchCtx.jobsListTotal = 3826;
+matchCtx.jobsListCounts = { open: 3826, applied: 32 };
+assert.strictEqual(matchCtx.listFiltersNarrowBeyondTabDefault(), true);
+assert.strictEqual(
+  matchCtx.listFilterMatchTotal(5),
+  5,
+  "Remote+US must use filtered visible count, not Open total",
+);
+matchCtx.workModeFilter = "";
 matchCtx._queueHasMore = false;
 matchCtx._jobsPagesComplete = true;
 assert.strictEqual(matchCtx.listFilterMatchTotal(12), 12, "fully loaded queue uses client-side filtered count");
@@ -94,6 +125,7 @@ matchCtx.jobsListTotal = null;
 matchCtx.jobsListCounts = { open: 450, applied: 32 };
 assert.strictEqual(matchCtx.listFilterMatchTotal(80), 450, "paged fallback is store-wide counts[queue]");
 matchCtx.queue = "applied";
+matchCtx.regionFilter = "";  // Applied family default is All regions
 assert.strictEqual(matchCtx.listFilterMatchTotal(80), 32);
 
 const countsCtx = vm.createContext({
