@@ -98,6 +98,7 @@ run_script dashboard/test_http_routes.py
 run_node dashboard/test_job_sort.js
 run_node dashboard/test_list_seen_label.js
 run_node dashboard/test_posted_date_filter.js
+run_node dashboard/test_jobs_paging.js
 
 if [[ "$fail" -ne 0 ]]; then
   echo

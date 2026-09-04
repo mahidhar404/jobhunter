@@ -145,13 +145,14 @@ def test_head_jobs_headers_without_body():
     h.headers_in = {"Host": "127.0.0.1:8787"}
     h.headers = h.headers_in
     h._reject_if_unauthenticated = lambda: False
-    parsed = urlparse("/api/jobs?limit=50&offset=100&since_rev=9")
+    parsed = urlparse("/api/jobs?limit=50&offset=100&since_rev=9&queue=applied")
     seen = {}
 
-    def cached(*, limit=None, offset=0, since_rev=None):
+    def cached(*, limit=None, offset=0, since_rev=None, queue=None):
         seen["limit"] = limit
         seen["offset"] = offset
         seen["since_rev"] = since_rev
+        seen["queue"] = queue
         return b'{"jobs":[]}', '"etag-1"'
 
     http_jobs.handle_head_jobs(
@@ -161,7 +162,7 @@ def test_head_jobs_headers_without_body():
         parse_query=parse_jobs_list_query,
         cached_response=cached,
     )
-    assert seen == {"limit": 50, "offset": 100, "since_rev": 9}
+    assert seen == {"limit": 50, "offset": 100, "since_rev": 9, "queue": "applied"}
     assert h.code == 200
     assert h.ended is True
     assert h.headers["ETag"] == '"etag-1"'

@@ -21,6 +21,7 @@ for _p in (_DASH, _SCRIPTS):
         sys.path.insert(0, str(_p))
 from jd_quality import looks_truncated_jd, preview_points_to_jd_full  # noqa: E402
 from job_list_dates import attach_list_date_displays  # noqa: E402
+from stats_aggregate import _is_needs_url_stub, queue_bucket  # noqa: E402
 
 # Fields that bloat GET /api/jobs without helping the sidebar/list UI.
 # Full JD lives on /api/jobs/<id>/description; activity on /activity.
@@ -38,15 +39,21 @@ _MAX_LIST_SOURCES = 6
 _MAX_LIST_ALT_URLS = 8
 # Page / in-memory cache caps — never prewarm or retain an unbounded dump.
 DEFAULT_PAGE_SIZE = 400
+QUEUE_PAGE_SIZE = 80
 MAX_PAGE_SIZE = 2000
 MAX_CACHED_PAGES = 6
 MAX_CACHED_BODY_BYTES = 400_000
+VALID_QUEUES = frozenset(
+    {"open", "applied", "ready", "stuck", "progress", "deleted", "all"}
+)
+COUNT_KEYS = ("open", "ready", "stuck", "progress", "applied", "deleted")
 
 
 class JobsListQuery(NamedTuple):
     limit: int | None
     offset: int
     since_rev: int | None
+    queue: str | None
 
 
 def _first_query_int(qs: dict, key: str) -> int | None:
@@ -61,15 +68,27 @@ def _first_query_int(qs: dict, key: str) -> int | None:
         return None
 
 
+def _first_query_str(qs: dict, key: str) -> str | None:
+    raw = qs.get(key) if isinstance(qs, dict) else None
+    if isinstance(raw, list):
+        raw = raw[0] if raw else None
+    if raw is None:
+        return None
+    text = str(raw).strip().lower()
+    return text or None
+
+
 def parse_jobs_list_query(qs: dict | None) -> JobsListQuery:
     """Parse GET /api/jobs paging. Missing ``limit`` keeps the full-list compat path."""
     qs = qs or {}
     limit_raw = _first_query_int(qs, "limit")
     offset_raw = _first_query_int(qs, "offset")
     since_raw = _first_query_int(qs, "since_rev")
+    queue_raw = _first_query_str(qs, "queue")
     limit = None if limit_raw is None else max(1, min(int(limit_raw), MAX_PAGE_SIZE))
     offset = 0 if offset_raw is None else max(0, int(offset_raw))
-    return JobsListQuery(limit=limit, offset=offset, since_rev=since_raw)
+    queue = queue_raw if queue_raw in VALID_QUEUES else None
+    return JobsListQuery(limit=limit, offset=offset, since_rev=since_raw, queue=queue)
 # Deleted queue only needs identity + reason chips — not every ATS mirror URL.
 _DELETED_LIST_KEYS = frozenset(
     {
@@ -304,6 +323,34 @@ def _jobs_for_page(jobs: list) -> list:
     return live + nest
 
 
+def jobs_list_counts(jobs: list) -> dict[str, int]:
+    """Full-store sidebar counts. Open excludes needs_url stubs (match /api/stats)."""
+    counts = {key: 0 for key in COUNT_KEYS}
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        bucket = queue_bucket(job.get("status"))
+        if bucket not in counts:
+            continue
+        if bucket == "open" and _is_needs_url_stub(job):
+            continue
+        counts[bucket] += 1
+    return counts
+
+
+def jobs_for_queue(jobs: list, queue: str | None) -> list:
+    """Filter stamps for one sidebar tab. ``None`` / ``all`` keep the full list."""
+    if not queue or queue == "all":
+        return list(jobs)
+    out: list = []
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        if queue_bucket(job.get("status")) == queue:
+            out.append(job)
+    return out
+
+
 def jobs_list_response(
     data: dict,
     *,
@@ -312,24 +359,38 @@ def jobs_list_response(
     slim: Callable[[dict], dict] | None = None,
     limit: int | None = None,
     offset: int = 0,
+    queue: str | None = None,
 ) -> dict:
     jobs = data.get("jobs") or []
     slim_fn = slim or (lambda j: slim_job_for_list(j))
     if remember_runtime is not None:
         for job in jobs:
             remember_runtime(job)
-    total = len(jobs)
+    counts = jobs_list_counts(jobs)
     off = max(0, int(offset or 0))
-    if limit is None:
+    if queue:
+        scoped = jobs_for_queue(jobs, queue)
+        total = len(scoped)
+        if limit is None:
+            window = scoped
+        else:
+            window = scoped[off : off + max(1, int(limit))]
+    elif limit is None:
         window = jobs
+        total = len(jobs)
     else:
-        window = _jobs_for_page(jobs)[off : off + max(1, int(limit))]
+        scoped = _jobs_for_page(jobs)
+        total = len(jobs)
+        window = scoped[off : off + max(1, int(limit))]
     out_jobs = [slim_fn(job) for job in window]
     payload = {
         "jobs": out_jobs,
         "fill_hold_active": bool(fill_hold),
         "revision": int(data.get("revision") or 0),
+        "counts": counts,
     }
+    if queue:
+        payload["queue"] = queue
     if limit is not None:
         payload["total"] = total
         payload["limit"] = int(limit)
@@ -338,8 +399,10 @@ def jobs_list_response(
     return payload
 
 
-def _page_entry_key(fill_hold: bool, limit: int, offset: int) -> tuple:
-    return (bool(fill_hold), int(limit), int(offset))
+def _page_entry_key(
+    fill_hold: bool, limit: int, offset: int, queue: str | None = None
+) -> tuple:
+    return (bool(fill_hold), int(limit), int(offset), queue or "")
 
 
 def _revision_fresh(
@@ -363,6 +426,7 @@ def _cache_hit(
     use_revision_key: bool,
     limit: int | None = None,
     offset: int = 0,
+    queue: str | None = None,
 ) -> tuple[bytes, str] | None:
     if not _revision_fresh(
         target, mtime=mtime, revision=revision, use_revision_key=use_revision_key
@@ -372,7 +436,7 @@ def _cache_hit(
         pages = target.get("pages")
         if not isinstance(pages, dict):
             return None
-        entry = pages.get(_page_entry_key(fill_hold, limit, offset))
+        entry = pages.get(_page_entry_key(fill_hold, limit, offset, queue))
         if not isinstance(entry, dict):
             return None
         cached_page = entry.get("body_bytes")
@@ -396,6 +460,7 @@ def _store_list_cache(
     etag: str,
     limit: int | None,
     offset: int,
+    queue: str | None = None,
 ) -> None:
     if target.get("revision") != revision:
         target["pages"] = OrderedDict()
@@ -416,17 +481,29 @@ def _store_list_cache(
     if not isinstance(pages, OrderedDict):
         pages = OrderedDict(pages or {})
         target["pages"] = pages
-    key = _page_entry_key(fill_hold, limit, offset)
+    key = _page_entry_key(fill_hold, limit, offset, queue)
     pages[key] = {"body_bytes": body, "etag": etag}
     pages.move_to_end(key)
     while len(pages) > MAX_CACHED_PAGES:
         pages.popitem(last=False)
 
 
-def _list_etag(mtime: int, revision: int, fill_hold: bool, limit: int | None, offset: int) -> str:
+def _list_etag(
+    mtime: int,
+    revision: int,
+    fill_hold: bool,
+    limit: int | None,
+    offset: int,
+    queue: str | None = None,
+) -> str:
+    hold = 1 if fill_hold else 0
     if limit is None:
-        return f'"{mtime:x}-{revision:x}-{1 if fill_hold else 0}"'
-    return f'"{mtime:x}-{revision:x}-{1 if fill_hold else 0}-{int(limit):x}-{int(offset):x}"'
+        etag = f'"{mtime:x}-{revision:x}-{hold}"'
+    else:
+        etag = f'"{mtime:x}-{revision:x}-{hold}-{int(limit):x}-{int(offset):x}"'
+    if queue:
+        etag = etag[:-1] + f'-{queue}"'
+    return etag
 
 
 def _unchanged_list_payload(
@@ -435,6 +512,7 @@ def _unchanged_list_payload(
     fill_hold: bool,
     limit: int | None,
     offset: int,
+    queue: str | None = None,
 ) -> tuple[bytes, str]:
     payload: dict[str, Any] = {
         "jobs": [],
@@ -442,12 +520,16 @@ def _unchanged_list_payload(
         "revision": int(revision),
         "unchanged": True,
     }
+    if queue:
+        payload["queue"] = queue
     if limit is not None:
         payload["limit"] = int(limit)
         payload["offset"] = int(offset)
         payload["has_more"] = False
     body = json.dumps(payload, separators=(",", ":")).encode()
     etag = f'"rev-{int(revision):x}-{1 if fill_hold else 0}"'
+    if queue:
+        etag = etag[:-1] + f'-{queue}"'
     return body, etag
 
 
@@ -463,6 +545,7 @@ def cached_jobs_list_response(
     limit: int | None = None,
     offset: int = 0,
     since_rev: int | None = None,
+    queue: str | None = None,
 ) -> tuple[bytes, str]:
     """Build or reuse the slim /api/jobs body. Never takes a global jobs lock.
 
@@ -504,6 +587,7 @@ def cached_jobs_list_response(
                 fill_hold=fill_hold,
                 limit=page_limit,
                 offset=page_offset,
+                queue=queue,
             )
 
     def _hit(mtime: int, revision: int | None) -> tuple[bytes, str] | None:
@@ -515,6 +599,7 @@ def cached_jobs_list_response(
             use_revision_key=use_revision_key,
             limit=page_limit,
             offset=page_offset,
+            queue=queue,
         )
 
     for _attempt in range(2):
@@ -550,7 +635,9 @@ def cached_jobs_list_response(
             body = json.dumps(
                 build_response(data, fill_hold), separators=(",", ":")
             ).encode()
-            etag = _list_etag(mtime, revision, fill_hold, page_limit, page_offset)
+            etag = _list_etag(
+                mtime, revision, fill_hold, page_limit, page_offset, queue
+            )
             with cache_lock:
                 hit = _hit(mtime, revision)
                 if hit is not None:
@@ -564,6 +651,7 @@ def cached_jobs_list_response(
                     etag=etag,
                     limit=page_limit,
                     offset=page_offset,
+                    queue=queue,
                 )
             return body, etag
 
@@ -574,5 +662,7 @@ def cached_jobs_list_response(
     body = json.dumps(
         build_response(data, fill_hold), separators=(",", ":")
     ).encode()
-    etag = _list_etag(last_mtime, revision, fill_hold, page_limit, page_offset)
+    etag = _list_etag(
+        last_mtime, revision, fill_hold, page_limit, page_offset, queue
+    )
     return body, etag

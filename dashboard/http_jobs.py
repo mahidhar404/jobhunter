@@ -30,7 +30,10 @@ def handle_head_jobs(
         return
     page = parse_query(parse_qs(parsed.query))
     body, etag = cached_response(
-        limit=page.limit, offset=page.offset, since_rev=page.since_rev
+        limit=page.limit,
+        offset=page.offset,
+        since_rev=page.since_rev,
+        queue=page.queue,
     )
     handler.send_response(200)
     handler.send_header("Content-Type", "application/json")
@@ -51,7 +54,10 @@ def handle_get_jobs(
         return
     page = parse_query(parse_qs(parsed.query))
     body, etag = cached_response(
-        limit=page.limit, offset=page.offset, since_rev=page.since_rev
+        limit=page.limit,
+        offset=page.offset,
+        since_rev=page.since_rev,
+        queue=page.queue,
     )
     headers = {"ETag": etag}
     if handler.headers.get("If-None-Match") == etag:

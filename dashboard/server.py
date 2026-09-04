@@ -128,6 +128,7 @@ from http_poll import (  # noqa: E402
 )
 from jobs_list import (  # noqa: E402
     DEFAULT_PAGE_SIZE as _JOBS_LIST_DEFAULT_PAGE_SIZE,
+    QUEUE_PAGE_SIZE as _JOBS_LIST_QUEUE_PAGE_SIZE,
     cached_jobs_list_response as _cached_jobs_list_response_impl,
     invalidate_jobs_list_cache as _invalidate_jobs_list_cache_impl,
     jobs_list_response as _jobs_list_response_impl,
@@ -7422,6 +7423,7 @@ def jobs_list_response(
     fill_hold: bool | None = None,
     limit: int | None = None,
     offset: int = 0,
+    queue: str | None = None,
 ) -> dict:
     # UI-008: multi-job busy gate needs hold signal without gateway round-trip.
     hold = _fill_hold_browser_active() if fill_hold is None else bool(fill_hold)
@@ -7432,6 +7434,7 @@ def jobs_list_response(
         slim=slim_job_for_list,
         limit=limit,
         offset=offset,
+        queue=queue,
     )
 
 
@@ -7448,6 +7451,7 @@ def _cached_jobs_list_response(
     limit: int | None = None,
     offset: int = 0,
     since_rev: int | None = None,
+    queue: str | None = None,
 ) -> tuple[bytes, str]:
     """Build or reuse the slim /api/jobs body. Never takes ``_lock``.
 
@@ -7464,7 +7468,7 @@ def _cached_jobs_list_response(
         read_jobs=read_jobs,
         fill_hold_active=_fill_hold_browser_active,
         build_response=lambda data, hold: jobs_list_response(
-            data, fill_hold=hold, limit=limit, offset=offset
+            data, fill_hold=hold, limit=limit, offset=offset, queue=queue
         ),
         cache=_jobs_list_cache,
         lock=_jobs_list_cache_lock,
@@ -7472,6 +7476,7 @@ def _cached_jobs_list_response(
         limit=limit,
         offset=offset,
         since_rev=since_rev,
+        queue=queue,
     )
 
 
@@ -17368,11 +17373,11 @@ def _prewarm_jobs_list_cache() -> None:
         try:
             t0 = time.perf_counter()
             body, _etag = _cached_jobs_list_response(
-                limit=_JOBS_LIST_DEFAULT_PAGE_SIZE, offset=0
+                limit=_JOBS_LIST_QUEUE_PAGE_SIZE, offset=0, queue="open"
             )
             print(
                 f"jobs list prewarm: {len(body)} bytes in "
-                f"{time.perf_counter() - t0:.2f}s (page 0)"
+                f"{time.perf_counter() - t0:.2f}s (open page 0)"
             )
         except Exception as e:
             print(f"warn: jobs list prewarm failed: {e}")

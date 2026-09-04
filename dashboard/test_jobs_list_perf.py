@@ -545,13 +545,15 @@ def test_parse_jobs_list_query_pages_and_since_rev():
     assert empty.limit is None
     assert empty.offset == 0
     assert empty.since_rev is None
+    assert empty.queue is None
 
     paged = jl.parse_jobs_list_query(
-        {"limit": ["50"], "offset": ["100"], "since_rev": ["9"]}
+        {"limit": ["50"], "offset": ["100"], "since_rev": ["9"], "queue": ["applied"]}
     )
     assert paged.limit == 50
     assert paged.offset == 100
     assert paged.since_rev == 9
+    assert paged.queue == "applied"
 
     clamped = jl.parse_jobs_list_query({"limit": ["99999"], "offset": ["-3"]})
     assert clamped.limit == jl.MAX_PAGE_SIZE
@@ -617,6 +619,71 @@ def test_jobs_list_pages_live_rows_before_deleted():
         offset=2,
     )
     assert [j["id"] for j in nest["jobs"]] == ["gone", "skip"]
+
+
+def test_jobs_list_queue_pages_and_full_counts():
+    """Per-tab pages stay small; sidebar counts come from the full store."""
+    import jobs_list as jl
+
+    jobs = [{"id": f"o{i}", "status": "discovered"} for i in range(450)]
+    jobs.extend(
+        [
+            {"id": "a1", "status": "applied"},
+            {"id": "a2", "status": "applied"},
+            {"id": "r1", "status": "ready_for_review"},
+            {"id": "gone", "status": "deleted"},
+        ]
+    )
+    data = {"revision": 7, "jobs": jobs}
+    slim = lambda j: {"id": j["id"], "status": j["status"]}
+    open_page = jl.jobs_list_response(
+        data, fill_hold=False, slim=slim, limit=80, offset=0, queue="open"
+    )
+    assert len(open_page["jobs"]) == 80
+    assert all(j["status"] == "discovered" for j in open_page["jobs"])
+    assert open_page["has_more"] is True
+    assert open_page["total"] == 450
+    assert open_page["counts"]["open"] == 450
+    assert open_page["counts"]["applied"] == 2
+    assert open_page["counts"]["ready"] == 1
+    assert open_page["counts"]["deleted"] == 1
+
+    applied = jl.jobs_list_response(
+        data, fill_hold=False, slim=slim, limit=80, offset=0, queue="applied"
+    )
+    assert [j["id"] for j in applied["jobs"]] == ["a1", "a2"]
+    assert applied["has_more"] is False
+    assert applied["total"] == 2
+    assert applied["counts"]["applied"] == 2
+    assert applied["counts"]["open"] == 450
+
+    ready = jl.jobs_list_response(
+        data, fill_hold=False, slim=slim, limit=80, offset=0, queue="ready"
+    )
+    assert [j["id"] for j in ready["jobs"]] == ["r1"]
+    assert ready["counts"]["ready"] == 1
+
+
+def test_jobs_list_unpaged_returns_all_stamps():
+    import jobs_list as jl
+
+    data = {
+        "revision": 1,
+        "jobs": [
+            {"id": "o1", "status": "discovered"},
+            {"id": "a1", "status": "applied"},
+            {"id": "gone", "status": "deleted"},
+        ],
+    }
+    payload = jl.jobs_list_response(
+        data,
+        fill_hold=False,
+        slim=lambda j: {"id": j["id"], "status": j["status"]},
+    )
+    assert [j["id"] for j in payload["jobs"]] == ["o1", "a1", "gone"]
+    assert "has_more" not in payload
+    assert payload["counts"]["applied"] == 1
+    assert payload["counts"]["open"] == 1
 
 
 def test_jobs_list_cache_does_not_store_unbounded_full_body():
@@ -765,7 +832,7 @@ def test_jobs_get_passes_page_query_to_cache():
     handler.client_address = ("127.0.0.1", 9)
     handler.headers = {"Host": "127.0.0.1:8787"}
     handler.request_version = "HTTP/1.1"
-    handler.path = "/api/jobs?limit=50&offset=100&since_rev=9"
+    handler.path = "/api/jobs?limit=50&offset=100&since_rev=9&queue=applied"
     with mock.patch.object(
         srv, "_cached_jobs_list_response", return_value=(b'{"jobs":[]}', '"abc"')
     ) as cached, mock.patch.object(handler, "_send_json"), mock.patch.object(
@@ -777,6 +844,7 @@ def test_jobs_get_passes_page_query_to_cache():
     assert kwargs.get("limit") == 50
     assert kwargs.get("offset") == 100
     assert kwargs.get("since_rev") == 9
+    assert kwargs.get("queue") == "applied"
 
 
 def test_jobs_list_prewarm_is_first_page_only():
@@ -797,6 +865,15 @@ def test_app_js_poll_consumes_paged_jobs_api():
     assert "unchanged" in poll_fn
     assert "isDashboardVisible" in source
     assert "listVirtualWindow" in source
+    assert "queue" in poll_fn or "jobsListUrl" in poll_fn
+    size_line = next(
+        line for line in source.splitlines() if "const JOBS_PAGE_SIZE" in line
+    )
+    size = int(size_line.split("=")[1].strip().rstrip(";"))
+    assert 50 <= size <= 100
+    assert "jobsListCounts" in source
+    assert 'q.set("queue"' in source or "q.set('queue'" in source
+    assert "fetchRemainingJobPages" not in source
 
 
 if __name__ == "__main__":

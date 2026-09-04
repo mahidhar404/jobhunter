@@ -1194,8 +1194,8 @@ const jdInflight = new Map();
 /** Cap idle prefetch so we never pull ~6k full JDs. */
 const JD_PREFETCH_MAX = 48;
 const JD_PREFETCH_CHUNK = 6;
-/** Page size for GET /api/jobs — first paint + polls avoid a 1.3MB dump. */
-const JOBS_PAGE_SIZE = 400;
+/** Page size for GET /api/jobs — one status tab, not the full 11k store. */
+const JOBS_PAGE_SIZE = 80;
 /** Virtualize sidebar list when filtered rows exceed this (avoids 10k+ DOM nodes). */
 const LIST_VIRTUAL_THRESHOLD = 200;
 const LIST_ROW_EST_JOB = 52;
@@ -3813,12 +3813,16 @@ function setQueue(next) {
   }
   let pendingScrollTop = null;
   let restoredFromSaved = false;
-  if (next !== queue) {
+  const queueChanged = next !== queue;
+  if (queueChanged) {
     saveQueueViewState(queue);
     swapQueueFilterState(next);
     queue = next;
     restoredFromSaved = Object.prototype.hasOwnProperty.call(queueViewStateByQueue, next);
     pendingScrollTop = applyQueueViewState(next);
+    invalidateJobsListCache();
+    jobs = [];
+    poll();
   } else {
     queue = next;
   }
@@ -4094,6 +4098,12 @@ function armTimelineAutoCollapseOnInteraction() {
 
 function countBucket(bucket, applyFilters = true) {
   const family = filterFamilyForBucket(bucket);
+  const familyFiltered = applyFilters
+    && typeof filterStateActivity === "function"
+    && filterStateActivity(filterStateForFamily(family)) > 0;
+  if (!familyFiltered && jobsListCounts && typeof jobsListCounts[bucket] === "number") {
+    return jobsListCounts[bucket];
+  }
   return jobs.filter(j =>
     j.status !== "deleted"
     && !LEGACY_SKIPPED_STATUSES.has(j.status)
@@ -4112,9 +4122,11 @@ function renderStats() {
   const applied = TEMP_APPLIED_COUNT_OVERRIDE != null
     ? TEMP_APPLIED_COUNT_OVERRIDE
     : countBucket("applied");
-  const deletedN = jobs.filter(j =>
-    j.status === "deleted" || LEGACY_SKIPPED_STATUSES.has(j.status)
-  ).length;
+  const deletedN = (jobsListCounts && typeof jobsListCounts.deleted === "number")
+    ? jobsListCounts.deleted
+    : jobs.filter(j =>
+      j.status === "deleted" || LEGACY_SKIPPED_STATUSES.has(j.status)
+    ).length;
   const set = (id, n, queueKey, label) => {
     const el = document.getElementById(id);
     if (el) el.textContent = String(n);
@@ -5307,6 +5319,7 @@ function bindJobListScroll() {
   if (!list) return;
   _listScrollBound = true;
   list.addEventListener("scroll", () => {
+    maybeFetchMoreQueue();
     if (_listRowPlan.length <= LIST_VIRTUAL_THRESHOLD) return;
     if (_listScrollRaf) cancelAnimationFrame(_listScrollRaf);
     _listScrollRaf = requestAnimationFrame(() => {
@@ -5318,6 +5331,7 @@ function bindJobListScroll() {
       el.scrollTop = savedScroll;
       bindJobListRows(el);
       syncListSelection();
+      maybeFetchMoreQueue();
     });
   }, { passive: true });
 }
@@ -7763,6 +7777,8 @@ function invalidateJobsListCache() {
   lastJobsRevision = null;
   lastJobsEtag = null;
   _jobsPagesComplete = false;
+  _queueHasMore = false;
+  _queueFetchInFlight = false;
   _jobsFillGen += 1;
 }
 
@@ -9647,6 +9663,10 @@ async function loadActivity() {
 let lastJobsJSON = null;
 let lastJobsRevision = null;
 let _jobsPagesComplete = true;
+/** Full-store sidebar counts from /api/jobs ``counts`` — not page length. */
+let jobsListCounts = null;
+let _queueHasMore = false;
+let _queueFetchInFlight = false;
 let _jobsFillGen = 0;
 
 let _pollSeq = 0;
@@ -9670,6 +9690,11 @@ let _pollBackoffTimer = null;
 let _pollTimersActive = null;
 
 function hasActivePipelineJobs(list) {
+  if (jobsListCounts) {
+    if ((jobsListCounts.progress || 0) + (jobsListCounts.stuck || 0) + (jobsListCounts.ready || 0) > 0) {
+      return true;
+    }
+  }
   for (const j of list || []) {
     const b = queueBucket(j && j.status);
     if (b === "progress" || b === "stuck" || b === "ready") return true;
@@ -10213,14 +10238,21 @@ function checkReadyForReviewAnnouncements(jobList) {
   }
 }
 
-function jobsListUrl({ limit = JOBS_PAGE_SIZE, offset = 0, sinceRev = null } = {}) {
+function jobsListUrl({ limit = JOBS_PAGE_SIZE, offset = 0, sinceRev = null, queue: tab = queue } = {}) {
   const q = new URLSearchParams();
   q.set("limit", String(limit));
   q.set("offset", String(offset));
+  if (tab && tab !== "all") q.set("queue", String(tab));
   if (sinceRev != null && Number.isFinite(Number(sinceRev))) {
     q.set("since_rev", String(sinceRev));
   }
   return `/api/jobs?${q.toString()}`;
+}
+
+function applyJobsListCounts(data) {
+  const counts = data && data.counts;
+  if (!counts || typeof counts !== "object") return;
+  jobsListCounts = counts;
 }
 
 function applyJobsPage(incoming, { reset } = {}) {
@@ -10234,27 +10266,46 @@ function applyJobsPage(incoming, { reset } = {}) {
   jobs = kept.concat(mergeJobsPreservingListTags(rows));
 }
 
-async function fetchRemainingJobPages(revision, fillGen) {
-  let offset = JOBS_PAGE_SIZE;
-  while (true) {
-    if (fillGen !== _jobsFillGen) return;
-    const res = await fetch(jobsListUrl({ offset }), { credentials: "same-origin" });
-    if (!res.ok) return;
+async function fetchMoreQueueJobs() {
+  if (_queueFetchInFlight || !_queueHasMore) return;
+  const fillGen = _jobsFillGen;
+  const tab = queue;
+  _queueFetchInFlight = true;
+  try {
+    const res = await fetch(jobsListUrl({ offset: jobs.length, queue: tab }), {
+      credentials: "same-origin",
+    });
+    if (fillGen !== _jobsFillGen || tab !== queue) return;
+    if (!res.ok) {
+      if (typeof redirectToLoginIfUnauthorized === "function") {
+        redirectToLoginIfUnauthorized(res);
+      }
+      return;
+    }
     const data = await res.json();
-    if (fillGen !== _jobsFillGen) return;
-    if (data.revision != null && Number(data.revision) !== Number(revision)) return;
+    if (fillGen !== _jobsFillGen || tab !== queue) return;
+    applyJobsListCounts(data);
     applyJobsPage(data.jobs || [], { reset: false });
     lastJobsJSON = JSON.stringify(jobs);
+    _queueHasMore = !!data.has_more;
+    _jobsPagesComplete = !_queueHasMore;
     if (typeof render === "function" && !editingAppliedId && !editingApplyUrlId) {
       render();
     } else if (typeof syncListSelection === "function") {
       syncListSelection();
     }
-    if (!data.has_more) {
-      _jobsPagesComplete = true;
-      return;
-    }
-    offset += JOBS_PAGE_SIZE;
+  } catch (_e) {
+    /* next scroll/poll retries */
+  } finally {
+    if (fillGen === _jobsFillGen) _queueFetchInFlight = false;
+  }
+}
+
+function maybeFetchMoreQueue() {
+  const list = document.getElementById("job-list");
+  if (!list || !_queueHasMore || _queueFetchInFlight) return;
+  if (list.scrollHeight - list.scrollTop - list.clientHeight < 320) {
+    fetchMoreQueueJobs();
   }
 }
 
@@ -10302,6 +10353,7 @@ async function poll() {
     _pollFailCount = 0;
     const hold = !!data.fill_hold_active;
     const rev = data.revision != null ? Number(data.revision) : null;
+    applyJobsListCounts(data);
     if (data.unchanged) {
       if (rev != null) lastJobsRevision = rev;
       fillHoldActive = hold;
@@ -10323,6 +10375,8 @@ async function poll() {
     const newJobsJSON = JSON.stringify(jobs);
     if (newJobsJSON === lastJobsJSON && hold === fillHoldActive) {
       if (rev != null) lastJobsRevision = rev;
+      _queueHasMore = !!data.has_more;
+      _jobsPagesComplete = !_queueHasMore;
       setSyncState("live");
       syncPollTimers();
       return;
@@ -10330,11 +10384,8 @@ async function poll() {
     fillHoldActive = hold;
     lastJobsJSON = newJobsJSON;
     if (rev != null) lastJobsRevision = rev;
-    _jobsPagesComplete = !data.has_more;
-    if (data.has_more && rev != null) {
-      const fillGen = ++_jobsFillGen;
-      fetchRemainingJobPages(rev, fillGen).catch(() => {});
-    }
+    _queueHasMore = !!data.has_more;
+    _jobsPagesComplete = !_queueHasMore;
     restampAllFromJdCache();
     checkReadyForReviewAnnouncements(jobs);
     syncPollTimers();
