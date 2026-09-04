@@ -21,9 +21,12 @@ if str(HERE) not in sys.path:
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import http_discovery  # noqa: E402
 import http_enrich  # noqa: E402
 import http_health  # noqa: E402
 import http_jobs  # noqa: E402
+import http_poll  # noqa: E402
+import http_settings  # noqa: E402
 from jobs_list import parse_jobs_list_query  # noqa: E402
 
 
@@ -35,7 +38,14 @@ def _assert_no_top_level_fcntl(path: Path) -> None:
 
 
 def test_extracted_modules_have_no_fcntl():
-    for name in ("http_health.py", "http_jobs.py", "http_enrich.py"):
+    for name in (
+        "http_health.py",
+        "http_jobs.py",
+        "http_enrich.py",
+        "http_discovery.py",
+        "http_settings.py",
+        "http_poll.py",
+    ):
         _assert_no_top_level_fcntl(HERE / name)
 
 
@@ -46,10 +56,22 @@ def test_server_imports_route_modules():
     assert "from http_health import" in header
     assert "from http_jobs import" in header
     assert "from http_enrich import" in header
+    assert "from http_discovery import" in header
+    assert "from http_settings import" in header
+    assert "from http_poll import" in header
     assert 'parts == ["api", "jobs"]' in src
     assert 'parts == ["api", "build"]' in src
     assert 'parts == ["api", "health"]' in src
     assert "If-None-Match" in src
+    disc = (HERE / "http_discovery.py").read_text(encoding="utf-8")
+    settings = (HERE / "http_settings.py").read_text(encoding="utf-8")
+    poll = (HERE / "http_poll.py").read_text(encoding="utf-8")
+    assert '["api", "discover"]' in disc
+    assert '["api", "discover", "abort"]' in disc
+    assert '["api", "discover", "settings"]' in settings
+    assert '["api", "prune", "settings"]' in settings
+    assert '["api", "continuous-poll"]' in poll
+    assert '["api", "continuous-poll", "activity"]' in poll
 
 
 class _HeadHandler:
@@ -199,6 +221,245 @@ def test_enqueue_falls_through_for_inline_tests():
         assert http_enrich.try_enqueue_job_action(SimpleNamespace(), "enrich", "j1", {}) is False
 
 
+class _RouteHandler:
+    def __init__(self, *, guest=False, authed=True, owner=True, origin_blocked=False):
+        self.guest = guest
+        self.authed = authed
+        self.owner = owner
+        self.origin_blocked = origin_blocked
+        self.json_calls: list[tuple] = []
+        self.called: list[tuple] = []
+
+    def _reject_if_unauthenticated(self) -> bool:
+        if self.authed:
+            return False
+        self._send_json({"error": "auth required"}, 401)
+        return True
+
+    def _request_is_guest(self) -> bool:
+        return self.guest
+
+    def _reject_if_guest(self, action: str = "") -> bool:
+        if not self.guest:
+            return False
+        self._send_json({"error": "forbidden", "role": "guest"}, 403)
+        return True
+
+    def _reject_if_not_owner(self, action: str = "") -> bool:
+        if self.owner:
+            return False
+        self._send_json({"error": "forbidden", "role": "guest"}, 403)
+        return True
+
+    def _reject_if_origin_blocked(self) -> bool:
+        if not self.origin_blocked:
+            return False
+        self._send_json({"error": "origin not allowed"}, 403)
+        return True
+
+    def _send_json(self, obj=None, status=200, **kwargs):
+        self.json_calls.append((status, obj, kwargs))
+
+    def _handle_discover(self, payload=None):
+        self.called.append(("discover", payload))
+        self._send_json({"ok": True, "op": "discover"})
+
+    def _handle_discover_abort(self, payload=None):
+        self.called.append(("abort", payload))
+        self._send_json({"ok": True, "op": "abort"})
+
+    def _handle_discover_resolve_links(self, payload=None):
+        self.called.append(("resolve-links", payload))
+        self._send_json({"ok": True, "op": "resolve-links"})
+
+    def _handle_discover_cleanup(self, payload=None):
+        self.called.append(("cleanup", payload))
+        self._send_json({"ok": True, "op": "cleanup"})
+
+    def _handle_discover_settings(self, payload=None):
+        self.called.append(("discover-settings", payload))
+        self._send_json({"ok": True, "op": "discover-settings"})
+
+    def _handle_prune_settings(self, payload=None):
+        self.called.append(("prune-settings", payload))
+        self._send_json({"ok": True, "op": "prune-settings"})
+
+    def _handle_continuous_poll_start(self):
+        self.called.append(("poll-start", None))
+        self._send_json({"ok": True, "op": "poll-start"})
+
+    def _handle_continuous_poll_stop(self):
+        self.called.append(("poll-stop", None))
+        self._send_json({"ok": True, "op": "poll-stop"})
+
+    def _handle_continuous_poll_sources(self, payload=None):
+        self.called.append(("poll-sources", payload))
+        self._send_json({"ok": True, "op": "poll-sources"})
+
+
+def test_get_discover_guest_vs_owner():
+    guest_h = _RouteHandler(guest=True)
+    assert http_discovery.try_handle_get(
+        guest_h,
+        ["api", "discover"],
+        guest_status=lambda: {"guest": True},
+        owner_status=lambda: {"owner": True},
+    )
+    assert guest_h.json_calls[0][1] == {"guest": True}
+
+    owner_h = _RouteHandler(guest=False)
+    assert http_discovery.try_handle_get(
+        owner_h,
+        ["api", "discover"],
+        guest_status=lambda: {"guest": True},
+        owner_status=lambda: {"owner": True},
+    )
+    assert owner_h.json_calls[0][1] == {"owner": True}
+
+
+def test_post_discover_owner_and_guest_forbidden():
+    owner = _RouteHandler(owner=True)
+    payload = {"fresh": True}
+    assert http_discovery.try_handle_post(owner, ["api", "discover"], payload)
+    assert owner.called == [("discover", payload)]
+
+    guest = _RouteHandler(owner=False)
+    assert http_discovery.try_handle_post(guest, ["api", "discover"], payload)
+    assert guest.called == []
+    assert guest.json_calls[0][0] == 403
+
+
+def test_post_discover_resolve_links_origin_gate():
+    blocked = _RouteHandler(origin_blocked=True)
+    assert http_discovery.try_handle_post(
+        blocked, ["api", "discover", "resolve-links"], {}
+    )
+    assert blocked.called == []
+    assert blocked.json_calls[0][0] == 403
+
+    ok = _RouteHandler()
+    assert http_discovery.try_handle_post(ok, ["api", "discover", "cleanup"], {"x": 1})
+    assert ok.called == [("cleanup", {"x": 1})]
+
+
+def test_settings_get_and_post_contracts():
+    h = _RouteHandler()
+    assert http_settings.try_handle_get(
+        h,
+        ["api", "discover", "settings"],
+        load_discovery=lambda: {"d": 1},
+        load_prune=lambda: {"p": 1},
+    )
+    assert h.json_calls[0][1] == {"d": 1}
+
+    h2 = _RouteHandler()
+    assert http_settings.try_handle_get(
+        h2,
+        ["api", "prune", "settings"],
+        load_discovery=lambda: {"d": 1},
+        load_prune=lambda: {"p": 1},
+    )
+    assert h2.json_calls[0][1] == {"p": 1}
+
+    guest = _RouteHandler(guest=True, owner=False)
+    assert http_settings.try_handle_get(
+        guest,
+        ["api", "discover", "settings"],
+        load_discovery=lambda: {"d": 1},
+        load_prune=lambda: {"p": 1},
+    )
+    assert guest.json_calls[0][0] == 403
+
+    post = _RouteHandler()
+    assert http_settings.try_handle_post(
+        post, ["api", "prune", "settings"], {"reasons": ["stale"]}
+    )
+    assert post.called == [("prune-settings", {"reasons": ["stale"]})]
+
+
+def test_poll_get_status_and_activity_limit():
+    h = _RouteHandler()
+    parsed = urlparse("/api/continuous-poll")
+    assert http_poll.try_handle_get(
+        h,
+        ["api", "continuous-poll"],
+        parsed,
+        status=lambda: {"state": "polling"},
+        sources=lambda: {"sources": []},
+        activity=lambda **_k: {"rows": []},
+    )
+    assert h.json_calls[0][1] == {"state": "polling"}
+
+    act = _RouteHandler()
+    seen = {}
+
+    def activity(*, limit=80):
+        seen["limit"] = limit
+        return {"limit": limit}
+
+    parsed_act = urlparse("/api/continuous-poll/activity?limit=12")
+    assert http_poll.try_handle_get(
+        act,
+        ["api", "continuous-poll", "activity"],
+        parsed_act,
+        status=lambda: {},
+        sources=lambda: {},
+        activity=activity,
+    )
+    assert seen == {"limit": 12}
+    assert act.json_calls[0][1] == {"limit": 12}
+
+    bad = _RouteHandler()
+    parsed_bad = urlparse("/api/continuous-poll/activity?limit=nope")
+    assert http_poll.try_handle_get(
+        bad,
+        ["api", "continuous-poll", "activity"],
+        parsed_bad,
+        status=lambda: {},
+        sources=lambda: {},
+        activity=activity,
+    )
+    assert seen["limit"] == 80
+
+    guest = _RouteHandler(guest=True, owner=False)
+    assert http_poll.try_handle_get(
+        guest,
+        ["api", "continuous-poll"],
+        parsed,
+        status=lambda: {"state": "secret"},
+        sources=lambda: {},
+        activity=lambda **_k: {},
+    )
+    assert guest.json_calls[0][0] == 403
+    assert guest.json_calls[0][1].get("state") is None
+
+
+def test_poll_post_start_stop_sources():
+    h = _RouteHandler()
+    assert http_poll.try_handle_post(h, ["api", "continuous-poll", "start"], {})
+    assert http_poll.try_handle_post(h, ["api", "continuous-poll", "stop"], {})
+    assert http_poll.try_handle_post(
+        h, ["api", "continuous-poll", "sources"], {"linkedin": True}
+    )
+    assert [c[0] for c in h.called] == ["poll-start", "poll-stop", "poll-sources"]
+
+    guest = _RouteHandler(owner=False)
+    assert http_poll.try_handle_post(guest, ["api", "continuous-poll", "start"], {})
+    assert guest.called == []
+    assert guest.json_calls[0][0] == 403
+
+
+def test_unknown_paths_fall_through():
+    h = _RouteHandler()
+    assert http_discovery.try_handle_get(
+        h, ["api", "jobs"], guest_status=lambda: {}, owner_status=lambda: {}
+    ) is False
+    assert http_settings.try_handle_get(
+        h, ["api", "discover"], load_discovery=lambda: {}, load_prune=lambda: {}
+    ) is False
+    assert http_poll.try_handle_post(h, ["api", "discover"], {}) is False
+
+
 if __name__ == "__main__":
     test_extracted_modules_have_no_fcntl()
     test_server_imports_route_modules()
@@ -212,4 +473,11 @@ if __name__ == "__main__":
     test_enqueue_enrich_is_queue_only_when_separate_worker()
     test_enqueue_enrich_503_when_separate_worker_and_no_dispatch()
     test_enqueue_falls_through_for_inline_tests()
+    test_get_discover_guest_vs_owner()
+    test_post_discover_owner_and_guest_forbidden()
+    test_post_discover_resolve_links_origin_gate()
+    test_settings_get_and_post_contracts()
+    test_poll_get_status_and_activity_limit()
+    test_poll_post_start_stop_sources()
+    test_unknown_paths_fall_through()
     print("OK test_http_routes")

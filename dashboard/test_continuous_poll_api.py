@@ -529,10 +529,12 @@ def test_ui_wires_continuous_poll_toggle() -> None:
     assert "continuous-poll-live-strip" in html
     assert "dp-poll-req-counts" in html
     server_src = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")
+    poll_http = (ROOT / "dashboard" / "http_poll.py").read_text(encoding="utf-8")
     assert "uptime_s" in server_src
     assert "_continuous_poll_health_snapshot" in server_src
     assert "ats_due_count" in server_src
-    assert '["api", "continuous-poll", "sources"]' in server_src
+    assert '["api", "continuous-poll", "sources"]' in poll_http
+    assert "_http_poll_post" in server_src
     assert "def do_PATCH" in server_src
     assert "_pause_continuous_poll_for_discovery" in server_src
     assert "_restore_continuous_poll_after_discovery" in server_src

@@ -84,6 +84,9 @@ else
     "$ROOT/dashboard/http_health.py" \
     "$ROOT/dashboard/http_jobs.py" \
     "$ROOT/dashboard/http_enrich.py" \
+    "$ROOT/dashboard/http_discovery.py" \
+    "$ROOT/dashboard/http_settings.py" \
+    "$ROOT/dashboard/http_poll.py" \
     "$ROOT/dashboard/test_http_routes.py" \
     "$ROOT/dashboard/jobs_list.py" \
     "$ROOT/dashboard/stats_aggregate.py" \

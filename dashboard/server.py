@@ -114,6 +114,18 @@ from http_jobs import (  # noqa: E402
     handle_get_jobs as _http_get_jobs,
     handle_head_jobs as _http_head_jobs,
 )
+from http_discovery import (  # noqa: E402
+    try_handle_get as _http_discovery_get,
+    try_handle_post as _http_discovery_post,
+)
+from http_settings import (  # noqa: E402
+    try_handle_get as _http_settings_get,
+    try_handle_post as _http_settings_post,
+)
+from http_poll import (  # noqa: E402
+    try_handle_get as _http_poll_get,
+    try_handle_post as _http_poll_post,
+)
 from jobs_list import (  # noqa: E402
     DEFAULT_PAGE_SIZE as _JOBS_LIST_DEFAULT_PAGE_SIZE,
     cached_jobs_list_response as _cached_jobs_list_response_impl,
@@ -14180,23 +14192,31 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "health"]:
             _http_get_health(self)
             return
-        if parts == ["api", "discover"]:
-            if self._reject_if_unauthenticated():
-                return
-            if self._request_is_guest():
-                self._send_json(_guest_discovery_status())
-                return
-            self._send_json(discovery_status())
+        # /api/discover, /api/discover/settings, /api/prune/settings,
+        # /api/continuous-poll* — URL contracts live in http_discovery /
+        # http_settings / http_poll (guest vs owner gates unchanged).
+        if _http_discovery_get(
+            self,
+            parts,
+            guest_status=_guest_discovery_status,
+            owner_status=discovery_status,
+        ):
             return
-        if parts == ["api", "discover", "settings"]:
-            if self._reject_if_unauthenticated() or self._reject_if_guest():
-                return
-            self._send_json(load_discovery_settings())
+        if _http_settings_get(
+            self,
+            parts,
+            load_discovery=load_discovery_settings,
+            load_prune=load_prune_settings,
+        ):
             return
-        if parts == ["api", "prune", "settings"]:
-            if self._reject_if_unauthenticated() or self._reject_if_guest():
-                return
-            self._send_json(load_prune_settings())
+        if _http_poll_get(
+            self,
+            parts,
+            parsed,
+            status=continuous_poll_status,
+            sources=continuous_poll_sources_payload,
+            activity=continuous_poll_activity,
+        ):
             return
         if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "description":
             # File-first: do not parse jobs.json on the hot click path.
@@ -14288,36 +14308,6 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json({"error": "not found"}, 404)
                 else:
                     self._send_json(_cron_job_public(job))
-            except Exception as e:
-                self._send_json({"error": str(e)}, 500)
-            return
-        if parts == ["api", "continuous-poll"]:
-            if self._reject_if_unauthenticated() or self._reject_if_guest():
-                return
-            try:
-                self._send_json(continuous_poll_status())
-            except Exception as e:
-                self._send_json({"error": str(e)}, 500)
-            return
-        if parts == ["api", "continuous-poll", "sources"]:
-            if self._reject_if_unauthenticated() or self._reject_if_guest():
-                return
-            try:
-                self._send_json(continuous_poll_sources_payload())
-            except Exception as e:
-                self._send_json({"error": str(e)}, 500)
-            return
-        if parts == ["api", "continuous-poll", "activity"]:
-            if self._reject_if_unauthenticated() or self._reject_if_guest():
-                return
-            try:
-                qs = parse_qs(parsed.query or "")
-                limit_raw = (qs.get("limit") or ["80"])[0]
-                try:
-                    limit = int(limit_raw)
-                except (TypeError, ValueError):
-                    limit = 80
-                self._send_json(continuous_poll_activity(limit=limit))
             except Exception as e:
                 self._send_json({"error": str(e)}, 500)
             return
@@ -14458,35 +14448,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._handle_prune(payload)
             return
-        if parts == ["api", "prune", "settings"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_prune_settings(payload)
+        if _http_settings_post(self, parts, payload):
             return
-        if parts == ["api", "discover"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_discover(payload)
-            return
-        if parts == ["api", "discover", "settings"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_discover_settings(payload)
-            return
-        if parts == ["api", "discover", "abort"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_discover_abort(payload)
-            return
-        if parts == ["api", "discover", "resolve-links"]:
-            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
-                return
-            self._handle_discover_resolve_links(payload)
-            return
-        if parts == ["api", "discover", "cleanup"]:
-            if self._reject_if_origin_blocked() or self._reject_if_not_owner():
-                return
-            self._handle_discover_cleanup(payload)
+        if _http_discovery_post(self, parts, payload):
             return
         if parts == ["api", "cron", "toggle"]:
             if self._reject_if_not_owner():
@@ -14498,20 +14462,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._handle_cron_schedule(payload)
             return
-        if parts == ["api", "continuous-poll", "start"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_continuous_poll_start()
-            return
-        if parts == ["api", "continuous-poll", "stop"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_continuous_poll_stop()
-            return
-        if parts == ["api", "continuous-poll", "sources"]:
-            if self._reject_if_not_owner():
-                return
-            self._handle_continuous_poll_sources(payload)
+        if _http_poll_post(self, parts, payload):
             return
         self._send_json({"error": "not found"}, 404)
 
