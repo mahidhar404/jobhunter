@@ -1894,6 +1894,7 @@ def run_ats_batch(
     skip_urls: Path | None = None,
     now: datetime | None = None,
     merge: bool | None = None,
+    probe_meta: dict[str, Any] | None = None,
 ) -> RunResult:
     """Fetch a batch of ATS boards via --slug-file."""
     now = now or _now_utc()
@@ -1999,7 +2000,7 @@ def run_ats_batch(
             outcome=outcome,
             relevant_new=unit_new,
         )
-        flags = (state.get("_ats_probe_meta") or {}).get(key) or {}
+        flags = (probe_meta if probe_meta is not None else (state.get("_ats_probe_meta") or {})).get(key) or {}
         try:
             from poll_log import emit_probe
             from poll_units import source_mean_s, source_tmax_s
@@ -2242,6 +2243,7 @@ def _scratch_from_state(state: dict[str, Any]) -> dict[str, Any]:
     return {
         "units": {k: dict(v) for k, v in (state.get("units") or {}).items() if isinstance(v, dict)},
         "sources": {k: dict(v) for k, v in (state.get("sources") or {}).items() if isinstance(v, dict)},
+        "_ats_probe_meta": dict(state.get("_ats_probe_meta") or {}),
         "adzuna_term_idx": state.get("adzuna_term_idx") or 0,
         "scout_term_idx": dict(state.get("scout_term_idx") or {}),
         "network_throttle": state.get("network_throttle"),
@@ -2270,7 +2272,13 @@ def select_family_work(
             prefer_hot=prefer_hot,
             vip_only=vip_only,
         )
-        return {"family": family, "ats_tasks": tasks, "deferred": deferred, "sources": []}
+        return {
+            "family": family,
+            "ats_tasks": tasks,
+            "deferred": deferred,
+            "sources": [],
+            "probe_meta": dict(state.get("_ats_probe_meta") or {}),
+        }
     allowed = family_ids_for(family)
     due = [
         sid for sid in due_sources(state, now=now, enabled=enabled)
@@ -2299,7 +2307,13 @@ def run_family_work(
     tasks = list(work.get("ats_tasks") or [])
     if family == "ats" and tasks:
         result = run_ats_batch(
-            state, tasks, dry_run=dry_run, skip_urls=skip_urls, now=now, merge=merge,
+            state,
+            tasks,
+            dry_run=dry_run,
+            skip_urls=skip_urls,
+            now=now,
+            merge=merge,
+            probe_meta=work.get("probe_meta"),
         )
         result["family"] = "ats"
         enqueue_merge_result(merge_q, result)

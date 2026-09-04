@@ -131,6 +131,7 @@ else
     "$ROOT/scripts/test_jobhunter_runtime.py" \
     "$ROOT/scripts/continuous_poll.py" \
     "$ROOT/scripts/poll_units.py" \
+    "$ROOT/scripts/poll_log.py" \
     "$ROOT/scripts/poll_backoff.py" \
     "$ROOT/scripts/poll_adaptive.py" \
     "$ROOT/scripts/poll_batch_pipeline.py" \
@@ -155,6 +156,7 @@ else
     "$ROOT/scripts/test_backfill_missing_jds.py" \
     "$ROOT/scripts/test_linkedin_resolve_apply.py" \
     "$ROOT/scripts/test_continuous_poll.py" \
+    "$ROOT/scripts/test_poll_log.py" \
     "$ROOT/scripts/test_poll_batch_pipeline.py" \
     "$ROOT/scripts/test_poll_units.py" \
     "$ROOT/scripts/test_poll_backoff.py" \

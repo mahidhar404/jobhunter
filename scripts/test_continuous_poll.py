@@ -1093,5 +1093,67 @@ class FamilyTickMetricsTests(unittest.TestCase):
         self.assertIn("tick_ms", ticks[0])
 
 
+class AtsProbeMetaTests(unittest.TestCase):
+    def test_scratch_preserves_coverage_slot_meta(self):
+        state = {
+            "units": {},
+            "sources": {},
+            "_ats_probe_meta": {
+                "workable:acme": {"coverage_slot": True, "mean_s": 7200},
+            },
+        }
+        scratch = cp._scratch_from_state(state)
+        self.assertTrue(scratch["_ats_probe_meta"]["workable:acme"]["coverage_slot"])
+
+    def test_run_ats_batch_emits_coverage_slot_probe(self):
+        emitted: list[dict] = []
+
+        def _capture(**kwargs):
+            emitted.append(dict(kwargs))
+            return kwargs
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            state = cp.default_state()
+            now = datetime(2026, 9, 4, 16, 0, tzinfo=timezone.utc)
+            state["units"]["workable:acme"] = {"interval_s": 7200}
+            fake_proc = mock.Mock(returncode=0, stdout="", stderr="")
+            from datetime import date as date_cls
+            day = date_cls(2026, 9, 4)
+            target = td_path / f"{day.isoformat()}-ats-batch-poll.json"
+            target.write_text("[]\n", encoding="utf-8")
+            target.with_name(target.stem + ".board_outcomes.json").write_text(
+                json.dumps({"workable:acme": "unchanged"}), encoding="utf-8",
+            )
+            with mock.patch.object(cp, "build_scrape_cmd", return_value=["true"]), \
+                 mock.patch.object(cp.subprocess, "run", return_value=fake_proc), \
+                 mock.patch.object(cp, "LISTINGS_POLL", td_path), \
+                 mock.patch.object(cp, "SLUG_BATCH_FILE", td_path / "slugs.json"), \
+                 mock.patch.object(cp, "date") as date_mod, \
+                 mock.patch("http_cache.promote_fingerprint", return_value=None), \
+                 mock.patch("poll_log.emit_probe", side_effect=_capture):
+                date_mod.today.return_value = day
+                cp.run_ats_batch(
+                    {},
+                    [("workable", "acme")],
+                    dry_run=False,
+                    now=now,
+                    probe_meta={
+                        "workable:acme": {
+                            "coverage_slot": True,
+                            "mean_s": 7200,
+                            "t_max_s": 43200,
+                            "watchdog": False,
+                            "night_quiet": False,
+                        },
+                    },
+                )
+        probes = [r for r in emitted if r.get("unit_id") == "workable:acme"]
+        self.assertTrue(probes)
+        self.assertTrue(probes[0]["coverage_slot"])
+        self.assertEqual(probes[0]["outcome"], "unchanged")
+        self.assertEqual(probes[0]["source_id"], "workable")
+
+
 if __name__ == "__main__":
     unittest.main()
