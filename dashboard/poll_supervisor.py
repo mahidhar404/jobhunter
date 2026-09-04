@@ -762,6 +762,59 @@ def _persist_poll_day_totals(
         return None
 
 
+def _open_pulled_today_count(*, now: datetime | None = None) -> int | None:
+    """Best-effort Open-ingest count for today (ET). None if jobs unavailable."""
+    try:
+        from stats_aggregate import count_open_pulled_today
+    except Exception:
+        return None
+    data = None
+    try:
+        data = read_jobs_cached()
+    except Exception:
+        try:
+            data = read_jobs()
+        except Exception:
+            return None
+    try:
+        jobs = list((data or {}).get("jobs") or [])
+        return int(count_open_pulled_today(jobs, now=now))
+    except Exception:
+        return None
+
+
+def _enrich_day_totals_jobs_new(day_totals: dict, *, now: datetime | None = None) -> dict:
+    """Fold Coverage ``open_pulled_today`` into day totals when metrics relevant_new is thin."""
+    if not isinstance(day_totals, dict):
+        return day_totals
+    pulled = _open_pulled_today_count(now=now)
+    if pulled is None:
+        return day_totals
+    day_totals["open_pulled_today"] = int(pulled)
+    jobs_new = max(int(day_totals.get("relevant_new") or 0), int(pulled))
+    day_totals["jobs_new"] = jobs_new
+    nodes = day_totals.get("nodes")
+    if isinstance(nodes, dict):
+        for key in ("merge", "dedup_jobs", "open"):
+            row = nodes.get(key)
+            if not isinstance(row, dict):
+                continue
+            if key == "merge":
+                row["fwd"] = jobs_new
+                row["completed"] = jobs_new
+            elif key == "dedup_jobs":
+                row["in"] = jobs_new
+                row["fwd"] = jobs_new
+                row["completed"] = jobs_new
+            elif key == "open":
+                row["in"] = jobs_new
+                row["fwd"] = jobs_new
+                # completed stays 0 — UI keeps store-wide Open size
+    if day_totals.get("pipeline_counts") is not nodes and isinstance(nodes, dict):
+        day_totals["pipeline_counts"] = nodes
+    return day_totals
+
+
 def _format_poll_activity_line(row: dict) -> str | None:
     """Human-readable one-liner for the continuous-poll log window."""
     rtype = row.get("type")
@@ -859,6 +912,10 @@ def continuous_poll_activity(*, limit: int = 80) -> dict:
 
     request_counts = _count_poll_requests(metrics_scan_rows or metrics_rows)
     day_totals = _aggregate_poll_day_totals(metrics_scan_rows or metrics_rows)
+    try:
+        day_totals = _enrich_day_totals_jobs_new(day_totals)
+    except Exception as e:
+        print(f"warn: poll day open_pulled enrich skipped: {e}")
     try:
         _persist_poll_day_totals(day_totals)
     except Exception as e:
