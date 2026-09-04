@@ -1412,6 +1412,11 @@ def _is_keep_tab_url(url: str | None) -> bool:
 
 
 def _linkedin_job_orphan_pages(pages: list) -> list:
+    """LinkedIn tabs that are safe to close after resolve (not feed/login).
+
+    Includes /jobs/view, search-results, company jobs boards — anything that
+    CDP resolve or a leaked navigation may leave behind.
+    """
     orphans: list = []
     for p in pages:
         try:
@@ -1421,13 +1426,27 @@ def _linkedin_job_orphan_pages(pages: list) -> list:
         if _is_keep_tab_url(url):
             continue
         low = url.lower()
-        if "/jobs/view/" in low or "/jobs/collections/" in low or "/job/" in low:
+        if "linkedin.com" not in low:
+            # Offsite apply tabs spawned by a click — close after extract.
+            orphans.append(p)
+            continue
+        if any(
+            x in low
+            for x in (
+                "/jobs/view/",
+                "/jobs/collections/",
+                "/jobs/search",
+                "/jobs/search-results",
+                "/job/",
+                "/company/",
+            )
+        ):
             orphans.append(p)
     return orphans
 
 
-def _close_orphan_linkedin_job_tabs(context: Any, *, keep_at_most: int = 1) -> int:
-    """Close leftover LinkedIn job tabs; keep feed/home. Returns closed count."""
+def _close_orphan_linkedin_job_tabs(context: Any, *, keep_at_most: int = 0) -> int:
+    """Close leftover LinkedIn job/search tabs; keep feed/home. Returns closed count."""
     if context is None:
         return 0
     try:
@@ -1435,7 +1454,7 @@ def _close_orphan_linkedin_job_tabs(context: Any, *, keep_at_most: int = 1) -> i
     except Exception:
         return 0
     orphans = _linkedin_job_orphan_pages(pages)
-    # Keep newest keep_at_most orphans (usually 0 before open).
+    # Keep newest keep_at_most orphans (default 0 — never leave job tabs).
     to_close = orphans[:-keep_at_most] if keep_at_most > 0 else orphans
     closed = 0
     for p in to_close:
@@ -1568,8 +1587,8 @@ def playwright_session_fn(
         page = None
         try:
             context = browser.contexts[0] if browser.contexts else browser.new_context()
-            # Before opening: close orphan LinkedIn job tabs (keep feed/home).
-            _close_orphan_linkedin_job_tabs(context, keep_at_most=1)
+            # Before opening: close orphan LinkedIn job/search tabs (keep feed/home).
+            _close_orphan_linkedin_job_tabs(context, keep_at_most=0)
             open_n = _open_pages_count(browser)
             if open_n > conc + 2:
                 _close_orphan_linkedin_job_tabs(context, keep_at_most=0)
@@ -1653,10 +1672,15 @@ def playwright_session_fn(
             }
         finally:
             # Close every tab this resolve opened (owned job tab + click-spawned
-            # tabs). Leave pre-existing feed/login/blank tabs and the CDP browser.
+            # tabs), then sweep any leftover job/search orphans. Leave feed/login
+            # and the CDP browser process alone.
             try:
                 _close_resolve_tabs(context, pages_before)
             finally:
+                try:
+                    _close_orphan_linkedin_job_tabs(context, keep_at_most=0)
+                except Exception:
+                    pass
                 with _cdp_tab_lock:
                     _owned_cdp_tabs = max(0, _owned_cdp_tabs - 1)
                 sem.release()

@@ -14,6 +14,7 @@ from jobhunter.platform.lock import LOCK_EX, LOCK_NB, LOCK_UN, LockBusy, _ensure
 from jobhunter.platform.paths import logs_dir, python_bin, repo_root
 from jobhunter.platform.process import cmdlines_matching, pid_alive
 from jobhunter.platform.spawn import terminate_pid
+from jobhunter.poll_pref import read_poll_enabled
 
 ROLES = ("web", "poll", "worker")
 _BACKOFF = (1.0, 2.0, 5.0, 10.0, 20.0, 30.0)
@@ -36,6 +37,7 @@ class Supervisor:
         self._lock_fh: IO | None = None
         self._lock_path = logs_dir() / "run_locks" / "jobhunter-supervisor.lock"
         self._pid_path = logs_dir() / "run_locks" / "jobhunter-supervisor.pid"
+        self._poll_user_off_logged = False
 
     def acquire_singleton(self) -> None:
         self._lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -108,6 +110,16 @@ class Supervisor:
         logs_dir().mkdir(parents=True, exist_ok=True)
         return logs_dir() / f"jobhunter-{role}.log"
 
+    def _poll_wanted(self) -> bool:
+        """OmniDex Off sticks across Recover — missing pref file means ON."""
+        if "poll" not in self.roles:
+            return False
+        try:
+            return bool(read_poll_enabled())
+        except Exception as e:
+            print(f"jobhunter: warn poll pref read failed: {e}", flush=True)
+            return True
+
     def spawn(self, role: str) -> subprocess.Popen:
         log = self._log_path(role)
         fh = open(log, "a", encoding="utf-8")
@@ -123,25 +135,64 @@ class Supervisor:
         print(f"jobhunter: started {role} pid={proc.pid}", flush=True)
         return proc
 
+    def _stop_role(self, role: str, *, reason: str = "") -> None:
+        proc = self.children.pop(role, None)
+        if proc is None:
+            return
+        if proc.poll() is None:
+            terminate_pid(proc.pid)
+            try:
+                proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        suffix = f" ({reason})" if reason else ""
+        print(f"jobhunter: stopped {role}{suffix}", flush=True)
+
     def stop_children(self) -> None:
-        for role, proc in list(self.children.items()):
-            if proc.poll() is None:
-                terminate_pid(proc.pid)
-                try:
-                    proc.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-            print(f"jobhunter: stopped {role}", flush=True)
+        for role in list(self.children):
+            self._stop_role(role)
         self.children.clear()
 
+    def _sync_poll_pref(self) -> None:
+        """Start/stop poll child to match sticky user pref (never fight Discover pause)."""
+        if "poll" not in self.roles:
+            return
+        wanted = self._poll_wanted()
+        proc = self.children.get("poll")
+        alive = proc is not None and proc.poll() is None
+        if wanted:
+            self._poll_user_off_logged = False
+            if not alive:
+                self.restarts["poll"] = 0
+                self.spawn("poll")
+            return
+        if alive:
+            self._stop_role("poll", reason="user pref off")
+        elif proc is not None and proc.poll() is not None:
+            self.children.pop("poll", None)
+        if not self._poll_user_off_logged:
+            print(
+                "jobhunter: poll not started (user pref off — OmniDex Off sticks)",
+                flush=True,
+            )
+            self._poll_user_off_logged = True
+
     def _reap_and_restart(self) -> None:
+        self._sync_poll_pref()
         for role in self.roles:
+            if role == "poll" and not self._poll_wanted():
+                continue
             proc = self.children.get(role)
             if proc is None:
+                if role == "poll":
+                    continue
                 self.spawn(role)
                 continue
             rc = proc.poll()
             if rc is None:
+                continue
+            if role == "poll" and not self._poll_wanted():
+                self.children.pop("poll", None)
                 continue
             n = self.restarts.get(role, 0)
             delay = _BACKOFF[min(n, len(_BACKOFF) - 1)]
@@ -154,12 +205,22 @@ class Supervisor:
             time.sleep(delay)
             if _STOP:
                 return
+            if role == "poll" and not self._poll_wanted():
+                self.children.pop("poll", None)
+                continue
             self.spawn(role)
 
     def run_forever(self) -> int:
         self.acquire_singleton()
         try:
             for role in self.roles:
+                if role == "poll" and not self._poll_wanted():
+                    print(
+                        "jobhunter: poll skipped at start (user pref off)",
+                        flush=True,
+                    )
+                    self._poll_user_off_logged = True
+                    continue
                 self.spawn(role)
             while not _STOP:
                 self._reap_and_restart()

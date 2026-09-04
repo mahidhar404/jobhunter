@@ -19,10 +19,11 @@ def _read_continuous_poll_pid() -> int | None:
 def _supervisor_owns_poll() -> bool:
     """True when ``python -m jobhunter start`` is parent of web+poll+worker.
 
-    Native Windows prod: supervisor always respawns ``continuous_poll.py``.
-    Dashboard must only yield (pause file / checkpoint mutex) — never
-    bash-start ``run_continuous_poll_supervised.sh`` and never SIGTERM the
-    supervisor's poll child. Rollback: that script stays on disk unused.
+    Native Windows prod: supervisor respawns ``continuous_poll.py`` only while
+    sticky user pref is ON (``logs/continuous_poll_enabled.json``). OmniDex Off
+    writes enabled=false so Recover / ``jobhunter start`` will not bring poll
+    back. Dashboard must never bash-start when supervisor owns poll; Discover
+    pause uses the pause-file mutex (no sticky Off flip).
     """
     raw = (os.environ.get("JOBHUNTER_SUPERVISOR") or "").strip().lower()
     return raw in ("1", "true", "yes", "on")
@@ -235,22 +236,36 @@ def continuous_poll_status(*, schedule_heal: bool = True) -> dict:
     if _supervisor_owns_poll():
         hb_pid, hb_alive = _supervisor_poll_heartbeat()
     file_alive = pid is not None and _pid_is_alive(pid)
-    running = hb_alive or file_alive or systemd_pid is not None
+    process_alive = hb_alive or file_alive or systemd_pid is not None
     pause = _read_continuous_poll_discovery_pause()
     discovery_running = _discovery_running_blocks_poll()
     orch = _poll_orchestrator.read_orchestrator(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
     fields = _poll_orchestrator.status_fields(orch)
     catchup = bool(fields.get("catchup")) or (_catchup_active and discovery_running)
+    user_enabled = True
+    try:
+        from jobhunter.poll_pref import read_poll_enabled
+
+        user_enabled = bool(read_poll_enabled())
+    except Exception as e:
+        print(f"warn: poll user pref read failed: {e}")
+    # Sticky OmniDex Off: process may still be winding down under supervisor —
+    # never report running=true when the user has poll disabled (except catch-up
+    # which is an explicit On path that re-enables the pref).
+    running = bool(catchup) if not user_enabled else (process_alive or catchup)
     live_pid = None
-    if hb_alive and hb_pid:
-        live_pid = hb_pid
-    elif systemd_pid is not None:
-        live_pid = systemd_pid
-    elif file_alive:
-        live_pid = pid
+    if running:
+        if hb_alive and hb_pid:
+            live_pid = hb_pid
+        elif systemd_pid is not None:
+            live_pid = systemd_pid
+        elif file_alive:
+            live_pid = pid
     health = _continuous_poll_health_snapshot()
     return {
-        "running": running or catchup,
+        "running": running,
+        "user_poll_enabled": user_enabled,
+        "process_alive": process_alive,
         "pid": live_pid,
         "uptime_s": _poll_pid_uptime_s(live_pid) if live_pid else None,
         # True only when Discover forced poll OFF (restore intent on disk).
@@ -287,20 +302,26 @@ def _pause_continuous_poll_for_discovery() -> dict:
 
     Idempotent: if already paused for Discover, keep the existing restore flag
     (do not treat the already-stopped process as "was off").
+    Does **not** flip sticky user Off — only yields the poll process.
     """
     existing = _read_continuous_poll_discovery_pause()
     if existing.get("active"):
-        # Ensure poll is still stopped while Discover owns the pipeline.
-        status = continuous_poll_status()
-        if status.get("running"):
-            _stop_continuous_poll_supervised()
+        status = continuous_poll_status(schedule_heal=False)
+        if status.get("process_alive") or status.get("running"):
+            _stop_continuous_poll_supervised(persist_user_off=False)
         return existing
-    was_running = bool(continuous_poll_status().get("running"))
-    if was_running:
-        body, code = _stop_continuous_poll_supervised()
+    try:
+        from jobhunter.poll_pref import read_poll_enabled
+
+        was_enabled = bool(read_poll_enabled())
+    except Exception:
+        was_enabled = bool(continuous_poll_status(schedule_heal=False).get("running"))
+    status = continuous_poll_status(schedule_heal=False)
+    if status.get("process_alive") or status.get("running"):
+        body, code = _stop_continuous_poll_supervised(persist_user_off=False)
         if code >= 400:
             print(f"warn: stop continuous poll for Discover failed: {body}")
-    return _write_continuous_poll_discovery_pause(active=True, restore=was_running)
+    return _write_continuous_poll_discovery_pause(active=True, restore=was_enabled)
 
 
 def _restore_continuous_poll_after_discovery() -> dict:
@@ -332,8 +353,8 @@ def _reconcile_continuous_poll_discovery_pause() -> None:
         return
     if _discovery_running_blocks_poll() or is_session_running(DISCOVERY_SESSION_KEY):
         # Ensure poll stays off while Discover owns the pipeline.
-        if continuous_poll_status().get("running"):
-            _stop_continuous_poll_supervised()
+        if continuous_poll_status().get("running") or continuous_poll_status().get("process_alive"):
+            _stop_continuous_poll_supervised(persist_user_off=False)
         return
     try:
         _restore_continuous_poll_after_discovery()
@@ -1190,6 +1211,14 @@ def _heal_wedged_poll_if_needed(*, force: bool = False) -> dict | None:
         return None
     _last_poll_wedge_heal_check_mono = now_mono
 
+    try:
+        from jobhunter.poll_pref import read_poll_enabled
+
+        if not read_poll_enabled():
+            return None
+    except Exception:
+        pass
+
     pause = _read_continuous_poll_discovery_pause()
     if pause.get("active"):
         return None
@@ -1282,6 +1311,13 @@ def _heal_stale_catchup_if_needed(*, force: bool = False) -> dict | None:
 
     if not _poll_orchestrator.merge_enabled():
         return None
+    try:
+        from jobhunter.poll_pref import read_poll_enabled
+
+        if not read_poll_enabled():
+            return None
+    except Exception:
+        pass
     discovery_running = bool(
         _discovery_running_blocks_poll() or is_session_running(DISCOVERY_SESSION_KEY)
     )
@@ -1456,6 +1492,12 @@ def _catchup_gap_history() -> dict:
 def _start_coverage_with_catchup() -> tuple[dict, int]:
     """CONTINUOUS ON: catch-up for off-duration, then lean poll (merge flag)."""
     global _catchup_lookback_override_days, _catchup_active
+    try:
+        from jobhunter.poll_pref import write_poll_enabled
+
+        write_poll_enabled(True)
+    except Exception as e:
+        print(f"warn: poll user pref enable failed: {e}")
     if not _poll_orchestrator.merge_enabled():
         return _start_continuous_poll_supervised()
 
@@ -1546,6 +1588,12 @@ def _start_continuous_poll_supervised() -> tuple[dict, int]:
     # Discover owns the pipeline: refuse start until Discover finishes (API
     # clients cannot race the UI toggle back on mid-run).
     # Catch-up path uses _start_coverage_with_catchup instead.
+    try:
+        from jobhunter.poll_pref import write_poll_enabled
+
+        write_poll_enabled(True)
+    except Exception as e:
+        print(f"warn: poll user pref enable failed: {e}")
     if _discovery_running_blocks_poll() and not _catchup_active:
         status = continuous_poll_status()
         return {
@@ -1618,18 +1666,54 @@ def _start_continuous_poll_supervised() -> tuple[dict, int]:
         }, 500
 
 
-def _stop_continuous_poll_supervised() -> tuple[dict, int]:
+def _stop_continuous_poll_supervised(
+    *, persist_user_off: bool = True,
+) -> tuple[dict, int]:
     with _continuous_poll_lock:
+        if persist_user_off:
+            try:
+                from jobhunter.poll_pref import write_poll_enabled
+
+                write_poll_enabled(False)
+            except Exception as e:
+                print(f"warn: poll user pref disable failed: {e}")
         systemd_pid = _systemd_jobhunter_poll_pid()
         pid = _read_continuous_poll_pid()
-        # Supervisor owns poll: yield only. Never SIGTERM the child (it respawns
-        # mid-Discover). Discover pause is the checkpoint/pause-file mutex.
+        # Supervisor owns poll: optionally persist Off + stop the poll child.
+        # Discover pause passes persist_user_off=False so sticky Off is untouched.
+        # SIGTERM is OK when persist_user_off — supervisor will not respawn.
+        # Discover pause: stop child briefly; supervisor respawns unless user Off.
         if _supervisor_owns_poll():
+            term_pid = None
+            hb_pid, hb_alive = _supervisor_poll_heartbeat()
+            if hb_alive and hb_pid:
+                term_pid = hb_pid
+            elif pid is not None and _pid_is_alive(pid):
+                term_pid = pid
+            else:
+                term_pid = _find_orphan_continuous_poll_pid()
+            if term_pid is not None and persist_user_off:
+                from jobhunter.platform.spawn import terminate_pid
+
+                try:
+                    terminate_pid(term_pid)
+                except Exception as e:
+                    print(f"warn: stop supervisor poll child failed: {e}")
+            elif term_pid is not None and not persist_user_off:
+                # Discover pause: yield via pause file only — do not SIGTERM
+                # (supervisor would respawn mid-Discover). Pause file is enough.
+                pass
+            if persist_user_off:
+                try:
+                    CONTINUOUS_POLL_PID_FILE.unlink(missing_ok=True)
+                except OSError:
+                    pass
             return {
                 "ok": True,
-                "skipped_supervisor": True,
-                "yield_only": True,
-                "pid": pid,
+                "user_poll_enabled": False if persist_user_off else True,
+                "yield_only": not persist_user_off,
+                "stopped_supervisor_child": bool(persist_user_off and term_pid),
+                "pid": term_pid,
                 **continuous_poll_status(schedule_heal=False),
             }, 200
         # Never SIGTERM the system unit — Discover pause yields inside the poller.

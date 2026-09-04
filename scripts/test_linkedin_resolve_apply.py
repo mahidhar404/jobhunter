@@ -989,6 +989,28 @@ class TestResolveWithSessionFn(unittest.TestCase):
     def test_close_resolve_tabs_noop_on_none_context(self):
         lra._close_resolve_tabs(None, pages_before=[])
 
+    def test_orphan_sweep_closes_search_and_company_jobs(self):
+        """Leaked search-results / company jobs tabs must close (not only /jobs/view)."""
+        feed = mock.Mock()
+        feed.url = "https://www.linkedin.com/feed/"
+        search = mock.Mock()
+        search.url = (
+            "https://www.linkedin.com/jobs/search-results/"
+            "?keywords=data%20scientist&currentJobId=1"
+        )
+        company = mock.Mock()
+        company.url = "https://www.linkedin.com/company/acme/jobs/"
+        profile = mock.Mock()
+        profile.url = "https://www.linkedin.com/in/someone/"
+        ctx = mock.Mock()
+        ctx.pages = [feed, search, company, profile]
+        closed = lra._close_orphan_linkedin_job_tabs(ctx, keep_at_most=0)
+        self.assertEqual(closed, 2)
+        search.close.assert_called_once_with()
+        company.close.assert_called_once_with()
+        feed.close.assert_not_called()
+        profile.close.assert_not_called()
+
     def test_open_job_page_background_uses_cdp_create_target(self):
         """Background Target.createTarget — no new_page / no bring_to_front."""
         owned = mock.Mock(name="owned")

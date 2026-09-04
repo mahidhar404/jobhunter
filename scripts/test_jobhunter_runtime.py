@@ -340,6 +340,23 @@ class SingletonLockTests(unittest.TestCase):
                 self.assertEqual(env.get("JOBHUNTER_SUPERVISOR"), "1")
                 self.assertEqual(env.get("JOBHUNTER_ROLE"), "web")
 
+    def test_supervisor_skips_poll_when_user_pref_off(self) -> None:
+        from jobhunter.poll_pref import write_poll_enabled
+
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp) / "logs"
+            logs.mkdir()
+            with mock.patch.object(supervisor_mod, "logs_dir", return_value=logs):
+                with mock.patch.dict(os.environ, {"JOBHUNTER_LOGS_DIR": str(logs)}):
+                    write_poll_enabled(False)
+                    sup = supervisor_mod.Supervisor(roles=("web", "poll", "worker"))
+                    self.assertFalse(sup._poll_wanted())
+                    with mock.patch.object(sup, "spawn") as spawn:
+                        sup._sync_poll_pref()
+                    spawn.assert_not_called()
+                    write_poll_enabled(True)
+                    self.assertTrue(sup._poll_wanted())
+
     def test_supervisor_pid_reads_sidecar_when_lock_unreadable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             logs = Path(tmp) / "logs"
