@@ -1525,6 +1525,12 @@ def test_visa_sponsorship_detect_yes_no_both_none():
         description="No sponsorship for work authorization."
     ) == "no"
     assert detect_visa_sponsorship(
+        description=(
+            "Lilly will not provide support for or sponsor work "
+            "authorization or visas for this role."
+        )
+    ) == "no"
+    assert detect_visa_sponsorship(
         description="Visa sponsorship available for qualified candidates."
     ) == "yes"
     assert detect_visa_sponsorship(description="We will sponsor H-1B visas.") == "yes"
