@@ -27,6 +27,8 @@ const DELETED_REASON_LABELS = {
   clearance_or_intel: { short: "Clearance", long: "Security clearance" },
   management_track: { short: "Management / seniority", long: "Management / seniority" },
   seniority: { short: "Management / seniority", long: "Management / seniority" },
+  not_relevant: { short: "Not AI/ML/data", long: "Title / JD not AI, ML, data science, or data engineering" },
+  irrelevant_title: { short: "Irrelevant title", long: "Title is clearly outside AI / ML / data roles" },
   non_us: { short: "Non-US location", long: "Non-US location" },
   non_us_location: { short: "Non-US location", long: "Non-US location" },
   staffing: { short: "Staffing agency", long: "Staffing / recruiting agency" },
@@ -62,6 +64,8 @@ const DELETED_REASON_ORDER = [
   "citizenship_or_greencard",
   "clearance_or_intel",
   "management_track",
+  "not_relevant",
+  "irrelevant_title",
   "non_us_location",
   "staffing",
   "stale_listing",
@@ -1190,6 +1194,14 @@ const jdInflight = new Map();
 /** Cap idle prefetch so we never pull ~6k full JDs. */
 const JD_PREFETCH_MAX = 48;
 const JD_PREFETCH_CHUNK = 6;
+/** Page size for GET /api/jobs — first paint + polls avoid a 1.3MB dump. */
+const JOBS_PAGE_SIZE = 400;
+/** Virtualize sidebar list when filtered rows exceed this (avoids 10k+ DOM nodes). */
+const LIST_VIRTUAL_THRESHOLD = 200;
+const LIST_ROW_EST_JOB = 52;
+const LIST_ROW_EST_GROUP = 56;
+const LIST_ROW_EST_REASON = 48;
+const LIST_VIRTUAL_OVERSCAN = 10;
 const JD_RECENT_MAX = 12;
 let _jdPrefetchGen = 0;
 let _jdPrefetchIdleHandle = null;
@@ -1276,7 +1288,7 @@ let jdSearchTokenHits = null;
 let jdSearchGen = 0;
 let sourceFilter = "";
 let groupBy = "none"; // none | company | source
-let sortBy = "date"; // date | company | status | yoe | salary | salary_asc | multi_opening
+let sortBy = "pulled"; // pulled | date | company | status | yoe | salary | salary_asc | multi_opening
 let workModeFilter = ""; // "" | remote | hybrid | onsite | unknown
 let yoeFilter = ""; // "" | lt5 | le3 | le5 | le6 | has | unknown
 let dateFilter = ""; // "" | 1d | 2d | 3d | 7d | 14d | 30d | older
@@ -1309,6 +1321,9 @@ let lastPollAt = null;
 
 /** Per-family list-filter map in localStorage. Survives tabs, refresh, sessions. */
 const FILTER_STATE_KEY = "opsFilterState";
+/** Bump to force Open sort → Pulled after sidebar age lock regressions (v3: pull-first crumb). */
+const SIDEBAR_AGE_LOCK_V = 3;
+const SIDEBAR_AGE_LOCK_KEY = "opsSidebarAgeLockV";
 /** Legacy per-queue map (sessionStorage); migrated into FILTER_STATE_KEY. */
 const FILTER_STATE_BY_QUEUE_KEY = "opsFilterStateByQueue";
 /** Storage families: Open, Applied, pipeline (Stuck/Ready/In progress), Deleted. */
@@ -1540,7 +1555,7 @@ function applyFilterState(state, family = null) {
   searchText = str(s.search);
   sourceFilter = str(s.source);
   groupBy = str(s.group) || "none";
-  sortBy = str(s.sort) || "date";
+  sortBy = str(s.sort) || "pulled";
   workModeFilter = str(s.mode);
   yoeFilter = str(s.yoe);
   dateFilter = str(s.date);
@@ -1563,7 +1578,8 @@ function applyFilterState(state, family = null) {
 const TODAY_FILTER_PRESET = {
   source: "",
   group: "none",
-  sort: "date",
+  // Pulled — sidebar crumb is pull-first; keep sort aligned (never force Posted→0d).
+  sort: "pulled",
   mode: "",
   yoe: "le5",
   date: "2d",
@@ -1646,7 +1662,7 @@ function filterStateActivity(s) {
   if (s.search) n++;
   if (s.source) n++;
   if (s.group && s.group !== "none") n++;
-  if (s.sort && s.sort !== "date") n++;
+  if (s.sort && s.sort !== "pulled") n++;
   if (s.mode) n++;
   if (s.yoe) n++;
   if (s.date) n++;
@@ -1691,12 +1707,38 @@ function persistFilterMap() {
   storageSet(FILTER_STATE_KEY, JSON.stringify(filterStateByFamily));
 }
 
+/** One-shot: rewrite persisted sort=date/posted → pulled when age-lock version bumps. */
+function migrateSidebarAgeLockSort(map) {
+  let v = 0;
+  try {
+    v = parseInt(String(storageGet(SIDEBAR_AGE_LOCK_KEY) || "0"), 10) || 0;
+  } catch (_) {
+    v = 0;
+  }
+  if (v >= SIDEBAR_AGE_LOCK_V) return { map, changed: false };
+  const out = { ...(map && typeof map === "object" ? map : {}) };
+  let changed = false;
+  for (const fam of Object.keys(out)) {
+    const blob = out[fam];
+    if (!blob || typeof blob !== "object" || Array.isArray(blob)) continue;
+    if (blob.sort === "date" || blob.sort === "posted") {
+      out[fam] = { ...blob, sort: "pulled" };
+      changed = true;
+    }
+  }
+  try {
+    storageSet(SIDEBAR_AGE_LOCK_KEY, String(SIDEBAR_AGE_LOCK_V));
+  } catch (_) {}
+  return { map: out, changed };
+}
+
 function loadFilterState() {
   const { map, persist } = readStoredFilterMap();
-  filterStateByFamily = map;
+  const migrated = migrateSidebarAgeLockSort(map);
+  filterStateByFamily = migrated.map;
   const fam = filterFamilyForQueue(queue);
   applyFilterState(filterStateByFamily[fam] || {}, fam);
-  if (persist) persistFilterMap();
+  if (persist || migrated.changed) persistFilterMap();
 }
 
 function saveFilterState() {
@@ -1767,7 +1809,7 @@ function activeFilterCount() {
   if (searchText) n++;
   if (sourceFilter) n++;
   if (groupBy !== "none") n++;
-  if (sortBy !== "date") n++;
+  if (sortBy !== "pulled") n++;
   if (workModeFilter) n++;
   if (yoeFilter) n++;
   if (dateFilter) n++;
@@ -3059,7 +3101,7 @@ function sortItems(items, key) {
       const bUnk = by == null;
       if (aUnk !== bUnk) return aUnk ? 1 : -1;
       if (ay !== by) return ay - by;
-      return compareByPosted(a, b);
+      return compareByPulled(a, b);
     });
   } else if (key === "salary" || key === "salary_asc") {
     const asc = key === "salary_asc";
@@ -3070,17 +3112,20 @@ function sortItems(items, key) {
       const bUnk = bm == null;
       if (aUnk !== bUnk) return aUnk ? 1 : -1;
       if (am !== bm) return asc ? am - bm : bm - am;
-      return compareByPosted(a, b);
+      return compareByPulled(a, b);
     });
   } else if (key === "multi_opening") {
     items.sort((a, b) => {
       const aM = !!a.multi_opening;
       const bM = !!b.multi_opening;
       if (aM !== bM) return aM ? -1 : 1;
-      return compareByPosted(a, b);
+      return compareByPulled(a, b);
     });
-  } else {
+  } else if (key === "date") {
     items.sort(compareByPosted);
+  } else {
+    // Default / "pulled": newest pull/seen first (matches list age crumb).
+    items.sort(typeof compareByPulled === "function" ? compareByPulled : compareByPosted);
   }
   return items;
 }
@@ -4815,28 +4860,38 @@ function pushUniqueListTag(tags, seenLabels, label, html) {
 }
 
 /**
- * Sidebar top-right: green compact relative age only (`4m ago`, `2h51m ago`).
- * Full Pulled/Posted absolute lines stay in dossier meta.
+ * Sidebar top-right age crumb — PRODUCT LOCK: always pull/seen clock when
+ * present (`28m`, `5h 12m`), never date-only posted `0d` just because sort
+ * is Posted. Falls back to posted crumbs only when pull is missing.
+ * No seconds, no English "ago", never bare `0m`. Absolute lines = dossier only.
+ * SIDEBAR_AGE_LOCK_V (near FILTER_STATE_KEY) forces soft-reload clients off
+ * stale sort=Posted so crumb + default sort stay aligned.
  */
 function jobDatesTrailingHtml(job) {
-  let rel = "";
-  let suffix = " ago";
-  if (typeof jobPulledDisplayParts === "function") {
-    const parts = jobPulledDisplayParts(job);
-    if (parts && parts.rel) {
-      rel = String(parts.rel);
-      suffix = parts.relSuffix != null ? String(parts.relSuffix) : " ago";
+  let label = "";
+  if (typeof jobListTrailingAgeLabel === "function") {
+    label = String(jobListTrailingAgeLabel(job, null) || "");
+  }
+  // Fallback if job_sort.js failed to load — still pull-first, never englishRelativeAge.
+  if (!label && typeof compactRelativeAge === "function") {
+    if (typeof jobPulledInstant === "function") {
+      const pulled = jobPulledInstant(job);
+      if (pulled && pulled.time != null && pulled.iso
+          && !(typeof isDateOnlyStamp === "function" && isDateOnlyStamp(pulled.iso))) {
+        const rel = compactRelativeAge(pulled.time, { dateOnly: false });
+        if (rel) label = rel;
+      }
+    }
+    if (!label && typeof jobPostedDisplay === "function") {
+      const posted = jobPostedDisplay(job);
+      if (posted && posted.time != null && posted.iso) {
+        const dateOnly = typeof isDateOnlyStamp === "function" && isDateOnlyStamp(posted.iso);
+        const rel = compactRelativeAge(posted.time, { dateOnly });
+        if (rel) label = `${posted.approx ? "~" : ""}${rel}`;
+      }
     }
   }
-  if (!rel && typeof jobPostedDisplayParts === "function") {
-    const parts = jobPostedDisplayParts(job);
-    if (parts && parts.rel) {
-      rel = String(parts.rel);
-      suffix = "";
-    }
-  }
-  if (!rel) return "";
-  const label = `${rel}${suffix}`;
+  if (!label) return "";
   return `<span class="job-age-rel" title="${escapeAttr(label)}">${escapeHtml(label)}</span>`;
 }
 
@@ -4991,9 +5046,9 @@ function renderDeletedReasonGroups(items) {
 
 /**
  * Group visible jobs by company/source, sort within each group, then order
- * groups. Date ordering uses compareByPosted on each group's newest row so
- * single-job companies (e.g. Fieldguide) keep the same recency tie-breaks as
- * ungrouped sort — bare day-epoch subtract buried ~0d singles among peers.
+ * groups. Recency ordering uses the same comparator as ungrouped sort
+ * (pulled → compareByPulled, posted → compareByPosted) so single-job companies
+ * keep the same tie-breaks — bare day-epoch subtract buried ~0d singles.
  */
 function buildSortedGroupEntries(visible, { groupKeyFn, sortBy: sortKey } = {}) {
   const groups = new Map();
@@ -5002,6 +5057,9 @@ function buildSortedGroupEntries(visible, { groupKeyFn, sortBy: sortKey } = {}) 
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(j);
   }
+  const recencyCmp = (typeof compareByPulled === "function" && sortKey !== "date")
+    ? compareByPulled
+    : compareByPosted;
   const groupEntries = Array.from(groups.entries()).map(([key, items]) => {
     sortItems(items, sortKey);
     const priorityStatus = groupPriorityStatus(items);
@@ -5017,7 +5075,7 @@ function buildSortedGroupEntries(visible, { groupKeyFn, sortBy: sortKey } = {}) 
     if (a.inProgress !== b.inProgress) return a.inProgress ? -1 : 1;
     if (sortKey === "multi_opening") {
       if (a.hasMultiOpening !== b.hasMultiOpening) return a.hasMultiOpening ? -1 : 1;
-      return compareByPosted(a.items[0], b.items[0]);
+      return recencyCmp(a.items[0], b.items[0]);
     }
     if (sortKey === "company") return a.key.localeCompare(b.key);
     if (sortKey === "status") {
@@ -5030,7 +5088,7 @@ function buildSortedGroupEntries(visible, { groupKeyFn, sortBy: sortKey } = {}) 
       const bUnk = by == null;
       if (aUnk !== bUnk) return aUnk ? 1 : -1;
       if (ay !== by) return ay - by;
-      return compareByPosted(a.items[0], b.items[0]);
+      return recencyCmp(a.items[0], b.items[0]);
     }
     if (sortKey === "salary" || sortKey === "salary_asc") {
       const asc = sortKey === "salary_asc";
@@ -5040,11 +5098,228 @@ function buildSortedGroupEntries(visible, { groupKeyFn, sortBy: sortKey } = {}) 
       const bUnk = bm == null;
       if (aUnk !== bUnk) return aUnk ? 1 : -1;
       if (am !== bm) return asc ? am - bm : bm - am;
-      return compareByPosted(a.items[0], b.items[0]);
+      return recencyCmp(a.items[0], b.items[0]);
     }
-    return compareByPosted(a.items[0], b.items[0]);
+    return recencyCmp(a.items[0], b.items[0]);
   });
   return groupEntries;
+}
+
+let _lastListFilterKey = null;
+let _listScrollBound = false;
+let _listScrollRaf = 0;
+let _listRowPlan = [];
+
+/** Fingerprint list-driving state (selection changes alone must not rebuild 10k rows). */
+function listFilterKey() {
+  return [
+    queue,
+    groupBy,
+    sortBy,
+    searchText,
+    sourceFilter,
+    workModeFilter,
+    yoeFilter,
+    dateFilter,
+    salaryFilter,
+    applyFilter,
+    postedAccuracyFilter,
+    flagsFilter,
+    deletedReasonFilter,
+    extrasFilter,
+    regionFilter,
+    jobs.length,
+    lastJobsRevision,
+    [...expandedGroups].sort().join("\0"),
+  ].join("\x1e");
+}
+
+function buildListRowPlan(visible) {
+  const rows = [];
+  const pushJob = (job, opts = {}) => {
+    rows.push({
+      kind: "job",
+      est: LIST_ROW_EST_JOB,
+      html: renderJobRow(job, opts),
+    });
+  };
+
+  if (queue === "deleted") {
+    const groups = new Map();
+    for (const j of visible) {
+      const key = deletedReasonGroupKey(j);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(j);
+    }
+    const entries = Array.from(groups.entries()).map(([key, groupItems]) => {
+      sortItems(groupItems, sortBy);
+      return { key, items: groupItems, label: deletedReasonGroupLabel(key) };
+    });
+    entries.sort((a, b) => {
+      const ai = deletedReasonGroupSortIndex(a.key);
+      const bi = deletedReasonGroupSortIndex(b.key);
+      if (ai !== bi) return ai - bi;
+      return a.label.localeCompare(b.label);
+    });
+    for (const { key, items: groupItems, label } of entries) {
+      const reasonAttr = escapeAttr(key);
+      const reasonJs = escapeAttr(jsStringEscape(key));
+      const title = escapeAttr(
+        `Permanently remove ${groupItems.length} deleted job(s) in “${label}”`,
+      );
+      rows.push({
+        kind: "reason",
+        est: LIST_ROW_EST_REASON,
+        html: `
+    <div class="job-row reason-header" data-reason-key="${reasonAttr}">
+      <div class="reason-rail"></div>
+      <div>
+        <div class="co">${escapeHtml(label)} <span class="count">${groupItems.length}</span></div>
+      </div>
+      <div class="age">
+        <button type="button" class="empty-reason-btn"
+          title="${title}"
+          aria-label="${title}"
+          onclick="event.stopPropagation(); emptyDeletedReason('${reasonJs}')">Empty</button>
+      </div>
+    </div>`,
+      });
+      for (const job of groupItems) pushJob(job, { nested: true });
+    }
+    return rows;
+  }
+
+  if (groupBy === "none") {
+    const items = visible.slice();
+    sortItems(items, sortBy);
+    items.sort((a, b) => {
+      const aIP = IN_PROGRESS_OR_NEEDS_ATTENTION.includes(a.status);
+      const bIP = IN_PROGRESS_OR_NEEDS_ATTENTION.includes(b.status);
+      return aIP === bIP ? 0 : (aIP ? -1 : 1);
+    });
+    for (const job of items) pushJob(job, {});
+    return rows;
+  }
+
+  const groupKeyFn = groupBy === "source"
+    ? (j => j.source || "(unknown source)")
+    : (j => companyKey(j));
+  const groupEntries = buildSortedGroupEntries(visible, { groupKeyFn, sortBy });
+  for (const { key, items, priorityStatus, hasMultiOpening } of groupEntries) {
+    if (items.length === 1) {
+      pushJob(items[0], {});
+      continue;
+    }
+    const expanded = expandedGroups.has(key);
+    const latest = items[0];
+    const groupActive = expanded || items.some(j => j.id === selectedId);
+    const metaParts = groupBy === "source"
+      ? [`${items.length} roles`]
+      : [latest.source, jobPostedDisplay(latest).iso
+          ? `latest ${jobPostedDisplay(latest).approx ? "~" : ""}${formatDate(jobPostedDisplay(latest).iso)}`
+          : ""].filter(Boolean);
+    if (hasMultiOpening) metaParts.push("multi");
+    const activity = jobActivityDot({ status: priorityStatus });
+    const activityCls = activity ? ` activity-${activity}` : "";
+    const dotColor = STATUS_COLORS[priorityStatus] || "#7a828c";
+    rows.push({
+      kind: "group",
+      est: LIST_ROW_EST_GROUP,
+      groupKey: key,
+      html: `
+        <div class="job-row group-header${groupActive ? " selected" : ""}" role="button" tabindex="0" data-group="${escapeHtml(key)}">
+          <div class="expand-icon">${expanded ? "▾" : "▸"}</div>
+          <div>
+            <div class="co">
+              ${!expanded && priorityStatus
+                ? `<span class="status-dot${activityCls}"${activity ? "" : ` style="background:${dotColor}"`} title="${escapeHtml(statusLabel(priorityStatus))}"></span>`
+                : ""}
+              ${escapeHtml(groupBy === "company" ? (latest.company || key) : key) || "(fetching…)"}${groupBy === "company" ? companyApplyCountBadgeHtml(key) : ""} <span class="count">${items.length} roles</span>
+            </div>
+            ${metaParts.length ? `<div class="group-meta">${metaParts.map(m => escapeHtml(m)).join(" · ")}</div>` : ""}
+          </div>
+          <div class="age"></div>
+        </div>`,
+    });
+    if (expanded) {
+      for (const job of items) {
+        pushJob(job, { nested: true, showCompany: groupBy === "source" });
+      }
+    }
+  }
+  return rows;
+}
+
+function listVirtualWindow(rows, scrollTop, viewH) {
+  const overscanPx = LIST_VIRTUAL_OVERSCAN * LIST_ROW_EST_JOB;
+  let topPad = 0;
+  let startIdx = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const h = rows[i].est || LIST_ROW_EST_JOB;
+    if (topPad + h >= scrollTop - overscanPx) {
+      startIdx = Math.max(0, i - LIST_VIRTUAL_OVERSCAN);
+      break;
+    }
+    topPad += h;
+  }
+  topPad = 0;
+  for (let i = 0; i < startIdx; i++) topPad += rows[i].est || LIST_ROW_EST_JOB;
+  let endIdx = startIdx;
+  let acc = topPad;
+  const bottom = scrollTop + viewH + overscanPx;
+  for (let i = startIdx; i < rows.length; i++) {
+    endIdx = i + 1;
+    acc += rows[i].est || LIST_ROW_EST_JOB;
+    if (acc >= bottom) break;
+  }
+  let bottomPad = 0;
+  for (let i = endIdx; i < rows.length; i++) bottomPad += rows[i].est || LIST_ROW_EST_JOB;
+  return { startIdx, endIdx, topPad, bottomPad };
+}
+
+function renderListRowHtml(rows, list) {
+  if (rows.length <= LIST_VIRTUAL_THRESHOLD) {
+    return rows.map(r => r.html).join("");
+  }
+  const scrollTop = list ? list.scrollTop : 0;
+  const viewH = list && list.clientHeight ? list.clientHeight : 480;
+  const { startIdx, endIdx, topPad, bottomPad } = listVirtualWindow(rows, scrollTop, viewH);
+  const slice = rows.slice(startIdx, endIdx).map(r => r.html).join("");
+  return `<div class="list-virtual-pad" style="height:${topPad}px" aria-hidden="true"></div>`
+    + slice
+    + `<div class="list-virtual-pad" style="height:${bottomPad}px" aria-hidden="true"></div>`;
+}
+
+function bindJobListRows(list) {
+  list.querySelectorAll(".job-row[data-id]").forEach(bindJobListRow);
+  list.querySelectorAll(".job-row.group-header[data-group]").forEach(row => {
+    const key = row.getAttribute("data-group");
+    row.addEventListener("click", () => toggleGroup(key));
+    row.addEventListener("keydown", e => {
+      if (e.key === "Enter") toggleGroup(key);
+    });
+  });
+}
+
+function bindJobListScroll() {
+  if (_listScrollBound) return;
+  const list = document.getElementById("job-list");
+  if (!list) return;
+  _listScrollBound = true;
+  list.addEventListener("scroll", () => {
+    if (_listRowPlan.length <= LIST_VIRTUAL_THRESHOLD) return;
+    if (_listScrollRaf) cancelAnimationFrame(_listScrollRaf);
+    _listScrollRaf = requestAnimationFrame(() => {
+      _listScrollRaf = 0;
+      const el = document.getElementById("job-list");
+      if (!el || _listRowPlan.length <= LIST_VIRTUAL_THRESHOLD) return;
+      const savedScroll = el.scrollTop;
+      el.innerHTML = renderListRowHtml(_listRowPlan, el);
+      el.scrollTop = savedScroll;
+      bindJobListRows(el);
+      syncListSelection();
+    });
+  }, { passive: true });
 }
 
 function renderList() {
@@ -5057,6 +5332,7 @@ function renderList() {
   updateFiltersChrome(visible.length);
   const emptyEl = document.getElementById("filter-empty");
   if (!visible.length) {
+    _listRowPlan = [];
     list.innerHTML = "";
     if (emptyEl) {
       emptyEl.classList.add("visible");
@@ -5073,73 +5349,12 @@ function renderList() {
   }
   if (emptyEl) emptyEl.classList.remove("visible");
 
-  const emptyHtml = "";
-  let html = "";
-
-  if (queue === "deleted") {
-    html = renderDeletedReasonGroups(visible) || emptyHtml;
-  } else if (groupBy === "none") {
-    const items = visible.slice();
-    sortItems(items, sortBy);
-    // In-progress/needs-attention always float to the top within the queue.
-    items.sort((a, b) => {
-      const aIP = IN_PROGRESS_OR_NEEDS_ATTENTION.includes(a.status);
-      const bIP = IN_PROGRESS_OR_NEEDS_ATTENTION.includes(b.status);
-      return aIP === bIP ? 0 : (aIP ? -1 : 1);
-    });
-    html = items.map(job => renderJobRow(job, {})).join("") || emptyHtml;
-  } else {
-    const groupKeyFn = groupBy === "source"
-      ? (j => j.source || "(unknown source)")
-      : (j => companyKey(j));
-    const groupEntries = buildSortedGroupEntries(visible, { groupKeyFn, sortBy });
-
-    html = groupEntries.map(({ key, items, priorityStatus, hasMultiOpening }) => {
-      if (items.length === 1) {
-        return renderJobRow(items[0], {});
-      }
-      const expanded = expandedGroups.has(key);
-      const latest = items[0];
-      // Darker orange on group header when expanded, or when it owns the selection (even collapsed).
-      const groupActive = expanded || items.some(j => j.id === selectedId);
-      const metaParts = groupBy === "source"
-        ? [`${items.length} roles`]
-        : [latest.source, jobPostedDisplay(latest).iso
-            ? `latest ${jobPostedDisplay(latest).approx ? "~" : ""}${formatDate(jobPostedDisplay(latest).iso)}`
-            : ""].filter(Boolean);
-      if (hasMultiOpening) metaParts.push("multi");
-      const activity = jobActivityDot({ status: priorityStatus });
-      const activityCls = activity ? ` activity-${activity}` : "";
-      const dotColor = STATUS_COLORS[priorityStatus] || "#7a828c";
-      return `
-        <div class="job-row group-header${groupActive ? " selected" : ""}" role="button" tabindex="0" data-group="${escapeHtml(key)}">
-          <div class="expand-icon">${expanded ? "▾" : "▸"}</div>
-          <div>
-            <div class="co">
-              ${!expanded && priorityStatus
-                ? `<span class="status-dot${activityCls}"${activity ? "" : ` style="background:${dotColor}"`} title="${escapeHtml(statusLabel(priorityStatus))}"></span>`
-                : ""}
-              ${escapeHtml(groupBy === "company" ? (latest.company || key) : key) || "(fetching…)"}${groupBy === "company" ? companyApplyCountBadgeHtml(key) : ""} <span class="count">${items.length} roles</span>
-            </div>
-            ${metaParts.length ? `<div class="group-meta">${metaParts.map(m => escapeHtml(m)).join(" · ")}</div>` : ""}
-          </div>
-          <div class="age"></div>
-        </div>
-        ${expanded ? `<div class="group-children">${items.map(job => renderJobRow(job, { nested: true, showCompany: groupBy === "source" })).join("")}</div>` : ""}
-      `;
-    }).join("") || emptyHtml;
-  }
-
-  list.innerHTML = html;
-
-  list.querySelectorAll(".job-row[data-id]").forEach(bindJobListRow);
-  list.querySelectorAll(".job-row.group-header[data-group]").forEach(row => {
-    const key = row.getAttribute("data-group");
-    row.addEventListener("click", () => toggleGroup(key));
-    row.addEventListener("keydown", e => {
-      if (e.key === "Enter") toggleGroup(key);
-    });
-  });
+  const savedScroll = list.scrollTop;
+  _listRowPlan = buildListRowPlan(visible);
+  list.innerHTML = renderListRowHtml(_listRowPlan, list);
+  if (savedScroll > 0) list.scrollTop = savedScroll;
+  bindJobListScroll();
+  bindJobListRows(list);
   syncListSelection();
   // After first paint: idle-warm JDs for visible/open-queue rows (never blocks /api/jobs).
   scheduleJdCacheWarm();
@@ -5491,9 +5706,12 @@ async function warmJdCacheForVisible(gen) {
   };
   push(selectedId);
   for (const id of _jdRecentlyViewed) push(id);
-  for (const job of visibleJobs()) {
-    if (ids.length >= JD_PREFETCH_MAX) break;
-    push(job.id);
+  const virtualList = _listRowPlan.length > LIST_VIRTUAL_THRESHOLD;
+  if (!virtualList) {
+    for (const job of visibleJobs()) {
+      if (ids.length >= JD_PREFETCH_MAX) break;
+      push(job.id);
+    }
   }
   const need = ids.filter(jdNeedsFetch).slice(0, JD_PREFETCH_MAX);
   for (let i = 0; i < need.length; i += JD_PREFETCH_CHUNK) {
@@ -5646,17 +5864,23 @@ function jdToolbarHtml(job) {
   return `<div class="jd-toolbar">${jdFetchButtonHtml(job)}${jdCopyButtonHtml(job)}${jdEditButtonHtml(job)}</div>`;
 }
 
-const fetchJdInflight = new Set();
+const enrichInflight = new Set();
 const resolveApplyInflight = new Set();
 
-/** Non-guest jobs with an apply/listing URL can run on-demand Fetch JD. */
-function jobCanFetchJd(job) {
+/** Non-guest jobs with an apply/listing URL can run on-demand Resolve & Fetch. */
+function jobCanEnrich(job) {
   if (isGuestRole()) return false;
   if (!job || !job.id) return false;
+  if (isEasyApplyJob(job)) return false;
   return !!(job.apply_url || job.job_url || job.source_url);
 }
 
-/** True when Incomplete JD chip would show — attention styling for Fetch JD. */
+/** @deprecated alias */
+function jobCanFetchJd(job) {
+  return jobCanEnrich(job);
+}
+
+/** True when Incomplete JD chip would show — attention styling for Resolve & Fetch. */
 function jobFetchJdNeedsAttention(job) {
   if (!job) return false;
   if (typeof jobIsIncompleteOrMissingJd === "function") {
@@ -5665,6 +5889,15 @@ function jobFetchJdNeedsAttention(job) {
   if (job.jd_incomplete === true) return true;
   if (job.jd_incomplete === false) return false;
   return !jobHasDescription(job);
+}
+
+/** True when resolve ATS and/or JD fetch would help. */
+function jobEnrichNeedsAttention(job) {
+  if (!job) return false;
+  if (typeof jobResolveNeedsAttention === "function" && jobResolveNeedsAttention(job)) {
+    return true;
+  }
+  return jobFetchJdNeedsAttention(job);
 }
 
 /** True when JD is missing/truncated and we have a URL to try (toolbar). */
@@ -5684,46 +5917,45 @@ function isOrphanStuckJob(job) {
 }
 
 function jdFetchButtonHtml(job, { placement = "toolbar" } = {}) {
-  if (!jobCanFetchJd(job)) return "";
-  const attention = jobFetchJdNeedsAttention(job);
+  if (!jobCanEnrich(job)) return "";
+  const attention = jobEnrichNeedsAttention(job);
   // Evidence toolbar: only when incomplete (action row owns quiet retry).
   if (placement === "toolbar" && !attention) return "";
   if (placement === "toolbar" && !jobNeedsJdFetch(job)) return "";
-  const busy = fetchJdInflight.has(job.id);
+  const busy = enrichInflight.has(job.id);
   const jid = jsStringEscape(job.id);
   const title = busy
-    ? "Fetching full job description…"
+    ? "Resolving ATS URL and fetching job description…"
     : attention
-      ? "Fetch full job description from apply URL — empty or truncated JD"
-      : "Re-fetch job description from apply URL (API/HTML extract; never submits, never CAPTCHA)";
-  const label = busy ? "Fetching…" : "Fetch JD";
+      ? "Resolve company ATS apply URL, then fetch full job description"
+      : "Re-run resolve + JD fetch from apply URL (never submits, never CAPTCHA)";
+  const label = busy ? "Working…" : "Resolve & Fetch";
   if (placement === "action") {
-    const cls = `act fetch-jd-act${attention ? " attention" : " quiet"}${busy ? " busy" : ""}`;
+    const cls = `act enrich-act${attention ? " attention" : " quiet"}${busy ? " busy" : ""}`;
     return `<button type="button" class="${cls}"${busy ? " disabled" : ""}
       title="${escapeAttr(title)}"
-      onclick="${escapeAttr(`event.stopPropagation(); fetchJobJd('${jid}')`)}">${label}</button>`;
+      onclick="${escapeAttr(`event.stopPropagation(); enrichJob('${jid}')`)}">${label}</button>`;
   }
-  return `<button type="button" class="linkish fetch-jd-btn"${busy ? " disabled" : ""}
+  return `<button type="button" class="linkish enrich-btn"${busy ? " disabled" : ""}
     title="${escapeAttr(title)}"
-    onclick="${escapeAttr(`event.stopPropagation(); fetchJobJd('${jid}')`)}">${label}</button>`;
+    onclick="${escapeAttr(`event.stopPropagation(); enrichJob('${jid}')`)}">${label}</button>`;
 }
 
-const FETCH_JD_TIMEOUT_MS = 90_000;
+const ENRICH_TIMEOUT_MS = 180_000;
 
-async function fetchJobJd(jobId) {
-  if (fetchJdInflight.has(jobId)) return;
-  fetchJdInflight.add(jobId);
+async function enrichJob(jobId) {
+  if (enrichInflight.has(jobId)) return;
+  enrichInflight.add(jobId);
   if (selectedId === jobId) renderDossier();
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), FETCH_JD_TIMEOUT_MS);
+  const timeoutId = setTimeout(() => controller.abort(), ENRICH_TIMEOUT_MS);
   try {
     const localJob = (typeof jobs !== "undefined" && Array.isArray(jobs))
       ? jobs.find(j => j && j.id === jobId)
       : null;
-    // Quiet retry when JD already looks complete — force re-extract.
     const force = !!(localJob && !jobFetchJdNeedsAttention(localJob));
     const res = await fetch(
-      `/api/jobs/${encodeURIComponent(jobId)}/fetch-jd`,
+      `/api/jobs/${encodeURIComponent(jobId)}/enrich`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -5734,15 +5966,11 @@ async function fetchJobJd(jobId) {
     if (redirectToLoginIfUnauthorized(res)) return;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const msg = (data && (data.message || data.error)) || `Fetch JD failed (${res.status}).`;
-      showToast(msg, { title: "Fetch JD failed" });
+      const msg = (data && (data.message || data.error)) || `Resolve & Fetch failed (${res.status}).`;
+      showToast(msg, { title: "Resolve & Fetch failed" });
       return;
     }
-    if (data.skipped) {
-      showToast(data.message || "JD already looks complete.", { kind: "ok", title: "Fetch JD", ms: 4200 });
-      await poll();
-      return;
-    }
+    stampResolveApplyFields(jobId, data);
     const local = (typeof jobs !== "undefined" && Array.isArray(jobs))
       ? jobs.find(j => j && j.id === jobId)
       : null;
@@ -5750,22 +5978,48 @@ async function fetchJobJd(jobId) {
     if (data.job_description) {
       jdCache.set(jobId, { text: data.job_description, source: data.source || "jd_full.txt" });
     }
-    showToast(
-      `Fetched JD (${data.chars || data.job_description.length} chars via ${data.method || "extract"}).`,
-      { kind: "ok", title: "Fetch JD", ms: 4200 },
-    );
+    if (data.message && !data.resolved && !data.jd_filled) {
+      showToast(data.message, { kind: "ok", title: "Resolve & Fetch", ms: 4200 });
+      await poll();
+      return;
+    }
+    const parts = [];
+    if (data.resolved) {
+      let host = data.url || data.apply_url || "";
+      try { host = new URL(host).hostname.replace(/^www\./, ""); } catch (_) { /* keep */ }
+      parts.push(host ? `ATS → ${host}` : "ATS resolved");
+    }
+    if (data.jd_filled) {
+      parts.push(`JD (${data.chars || (data.job_description || "").length} chars via ${data.jd_method || "extract"})`);
+    }
+    if (data.error && (data.resolved || data.jd_filled)) {
+      parts.push(String(data.error));
+    }
+    const fb = resolveApplyResultFeedback(data);
+    if (!data.resolved && data.error && fb.message && !data.jd_filled) {
+      showToast(fb.message, { kind: fb.kind, title: fb.title, ms: fb.kind === "ok" ? 4200 : 6400 });
+    } else if (parts.length) {
+      showToast(parts.join(" · "), { kind: "ok", title: "Resolve & Fetch", ms: 5200 });
+    } else if (data.error) {
+      showToast(data.error, { title: "Resolve & Fetch" });
+    }
     await poll();
   } catch (e) {
     if (e && e.name === "AbortError") {
-      showToast("Fetch JD timed out — try again or paste the JD manually.", { title: "Fetch JD timed out" });
+      showToast("Timed out — try again or paste the JD manually.", { title: "Resolve & Fetch timed out" });
     } else {
-      showToast((e && e.message) || "Fetch JD failed.", { title: "Fetch JD failed" });
+      showToast((e && e.message) || "Resolve & Fetch failed.", { title: "Resolve & Fetch failed" });
     }
   } finally {
     clearTimeout(timeoutId);
-    fetchJdInflight.delete(jobId);
+    enrichInflight.delete(jobId);
     if (selectedId === jobId) renderDossier();
   }
+}
+
+/** @deprecated alias — use enrichJob */
+async function fetchJobJd(jobId) {
+  return enrichJob(jobId);
 }
 
 function snapshotJdEditDraft() {
@@ -6115,8 +6369,9 @@ function idMetaHtml(job, appHref) {
     ? jobPulledDisplayParts(job)
     : null;
   if (pulledParts && pulledParts.abs) {
+    // Compact crumbs only (`2h 14m`) — never English / seconds / "ago".
     const relHtml = pulledParts.rel
-      ? ` · <span class="meta-rel">${escapeHtml(pulledParts.rel)}${escapeHtml(pulledParts.relSuffix || " ago")}</span>`
+      ? ` · <span class="meta-rel">${escapeHtml(pulledParts.rel)}</span>`
       : "";
     push(`<span class="meta-pulled" title="First discovered / pulled into the list">Pulled <span class="meta-abs">${escapeHtml(pulledParts.abs)}</span>${relHtml}</span>`);
     showedPulled = true;
@@ -6520,7 +6775,6 @@ function renderDossier() {
         icon: DELETE_ICON_SVG,
       })}
       ${jdFetchButtonHtml(job, { placement: "action" })}
-      ${resolveApplyButtonHtml(job, { placement: "action" })}
     </div>
     ${renderCopyKitPanel(job)}
     ${renderResumeLatexPanel(job)}
@@ -6894,7 +7148,13 @@ function render() {
   try {
     rebuildCompanyAppliedCounts();
     renderStats();
-    renderList();
+    const filterKey = listFilterKey();
+    if (filterKey !== _lastListFilterKey) {
+      renderList();
+      _lastListFilterKey = filterKey;
+    } else {
+      syncListSelection();
+    }
     renderDossier();
     renderTimeline();
     showBootError("");
@@ -6977,7 +7237,7 @@ function bindOpsChrome() {
   };
   onFilterChange("source-filter", v => { sourceFilter = v; });
   onFilterChange("group-by", v => { groupBy = v || "none"; });
-  onFilterChange("sort-by", v => { sortBy = v || "date"; });
+  onFilterChange("sort-by", v => { sortBy = v || "pulled"; });
   onFilterChange("work-mode-filter", v => { workModeFilter = v; });
   onFilterChange("yoe-filter", v => { yoeFilter = v; });
   onFilterChange("date-filter", v => { dateFilter = v; });
@@ -7502,6 +7762,8 @@ function invalidateJobsListCache() {
   lastJobsJSON = null;
   lastJobsRevision = null;
   lastJobsEtag = null;
+  _jobsPagesComplete = false;
+  _jobsFillGen += 1;
 }
 
 /** Non-blocking toast in #toast-host (errors, quick confirmations). */
@@ -7995,6 +8257,7 @@ async function emptyDeletedReason(reason) {
 /** Cached prune settings so Discovery re-renders keep checkbox state. */
 const DEFAULT_PRUNE_REASONS = [
   "management_track",
+  "not_relevant",
   "non_us_location",
   "clearance_or_intel",
   "excessive_yoe",
@@ -8043,6 +8306,7 @@ function buildDiscoveryPrunePanelHtml(wasOpen) {
             <div class="prune-group" role="group" aria-label="Eligibility">
               <div class="prune-group-label">Eligibility</div>
               ${opt("management_track", "Management track")}
+              ${opt("not_relevant", "Not AI/ML/data role", "Title/JD outside AI, ML, data science, or data engineering — clear non-DS titles and keyword misses")}
               ${opt("non_us_location", "Non-US location")}
               ${opt("clearance_or_intel", "Requires clearance")}
               ${opt("excessive_yoe", "Excessive YOE")}
@@ -8399,6 +8663,7 @@ async function runDiscover(fresh = false) {
   updateDiscoveryChip();
   syncPollTimers(true);
   if (mainView === "discovery") ensureDiscoveryPipeline();
+  await loadContinuousPoll();
   await pollStatus();
   await poll();
 }
@@ -8437,10 +8702,12 @@ async function abortDiscover() {
 let discoveryState = null;
 let cronState = null;
 let continuousPollState = { running: false };
+/** Last /api/continuous-poll/activity payload (POLL hover panel). */
 let continuousPollActivity = null;
 let continuousPollSources = { enabled: {}, sources: [] };
 let _continuousPollActivityTimer = null;
-const CONTINUOUS_POLL_ACTIVITY_MS = 3000;
+const CONTINUOUS_POLL_ACTIVITY_MS = 10000;
+const CONTINUOUS_POLL_ACTIVITY_MS_IDLE = 30000;
 let lastRuntimeJSON = null;
 let lastDiscoveryRunning = null;
 
@@ -8550,12 +8817,107 @@ function discoveryJobsAddedCount(disc) {
   return null;
 }
 
+/** America/New_York calendar date YYYY-MM-DD for an instant (ISO string or Date). */
+function etCalendarDateKey(value) {
+  let d = value;
+  if (typeof value === "string") d = new Date(value);
+  if (!(d instanceof Date) || Number.isNaN(d.getTime())) return null;
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/New_York",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(d);
+  } catch (_) {
+    return null;
+  }
+}
+
+/** First successful Open merge stamp — mirrors stats_aggregate._ingest_at. */
+function jobIngestIso(job) {
+  if (!job || typeof job !== "object") return "";
+  return String(job.created_at || job.discovered_at || job.first_seen || "");
+}
+
+/**
+ * Open-queue jobs first-ingested today (ET). Same definition as
+ * stats_aggregate.count_open_pulled_today / /api/stats open_pulled_today.
+ */
+function countOpenPulledToday(jobList, now) {
+  const today = etCalendarDateKey(now || new Date());
+  if (!today || !Array.isArray(jobList)) return 0;
+  let n = 0;
+  for (const j of jobList) {
+    if (!j || j.status === "deleted" || LEGACY_SKIPPED_STATUSES.has(j.status)) continue;
+    if (queueBucket(j.status) !== "open") continue;
+    if (isNeedsUrlListing(j)) continue;
+    if (typeof isHiddenUntouchedListing === "function" && isHiddenUntouchedListing(j)) continue;
+    const iso = jobIngestIso(j);
+    if (!iso) continue;
+    if (etCalendarDateKey(iso) === today) n += 1;
+  }
+  return n;
+}
+
+/** Compact Coverage chip primary value: `ON · +42`. */
+function formatCoverageChipPrimary(base, pulledToday) {
+  const n = Number(pulledToday);
+  if (Number.isNaN(n) || n < 0) return String(base);
+  return `${base} · +${n}`;
+}
+
 function updateDiscoveryChip() {
   const disc = discoveryState;
   const discEl = document.getElementById("stat-discovery");
   const discChip = document.getElementById("stat-discovery-chip");
   if (!discEl || !discChip) return;
+  const labelEl = discChip.querySelector(".l");
+  const pulledToday = (typeof jobs !== "undefined" && Array.isArray(jobs))
+    ? countOpenPulledToday(jobs)
+    : 0;
+  const todaySuffix = ` · +${pulledToday} today (ET)`;
 
+  // Merge mode: DISCOVERY "—" is confusing — show coverage / catch-up instead.
+  const mergeOn = !(continuousPollState && continuousPollState.independent_discover_allowed === true);
+  if (mergeOn) {
+    const catchup = !!(continuousPollState && continuousPollState.catchup);
+    const pollOn = !!(continuousPollState && (
+      continuousPollState.running || continuousPollState.catchup
+    ));
+    const catchupDays = continuousPollState && continuousPollState.catchup_lookback_days != null
+      ? Number(continuousPollState.catchup_lookback_days) : null;
+    const gapH = continuousPollState && continuousPollState.gap_hours != null
+      ? Number(continuousPollState.gap_hours) : null;
+    const orchState = (continuousPollState && continuousPollState.orchestrator_state) || "";
+    discChip.classList.toggle("running", catchup || !!(disc && disc.running));
+    discChip.classList.toggle("incomplete", false);
+    discChip.setAttribute("aria-busy", catchup ? "true" : "false");
+    if (labelEl) labelEl.textContent = catchup ? "Catch-up" : "Coverage";
+    if (catchup) {
+      const base = (catchupDays != null && !Number.isNaN(catchupDays))
+        ? `${catchupDays}d`
+        : "…";
+      discEl.textContent = formatCoverageChipPrimary(base, pulledToday);
+      let title = "Coverage catch-up running";
+      if (gapH != null && !Number.isNaN(gapH)) title += ` · off ${gapH.toFixed(1)}h`;
+      if (catchupDays != null && !Number.isNaN(catchupDays)) title += ` · ${catchupDays}d lookback`;
+      title += " — lean poll starts after";
+      title += todaySuffix;
+      discChip.title = title;
+    } else if (pollOn || orchState === "polling") {
+      discEl.textContent = formatCoverageChipPrimary("ON", pulledToday);
+      discChip.title = "Coverage ON — lean continuous poll (catch-up on enable after downtime)"
+        + todaySuffix;
+    } else {
+      discEl.textContent = formatCoverageChipPrimary("OFF", pulledToday);
+      discChip.title = "Coverage OFF — turn CONTINUOUS on for catch-up + lean poll"
+        + todaySuffix;
+    }
+    return;
+  }
+
+  if (labelEl) labelEl.textContent = "Discovery";
   const running = discoveryPipelineActive(disc);
   const incomplete = !running && discoveryRunIncomplete(disc);
   const count = discoveryJobsAddedCount(disc);
@@ -8594,7 +8956,7 @@ function updateDiscoveryChip() {
   } else {
     title = "Discovery — jobs added to Open on last successful run";
   }
-  discChip.title = title;
+  discChip.title = title + todaySuffix;
 }
 
 function discoveryRunSlotEl() {
@@ -8618,21 +8980,41 @@ function renderDiscoverPopover(disc) {
   const hasRun = runSources.length > 0;
   const settingsWasOpen = !!runSlot.querySelector(".dp-settings-wrap.open");
   const pruneWasOpen = !!runSlot.querySelector(".dp-prune-wrap.open");
-  const phase = running
-    ? (disc.phase_label || (cleanupOnly
+  const pollOn = !!(continuousPollState && (
+    continuousPollState.running || continuousPollState.catchup
+  ));
+  const pollCatchup = !!(continuousPollState && continuousPollState.catchup);
+  const pollPaused = !!(continuousPollState && continuousPollState.paused_for_discovery)
+    || !!(discoveryState && discoveryState.running && !pollOn && !pollCatchup);
+  const pollWillRestore = !!(continuousPollState && continuousPollState.restore_after_discovery);
+  // Default: hide independent Discover (merge ON) until status says otherwise.
+  const mergeOn = !(continuousPollState && continuousPollState.independent_discover_allowed === true);
+  // Merge coverage hides Discover/Fresh — never show "Incomplete — click Discover…".
+  const incompleteCta = (text) => {
+    const s = String(text || "");
+    return /incomplete/i.test(s) || /click discover/i.test(s) || /auto-resum/i.test(s);
+  };
+  let phase;
+  if (running) {
+    phase = disc.phase_label || (cleanupOnly
       ? "Cleaning up…"
       : (resolveOnly
         ? "Resolving apply links…"
-        : (disc.resumed ? "Continuing previous run…" : "Discovering…"))))
-    : (disc && disc.resume_available
-      ? (disc.error || "Incomplete — continue")
-      : (hasRun
-        ? (disc.ok === true
-          ? (discoveryJobsAddedCount(disc) === 0
-            ? "Completed — no new jobs"
-            : "Completed")
-          : (disc.error || "Finished"))
-        : "Ready"));
+        : (disc.resumed ? "Continuing previous run…" : "Discovering…")));
+  } else if (disc && disc.resume_available && !mergeOn) {
+    phase = disc.error || "Incomplete — continue";
+  } else if (hasRun) {
+    if (disc.ok === true) {
+      phase = discoveryJobsAddedCount(disc) === 0
+        ? "Completed — no new jobs"
+        : "Completed";
+    } else {
+      const err = disc.error || "Finished";
+      phase = (mergeOn && incompleteCta(err)) ? "Ready" : err;
+    }
+  } else {
+    phase = "Ready";
+  }
   const lastRun = lastDiscoverRunLabel(disc);
   const atsMode = (disc && disc.ats_fetch_mode)
     || (disc && disc.ats_hot_mode === false ? "full" : "hot");
@@ -8652,10 +9034,22 @@ function renderDiscoverPopover(disc) {
       : "Full: whole ATS registry (slower)."}</div>
   </div>
   <div class="pop-sep" style="border-top:1px solid var(--border);margin:10px 0"></div>`;
-  const pollOn = !!(continuousPollState && continuousPollState.running);
-  const pollHint = pollOn
-    ? "Background adaptive poll active (yields during manual Discover)."
-    : "Off by default — HOT ATS + aggregator delta polling.";
+  const gapH = continuousPollState && continuousPollState.gap_hours != null
+    ? Number(continuousPollState.gap_hours) : null;
+  const catchupDays = continuousPollState && continuousPollState.catchup_lookback_days != null
+    ? Number(continuousPollState.catchup_lookback_days) : null;
+  const pollHint = pollCatchup
+    ? (`Catch-up running`
+      + (gapH != null ? ` (off ${gapH.toFixed(1)}h` : "")
+      + (catchupDays != null ? (gapH != null ? `, ${catchupDays}d lookback)` : ` ${catchupDays}d lookback`) : (gapH != null ? ")" : ""))
+      + " — lean poll starts after.")
+    : (pollPaused
+    ? (pollWillRestore
+      ? "Paused while coverage catch-up runs — continuous poll will resume when it finishes."
+      : "Paused while coverage catch-up runs — continuous poll stays off until it finishes.")
+    : (pollOn
+      ? "Coverage ON — lean continuous poll (catch-up on enable after downtime)."
+      : "Off — turn ON for catch-up + lean continuous coverage."));
   const reqTotal = continuousPollActivity && continuousPollActivity.request_count_total != null
     ? Number(continuousPollActivity.request_count_total)
     : null;
@@ -8666,20 +9060,24 @@ function renderDiscoverPopover(disc) {
     ? `req ${reqTotal != null ? reqTotal : "—"} · ${req10m != null ? req10m : "—"}/10m`
     : "req —";
   // Continuous toggle lives on the toolbar row (not buried in Settings).
+  const continuousLabel = pollCatchup
+    ? "CATCHING UP"
+    : (pollPaused && !pollOn ? "PAUSED" : "POLL");
   const continuousToolbar = `
     <label class="ios-switch dp-continuous-switch" title="${escapeAttr(pollHint)}">
-      <input type="checkbox" id="continuous-poll-toggle" ${pollOn ? "checked" : ""}
-        onchange="toggleContinuousPoll()" aria-label="Continuous poll">
+      <input type="checkbox" id="continuous-poll-toggle" ${pollOn || pollCatchup ? "checked" : ""}
+        ${pollPaused && !pollCatchup ? "disabled" : ""}
+        onchange="toggleContinuousPoll()" aria-label="Coverage poll">
       <span class="ios-switch-track" aria-hidden="true"><span class="ios-switch-knob"></span></span>
-      <span id="continuous-poll-label" class="${pollOn ? "poll-on" : "poll-off"}">CONTINUOUS</span>
+      <span id="continuous-poll-label" class="${pollOn || pollCatchup ? "poll-on" : "poll-off"}">${continuousLabel}</span>
     </label>
     <span class="dp-poll-req-counts" id="continuous-poll-req-counts"
       title="Outbound HTTP requests (all sources): total · last 10 minutes">${escapeHtml(reqCountsText)}</span>`;
   const cronOn = !!(cronState && cronState.enabled);
   const cronHm = (cronState && cronState.hm) || "09:00";
-  const cronHint = (cronState && cronState.hint) || "Enables job-hunter-daily OpenClaw cron.";
+  const cronHint = (cronState && cronState.hint) || "Daily coverage via CONTINUOUS (catch-up + lean poll).";
   const cronBlock = `<div class="discover-cron-block">
-    <div class="pop-title" style="margin-bottom:6px">Scheduled discover</div>
+    <div class="pop-title" style="margin-bottom:6px">Scheduled coverage</div>
     <label class="cron-toggle" style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
       <input type="checkbox" id="cron-toggle" ${cronOn ? "checked" : ""} onchange="toggleCron()">
       <span id="cron-label" class="${cronOn ? "cron-on" : "cron-off"}">${cronOn ? "Cron ON" : "Cron OFF"}</span>
@@ -8794,11 +9192,11 @@ function renderDiscoverPopover(disc) {
     <div class="dp-run-actions">
       ${continuousToolbar}
       <span class="dp-run-phase" title="${escapeAttr(phase)}">${escapeHtml(phase)}</span>
-      ${!discoverRunning
+      ${!discoverRunning && !mergeOn
         ? `<button type="button" class="dp-btn discover-start-btn" onclick="runDiscover()"
             title="Full catch-up (full terms, 7–10d lookback) — distinct from lean continuous poll">Discover</button>`
         : ""}
-      ${!discoverRunning
+      ${!discoverRunning && !mergeOn
         ? `<button type="button" class="dp-btn" onclick="runDiscover(true)" title="Clear checkpoint and start a new pass">Fresh</button>`
         : ""}
       ${running && disc.can_abort !== false
@@ -8825,13 +9223,15 @@ function renderDiscoverPopover(disc) {
           <div class="pop-hint" id="continuous-poll-hint" style="margin:0 0 8px">${escapeHtml(pollHint)} Use the CONTINUOUS toggle on the toolbar.</div>
           <div class="pop-sep" style="border-top:1px solid var(--border);margin:0 0 10px"></div>
           ${pollSourcesBlock}
-          ${cronBlock}
+          ${mergeOn ? "" : cronBlock}
           ${regionBlock}
           ${recencyBlock}
           ${atsModeBlock}
           <div class="pop-title" style="margin-bottom:6px">Sources</div>
           ${lastRun ? `<div class="pop-hint discover-last-run" style="margin:0 0 8px">${escapeHtml(lastRun)}</div>` : ""}
-          <div class="pop-hint" style="margin:0 0 8px">Counts + Abort live on the diagram. Enable sources here. Discover = full catch-up (7–10d); Continuous = lean delta.</div>
+          <div class="pop-hint" style="margin:0 0 8px">${mergeOn
+            ? "One coverage toggle: CONTINUOUS = catch-up for off-duration then lean poll. Resolve/Cleanup remain available."
+            : "Counts + Abort live on the diagram. Enable sources here. Discover = full catch-up (7–10d); Continuous = lean delta."}</div>
           ${rows}
           <div class="resolve-links-feedback" id="resolve-links-feedback" aria-live="polite" style="margin-top:8px">${
             escapeHtml(formatCleanupFeedback(disc) || formatResolveLinksFeedback(disc) || "")
@@ -9220,7 +9620,11 @@ async function pollStatus() {
     syncDiscoverUI();
     updateDiscoveryChip();
     updateStatusBar(data);
-    if (runningChanged) syncPollTimers(true);
+    if (runningChanged) {
+      syncPollTimers(true);
+      // Discover start/stop flips continuous-poll pause/restore — refresh toggle.
+      loadContinuousPoll();
+    }
     pushDiscoveryPipelineStatus();
     // Region toggles affect the Open list + mission stats — re-render on change.
     if (regionsChanged) render();
@@ -9242,14 +9646,16 @@ async function loadActivity() {
 
 let lastJobsJSON = null;
 let lastJobsRevision = null;
+let _jobsPagesComplete = true;
+let _jobsFillGen = 0;
 
 let _pollSeq = 0;
 let lastJobsEtag = null;
 
 const POLL_JOBS_MS_ACTIVE = 3000;
-const POLL_JOBS_MS_IDLE = 10000;
+const POLL_JOBS_MS_IDLE = 30000;
 const POLL_STATUS_MS_ACTIVE = 1500;
-const POLL_STATUS_MS_IDLE = 5000;
+const POLL_STATUS_MS_IDLE = 15000;
 /** Idle timeout must cover ~7MB stamp list over Tailscale cellular. */
 const POLL_JOBS_TIMEOUT_MS_IDLE = 90000;
 const POLL_JOBS_TIMEOUT_MS_ACTIVE = 120000;
@@ -9271,8 +9677,38 @@ function hasActivePipelineJobs(list) {
   return false;
 }
 
+function isDashboardVisible() {
+  return typeof document === "undefined" || document.visibilityState === "visible";
+}
+
+function pauseDiscoveryAnimation() {
+  if (!_discoveryPipelineHandle) return;
+  if (typeof _discoveryPipelineHandle.setAnimationActive === "function") {
+    try { _discoveryPipelineHandle.setAnimationActive(false); } catch (_) { /* ignore */ }
+  } else {
+    try { _discoveryPipelineHandle.pause(); } catch (_) { /* ignore */ }
+  }
+}
+
+function resumeDiscoveryAnimationIfNeeded() {
+  if (mainView !== "discovery" || !_discoveryPipelineHandle) return;
+  if (typeof _discoveryPipelineHandle.setAnimationActive === "function") {
+    try { _discoveryPipelineHandle.setAnimationActive(true); } catch (_) { /* ignore */ }
+  } else {
+    try { _discoveryPipelineHandle.resume(); } catch (_) { /* ignore */ }
+  }
+}
+
 /** Slow /api/jobs + /api/status when nothing is in progress/stuck/ready. */
 function syncPollTimers(forceActive) {
+  if (!isDashboardVisible()) {
+    if (_jobsPollTimer != null) clearInterval(_jobsPollTimer);
+    if (_statusPollTimer != null) clearInterval(_statusPollTimer);
+    _jobsPollTimer = null;
+    _statusPollTimer = null;
+    _pollTimersActive = null;
+    return;
+  }
   const active = forceActive != null
     ? !!forceActive
     : hasActivePipelineJobs(jobs) || !!(discoveryState && discoveryState.running);
@@ -9777,6 +10213,51 @@ function checkReadyForReviewAnnouncements(jobList) {
   }
 }
 
+function jobsListUrl({ limit = JOBS_PAGE_SIZE, offset = 0, sinceRev = null } = {}) {
+  const q = new URLSearchParams();
+  q.set("limit", String(limit));
+  q.set("offset", String(offset));
+  if (sinceRev != null && Number.isFinite(Number(sinceRev))) {
+    q.set("since_rev", String(sinceRev));
+  }
+  return `/api/jobs?${q.toString()}`;
+}
+
+function applyJobsPage(incoming, { reset } = {}) {
+  const rows = incoming || [];
+  if (reset) {
+    jobs = mergeJobsPreservingListTags(rows);
+    return;
+  }
+  const incomingIds = new Set(rows.map(j => j && j.id).filter(Boolean));
+  const kept = (jobs || []).filter(j => !j || !incomingIds.has(j.id));
+  jobs = kept.concat(mergeJobsPreservingListTags(rows));
+}
+
+async function fetchRemainingJobPages(revision, fillGen) {
+  let offset = JOBS_PAGE_SIZE;
+  while (true) {
+    if (fillGen !== _jobsFillGen) return;
+    const res = await fetch(jobsListUrl({ offset }), { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (fillGen !== _jobsFillGen) return;
+    if (data.revision != null && Number(data.revision) !== Number(revision)) return;
+    applyJobsPage(data.jobs || [], { reset: false });
+    lastJobsJSON = JSON.stringify(jobs);
+    if (typeof render === "function" && !editingAppliedId && !editingApplyUrlId) {
+      render();
+    } else if (typeof syncListSelection === "function") {
+      syncListSelection();
+    }
+    if (!data.has_more) {
+      _jobsPagesComplete = true;
+      return;
+    }
+    offset += JOBS_PAGE_SIZE;
+  }
+}
+
 async function poll() {
   if (_pollInFlight) return;
   _pollInFlight = true;
@@ -9789,7 +10270,11 @@ async function poll() {
   try {
     const headers = {};
     if (lastJobsEtag) headers["If-None-Match"] = lastJobsEtag;
-    let res = await fetch("/api/jobs", { headers, signal: controller.signal });
+    const sinceRev = lastJobsJSON != null && lastJobsRevision != null ? lastJobsRevision : null;
+    let res = await fetch(jobsListUrl({ offset: 0, sinceRev }), {
+      headers,
+      signal: controller.signal,
+    });
     if (seq !== _pollSeq) return;
     if (redirectToLoginIfUnauthorized(res)) return;
     if (res.status === 304) {
@@ -9797,7 +10282,7 @@ async function poll() {
       // we must not keep optimistic/partial local jobs behind a 304.
       if (lastJobsJSON == null) {
         lastJobsEtag = null;
-        res = await fetch("/api/jobs", { signal: controller.signal });
+        res = await fetch(jobsListUrl({ offset: 0 }), { signal: controller.signal });
         if (seq !== _pollSeq) return;
         if (redirectToLoginIfUnauthorized(res)) return;
       } else {
@@ -9817,6 +10302,13 @@ async function poll() {
     _pollFailCount = 0;
     const hold = !!data.fill_hold_active;
     const rev = data.revision != null ? Number(data.revision) : null;
+    if (data.unchanged) {
+      if (rev != null) lastJobsRevision = rev;
+      fillHoldActive = hold;
+      setSyncState("live");
+      syncPollTimers();
+      return;
+    }
     if (
       rev != null
       && rev === lastJobsRevision
@@ -9827,7 +10319,8 @@ async function poll() {
       syncPollTimers();
       return;
     }
-    const newJobsJSON = JSON.stringify(data.jobs || []);
+    applyJobsPage(data.jobs || [], { reset: true });
+    const newJobsJSON = JSON.stringify(jobs);
     if (newJobsJSON === lastJobsJSON && hold === fillHoldActive) {
       if (rev != null) lastJobsRevision = rev;
       setSyncState("live");
@@ -9837,7 +10330,11 @@ async function poll() {
     fillHoldActive = hold;
     lastJobsJSON = newJobsJSON;
     if (rev != null) lastJobsRevision = rev;
-    jobs = mergeJobsPreservingListTags(data.jobs || []);
+    _jobsPagesComplete = !data.has_more;
+    if (data.has_more && rev != null) {
+      const fillGen = ++_jobsFillGen;
+      fetchRemainingJobPages(rev, fillGen).catch(() => {});
+    }
     restampAllFromJdCache();
     checkReadyForReviewAnnouncements(jobs);
     syncPollTimers();
@@ -9922,13 +10419,11 @@ function setMainView(view, opts) {
 
   if (next === "discovery") {
     ensureDiscoveryPipeline();
+    resumeDiscoveryAnimationIfNeeded();
   } else {
     try { closeDiscoveryPrunePanel(); } catch (_) { /* ignore */ }
     try { closeDiscoverySettingsPanel(); } catch (_) { /* ignore */ }
-    if (_discoveryPipelineHandle) {
-      // Pause animation while job list is visible (save CPU).
-      try { _discoveryPipelineHandle.pause(); } catch (_) { /* ignore */ }
-    }
+    pauseDiscoveryAnimation();
   }
 
   if (!opts.skipHash) {
@@ -9936,6 +10431,14 @@ function setMainView(view, opts) {
       const hash = next === "discovery" ? "#discovery" : "#cases";
       if (location.hash !== hash) history.replaceState(null, "", hash);
     } catch (_) { /* ignore */ }
+  }
+
+  if (!isGuestRole()) {
+    try {
+      ensureContinuousPollActivityPolling(
+        !!(continuousPollState && continuousPollState.running),
+      );
+    } catch (_) { /* boot */ }
   }
 
   // Close brand popover if opened via menu item.
@@ -9970,6 +10473,7 @@ function pushDiscoveryPipelineStatus() {
       } catch (_) { /* ignore */ }
     }
     _discoveryPipelineHandle.ingestFromStatus(payload);
+    try { pushCoverageHealthToPipeline(); } catch (_) { /* ignore */ }
   } catch (_) { /* ignore */ }
 }
 
@@ -9993,14 +10497,10 @@ function ensureDiscoveryPipeline() {
   }
   const running = discoveryPipelineActive(discoveryState);
   _discoveryPipelineHandle = window.DiscoveryPipeline.mount(root, {
-    autoStart: true,
-    // Live when discovery running; Demo when idle (sessionStorage can override).
+    autoStart: false,
+    demoMode: false,
     discoveryRunning: running,
     tickMs: 900,
-      caption:
-      "Architecture flow — Scout∥Feeds → PRE_ATS · ATS → merge · Backfill JD → Tag · DEMO counts",
-    liveCaption:
-      "Live architecture — colored job particles from /api/status deltas · active phase highlighted",
     getOpenCount() {
       try {
         return countBucket("open", false);
@@ -10016,6 +10516,8 @@ function ensureDiscoveryPipeline() {
   ensureContinuousPollLiveStrip();
   if (continuousPollState && continuousPollState.running) {
     pushContinuousPollToPipeline(continuousPollActivity || { running: true });
+  } else {
+    try { pushCoverageHealthToPipeline(); } catch (_) { /* ignore */ }
   }
   loadContinuousPollActivity();
   syncDiscoverUI();
@@ -10107,9 +10609,11 @@ function parseCronExpr(expr) {
 
 function syncCronUI(enabled) {
   const hm = `${String(cronHour).padStart(2, "0")}:${String(cronMinute).padStart(2, "0")}`;
-  let hint = "Turn on to schedule daily discovery.";
-  if (enabled == null) hint = "Cron job not found (job-hunter-daily). Check OpenClaw cron.";
-  else if (enabled) hint = `Runs job-hunter-daily discovery at ${formatCronClock(cronHour, cronMinute)} local.`;
+  let hint = "Turn on to schedule daily coverage (catch-up + lean poll).";
+  if (enabled == null) hint = "Cron job not found (job-hunter-daily).";
+  else if (enabled) {
+    hint = `Runs CONTINUOUS coverage (catch-up then lean poll) at ${formatCronClock(cronHour, cronMinute)} local — never independent Discover.`;
+  }
   cronState = { enabled, hm, hint };
   const el = document.getElementById("cron-toggle");
   if (el) {
@@ -10151,38 +10655,56 @@ async function loadCron() {
   } catch (e) { /* ignore */ }
 }
 
-function syncContinuousPollUI(running, hint) {
+function syncContinuousPollUI(running, hint, meta) {
+  const paused = !!(meta && meta.paused_for_discovery)
+    || !!(discoveryState && discoveryState.running && !running);
+  const willRestore = !!(meta && meta.restore_after_discovery);
+  const catchup = !!(meta && meta.catchup);
   continuousPollState = {
     ...(continuousPollState || {}),
+    ...(meta && typeof meta === "object" ? meta : {}),
     running: !!running,
+    catchup,
+    paused_for_discovery: paused,
+    restore_after_discovery: willRestore,
     hint: hint || null,
   };
   const el = document.getElementById("continuous-poll-toggle");
   if (el) {
-    el.checked = !!running;
-    el.disabled = false;
+    el.checked = !!running || catchup;
+    el.disabled = paused && !catchup;
   }
   const label = document.getElementById("continuous-poll-label");
   if (label) {
-    label.textContent = "CONTINUOUS";
-    label.classList.toggle("poll-on", !!running);
-    label.classList.toggle("poll-off", !running);
+    label.textContent = catchup
+      ? "CATCHING UP"
+      : ((paused && !running) ? "PAUSED" : "POLL");
+    label.classList.toggle("poll-on", !!running || catchup);
+    label.classList.toggle("poll-off", !running && !catchup);
   }
   const hintEl = document.getElementById("continuous-poll-hint");
   if (hintEl) {
-    const base = hint || (running
-      ? "Background adaptive poll active (yields during manual Discover)."
-      : "Off by default — HOT ATS + aggregator delta polling.");
+    const base = hint || (catchup
+      ? "Coverage catch-up running — lean poll starts after."
+      : (paused
+      ? (willRestore
+        ? "Paused while coverage catch-up runs — continuous poll will resume when it finishes."
+        : "Paused while coverage catch-up runs — continuous poll stays off until it finishes.")
+      : (running
+        ? "Coverage ON — lean continuous poll (catch-up on enable after downtime)."
+        : "Off — turn ON for catch-up + lean continuous coverage.")));
     hintEl.textContent = `${base} Use the CONTINUOUS toggle on the toolbar.`;
   }
   const logWrap = document.getElementById("continuous-poll-log");
-  if (logWrap) logWrap.hidden = !running;
+  if (logWrap) logWrap.hidden = !(running || catchup);
   const strip = document.getElementById("continuous-poll-live-strip");
   if (strip) {
-    strip.hidden = !running;
-    strip.classList.toggle("poll-on", !!running);
+    strip.hidden = !(running || catchup);
+    strip.classList.toggle("poll-on", !!running || catchup);
   }
-  ensureContinuousPollActivityPolling(!!running);
+  ensureContinuousPollActivityPolling(!!(running || catchup));
+  try { updateDiscoveryChip(); } catch (_) { /* ignore */ }
+  try { pushCoverageHealthToPipeline(); } catch (_) { /* ignore */ }
 }
 
 function renderContinuousPollReqCounts(activity) {
@@ -10207,7 +10729,7 @@ function renderContinuousPollLog(activity) {
   const lines = (activity && Array.isArray(activity.lines)) ? activity.lines : [];
   const text = lines.length
     ? lines.slice(-40).map((ln) => ln.text || "").filter(Boolean).join("\n")
-    : (activity && activity.running ? "Waiting for ticks…" : "Continuous poll off");
+    : (activity && activity.running ? "Waiting for ticks…" : "Poll off");
   if (body) body.textContent = text;
   if (stripBody) {
     const tail = lines.slice(-8).map((ln) => ln.text || "").filter(Boolean);
@@ -10229,13 +10751,205 @@ function renderContinuousPollLog(activity) {
   renderContinuousPollReqCounts(activity);
 }
 
+function computeCoverageHealth() {
+  const poll = continuousPollState || {};
+  const disc = discoveryState || {};
+  const orch = String(poll.orchestrator_state || "");
+  const intent = String(poll.orchestrator_intent || "");
+  const running = !!(poll.running || poll.catchup);
+  const paused = !!poll.paused_for_discovery;
+
+  // Real degraded: coverage intended ON but process dead (not Discover-paused).
+  if (intent === "on" && !running && !paused) {
+    return { level: "issue", title: "Coverage ON but poll process not running" };
+  }
+  if ((orch === "polling" || orch === "catchup") && !running && !paused) {
+    return { level: "issue", title: "Orchestrator active but poll not running" };
+  }
+
+  // Lean poll running but state file stopped updating — process likely wedged.
+  if (
+    running &&
+    !poll.catchup &&
+    poll.pid &&
+    poll.state_updated_at
+  ) {
+    const updated = Date.parse(String(poll.state_updated_at));
+    if (!Number.isNaN(updated)) {
+      const staleMin = (Date.now() - updated) / 60000;
+      if (staleMin >= 15) {
+        return {
+          level: "issue",
+          title: `Poll state stale (${Math.floor(staleMin)}m since last tick)`,
+        };
+      }
+    }
+  }
+
+  // Catch-up hard/soft stuck — only while catch-up still owns coverage.
+  // Residual timeout_reason after lean polling must not keep the dot orange.
+  if (poll.catchup) {
+    if (poll.catchup_timeout_reason) {
+      return {
+        level: "issue",
+        title: `Catch-up issue: ${String(poll.catchup_timeout_reason)}`,
+      };
+    }
+    const soft = poll.catchup_soft_timeout_min;
+    const elapsed = poll.catchup_elapsed_min;
+    if (
+      soft != null &&
+      elapsed != null &&
+      !Number.isNaN(Number(soft)) &&
+      !Number.isNaN(Number(elapsed)) &&
+      Number(elapsed) >= Number(soft)
+    ) {
+      return { level: "issue", title: "Catch-up running longer than expected" };
+    }
+  }
+
+  // Healthy lean poll / active catch-up wins over Discover checkpoint residue.
+  // Merge coverage intentionally leaves incomplete catch-up checkpoints when
+  // flipping to lean polling — that must stay green while the poll is live.
+  if (running || orch === "polling" || orch === "catchup") {
+    return {
+      level: "ok",
+      title: poll.catchup ? "Catch-up running" : "Coverage / poll running",
+    };
+  }
+
+  // No poll covering — stranded incomplete Discover is a real issue.
+  if (
+    typeof discoveryRunIncomplete === "function" &&
+    discoveryRunIncomplete(disc) &&
+    !(disc && disc.running)
+  ) {
+    return { level: "issue", title: "Incomplete discovery run stranded" };
+  }
+  return { level: "off", title: "Coverage off" };
+}
+
+function _fmtPollAge(seconds) {
+  const n = Number(seconds);
+  if (seconds == null || Number.isNaN(n) || n < 0) return "—";
+  if (n < 60) return `${Math.round(n)}s`;
+  if (n < 3600) return `${Math.floor(n / 60)}m ${Math.round(n % 60)}s`;
+  const h = Math.floor(n / 3600);
+  const m = Math.floor((n % 3600) / 60);
+  return `${h}h ${m}m`;
+}
+
+function _fmtPollTsShort(ts) {
+  if (!ts) return "—";
+  const s = String(ts);
+  const m = s.match(/T(\d{2}:\d{2}:\d{2})/);
+  return m ? m[1] : s.slice(0, 19);
+}
+
+function buildPollHealthPanelText(activity) {
+  const h = computeCoverageHealth();
+  const poll = continuousPollState || {};
+  const act = (activity && typeof activity === "object")
+    ? activity
+    : (continuousPollActivity || {});
+  const disc = discoveryState || {};
+  const circuits = Array.isArray(act.open_circuits) ? act.open_circuits : [];
+  const adzUs = act.adzuna_us || null;
+  const adzIn = act.adzuna || null;
+  const adzBits = [];
+  if (adzUs) {
+    adzBits.push(
+      `US exit=${adzUs.last_exit_code != null ? adzUs.last_exit_code : "—"}`
+      + ` @ ${_fmtPollTsShort(adzUs.last_checked_at)}`
+      + (adzUs.circuit_open_until ? ` CIRCUIT` : ""),
+    );
+  }
+  if (adzIn) {
+    adzBits.push(
+      `IN exit=${adzIn.last_exit_code != null ? adzIn.last_exit_code : "—"}`
+      + ` @ ${_fmtPollTsShort(adzIn.last_checked_at)}`
+      + (adzIn.circuit_open_until ? ` CIRCUIT` : ""),
+    );
+  }
+  const reqTotal = act.request_count_total != null ? act.request_count_total
+    : (poll.request_count_total != null ? poll.request_count_total : "—");
+  const req10 = act.request_count_10m != null ? act.request_count_10m
+    : (poll.request_count_10m != null ? poll.request_count_10m : "—");
+  const lines = [
+    `dot: ${h.level.toUpperCase()} — ${h.title}`,
+    `running: ${poll.running ? "yes" : "no"}   intent: ${poll.orchestrator_intent || "—"}   orch: ${poll.orchestrator_state || "—"}`,
+    `pid: ${poll.pid != null ? poll.pid : "—"}   uptime: ${_fmtPollAge(poll.uptime_s)}`,
+    `merge: ${poll.merge_enabled === false ? "off" : "on"}   independent Discover: ${poll.independent_discover_allowed ? "allowed" : "blocked"}`,
+    `paused_for_discovery: ${poll.paused_for_discovery ? "yes" : "no"}   discovery_running: ${poll.discovery_running ? "yes" : "no"}`,
+    `catchup: ${poll.catchup ? "ON" : "off"}   gap_h: ${poll.gap_hours != null ? poll.gap_hours : "—"}   lookback_d: ${poll.catchup_lookback_days != null ? poll.catchup_lookback_days : "—"}`,
+    `catchup_run_id: ${poll.catchup_run_id || "—"}`,
+    `catchup_timeout: ${poll.catchup_timeout_reason || "—"}   elapsed_min: ${poll.catchup_elapsed_min != null ? poll.catchup_elapsed_min : "—"}`,
+    `req: ${reqTotal} total · ${req10}/10m`,
+    `last tick: ${_fmtPollTsShort(act.last_tick_at || poll.last_tick_at)}   unit: ${act.last_unit || poll.last_unit || "—"}   ${act.last_outcome || poll.last_outcome || ""}`.trimEnd(),
+    `boards: ${(act.active_sources || poll.active_sources || []).slice(0, 8).join(", ") || "—"}`,
+    `ATS units: ${act.unit_count != null ? act.unit_count : "—"}   sources: ${act.source_count != null ? act.source_count : "—"}   due: ${act.ats_due_count != null ? act.ats_due_count : "—"}`,
+    `circuits open: ${circuits.length ? circuits.slice(0, 4).map((c) => c.id).join(", ") : "none"}`,
+    `Adzuna: ${adzBits.length ? adzBits.join(" · ") : "—"}`,
+    `Discover residual: ${disc.resume_available || (disc.error && String(disc.error).startsWith("Incomplete")) ? (disc.error || "incomplete") : "none"}`,
+  ];
+  return lines.join("\n");
+}
+
+function pushCoverageHealthToPipeline(activity) {
+  if (!_discoveryPipelineHandle) return;
+  const h = computeCoverageHealth();
+  try {
+    if (typeof _discoveryPipelineHandle.setCoverageHealth === "function") {
+      _discoveryPipelineHandle.setCoverageHealth(h.level, h.title);
+    }
+    if (typeof _discoveryPipelineHandle.setPollHealthPanel === "function") {
+      _discoveryPipelineHandle.setPollHealthPanel(buildPollHealthPanelText(activity));
+    }
+  } catch (_) { /* ignore */ }
+}
+
 function pushContinuousPollToPipeline(activity) {
   if (!_discoveryPipelineHandle) return;
-  if (typeof _discoveryPipelineHandle.ingestContinuousPoll === "function") {
-    try {
-      _discoveryPipelineHandle.ingestContinuousPoll(activity || { running: false });
-    } catch (_) { /* ignore */ }
+  if (activity && typeof activity === "object") {
+    continuousPollActivity = activity;
+    // Refresh orch/pid/uptime without storing the full activity blob on state.
+    const keep = [
+      "running", "pid", "uptime_s", "catchup", "paused_for_discovery",
+      "restore_after_discovery", "discovery_running", "orchestrator_state",
+      "orchestrator_intent", "gap_hours", "catchup_lookback_days",
+      "catchup_started_at", "catchup_completed_at", "catchup_run_id",
+      "catchup_elapsed_min", "catchup_soft_timeout_min", "catchup_hard_timeout_min",
+      "catchup_timeout_reason", "merge_enabled", "independent_discover_allowed",
+      "last_tick_at", "last_unit", "last_outcome", "last_source",
+      "request_count_total", "request_count_10m", "active_sources",
+    ];
+    const patch = {};
+    for (const k of keep) {
+      if (activity[k] !== undefined) patch[k] = activity[k];
+    }
+    continuousPollState = {
+      ...(continuousPollState || {}),
+      ...patch,
+      running: !!(activity.running || activity.catchup),
+      catchup: !!activity.catchup,
+    };
   }
+  const h = computeCoverageHealth();
+  const payload = {
+    ...(activity && typeof activity === "object" ? activity : { running: false }),
+    coverage_health: h.level,
+    coverage_health_title: h.title,
+  };
+  try {
+    if (typeof _discoveryPipelineHandle.ingestContinuousPoll === "function") {
+      _discoveryPipelineHandle.ingestContinuousPoll(payload);
+    } else if (typeof _discoveryPipelineHandle.setCoverageHealth === "function") {
+      _discoveryPipelineHandle.setCoverageHealth(h.level, h.title);
+    }
+    if (typeof _discoveryPipelineHandle.setPollHealthPanel === "function") {
+      _discoveryPipelineHandle.setPollHealthPanel(buildPollHealthPanelText(activity));
+    }
+  } catch (_) { /* ignore */ }
 }
 
 function ensureContinuousPollLiveStrip() {
@@ -10260,7 +10974,7 @@ function ensureContinuousPollLiveStrip() {
   strip.setAttribute("aria-live", "polite");
   strip.innerHTML = `
     <div class="continuous-poll-strip-top">
-      <span class="continuous-poll-strip-badge"><span class="dp-live-dot" aria-hidden="true"></span> Continuous</span>
+      <span class="continuous-poll-strip-badge"><span class="dp-live-dot" aria-hidden="true"></span> Poll</span>
       <span class="continuous-poll-strip-meta" id="continuous-poll-strip-meta">—</span>
     </div>
     <pre class="continuous-poll-strip-body" id="continuous-poll-strip-body"></pre>
@@ -10274,11 +10988,13 @@ function ensureContinuousPollActivityPolling(running) {
     clearInterval(_continuousPollActivityTimer);
     _continuousPollActivityTimer = null;
   }
-  // Always poll activity while Discovery is mounted so request counts stay fresh;
-  // when stopped, still show totals from metrics (log panel stays hidden).
+  if (!isDashboardVisible()) return;
+  const ms = (typeof mainView !== "undefined" && mainView === "discovery")
+    ? CONTINUOUS_POLL_ACTIVITY_MS
+    : CONTINUOUS_POLL_ACTIVITY_MS_IDLE;
   const tick = () => { loadContinuousPollActivity(); };
   tick();
-  _continuousPollActivityTimer = setInterval(tick, CONTINUOUS_POLL_ACTIVITY_MS);
+  _continuousPollActivityTimer = setInterval(tick, ms);
   if (!running) {
     const strip = document.getElementById("continuous-poll-live-strip");
     if (strip) strip.hidden = true;
@@ -10296,7 +11012,7 @@ async function loadContinuousPollActivity() {
     continuousPollActivity = data;
     if (typeof data.running === "boolean" &&
         (!!data.running) !== !!(continuousPollState && continuousPollState.running)) {
-      syncContinuousPollUI(!!data.running);
+      syncContinuousPollUI(!!data.running, null, data);
     }
     renderContinuousPollLog(data);
     pushContinuousPollToPipeline(data);
@@ -10312,10 +11028,16 @@ async function loadContinuousPoll() {
       syncContinuousPollUI(false, "Could not read continuous poll status.");
       return;
     }
-    const hint = data.running
-      ? "Background adaptive poll active (yields during manual Discover)."
-      : "Off by default — HOT ATS + aggregator delta polling.";
-    syncContinuousPollUI(!!data.running, hint);
+    const paused = !!data.paused_for_discovery;
+    const willRestore = !!data.restore_after_discovery;
+    const hint = paused
+      ? (willRestore
+        ? "Paused while Discover runs — continuous poll will resume when Discover finishes."
+        : "Paused while Discover runs — continuous poll stays off until Discover finishes.")
+      : (data.running
+        ? "Background adaptive poll active (paused automatically during Discover)."
+        : "Off by default — HOT ATS + aggregator delta polling.");
+    syncContinuousPollUI(!!data.running, hint, data);
     // Always load activity for request counts (and log when running).
     await loadContinuousPollActivity();
   } catch (e) { /* ignore */ }
@@ -10326,6 +11048,15 @@ async function toggleContinuousPoll() {
   const wantOn = !!(el && el.checked);
   if (el) el.disabled = true;
   try {
+    // Catch-up owns the pipeline under CONTINUOUS — don't block toggle OFF.
+    if (wantOn && discoveryState && discoveryState.running
+        && !(continuousPollState && continuousPollState.catchup)
+        && continuousPollState && continuousPollState.independent_discover_allowed !== false) {
+      alert("Continuous poll stays off while Discover is running.");
+      if (el) el.checked = false;
+      await loadContinuousPoll();
+      return;
+    }
     const path = wantOn ? "/api/continuous-poll/start" : "/api/continuous-poll/stop";
     const { ok, data, status } = await apiPost(path, {}, { alertOnError: false });
     if (!ok) {
@@ -10340,7 +11071,7 @@ window.toggleContinuousPoll = toggleContinuousPoll;
 
 function defaultPollSourceEnabled(id) {
   if (!id || id === "hirist" || id === "cutshort") return false;
-  if (id === "indeed" || id === "linkedin") return false;
+  // Scout slow-lane ON by default (Indeed/LinkedIn); server map is source of truth.
   if (isIndiaOnlySource(id)) return false;
   return true;
 }
@@ -10426,6 +11157,14 @@ if (typeof compareByPosted !== "function") {
     return bt - at;
   };
 }
+if (typeof compareByPulled !== "function") {
+  globalThis.compareByPulled = (a, b) => {
+    const at = Date.parse((a && (a.created_at || a.discovered_at || a.first_seen)) || "") || 0;
+    const bt = Date.parse((b && (b.created_at || b.discovered_at || b.first_seen)) || "") || 0;
+    if (at !== bt) return bt - at;
+    return compareByPosted(a, b);
+  };
+}
 if (typeof datePostedSortKey !== "function") {
   globalThis.datePostedSortKey = (job) => {
     const t = datePostedTime(job);
@@ -10490,29 +11229,99 @@ async function applyDashboardSessionRole() {
   }
 }
 
-/** Phone/Safari can keep a stale index.html (inline CSS). Compare meta stamp to /api/build. */
-async function ensureFreshDashboardBuild() {
+/** Soft-reload when server build_id changes after restart/static update.
+ *  Session cookie (HttpOnly Path=/ SameSite=Lax) survives reload — login stays. */
+const BUILD_POLL_MS = 90000;
+let _clientBuildId = "";
+let _buildReloadPending = false;
+let _buildReloadInFlight = false;
+
+function _isActivelyEditing() {
+  const el = document.activeElement;
+  if (!el || el === document.body || el === document.documentElement) return false;
+  const tag = String(el.tagName || "").toLowerCase();
+  if (tag === "textarea" || tag === "select") return true;
+  if (tag === "input") {
+    const t = String(el.type || "text").toLowerCase();
+    return !["button", "submit", "checkbox", "radio", "file", "hidden", "reset", "image"].includes(t);
+  }
+  return !!el.isContentEditable;
+}
+
+function _performBuildReload(live) {
+  if (_buildReloadInFlight) return;
+  const key = "jhBuildReload:" + live;
+  if (sessionStorage.getItem(key)) return;
+  _buildReloadInFlight = true;
+  _buildReloadPending = false;
+  sessionStorage.setItem(key, "1");
   try {
-    const meta = document.querySelector('meta[name="jh-build"]');
-    const stamped = (meta && meta.getAttribute("content") || "").trim();
-    if (!stamped) return;
+    if (typeof showToast === "function") {
+      showToast("Updating dashboard…", { kind: "ok", title: "Update", ms: 2800 });
+    }
+  } catch (_) { /* ignore */ }
+  // Query bust helps Safari/embedded shells that stick to a cached index.html.
+  window.setTimeout(() => {
+    const u = new URL(window.location.href);
+    u.searchParams.set("jh_boot", String(Date.now()));
+    window.location.replace(u.toString());
+  }, 350);
+}
+
+function _scheduleBuildReload(live) {
+  if (_buildReloadInFlight) return;
+  // Hidden tab or mid-typing: wait for focus / blur (don't yank the caret).
+  if (document.visibilityState !== "visible" || _isActivelyEditing()) {
+    _buildReloadPending = true;
+    return;
+  }
+  _performBuildReload(live);
+}
+
+async function checkDashboardBuild() {
+  try {
+    if (!_clientBuildId) {
+      const meta = document.querySelector('meta[name="jh-build"]');
+      _clientBuildId = (meta && meta.getAttribute("content") || "").trim();
+    }
     const res = await fetch("/api/build", { cache: "no-store", credentials: "same-origin" });
     if (!res.ok) return;
     const data = await res.json().catch(() => ({}));
     const live = String((data && data.build_id) || "").trim();
-    if (!live || live === stamped) return;
-    const key = "jhBuildReload:" + live;
-    if (sessionStorage.getItem(key)) return;
-    sessionStorage.setItem(key, "1");
-    const u = new URL(window.location.href);
-    u.searchParams.set("jh_boot", String(Date.now()));
-    window.location.replace(u.toString());
+    if (!live) return;
+    if (!_clientBuildId) {
+      _clientBuildId = live;
+      return;
+    }
+    if (live === _clientBuildId) {
+      _buildReloadPending = false;
+      return;
+    }
+    _scheduleBuildReload(live);
   } catch (_) { /* ignore */ }
+}
+
+function startDashboardBuildWatcher() {
+  window.setInterval(() => { checkDashboardBuild(); }, BUILD_POLL_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    checkDashboardBuild();
+  });
+  window.addEventListener("focus", () => {
+    if (_buildReloadPending) checkDashboardBuild();
+  });
+  document.addEventListener("focusout", () => {
+    if (!_buildReloadPending) return;
+    window.setTimeout(() => {
+      if (_buildReloadPending && !_isActivelyEditing()) checkDashboardBuild();
+    }, 80);
+  });
 }
 
 (async () => {
   try {
-    await ensureFreshDashboardBuild();
+    await checkDashboardBuild();
+    startDashboardBuildWatcher();
     await applyDashboardSessionRole();
     setTimelineCollapsed(timelineCollapsed);
     render();
@@ -10524,8 +11333,8 @@ async function ensureFreshDashboardBuild() {
       loadContinuousPoll();
       loadPruneSettings();
       await loadContinuousPollSources();
-      setInterval(loadCron, 15000);
-      setInterval(loadContinuousPoll, 15000);
+      setInterval(loadCron, 30000);
+      setInterval(loadContinuousPoll, 30000);
     }
     renderDiscoverPopover(null);
     syncTestModeToggleUI();
@@ -10533,9 +11342,27 @@ async function ensureFreshDashboardBuild() {
     window.addEventListener("online", () => {
       poll();
       pollStatus();
+      checkDashboardBuild();
     });
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState !== "visible") return;
+      if (document.visibilityState === "hidden") {
+        syncPollTimers();
+        pauseDiscoveryAnimation();
+        if (_continuousPollActivityTimer) {
+          clearInterval(_continuousPollActivityTimer);
+          _continuousPollActivityTimer = null;
+        }
+        return;
+      }
+      syncPollTimers();
+      resumeDiscoveryAnimationIfNeeded();
+      if (!isGuestRole()) {
+        try {
+          ensureContinuousPollActivityPolling(
+            !!(continuousPollState && continuousPollState.running),
+          );
+        } catch (_) { /* boot */ }
+      }
       poll();
       pollStatus();
     });

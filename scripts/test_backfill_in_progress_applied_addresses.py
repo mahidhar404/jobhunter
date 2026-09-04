@@ -73,8 +73,10 @@ def test_backfill_overwrites_stale_generated_address(tmp_path: Path) -> None:
         mock.patch.object(ar, "DEFAULT_BANK_PATH", bank),
         mock.patch.object(jl, "JOBS_FILE", jobs_path),
         mock.patch.object(jl, "LOCK_FILE", jobs_path.with_suffix(".json.lock")),
+        mock.patch.object(jl, "use_jobs_db", return_value=False),
         mock.patch.object(bfi, "ROOT", tmp_path),
         mock.patch.object(bfi, "RESUMES_DIR", tmp_path / "resumes"),
+        mock.patch.dict("os.environ", {"JOBS_STORE": "json"}, clear=False),
     ):
         stats = backfill(dry_run=False)
 

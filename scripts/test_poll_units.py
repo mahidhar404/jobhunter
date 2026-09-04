@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""Unit tests for poll_units night quiet hours + interval helpers."""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import continuous_poll as cp  # noqa: E402
+import poll_units as pu  # noqa: E402
+
+
+ET = ZoneInfo("America/New_York")
+
+
+class NightQuietHoursTests(unittest.TestCase):
+    def tearDown(self) -> None:
+        for key in (
+            "JOBHUNTER_POLL_TZ",
+            "JOBHUNTER_NIGHT_QUIET_START",
+            "JOBHUNTER_NIGHT_QUIET_END",
+            "JOBHUNTER_NIGHT_INTERVAL_MULT",
+            "JOBHUNTER_NIGHT_UNITS_FRACTION",
+        ):
+            os.environ.pop(key, None)
+
+    def test_quiet_evening_and_early_morning(self):
+        evening = datetime(2026, 9, 1, 22, 0, tzinfo=ET)
+        morning = datetime(2026, 9, 2, 8, 30, tzinfo=ET)
+        midday = datetime(2026, 9, 2, 10, 0, tzinfo=ET)
+        self.assertTrue(pu.in_night_quiet_hours(evening))
+        self.assertTrue(pu.in_night_quiet_hours(morning))
+        self.assertFalse(pu.in_night_quiet_hours(midday))
+
+    def test_boundaries_6pm_inclusive_9am_exclusive(self):
+        at_6pm = datetime(2026, 9, 1, 18, 0, tzinfo=ET)
+        at_859 = datetime(2026, 9, 2, 8, 59, tzinfo=ET)
+        at_9am = datetime(2026, 9, 2, 9, 0, tzinfo=ET)
+        self.assertTrue(pu.in_night_quiet_hours(at_6pm))
+        self.assertTrue(pu.in_night_quiet_hours(at_859))
+        self.assertFalse(pu.in_night_quiet_hours(at_9am))
+
+    def test_effective_interval_triples_at_night(self):
+        night = datetime(2026, 9, 1, 20, 0, tzinfo=ET)
+        day = datetime(2026, 9, 2, 12, 0, tzinfo=ET)
+        self.assertEqual(pu.effective_interval_s(1200, night), 3600)
+        self.assertEqual(pu.effective_interval_s(1200, day), 1200)
+
+    def test_night_units_limit_cuts_budget(self):
+        night = datetime(2026, 9, 1, 23, 0, tzinfo=ET)
+        day = datetime(2026, 9, 2, 11, 0, tzinfo=ET)
+        self.assertEqual(pu.night_units_limit(64, night), 16)
+        self.assertEqual(pu.night_units_limit(64, day), 64)
+
+    def test_ramp_limit_applies_night_cut_after_ramp(self):
+        night = datetime(2026, 9, 1, 21, 0, tzinfo=ET)
+        # started long ago → full day budget, then night cut
+        state = {"started_at": "2026-08-01T00:00:00+00:00"}
+        self.assertEqual(pu.ramp_limit(state, night), 16)
+
+    def test_env_multiplier_override(self):
+        os.environ["JOBHUNTER_NIGHT_INTERVAL_MULT"] = "2"
+        night = datetime(2026, 9, 1, 19, 0, tzinfo=ET)
+        self.assertEqual(pu.effective_interval_s(1800, night), 3600)
+
+
+class CeilingFloorConsistencyTests(unittest.TestCase):
+    def test_ceiling_at_least_floor_per_tier(self):
+        for tier in ("ACTIVE", "WARM", "COLD"):
+            self.assertGreaterEqual(
+                pu.ceiling_for_tier(tier),
+                pu.floor_for_tier(tier),
+                msg=tier,
+            )
+
+    def test_cold_unchanged_exponential_from_floor(self):
+        """One zero-yield step doubles from cold floor toward ceiling."""
+        base = pu.unit_backoff_base_s("COLD", "workable")
+        nxt = pu.next_interval(base, "unchanged", "COLD", streak=1, platform="workable")
+        self.assertGreaterEqual(nxt, pu.FLOOR_COLD_S)
+        self.assertLessEqual(nxt, pu.ceiling_for_tier("COLD"))
+        self.assertEqual(nxt, min(pu.ceiling_for_tier("COLD"), base * 2))
+
+    def test_active_unchanged_capped_at_active_ceiling(self):
+        high_streak = 20
+        nxt = pu.next_interval(
+            pu.FLOOR_ACTIVE_S, "unchanged", "ACTIVE", streak=high_streak,
+        )
+        self.assertEqual(nxt, pu.CEILING_ACTIVE_S)
+
+
+class ContinuousPollNightDueTests(unittest.TestCase):
+    def tearDown(self) -> None:
+        os.environ.pop("JOBHUNTER_POLL_TZ", None)
+
+    def test_is_due_respects_night_multiplier(self):
+        state = cp.default_state()
+        # 19:00 ET = 23:00 UTC in September (EDT, UTC-4)
+        now = datetime(2026, 9, 1, 23, 0, tzinfo=ZoneInfo("UTC"))
+        # last check 90 minutes ago; day interval 60m → due by day, not due at 3x night
+        last = datetime(2026, 9, 1, 21, 30, tzinfo=ZoneInfo("UTC"))
+        cp.mark_checked(state, "builtin", ok=True, now=last)
+        intervals = {"builtin": 60 * 60}
+        self.assertFalse(cp.is_due("builtin", state, now=now, intervals=intervals))
+        # After 3h at night (3x 60m), should be due
+        later = datetime(2026, 9, 2, 1, 0, tzinfo=ZoneInfo("UTC"))
+        self.assertTrue(cp.is_due("builtin", state, now=later, intervals=intervals))
+
+
+class CircuitBreakerTests(unittest.TestCase):
+    def test_failed_streak_opens_circuit(self):
+        from datetime import timezone
+
+        now = datetime(2026, 9, 2, 12, 0, tzinfo=timezone.utc)
+        rec = pu.empty_unit_state(interval_s=1200)
+        for _ in range(pu.CIRCUIT_FAILURES - 1):
+            pu.update_unit_after_check(rec, outcome="failed", tier="ACTIVE", now=now)
+            self.assertFalse(pu.is_circuit_open(rec, now))
+        pu.update_unit_after_check(rec, outcome="failed", tier="ACTIVE", now=now)
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        self.assertIsNotNone(rec.get("circuit_open_until"))
+
+    def test_circuit_expires(self):
+        from datetime import timedelta, timezone
+
+        now = datetime(2026, 9, 2, 12, 0, tzinfo=timezone.utc)
+        rec = {
+            "circuit_open_until": (now + timedelta(seconds=60))
+            .replace(tzinfo=timezone.utc)
+            .isoformat()
+        }
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        later = now + timedelta(seconds=120)
+        self.assertFalse(pu.is_circuit_open(rec, later))
+
+    def test_due_ats_units_skips_open_circuit(self):
+        from datetime import timezone
+        from unittest import mock
+
+        now = datetime(2026, 9, 2, 15, 0, tzinfo=timezone.utc)
+        state = cp.default_state()
+        state["units"]["greenhouse:open"] = {
+            "interval_s": 60,
+            "circuit_open_until": (now + __import__("datetime").timedelta(hours=1))
+            .replace(tzinfo=timezone.utc)
+            .isoformat(),
+        }
+        state["units"]["greenhouse:ok"] = {
+            "interval_s": 60,
+            "last_checked_at": "2020-01-01T00:00:00+00:00",
+        }
+        with mock.patch("poll_units.load_hot_slugs", return_value=[
+            ("greenhouse", "open"),
+            ("greenhouse", "ok"),
+        ]), mock.patch("poll_units.compute_tier", return_value="ACTIVE"), mock.patch(
+            "poll_units._active_set", return_value=set()
+        ):
+            due, deferred = cp._due_ats_units(state, now, limit=10)
+        self.assertEqual(due, [("greenhouse", "ok")])
+        self.assertEqual(deferred, 0)
+
+
+class ZeroYieldSkipTests(unittest.TestCase):
+    def test_active_never_skipped(self):
+        with mock.patch("ats_board_activity.should_skip_cold", return_value=True):
+            self.assertFalse(
+                pu.should_skip_zero_yield_unit("lever", "binance", "ACTIVE")
+            )
+
+    def test_cold_skipped_after_threshold(self):
+        with mock.patch("ats_board_activity.should_skip_cold", return_value=True) as fn:
+            self.assertTrue(
+                pu.should_skip_zero_yield_unit("ashby", "ghost", "COLD")
+            )
+            fn.assert_called_once_with("ashby", "ghost", max_zero_hits=5)
+
+    def test_due_ats_prefers_active_tier(self):
+        from datetime import timezone
+
+        now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+        state = cp.default_state()
+        state["units"]["greenhouse:warm"] = {
+            "interval_s": 60,
+            "last_checked_at": "2020-01-01T00:00:00+00:00",
+        }
+        state["units"]["greenhouse:active"] = {
+            "interval_s": 60,
+            "last_checked_at": "2020-01-01T00:00:00+00:00",
+        }
+
+        def tier_side_effect(plat, slug, **kwargs):
+            return "ACTIVE" if slug == "active" else "WARM"
+
+        with mock.patch("poll_units.load_hot_slugs", return_value=[
+            ("greenhouse", "warm"),
+            ("greenhouse", "active"),
+        ]), mock.patch("poll_units.compute_tier", side_effect=tier_side_effect), mock.patch(
+            "poll_units._active_set", return_value=set()
+        ), mock.patch("poll_units.should_skip_zero_yield_unit", return_value=False):
+            due, _ = cp._due_ats_units(state, now, limit=1)
+        self.assertEqual(due, [("greenhouse", "active")])
+
+    def test_units_default_is_64_not_160(self):
+        self.assertEqual(pu.UNITS_PER_TICK_DEFAULT, 64)
+        self.assertNotEqual(pu.UNITS_PER_TICK_DEFAULT, 160)
+        prev = os.environ.pop("JOBHUNTER_UNITS_PER_TICK", None)
+        try:
+            self.assertEqual(pu.units_per_tick(), 64)
+        finally:
+            if prev is not None:
+                os.environ["JOBHUNTER_UNITS_PER_TICK"] = prev
+
+    def test_due_ats_prefer_hot_keeps_cold_when_only_cold_due(self):
+        from datetime import timezone
+
+        now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+        state = cp.default_state()
+        state["units"]["greenhouse:cold"] = {
+            "interval_s": 60,
+            "last_checked_at": "2020-01-01T00:00:00+00:00",
+        }
+
+        with mock.patch("poll_units.load_hot_slugs", return_value=[
+            ("greenhouse", "cold"),
+        ]), mock.patch("poll_units.compute_tier", return_value="COLD"), mock.patch(
+            "poll_units._active_set", return_value=set()
+        ), mock.patch("poll_units.should_skip_zero_yield_unit", return_value=False):
+            due, _ = cp._due_ats_units(state, now, limit=10, prefer_hot=True)
+        self.assertEqual(due, [("greenhouse", "cold")])
+
+    def test_due_ats_prefer_hot_drops_cold_when_warm_due(self):
+        from datetime import timezone
+
+        now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+        state = cp.default_state()
+        for slug in ("warm", "cold"):
+            state["units"][f"greenhouse:{slug}"] = {
+                "interval_s": 60,
+                "last_checked_at": "2020-01-01T00:00:00+00:00",
+            }
+
+        def tier_side_effect(plat, slug, **kwargs):
+            return "WARM" if slug == "warm" else "COLD"
+
+        with mock.patch("poll_units.load_hot_slugs", return_value=[
+            ("greenhouse", "warm"),
+            ("greenhouse", "cold"),
+        ]), mock.patch("poll_units.compute_tier", side_effect=tier_side_effect), mock.patch(
+            "poll_units._active_set", return_value=set()
+        ), mock.patch("poll_units.should_skip_zero_yield_unit", return_value=False):
+            due, _ = cp._due_ats_units(state, now, limit=10, prefer_hot=True)
+        self.assertEqual(due, [("greenhouse", "warm")])
+
+
+class ScoutSlowLaneTests(unittest.TestCase):
+    def tearDown(self) -> None:
+        for key in (
+            "JOBHUNTER_CONTINUOUS_POLL_SCOUT_TERMS_PER_RUN",
+            "JOBHUNTER_SCOUT_CIRCUIT_OPEN_S",
+            "JOBHUNTER_CONTINUOUS_POLL_SCOUT",
+        ):
+            os.environ.pop(key, None)
+
+    def test_term_rotation_advances_cursor(self):
+        state: dict = {}
+        first = pu.next_scout_terms(state, "indeed", n=3)
+        self.assertEqual(len(first), 3)
+        self.assertEqual(first, pu.SCOUT_CONTINUOUS_TERMS[:3])
+        second = pu.next_scout_terms(state, "indeed", n=3)
+        self.assertEqual(second, pu.SCOUT_CONTINUOUS_TERMS[3:6])
+        # Independent cursors per source
+        li = pu.next_scout_terms(state, "linkedin", n=2)
+        self.assertEqual(li, pu.SCOUT_CONTINUOUS_TERMS[:2])
+        self.assertEqual(state["scout_term_idx"]["indeed"], 6)
+        self.assertEqual(state["scout_term_idx"]["linkedin"], 2)
+
+    def test_terms_per_run_clamped(self):
+        os.environ["JOBHUNTER_CONTINUOUS_POLL_SCOUT_TERMS_PER_RUN"] = "9"
+        self.assertEqual(pu.scout_terms_per_run(), 4)
+        os.environ["JOBHUNTER_CONTINUOUS_POLL_SCOUT_TERMS_PER_RUN"] = "1"
+        self.assertEqual(pu.scout_terms_per_run(), 2)
+
+    def test_challenge_opens_circuit_and_blocks_due(self):
+        from datetime import timezone
+
+        now = datetime(2026, 9, 2, 12, 0, tzinfo=timezone.utc)
+        state = cp.default_state()
+        self.assertTrue(pu.scout_error_is_challenge("HTTP 429 too many requests"))
+        self.assertTrue(pu.scout_error_is_challenge("blocked by captcha wall"))
+        self.assertFalse(pu.scout_error_is_challenge("timeout after 90s"))
+        cp.mark_checked(
+            state, "linkedin", ok=False,
+            error="LinkedIn 429 Blocked — too many requests",
+            now=now,
+        )
+        rec = state["sources"]["linkedin"]
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        self.assertFalse(
+            cp.is_due("linkedin", state, now=now, intervals={"linkedin": 60})
+        )
+        later = now + __import__("datetime").timedelta(hours=40)
+        self.assertFalse(pu.is_circuit_open(rec, later))
+        self.assertTrue(
+            cp.is_due("linkedin", state, now=later, intervals={"linkedin": 60})
+        )
+
+    def test_scout_intervals_match_slow_lane(self):
+        self.assertEqual(pu.INTERVAL_SCOUT_INDEED_S, 3 * 3600)
+        self.assertEqual(pu.INTERVAL_SCOUT_LINKEDIN_S, 4 * 3600)
+        self.assertEqual(pu.SCOUT_LEAN_HOURS_OLD, 24)
+
+    def test_continuous_feed_terms_drop_noisy_buckets(self):
+        self.assertEqual(pu.JOBICY_CONTINUOUS_INDUSTRIES, ("data-science",))
+        self.assertEqual(pu.REMOTEOK_CONTINUOUS_TAGS, ("python", "data", "ml"))
+        self.assertNotIn("devops", pu.REMOTEOK_CONTINUOUS_TAGS)
+        self.assertNotIn("engineering", pu.JOBICY_CONTINUOUS_INDUSTRIES)
+        self.assertNotIn("admin", pu.JOBICY_CONTINUOUS_INDUSTRIES)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,4 +1,7 @@
-"""Loud preflight. Fails on port-in-use, missing venv, missing DB, no CDP."""
+"""Loud preflight. Fails on port-in-use, missing venv, missing DB.
+
+CDP absence is a warning — it must not block web+poll+worker start.
+"""
 
 from __future__ import annotations
 
@@ -31,7 +34,12 @@ class DoctorReport:
     def render(self) -> str:
         lines = ["jobhunter doctor"]
         for check in self.checks:
-            mark = "OK" if check.ok else "FAIL"
+            if not check.ok:
+                mark = "FAIL"
+            elif str(check.detail).startswith("WARN"):
+                mark = "WARN"
+            else:
+                mark = "OK"
             lines.append(f"  [{mark}] {check.name}: {check.detail}")
         lines.append("PASS" if self.ok else "FAIL: " + ", ".join(self.fail_names()))
         return "\n".join(lines)
@@ -41,7 +49,9 @@ def _check_venv() -> Check:
     venv = venv_dir()
     py = python_bin()
     if venv is None or not py.is_file():
-        return Check("venv", False, f"missing venv under {repo_root()}/.venv")
+        root = repo_root()
+        hint = f"{root}/.venv-win" if os.name == "nt" else f"{root}/.venv"
+        return Check("venv", False, f"missing venv under {hint}")
     return Check("venv", True, f"{py}")
 
 
@@ -73,7 +83,8 @@ def _check_cdp() -> Check:
         return Check("cdp", True, "skipped (JOBHUNTER_DOCTOR_SKIP_CDP=1)")
     if cdp_reachable():
         return Check("cdp", True, "Chrome CDP reachable")
-    return Check("cdp", False, "Chrome CDP :18801 absent")
+    # Missing CDP must not block web+poll+worker start (LinkedIn resolve warns).
+    return Check("cdp", True, "WARN Chrome CDP :18801 absent (does not block start)")
 
 
 _DEFAULT_CHECKS: tuple[Callable[[], Check], ...] = (

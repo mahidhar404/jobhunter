@@ -42,6 +42,9 @@ def _claim(jobs_file, job_id):
     with (
         mock.patch.object(srv, "JOBS_FILE", jobs_file),
         mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
+        mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+        mock.patch("jobs_lock.use_jobs_db", return_value=False),
+        mock.patch.dict("os.environ", {"JOBS_STORE": "json"}, clear=False),
     ):
         handler._handle_claim_ready_announcement(job_id)
     return handler.last

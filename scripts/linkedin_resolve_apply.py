@@ -20,6 +20,7 @@ path is unavailable or finds no offsite link.
 from __future__ import annotations
 
 import html as html_lib
+import json
 import os
 import re
 import sys
@@ -37,6 +38,11 @@ from apply_urls import (  # noqa: E402
     is_known_ats_url,
     normalize_url,
 )
+from jd_quality import (  # noqa: E402
+    classify_jd_text,
+    looks_like_heading_only_shell,
+    looks_like_unrendered_template,
+)
 from linkedin_resolve_profile import (  # noqa: E402
     ensure_linkedin_resolve_browser,
     linkedin_resolve_cdp_ws_endpoint,
@@ -44,6 +50,7 @@ from linkedin_resolve_profile import (  # noqa: E402
     load_linkedin_cookies,
     login_required_message,
     profile_has_li_at,
+    profile_session_ready,
     profile_in_use_message,
 )
 
@@ -1661,8 +1668,11 @@ def resolve_linkedin_apply_url(
         allow_cdp = linkedin_allow_cdp_from_env()
 
     profile = Path(profile_dir) if profile_dir is not None else linkedin_resolve_profile_dir()
-    # Require li_at — initialized-but-logged-out still hits authwall.
-    ready = bool(profile_ready) if profile_ready is not None else profile_has_li_at(profile)
+    # li_at in cookie DB, or live CDP browser (cookie DB locked while Chrome runs).
+    if profile_ready is not None:
+        ready = bool(profile_ready)
+    else:
+        ready = profile_session_ready(profile, allow_cdp=bool(allow_cdp))
 
     if not is_linkedin_job_url(job_url):
         return {
@@ -1703,14 +1713,16 @@ def resolve_linkedin_apply_url(
             return http_decision
         if reason == "not_logged_in" and http_decision.get("message") == "no_li_at_cookie":
             if session_fn is None:
-                http_decision.pop("needs_cdp", None)
-                return decide_from_snapshot(
-                    job_url=job_url,
-                    current_url="",
-                    page_text="",
-                    apply_labels=[],
-                    profile_ready=False,
-                )
+                if not (allow_cdp and ready):
+                    http_decision.pop("needs_cdp", None)
+                    return decide_from_snapshot(
+                        job_url=job_url,
+                        current_url="",
+                        page_text="",
+                        apply_labels=[],
+                        profile_ready=False,
+                    )
+                # Cookie DB unreadable while Chrome holds CDP — attach below.
             # Injected session_fn (tests) — fall through despite empty cookie DB.
         # Terminal without browser: Easy Apply / clear no_external already returned.
         # authwall / needs_cdp / http_error → CDP only when explicitly allowed.
@@ -1862,3 +1874,157 @@ def job_linkedin_url(job: dict) -> str | None:
         if is_linkedin_job_url(str(u)):
             return str(u).strip()
     return None
+
+
+_LINKEDIN_DESC_MIN_CHARS = 200
+_LINKEDIN_EMBEDDED_DESC_RES = (
+    re.compile(
+        r'"description"\s*:\s*\{\s*"text"\s*:\s*"((?:\\.|[^"\\])*)"',
+        re.S,
+    ),
+    re.compile(
+        r'"jobDescription"\s*:\s*"((?:\\.|[^"\\])*)"',
+        re.S,
+    ),
+)
+_LINKEDIN_PAGE_TEXT_MARKERS = (
+    "About the job",
+    "Job description",
+    "About this role",
+)
+_LINKEDIN_PAGE_TEXT_STOPS = (
+    "Show less",
+    "See less",
+    "Set alert",
+    "Report this job",
+    "Referrals",
+    "See who",
+)
+
+
+def _decode_linkedin_json_string(raw: str) -> str:
+    try:
+        return json.loads(f'"{raw}"')
+    except (json.JSONDecodeError, ValueError):
+        return raw.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+
+
+def _linkedin_description_from_page_text(text: str) -> str:
+    blob = (text or "").strip()
+    if not blob:
+        return ""
+    for marker in _LINKEDIN_PAGE_TEXT_MARKERS:
+        idx = blob.find(marker)
+        if idx < 0:
+            continue
+        chunk = blob[idx + len(marker) :].strip(" :\n")
+        for stop in _LINKEDIN_PAGE_TEXT_STOPS:
+            si = chunk.find(stop)
+            if si > _LINKEDIN_DESC_MIN_CHARS:
+                chunk = chunk[:si].strip()
+        if len(chunk) >= _LINKEDIN_DESC_MIN_CHARS:
+            return chunk
+    return ""
+
+
+def extract_linkedin_job_description(
+    html: str | None,
+    *,
+    page_text: str | None = None,
+) -> str:
+    """Pull job description text from authenticated LinkedIn job HTML or CDP text."""
+    from scrape_ats import clean_html_content, description_from_jobposting_ldjson
+
+    blob = html or ""
+    best = (description_from_jobposting_ldjson(blob) or "").strip()
+    for pattern in _LINKEDIN_EMBEDDED_DESC_RES:
+        for match in pattern.finditer(blob):
+            decoded = _decode_linkedin_json_string(match.group(1))
+            text = clean_html_content(decoded).strip()
+            if len(text) > len(best):
+                best = text
+    if len(best) < _LINKEDIN_DESC_MIN_CHARS and blob:
+        try:
+            from bs4 import BeautifulSoup
+        except ImportError:
+            BeautifulSoup = None  # type: ignore[misc, assignment]
+        if BeautifulSoup is not None:
+            soup = BeautifulSoup(blob, "html.parser")
+            for selector in (
+                ".jobs-description__content",
+                ".jobs-box__html-content",
+                "[class*='jobs-description']",
+                "[class*='description__text']",
+            ):
+                node = soup.select_one(selector)
+                if node is None:
+                    continue
+                text = clean_html_content(str(node)).strip()
+                if len(text) > len(best):
+                    best = text
+    page_chunk = _linkedin_description_from_page_text(page_text or "")
+    if len(page_chunk) > len(best):
+        best = page_chunk
+    return best.strip()
+
+
+def fetch_linkedin_jd(
+    job_url: str,
+    *,
+    allow_cdp: bool = True,
+    min_chars: int = _LINKEDIN_DESC_MIN_CHARS,
+) -> tuple[str, str]:
+    """Fetch JD from a LinkedIn job page (HTTP cookies, then CDP). Never submit."""
+    from block_page import classify_page_content, skip_method_for
+
+    url = (job_url or "").strip()
+    if not is_linkedin_job_url(url):
+        return "", "skip:not_linkedin"
+
+    def _usable(text: str) -> str:
+        cleaned = (text or "").strip()
+        if len(cleaned) < min_chars:
+            return ""
+        kind = classify_page_content(cleaned)
+        if skip_method_for(kind):
+            return ""
+        if looks_like_unrendered_template(cleaned):
+            return ""
+        kind = classify_jd_text(cleaned)
+        if kind in ("template", "blocked"):
+            return ""
+        if looks_like_heading_only_shell(cleaned):
+            return ""
+        return cleaned
+
+    fetched = http_fetch_linkedin_job(url)
+    html = str(fetched.get("html") or "")
+    if fetched.get("ok") and html:
+        desc = _usable(extract_linkedin_job_description(html))
+        if desc:
+            return desc, "linkedin_http"
+
+    if not allow_cdp:
+        if fetched.get("authwall") or not fetched.get("ok"):
+            return "", "skip:linkedin"
+        return "", "none"
+
+    profile = linkedin_resolve_profile_dir()
+    if not profile_session_ready(profile, allow_cdp=True):
+        return "", "skip:linkedin"
+
+    snap = playwright_session_fn(url, profile, click_label=None)
+    page_text = str(snap.get("page_text") or "")
+    cur = str(snap.get("current_url") or url)
+    if snap.get("error"):
+        return "", "skip:linkedin"
+    if page_looks_like_captcha(page_text):
+        return "", "skip:challenge"
+    if page_looks_like_signin_wall(page_text, cur):
+        return "", "skip:linkedin"
+
+    html = str(snap.get("page_html") or "")
+    desc = _usable(extract_linkedin_job_description(html, page_text=page_text))
+    if desc:
+        return desc, "linkedin_cdp"
+    return "", "none"

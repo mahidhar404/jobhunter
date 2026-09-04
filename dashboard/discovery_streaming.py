@@ -685,15 +685,20 @@ def get_active_pool() -> DiscoveryCompletionPool | None:
 def start_completion_pool(**kwargs) -> DiscoveryCompletionPool:
     global _active_pool
     with _pool_lock:
-        if _active_pool is not None:
-            try:
-                _active_pool.stop_and_drain(timeout_s=2.0)
-            except Exception:
-                pass
-        pool = DiscoveryCompletionPool(**kwargs)
-        pool.start()
+        old_pool = _active_pool
+        _active_pool = None
+    # Do not hold _pool_lock while stopping workers. A worker callback may
+    # inspect the active pool, and waiting here would deadlock replacement.
+    if old_pool is not None:
+        try:
+            old_pool.stop_and_drain(timeout_s=2.0)
+        except Exception:
+            pass
+    pool = DiscoveryCompletionPool(**kwargs)
+    pool.start()
+    with _pool_lock:
         _active_pool = pool
-        return pool
+    return pool
 
 
 def stop_completion_pool(*, timeout_s: float = 600.0) -> None:

@@ -258,6 +258,159 @@ def test_index_html_jh_port_meta_uses_bound_port():
     assert b'name="jh-port" content="8787"' not in body
 
 
+def test_index_html_cache_busts_scripts_with_build_id():
+    """Shell must stamp ?v=<build_id> on all ops scripts so soft-reload fetches new JS."""
+    srv = _load_server()
+    stamp = srv.DASHBOARD_BUILD_ID.encode("ascii", "ignore")
+    handler = srv.Handler.__new__(srv.Handler)
+    captured: dict = {}
+
+    class _W:
+        def write(self, b):
+            captured["body"] = b
+
+    handler.wfile = _W()  # type: ignore[attr-defined]
+    handler.send_response = lambda *a, **k: None  # type: ignore[method-assign]
+    handler.send_header = lambda *a, **k: None  # type: ignore[method-assign]
+    handler.end_headers = lambda: None  # type: ignore[method-assign]
+    handler._send_file(HERE / "static" / "index.html", "text/html")
+    body = captured["body"]
+    assert b'name="jh-build" content="' + stamp + b'"' in body
+    for name in (b"job_sort.js", b"discovery-pipeline.js", b"app.js"):
+        stamped = b'src="/' + name + b"?v=" + stamp + b'"'
+        assert stamped in body
+        # Bare src="/name" (no ?v=) must be gone — substring check is wrong
+        # because stamped URL starts with that prefix.
+        assert body.count(b'src="/' + name) == 1
+        assert stamped in body
+
+
+APP_JS = HERE / "static" / "app.js"
+
+
+class _EnrichFakeHandler:
+    _handle_enrich = None  # set after load
+
+    def __init__(self):
+        self.responses = []
+
+    def _send_json(self, payload, status=200, **_kwargs):
+        self.responses.append((status, payload))
+
+    @property
+    def last(self):
+        return self.responses[-1]
+
+    def _locked_job(self, job_id):
+        lock_ctx = mock.MagicMock()
+        lock_ctx.__enter__.return_value = ({"jobs": []}, None)
+        lock_ctx.__exit__.return_value = False
+        return lock_ctx
+
+
+def test_enrich_is_posted_job_action():
+    srv = _load_server()
+    assert "enrich" in srv.Handler._JOB_ACTION_POST
+    method, takes_payload = srv.Handler._JOB_ACTION_POST["enrich"]
+    assert method == "_handle_enrich"
+    assert takes_payload is True
+
+
+def test_handle_enrich_resolves_then_fetches_jd():
+    srv = _load_server()
+    handler = _EnrichFakeHandler()
+    handler._handle_enrich = srv.Handler._handle_enrich.__get__(handler, _EnrichFakeHandler)
+    job = {
+        "id": "li-enrich-1",
+        "status": "discovered",
+        "apply_url": "https://www.linkedin.com/jobs/view/123",
+        "job_description": "",
+    }
+    resolve_out = {
+        "ok": True,
+        "id": "li-enrich-1",
+        "confidence": "high",
+        "url": "https://boards.greenhouse.io/acme/jobs/1",
+        "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
+        "method": "linkedin_session",
+    }
+    jd_out = {
+        "ok": True,
+        "method": "api",
+        "chars": 1500,
+        "text": "Senior ML Engineer\n\nRequirements\n" + ("Python. " * 200),
+    }
+    updated_job = {**job, "apply_url": resolve_out["apply_url"]}
+    lock_ctx = mock.MagicMock()
+    lock_ctx.__enter__.return_value = ({"jobs": [updated_job]}, updated_job)
+    lock_ctx.__exit__.return_value = False
+    handler._locked_job = mock.Mock(return_value=lock_ctx)
+    with mock.patch.object(srv, "read_jobs", return_value={"jobs": [job]}), mock.patch(
+        "resolve_apply_urls.resolve_job_id", return_value=resolve_out
+    ) as rfn, mock.patch(
+        "backfill_missing_jds.needs_jd", side_effect=[True, False]
+    ), mock.patch(
+        "backfill_missing_jds.fetch_jd_for_job_record", return_value=jd_out
+    ) as jfn, mock.patch(
+        "backfill_missing_jds.write_full_description"
+    ) as wwrite, mock.patch(
+        "backfill_missing_jds.apply_jd_fields", return_value=None
+    ), mock.patch.object(srv, "_invalidate_jobs_list_cache"), mock.patch.object(
+        srv, "slim_job_for_list", side_effect=lambda j: dict(j)
+    ), mock.patch.object(
+        srv, "sanitize_job_description_for_display", side_effect=lambda t: t
+    ):
+        handler._handle_enrich("li-enrich-1", {})
+    rfn.assert_called_once()
+    jfn.assert_called_once()
+    wwrite.assert_called_once()
+    status, payload = handler.last
+    assert status == 200
+    assert payload["resolved"] is True
+    assert payload["jd_filled"] is True
+    assert payload["resolve_method"] == "linkedin_session"
+    assert payload["jd_method"] == "api"
+
+
+def test_handle_enrich_skips_when_complete():
+    srv = _load_server()
+    handler = _EnrichFakeHandler()
+    handler._handle_enrich = srv.Handler._handle_enrich.__get__(handler, _EnrichFakeHandler)
+    job = {
+        "id": "gh-complete",
+        "apply_url": "https://boards.greenhouse.io/acme/jobs/9",
+        "job_description": "Complete JD " + ("x" * 1200),
+        "jd_incomplete": False,
+    }
+    with mock.patch.object(srv, "read_jobs", return_value={"jobs": [job]}), mock.patch(
+        "resolve_apply_urls.needs_apply_resolution", return_value=False
+    ), mock.patch(
+        "resolve_apply_urls.apply_url_still_linkedin", return_value=False
+    ), mock.patch(
+        "resolve_apply_urls.is_easy_apply_job", return_value=False
+    ), mock.patch(
+        "backfill_missing_jds.needs_jd", return_value=False
+    ):
+        handler._handle_enrich("gh-complete", {})
+    status, payload = handler.last
+    assert status == 200
+    assert payload["resolved"] is False
+    assert payload["jd_filled"] is False
+    assert "complete" in (payload.get("message") or "").lower()
+
+
+def test_ui_exposes_enrich_action():
+    src = APP_JS.read_text(encoding="utf-8")
+    assert "enrichJob" in src
+    assert "/enrich" in src
+    assert "Resolve & Fetch" in src
+    assert "enrichInflight" in src
+    assert "jobEnrichNeedsAttention" in src
+    assert 'placement: "action"' in src
+    action_block = src[src.index("function renderDossier"):src.index("function renderCopyKitPanel")]
+    assert "resolveApplyButtonHtml" not in action_block
+
+
 if __name__ == "__main__":
     test_empty_jd_is_incomplete()
     test_stamped_incomplete_without_jd_read()
@@ -268,4 +421,9 @@ if __name__ == "__main__":
     test_stamp_jd_incomplete_reads_outside_write_lock()
     test_stamp_refreshes_stale_true_when_full_jd_complete()
     test_index_html_jh_port_meta_uses_bound_port()
+    test_index_html_cache_busts_scripts_with_build_id()
+    test_enrich_is_posted_job_action()
+    test_handle_enrich_resolves_then_fetches_jd()
+    test_handle_enrich_skips_when_complete()
+    test_ui_exposes_enrich_action()
     print("OK test_jd_incomplete")

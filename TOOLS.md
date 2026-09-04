@@ -2,9 +2,62 @@
 
 Skills define _how_ tools work. This file is for _your_ specifics — the stuff that's unique to your setup: camera names and locations, SSH hosts and aliases, preferred TTS voices, speaker/room names, device nicknames, anything environment-specific.
 
+## Production run (native Windows — the ONLY prod)
+
+| Role | Device | What runs |
+|------|--------|-----------|
+| **Server (source of truth)** | Windows 10 `C:\Users\yoges\job-hunter` · `.venv-win` · Tailscale `100.105.181.12` · LAN `10.0.0.110` | **JobHunterNativeStart** (web `:8787` + poll + worker), `data\jobs.db` (SQLite), Discover, **PartyRock** (ChromePartyRock) |
+| **Fill client** | Mac · Tailscale `100.88.62.64` | `scripts/run_fill_worker_supervised.sh` on `:8791` (headed fast_fill only) |
+| **UI thin client** | Mac Desktop **OmniDex** · phone | Opens `https://spiderman.tail393012.ts.net` — does **not** start a Mac-local dashboard |
+
+**This host (Windows native):** Task Scheduler `JobHunterNativeStart` (AtStartup + AtLogon + SessionUnlock + every 5 min; RestartCount 999) → `scripts\windows_jobhunter_start.bat` (sets `PYTHONUTF8=1` + `PYTHONIOENCODING=utf-8`, no-ops if lock held / `:8787` already ours) → `.venv-win\Scripts\python.exe -m jobhunter start`.
+
+**Trampoline:** `.venv-win\Scripts\python.exe` is a venv stub that stays parent of `Python311\python.exe`. That pair is **one process tree** — never taskkill one as a leftover duplicate. Stop only with `python -m jobhunter stop`.
+
+**WSL systemd trio is DISABLED.** Do **not** start `jobhunter-dashboard` / `jobhunter-poll` / `jobhunter-worker`. Do **not** enable `JobHunterWSLWatchdog`. Do **not** run `python -m jobhunter start` on Mac while Windows owns `jobs.db`. `%USERPROFILE%\.wslconfig` `vmIdleTimeout` must be `60000` (or similar), never `-1`.
+
+`JOBS_STORE=sqlite` in prod. Leave `JOBS_JSON_EXPORT` unset (dual-write thrash). Intentional backup: `.venv-win\Scripts\python.exe scripts\jobs_db.py export`. Keep `data\jobs.db.bak-native-*`.
+
+**Canonical repo:** `/Users/job/Projects/job-hunter` (Mac edit tree). Runtime is Windows `C:\Users\yoges\job-hunter` — not WSL `/home/yoges/job-hunter`.
+
+**Clients:** `https://spiderman.tail393012.ts.net` (Tailscale Serve → Windows `:8787`). Verify: `curl -sf https://spiderman.tail393012.ts.net/api/build`.
+
+**Chrome (Windows):** `JobHunterLinkedInLogin` → ChromeLinkedInResolve **`:18801`** (still Windows Chrome). PartyRock = `ChromePartyRock` on demand. Regular Chrome is unrelated.
+Fill worker URL on Windows: `JOBHUNTER_FILL_WORKER_URL=http://100.88.62.64:8791`
+Mac LaunchAgent: `scripts/com.jobhunter.fill-worker.plist`
+Device map: `ARCHITECTURE.md`. Debt: `TECH_DEBT.md`.
+
+**Rollback to WSL** (last resort — from cutover notes): stop `JobHunterNativeStart`, then enable WSL units + portproxy + watchdog:
+
+```bash
+wsl -d Ubuntu -u yoges -- ~/job-hunter/scripts/install_wsl_systemd.sh
+wsl -d Ubuntu -u yoges -- sudo systemctl start jobhunter-dashboard jobhunter-poll jobhunter-worker
+# elevated PowerShell on Windows:
+#   powershell -ExecutionPolicy Bypass -File scripts\windows_portproxy_dashboard.ps1
+#   powershell -ExecutionPolicy Bypass -File scripts\windows_install_wsl_keepalive_task.ps1
+```
+
+Then verify `https://spiderman.tail393012.ts.net/api/build`. Do not leave native + WSL both owning `:8787` / `jobs.db`.
+
+## Canonical scripts (one entry point per function)
+
+| Function | Command | Host |
+|----------|---------|------|
+| **Prod start** | Task `JobHunterNativeStart` → `scripts\windows_jobhunter_start.bat` | Windows |
+| **Mac fill worker** | `./scripts/run_fill_worker_supervised.sh` or LaunchAgent `com.jobhunter.fill-worker.plist` | Mac |
+| **Critical tests** | `./scripts/run_critical_tests.sh` | Mac |
+| **Thorough tests** | `./scripts/run_thorough_tests.sh` | Mac |
+| **Rollback: install WSL trio** | `wsl -d Ubuntu -u yoges -- ~/job-hunter/scripts/install_wsl_systemd.sh` | Windows/WSL (rollback only) |
+| **Rollback: portproxy** | `powershell -ExecutionPolicy Bypass -File scripts\windows_portproxy_dashboard.ps1` | Windows (elevated; rollback only) |
+| **Rollback: watchdog** | `powershell -ExecutionPolicy Bypass -File scripts\windows_install_wsl_keepalive_task.ps1` | Windows (elevated; rollback only) |
+
+**Not production:** WSL systemd trio, `JobHunterWSLWatchdog`, `run_dashboard_wsl.sh`, `run_dashboard_wsl_supervised.sh`, `run_continuous_poll_supervised.sh`, Mac `python -m jobhunter start`, `dashboard/launch_dashboard.sh`, `dashboard/run_dashboard_supervised.sh`. Do not reinstall `JobHunterWSLKeepAlive*` bat loops or `JobHunterWSLWatchdogBoot`.
+
 ## Dashboard desktop app
 
-Desktop icon `Job Hunter Dashboard.app` (AppleScript → `dashboard/launch_dashboard.sh`) starts `dashboard/server.py` on `:8787`, then opens **Chrome for Testing `--app=http://127.0.0.1:8787/`** with a **dedicated** profile at `dashboard_ui_profile/` (Ops UI only — Classic is frozen and `/classic` redirects to `/`; not `file://`, not your daily Chrome profile). The custom icon source and generated macOS icon are `dashboard/JobHunterDashboard.png` and `dashboard/JobHunterDashboard.icns`. Rebuild the Desktop app after editing the AppleScript with the helper so `osacompile` does not reset the icon:
+Desktop **OmniDex** (`~/Desktop/Omnidex.app`) is a **thin-client** AppleScript applet: it opens **`https://spiderman.tail393012.ts.net`** in the default browser (Windows hosts `:8787`; Mac local dashboard stays OFF). Override with `JOB_HUNTER_DASHBOARD_URL`. Custom icon source: `dashboard/JobHunterDashboard.png` / `.icns`. Rebuild after AppleScript edits:
+
+(Legacy local-launcher docs below still describe `launch_dashboard.sh` / CfT `--app=:8787` for debugging on Mac — do not use that path for the Desktop icon in the Windows-server architecture.)
 
 ```bash
 ./dashboard/rebuild_desktop_app.sh
@@ -65,7 +118,7 @@ Same quiet-quit flags + `BREAKPAD_DUMP_LOCATION` apply to PartyRock CfT (`script
 
 **Quit dialogs:** clean quit (shell exit 0) and Dock Cmd+Q (shell killed by signal) are silent. Only real non-zero launcher failures show an alert — the applet must not pop “exited with status 0”. Launcher is single-instance (`logs/dashboard_launcher.lockdir`); double-click / `--restart` while already running exits 0 without tearing down Chrome — it **focuses** the existing UI via System Events (PID). Dock click while the applet is running hits AppleScript `on reopen` → `launch_dashboard.sh --focus-ui`. Never use `tell application "Google Chrome for Testing" to activate` for focus (Launch Services blank windows); see `ats_notes/DASHBOARD_DOCK_ICON.md`.
 
-**Quit / Cmd+Q / header X / last window close:** Desktop OmniDex defaults to `JOB_HUNTER_UI_LIFECYCLE=1` — `/api/shutdown` stops the server and the launcher tears down JH browsers (Cmd+Q sets `force=true` in `app.js`; launcher also POSTs shutdown if CfT `--app=` exits first). Always-on phone/Tailscale uses `run_dashboard_supervised.sh` / LaunchAgent (`JOB_HUNTER_UI_LIFECYCLE=0`), not closing the Desktop window.
+**Quit / Cmd+Q / header X / last window close:** Desktop OmniDex defaults to `JOB_HUNTER_UI_LIFECYCLE=1` — `/api/shutdown` stops the **Mac-local** debug server (if you started one) and the launcher tears down JH browsers. Production phone/Tailscale is the **Windows native** dashboard (`JOB_HUNTER_UI_LIFECYCLE=0`); quitting OmniDex must not stop Windows `JobHunterNativeStart`.
 
 **Auth readiness:** with password auth ON, unauthenticated `GET /` is `login.html` (no `ops-shell`). The launcher treats login **or** ops-shell as “server up” so it does not kill a healthy `:8787` and hang with a Dock icon and no window.
 
@@ -73,7 +126,7 @@ Same quiet-quit flags + `BREAKPAD_DUMP_LOCATION` apply to PartyRock CfT (`script
 
 **Refresh (↻) → `/api/restart`:** server relaunch; **keeps the dashboard UI window**, the OpenClaw PartyRock CDP browser (never counted/killed as fill CfT — CHR3-003), and (CHR2-003 / CHR3-001/002) any live fill CfT CAPTCHA/Ready hold **plus** the fill/agent process groups waiting on that hold. `serve_forever` finally honors `preserve_fill_cft`. Legacy `partyrock_chrome_profile` leftovers are still cleared. UI reloads in place (does not `window.close()` / does not spawn a second app window).
 
-**Browsers on launch:** only the dashboard UI window (`dashboard_ui_profile` / `--app=:8787`). PartyRock CDP and the form-fill browser are started only when Start/tailor or Playwright fill needs them — never on dashboard launch, refresh, or idle. PartyRock uses OpenClaw’s profile (`~/.openclaw/browser/openclaw/user-data`, CDP `:18800`) on **Chrome for Testing** via `scripts/chrome_for_testing.py` (CHR2-001) — never daily `Google Chrome.app`. Manual `./open_partyrock.sh` shares that same CfT+profile login with `tailor_resume.py`. The UI, PartyRock, and form-fill all may run CfT; teardown tells them apart by `--user-data-dir` / `--app=` / CDP port: `dashboard_ui_profile` **and** `openclaw/user-data` / `:18800` are excluded from form-fill counts/kills in `launch_dashboard.sh`, `server.py::_chrome_for_testing_main_pids`, and `fast_fill.py::count_chrome_for_testing_mains`.
+**Browsers on launch:** only the dashboard UI window (`dashboard_ui_profile` / `--app=:8787`). PartyRock CDP and the form-fill browser are started only when Start/tailor or Playwright fill needs them — never on dashboard launch, refresh, or idle. **PartyRock host = Windows** (`ChromePartyRock` profile + `chrome.exe`, CDP `:18800` via `scripts/chrome_for_testing.py` / `scripts/open_partyrock_windows.ps1`). Mac local tailor (if ever used) still uses OpenClaw CfT + `~/.openclaw/browser/openclaw/user-data` and must never hijack daily `Google Chrome.app` (CHR2-001). Teardown tells UI / PartyRock / fill apart by `--user-data-dir` / `--app=` / CDP port — `dashboard_ui_profile`, PartyRock (`ChromePartyRock` or `openclaw/user-data` / `:18800`) are excluded from form-fill counts/kills.
 
 **PID files** (all under `logs/`, gitignored): `dashboard_server.pid`, `dashboard_launcher.pid`, `dashboard_chrome.pid`. KeepAlive LaunchAgent (`com.jobhunter.dashboard-server`) stays unloaded / `KeepAlive=false`.
 
@@ -88,10 +141,11 @@ Same quiet-quit flags + `BREAKPAD_DUMP_LOCATION` apply to PartyRock CfT (`script
 | Process | How identified |
 |---------|----------------|
 | Dashboard UI window | `--user-data-dir=…/dashboard_ui_profile` (or legacy `…/dashboard_chrome_profile`) or `--app=http://127.0.0.1:8787` |
-| PartyRock / OpenClaw CDP | Chrome for Testing + `--user-data-dir=~/.openclaw/browser/openclaw/user-data` + `--remote-debugging-port=18800` (`scripts/chrome_for_testing.py` / `./open_partyrock.sh` + `tailor_resume.py` — never daily Google Chrome) |
+| PartyRock CDP (Windows) | Google Chrome + `--user-data-dir=C:\Users\yoges\AppData\Local\JobHunter\ChromePartyRock` + `--remote-debugging-port=18800` (`open_partyrock_windows.ps1` / WSL `./open_partyrock.sh` + `tailor_resume.py`) — **never wipe** this profile |
+| PartyRock CDP (macOS local only) | Chrome for Testing + `--user-data-dir=~/.openclaw/browser/openclaw/user-data` + `:18800` |
 | LinkedIn apply-URL resolve | Chrome for Testing + `--user-data-dir=<repo>/linkedin_resolve_profile` + CDP `:18801` (`./open_linkedin_resolve.sh` / Resolve attaches via CDP — PartyRock mechanism, separate profile; never Easy Apply submit) |
 | Legacy PartyRock profile | `--user-data-dir=…/partyrock_chrome_profile` (torn down on quit if still open; opener no longer launches it) |
-| Form-fill headed browser | `Google Chrome for Testing` main (Playwright / fast_fill), excluding dashboard UI **and** OpenClaw PartyRock |
+| Form-fill headed browser | `Google Chrome for Testing` main (Playwright / fast_fill), excluding dashboard UI **and** PartyRock |
 | Apply / application link clicks | **Brave Browser** via `POST /api/open-url` → `open -a "Brave Browser" <url>` (macOS). Not CfT, not the dashboard UI window. Override app name: `JOB_HUNTER_APPLY_BROWSER`. CAPTCHA dialog “Open Application” uses the same helper. |
 | Discovery / fill / agent children | `_running_procs` process groups (`start_new_session=True`) |
 
@@ -315,13 +369,28 @@ skyvern_runtime/venv/bin/python scripts/fastfill/regression_gates.py
 
 URLs live in `partyrock.json` (single source). Resolver: `scripts/partyrock_config.py` (`PARTYROCK_TEST_MODE` / `--test`/`--real` — **not** fill `TEST_MODE`).
 
-**Canonical PartyRock login (PR3-002):** only `./open_partyrock.sh` (optionally `--test` / `--real`). That pins Chrome for Testing + OpenClaw profile/CDP (`:18800`) and shares login with `tailor_resume.py` / dashboard Start. Do **not** use raw `openclaw browser start/open` for human login, and never a Cursor/IDE browser tool — those miss the shared cookies and show a sign-in wall. Dashboard Start auto-ensures CDP via `chrome_for_testing.py` (same CfT path); if it fails, status goes stuck pointing at `./open_partyrock.sh`.
+**Canonical PartyRock login:**
+
+| Host | How |
+|------|-----|
+| **Windows (authoritative)** | Persistent Google Chrome profile `C:\Users\yoges\AppData\Local\JobHunter\ChromePartyRock` + CDP `:18800`. Relaunch: `powershell -ExecutionPolicy Bypass -File scripts\open_partyrock_windows.ps1`. Yogesh signed in **2026-09-02** — **never wipe** that user-data-dir. |
+| macOS | `./open_partyrock.sh` → Chrome for Testing + `~/.openclaw/browser/openclaw/user-data` (CHR2-001). Mac is the **fill client**; PartyRock for production runs on Windows. |
+
+Env (set on Windows in `logs/dashboard.env`):
+
+```bash
+export PARTYROCK_CHROME_USER_DATA_DIR='C:\Users\yoges\AppData\Local\JobHunter\ChromePartyRock'
+export JOB_HUNTER_PARTYROCK_BROWSER='C:\Program Files\Google\Chrome\Application\chrome.exe'
+# optional alias: JOB_HUNTER_PARTYROCK_USER_DATA (same path)
+```
+
+Resolver: `scripts/chrome_for_testing.py` (`partyrock_user_data_dir()`, `resolve_partyrock_browser()`). Dashboard Start auto-ensures CDP; if it fails, status points at `./open_partyrock.sh` / the Windows PS1 helper. Do **not** use a Cursor/IDE browser tool for login — wrong cookies → sign-in wall.
 
 Dashboard: `GET /api/partyrock?test_mode=1|0`; **Start** sends `test_mode` and drives `scripts/tailor_resume.py` with the matching URL.
 
 Both modes: **never auto-submit**, never CAPTCHA. Reports include `"test_mode": true/false` and `"dummy": true/false`.
 
-1. Start the dashboard (`dashboard/launch_dashboard.sh` or `dashboard/server.py`).
+1. Open the production dashboard (`https://spiderman.tail393012.ts.net` via OmniDex / Tailscale). Do not start a Mac-local `launch_dashboard.sh` or `python -m jobhunter start` alongside it.
 2. Open a job that has an `apply_url` (Greenhouse is the best Playwright smoke target).
 3. Set **Test Mode** in the header, then click **Fast fill** on the job detail pane.
 4. Watch `status_detail` — prefixed `[DUMMY/TEST]` or `[REAL]`. Poll ~every 3s.
@@ -353,7 +422,9 @@ the dashboard UI after server/static changes (`Cmd+Shift+R` or header ↻).
 (CfT + long-lived user-data-dir + CDP attach), **separate** profile so cookies
 never mix. Profile: `linkedin_resolve_profile/` (gitignored; override
 `JOB_HUNTER_LINKEDIN_RESOLVE_PROFILE`). CDP: `:18801` (override
-`JOB_HUNTER_LINKEDIN_RESOLVE_CDP_PORT`). Sign in once:
+`JOB_HUNTER_LINKEDIN_RESOLVE_CDP_PORT`). **Portproxy:** bind WSL host IP only
+(`scripts\windows_portproxy_linkedin_cdp.ps1`) — never `0.0.0.0` on `:18801`
+(that steals the port from Chrome CDP). Sign in once:
 
 ```bash
 ./open_linkedin_resolve.sh
@@ -514,9 +585,7 @@ Playwright semaphore ≤2, one cleanup flight idle-gated vs Discover.
 **HOT daily env (safe ceiling):**
 
 ```bash
-# HOT daily (via launcher — defaults below when unset)
-./dashboard/launch_dashboard.sh
-
+# HOT daily (set on the Windows JobHunterNativeStart process / logs/dashboard.env — not a Mac launcher)
 export JOBHUNTER_ATS_FETCH_MODE=hot
 export JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1
 export SCRAPE_ATS_FETCH_WORKERS=16
@@ -525,8 +594,9 @@ export WRITE_DISCOVERED_STAMP_FIRST=1
 # never for speed: JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1
 ```
 
-`launch_dashboard.sh` sets the above when unset (`FETCH_MODE=hot`, PRE∥ATS,
-workers=16, stamp-first=1, `JOBS_STORE=sqlite`). Override per shell for COLD
+Windows `logs/dashboard.env` should carry the above (`FETCH_MODE=hot`, PRE∥ATS,
+workers=16, stamp-first=1, `JOBS_STORE=sqlite`). Mac `launch_dashboard.sh` also
+defaults them for local debug only. Override per shell for COLD
 (`JOBHUNTER_ATS_FETCH_MODE=full`). Dashboard Discover passes `--no-guess` when
 HOT (or when `JOBHUNTER_ATS_NO_GUESS=1`). Snapshot allowlist **once** before
 expanding registry (Discover auto-snapshots if HOT and file missing; never
@@ -748,8 +818,9 @@ never-submit; does not touch fastfill.
 | Piece | Path |
 |-------|------|
 | Runner | `scripts/continuous_poll.py` |
-| Supervised | `scripts/run_continuous_poll_supervised.sh` (singleton via Python `fcntl` lock — no `flock` CLI; HOT, conditional GET) |
-| State v2 | `logs/continuous_poll_state.json` (`sources` + `units`, adaptive intervals) |
+| Production | `JobHunterNativeStart` poll child on Windows (WSL `jobhunter-poll.service` is DISABLED) |
+| Legacy loop | `scripts/run_continuous_poll_supervised.sh` (not prod) |
+| State v2 | `logs/continuous_poll_state.json` (`sources` + `units` + EWMA + `network_throttle`) |
 | Metrics | `logs/poll_metrics.jsonl` (rotate 10 MB × 5) |
 | Quota | `logs/poll_quota.jsonl` (Adzuna per-HTTP) |
 | HTTP cache | `data/http_cache.db` (validators + fingerprints, WAL) |
@@ -758,16 +829,15 @@ never-submit; does not touch fastfill.
 | Analyze | `scripts/poll_analyze/*.py` (recommend only; run after 24h) |
 | Plan | `skyvern_runtime/exp_plan_validation_20260901/FINAL_PLAN.md` |
 
-**Enable:**
+**Enable (production = `JobHunterNativeStart` — see Production run):**
 
 ```bash
 .venv/bin/python3 scripts/continuous_poll.py --status
 JOBHUNTER_CONTINUOUS_POLL=1 .venv/bin/python3 scripts/continuous_poll.py --once
 .venv/bin/python3 scripts/continuous_poll.py --dry-run --once
-./scripts/run_continuous_poll_supervised.sh
 ```
 
-**Env (supervised script sets HOT + conditional GET):**
+**Env (Windows native poll / leftover supervised script sets HOT + conditional GET):**
 
 | Var | Default | Meaning |
 |-----|---------|---------|
@@ -775,13 +845,27 @@ JOBHUNTER_CONTINUOUS_POLL=1 .venv/bin/python3 scripts/continuous_poll.py --once
 | `JOBHUNTER_CONTINUOUS_POLL_SCOUT` | `0` | Indeed/LinkedIn (leave off) |
 | `JOBHUNTER_ATS_FETCH_MODE` | `hot` (supervised) | HOT allowlist boards only |
 | `JOBHUNTER_LISTING_CONDITIONAL` | `1` (supervised) | gzip + conditional GET on listings |
-| `JOBHUNTER_FINGERPRINT_GATE` | `0` | Record fingerprints; gate off until logs justify |
+| `JOBHUNTER_FINGERPRINT_GATE` | `0` | Record fingerprints; **gate stays OFF by default**. Enable `=1` only after 48h poll logs show safe FP deltas (false-negative audit). Code paths are tested; Discover still forces `=0`. |
 | `JOBHUNTER_CONTINUOUS_POLL_MERGE` | `1` | dedup → write_discovered_jobs |
+
+**Network throttle:** `scripts/poll_adaptive.py` EWMA-learns per-unit
+`relevant_new` / `latency_ms` / `error_rate` / `empty_streak` and scales
+`UNITS_PER_TICK` 64→48→32 on rising p95, 429/503/connect, or `tick_ms` >
+tick interval. Recovers one step after 2 healthy ticks. Hot sources stay
+in a 15–30m SLA except severe 429 storms. Logs `type=network_throttle`.
+
+**ACTIVE floor retunes:** do **not** guess from one session — wait for ≥48h `poll_metrics.jsonl` + `poll_analyze/tier_floor_recommend.py`. Night quiet + prior four poll opts must stay green.
 
 Yields while Discover checkpoint status is `running`, `completing`, or
 `incomplete`. ATS poll uses `--slug-file` batches (no `extract_slugs`).
 Built In continuous: K=6 terms, days=1, ≤2 pages, **45 min** start interval.
 Adzuna: 1 term/tick round-robin, K=10 set, ~45/day budget.
+
+**Night quiet hours (America/New_York):** 18:00–09:00 local — intervals ×3 and
+ATS units/tick ×0.25 at due-check time (stored day rates unchanged; restores at
+09:00). Override via `JOBHUNTER_POLL_TZ`, `JOBHUNTER_NIGHT_QUIET_START/END`,
+`JOBHUNTER_NIGHT_INTERVAL_MULT`, `JOBHUNTER_NIGHT_UNITS_FRACTION`. Plan:
+`skyvern_runtime/continuous_poll_opt_20260902/PLAN.md`.
 
 **After 24h — optimize from logs:**
 
@@ -792,7 +876,18 @@ python3 scripts/poll_analyze/false_negative_audit.py
 python3 scripts/poll_analyze/tier_floor_recommend.py
 ```
 
-Tests: `.venv/bin/python3 -m unittest scripts.test_continuous_poll scripts.test_poll_log`
+**Critical tests (CI + local):**
+
+```bash
+./scripts/run_critical_tests.sh
+# includes poll_units / continuous_poll / http_cache / fill_worker / OmniDex / dashboard auth+mutex
+```
+
+Coverage map / backlog: `COVERAGE.md`. Workflow: `.github/workflows/critical-tests.yml`.
+
+**Manual (not automated):** Tailscale Serve login e2e; live PartyRock signed-in tailor on Windows `ChromePartyRock` (never wipe profile / Singleton* from WSL); headed fill against live ATS (dummy profile only).
+
+Narrow poll-only: `.venv/bin/python3 -m unittest scripts.test_continuous_poll scripts.test_poll_log scripts.test_poll_units`
 
 ### Discovery — India region (opt-in)
 
@@ -884,7 +979,7 @@ Reach the **Windows-hosted** dashboard from Mac or Android **on or off home Wi�
 via the same Tailscale account — no public-internet exposure of `:8787`.
 
 See also: **Remote access (Mac + phone off-LAN)** and **Windows LAN server + Mac
-fill client** below for WSL + portproxy + fill-worker wiring.
+fill client** below. Prod bind is native Windows `:8787` (no WSL portproxy).
 
 **Password (required for any non-loopback bind):**
 
@@ -935,7 +1030,7 @@ Origin allowlist includes Tailscale CGNAT `100.64.0.0/10` so POSTs from
 1. Install Tailscale on **Windows laptop**, Mac, and Android; same account.
 2. All devices show **Connected** (works off-LAN — coffee shop, LTE, etc.).
 3. On Windows: `tailscale ip -4` in PowerShell → note `100.x.y.z` (Windows tailnet IP).
-4. WSL dashboard running with password set (see Windows LAN section); portproxy refreshed.
+4. Windows `JobHunterNativeStart` running with password set (see Windows LAN section).
 5. **Option A (best for phone):** Tailscale Serve on Windows → HTTPS MagicDNS URL.
 6. **Option B:** phone browser → `http://100.x.y.z:8787/` → owner or guest login.
 7. Guest password → view-only; owner password → full ops (Discover, Fill dispatch, etc.).
@@ -958,63 +1053,68 @@ curl -sS http://127.0.0.1:8787/api/discover | python3 -c \
 
 ## Windows LAN server + Mac fill client
 
-**Split architecture:** Windows/WSL runs the server (dashboard, `jobs.db`, Discover,
+**Split architecture:** native Windows runs the server (dashboard, `jobs.db`, Discover,
 continuous poll, PartyRock tailor/PDF). Mac is a thin client — browser to the
 Windows dashboard; **only** headed `fast_fill` runs locally on Mac Chrome.
 
 | Role | Host | Runs |
 |------|------|------|
-| Server | Windows 10 (`10.0.0.110`) / WSL `~/job-hunter` | Dashboard `:8787`, discovery, poll, PartyRock |
-| Fill client | Mac | `scripts/run_fill_worker.sh` on `:8791`, Mac Chrome for autofill |
+| Server | Windows 10 (`C:\Users\yoges\job-hunter` + `.venv-win` + `JobHunterNativeStart`) | Dashboard `:8787`, discovery, poll, **PartyRock** (ChromePartyRock profile) |
+| Fill client | Mac | `scripts/run_fill_worker_supervised.sh` on `:8791`, Mac Chrome for autofill |
 
-### Windows (WSL) — start dashboard
+### PartyRock on Windows (persistent login)
 
-```bash
-# In WSL (repo at ~/job-hunter)
-umask 077
-printf '%s\n' 'YOUR-OWNER-PASSWORD' > logs/dashboard_password
-printf '%s\n' 'YOUR-GUEST-PASSWORD'  > logs/dashboard_guest_password
-chmod 600 logs/dashboard_password logs/dashboard_guest_password
+Yogesh signed into PartyRock in Windows Chrome (**2026-09-02**). Automation reuses that session — you can ignore Chrome for PartyRock day-to-day; Start/tailor attaches via CDP `:18800`.
 
-~/job-hunter/scripts/run_dashboard_wsl.sh
-# Binds 0.0.0.0:8787 inside WSL; refuses open bind without password.
-```
+| Item | Value |
+|------|--------|
+| Profile (never wipe) | `C:\Users\yoges\AppData\Local\JobHunter\ChromePartyRock` |
+| Chrome | `C:\Program Files\Google\Chrome\Application\chrome.exe` |
+| URL | `https://partyrock.aws/` (app URLs from `partyrock.json`) |
+| Env | `PARTYROCK_CHROME_USER_DATA_DIR` + `JOB_HUNTER_PARTYROCK_BROWSER` in `logs/dashboard.env` |
+| Relaunch | `scripts\open_partyrock_windows.ps1` or WSL `./open_partyrock.sh` |
 
-After **every WSL reboot**, refresh Windows portproxy (elevated PowerShell on Windows):
+Mac is **not** the PartyRock browser for this split architecture.
 
-```powershell
-cd C:\Users\...\job-hunter   # or wherever the repo lives on Windows
-powershell -ExecutionPolicy Bypass -File scripts\windows_portproxy_dashboard.ps1
-```
+### Windows — start dashboard
+
+**Production:** `JobHunterNativeStart` + `.venv-win` at `C:\Users\yoges\job-hunter` (see Production run).
+Auth files (once): `logs/dashboard_password`, `logs/dashboard_guest_password` (mode 600).
+Do **not** start the WSL systemd trio. Do **not** enable `JobHunterWSLWatchdog`.
+Never run `python -m jobhunter start` on Mac while Windows owns `jobs.db`.
 
 LAN clients (same Wi‑Fi): `http://10.0.0.110:8787/` → login (owner full access,
-guest view-only).
+guest view-only). Tailscale: `https://spiderman.tail393012.ts.net`.
+
+WSL units + portproxy + watchdog are **rollback only** (TOOLS.md Production run).
 
 ### Mac — fill worker (headed fast_fill only)
 
 PartyRock stays on Windows. When you click Start/Fast fill, Windows dispatches
-the Playwright step to Mac when these env vars are set **on the Windows/WSL
+the Playwright step to Mac when these env vars are set **on the Windows
 dashboard process**:
 
 ```bash
-export JOBHUNTER_FILL_WORKER_URL=http://MAC_LAN_IP:8791
+# Prefer Tailscale Mac IP (stable off-LAN). Do not leave a stale LAN IP here.
+export JOBHUNTER_FILL_WORKER_URL=http://100.88.62.64:8791
 export JOBHUNTER_FILL_WORKER_TOKEN='shared-secret-with-mac'
-# Optional: Windows callback host if not loopback (usually 127.0.0.1 is fine from WSL→Windows→portproxy)
-export JOBHUNTER_FILL_WORKER_CALLBACK_HOST=127.0.0.1
+# Optional: Windows callback host if not loopback (usually 127.0.0.1 on native Windows)
+export JOBHUNTER_FILL_WORKER_CALLBACK_HOST=100.105.181.12
 ```
 
 On Mac:
 
 ```bash
 export JOBHUNTER_FILL_WORKER_TOKEN='shared-secret-with-mac'
-# Bind 0.0.0.0 if Windows must reach Mac over LAN; default 127.0.0.1 for local-only tests
+# Bind 0.0.0.0 if Windows must reach Mac over Tailscale/LAN; default 127.0.0.1 for local-only tests
 export JOBHUNTER_FILL_WORKER_HOST=0.0.0.0
-./scripts/run_fill_worker.sh
+./scripts/run_fill_worker_supervised.sh
+# Or LaunchAgent: scripts/com.jobhunter.fill-worker.plist
 # Health: curl -sS http://127.0.0.1:8791/health
+# From Windows: curl -sS http://100.88.62.64:8791/health
 ```
 
-Mac firewall: allow inbound **8791** from Windows LAN IP only (or Tailscale IP if
-using tailnet routing for fill dispatch).
+Mac firewall: allow inbound **8791** from Windows Tailscale IP (`100.105.181.12`) — prefer Tailscale over LAN for fill dispatch.
 
 **Interim:** if fill worker is not running, disable Start/Fast fill from remote
 LAN until Mac worker is up — owner UI will error on dispatch.
@@ -1051,19 +1151,15 @@ the public internet — use Tailscale.
    yoges@10.0.0.110` then `http://127.0.0.1:8787` on Mac. Requires VPN to home
    or direct LAN reachability to `10.0.0.110`.
 
-### Step-by-step: Windows WSL + portproxy + Tailscale
+### Step-by-step: Windows native + Tailscale
 
 **On Windows laptop (server):**
 
 1. Install [Tailscale for Windows](https://tailscale.com/download/windows); sign in.
-2. WSL Ubuntu: clone/pull `job-hunter`, set password files (above), start dashboard:
-   `~/job-hunter/scripts/run_dashboard_wsl.sh`
-3. Elevated PowerShell: `scripts\windows_portproxy_dashboard.ps1` (LAN + tailnet
-   reach Windows `:8787` → WSL).
+2. Runtime is `C:\Users\yoges\job-hunter` + `.venv-win` + `JobHunterNativeStart`. Set password files (above).
+3. Do **not** start WSL systemd or enable `JobHunterWSLWatchdog`. (Rollback: units + portproxy + watchdog — see Production run.)
 4. **Firewall:** allow inbound TCP **8787** on **Private** profile and/or
-   Tailscale adapter — **not** exposed to the public internet. The portproxy script
-   adds a generic rule; tighten in Windows Defender Firewall if needed so only
-   Tailscale + private LAN can connect.
+   Tailscale adapter — **not** exposed to the public internet.
 5. Note Windows tailnet IP: `tailscale ip -4` → e.g. `100.x.y.z`.
 
 **Option A — Tailscale Serve (HTTPS, best for Android):**
@@ -1187,12 +1283,13 @@ export/backup (never delete it until exports are verified).
 .venv/bin/python3 scripts/jobs_db.py status
 
 # Force modes (default JOBS_STORE=auto)
-export JOBS_STORE=sqlite   # always use DB
-export JOBS_STORE=json     # force legacy JSON
-export JOBS_STORE=auto     # use DB only if populated (default)
+export JOBS_STORE=sqlite   # always use DB — **prod Windows default**
+export JOBS_STORE=json     # force legacy JSON — **tests / offline only**
+export JOBS_STORE=auto     # use DB only if populated (default for ad-hoc scripts)
 
-# Optional: rewrite jobs.json after every DB write (usually leave off)
-export JOBS_JSON_EXPORT=1
+# Optional: rewrite jobs.json after every DB write — LEAVE OFF in prod HOT
+# (dual-write thrash). Prefer: jobs_db.py export for intentional backups.
+# export JOBS_JSON_EXPORT=1
 
 # On-demand backup export
 .venv/bin/python3 scripts/jobs_db.py export

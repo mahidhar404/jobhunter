@@ -105,18 +105,10 @@ def _pgrep_cmdlines(pattern: str) -> list[tuple[int, str]]:
     return found
 
 
-def _win_cmdlines_matching(pattern: str) -> list[tuple[int, str]]:
-    try:
-        out = subprocess.check_output(
-            ["wmic", "process", "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
-        return []
+def _parse_wmic_cmdlines(text: str, pattern: str) -> list[tuple[int, str]]:
     found: list[tuple[int, str]] = []
     current_cmd = ""
-    for raw in out.splitlines():
+    for raw in text.splitlines():
         line = raw.strip()
         if line.startswith("CommandLine="):
             current_cmd = line.split("=", 1)[1]
@@ -126,6 +118,55 @@ def _win_cmdlines_matching(pattern: str) -> list[tuple[int, str]]:
                 found.append((int(pid_s), current_cmd))
             current_cmd = ""
     return found
+
+
+def _parse_cim_cmdlines(text: str, pattern: str) -> list[tuple[int, str]]:
+    found: list[tuple[int, str]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        sep = "\t" if "\t" in line else ("|" if "|" in line else "")
+        if not sep:
+            continue
+        pid_s, cmd = line.split(sep, 1)
+        if pid_s.isdigit() and pattern in cmd:
+            found.append((int(pid_s), cmd))
+    return found
+
+
+def _win_cim_cmdlines(pattern: str) -> list[tuple[int, str]]:
+    # [char]9 = tab. Single-quoted '{0}`t{1}' is literal backtick-t on Windows.
+    ps = (
+        "Get-CimInstance Win32_Process | "
+        "ForEach-Object { if ($_.CommandLine) { '{0}{1}{2}' -f $_.ProcessId, [char]9, $_.CommandLine } }"
+    )
+    try:
+        out = subprocess.check_output(
+            ["powershell.exe", "-NoProfile", "-Command", ps],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+        )
+    except (
+        subprocess.CalledProcessError,
+        FileNotFoundError,
+        OSError,
+        subprocess.TimeoutExpired,
+    ):
+        return []
+    return _parse_cim_cmdlines(out, pattern)
+
+
+def _win_cmdlines_matching(pattern: str) -> list[tuple[int, str]]:
+    try:
+        out = subprocess.check_output(
+            ["wmic", "process", "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+        return _win_cim_cmdlines(pattern)
+    found = _parse_wmic_cmdlines(out, pattern)
+    return found or _win_cim_cmdlines(pattern)
 
 
 def port_in_use(port: int, host: str = "127.0.0.1") -> bool:

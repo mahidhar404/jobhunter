@@ -41,6 +41,7 @@ sys.path.insert(0, str(DASHBOARD_DIR))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "fastfill"))
 from jobhunter.platform.lock import LOCK_EX, LOCK_SH, LOCK_UN, flock  # noqa: E402
+from jobhunter.platform.paths import python_bin as _python_bin  # noqa: E402
 from partyrock_config import (  # noqa: E402
     load_partyrock_urls,
     partyrock_mode_label,
@@ -103,10 +104,22 @@ from discovery_normalize import (  # noqa: E402
 )
 import poll_discovery_pause as _poll_discovery_pause  # noqa: E402
 import poll_orchestrator as _poll_orchestrator  # noqa: E402
+from http_enrich import try_enqueue_job_action as _try_enqueue_job_action  # noqa: E402
+from http_health import (  # noqa: E402
+    handle_get_build as _http_get_build,
+    handle_get_health as _http_get_health,
+    handle_head_probe as _http_head_probe,
+)
+from http_jobs import (  # noqa: E402
+    handle_get_jobs as _http_get_jobs,
+    handle_head_jobs as _http_head_jobs,
+)
 from jobs_list import (  # noqa: E402
+    DEFAULT_PAGE_SIZE as _JOBS_LIST_DEFAULT_PAGE_SIZE,
     cached_jobs_list_response as _cached_jobs_list_response_impl,
     invalidate_jobs_list_cache as _invalidate_jobs_list_cache_impl,
     jobs_list_response as _jobs_list_response_impl,
+    parse_jobs_list_query as _parse_jobs_list_query,
     slim_job_for_list as _slim_job_for_list_impl,
 )
 from jd_search import search_jobs_jd_tokens as _search_jobs_jd_tokens_impl  # noqa: E402
@@ -313,7 +326,7 @@ def _resolve_bin(env_var: str, name: str, default: str) -> str:
 
 
 TECTONIC_BIN = _resolve_bin("JOBHUNTER_TECTONIC_BIN", "tectonic", "/opt/homebrew/bin/tectonic")
-PYTHON_BIN = str(ROOT / ".venv" / "bin" / "python3")
+PYTHON_BIN = str(_python_bin())
 SKYVERN_PYTHON = ROOT / "skyvern_runtime" / "venv" / "bin" / "python"
 FASTFILL_SCRIPT = ROOT / "scripts" / "fastfill" / "fast_fill.py"
 HYBRID_FILL_SCRIPT = ROOT / "skyvern_runtime" / "scripts" / "hybrid_fill.py"
@@ -7391,7 +7404,13 @@ def _remember_runtime_job(job: dict) -> None:
     }
 
 
-def jobs_list_response(data: dict, *, fill_hold: bool | None = None) -> dict:
+def jobs_list_response(
+    data: dict,
+    *,
+    fill_hold: bool | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> dict:
     # UI-008: multi-job busy gate needs hold signal without gateway round-trip.
     hold = _fill_hold_browser_active() if fill_hold is None else bool(fill_hold)
     return _jobs_list_response_impl(
@@ -7399,6 +7418,8 @@ def jobs_list_response(data: dict, *, fill_hold: bool | None = None) -> dict:
         fill_hold=hold,
         remember_runtime=_remember_runtime_job,
         slim=slim_job_for_list,
+        limit=limit,
+        offset=offset,
     )
 
 
@@ -7410,12 +7431,18 @@ def _invalidate_jobs_list_cache() -> None:
         _jobs_snapshot["revision"] = None
 
 
-def _cached_jobs_list_response() -> tuple[bytes, str]:
+def _cached_jobs_list_response(
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+    since_rev: int | None = None,
+) -> tuple[bytes, str]:
     """Build or reuse the slim /api/jobs body. Never takes ``_lock``.
 
     Delegates to ``jobs_list`` helpers; holds only ``_jobs_list_cache_lock``
     around cache get/set so JD backfill threads that hold ``_lock`` cannot
-    block first paint.
+    block first paint. Paged callers pass ``limit``/``offset``; unpaged
+    full dumps are not retained when they exceed the in-memory cap.
     """
     get_revision = None
     if _jl_use_jobs_db():
@@ -7424,10 +7451,15 @@ def _cached_jobs_list_response() -> tuple[bytes, str]:
         jobs_file=jobs_cache_stamp_path(),
         read_jobs=read_jobs,
         fill_hold_active=_fill_hold_browser_active,
-        build_response=lambda data, hold: jobs_list_response(data, fill_hold=hold),
+        build_response=lambda data, hold: jobs_list_response(
+            data, fill_hold=hold, limit=limit, offset=offset
+        ),
         cache=_jobs_list_cache,
         lock=_jobs_list_cache_lock,
         get_revision=get_revision,
+        limit=limit,
+        offset=offset,
+        since_rev=since_rev,
     )
 
 
@@ -13595,18 +13627,16 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in parsed.path.split("/") if p]
         # Match GET /api/jobs so probes do not 404 while the list endpoint works.
         if parts == ["api", "jobs"]:
-            hdrs = getattr(self, "headers", None)
-            if hdrs is not None and not _origin_allowed(hdrs.get("Origin"), hdrs.get("Host")):
-                self._send_json({"error": "origin not allowed"}, 403)
-                return
-            if self._reject_if_unauthenticated():
-                return
-            body, etag = _cached_jobs_list_response()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("ETag", etag)
-            self.end_headers()
+            _http_head_jobs(
+                self,
+                parsed,
+                origin_allowed=_origin_allowed,
+                parse_query=_parse_jobs_list_query,
+                cached_response=_cached_jobs_list_response,
+            )
+            return
+        if parts == ["api", "build"] or parts == ["api", "health"]:
+            _http_head_probe(self, parts, dashboard_build_info)
             return
         if not parts:
             path, ctype = STATIC_DIR / "index.html", "text/html"
@@ -14094,18 +14124,15 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         if parts == ["api", "jobs"]:
-            if self._reject_if_unauthenticated():
-                return
-            # Do not take `_lock` — backfills hold it for minutes while
-            # scanning jd_full; list must stay instant from stamps/cache.
-            body, etag = _cached_jobs_list_response()
-            # Omit JD bodies from the list poll — full cleaned text is
-            # GET /api/jobs/<id>/description on expand.
-            headers = {"ETag": etag}
-            if self.headers.get("If-None-Match") == etag:
-                self._send_json(status=304, headers=headers, body_bytes=b"")
-            else:
-                self._send_json(headers=headers, body_bytes=body)
+            # Stamp-only paged list — never opens resumes/<id>/jd_full.txt.
+            # If-None-Match / ETag + paging live in http_jobs.handle_get_jobs.
+            # Do not take `_lock`; omit JD bodies (GET …/description on expand).
+            _http_get_jobs(
+                self,
+                parsed,
+                parse_query=_parse_jobs_list_query,
+                cached_response=_cached_jobs_list_response,
+            )
             return
         if parts == ["api", "jobs", "search"]:
             if self._reject_if_unauthenticated():
@@ -14148,17 +14175,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(runtime_status())
             return
         if parts == ["api", "build"]:
-            self._send_json(dashboard_build_info())
+            _http_get_build(self, dashboard_build_info)
             return
         if parts == ["api", "health"]:
-            from jobhunter import roles as _jh_roles
-            from jobhunter.health import health_payload
-
-            try:
-                _jh_roles.write_heartbeat("web")
-            except Exception:
-                pass
-            self._send_json(health_payload(role="web"))
+            _http_get_health(self)
             return
         if parts == ["api", "discover"]:
             if self._reject_if_unauthenticated():
@@ -14965,10 +14985,8 @@ class Handler(BaseHTTPRequestHandler):
         host / Workday-iCIMS / CAPTCHA stay as-is. Default write=True (user
         clicked); pass ``{"write": false}`` for dry-run.
         """
-        from jobhunter.runtime import try_dispatch
-
         payload = payload or {}
-        if try_dispatch(self, "resolve-apply", job_id, payload):
+        if _try_enqueue_job_action(self, "resolve-apply", job_id, payload):
             return
         write = True if "write" not in payload else bool(payload.get("write"))
         try:
@@ -14993,10 +15011,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_fetch_jd(self, job_id, payload=None):
         """Fetch full JD from apply URL (API/HTML extract; never submit, never CAPTCHA)."""
-        from jobhunter.runtime import try_dispatch
-
         payload = payload or {}
-        if try_dispatch(self, "fetch-jd", job_id, payload):
+        if _try_enqueue_job_action(self, "fetch-jd", job_id, payload):
             return
         force = bool(payload.get("force"))
         try:
@@ -15079,10 +15095,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_enrich(self, job_id, payload=None):
         """Resolve ATS apply URL if needed, then fetch JD if incomplete."""
-        from jobhunter.runtime import try_dispatch
-
         payload = payload or {}
-        if try_dispatch(self, "enrich", job_id, payload):
+        if _try_enqueue_job_action(self, "enrich", job_id, payload):
             return
         force_jd = bool(payload.get("force"))
         write = True if "write" not in payload else bool(payload.get("write"))
@@ -17402,10 +17416,12 @@ def _prewarm_jobs_list_cache() -> None:
             print(f"warn: jd_incomplete stamp failed: {e}")
         try:
             t0 = time.perf_counter()
-            body, _etag = _cached_jobs_list_response()
+            body, _etag = _cached_jobs_list_response(
+                limit=_JOBS_LIST_DEFAULT_PAGE_SIZE, offset=0
+            )
             print(
                 f"jobs list prewarm: {len(body)} bytes in "
-                f"{time.perf_counter() - t0:.2f}s"
+                f"{time.perf_counter() - t0:.2f}s (page 0)"
             )
         except Exception as e:
             print(f"warn: jobs list prewarm failed: {e}")

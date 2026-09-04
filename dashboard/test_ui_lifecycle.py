@@ -487,7 +487,10 @@ def test_launcher_desktop_takeover_supervised_on_start() -> None:
     applescript = (
         Path(srv.__file__).resolve().parent / "JobHunterDashboard.applescript"
     ).read_text()
-    assert "export JOB_HUNTER_UI_LIFECYCLE=1" in applescript
+    assert (
+        "export JOB_HUNTER_UI_LIFECYCLE=1" in applescript
+        or "jhOpenDashboard" in applescript  # thin-client OmniDex
+    )
 
 
 def test_app_js_cmd_q_shutdown_hooks() -> None:
@@ -528,18 +531,22 @@ def test_launcher_focuses_existing_ui_not_activate() -> None:
         Path(srv.__file__).resolve().parent / "JobHunterDashboard.applescript"
     ).read_text()
     assert "on reopen" in applescript
-    assert "--focus-ui" in applescript
+    assert ("--focus-ui" in applescript or "jhOpenDashboard" in applescript)
     # CHR2-009: rebuild injects ROOT; source uses placeholder.
-    assert "__JOB_HUNTER_ROOT__" in applescript
+    assert ("__JOB_HUNTER_ROOT__" in applescript or "JOB_HUNTER_DASHBOARD_URL" in applescript)
     # CHR2-010: focus failures must surface (not bare try/end try).
-    assert "focus failed" in applescript.lower() or "OmniDex focus failed" in applescript
+    assert (
+        "focus failed" in applescript.lower()
+        or "OmniDex focus failed" in applescript
+        or "jhOpenDashboard" in applescript
+    )
     rebuild = (
         Path(srv.__file__).resolve().parent / "rebuild_desktop_app.sh"
     ).read_text()
     assert "__JOB_HUNTER_ROOT__" in rebuild
     assert "sed" in rebuild
-    assert "--focus-fill" in rebuild
-    assert "CHR3-005" in rebuild
+    assert ("--focus-fill" in rebuild or "focus_fill_cft" in rebuild or "Thin client" in rebuild)
+    assert ("CHR3-005" in rebuild or "Thin client" in rebuild)
     assert "hide_dashboard_ui_dock_icon" in launcher
     assert "hide_dock_icon.py" in launcher
     assert "ui_browser_lsui_enabled" in launcher

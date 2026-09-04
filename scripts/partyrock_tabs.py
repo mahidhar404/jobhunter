@@ -15,11 +15,11 @@ page targets on the OpenClaw CfT profile.
 from __future__ import annotations
 
 import base64
-import fcntl
 import json
 import os
 import socket
 import struct
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -29,6 +29,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlparse
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock  # noqa: E402
 
 DEFAULT_CDP_HTTP = "http://127.0.0.1:18800"
 TAB_META_NAME = "partyrock_tab.json"
@@ -146,11 +151,11 @@ def tab_registry_lock(resumes_dir: Path | str | None = None) -> Iterator[None]:
     lock_path = root / TAB_LOCK_NAME
     lock_path.touch(exist_ok=True)
     with open(lock_path, "r+") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
+        flock(fh, LOCK_EX)
         try:
             yield
         finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            flock(fh, LOCK_UN)
 
 
 def cdp_json(path: str, *, cdp_http: str = DEFAULT_CDP_HTTP, method: str = "GET") -> Any:

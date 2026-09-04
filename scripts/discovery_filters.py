@@ -2103,3 +2103,22 @@ def auto_delete_reason(
     if requires_us_citizen_or_greencard(title=title, description=description):
         return "citizenship_or_greencard"
     return None
+
+
+def not_relevant_prune_reason(
+    title: str | None = None,
+    description: str | None = None,
+) -> str | None:
+    """Return ``not_relevant`` when title/JD fail listing relevance.
+
+    Kept out of ``auto_delete_reason`` so ingest keep/drop helpers stay about
+    seniority / region / clearance / YOE / citizenship. Poll and dashboard
+    prune sweeps call this when ``not_relevant`` is enabled.
+    """
+    try:
+        from listing_relevance import is_relevant_listing
+    except Exception:
+        return None
+    if is_relevant_listing(title, description or ""):
+        return None
+    return "not_relevant"

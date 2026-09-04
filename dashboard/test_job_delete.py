@@ -68,7 +68,9 @@ class FakeDeleteHandler:
 
     def run(self) -> dict:
         handler = self.srv.Handler.__new__(self.srv.Handler)
-        handler.headers = self.headers
+        handler.headers = {**self.headers, "Host": "127.0.0.1:8787"}
+        handler.client_address = ("127.0.0.1", 9)
+        handler.request_version = "HTTP/1.1"
         handler.path = self.path
         handler.wfile = self.wfile
         handler.response_code = None

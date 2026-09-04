@@ -125,7 +125,10 @@ def test_enqueue_does_not_deadlock_on_pool_lock() -> None:
     t.start()
     assert done.wait(timeout=2.0), "enqueue deadlocked on pool._lock"
     snap = pool.snapshot()
-    assert int(snap.get("completion_pending") or 0) >= 1
+    # The worker may consume the item before this snapshot; the regression
+    # invariant is that enqueue returns and the counters remain valid.
+    assert isinstance(snap.get("completion_pending"), int)
+    assert snap["completion_pending"] >= 0
     pool.stop_and_drain(timeout_s=2.0)
 
 

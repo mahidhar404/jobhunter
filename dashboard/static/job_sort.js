@@ -86,6 +86,18 @@
     return String((a && a.id) || "").localeCompare(String((b && b.id) || ""));
   }
 
+  /** Newest pull/seen first (`created_at` / discovered / first_seen); missing last. */
+  function compareByPulled(a, b) {
+    const at = jobPulledInstant(a).time;
+    const bt = jobPulledInstant(b).time;
+    if (at == null || bt == null) {
+      if (at !== bt) return at == null ? 1 : -1;
+    } else if (at !== bt) {
+      return bt - at;
+    }
+    return compareByPosted(a, b);
+  }
+
   /** Whole calendar days since the posted date (local), or null when unknown.
    *  Uses local Y-M-D for both sides so date-only stamps and evening local
    *  time don't report "1d" for a posting still dated today. */
@@ -113,25 +125,89 @@
     return /^\d{4}-\d{2}-\d{2}$/.test(String(raw == null ? "" : raw).trim());
   }
 
-  /** Absolute wall time: `2026-09-01 06:15` or date-only `2026-08-30`. */
+  /** Absolute wall time: `09/01/26 1:30 PM` or date-only `08/30/26`. */
   function formatAbsoluteTimestamp(raw) {
     const s = String(raw == null ? "" : raw).trim();
     if (!s) return "";
-    if (isDateOnlyStamp(s)) return s;
+    const pad = (n) => String(n).padStart(2, "0");
+    const mdY = (d) => {
+      const yy = String(d.getFullYear()).slice(-2);
+      return `${pad(d.getMonth() + 1)}/${pad(d.getDate())}/${yy}`;
+    };
+    if (isDateOnlyStamp(s)) {
+      const t = parsePostedInstant(s);
+      if (Number.isNaN(t)) return "";
+      return mdY(new Date(t));
+    }
     const t = parsePostedInstant(s);
     if (Number.isNaN(t)) return "";
     const d = new Date(t);
-    const pad = (n) => String(n).padStart(2, "0");
-    return (
-      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-      + ` ${pad(d.getHours())}:${pad(d.getMinutes())}`
-    );
+    let h = d.getHours();
+    const ampm = h >= 12 ? "PM" : "AM";
+    h = h % 12;
+    if (h === 0) h = 12;
+    return `${mdY(d)} ${h}:${pad(d.getMinutes())} ${ampm}`;
+  }
+
+  function englishUnit(n, singular) {
+    const v = Math.max(0, Number(n) || 0);
+    return v === 1 ? `1 ${singular}` : `${v} ${singular}s`;
   }
 
   /**
-   * Compact relative age. With time: `45m`, `5h12m`, `2d3h5m`.
-   * Date-only: calendar days only (`2d`) — never invent hours/minutes.
-   * Returns "" for zero/noise crumbs (`0d`, `0m`) so callers can omit the suffix.
+   * @deprecated Legacy English age (kept for tests only). UI list + dossier
+   * use compactRelativeAge — never wire this into user-visible paint paths.
+   */
+  function englishRelativeAge(fromMs, opts) {
+    if (fromMs == null || Number.isNaN(fromMs)) return "";
+    const o = opts || {};
+    const refMs = o.now == null ? Date.now() : o.now;
+    if (o.dateOnly) {
+      const posted = new Date(fromMs);
+      const ref = new Date(refMs);
+      const start = Date.UTC(posted.getFullYear(), posted.getMonth(), posted.getDate());
+      const end = Date.UTC(ref.getFullYear(), ref.getMonth(), ref.getDate());
+      const days = Math.max(0, Math.round((end - start) / 86400000));
+      const weeks = Math.floor(days / 7);
+      const remD = days % 7;
+      if (weeks > 0) {
+        return remD
+          ? `${englishUnit(weeks, "week")} ${englishUnit(remD, "day")}`
+          : englishUnit(weeks, "week");
+      }
+      return englishUnit(days, "day");
+    }
+    const secs = Math.max(0, Math.floor((refMs - fromMs) / 1000));
+    const weeks = Math.floor(secs / 604800);
+    let rem = secs % 604800;
+    const days = Math.floor(rem / 86400);
+    rem %= 86400;
+    const hours = Math.floor(rem / 3600);
+    rem %= 3600;
+    const mins = Math.floor(rem / 60);
+    const s = rem % 60;
+    const parts = [];
+    if (weeks) parts.push(englishUnit(weeks, "week"));
+    if (days) parts.push(englishUnit(days, "day"));
+    if (hours) parts.push(englishUnit(hours, "hour"));
+    if (mins) parts.push(englishUnit(mins, "minute"));
+    if (s || !parts.length) parts.push(englishUnit(s, "second"));
+    return parts.join(" ");
+  }
+
+  /** True when English age is a useless zero crumb (`0 seconds` / `0 days`). */
+  function isZeroEnglishAge(rel) {
+    return !rel || /^0 (second|day)s?$/.test(String(rel));
+  }
+
+  /**
+   * Spaced unit crumbs for all user-visible ages (sidebar + dossier):
+   * `41m`, `5h 12m`, `1d 10m`, `1w 2d 3h`. Weeks/days/hours/minutes only —
+   * never seconds (poll-rate granularity makes seconds misleading). Omit
+   * leading zero units; omit trailing zero minutes when a larger unit is
+   * present. Date-only: weeks+days (`2d`, `1w 2d`) — never invent h/m.
+   * Sub-minute (or clock-skew clamp) → `<1m`, never bare `0m`. Date-only
+   * same calendar day still returns `0d` (callers may suppress).
    */
   function compactRelativeAge(fromMs, opts) {
     if (fromMs == null || Number.isNaN(fromMs)) return "";
@@ -143,43 +219,64 @@
       const start = Date.UTC(posted.getFullYear(), posted.getMonth(), posted.getDate());
       const end = Date.UTC(ref.getFullYear(), ref.getMonth(), ref.getDate());
       const days = Math.max(0, Math.round((end - start) / 86400000));
-      return days > 0 ? days + "d" : "";
+      const weeks = Math.floor(days / 7);
+      const remD = days % 7;
+      if (weeks > 0) {
+        return remD ? `${weeks}w ${remD}d` : `${weeks}w`;
+      }
+      return days + "d";
     }
     const mins = Math.max(0, Math.floor((refMs - fromMs) / 60000));
-    if (mins < 60) return mins > 0 ? mins + "m" : "";
-    const hours = Math.floor(mins / 60);
-    const remM = mins % 60;
-    if (hours < 24) return remM ? `${hours}h${remM}m` : `${hours}h`;
-    const days = Math.floor(hours / 24);
-    const remH = hours % 24;
-    let out = days + "d";
-    if (remH) out += remH + "h";
-    if (remM) out += remM + "m";
-    return out;
+    if (mins === 0) return "<1m";
+    const weeks = Math.floor(mins / (7 * 24 * 60));
+    let rem = mins % (7 * 24 * 60);
+    const days = Math.floor(rem / (24 * 60));
+    rem %= 24 * 60;
+    const hours = Math.floor(rem / 60);
+    const remM = rem % 60;
+    const parts = [];
+    if (weeks) parts.push(weeks + "w");
+    if (days) parts.push(days + "d");
+    if (hours) parts.push(hours + "h");
+    if (remM || !parts.length) parts.push(remM + "m");
+    return parts.join(" ");
   }
 
-  /** First-seen / ingest instant: created_at, else discovered_at / first_seen. */
+  /** True when compact age is a useless zero crumb (`0m` / `0d`). */
+  function isZeroCompactAge(rel) {
+    return !rel || /^0[md]$/.test(String(rel));
+  }
+
+  /** @deprecated alias — prefer compactRelativeAge. */
+  function detailedRelativeAge(fromMs, opts) {
+    return compactRelativeAge(fromMs, opts);
+  }
+
+  /** First-seen / ingest instant: created_at, else discovered_at / first_seen.
+   *  Date-only stamps are rejected (no honest hour/minute) so sort + crumb agree. */
   function jobPulledInstant(job) {
     if (!job) return { time: null, iso: null };
     const raw = job.created_at || job.discovered_at || job.first_seen || "";
     const s = String(raw).trim();
-    if (!s) return { time: null, iso: null };
+    if (!s || isDateOnlyStamp(s)) return { time: null, iso: null };
     const t = Date.parse(s);
     if (Number.isNaN(t)) return { time: null, iso: null };
     return { time: t, iso: s };
   }
 
   /**
-   * Parts for dossier stamps: absolute + optional relative (no zero crumbs).
+   * Parts for dossier stamps: absolute + compact relative (no zero crumbs).
    * `{ abs, rel, relSuffix, tilde }` — empty abs when unknown.
+   * Example rel: `41m`, `1d 10m`, `5h 12m` (no "ago", no seconds).
    */
   function jobPulledDisplayParts(job, now) {
     const { time, iso } = jobPulledInstant(job);
-    if (time == null) return { abs: "", rel: "", relSuffix: " ago", tilde: "" };
+    if (time == null) return { abs: "", rel: "", relSuffix: "", tilde: "" };
     const abs = formatAbsoluteTimestamp(iso);
-    if (!abs) return { abs: "", rel: "", relSuffix: " ago", tilde: "" };
-    const rel = compactRelativeAge(time, { dateOnly: false, now });
-    return { abs, rel, relSuffix: " ago", tilde: "" };
+    if (!abs) return { abs: "", rel: "", relSuffix: "", tilde: "" };
+    const raw = compactRelativeAge(time, { dateOnly: false, now });
+    const rel = isZeroCompactAge(raw) ? "" : raw;
+    return { abs, rel, relSuffix: "", tilde: "" };
   }
 
   function jobPostedDisplayParts(job, now) {
@@ -190,22 +287,23 @@
     const dateOnly = isDateOnlyStamp(iso);
     const abs = formatAbsoluteTimestamp(iso);
     if (!abs) return { abs: "", rel: "", relSuffix: "", tilde: "" };
-    const rel = compactRelativeAge(time, { dateOnly, now });
+    const raw = compactRelativeAge(time, { dateOnly, now });
+    const rel = isZeroCompactAge(raw) ? "" : raw;
     const tilde = approx || isPostedApprox(job) ? "~" : "";
     return { abs, rel, relSuffix: "", tilde };
   }
 
-  /** `Pulled 2026-09-01 06:15 · 2h14m ago` (empty when unknown). */
+  /** `Pulled 2026-09-01 06:15 · 2h 14m` (empty when unknown). */
   function jobPulledDisplayLine(job, now) {
-    const { abs, rel, relSuffix } = jobPulledDisplayParts(job, now);
+    const { abs, rel } = jobPulledDisplayParts(job, now);
     if (!abs) return "";
-    return rel ? `Pulled ${abs} · ${rel}${relSuffix}` : `Pulled ${abs}`;
+    return rel ? `Pulled ${abs} · ${rel}` : `Pulled ${abs}`;
   }
 
   /**
-   * `Posted 2026-08-30 14:02 · 2d3h5m` or date-only `Posted 2026-08-30 · 2d`.
-   * Approximate source dates get a leading `~` on the absolute day/time.
-   * Same-day date-only omits relative (`0d` suppressed). Empty when unknown.
+   * `Posted 2026-08-30 14:02 · 2d 3h 5m` or date-only `Posted 2026-08-30 · 2d`.
+   * Approximate → leading `~` on absolute. Same-day date-only omits relative
+   * (`0d` suppressed). Empty when unknown.
    */
   function jobPostedDisplayLine(job, now) {
     const { abs, rel, tilde } = jobPostedDisplayParts(job, now);
@@ -229,6 +327,40 @@
     return { posted, pulled };
   }
 
+  /** Posted crumb for list trailing age (`2d`, `~2d`, timed `5h 12m` / `<1m`). */
+  function jobListPostedAgeLabel(job, now) {
+    const { time, iso, approx } = jobPostedDisplay(job);
+    if (time == null || !iso) return "";
+    const dateOnly = isDateOnlyStamp(iso);
+    const rel = compactRelativeAge(time, { dateOnly, now });
+    if (!rel) return "";
+    const tilde = approx || isPostedApprox(job) ? "~" : "";
+    return `${tilde}${rel}`;
+  }
+
+  /** Pull/seen crumb (`28m`, `<1m`); skips date-only pull stamps. */
+  function jobListPulledAgeLabel(job, now) {
+    const pulled = jobPulledInstant(job);
+    if (pulled.time == null || !pulled.iso || isDateOnlyStamp(pulled.iso)) return "";
+    return compactRelativeAge(pulled.time, { dateOnly: false, now }) || "";
+  }
+
+  /**
+   * Sidebar trailing age — PRODUCT LOCK (do not regress):
+   * Always prefer timed pull/seen (`created_at` / discovered / first_seen) over
+   * posted. Date-only posted alone yields `0d` for "today" — wrong UX whenever
+   * a pull clock exists. `opts.sortKey` is ignored for the crumb (list may
+   * still sort by Posted; crumb stays pull). Falls back to posted only when
+   * pull is missing/date-only. Approx posted → leading `~`. No "ago" / no
+   * seconds. Undated → empty. Never bare `0m`.
+   */
+  function jobListTrailingAgeLabel(job, now, opts) {
+    void opts; // sortKey deliberately unused — crumb locked to pull-first
+    const pulled = jobListPulledAgeLabel(job, now);
+    if (pulled) return pulled;
+    return jobListPostedAgeLabel(job, now);
+  }
+
   const api = {
     parsePostedInstant,
     jobPostedDisplay,
@@ -237,17 +369,26 @@
     datePostedSortKey,
     jobRecencyTime,
     compareByPosted,
+    compareByPulled,
     postedAgeDays,
     postedAgeLabel,
     isDateOnlyStamp,
     formatAbsoluteTimestamp,
+    englishUnit,
+    englishRelativeAge,
+    isZeroEnglishAge,
     compactRelativeAge,
+    isZeroCompactAge,
+    detailedRelativeAge,
     jobPulledInstant,
     jobPulledDisplayParts,
     jobPostedDisplayParts,
     jobPulledDisplayLine,
     jobPostedDisplayLine,
     jobListDateLines,
+    jobListPostedAgeLabel,
+    jobListPulledAgeLabel,
+    jobListTrailingAgeLabel,
   };
   if (typeof module === "object" && module.exports) module.exports = api;
   else Object.assign(root, api);

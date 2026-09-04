@@ -30,7 +30,8 @@ def _connect(path: Path) -> sqlite3.Connection:
 
 def init_db(path: Path | None = None) -> None:
     db = path or DEFAULT_DB_PATH
-    with _connect(db) as conn:
+    conn = _connect(db)
+    try:
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS http_cache (
@@ -46,9 +47,19 @@ def init_db(path: Path | None = None) -> None:
                 accessed_at REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_http_cache_accessed ON http_cache(accessed_at);
+            CREATE TABLE IF NOT EXISTS detail_404 (
+                url TEXT PRIMARY KEY NOT NULL,
+                hits INTEGER NOT NULL DEFAULT 0,
+                first_at REAL NOT NULL,
+                last_at REAL NOT NULL,
+                cooldown_until REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_detail_404_cooldown ON detail_404(cooldown_until);
             """
         )
         conn.commit()
+    finally:
+        conn.close()
 
 
 @contextmanager
@@ -196,3 +207,86 @@ def clear_pending(url: str, *, path: Path | None = None) -> None:
             "UPDATE http_cache SET pending_fingerprint = NULL WHERE url = ?",
             (key,),
         )
+
+
+# Detail-URL 404/400 circuit breaker (dead ATS posting probes).
+DETAIL_404_THRESHOLD = 2
+DETAIL_400_THRESHOLD = 1  # bad id / REF / SEO slug — deterministic
+DETAIL_404_COOLDOWN_S = 7 * 86400
+
+
+def should_skip_detail_404(url: str, *, path: Path | None = None, now: float | None = None) -> bool:
+    """True when ``url`` is in an active detail-404 cooldown."""
+    key = normalize_url(url)
+    if not key:
+        return False
+    ts = time.time() if now is None else float(now)
+    with _db(path) as conn:
+        row = conn.execute(
+            "SELECT cooldown_until FROM detail_404 WHERE url = ?", (key,),
+        ).fetchone()
+    if row is None:
+        return False
+    return float(row["cooldown_until"] or 0) > ts
+
+
+def record_detail_404(
+    url: str,
+    *,
+    path: Path | None = None,
+    now: float | None = None,
+    threshold: int = DETAIL_404_THRESHOLD,
+    cooldown_s: int = DETAIL_404_COOLDOWN_S,
+    status: int | None = None,
+) -> dict[str, Any]:
+    """Record a detail miss; open cooldown after ``threshold`` hits.
+
+    Status 400 (bad posting id / REF / SEO slug) is deterministic — open the
+    circuit on the first hit unless ``threshold`` is overridden.
+    """
+    key = normalize_url(url)
+    ts = time.time() if now is None else float(now)
+    if not key:
+        return {"hits": 0, "cooldown_until": 0.0, "skipped": False}
+    if status == 400 and threshold == DETAIL_404_THRESHOLD:
+        threshold = DETAIL_400_THRESHOLD
+    with _db(path) as conn:
+        row = conn.execute("SELECT * FROM detail_404 WHERE url = ?", (key,)).fetchone()
+        if row is None:
+            hits = 1
+            first_at = ts
+            cooldown_until = ts + cooldown_s if hits >= threshold else 0.0
+            conn.execute(
+                """
+                INSERT INTO detail_404 (url, hits, first_at, last_at, cooldown_until)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (key, hits, first_at, ts, cooldown_until),
+            )
+        else:
+            hits = int(row["hits"] or 0) + 1
+            first_at = float(row["first_at"] or ts)
+            prev_cd = float(row["cooldown_until"] or 0)
+            if prev_cd > ts:
+                cooldown_until = prev_cd
+            elif hits >= threshold:
+                cooldown_until = ts + cooldown_s
+            else:
+                cooldown_until = 0.0
+            conn.execute(
+                """
+                UPDATE detail_404 SET hits=?, last_at=?, cooldown_until=? WHERE url=?
+                """,
+                (hits, ts, cooldown_until, key),
+            )
+    return {
+        "hits": hits,
+        "cooldown_until": cooldown_until,
+        "skipped": cooldown_until > ts,
+    }
+
+
+def clear_detail_404(url: str, *, path: Path | None = None) -> None:
+    key = normalize_url(url)
+    with _db(path) as conn:
+        conn.execute("DELETE FROM detail_404 WHERE url = ?", (key,))

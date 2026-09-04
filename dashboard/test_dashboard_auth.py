@@ -80,8 +80,10 @@ class FakeAuthHandler:
             "_request_is_guest",
             "_reject_if_unauthenticated",
             "_reject_if_guest",
+            "_reject_if_not_owner",
             "_set_session_cookie",
             "_clear_session_cookie",
+            "_emit_clear_session_cookie",
             "_flush_session_cookie_header",
             "_request_is_https",
             "_login_wants_html_redirect",
@@ -90,14 +92,18 @@ class FakeAuthHandler:
             "_handle_session_info",
         ):
             setattr(self, name, getattr(srv.Handler, name).__get__(self, FakeAuthHandler))
+        self._call_order: list[str] = []
 
     def send_response(self, code, message=None):
         self._status = code
+        self._call_order.append(f"send_response:{code}")
 
     def send_header(self, keyword, value):
         self._resp_headers.append((keyword, value))
+        self._call_order.append(f"send_header:{keyword}")
 
     def end_headers(self):
+        self._call_order.append("end_headers")
         pass
 
     def header_map(self) -> dict[str, str]:
@@ -181,6 +187,39 @@ def test_origin_allows_configured_bind_host():
         clear=False,
     ):
         assert srv._origin_allowed("https://custom.example:8443")
+
+
+def test_origin_allows_rfc1918_lan_on_bound_port():
+    """Windows LAN http://10.0.0.110:8787 must pass CSRF so browser login works."""
+    srv = _load_server()
+    srv._remember_bound_port(8787)
+    assert srv._origin_allowed("http://10.0.0.110:8787")
+    assert srv._origin_allowed("http://192.168.1.20:8787")
+    assert srv._origin_allowed("http://172.16.0.2:8787")
+    assert not srv._origin_allowed("http://10.0.0.110:80")
+    assert not srv._origin_allowed("http://8.8.8.8:8787")
+
+
+def test_origin_allows_matching_request_host():
+    srv = _load_server()
+    srv._remember_bound_port(8787)
+    assert srv._origin_allowed("http://omnidex.local:8787", "omnidex.local:8787")
+    assert not srv._origin_allowed("http://evil.test:8787", "10.0.0.110:8787")
+
+
+def test_password_role_strips_submitted_whitespace():
+    srv = _load_server()
+    with mock.patch.dict(
+        os.environ,
+        {
+            "JOBHUNTER_DASHBOARD_PASSWORD": "1718",
+            "JOBHUNTER_DASHBOARD_GUEST_PASSWORD": "guestaccess@555",
+        },
+        clear=False,
+    ):
+        auth = srv._dashboard_auth_mod
+        assert auth.password_role(srv.ROOT, "guestaccess@555\n") == "guest"
+        assert auth.password_role(srv.ROOT, "  1718  ") == "owner"
 
 
 def test_open_bind_refused_without_password():
@@ -415,6 +454,40 @@ def test_guest_mutating_post_forbidden():
         assert body.get("error") == "forbidden"
 
 
+def test_guest_write_routes_forbidden_via_not_owner():
+    """Regression: guest must 403 on owner write helpers (poll start, settings, etc.)."""
+    srv = _load_server()
+    with mock.patch.dict(
+        os.environ,
+        {
+            "JOBHUNTER_DASHBOARD_PASSWORD": "gate",
+            "JOBHUNTER_DASHBOARD_GUEST_PASSWORD": "guest-gate",
+        },
+        clear=False,
+    ):
+        token = srv._issue_session_token("guest")
+        for path in (
+            "/api/continuous_poll/start",
+            "/api/discover",
+            "/api/jobs/dummy-id/status",
+        ):
+            h = FakeAuthHandler(
+                srv,
+                "POST",
+                path,
+                headers={
+                    "Cookie": f"jh_session={token}",
+                    "Host": "100.64.1.2:8787",
+                },
+                client_address=("100.64.1.9", 40000),
+            )
+            assert h._reject_if_not_owner(action=f"write {path}") is True
+            assert h._status == 403
+            body = h.json_body()
+            assert body.get("error") == "forbidden"
+            assert body.get("role") == "guest"
+
+
 def test_owner_not_rejected_as_guest():
     srv = _load_server()
     with mock.patch.dict(os.environ, {"JOBHUNTER_DASHBOARD_PASSWORD": "gate"}, clear=False):
@@ -523,10 +596,35 @@ def test_session_idle_timeout_rejects_expired_token():
         set_cookie = h.header_map().get("set-cookie", "")
         assert "jh_session=" in set_cookie
         assert "Max-Age=0" in set_cookie
+        # Critical: status line before Set-Cookie (portproxy/Serve protocol).
+        assert h._call_order[0].startswith("send_response:")
+        cookie_idxs = [i for i, c in enumerate(h._call_order) if c == "send_header:Set-Cookie"]
+        assert cookie_idxs and cookie_idxs[0] > 0
+
+
+def test_unauth_401_queues_clear_cookie_after_status():
+    """Remote 401 must not emit Set-Cookie before HTTP status (Serve 502 root cause)."""
+    srv = _load_server()
+    with mock.patch.dict(os.environ, {"JOBHUNTER_DASHBOARD_PASSWORD": "gate"}, clear=False):
+        h = FakeAuthHandler(
+            srv,
+            "GET",
+            "/api/status",
+            headers={"Host": "100.105.181.12:8787"},
+            client_address=("100.105.181.9", 40000),
+        )
+        assert h._reject_if_unauthenticated() is True
+        assert h._status == 401
+        assert h._call_order[0] == "send_response:401"
+        assert "send_header:Set-Cookie" in h._call_order
+        assert h._call_order.index("send_response:401") < h._call_order.index(
+            "send_header:Set-Cookie"
+        )
+        assert h.json_body().get("error") == "authentication required"
 
 
 def test_session_activity_extends_idle_window():
-    """Authenticated cookie hit schedules a fresh sliding Set-Cookie."""
+    """Authenticated polls mint a refreshed idle cookie (sliding 30m window)."""
     srv = _load_server()
     with mock.patch.dict(os.environ, {"JOBHUNTER_DASHBOARD_PASSWORD": "gate"}, clear=False):
         token = srv._issue_session_token("guest")
@@ -642,6 +740,9 @@ if __name__ == "__main__":
     test_guest_password_from_file()
     test_origin_allows_tailscale_cgnat()
     test_origin_allows_configured_bind_host()
+    test_origin_allows_rfc1918_lan_on_bound_port()
+    test_origin_allows_matching_request_host()
+    test_password_role_strips_submitted_whitespace()
     test_open_bind_refused_without_password()
     test_open_bind_ok_with_password()
     test_api_requires_auth_when_password_set()
@@ -654,6 +755,7 @@ if __name__ == "__main__":
     test_session_cookie_authenticates()
     test_guest_session_cookie_role()
     test_guest_mutating_post_forbidden()
+    test_guest_write_routes_forbidden_via_not_owner()
     test_owner_not_rejected_as_guest()
     test_bearer_password_authenticates_machine_clients()
     test_bearer_guest_password_is_guest_role()

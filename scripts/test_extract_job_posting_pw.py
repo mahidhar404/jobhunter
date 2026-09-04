@@ -20,23 +20,38 @@ def test_playwright_tier_after_thin_http() -> None:
     )
     with patch.object(ejp, "fetch_html", return_value=thin):
         with patch.object(ejp, "KNOWN_ATS_TRIERS", []):
-            with patch(
-                "pw_fetch_html.fetch_html_playwright", return_value=rich
-            ) as pw:
-                result = ejp.extract(
-                    "https://careers.example.com/jobs/ml-1",
-                    allow_playwright=True,
-                )
+            with patch("scrapling_fetch.scrapling_available", return_value=False):
+                with patch(
+                    "pw_fetch_html.fetch_html_playwright", return_value=rich
+                ) as pw:
+                    result = ejp.extract(
+                        "https://careers.example.com/jobs/ml-1",
+                        allow_playwright=True,
+                    )
     assert result is not None
     assert result.get("description")
     assert len(result["description"]) >= ejp.MIN_DESCRIPTION_CHARS
     pw.assert_called_once()
 
 
-def test_unreachable_skips_playwright() -> None:
-    with patch("pw_fetch_html.fetch_html_playwright") as pw:
-        result = ejp.extract("https://company.myworkdayjobs.com/en-US/job/1")
-    assert result is None
+def test_workday_uses_cxs_api_not_playwright() -> None:
+    sample = {
+        "jobPostingInfo": {
+            "title": "Applied Researcher I",
+            "jobDescription": "<p>" + ("Build trustworthy AI systems. " * 40) + "</p>",
+            "location": "New York, NY",
+        },
+        "hiringOrganization": {"name": "Capital One"},
+    }
+    url = (
+        "https://capitalone.wd12.myworkdayjobs.com/Capital_One/job/"
+        "New-York-NY/Applied-Researcher-I--AI-Foundations--VLM-_R999796-1"
+    )
+    with patch.object(ejp, "fetch_json", return_value=sample):
+        with patch("pw_fetch_html.fetch_html_playwright") as pw:
+            result = ejp.extract(url, allow_playwright=True)
+    assert result is not None
+    assert "trustworthy AI systems" in (result.get("description") or "")
     pw.assert_not_called()
 
 
@@ -153,8 +168,9 @@ def test_lever_skips_playwright_on_apply_url_after_api_and_html_miss() -> None:
         ejp, "KNOWN_ATS_TRIERS", [ejp.try_lever]
     ):
         with patch.object(ejp, "fetch_html", return_value=None):
-            with patch("pw_fetch_html.fetch_html_playwright", side_effect=fake_pw):
-                result = ejp.extract(apply, allow_playwright=True)
+            with patch("scrapling_fetch.scrapling_available", return_value=False):
+                with patch("pw_fetch_html.fetch_html_playwright", side_effect=fake_pw):
+                    result = ejp.extract(apply, allow_playwright=True)
     assert result is None
     assert apply not in called
     assert posting in called
@@ -262,9 +278,54 @@ def test_jazzhr_prefers_longer_html_over_short_ldjson() -> None:
     assert len(desc) > 400
 
 
+IBEGIN_SPA_GARBAGE = (
+    ": {{job.dateApplyBy}}x{{(4 newIndex) + 1}} "
+    "{{4 (newIndex + 1) > savedJobsList.length ? savedJobsList.length "
+    ": 4 * (newIndex + 1)}} {{savedJobsList.length}}"
+)
+
+
+def test_extract_rejects_ibegin_spa_template_shell() -> None:
+    """HTTP scrape of the iBegin Angular shell is not a job description."""
+    html = f"""
+    <html><head><title>TCS iBegin</title></head><body>
+    <div id="job-description">{IBEGIN_SPA_GARBAGE}</div>
+    </body></html>
+    """
+    with patch.object(ejp, "fetch_html", return_value=html):
+        with patch.object(ejp, "KNOWN_ATS_TRIERS", []):
+            result = ejp.extract(
+                "https://ibegin.tcsapps.com/candidate/jobs/search",
+                allow_playwright=False,
+            )
+    desc = (result or {}).get("description") or ""
+    assert IBEGIN_SPA_GARBAGE not in desc
+    assert result is None or not desc.strip()
+
+
+def test_extract_keeps_normal_jd_paragraph() -> None:
+    body = (
+        "About the role. Design production LLM applications for US clients. "
+        "Requirements. Experience with Python, RAG pipelines, and evaluation. "
+        * 8
+    )
+    html = f"""
+    <html><head><title>Gen AI Developer</title></head><body>
+    <div id="job-description">{body}</div>
+    </body></html>
+    """
+    with patch.object(ejp, "fetch_html", return_value=html):
+        result = ejp.extract(
+            "https://acme.applytojob.com/apply/abc/Gen-AI-Developer",
+            allow_playwright=False,
+        )
+    assert result is not None
+    assert "RAG pipelines" in (result.get("description") or "")
+
+
 if __name__ == "__main__":
     test_playwright_tier_after_thin_http()
-    test_unreachable_skips_playwright()
+    test_workday_uses_cxs_api_not_playwright()
     test_jazzhr_html_job_description()
     test_jazzhr_prefers_longer_html_over_short_ldjson()
     test_posting_url_strips_ats_apply_suffixes()
@@ -274,4 +335,6 @@ if __name__ == "__main__":
     test_allow_playwright_false()
     test_aggregator_landing_destinations_parses_js_redirect()
     test_extract_unwraps_aggregator_to_ziprecruiter_http()
+    test_extract_rejects_ibegin_spa_template_shell()
+    test_extract_keeps_normal_jd_paragraph()
     print("ok")

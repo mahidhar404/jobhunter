@@ -18,14 +18,35 @@ class NeedsJdTests(unittest.TestCase):
         job = {"id": "stub-1", "source": "recovered", "job_description": ""}
         self.assertEqual(bf.skip_reason(job), "recovered-no-url")
 
-    def test_workday_skip(self):
+    def test_workday_fetches_via_cxs_api(self):
         job = {
             "id": "wd-1",
             "source": "linkedin",
             "job_description": "",
-            "apply_url": "https://acme.myworkdayjobs.com/en-US/job/1",
+            "apply_url": (
+                "https://capitalone.wd12.myworkdayjobs.com/Capital_One/job/"
+                "New-York-NY/Applied-Researcher-I--AI-Foundations--VLM-_R999796-1"
+            ),
         }
-        self.assertEqual(bf.skip_reason(job), "workday")
+        self.assertIsNone(bf.skip_reason(job))
+        sample = {
+            "jobPostingInfo": {
+                "title": "Applied Researcher I",
+                "jobDescription": "<p>" + ("Build trustworthy AI systems. " * 40) + "</p>",
+                "location": "New York, NY",
+            },
+            "hiringOrganization": {"name": "Capital One"},
+        }
+
+        def fake_json(url, *args, **kwargs):
+            self.assertIn("/wday/cxs/capitalone/Capital_One/job/", url)
+            self.assertIn("Applied-Researcher-I--AI-Foundations--VLM-_R999796-1", url)
+            return sample
+
+        with mock.patch("extract_job_posting.fetch_json", side_effect=fake_json):
+            text, method = bf.fetch_description_for_job(job)
+        self.assertEqual(method, "api")
+        self.assertIn("trustworthy AI systems", text)
 
     def test_icims_skip(self):
         job = {
@@ -35,13 +56,34 @@ class NeedsJdTests(unittest.TestCase):
         }
         self.assertEqual(bf.skip_reason(job), "icims")
 
-    def test_linkedin_easy_apply_skip(self):
+    def test_linkedin_only_allows_authenticated_fetch(self):
         job = {
             "id": "li-1",
             "job_description": "",
             "apply_url": "https://www.linkedin.com/jobs/view/123",
         }
-        self.assertEqual(bf.skip_reason(job), "linkedin")
+        self.assertIsNone(bf.skip_reason(job))
+
+    def test_workday_blocked_falls_back_to_linkedin(self):
+        li_url = "https://www.linkedin.com/jobs/view/4452248501"
+        job = {
+            "id": "wd-li-1",
+            "source": "linkedin",
+            "job_description": "",
+            "apply_url": "https://capitalone.wd12.myworkdayjobs.com/Capital_One/job/NY/Role_1",
+            "job_url": li_url,
+        }
+        long_jd = "Own dbt models and Looker explores for diagnostics. " * 12
+        with mock.patch.object(bf, "fetch_via_source_api", return_value=""):
+            with mock.patch.object(bf, "extract_posting", return_value=None):
+                with mock.patch.object(bf, "fetch_html", return_value="<html>blocked</html>"):
+                    with mock.patch(
+                        "linkedin_resolve_apply.fetch_linkedin_jd",
+                        return_value=(long_jd, "linkedin_http"),
+                    ):
+                        text, method = bf.fetch_description_for_job(job, retry_on_block=False)
+        self.assertEqual(method, "linkedin_http")
+        self.assertIn("dbt models", text)
 
     def test_linkedin_in_alts_does_not_skip_ats_apply(self):
         job = {
@@ -117,6 +159,21 @@ class NeedsJdTests(unittest.TestCase):
         new = old + "\n\nPosition Requirements\n" + ("SAS and R experience. " * 40)
         self.assertTrue(bf.is_upgrade(old, new))
         self.assertFalse(bf.is_upgrade(old, old))
+
+    def test_is_upgrade_rejects_ibegin_spa_template_garbage(self):
+        garbage = (
+            ": {{job.dateApplyBy}}x{{(4 newIndex) + 1}} "
+            "{{4 (newIndex + 1) > savedJobsList.length ? savedJobsList.length "
+            ": 4 * (newIndex + 1)}} {{savedJobsList.length}}"
+        )
+        self.assertGreaterEqual(len(garbage), bf.MIN_USEFUL_CHARS)
+        self.assertFalse(bf.is_upgrade("", garbage))
+        para = (
+            "About the role\nDesign production LLM applications.\n\n"
+            "Requirements\n"
+            + ("Experience with Python and RAG pipelines. " * 40)
+        )
+        self.assertTrue(bf.is_upgrade("", para))
 
     def test_workable_source_api_includes_requirements(self):
         job = {
@@ -285,6 +342,68 @@ class NeedsJdTests(unittest.TestCase):
         full = "Requires US citizenship and active TS/SCI clearance. " * 5
         self.assertIsNone(bf.maybe_prune_discovered_job(job, full))
         self.assertEqual(job["status"], "in_progress")
+
+
+class JdQualityStampTests(unittest.TestCase):
+    def test_stamp_template_uses_existing_fields(self):
+        job = {"id": "t1", "status": "discovered", "jd_incomplete": True}
+        bf.stamp_jd_quality(job, "template")
+        self.assertEqual(job["jd_fetch_status"], "template")
+        self.assertEqual(job["jd_fetch_reason"], "jd_fetch_template")
+        self.assertIn("template", job["jd_fetch_message"].lower())
+        self.assertTrue(job["jd_incomplete"])
+
+    def test_stamp_fetch_failed_uses_existing_fields(self):
+        job = {"id": "f1", "status": "discovered"}
+        bf.stamp_jd_quality(job, "fetch_failed")
+        self.assertEqual(job["jd_fetch_status"], "fetch_failed")
+        self.assertEqual(job["jd_fetch_reason"], "jd_fetch_failed")
+        self.assertTrue(job["jd_incomplete"])
+
+    def test_stamp_incomplete_clears_fetch_status(self):
+        job = {
+            "id": "i1",
+            "status": "discovered",
+            "jd_fetch_status": "fetch_failed",
+            "jd_fetch_reason": "jd_fetch_failed",
+        }
+        bf.stamp_jd_quality(job, "incomplete")
+        self.assertNotIn("jd_fetch_status", job)
+        self.assertTrue(job["jd_incomplete"])
+
+    def test_fetch_record_stamps_template(self):
+        job = {
+            "id": "tpl-1",
+            "source": "greenhouse",
+            "job_description": "",
+            "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
+        }
+        with mock.patch.object(
+            bf,
+            "fetch_description_for_job",
+            return_value=("", "skip:template"),
+        ):
+            out = bf.fetch_jd_for_job_record(job, force=True)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["reason"], "template")
+        self.assertEqual(out.get("stamp_quality"), "template")
+
+    def test_fetch_record_stamps_fetch_failed_on_empty(self):
+        job = {
+            "id": "nf-1",
+            "source": "ashby",
+            "job_description": "",
+            "apply_url": "https://jobs.ashbyhq.com/acme/abc",
+        }
+        with mock.patch.object(
+            bf,
+            "fetch_description_for_job",
+            return_value=("", "none"),
+        ):
+            out = bf.fetch_jd_for_job_record(job, force=True)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["reason"], "fetch_failed")
+        self.assertEqual(out.get("stamp_quality"), "fetch_failed")
 
 
 if __name__ == "__main__":

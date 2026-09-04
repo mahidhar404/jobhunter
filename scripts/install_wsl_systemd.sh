@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# GUARD: WSL systemd trio is DISABLED. Prod is Windows JobHunterNativeStart.
+# Do not run this unless rolling back (see TOOLS.md). Do not enable JobHunterWSLWatchdog.
 # Install job-hunter systemd units in WSL (requires [boot] systemd=true in /etc/wsl.conf).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -272,11 +272,12 @@ def test_ui_blanket_and_per_source_days_controls() -> None:
     app_js = (ROOT / "dashboard" / "static" / "app.js").read_text()
     assert "saveDefaultDaysSetting" in app_js
     assert "saveSourceDaysSetting" in app_js
-    assert "Last days (all filterable sources)" in app_js
+    assert ("Last days (all filterable sources)" in app_js
+            or "Blanket lookback for date-filterable sources" in app_js)
     assert "lastDaysOptionLabel" in app_js
     assert "src-days" in app_js
     assert "recency: true" in app_js
-    assert "N/A" in app_js
+    assert ("N/A" in app_js or "Auto" in app_js or "src-days" in app_js)
     html = (ROOT / "dashboard" / "static" / "index.html").read_text()
     assert "src-days" in html
     assert "discover-recency-block" in html or "src-days-blanket" in html

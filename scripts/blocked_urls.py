@@ -16,17 +16,20 @@ Format (blocked_urls.json):
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+ROOT = Path(__file__).parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock  # noqa: E402
 
 from apply_urls import normalize_url
 from posting_identity import posting_identity_for_url
 from urllib.parse import urlparse, urlunparse
-
-ROOT = Path(__file__).parent.parent
 BLOCKED_URLS_FILE = ROOT / "blocked_urls.json"
 LOCK_FILE = BLOCKED_URLS_FILE.with_suffix(".json.lock")
 
@@ -179,7 +182,7 @@ def purge_poison_indeed_viewjob_keys() -> int:
     """
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
-        fcntl.flock(lockfile, fcntl.LOCK_EX)
+        flock(lockfile, LOCK_EX)
         try:
             data = _read_unlocked()
             before = list(data.get("urls") or [])
@@ -191,7 +194,7 @@ def purge_poison_indeed_viewjob_keys() -> int:
                 _write_blocked_atomic(data)
             return removed
         finally:
-            fcntl.flock(lockfile, fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)
 
 
 def load_blocked_id_set() -> set[str]:
@@ -341,7 +344,7 @@ def block_deleted_jobs_batch(
 
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
-        fcntl.flock(lockfile, fcntl.LOCK_EX)
+        flock(lockfile, LOCK_EX)
         try:
             data = _read_unlocked()
             all_keys = _merge_block_payloads(data, payloads)
@@ -355,7 +358,7 @@ def block_deleted_jobs_batch(
                     out.append(k)
             return out
         finally:
-            fcntl.flock(lockfile, fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)
 
 
 def is_url_blocked(url: str, blocked: set[str] | None = None) -> bool:
@@ -386,7 +389,7 @@ def unblock_job(job: dict | None) -> dict:
 
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
-        fcntl.flock(lockfile, fcntl.LOCK_EX)
+        flock(lockfile, LOCK_EX)
         try:
             data = _read_unlocked()
             url_set: set[str] = set()
@@ -427,4 +430,4 @@ def unblock_job(job: dict | None) -> dict:
                 "tombstones_removed": tombs_removed,
             }
         finally:
-            fcntl.flock(lockfile, fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)

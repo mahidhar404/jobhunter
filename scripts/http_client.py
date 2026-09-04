@@ -13,6 +13,11 @@ from urllib.request import Request, urlopen
 
 from http_cache import body_hash, get_entry, normalize_url, update_validators
 from http_decode import ACCEPT_ENCODING, decode_http_body
+from poll_backoff import (
+    http_should_retry,
+    is_permanent_http_status,
+    sleep_http_backoff,
+)
 
 USER_AGENT = "Mozilla/5.0 (compatible; job-hunter-agent/1.0)"
 WWR_ETAG_DISABLE_AFTER = 3
@@ -122,6 +127,7 @@ def fetch_conditional(
     source_id: str | None = None,
     unit_id: str | None = None,
     force_body: bool = False,
+    headers_extra: dict | None = None,
 ) -> FetchResult:
     """Listing-only conditional GET. Returns body bytes (None on 304)."""
     t0 = time.monotonic()
@@ -136,15 +142,21 @@ def fetch_conditional(
         "Accept": "application/json, application/xml, text/xml, */*",
         "Accept-Encoding": ACCEPT_ENCODING,
     }
+    if headers_extra:
+        headers.update(headers_extra)
     validator_type = "none"
     validator_sent = False
-    if not force_body and not entry.get("disable_etag"):
-        if entry.get("etag"):
-            headers["If-None-Match"] = entry["etag"]
+    # SQLite stores disable_etag as 0/1; treat any truthy value as disabled.
+    etag_disabled = bool(entry.get("disable_etag"))
+    if not force_body and not etag_disabled:
+        etag = (entry.get("etag") or "").strip()
+        last_mod = (entry.get("last_modified") or "").strip()
+        if etag:
+            headers["If-None-Match"] = etag
             validator_type = "etag"
             validator_sent = True
-        elif entry.get("last_modified"):
-            headers["If-Modified-Since"] = entry["last_modified"]
+        elif last_mod:
+            headers["If-Modified-Since"] = last_mod
             validator_type = "last_modified"
             validator_sent = True
         elif entry.get("body_hash"):
@@ -156,44 +168,56 @@ def fetch_conditional(
     enc = None
     resp_etag = None
     resp_lm = None
-    try:
-        with urlopen(req, timeout=25) as resp:
-            status = resp.status
-            enc = resp.headers.get("Content-Encoding")
-            resp_etag = resp.headers.get("ETag")
-            resp_lm = resp.headers.get("Last-Modified")
-            if status == 304:
+    last_http_error: HTTPError | None = None
+    for attempt in range(5):
+        try:
+            with urlopen(req, timeout=25) as resp:
+                status = resp.status
+                enc = resp.headers.get("Content-Encoding")
+                resp_etag = resp.headers.get("ETag")
+                resp_lm = resp.headers.get("Last-Modified")
+                if status == 304:
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    _log_request(
+                        url, host, bucket_key, url_class, platform, source_id, unit_id,
+                        status=304, bytes_wire=0, bytes_plain=0, was_304=True,
+                        validator_sent=validator_sent, validator_type=validator_type,
+                        duration_ms=duration_ms, content_encoding=enc,
+                    )
+                    return FetchResult(
+                        status=304, body=None, was_304=True,
+                        bytes_wire=0, bytes_plain=0,
+                        duration_ms=duration_ms,
+                        validator_sent=validator_sent,
+                        validator_type=validator_type,
+                    )
+                raw = resp.read()
+                last_http_error = None
+                break
+        except HTTPError as exc:
+            if exc.code == 304:
                 duration_ms = int((time.monotonic() - t0) * 1000)
                 _log_request(
                     url, host, bucket_key, url_class, platform, source_id, unit_id,
                     status=304, bytes_wire=0, bytes_plain=0, was_304=True,
                     validator_sent=validator_sent, validator_type=validator_type,
-                    duration_ms=duration_ms, content_encoding=enc,
+                    duration_ms=duration_ms,
                 )
                 return FetchResult(
-                    status=304, body=None, was_304=True,
-                    bytes_wire=0, bytes_plain=0,
-                    duration_ms=duration_ms,
-                    validator_sent=validator_sent,
-                    validator_type=validator_type,
+                    status=304, body=None, was_304=True, duration_ms=duration_ms,
+                    validator_sent=validator_sent, validator_type=validator_type,
                 )
-            raw = resp.read()
-    except HTTPError as exc:
-        if exc.code == 304:
-            duration_ms = int((time.monotonic() - t0) * 1000)
-            _log_request(
-                url, host, bucket_key, url_class, platform, source_id, unit_id,
-                status=304, bytes_wire=0, bytes_plain=0, was_304=True,
-                validator_sent=validator_sent, validator_type=validator_type,
-                duration_ms=duration_ms,
-            )
-            return FetchResult(
-                status=304, body=None, was_304=True, duration_ms=duration_ms,
-                validator_sent=validator_sent, validator_type=validator_type,
-            )
-        raise
-    except URLError:
-        raise
+            if is_permanent_http_status(exc.code):
+                raise
+            if http_should_retry(exc.code, attempt):
+                sleep_http_backoff(exc.headers, attempt, url=url)
+                last_http_error = exc
+                continue
+            raise
+        except URLError:
+            raise
+    if last_http_error is not None:
+        raise last_http_error
 
     wire = len(raw)
     plain = _decompress(raw, enc)
@@ -201,6 +225,8 @@ def fetch_conditional(
     bh = body_hash(plain)
     prev_bh = entry.get("body_hash")
     bh_changed = bool(prev_bh and prev_bh != bh)
+    resp_etag = (resp_etag or "").strip() or None
+    resp_lm = (resp_lm or "").strip() or None
     etag_changed = bool(entry.get("etag") and resp_etag and entry.get("etag") != resp_etag)
     useless = int(entry.get("etag_useless_streak") or 0)
     disable_etag = bool(entry.get("disable_etag"))
@@ -245,22 +271,44 @@ def fetch_listing_json(
     url_class: str = "listing_peek",
     platform: str | None = None,
     unit_id: str | None = None,
+    headers: dict | None = None,
 ) -> dict | list | None:
     """Use conditional GET when enabled; else plain fetch_json from scrape_ats."""
     if listing_conditional_enabled():
         try:
             result = fetch_conditional(
                 url, url_class=url_class, platform=platform, unit_id=unit_id,
+                headers_extra=headers,
             )
             if result.was_304:
                 return {"__not_modified__": True}
             if result.body is None:
                 return None
             return json.loads(result.body)
-        except Exception:
-            pass
+        except Exception as exc:
+            # Do not silently discard validators: log and fall through to body GET.
+            try:
+                from poll_log import emit_metrics, redact_url
+                from urllib.parse import urlparse
+
+                parsed = urlparse(url)
+                emit_metrics({
+                    "type": "request",
+                    "url_redacted": redact_url(url),
+                    "host": parsed.hostname or "",
+                    "url_class": url_class,
+                    "platform": platform,
+                    "unit_id": unit_id,
+                    "status": 0,
+                    "was_304": False,
+                    "validator_sent": False,
+                    "error_type": "conditional_fallback",
+                    "error_detail": str(exc)[:200],
+                })
+            except Exception:
+                pass
     from scrape_ats import fetch_json
-    return fetch_json(url)
+    return fetch_json(url, url_class=url_class, enable_404_circuit=False, headers=headers)
 
 
 def _log_request(

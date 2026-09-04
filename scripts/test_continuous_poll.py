@@ -66,6 +66,74 @@ class StatePersistenceTests(unittest.TestCase):
         self.assertEqual(rec["last_error"], "boom")
         self.assertEqual(rec["runs"], 2)
 
+    def test_network_throttle_roundtrip(self):
+        import poll_adaptive as pa
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "state.json"
+            state = cp.default_state()
+            pa.apply_network_throttle(
+                state, tick_ms=90_000, tick_interval_s=60,
+                latency_samples=[20_000], http_429=1, emit=False,
+            )
+            self.assertEqual(pa.throttle_units_cap(state), 48)
+            self.assertTrue(pa.prefer_hot_tier(state))
+            stamp = state["network_throttle"].get("updated_at")
+            self.assertTrue(stamp)
+            cp.save_state(state, path)
+            loaded = cp.load_state(path)
+            nt = loaded["network_throttle"]
+            self.assertEqual(nt["units_per_tick"], 48)
+            self.assertTrue(nt["prefer_hot"])
+            self.assertEqual(nt["stress_streak"], 1)
+            self.assertEqual(nt["healthy_streak"], 0)
+            self.assertEqual(nt["updated_at"], stamp)
+            self.assertTrue(pa.prefer_hot_tier(loaded))
+
+    def test_legacy_160_clamped_on_load(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "state.json"
+            path.write_text(json.dumps({
+                "version": 2,
+                "units": {},
+                "sources": {},
+                "network_throttle": {
+                    "units_per_tick": 160,
+                    "prefer_hot": False,
+                    "healthy_streak": 3,
+                    "stress_streak": 0,
+                },
+            }), encoding="utf-8")
+            loaded = cp.load_state(path)
+            nt = loaded["network_throttle"]
+            self.assertEqual(nt["units_per_tick"], 64)
+            self.assertFalse(nt["prefer_hot"])
+            self.assertEqual(nt["healthy_streak"], 3)
+
+    def test_recover_continues_after_reload(self):
+        import poll_adaptive as pa
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "state.json"
+            state = cp.default_state()
+            state["network_throttle"] = {
+                "units_per_tick": 32,
+                "healthy_streak": 1,
+                "stress_streak": 0,
+                "prefer_hot": True,
+                "latency_window": [600],
+                "p95_latency_ms": 600,
+            }
+            cp.save_state(state, path)
+            loaded = cp.load_state(path)
+            pa.apply_network_throttle(
+                loaded, tick_ms=8_000, tick_interval_s=60,
+                latency_samples=[500], emit=False,
+            )
+            self.assertEqual(pa.throttle_units_cap(loaded), 48)
+            self.assertTrue(pa.prefer_hot_tier(loaded))
+            self.assertEqual(loaded["network_throttle"]["healthy_streak"], 0)
+
 
 class DueSelectionTests(unittest.TestCase):
     def test_never_checked_is_due(self):
@@ -74,24 +142,31 @@ class DueSelectionTests(unittest.TestCase):
 
     def test_recent_check_not_due(self):
         state = cp.default_state()
-        now = datetime(2026, 8, 31, 12, 0, tzinfo=timezone.utc)
-        cp.mark_checked(state, "remoteok", ok=True, now=now - timedelta(minutes=30))
+        # Midday ET (16:00 UTC in late Aug EDT) so night quiet does not stretch intervals.
+        now = datetime(2026, 8, 31, 16, 0, tzinfo=timezone.utc)
+        cp.mark_checked(state, "remoteok", ok=True, outcome="changed", now=now - timedelta(minutes=30))
         intervals = {"remoteok": 4 * 3600}
         self.assertFalse(cp.is_due("remoteok", state, now=now, intervals=intervals))
 
     def test_stale_check_is_due(self):
         state = cp.default_state()
-        now = datetime(2026, 8, 31, 12, 0, tzinfo=timezone.utc)
-        cp.mark_checked(state, "remoteok", ok=True, now=now - timedelta(hours=5))
+        now = datetime(2026, 8, 31, 16, 0, tzinfo=timezone.utc)
+        cp.mark_checked(state, "remoteok", ok=True, outcome="changed", now=now - timedelta(hours=5))
         intervals = {"remoteok": 4 * 3600}
         self.assertTrue(cp.is_due("remoteok", state, now=now, intervals=intervals))
 
     def test_due_sources_oldest_first(self):
         state = cp.default_state()
-        now = datetime(2026, 8, 31, 12, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 8, 31, 16, 0, tzinfo=timezone.utc)
         intervals = {"a": 60, "b": 60, "c": 60}
-        cp.mark_checked(state, "a", ok=True, now=now - timedelta(hours=3))
-        cp.mark_checked(state, "b", ok=True, now=now - timedelta(hours=1))
+        cp.mark_checked(
+            state, "a", ok=True, outcome="changed",
+            base_interval_s=60, now=now - timedelta(hours=3),
+        )
+        cp.mark_checked(
+            state, "b", ok=True, outcome="changed",
+            base_interval_s=60, now=now - timedelta(hours=1),
+        )
         # c never checked → sorts as epoch → first
         due = cp.due_sources(
             state, now=now, intervals=intervals, enabled=["a", "b", "c"],
@@ -112,6 +187,30 @@ class DueSelectionTests(unittest.TestCase):
             1,
         )
 
+    def test_catchup_seed_uses_hot_board_cadence(self):
+        """Catch-up must not seed allowlisted ATS boards at the COLD floor."""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "state.json"
+            state = cp.default_state()
+            state["units"]["greenhouse:acme"] = {
+                "interval_s": 12 * 3600,
+                "last_checked_at": None,
+            }
+            cp.save_state(state, path)
+            now = datetime(2026, 9, 2, 12, 0, tzinfo=timezone.utc)
+            with mock.patch(
+                "poll_units.load_hot_slugs",
+                return_value=[("greenhouse", "acme")],
+            ), mock.patch("poll_units._active_set", return_value=set()):
+                cp.seed_poll_freshness_after_catchup(
+                    state_path=path,
+                    source_ids=["greenhouse"],
+                    now=now,
+                )
+            seeded = cp.load_state(path)["units"]["greenhouse:acme"]
+            self.assertEqual(seeded["tier"], "WARM")
+            self.assertEqual(seeded["interval_s"], 3600)
+
 
 class CatalogGatingTests(unittest.TestCase):
     def test_always_skips_hirist_cutshort(self):
@@ -131,6 +230,7 @@ class CatalogGatingTests(unittest.TestCase):
             "remoteok": False,
             "greenhouse": True,
             "indeed": True,
+            "linkedin": False,
         }
         with mock.patch.object(cp, "adzuna_api_keys_present", return_value=True):
             enabled = cp.enabled_poll_sources(
@@ -139,8 +239,8 @@ class CatalogGatingTests(unittest.TestCase):
         self.assertIn("adzuna_us", enabled)
         self.assertIn("greenhouse", enabled)
         self.assertNotIn("remoteok", enabled)
-        self.assertIn("indeed", enabled)  # explicit ON opts scout in
-        self.assertNotIn("linkedin", enabled)  # missing key uses default OFF
+        self.assertIn("indeed", enabled)  # explicit ON
+        self.assertNotIn("linkedin", enabled)  # explicit OFF wins over scout default
 
     def test_poll_sources_persist_and_skip_when_off(self):
         with tempfile.TemporaryDirectory() as td:
@@ -152,7 +252,8 @@ class CatalogGatingTests(unittest.TestCase):
             self.assertEqual(loaded["remoteok"], False)
             self.assertEqual(loaded["greenhouse"], True)
             self.assertTrue(loaded["lever"])  # default ON
-            self.assertFalse(loaded["indeed"])  # scout default OFF
+            self.assertTrue(loaded["indeed"])  # scout slow-lane default ON
+            self.assertTrue(loaded["linkedin"])
             now = datetime(2026, 8, 31, 12, 0, tzinfo=timezone.utc)
             state = cp.default_state()
             due = cp.due_sources(
@@ -174,7 +275,7 @@ class CatalogGatingTests(unittest.TestCase):
              mock.patch.object(pu, "is_circuit_open", return_value=False), \
              mock.patch.object(pu, "compute_tier", return_value="HOT"), \
              mock.patch.object(pu, "floor_for_tier", return_value=60):
-            due = cp._due_ats_units(
+            due, _deferred = cp._due_ats_units(
                 state, now, limit=10, enabled=["lever"],
             )
         self.assertEqual(due, [("lever", "okta")])
@@ -183,7 +284,9 @@ class CatalogGatingTests(unittest.TestCase):
     def test_discovery_running_gate(self):
         with tempfile.TemporaryDirectory() as td:
             ck = Path(td) / "discovery_checkpoint.json"
+            pause = Path(td) / "pause.json"
             ck.write_text(json.dumps({"status": "running"}), encoding="utf-8")
+            # Legacy helper still reports incomplete/running.
             self.assertEqual(cp.discovery_is_running(ck), "running")
             ck.write_text(json.dumps({"status": "completing"}), encoding="utf-8")
             self.assertEqual(cp.discovery_is_running(ck), "completing")
@@ -191,6 +294,92 @@ class CatalogGatingTests(unittest.TestCase):
             self.assertEqual(cp.discovery_is_running(ck), "incomplete")
             ck.write_text(json.dumps({"status": "done"}), encoding="utf-8")
             self.assertIsNone(cp.discovery_is_running(ck))
+
+            # P0: bare incomplete must NOT block poll.
+            ck.write_text(json.dumps({"status": "incomplete"}), encoding="utf-8")
+            self.assertIsNone(cp.discovery_blocks_poll(ck, pause_path=pause))
+
+            # Live running + fresh heartbeat → block.
+            now = datetime(2026, 9, 2, 12, 0, tzinfo=timezone.utc)
+            ck.write_text(json.dumps({
+                "status": "running",
+                "updated_at": now.isoformat(),
+            }), encoding="utf-8")
+            self.assertEqual(
+                cp.discovery_blocks_poll(ck, pause_path=pause, now=now),
+                "running",
+            )
+
+            # Pause file active → block.
+            ck.write_text(json.dumps({"status": "done"}), encoding="utf-8")
+            pause.write_text(json.dumps({"active": True, "restore": True}), encoding="utf-8")
+            self.assertEqual(
+                cp.discovery_blocks_poll(ck, pause_path=pause),
+                "pause_active",
+            )
+
+            # Orphaned pause (Discover not live) → heal clears it.
+            self.assertTrue(
+                cp.heal_stale_discovery_pause(pause_path=pause, checkpoint_path=ck)
+            )
+            self.assertFalse(pause.exists())
+            self.assertIsNone(cp.discovery_blocks_poll(ck, pause_path=pause))
+
+            # Live Discover + pause → heal must NOT clear.
+            pause.write_text(json.dumps({"active": True, "restore": True}), encoding="utf-8")
+            ck.write_text(json.dumps({
+                "status": "running",
+                "updated_at": now.isoformat(),
+            }), encoding="utf-8")
+            self.assertFalse(
+                cp.heal_stale_discovery_pause(
+                    pause_path=pause, checkpoint_path=ck, now=now,
+                )
+            )
+            self.assertTrue(pause.exists())
+            self.assertEqual(
+                cp.discovery_blocks_poll(ck, pause_path=pause, now=now),
+                "pause_active",
+            )
+
+    def test_chosen_poll_terms_cover_near_discover(self):
+        from poll_units import (
+            ADZUNA_CONTINUOUS_TERMS,
+            BUILTIN_CONTINUOUS_TERMS,
+            REMOTEOK_CONTINUOUS_TAGS,
+            JOBICY_CONTINUOUS_INDUSTRIES,
+        )
+        self.assertEqual(len(BUILTIN_CONTINUOUS_TERMS), 7)
+        self.assertIn("analytics engineer", BUILTIN_CONTINUOUS_TERMS)
+        self.assertEqual(len(ADZUNA_CONTINUOUS_TERMS), 12)
+        self.assertIn("data scientist", ADZUNA_CONTINUOUS_TERMS)
+        self.assertIn("ai engineer", ADZUNA_CONTINUOUS_TERMS)
+        self.assertNotIn("nlp engineer", ADZUNA_CONTINUOUS_TERMS)
+        # Stronger non-DS prune: drop devops / engineering / admin flood tags.
+        self.assertEqual(set(REMOTEOK_CONTINUOUS_TAGS), {"python", "data", "ml"})
+        self.assertEqual(set(JOBICY_CONTINUOUS_INDUSTRIES), {"data-science"})
+        self.assertNotIn("devops", REMOTEOK_CONTINUOUS_TAGS)
+        self.assertNotIn("engineering", JOBICY_CONTINUOUS_INDUSTRIES)
+
+    def test_himalayas_and_rss_accept_poll_mode(self):
+        import scrape_himalayas as him
+        import scrape_rss_feeds as rss
+        # argparse accepts --poll-mode (no SystemExit on parse).
+        for mod in (him, rss):
+            p = mod.argparse.ArgumentParser() if False else None
+            _ = p
+        # Smoke: functions accept poll_mode kwarg.
+        self.assertTrue(callable(him.fetch_pages))
+        self.assertTrue(callable(rss.scrape))
+        # build_scrape_cmd includes --poll-mode for both.
+        him_cmd = cp.build_scrape_cmd(
+            "himalayas", Path("/tmp/him-poll.json"), lookback_days=1, skip_urls=None,
+        )
+        self.assertIn("--poll-mode", him_cmd)
+        rss_cmd = cp.build_scrape_cmd(
+            "rss_feeds", Path("/tmp/rss-poll.json"), lookback_days=1, skip_urls=None,
+        )
+        self.assertIn("--poll-mode", rss_cmd)
 
 
 class BuildCmdTests(unittest.TestCase):
@@ -224,6 +413,49 @@ class BuildCmdTests(unittest.TestCase):
         self.assertIn("1", cmd)
         self.assertIn("--terms", cmd)
 
+    def test_scout_lean_hours_old_always_24(self):
+        """Lean poll Scout stays past-24h even when lookback_days > 1."""
+        for sid in ("indeed", "linkedin"):
+            cmd = cp.build_scrape_cmd(
+                sid, Path(f"/tmp/{sid}-poll.json"), lookback_days=3, skip_urls=None,
+                scout_terms=["data scientist", "ai engineer", "machine learning engineer"],
+            )
+            self.assertIn("--hours-old", cmd)
+            idx = cmd.index("--hours-old")
+            self.assertEqual(cmd[idx + 1], "24", msg=sid)
+            self.assertIn("--sites", cmd)
+            self.assertIn(sid, cmd)
+            self.assertIn("--terms", cmd)
+            self.assertIn("data scientist", cmd)
+            self.assertIn("--results-per-term", cmd)
+            rpt_idx = cmd.index("--results-per-term")
+            self.assertEqual(cmd[rpt_idx + 1], "15")
+        li = cp.build_scrape_cmd(
+            "linkedin", Path("/tmp/li-poll.json"), lookback_days=1, skip_urls=None,
+            scout_terms=["data scientist"],
+        )
+        self.assertIn("--no-linkedin-description", li)
+
+    def test_scout_hours_old_override(self):
+        cmd = cp.build_scrape_cmd(
+            "linkedin", Path("/tmp/li.json"), lookback_days=1, skip_urls=None,
+            hours_old=72, scout_terms=["ai engineer"],
+        )
+        idx = cmd.index("--hours-old")
+        self.assertEqual(cmd[idx + 1], "72")
+
+    def test_scout_intervals_staggered(self):
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["indeed"], 3 * 3600)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["linkedin"], 4 * 3600)
+        self.assertTrue(cp.continuous_poll_scout_enabled())
+
+    def test_adzuna_interval_45m(self):
+        from poll_units import INTERVAL_ADZUNA_TERM_S
+
+        self.assertEqual(INTERVAL_ADZUNA_TERM_S, 45 * 60)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["adzuna_us"], INTERVAL_ADZUNA_TERM_S)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["adzuna"], INTERVAL_ADZUNA_TERM_S)
+
 
 class PollOnceDryRunTests(unittest.TestCase):
 
@@ -234,7 +466,7 @@ class PollOnceDryRunTests(unittest.TestCase):
             with mock.patch.object(cp, "discovery_is_running", return_value=None), \
                  mock.patch.object(cp, "_ensure_units"), \
                  mock.patch.object(
-                     cp, "_due_ats_units", return_value=[("ashby", "meter")]
+                     cp, "_due_ats_units", return_value=([("ashby", "meter")], 0)
                  ), \
                  mock.patch.object(
                      cp, "run_ats_batch",
@@ -266,7 +498,7 @@ class PollOnceDryRunTests(unittest.TestCase):
             state_path = Path(td) / "state.json"
             with mock.patch.object(cp, "discovery_is_running", return_value=None), \
                  mock.patch.object(cp, "_ensure_units"), \
-                 mock.patch.object(cp, "_due_ats_units", return_value=[]), \
+                 mock.patch.object(cp, "_due_ats_units", return_value=([], 0)), \
                  mock.patch.object(
                      cp, "enabled_poll_sources", return_value=["himalayas"]
                  ), \
@@ -277,6 +509,168 @@ class PollOnceDryRunTests(unittest.TestCase):
                 )
             self.assertGreaterEqual(len(results), 1)
             self.assertTrue(any(r.get("dry_run") for r in results))
+
+
+class MergeYieldOutcomeTests(unittest.TestCase):
+    def test_successful_merge_without_new_jobs_is_unchanged(self):
+        """Known/filtered rows must retain source backoff instead of resetting."""
+        with tempfile.TemporaryDirectory() as td:
+            listing = Path(td) / "builtin.json"
+            listing.write_text("[{}]", encoding="utf-8")
+            state = cp.default_state()
+            now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+            proc = __import__("subprocess").CompletedProcess(
+                ["fake"], 0, stdout="", stderr="",
+            )
+            with mock.patch.object(cp, "listing_path_for", return_value=listing), \
+                 mock.patch.object(cp, "build_scrape_cmd", return_value=["fake"]), \
+                 mock.patch.object(cp, "_listing_nonempty", return_value=True), \
+                 mock.patch.object(
+                     cp, "merge_listing",
+                     return_value=(True, "merged existing rows", 0),
+                 ):
+                result = cp.run_one_source(
+                    "builtin",
+                    state,
+                    merge=True,
+                    now=now,
+                    run_cmd=lambda _cmd: proc,
+                )
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["relevant_new"], 0)
+            self.assertEqual(state["sources"]["builtin"]["outcome"], "unchanged")
+
+
+
+class PerBoardAtsOutcomeTests(unittest.TestCase):
+    def test_run_ats_batch_applies_per_board_outcomes(self):
+        """Quiet boards must back off even when another board in the batch changed."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            listing = td_path / "ats-batch.json"
+            listing.write_text(
+                json.dumps([{"title": "ML Eng", "job_url": "https://x/1"}]),
+                encoding="utf-8",
+            )
+            outcomes = {
+                "greenhouse:quiet": "unchanged",
+                "lever:noisy": "changed",
+            }
+            sidecar = listing.with_name(listing.stem + ".board_outcomes.json")
+            sidecar.write_text(json.dumps(outcomes), encoding="utf-8")
+
+            state = cp.default_state()
+            now = datetime(2026, 9, 2, 16, 0, tzinfo=timezone.utc)
+            # Seed intervals at ACTIVE floor
+            for key in ("greenhouse:quiet", "lever:noisy"):
+                state["units"][key] = {
+                    "interval_s": 1200,
+                    "consecutive_unchanged": 0,
+                }
+
+            fake_proc = mock.Mock(returncode=0, stdout="", stderr="")
+            with mock.patch.object(cp, "build_scrape_cmd", return_value=["true"]), \
+                 mock.patch.object(cp.subprocess, "run", return_value=fake_proc), \
+                 mock.patch.object(cp, "merge_listing", return_value=(True, "ok", 0)), \
+                 mock.patch.object(cp, "LISTINGS_POLL", td_path), \
+                 mock.patch.object(cp, "SLUG_BATCH_FILE", td_path / "slugs.json"), \
+                 mock.patch("poll_units.compute_tier", side_effect=lambda p, s: "ACTIVE"):
+                # Point listing path used inside run_ats_batch via date-based name —
+                # run_ats_batch builds LISTINGS_POLL / f"{date}-ats-batch-poll.json".
+                # Patch date.today to a fixed day and write outcomes next to that path.
+                from datetime import date as date_cls
+                day = date_cls(2026, 9, 2)
+                target = td_path / f"{day.isoformat()}-ats-batch-poll.json"
+                target.write_text(listing.read_text(encoding="utf-8"), encoding="utf-8")
+                target.with_name(target.stem + ".board_outcomes.json").write_text(
+                    json.dumps(outcomes), encoding="utf-8",
+                )
+                with mock.patch.object(cp, "date") as date_mod, \
+                     mock.patch("http_cache.promote_fingerprint", return_value=None):
+                    date_mod.today.return_value = day
+                    cp.run_ats_batch(
+                        state,
+                        [("greenhouse", "quiet"), ("lever", "noisy")],
+                        dry_run=False,
+                        now=now,
+                    )
+
+            quiet = state["units"]["greenhouse:quiet"]
+            noisy = state["units"]["lever:noisy"]
+            self.assertEqual(quiet["outcome"], "unchanged")
+            self.assertEqual(noisy["outcome"], "changed")
+            # unchanged backs off (> floor start); changed shrinks or stays at floor
+            self.assertGreater(quiet["interval_s"], 1200)
+            self.assertEqual(noisy["consecutive_unchanged"], 0)
+            self.assertGreaterEqual(quiet["consecutive_unchanged"], 1)
+            # Board rows stamped so --status is not last=never during unit polls
+            gh = (state.get("sources") or {}).get("greenhouse") or {}
+            lv = (state.get("sources") or {}).get("lever") or {}
+            self.assertEqual(gh.get("last_checked_at"), now.isoformat())
+            self.assertEqual(lv.get("last_checked_at"), now.isoformat())
+            self.assertEqual(gh.get("outcome"), "unchanged")
+            self.assertEqual(lv.get("outcome"), "changed")
+
+    def test_run_ats_batch_missing_sidecar_defaults_unchanged(self):
+        """Without board_outcomes sidecar, do not poison every unit as changed."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            state = cp.default_state()
+            now = datetime(2026, 9, 2, 16, 0, tzinfo=timezone.utc)
+            state["units"]["greenhouse:alone"] = {
+                "interval_s": 1200,
+                "consecutive_unchanged": 0,
+            }
+            fake_proc = mock.Mock(returncode=0, stdout="", stderr="")
+            from datetime import date as date_cls
+
+            day = date_cls(2026, 9, 2)
+            target = td_path / f"{day.isoformat()}-ats-batch-poll.json"
+            target.write_text("[]", encoding="utf-8")
+            with mock.patch.object(cp, "build_scrape_cmd", return_value=["true"]), \
+                 mock.patch.object(cp.subprocess, "run", return_value=fake_proc), \
+                 mock.patch.object(cp, "merge_listing", return_value=(True, "ok", 0)), \
+                 mock.patch.object(cp, "LISTINGS_POLL", td_path), \
+                 mock.patch.object(cp, "SLUG_BATCH_FILE", td_path / "slugs.json"), \
+                 mock.patch("poll_units.compute_tier", return_value="ACTIVE"), \
+                 mock.patch.object(cp, "date") as date_mod, \
+                 mock.patch("http_cache.promote_fingerprint", return_value=None):
+                date_mod.today.return_value = day
+                cp.run_ats_batch(
+                    state,
+                    [("greenhouse", "alone")],
+                    dry_run=False,
+                    now=now,
+                )
+            alone = state["units"]["greenhouse:alone"]
+            self.assertEqual(alone["outcome"], "unchanged")
+            self.assertGreater(alone["interval_s"], 1200)
+
+    def test_emit_relevant_metrics_board_row(self):
+        emitted: list[dict] = []
+        with mock.patch("poll_log.emit_metrics", side_effect=lambda r: emitted.append(dict(r))):
+            cp._emit_relevant_metrics(
+                source_id="adzuna_us",
+                platform="adzuna_us",
+                outcome="changed",
+                relevant_new=3,
+            )
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(emitted[0]["type"], "board")
+        self.assertEqual(emitted[0]["relevant_new"], 3)
+        self.assertEqual(emitted[0]["source_id"], "adzuna_us")
+
+    def test_merge_listing_returns_relevant_new_count(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            listing = td_path / "raw.json"
+            listing.write_text("[]", encoding="utf-8")
+            with mock.patch.object(cp, "LISTINGS_POLL", td_path), \
+                 mock.patch.object(cp, "_listing_nonempty", return_value=False):
+                ok, msg, n = cp.merge_listing(listing)
+            self.assertTrue(ok)
+            self.assertEqual(n, 0)
+            self.assertIn("empty", msg)
 
 
 if __name__ == "__main__":

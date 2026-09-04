@@ -26,11 +26,20 @@ const ctx = vm.createContext({
   jobSalaryDisplay: () => ({ min: null, max: null, approx: false }),
   jobPostedDisplay: () => ({ time: null, iso: null, approx: false }),
   jobListDateLines: () => ({
-    posted: "Posted 2026-08-30 · 2d",
-    pulled: "Pulled 2026-09-01 06:15 · 2h14m ago",
+    posted: "Posted 08/30/26 · 2d",
+    pulled: "Pulled 09/01/26 6:15 AM · 2h 14m",
   }),
-  jobPulledDisplayParts: () => ({ abs: "2026-09-01 06:15", rel: "2h14m", relSuffix: " ago" }),
-  jobPostedDisplayParts: () => ({ abs: "2026-08-30", rel: "2d", relSuffix: "" }),
+  jobPulledDisplayParts: () => ({
+    abs: "09/01/26 6:15 AM",
+    rel: "2h 14m",
+    relSuffix: "",
+  }),
+  jobPostedDisplayParts: () => ({
+    abs: "08/30/26",
+    rel: "2d",
+    relSuffix: "",
+  }),
+  jobListTrailingAgeLabel: () => "2h 14m",
   formatDate: () => "",
   formatWorkMode: (m) => m,
   formatYoeLabel: () => "",
@@ -76,7 +85,7 @@ function test_unseen_row_has_no_seen_label() {
   const html = ctx.renderJobRow(job, {});
   assert.doesNotMatch(html, /seen-label/);
   assert.doesNotMatch(html, />seen</);
-  assert.match(html, /class="job-age-rel"[^>]*>2h14m ago<\/span>/);
+  assert.match(html, /class="job-age-rel"[^>]*>2h 14m<\/span>/);
 }
 
 function test_seen_row_shows_plain_green_seen() {
@@ -84,8 +93,8 @@ function test_seen_row_shows_plain_green_seen() {
   const html = ctx.renderJobRow(job, {});
   assert.match(html, /class="seen-label">seen<\/span>/);
   assert.match(html, /class="row-trailing"/);
-  // Compact green relative at top-right; no Pulled/Posted absolute lines on list.
-  assert.match(html, /class="job-age-rel"[^>]*>2h14m ago<\/span>/);
+  // Compact posted-age crumbs at top-right; no Pulled/Posted absolute lines on list.
+  assert.match(html, /class="job-age-rel"[^>]*>2h 14m<\/span>/);
   assert.doesNotMatch(html, /job-dates/);
   assert.doesNotMatch(html, /Pulled /);
   assert.doesNotMatch(html, /Posted /);

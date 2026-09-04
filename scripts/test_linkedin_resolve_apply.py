@@ -465,6 +465,37 @@ class TestHttpCookieFastPath(unittest.TestCase):
         with patch.dict(os.environ, {"LINKEDIN_ALLOW_CDP": "0"}):
             self.assertFalse(lra.linkedin_allow_cdp_from_env())
 
+    def test_cdp_up_without_readable_li_at_still_resolves(self):
+        """Locked Windows cookie DB must not block CDP when browser is running."""
+        with patch.object(lra, "profile_session_ready", return_value=True), patch.object(
+            lra,
+            "resolve_via_http",
+            return_value={
+                "confidence": "low",
+                "url": None,
+                "reason": "not_logged_in",
+                "method": "linkedin_http",
+                "message": "no_li_at_cookie",
+            },
+        ), patch.object(
+            lra,
+            "playwright_session_fn",
+            return_value={
+                "current_url": GREENHOUSE,
+                "page_text": "apply",
+                "apply_labels": [],
+                "apply_href_candidates": [],
+                "page_html": "",
+            },
+        ) as pw:
+            result = lra.resolve_linkedin_apply_url(
+                LINKEDIN_JOB,
+                profile_dir=Path("/tmp/fake-li-profile"),
+                allow_cdp=True,
+            )
+        pw.assert_called_once()
+        self.assertEqual(result.get("url"), GREENHOUSE)
+
     def test_default_http_only_skips_playwright_on_authwall(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LINKEDIN_ALLOW_CDP", None)
@@ -1176,6 +1207,28 @@ class TestResolveJobIntegration(unittest.TestCase):
                 job, search_fn=boom_search, fetch_fn=lambda u: None, write=False
             )
         self.assertEqual(result.get("reason"), "profile_in_use")
+
+
+class TestLinkedInJdExtract(unittest.TestCase):
+    def test_extract_from_ldjson(self):
+        html = """
+        <html><body>
+        <script type="application/ld+json">
+        {"@type":"JobPosting","description":"<p>Build ML platforms at scale.</p>"}
+        </script>
+        </body></html>
+        """
+        text = lra.extract_linkedin_job_description(html)
+        self.assertIn("ML platforms", text)
+
+    def test_extract_from_page_text_marker(self):
+        page_text = (
+            "Capital One\nApplied Researcher I\nAbout the job\n"
+            + ("Design trustworthy AI systems for banking. " * 20)
+            + "\nShow less\nApply"
+        )
+        text = lra.extract_linkedin_job_description("", page_text=page_text)
+        self.assertIn("trustworthy AI systems", text)
 
 
 if __name__ == "__main__":

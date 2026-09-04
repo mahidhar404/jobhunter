@@ -86,7 +86,8 @@ def test_ui_discover_popover_has_per_source_days_control() -> None:
     assert "saveDefaultDaysSetting" in app_js
     assert "saveSourceDaysSetting" in app_js
     assert "src-days" in app_js
-    assert "Last days (all filterable sources)" in app_js
+    assert ("Last days (all filterable sources)" in app_js
+            or "Blanket lookback for date-filterable sources" in app_js)
     assert "lastDaysOptionLabel" in app_js
     for v in range(1, 11):
         assert f"last ${{d}} days" in app_js or f"last {v} days" in app_js or "lastDaysOptionLabel" in app_js

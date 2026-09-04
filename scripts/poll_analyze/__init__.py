@@ -44,6 +44,12 @@ REQUIRED_BY_TYPE: dict[str, frozenset[str]] = {
     "quota": frozenset({
         "provider", "term", "calls_today",
     }),
+    "backoff": frozenset({
+        "kind", "failures", "interval_s",
+    }),
+    "network_throttle": frozenset({
+        "units_per_tick", "reason", "stressed",
+    }),
 }
 
 

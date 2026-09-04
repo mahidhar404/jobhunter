@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Resolve Chrome for Testing / Chromium — never daily Google Chrome.app.
+"""Resolve PartyRock Chrome binary + persistent user-data dir.
 
-CHR2-001: OpenClaw auto-detects /Applications/Google Chrome.app for the
-PartyRock CDP browser. Launching that binary with a custom --user-data-dir
-registers as com.google.Chrome and hijacks Dock/Spotlight "Google Chrome".
-Chrome for Testing (com.google.chrome.for.testing) keeps daily Chrome free.
+**Windows / WSL (authoritative PartyRock host):** dedicated Google Chrome
+profile at ``C:\\Users\\yoges\\AppData\\Local\\JobHunter\\ChromePartyRock``
+(override ``PARTYROCK_CHROME_USER_DATA_DIR``). Binary defaults to Windows
+``chrome.exe``. Login cookies live there forever — never wipe that dir.
 
-Used by open_partyrock.sh and dashboard/server.py::_ensure_openclaw_managed_browser.
+**macOS (not PartyRock for the split architecture):** Chrome for Testing +
+``~/.openclaw/browser/openclaw/user-data`` so daily Google Chrome.app is not
+hijacked (CHR2-001). Mac is the fill client only; PartyRock stays on Windows.
+
+Used by open_partyrock.sh, scripts/open_partyrock_windows.ps1, and
+dashboard/server.py::_ensure_openclaw_managed_browser.
 """
 from __future__ import annotations
 
@@ -22,6 +27,17 @@ from pathlib import Path
 
 OPENCLAW_USER_DATA = Path.home() / ".openclaw" / "browser" / "openclaw" / "user-data"
 OPENCLAW_CDP_PORT = 18800
+
+# Windows PartyRock profile (Yogesh signed in 2026-09-02). Never delete.
+WIN_PARTYROCK_USER_DATA = r"C:\Users\yoges\AppData\Local\JobHunter\ChromePartyRock"
+WIN_PARTYROCK_CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+WSL_PARTYROCK_USER_DATA = Path(
+    "/mnt/c/Users/yoges/AppData/Local/JobHunter/ChromePartyRock"
+)
+WSL_PARTYROCK_CHROME = Path(
+    "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"
+)
+
 # Resolve openclaw: explicit env override → PATH → macOS Homebrew default.
 OPENCLAW_BIN_DEFAULT = (
     (os.environ.get("JOBHUNTER_OPENCLAW_BIN") or "").strip()
@@ -59,10 +75,123 @@ def cft_quiet_quit_env() -> dict[str, str]:
     return {"BREAKPAD_DUMP_LOCATION": dump}
 
 
+def is_wsl() -> bool:
+    """True when running inside WSL (PartyRock Chrome is the Windows host binary)."""
+    if Path("/proc/sys/fs/binfmt_misc/WSLInterop").exists():
+        return True
+    try:
+        return "microsoft" in Path("/proc/version").read_text(encoding="utf-8").lower()
+    except OSError:
+        return False
+
+
+def is_windows_partyrock_host() -> bool:
+    """True on native Windows or WSL — where PartyRock automation runs."""
+    return sys.platform == "win32" or is_wsl()
+
+
+def windows_path_to_wsl(path: str | Path) -> Path:
+    """Map ``C:\\Users\\...`` → ``/mnt/c/Users/...`` when on WSL."""
+    text = str(path).strip().strip('"').strip("'")
+    if len(text) >= 3 and text[1] == ":" and text[0].isalpha():
+        drive = text[0].lower()
+        rest = text[2:].lstrip("\\/").replace("\\", "/")
+        return Path(f"/mnt/{drive}/{rest}")
+    return Path(text).expanduser()
+
+
+def path_for_chrome_argv(path: Path | str, *, browser: Path | str | None = None) -> str:
+    """Return a ``--user-data-dir=`` value Chrome understands.
+
+    Windows ``chrome.exe`` (launched from WSL or native) needs a Win32 path;
+    Linux/mac CfT needs a POSIX path.
+    """
+    browser_s = str(browser or "")
+    wants_win = (
+        sys.platform == "win32"
+        or browser_s.lower().endswith(".exe")
+        or "\\Google\\Chrome\\" in browser_s
+        or "/Google/Chrome/" in browser_s
+    )
+    raw = str(path)
+    if wants_win:
+        # /mnt/c/Users/... → C:\Users\...
+        if (
+            raw.startswith("/mnt/")
+            and len(raw) > 6
+            and raw[5].isalpha()
+            and raw[6] == "/"
+        ):
+            drive = raw[5].upper()
+            rest = raw[7:].replace("/", "\\")
+            return f"{drive}:\\{rest}"
+        if len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha():
+            return raw.replace("/", "\\")
+        # Env often stores the canonical Win32 path already.
+        return raw
+    # POSIX consumers
+    if len(raw) >= 3 and raw[1] == ":" and raw[0].isalpha():
+        return str(windows_path_to_wsl(raw))
+    return str(Path(raw).expanduser())
+
+
+def partyrock_user_data_dir() -> Path:
+    """Persistent PartyRock Chrome profile (cookies / login). Never wipe.
+
+    Env (first wins): ``PARTYROCK_CHROME_USER_DATA_DIR``,
+    ``JOB_HUNTER_PARTYROCK_USER_DATA``.
+    Windows/WSL default: ``ChromePartyRock`` under JobHunter AppData.
+    macOS default: OpenClaw CfT user-data (legacy local tailor path).
+    """
+    for key in ("PARTYROCK_CHROME_USER_DATA_DIR", "JOB_HUNTER_PARTYROCK_USER_DATA"):
+        raw = (os.environ.get(key) or "").strip()
+        if not raw:
+            continue
+        if is_wsl() and len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha():
+            return windows_path_to_wsl(raw)
+        return Path(raw).expanduser()
+
+    if is_windows_partyrock_host():
+        if sys.platform == "win32":
+            return Path(WIN_PARTYROCK_USER_DATA)
+        return WSL_PARTYROCK_USER_DATA
+
+    return OPENCLAW_USER_DATA
+
+
+def partyrock_exclude_markers() -> tuple[str, ...]:
+    """Argv / path fragments that identify the PartyRock browser (not fill)."""
+    profile = partyrock_user_data_dir()
+    markers = [
+        f"--user-data-dir={profile}",
+        f"--user-data-dir={path_for_chrome_argv(profile)}",
+        "--remote-debugging-port=18800",
+        "openclaw/user-data",
+        "ChromePartyRock",
+        "JobHunter\\ChromePartyRock",
+        "JobHunter/ChromePartyRock",
+    ]
+    # Dedupe while preserving order
+    seen: set[str] = set()
+    out: list[str] = []
+    for m in markers:
+        if m and m not in seen:
+            seen.add(m)
+            out.append(m)
+    return tuple(out)
+
+
 def is_daily_google_chrome(path: str | Path | None) -> bool:
+    """macOS daily Chrome.app only — Windows chrome.exe with a dedicated
+    user-data-dir is the intended PartyRock binary on spiderman.
+    """
     if not path:
         return False
     text = str(path)
+    if text.lower().endswith("chrome.exe") or "\\Google\\Chrome\\Application\\" in text:
+        return False
+    if "/mnt/c/Program Files/Google/Chrome/" in text:
+        return False
     return any(m in text for m in _DAILY_CHROME_MARKERS) and "Chrome for Testing" not in text
 
 
@@ -85,13 +214,40 @@ def playwright_chromium_revision(path: Path | str | None) -> int:
     return 0
 
 
+def resolve_partyrock_browser() -> Path | None:
+    """Binary used for PartyRock CDP.
+
+    Windows/WSL: dedicated ``chrome.exe`` (env or default path).
+    macOS: Chrome for Testing / Chromium — never daily Google Chrome.app.
+    """
+    env = (os.environ.get("JOB_HUNTER_PARTYROCK_BROWSER") or "").strip()
+    if env:
+        p = windows_path_to_wsl(env) if is_wsl() else Path(env).expanduser()
+        if p.is_file() and not is_daily_google_chrome(p):
+            # Windows chrome.exe may not be +x from WSL's view of NTFS.
+            if os.access(p, os.X_OK) or str(p).lower().endswith(".exe"):
+                return p
+
+    if is_windows_partyrock_host():
+        for cand in (
+            WSL_PARTYROCK_CHROME if is_wsl() else Path(WIN_PARTYROCK_CHROME),
+            Path(WIN_PARTYROCK_CHROME),
+            WSL_PARTYROCK_CHROME,
+        ):
+            if cand.is_file() and not is_daily_google_chrome(cand):
+                return cand
+
+    return resolve_chrome_for_testing()
+
+
 def resolve_chrome_for_testing() -> Path | None:
     """Highest-revision Playwright CfT binary, or Chromium — never Google Chrome.app."""
     env = (os.environ.get("JOB_HUNTER_PARTYROCK_BROWSER") or "").strip()
     if env:
-        p = Path(env).expanduser()
-        if p.is_file() and os.access(p, os.X_OK) and not is_daily_google_chrome(p):
-            return p
+        p = windows_path_to_wsl(env) if is_wsl() else Path(env).expanduser()
+        if p.is_file() and not is_daily_google_chrome(p):
+            if os.access(p, os.X_OK) or str(p).lower().endswith(".exe"):
+                return p
 
     roots: list[Path] = []
     pw = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
@@ -114,7 +270,13 @@ def resolve_chrome_for_testing() -> Path | None:
                 "Google Chrome for Testing"
             )
             found.extend(root.glob(pattern))
-    found = [p for p in found if p.is_file() and os.access(p, os.X_OK)]
+        # Linux Playwright cache (WSL CfT — only used if Windows chrome missing)
+        found.extend(root.glob("chromium-*/chrome-linux*/chrome"))
+    found = [
+        p
+        for p in found
+        if p.is_file() and (os.access(p, os.X_OK) or str(p).lower().endswith(".exe"))
+    ]
     if found:
         # Revision first; mtime only breaks ties.
         found.sort(
@@ -222,6 +384,11 @@ def ensure_openclaw_executable_is_cft(
 def _clear_stale_singleton(profile: Path) -> None:
     if not profile.is_dir():
         return
+    # Windows Chrome PIDs are invisible to WSL pgrep. Never unlink Singleton*
+    # / lock files from Linux — that can corrupt a live Windows PartyRock
+    # session. Operator must not wipe ChromePartyRock.
+    if is_windows_partyrock_host():
+        return
     # macOS: ``pgrep -f --user-data-dir=...`` treats the pattern as a flag;
     # always use ``pgrep -f -- <pattern>``.
     try:
@@ -244,16 +411,22 @@ def _clear_stale_singleton(profile: Path) -> None:
 def launch_cft_with_openclaw_profile(
     cft: Path,
     *,
-    user_data: Path = OPENCLAW_USER_DATA,
+    user_data: Path | None = None,
     cdp_port: int = OPENCLAW_CDP_PORT,
     url: str | None = None,
 ) -> None:
-    """Start CfT against the OpenClaw user-data dir + CDP port (CHR2-001)."""
-    user_data.mkdir(parents=True, exist_ok=True)
-    _clear_stale_singleton(user_data)
+    """Start PartyRock Chrome against the persistent user-data dir + CDP port."""
+    profile = user_data if user_data is not None else partyrock_user_data_dir()
+    try:
+        profile.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        # Windows profile on NTFS may already exist; argv still points at it.
+        pass
+    _clear_stale_singleton(profile)
+    user_data_arg = path_for_chrome_argv(profile, browser=cft)
     cmd = [
         str(cft),
-        f"--user-data-dir={user_data}",
+        f"--user-data-dir={user_data_arg}",
         f"--remote-debugging-port={cdp_port}",
         "--no-first-run",
         "--no-default-browser-check",
@@ -291,18 +464,19 @@ def ensure_partyrock_browser_direct(
     url: str | None = None,
     wait_s: float = 25.0,
 ) -> dict:
-    """OpenClaw-free PartyRock CDP: launch Chrome-for-Testing directly.
+    """PartyRock CDP: launch the configured Chrome against the persistent profile.
 
-    Same mechanism OpenClaw's ``browser start`` only ever wrapped — the CfT
-    binary on the persistent ``~/.openclaw/browser/openclaw/user-data`` dir at
-    CDP :18800. Login/cookies persist in that dir across launches exactly as
-    before (one-time human login preserved). Never touches the ``openclaw``
-    binary, so it works with OpenClaw completely absent.
+    Windows/WSL uses Google Chrome + ``ChromePartyRock`` user-data (login
+    cookies persist forever). macOS uses Chrome-for-Testing + OpenClaw
+    user-data. Never wipes the profile directory.
     """
-    cft = resolve_chrome_for_testing()
+    cft = resolve_partyrock_browser()
+    profile = partyrock_user_data_dir()
     result: dict = {
         "ok": False,
         "cft": str(cft) if cft else None,
+        "user_data": str(profile),
+        "user_data_argv": path_for_chrome_argv(profile, browser=cft) if cft else None,
         "cdp_port": OPENCLAW_CDP_PORT,
         "started": False,
         "via": None,
@@ -310,8 +484,9 @@ def ensure_partyrock_browser_direct(
     }
     if cft is None:
         result["error"] = (
-            "Chrome for Testing / Chromium not found. "
-            "Install with: python3 -m playwright install chromium"
+            "PartyRock Chrome not found. On Windows/WSL set "
+            "JOB_HUNTER_PARTYROCK_BROWSER to chrome.exe, or on macOS install "
+            "CfT: python3 -m playwright install chromium"
         )
         return result
 
@@ -319,7 +494,7 @@ def ensure_partyrock_browser_direct(
         result["via"] = "already_running"
         result["started"] = True
     else:
-        launch_cft_with_openclaw_profile(cft, url=url)
+        launch_cft_with_openclaw_profile(cft, user_data=profile, url=url)
         result["via"] = "cft_direct"
         deadline = time.monotonic() + wait_s
         started = False
@@ -428,13 +603,15 @@ def ensure_openclaw_partyrock_browser(
             except (OSError, subprocess.TimeoutExpired):
                 pass
         # Kill any leftover mains still holding the OpenClaw profile / CDP port.
+        _pr_ud = partyrock_user_data_dir()
         for pat in (
-            f"--user-data-dir={OPENCLAW_USER_DATA}",
+            f"--user-data-dir={_pr_ud}",
+            f"--user-data-dir={path_for_chrome_argv(_pr_ud)}",
             f"--remote-debugging-port={OPENCLAW_CDP_PORT}",
         ):
             try:
                 out = subprocess.check_output(
-                    ["/usr/bin/pgrep", "-f", pat],
+                    ["/usr/bin/pgrep", "-f", "--", pat],
                     text=True,
                     stderr=subprocess.DEVNULL,
                 )
@@ -474,8 +651,10 @@ def ensure_openclaw_partyrock_browser(
         still_hijack = _cdp_is_daily_chrome()
         if still_hijack or not cdp_port_open(OPENCLAW_CDP_PORT):
             if still_hijack:
+                _pr_ud = partyrock_user_data_dir()
                 for pat in (
-                    f"--user-data-dir={OPENCLAW_USER_DATA}",
+                    f"--user-data-dir={_pr_ud}",
+                    f"--user-data-dir={path_for_chrome_argv(_pr_ud)}",
                     f"--remote-debugging-port={OPENCLAW_CDP_PORT}",
                 ):
                     try:
@@ -492,7 +671,9 @@ def ensure_openclaw_partyrock_browser(
                         except (OSError, ValueError):
                             pass
                 time.sleep(0.6)
-            launch_cft_with_openclaw_profile(cft, url=url)
+            launch_cft_with_openclaw_profile(
+                cft, user_data=partyrock_user_data_dir(), url=url
+            )
             result["via"] = "cft_direct"
             deadline = time.monotonic() + wait_s
             while time.monotonic() < deadline:
@@ -509,8 +690,10 @@ def ensure_openclaw_partyrock_browser(
         result["error"] = f"CDP :{OPENCLAW_CDP_PORT} did not come up"
         return result
 
+    # macOS only: refuse Dock-hijacking daily Chrome.app on :18800.
+    # Windows PartyRock intentionally uses chrome.exe + ChromePartyRock.
     hijack = _cdp_is_daily_chrome()
-    if hijack:
+    if hijack and not is_windows_partyrock_host():
         result["error"] = (
             "PartyRock CDP is still Google Chrome.app — refusing Dock hijack. "
             "Stop it and re-run so Chrome for Testing can take over."
@@ -570,16 +753,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--ensure-partyrock",
         action="store_true",
-        help="Ensure PartyRock CDP is up on CfT (CHR2-001)",
+        help="Ensure PartyRock CDP is up (Windows chrome.exe or mac CfT)",
     )
     parser.add_argument("--open-url", default=None, help="URL to open after ensure-partyrock")
     parser.add_argument("--json", action="store_true", help="JSON result for --ensure-partyrock")
+    parser.add_argument(
+        "--print-profile",
+        action="store_true",
+        help="Print resolved PartyRock user-data-dir (no launch)",
+    )
     args = parser.parse_args(argv)
 
+    if args.print_profile:
+        print(partyrock_user_data_dir())
+        return 0
+
     if args.resolve:
-        cft = resolve_chrome_for_testing()
+        cft = resolve_partyrock_browser() or resolve_chrome_for_testing()
         if not cft:
-            print("error: Chrome for Testing not found", file=sys.stderr)
+            print("error: PartyRock Chrome / CfT not found", file=sys.stderr)
             return 1
         print(cft)
         return 0
@@ -593,7 +785,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.ensure_partyrock:
-        result = ensure_openclaw_partyrock_browser(url=args.open_url)
+        result = ensure_partyrock_browser_direct(url=args.open_url)
         if args.json:
             import json
 
@@ -602,7 +794,8 @@ def main(argv: list[str] | None = None) -> int:
             if result.get("ok"):
                 print(
                     f"PartyRock CDP ok via={result.get('via')} "
-                    f"cft={result.get('cft')}"
+                    f"browser={result.get('cft')} "
+                    f"user_data={result.get('user_data')}"
                 )
             else:
                 print(f"error: {result.get('error')}", file=sys.stderr)

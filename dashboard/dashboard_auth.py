@@ -14,6 +14,10 @@ from urllib.parse import urlparse
 
 SESSION_IDLE_TIMEOUT_S = 30 * 60
 SESSION_COOKIE_NAME = "jh_session"
+# Soft guidance for *new* passwords written via helpers — does not reject the
+# existing short owner password (user-chosen). Login still accepts any configured
+# value via hmac.compare_digest.
+PASSWORD_MIN_LENGTH_RECOMMENDED = 8
 
 _TS_CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _TS_MAGICDNS = re.compile(r"^https://[^/]+\.ts\.net$", re.IGNORECASE)
@@ -40,6 +44,37 @@ def _read_password_file(path: Path) -> str | None:
     except OSError:
         pass
     return None
+
+
+def warn_short_password(label: str, password: str | None) -> None:
+    """Log a one-line warning when a configured password is shorter than recommended.
+
+    Does not change auth behavior — existing short passwords (e.g. owner ``1718``)
+    remain valid. Prefer longer secrets when rotating.
+    """
+    if not password:
+        return
+    if len(password) < PASSWORD_MIN_LENGTH_RECOMMENDED:
+        print(
+            f"warn: {label} password length {len(password)} < "
+            f"{PASSWORD_MIN_LENGTH_RECOMMENDED} (recommended for new passwords; "
+            f"existing value still accepted)",
+            flush=True,
+        )
+
+
+def validate_new_password(password: str) -> str:
+    """Validate a *new* password candidate before writing password files.
+
+    Raises ValueError when too short. Does not affect login of existing values.
+    """
+    pw = (password or "").strip()
+    if len(pw) < PASSWORD_MIN_LENGTH_RECOMMENDED:
+        raise ValueError(
+            f"new password must be at least {PASSWORD_MIN_LENGTH_RECOMMENDED} characters "
+            f"(existing short passwords remain valid for login)"
+        )
+    return pw
 
 
 def dashboard_password(root: Path) -> str | None:
@@ -115,7 +150,61 @@ def _origin_in_tailscale_cgnat(origin: str) -> bool:
         return False
 
 
-def origin_allowed(origin: str | None) -> bool:
+_RFC1918 = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
+
+
+def _origin_port(origin: str) -> int | None:
+    try:
+        parsed = urlparse(origin)
+    except Exception:
+        return None
+    if parsed.port is not None:
+        return int(parsed.port)
+    scheme = (parsed.scheme or "").lower()
+    if scheme == "https":
+        return 443
+    if scheme == "http":
+        return 80
+    return None
+
+
+def _origin_in_rfc1918_lan(origin: str) -> bool:
+    """True for RFC1918 IPv4 origins on the bound dashboard port.
+
+    Browser login from Windows LAN (e.g. http://10.0.0.110:8787) sends that
+    Origin; without this, same-origin fetch is 403 and the login UI shows
+    "Invalid password". Port must match to avoid CSRF from other LAN services.
+    """
+    host = _origin_host(origin)
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if not any(ip in net for net in _RFC1918):
+        return False
+    port = _origin_port(origin)
+    return port == int(_dashboard_bound_port)
+
+
+def _origin_matches_request_host(origin: str, request_host: str | None) -> bool:
+    """Same-origin: Origin netloc equals the request Host header."""
+    if not request_host:
+        return False
+    try:
+        netloc = (urlparse(origin).netloc or "").strip().lower()
+    except Exception:
+        return False
+    host = request_host.strip().lower()
+    return bool(netloc) and netloc == host
+
+
+def origin_allowed(origin: str | None, request_host: str | None = None) -> bool:
     if not origin:
         return True
     o = origin.strip().rstrip("/")
@@ -124,6 +213,10 @@ def origin_allowed(origin: str | None) -> bool:
     if _TS_MAGICDNS.match(o):
         return True
     if _origin_in_tailscale_cgnat(o):
+        return True
+    if _origin_in_rfc1918_lan(o):
+        return True
+    if _origin_matches_request_host(o, request_host):
         return True
     extra = (os.environ.get("JOBHUNTER_DASHBOARD_EXTRA_ORIGINS") or "").strip()
     if extra:
@@ -209,7 +302,7 @@ def session_token_idle_exp(token: str) -> int | None:
 
 def static_files_digest(static_dir: Path) -> str:
     parts: list[str] = []
-    for name in ("index.html", "app.js", "job_sort.js"):
+    for name in ("index.html", "app.js", "job_sort.js", "discovery-pipeline.js"):
         path = static_dir / name
         if path.is_file():
             parts.append(hashlib.sha256(path.read_bytes()).hexdigest()[:8])
@@ -266,6 +359,9 @@ def guest_discovery_status() -> dict:
 
 def password_role(root: Path, password: str) -> str | None:
     """Map a plaintext password to owner/guest role."""
+    # File/env values are stripped; strip submitted too so trailing newline/space
+    # does not fail hmac.compare_digest (length-sensitive).
+    password = str(password or "").strip()
     owner = dashboard_password(root)
     if owner and hmac.compare_digest(password, owner):
         return "owner"

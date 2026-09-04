@@ -5,6 +5,7 @@ Dummy fixtures only — no live HTTP, no applicant PII.
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from unittest import mock
@@ -19,6 +20,8 @@ APP_JS = HERE / "static" / "app.js"
 
 class _FakeHandler:
     _handle_fetch_jd = srv.Handler._handle_fetch_jd
+    _handle_enrich = srv.Handler._handle_enrich
+    _handle_resolve_apply = srv.Handler._handle_resolve_apply
 
     def __init__(self):
         self.responses = []
@@ -96,6 +99,82 @@ def test_handle_fetch_jd_skip_linkedin_is_400():
     assert payload["reason"] == "linkedin"
 
 
+def test_handle_fetch_jd_separate_worker_does_not_run_in_process():
+    """JOBHUNTER_SEPARATE_WORKER=1: queue only — never extract/backfill here."""
+    handler = _FakeHandler()
+    job = {
+        "id": "sep-1",
+        "status": "discovered",
+        "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
+        "job_description": "",
+    }
+    os.environ["JOBHUNTER_SEPARATE_WORKER"] = "1"
+    try:
+        with mock.patch("jobhunter.roles.is_alive", return_value=False), mock.patch(
+            "jobhunter.queue.enqueue", return_value=42
+        ) as enq, mock.patch(
+            "backfill_missing_jds.fetch_jd_for_job_record"
+        ) as fetch, mock.patch(
+            "server.read_jobs", return_value={"jobs": [job]}
+        ):
+            handler._handle_fetch_jd("sep-1", {"force": True})
+        fetch.assert_not_called()
+        enq.assert_called_once()
+        status, payload = handler.last
+        assert status in (202, 503)
+        assert payload.get("queued") or payload.get("error")
+        assert "text" not in payload or not payload.get("ok")
+    finally:
+        os.environ.pop("JOBHUNTER_SEPARATE_WORKER", None)
+
+
+def test_handle_enrich_separate_worker_does_not_run_in_process():
+    handler = _FakeHandler()
+    job = {
+        "id": "sep-e",
+        "apply_url": "https://www.linkedin.com/jobs/view/9",
+        "job_description": "",
+    }
+    os.environ["JOBHUNTER_SEPARATE_WORKER"] = "1"
+    try:
+        with mock.patch("jobhunter.roles.is_alive", return_value=False), mock.patch(
+            "jobhunter.queue.enqueue", return_value=7
+        ) as enq, mock.patch(
+            "backfill_missing_jds.fetch_jd_for_job_record"
+        ) as fetch, mock.patch(
+            "resolve_apply_urls.resolve_job_id"
+        ) as resolve, mock.patch(
+            "server.read_jobs", return_value={"jobs": [job]}
+        ):
+            handler._handle_enrich("sep-e", {})
+        fetch.assert_not_called()
+        resolve.assert_not_called()
+        enq.assert_called_once()
+        status, payload = handler.last
+        assert status in (202, 503)
+        assert payload.get("queued") or payload.get("error")
+    finally:
+        os.environ.pop("JOBHUNTER_SEPARATE_WORKER", None)
+
+
+def test_handle_resolve_apply_separate_worker_does_not_run_in_process():
+    handler = _FakeHandler()
+    os.environ["JOBHUNTER_SEPARATE_WORKER"] = "1"
+    try:
+        with mock.patch("jobhunter.roles.is_alive", return_value=False), mock.patch(
+            "jobhunter.queue.enqueue", return_value=3
+        ) as enq, mock.patch(
+            "resolve_apply_urls.resolve_job_id"
+        ) as resolve:
+            handler._handle_resolve_apply("sep-r", {"write": True})
+        resolve.assert_not_called()
+        enq.assert_called_once()
+        status, payload = handler.last
+        assert status in (202, 503)
+    finally:
+        os.environ.pop("JOBHUNTER_SEPARATE_WORKER", None)
+
+
 def test_handle_fetch_jd_missing_job_is_404():
     handler = _FakeHandler()
     with mock.patch("server.read_jobs", return_value={"jobs": []}):
@@ -151,38 +230,38 @@ def test_apply_list_tag_stamps_staffing_from_jd():
 
 def test_ui_exposes_fetch_jd_action():
     src = APP_JS.read_text(encoding="utf-8")
-    assert "fetchJobJd" in src
-    assert "/fetch-jd" in src
-    assert "Fetch JD" in src
-    assert "jobCanFetchJd" in src
+    assert "enrichJob" in src
+    assert "/enrich" in src
+    assert "Resolve & Fetch" in src
+    assert "jobCanEnrich" in src
     assert "jobFetchJdNeedsAttention" in src
     assert "jobNeedsJdFetch" in src
-    assert 'busy ? "Fetching…" : "Fetch JD"' in src
-    assert "FETCH_JD_TIMEOUT_MS = 90_000" in src
+    assert 'busy ? "Working…" : "Resolve & Fetch"' in src
+    assert "ENRICH_TIMEOUT_MS = 180_000" in src
     assert 'jdFetchButtonHtml(job, { placement: "action" })' in src
-    assert "fetch-jd-act" in src
-    assert "attention" in src[src.index("function jdFetchButtonHtml"):src.index("const FETCH_JD_TIMEOUT_MS")]
-    fetch_fn = src.split("async function fetchJobJd(", 1)[1].split(
+    assert "enrich-act" in src
+    assert "attention" in src[src.index("function jdFetchButtonHtml"):src.index("const ENRICH_TIMEOUT_MS")]
+    enrich_fn = src.split("async function enrichJob(", 1)[1].split(
         "\nasync function ", 1
     )[0]
-    assert "fetchJdInflight.add(jobId)" in fetch_fn
-    assert "finally {" in fetch_fn
-    assert "fetchJdInflight.delete(jobId)" in fetch_fn
-    assert "AbortController" in fetch_fn
-    assert "force" in fetch_fn
-    assert "jobFetchJdNeedsAttention" in fetch_fn
+    assert "enrichInflight.add(jobId)" in enrich_fn
+    assert "finally {" in enrich_fn
+    assert "enrichInflight.delete(jobId)" in enrich_fn
+    assert "AbortController" in enrich_fn
+    assert "force" in enrich_fn
+    assert "jobFetchJdNeedsAttention" in enrich_fn
 
 
 def test_ui_fetch_jd_action_always_when_url():
-    """Action-row Fetch JD mirrors Resolve: available whenever a URL exists."""
+    """Action-row Resolve & Fetch mirrors prior Fetch JD: available whenever a URL exists."""
     src = APP_JS.read_text(encoding="utf-8")
-    can = src[src.index("function jobCanFetchJd"):src.index("function jobFetchJdNeedsAttention")]
+    can = src[src.index("function jobCanEnrich"):src.index("function jobCanFetchJd")]
     assert "isGuestRole()" in can
     assert "apply_url" in can
     assert "jobNeedsJdFetch" not in can
-    btn = src[src.index("function jdFetchButtonHtml"):src.index("const FETCH_JD_TIMEOUT_MS")]
+    btn = src[src.index("function jdFetchButtonHtml"):src.index("const ENRICH_TIMEOUT_MS")]
     assert 'placement === "action"' in btn
-    assert "jobCanFetchJd" in btn
+    assert "jobCanEnrich" in btn
     assert "quiet" in btn
 
 

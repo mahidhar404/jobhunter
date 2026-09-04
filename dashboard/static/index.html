@@ -345,6 +345,7 @@
     font-size: 14px;
     font-weight: 600;
     line-height: 1;
+    white-space: nowrap;
   }
   .mstat .l {
     font-size: 8px;
@@ -1067,19 +1068,27 @@
     color: var(--amber);
     margin-top: 3px;
   }
+  /* Title column yields width so the trailing age crumb stays one line. */
+  .job-row > :nth-child(2) {
+    min-width: 0;
+  }
   .job-row .row-trailing {
     display: flex;
     flex-direction: column;
     align-items: flex-end;
     gap: 1px;
     min-width: 2.5em;
+    max-width: 42%;
+    flex-shrink: 0;
   }
   .job-row .job-age-rel {
     font-family: var(--mono);
     font-size: 9px;
     color: var(--green);
     line-height: 1.2;
-    white-space: nowrap;
+    white-space: nowrap; /* keep "1h 2m" on one line */
+    text-align: right;
+    flex-shrink: 0;
   }
   .job-row .seen-label {
     font-family: var(--mono);
@@ -1106,6 +1115,10 @@
   }
   .id-meta .meta-rel {
     color: var(--green);
+    /* Keep minute unit `m` legible at small mono sizes (avoids looking like `n`). */
+    font-size: 11px;
+    letter-spacing: 0.03em;
+    font-variant-ligatures: none;
   }
   /* Expanded group-by children: continuous orange left rail (matches Stuck/Progress). */
   .group-children {
@@ -2556,7 +2569,7 @@
     white-space: pre-wrap;
     word-break: break-word;
   }
-  /* Compact log in Pools column — half Tracker→PRE_ATS height; ticks stay one line */
+  /* Compact log in Pools column — capped height inside dp-pool-flow; ticks stay one line */
   .continuous-poll-live-strip {
     margin: 0;
     border: 1px solid #166534;
@@ -3501,6 +3514,7 @@
       display: inline-flex;
       align-items: center;
       height: 1em;
+      white-space: nowrap;
     }
     .mstat .l {
       font-size: 9px;
@@ -4501,9 +4515,9 @@
   <div class="mission-center">
     <div class="mission-stats" id="mission-stats" role="toolbar" aria-label="Mission stats and Discovery">
       <div class="mstat discovery" data-main-view="discovery" id="stat-discovery-chip"
-        title="Discovery — jobs added to Open on last run"
+        title="Coverage — Open jobs pulled today (ET)"
         role="button" tabindex="0" aria-pressed="false" aria-busy="false">
-        <span class="n" id="stat-discovery">—</span><span class="l">Discovery</span>
+        <span class="n" id="stat-discovery">—</span><span class="l">Coverage</span>
       </div>
       <div class="mstat open" data-queue="open" title="Open / discovered"><span class="n" id="stat-open">—</span><span class="l">Open</span></div>
       <div class="mstat progress" data-queue="progress" title="In progress"><span class="n" id="stat-progress">—</span><span class="l">In progress</span></div>
@@ -4619,6 +4633,7 @@
           <div class="list-filter-group">
             <label for="sort-by">Sort</label>
             <select id="sort-by" aria-label="Sort jobs" tabindex="5">
+              <option value="pulled" selected>Pulled</option>
               <option value="date">Posted</option>
               <option value="company">Company A–Z</option>
               <option value="status">Status</option>

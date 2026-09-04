@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OpenClaw-free daily discovery scheduler.
+"""OpenClaw-free daily coverage scheduler.
 
 Replaces the ``openclaw cron`` registration whose only job was, verbatim:
 
@@ -7,10 +7,16 @@ Replaces the ``openclaw cron`` registration whose only job was, verbatim:
 
 fired on a daily cron expr (``0 9 * * *`` by default). OpenClaw added nothing
 here beyond being a cron daemon. This module is a tiny in-process scheduler
-that does the exact same thing — POST ``/api/discover`` to the dashboard's own
-port at the configured wall-clock time — while the dashboard is running (which
-is when discovery can succeed anyway; the old cron logged 7 consecutive errors
-precisely because it fired at 09:00 while the dashboard was down).
+that fires at the configured wall-clock time while the dashboard is running.
+
+When ``JOBHUNTER_POLL_DISCOVER_MERGE`` is on (default), the scheduled tick
+must **not** start an independent Discover scrape. It POSTs
+``/api/continuous-poll/start`` instead — the same coverage orchestrator as
+CONTINUOUS ON (catch-up for off-duration, then lean poll). If coverage/poll
+is already running, that endpoint returns 409 and we log a skip.
+
+When the merge flag is off, behavior matches the legacy Discover cron
+(``POST /api/discover``).
 
 Settings persist in ``logs/cron_settings.json`` instead of the OpenClaw cron
 store. ``settings_to_job_dict`` returns a job-shaped dict compatible with the
@@ -23,6 +29,7 @@ import json
 import os
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -34,6 +41,28 @@ CRON_JOB_ID = "job-hunter-daily-local"
 
 DEFAULT_HOUR = 9
 DEFAULT_MINUTE = 0
+
+
+def merge_mode_active() -> bool:
+    """True when Discover↔poll merge is on (default ON)."""
+    try:
+        from poll_orchestrator import merge_enabled
+
+        return bool(merge_enabled())
+    except Exception:
+        raw = (os.environ.get("JOBHUNTER_POLL_DISCOVER_MERGE") or "1").strip().lower()
+        return raw not in ("0", "false", "no", "off")
+
+
+def scheduled_post_path() -> str:
+    """HTTP path the daily cron should POST.
+
+    Merge on → coverage orchestrator start (never raw Discover).
+    Merge off → legacy independent Discover.
+    """
+    if merge_mode_active():
+        return "/api/continuous-poll/start"
+    return "/api/discover"
 
 
 def read_settings() -> dict:
@@ -74,6 +103,7 @@ def settings_to_job_dict(settings: dict | None = None) -> dict:
     s = settings or read_settings()
     hour = int(s.get("hour", DEFAULT_HOUR))
     minute = int(s.get("minute", DEFAULT_MINUTE))
+    path = scheduled_post_path()
     return {
         "id": CRON_JOB_ID,
         "name": CRON_JOB_NAME,
@@ -81,13 +111,17 @@ def settings_to_job_dict(settings: dict | None = None) -> dict:
         "schedule": {"kind": "cron", "expr": f"{minute} {hour} * * *"},
         "payload": {
             "kind": "command",
-            "argv": ["sh", "-lc", "curl -s -X POST http://127.0.0.1:8787/api/discover"],
+            "argv": [
+                "sh",
+                "-lc",
+                f"curl -s -X POST http://127.0.0.1:8787{path}",
+            ],
         },
     }
 
 
 class DiscoveryScheduler:
-    """Background thread that POSTs /api/discover once/day at the set time.
+    """Background thread that fires the daily coverage (or legacy Discover) POST.
 
     Fires when ``enabled`` and the current local time matches HH:MM, at most
     once per calendar day. Re-reads settings each tick so toggles/reschedules
@@ -114,29 +148,63 @@ class DiscoveryScheduler:
     def stop(self) -> None:
         self._stop.set()
 
-    def _post_discover(self) -> None:
-        url = f"http://{self.host}:{self.port}/api/discover"
+    def _auth_headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        # Mirror dashboard password auth for machine clients (Bearer).
+        pw = (os.environ.get("JOBHUNTER_DASHBOARD_PASSWORD") or "").strip()
+        if not pw:
+            pw_file = (os.environ.get("JOBHUNTER_DASHBOARD_PASSWORD_FILE") or "").strip()
+            path = Path(pw_file) if pw_file else ROOT / "logs" / "dashboard_password"
+            try:
+                if path.is_file():
+                    pw = path.read_text(encoding="utf-8").strip()
+            except OSError:
+                pw = ""
+        if pw:
+            headers["Authorization"] = f"Bearer {pw}"
+        return headers
+
+    def _fire_scheduled(self) -> None:
+        """POST coverage start (merge on) or Discover (merge off)."""
+        path = scheduled_post_path()
+        url = f"http://{self.host}:{self.port}{path}"
+        merge_on = path.endswith("/continuous-poll/start")
         try:
-            headers = {"Content-Type": "application/json"}
-            # Mirror dashboard password auth for machine clients (Bearer).
-            pw = (os.environ.get("JOBHUNTER_DASHBOARD_PASSWORD") or "").strip()
-            if not pw:
-                pw_file = (os.environ.get("JOBHUNTER_DASHBOARD_PASSWORD_FILE") or "").strip()
-                path = Path(pw_file) if pw_file else ROOT / "logs" / "dashboard_password"
-                try:
-                    if path.is_file():
-                        pw = path.read_text(encoding="utf-8").strip()
-                except OSError:
-                    pw = ""
-            if pw:
-                headers["Authorization"] = f"Bearer {pw}"
             req = urllib.request.Request(
-                url, data=b"{}", method="POST", headers=headers
+                url, data=b"{}", method="POST", headers=self._auth_headers()
             )
-            urllib.request.urlopen(req, timeout=15).read()
-            print(f"scheduler: fired daily discovery POST {url}")
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+                code = getattr(resp, "status", None) or resp.getcode()
+            if merge_on:
+                print(
+                    f"scheduler: fired coverage start POST {url} "
+                    f"(status={code}; catch-up+poll orchestrator)"
+                )
+            else:
+                print(f"scheduler: fired daily discovery POST {url} (status={code})")
+            if body and len(body) < 500:
+                print(f"scheduler: response {body}")
+        except urllib.error.HTTPError as e:
+            err_body = ""
+            try:
+                err_body = e.read().decode("utf-8", errors="replace")
+            except Exception:
+                err_body = ""
+            # Coverage already on / catch-up running → skip, do not fall back to Discover.
+            if merge_on and e.code == 409:
+                print(
+                    f"scheduler: coverage/poll already running — skip cron "
+                    f"({url}; {err_body[:200] or e})"
+                )
+                return
+            print(f"warn: scheduler POST failed: {e} {err_body[:200]}")
         except Exception as e:
-            print(f"warn: scheduler discovery POST failed: {e}")
+            print(f"warn: scheduler POST failed: {e}")
+
+    # Back-compat alias used by older tests / call sites.
+    def _post_discover(self) -> None:
+        self._fire_scheduled()
 
     def _run(self) -> None:
         while not self._stop.wait(self.poll_interval_s):
@@ -150,6 +218,6 @@ class DiscoveryScheduler:
                     continue
                 if now.hour == int(s["hour"]) and now.minute == int(s["minute"]):
                     self._last_fired_date = today
-                    self._post_discover()
+                    self._fire_scheduled()
             except Exception as e:
                 print(f"warn: scheduler loop error: {e}")

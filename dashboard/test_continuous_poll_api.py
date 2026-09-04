@@ -10,6 +10,7 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from contextlib import ExitStack, contextmanager
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +26,8 @@ def _isolated_poll_paths():
     pid_file = base / "continuous_poll_supervised.pid"
     lock_file = base / "continuous_poll_supervised.lock"
     log_file = base / "continuous_poll_supervised.out"
+    pause_file = base / "continuous_poll_discovery_pause.json"
+    orch_file = base / "continuous_poll_orchestrator.json"
     script = base / "run_continuous_poll_supervised.sh"
     script.write_text(
         f"#!/bin/bash\necho $$ > \"{pid_file}\"\nsleep 60\n",
@@ -36,50 +39,126 @@ def _isolated_poll_paths():
         mock.patch.object(srv, "CONTINUOUS_POLL_LOCK_FILE", lock_file),
         mock.patch.object(srv, "CONTINUOUS_POLL_LOG", log_file),
         mock.patch.object(srv, "CONTINUOUS_POLL_SUPERVISED_SH", script),
+        mock.patch.object(srv, "CONTINUOUS_POLL_DISCOVERY_PAUSE_FILE", pause_file),
+        mock.patch.object(srv, "CONTINUOUS_POLL_ORCHESTRATOR_FILE", orch_file),
         mock.patch.object(srv, "_find_orphan_continuous_poll_pid", return_value=None),
+        mock.patch.object(srv, "_schedule_stale_catchup_heal_if_needed"),
+        mock.patch.object(srv, "_heal_stale_catchup_if_needed", return_value=None),
     ]
-    return td, pid_file, script, patches
+    return td, pid_file, script, patches, pause_file
+
+
+def _enter_poll_patches(stack: ExitStack, patches: list, *extra):
+    """Enter isolated poll path patches (+ optional extras) on an ExitStack."""
+    for p in patches:
+        stack.enter_context(p)
+    for p in extra:
+        stack.enter_context(p)
+    return stack
+
+
+@contextmanager
+def _isolated_poll_context():
+    """Own temporary poll paths and stop any child before teardown."""
+    td, pid_file, script, patches, pause_file = _isolated_poll_paths()
+    with td, ExitStack() as stack:
+        _enter_poll_patches(stack, patches)
+        try:
+            yield td, pid_file, script, patches, pause_file
+        finally:
+            srv._stop_continuous_poll_supervised()
+
+
+def _assert_poll_status(status: dict, *, running: bool, pid=None) -> None:
+    assert status["running"] is running
+    assert status["pid"] == pid
+    assert "paused_for_discovery" in status
+    assert "restore_after_discovery" in status
+    assert "discovery_running" in status
 
 
 def test_continuous_poll_status_stopped_when_no_pid() -> None:
-    td, _pid, _script, patches = _isolated_poll_paths()
-    with td, patches[0], patches[1], patches[2], patches[3], patches[4]:
-        assert srv.continuous_poll_status() == {"running": False, "pid": None}
+    td, _pid, _script, patches, _pause = _isolated_poll_paths()
+    with td, ExitStack() as _ps:
+        _enter_poll_patches(_ps, patches)
+        status = srv.continuous_poll_status()
+        _assert_poll_status(status, running=False, pid=None)
+        assert status["paused_for_discovery"] is False
 
 
 def test_continuous_poll_status_running_when_pid_alive() -> None:
-    td, pid_file, _script, patches = _isolated_poll_paths()
-    with td, patches[0], patches[1], patches[2], patches[3], patches[4]:
+    td, pid_file, _script, patches, _pause = _isolated_poll_paths()
+    with td, ExitStack() as _ps:
+        _enter_poll_patches(_ps, patches)
         pid_file.write_text(str(os.getpid()), encoding="utf-8")
         status = srv.continuous_poll_status()
-        assert status["running"] is True
-        assert status["pid"] == os.getpid()
+        _assert_poll_status(status, running=True, pid=os.getpid())
 
 
 def test_continuous_poll_status_cleans_stale_pid() -> None:
-    td, pid_file, _script, patches = _isolated_poll_paths()
-    with td, patches[0], patches[1], patches[2], patches[3], patches[4]:
+    td, pid_file, _script, patches, _pause = _isolated_poll_paths()
+    with td, ExitStack() as _ps:
+        _enter_poll_patches(_ps, patches)
         pid_file.write_text("999999999", encoding="utf-8")
         status = srv.continuous_poll_status()
-        assert status == {"running": False, "pid": None}
+        _assert_poll_status(status, running=False, pid=None)
         assert not pid_file.exists()
 
 
+def test_continuous_poll_status_schedules_heal_not_inline() -> None:
+    td, _pid, _script, patches, _pause = _isolated_poll_paths()
+    with td, ExitStack() as _ps:
+        _enter_poll_patches(_ps, patches)
+        with mock.patch.object(srv, "_schedule_stale_catchup_heal_if_needed") as sched:
+            with mock.patch.object(srv, "_heal_stale_catchup_if_needed") as heal:
+                srv.continuous_poll_status()
+                sched.assert_called_once()
+                heal.assert_not_called()
+
+
+def test_isolated_poll_context_stops_child_on_failure() -> None:
+    """Temporary poll children are stopped even when a test assertion fails."""
+    child_pid = None
+    try:
+        with _isolated_poll_context() as (_td, _pid_file, _script, _patches, _pause):
+            body, code = srv._start_continuous_poll_supervised()
+            assert code == 200, body
+            child_pid = body["pid"]
+            raise RuntimeError("intentional test failure")
+    except RuntimeError as exc:
+        assert str(exc) == "intentional test failure"
+    assert child_pid is not None
+    assert not srv._pid_is_alive(child_pid)
+
+
+def test_start_under_lock_does_not_schedule_heal() -> None:
+    """Nested status while holding poll lock must not schedule heal (deadlock wedge)."""
+    with _isolated_poll_context():
+        heal_calls: list[bool] = []
+
+        def track_schedule(*, force: bool = False) -> None:
+            heal_calls.append(force)
+
+        with mock.patch.object(srv, "_schedule_stale_catchup_heal_if_needed", side_effect=track_schedule):
+            body, code = srv._start_continuous_poll_supervised()
+        assert code == 200, body
+        assert heal_calls == []
+
+
 def test_start_spawns_supervised_script() -> None:
-    td, pid_file, _script, patches = _isolated_poll_paths()
-    with td, patches[0], patches[1], patches[2], patches[3], patches[4]:
+    with _isolated_poll_context() as (_td, pid_file, _script, _patches, _pause):
         body, code = srv._start_continuous_poll_supervised()
         assert code == 200, body
         assert body["running"] is True
         pid = body["pid"]
         assert pid is not None
         assert pid_file.read_text().strip() == str(pid)
-        srv._stop_continuous_poll_supervised()
 
 
 def test_start_already_running_returns_409() -> None:
-    td, pid_file, _script, patches = _isolated_poll_paths()
-    with td, patches[0], patches[1], patches[2], patches[3], patches[4]:
+    td, pid_file, _script, patches, _pause = _isolated_poll_paths()
+    with td, ExitStack() as _ps:
+        _enter_poll_patches(_ps, patches)
         pid_file.write_text(str(os.getpid()), encoding="utf-8")
         body, code = srv._start_continuous_poll_supervised()
         assert code == 409
@@ -87,7 +166,7 @@ def test_start_already_running_returns_409() -> None:
 
 
 def test_start_and_stop_supervised_loop() -> None:
-    td, pid_file, _script, patches = _isolated_poll_paths()
+    td, pid_file, _script, patches, _pause = _isolated_poll_paths()
     alive = {"v": True}
 
     def fake_is_alive(pid: int) -> bool:
@@ -104,10 +183,8 @@ def test_start_and_stop_supervised_loop() -> None:
             alive["v"] = False
             pid_file.unlink(missing_ok=True)
 
-    with td, patches[0], patches[1], patches[2], patches[3], patches[4], \
-            mock.patch.object(srv, "_pid_is_alive", side_effect=fake_is_alive), \
-            mock.patch.object(srv.os, "getpgid", return_value=424242), \
-            mock.patch.object(srv.os, "killpg", side_effect=fake_killpg):
+    with td, ExitStack() as _ps:
+        _enter_poll_patches(_ps, patches, mock.patch.object(srv, "_pid_is_alive", side_effect=fake_is_alive), mock.patch.object(srv.os, "getpgid", return_value=424242), mock.patch.object(srv.os, "killpg", side_effect=fake_killpg))
         pid_file.write_text("424242", encoding="utf-8")
         body, code = srv._start_continuous_poll_supervised()
         assert code == 409
@@ -121,23 +198,112 @@ def test_start_and_stop_supervised_loop() -> None:
 
 
 def test_stop_when_not_running_is_ok() -> None:
-    td, _pid, _script, patches = _isolated_poll_paths()
-    with td, patches[0], patches[1], patches[2], patches[3], patches[4]:
+    td, _pid, _script, patches, _pause = _isolated_poll_paths()
+    with td, ExitStack() as _ps:
+        _enter_poll_patches(_ps, patches)
         body, code = srv._stop_continuous_poll_supervised()
         assert code == 200
         assert body["running"] is False
+
+
+def test_discover_pauses_poll_and_blocks_start() -> None:
+    """Discover forces continuous poll OFF; start is refused while Discover runs."""
+    td, pid_file, _script, patches, pause_file = _isolated_poll_paths()
+    alive = {"v": True}
+
+    def fake_is_alive(pid: int) -> bool:
+        if not alive["v"]:
+            return False
+        try:
+            return pid_file.read_text(encoding="utf-8").strip() == str(pid)
+        except OSError:
+            return False
+
+    def fake_killpg(pgid: int, sig: int) -> None:
+        if sig in (signal.SIGTERM, signal.SIGKILL):
+            alive["v"] = False
+            pid_file.unlink(missing_ok=True)
+
+    with td, ExitStack() as _ps:
+        _enter_poll_patches(_ps, patches, mock.patch.object(srv, "_pid_is_alive", side_effect=fake_is_alive), mock.patch.object(srv.os, "getpgid", return_value=424242), mock.patch.object(srv.os, "killpg", side_effect=fake_killpg))
+        pid_file.write_text("424242", encoding="utf-8")
+        assert srv.continuous_poll_status()["running"] is True
+
+        pause = srv._pause_continuous_poll_for_discovery()
+        assert pause["active"] is True
+        assert pause["restore"] is True
+        assert pause_file.is_file()
+        assert srv.continuous_poll_status()["running"] is False
+        assert srv.continuous_poll_status()["paused_for_discovery"] is True
+        assert srv.continuous_poll_status()["restore_after_discovery"] is True
+
+        pause2 = srv._pause_continuous_poll_for_discovery()
+        assert pause2["restore"] is True
+
+        with mock.patch.object(srv, "_discovery_running_blocks_poll", return_value=True):
+            body, code = srv._start_continuous_poll_supervised()
+            assert code == 409
+            assert "discovery is running" in body["error"]
+            assert body["paused_for_discovery"] is True
+
+
+def test_discover_restore_turns_poll_back_on_when_was_on() -> None:
+    with _isolated_poll_context() as (_td, _pid_file, _script, _patches, pause_file):
+        srv._write_continuous_poll_discovery_pause(active=True, restore=True)
+        assert pause_file.is_file()
+        result = srv._restore_continuous_poll_after_discovery()
+        assert result["restored"] is True
+        assert result.get("running") is True
+        assert not pause_file.exists()
+        assert srv.continuous_poll_status()["running"] is True
+        assert srv.continuous_poll_status()["paused_for_discovery"] is False
+
+
+def test_discover_restore_leaves_poll_off_when_was_off() -> None:
+    td, pid_file, _script, patches, pause_file = _isolated_poll_paths()
+    with td, ExitStack() as _ps:
+        _enter_poll_patches(_ps, patches)
+        srv._write_continuous_poll_discovery_pause(active=True, restore=False)
+        result = srv._restore_continuous_poll_after_discovery()
+        assert result["restored"] is False
+        assert result["reason"] == "was off"
+        assert not pause_file.exists()
+        assert srv.continuous_poll_status()["running"] is False
+        assert not pid_file.exists()
+
+
+def test_finish_discovery_restores_continuous_poll() -> None:
+    """_finish_discovery restores poll when pause file says restore=True."""
+    with _isolated_poll_context() as (_td, _pid_file, _script, _patches, pause_file):
+        with ExitStack() as _ps:
+            _ps.enter_context(mock.patch.object(srv, "_discovery_run_fully_complete", return_value=True))
+            _ps.enter_context(mock.patch.object(srv, "_persist_discovery_last_run"))
+            _ps.enter_context(mock.patch.object(srv, "_record_successful_discover"))
+            _ps.enter_context(mock.patch.object(srv, "_clear_discovery_checkpoint"))
+            _ps.enter_context(mock.patch.object(srv, "_reset_checkpoint_meta"))
+            _ps.enter_context(mock.patch.object(srv, "_flush_discovery_checkpoint"))
+            srv._write_continuous_poll_discovery_pause(active=True, restore=True)
+            with srv._discovery_lock:
+                srv._discovery_state["running"] = True
+                srv._discovery_state["phase"] = "scraping"
+            srv._finish_discovery(True)
+        assert srv._discovery_state["running"] is False
+        assert not pause_file.exists()
+        assert srv.continuous_poll_status()["running"] is True
 
 
 def test_continuous_poll_status_recovers_orphan_pid() -> None:
     td = tempfile.TemporaryDirectory()
     base = Path(td.name)
     pid_file = base / "continuous_poll_supervised.pid"
+    pause_file = base / "continuous_poll_discovery_pause.json"
     with td, \
             mock.patch.object(srv, "CONTINUOUS_POLL_PID_FILE", pid_file), \
+            mock.patch.object(srv, "CONTINUOUS_POLL_DISCOVERY_PAUSE_FILE", pause_file), \
             mock.patch.object(srv, "_find_orphan_continuous_poll_pid", return_value=os.getpid()), \
             mock.patch.object(srv, "_pid_is_alive", return_value=True):
         status = srv.continuous_poll_status()
-        assert status == {"running": True, "pid": os.getpid()}
+        _assert_poll_status(status, running=True, pid=os.getpid())
         assert pid_file.read_text(encoding="utf-8").strip() == str(os.getpid())
 
 
@@ -333,14 +499,52 @@ def test_ui_wires_continuous_poll_toggle() -> None:
     assert "position: fixed" in html
     assert "overflow-x:auto" in html
     assert "ingestContinuousPoll" in pipeline
-    assert "CONTINUOUS" in js
+    assert "CONTINUOUS" in js  # still in popover/cron copy
+    assert 'textContent = catchup' in js or '"POLL"' in js
+    assert "CATCHING UP" in js
+    assert "PAUSED" in js
+    assert "computeCoverageHealth" in js
+    assert "Poll state stale" in js
+    assert "setCoverageHealth" in pipeline
+    assert "setPollHealthPanel" in pipeline
+    assert "buildPollHealthPanelText" in js
+    assert "Incomplete discovery run stranded" in js
+    assert "Merge coverage intentionally leaves incomplete" in js or "lean polling" in js
+    assert 'data-dp="status-dot"' in pipeline
+    assert 'data-dp="poll-health"' in pipeline
+    assert "dp-poll-health" in pipeline
+    assert "positionPollHealthPanel" in pipeline
+    assert "dp-poll-tip-open" in pipeline
+    assert "position: fixed" in pipeline and "clips position:absolute" in pipeline
+    assert "LAST FLOW" not in pipeline
+    assert "Continuous poll — source chips pulse" not in pipeline
+    assert 'data-dp="mode-demo"' not in pipeline
+    assert "paused_for_discovery" in js
+    assert "restore_after_discovery" in js
+    assert "independent_discover_allowed" in js
+    assert "updateDiscoveryChip" in js
+    assert 'labelEl.textContent = catchup ? "Catch-up" : "Coverage"' in js
     assert "poll-log-host" in pipeline
     assert "dp-src-polling" in pipeline
     assert "continuous-poll-live-strip" in html
     assert "dp-poll-req-counts" in html
     server_src = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")
+    assert "uptime_s" in server_src
+    assert "_continuous_poll_health_snapshot" in server_src
+    assert "ats_due_count" in server_src
     assert '["api", "continuous-poll", "sources"]' in server_src
     assert "def do_PATCH" in server_src
+    assert "_pause_continuous_poll_for_discovery" in server_src
+    assert "_restore_continuous_poll_after_discovery" in server_src
+    assert "CONTINUOUS_POLL_DISCOVERY_PAUSE_FILE" in server_src
+    assert "_start_coverage_with_catchup" in server_src
+    assert "_heal_stale_catchup_if_needed" in server_src
+    assert "_schedule_stale_catchup_heal_if_needed" in server_src
+    assert "schedule_heal=False" in server_src
+    assert "poll_orchestrator" in server_src
+    assert "discovery_blocks_poll" in (ROOT / "scripts" / "continuous_poll.py").read_text(encoding="utf-8")
+    assert "relevant_new" in (ROOT / "scripts" / "continuous_poll.py").read_text(encoding="utf-8")
+    assert "ats_units total=" in (ROOT / "scripts" / "continuous_poll.py").read_text(encoding="utf-8")
 
 
 def test_poll_sources_api_roundtrip() -> None:
@@ -351,7 +555,8 @@ def test_poll_sources_api_roundtrip() -> None:
         got = srv.continuous_poll_sources_payload()
         assert got["ok"] is True
         assert got["enabled"]["greenhouse"] is True
-        assert got["enabled"]["indeed"] is False
+        assert got["enabled"]["indeed"] is True
+        assert got["enabled"]["linkedin"] is True
         assert any(r["id"] == "greenhouse" for r in got["sources"])
         saved = srv.save_continuous_poll_sources({"id": "greenhouse", "enabled": False})
         assert saved["ok"] is True
@@ -380,15 +585,78 @@ def test_poll_sources_api_rejects_unknown() -> None:
             raise AssertionError("unknown source should be rejected")
 
 
+def test_discover_pause_idempotent_keeps_restore_true() -> None:
+    """Second pause while Discover owns the pipe must not flip restore→False."""
+    td, pid_file, _script, patches, pause_file = _isolated_poll_paths()
+    alive = {"v": True}
+
+    def fake_is_alive(pid: int) -> bool:
+        if not alive["v"]:
+            return False
+        try:
+            return pid_file.read_text(encoding="utf-8").strip() == str(pid)
+        except OSError:
+            return False
+
+    def fake_killpg(pgid: int, sig: int) -> None:
+        if sig in (signal.SIGTERM, signal.SIGKILL):
+            alive["v"] = False
+            pid_file.unlink(missing_ok=True)
+
+    with td, ExitStack() as _ps:
+        _enter_poll_patches(_ps, patches, mock.patch.object(srv, "_pid_is_alive", side_effect=fake_is_alive), mock.patch.object(srv.os, "getpgid", return_value=777001), mock.patch.object(srv.os, "killpg", side_effect=fake_killpg))
+        pid_file.write_text("777001", encoding="utf-8")
+        first = srv._pause_continuous_poll_for_discovery()
+        assert first["restore"] is True
+        second = srv._pause_continuous_poll_for_discovery()
+        assert second["restore"] is True
+        assert pause_file.is_file()
+        assert srv.continuous_poll_status()["paused_for_discovery"] is True
+
+
+def test_restore_when_not_paused_is_noop() -> None:
+    td, _pid, _script, patches, pause_file = _isolated_poll_paths()
+    with td, ExitStack() as _ps:
+        _enter_poll_patches(_ps, patches)
+        assert not pause_file.exists()
+        result = srv._restore_continuous_poll_after_discovery()
+        assert result.get("restored") is False
+        assert result.get("reason") == "not paused"
+
+
+def test_restore_defers_when_discovery_still_running() -> None:
+    td, pid_file, _script, patches, pause_file = _isolated_poll_paths()
+    with td, ExitStack() as _ps:
+        _enter_poll_patches(_ps, patches, mock.patch.object(srv, "_discovery_running_blocks_poll", return_value=True))
+        srv._write_continuous_poll_discovery_pause(active=True, restore=True)
+        result = srv._restore_continuous_poll_after_discovery()
+        assert result.get("restored") is False
+        assert result.get("reason") == "discovery still running"
+        assert pause_file.is_file()
+        pause = json.loads(pause_file.read_text(encoding="utf-8"))
+        assert pause.get("active") is True
+        assert pause.get("restore") is True
+        assert srv.continuous_poll_status()["running"] is False
+        assert not pid_file.exists()
+
+
 if __name__ == "__main__":
     test_continuous_poll_status_stopped_when_no_pid()
     test_continuous_poll_status_running_when_pid_alive()
     test_continuous_poll_status_cleans_stale_pid()
+    test_isolated_poll_context_stops_child_on_failure()
     test_continuous_poll_status_recovers_orphan_pid()
     test_start_spawns_supervised_script()
     test_start_already_running_returns_409()
     test_start_and_stop_supervised_loop()
     test_stop_when_not_running_is_ok()
+    test_discover_pauses_poll_and_blocks_start()
+    test_discover_restore_turns_poll_back_on_when_was_on()
+    test_discover_restore_leaves_poll_off_when_was_off()
+    test_finish_discovery_restores_continuous_poll()
+    test_discover_pause_idempotent_keeps_restore_true()
+    test_restore_when_not_paused_is_noop()
+    test_restore_defers_when_discovery_still_running()
     test_continuous_poll_activity_from_metrics_and_state()
     test_continuous_poll_activity_empty_files()
     test_continuous_poll_activity_request_counts()

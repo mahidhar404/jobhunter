@@ -23,6 +23,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
+
+from listings_write import write_listing_text
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -140,7 +142,7 @@ def fetch_html(url: str, *, headers: dict | None = None, timeout: int = 20) -> s
 
 def write_listings(out_path: Path, listings: list[dict]) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(listings, indent=2, default=str))
+    write_listing_text(out_path, json.dumps(listings, indent=2, default=str))
 
 
 def dedup_by_url(listings: list[dict]) -> list[dict]:

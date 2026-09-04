@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Start job-hunter dashboard in WSL and expose :8787 on the Windows LAN host.
+# Legacy one-shot WSL dashboard (no systemd). Not production.
+# GUARD: WSL is DISABLED. Prod is Windows JobHunterNativeStart. Rollback only — see TOOLS.md.
 # Run from Windows (elevated for portproxy/firewall on first use):
 #   wsl -d Ubuntu -u yoges -e bash -lc "~/job-hunter/scripts/run_dashboard_wsl.sh"
 #
@@ -22,7 +23,22 @@ if [[ -z "${JOBHUNTER_DASHBOARD_PASSWORD:-}" ]] && [[ ! -s "$ROOT/logs/dashboard
 fi
 
 # Optional Mac fill worker (fast_fill only — PartyRock stays on Windows).
-# Example: JOBHUNTER_FILL_WORKER_URL=http://192.168.x.x:8791
+# Production default: Mac Tailscale IP (not stale LAN).
+# Example override: JOBHUNTER_FILL_WORKER_URL=http://100.88.62.64:8791
+export JOBHUNTER_FILL_WORKER_URL="${JOBHUNTER_FILL_WORKER_URL:-http://100.88.62.64:8791}"
+# Prod = SQLite. Never enable JOBS_JSON_EXPORT during HOT (dual-write thrash).
+unset JOBS_JSON_EXPORT || true
+
+# Persistent PartyRock Chrome (Windows) — login cookies; never wipe the profile.
+# Sourced from logs/dashboard.env when present (see restart_dashboard_wsl.sh).
+if [[ -f "$ROOT/logs/dashboard.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$ROOT/logs/dashboard.env"
+  set +a
+fi
+export PARTYROCK_CHROME_USER_DATA_DIR="${PARTYROCK_CHROME_USER_DATA_DIR:-C:\\Users\\yoges\\AppData\\Local\\JobHunter\\ChromePartyRock}"
+export JOB_HUNTER_PARTYROCK_BROWSER="${JOB_HUNTER_PARTYROCK_BROWSER:-C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe}"
 
 PY="$ROOT/.venv/bin/python3"
 if [[ ! -x "$PY" ]]; then

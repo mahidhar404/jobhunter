@@ -248,14 +248,18 @@ PARSERS = {
 }
 
 
-def scrape(*, skip_keys: set[str] | None = None) -> list[dict]:
+def scrape(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> list[dict]:
     """Fetch each RSS feed once; drop known URLs while parsing.
 
     Feeds are single-shot XML (no pagination). Early-stop across feeds is
     unsafe (independent sources). Within a feed, items are usually newest
     first but we still keep every relevant unknown — CPU cost is tiny vs
     the network fetch already paid.
+
+    ``poll_mode`` is accepted for continuous-poll CLI parity; the chosen lean
+    set keeps all FEEDS (experiment: drop none), so behavior matches Discover.
     """
+    del poll_mode  # accepted; full feed set is already optimal for poll
     known = skip_keys or set()
     all_jobs: list[dict] = []
     for feed_id, url, label in FEEDS:
@@ -289,6 +293,11 @@ def main() -> None:
         "--skip-urls", default=None,
         help="JSON array of URL keys to drop (jobs.json / blocked / prior listing)",
     )
+    parser.add_argument(
+        "--poll-mode",
+        action="store_true",
+        help="Lean continuous poll (accepted; keeps full FEEDS set)",
+    )
     args = parser.parse_args()
 
     out_path = (
@@ -299,7 +308,7 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(skip_keys=skip_keys)
+    listings = scrape(skip_keys=skip_keys, poll_mode=args.poll_mode)
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

@@ -32,7 +32,9 @@ def test_listing_relevance_title_only():
     assert is_relevant("Senior Machine Learning Engineer")
     assert not is_relevant("Software Engineer")
     assert is_relevant_listing("Software Engineer", "We build ML platforms.", title_only=True) is False
-    assert is_relevant_listing("Software Engineer", "We build ML platforms.") is True
+    # Bare SWE requires ML/data *in the title* — JD alone is too noisy.
+    assert is_relevant_listing("Software Engineer", "We build ML platforms.") is False
+    assert is_relevant_listing("ML Software Engineer", "We build platforms.") is True
 
 
 def test_mle_keyword_does_not_match_teamleider():
@@ -45,13 +47,21 @@ def test_mle_keyword_does_not_match_teamleider():
 
 def test_listing_relevance_description_head():
     jd = "Looking for a strong engineer. " + ("x" * 400) + " machine learning pipeline."
-    assert is_relevant_listing("Software Engineer", jd) is True
+    # Bare SWE no longer passes on JD-only ML mentions (generic eng gate).
+    assert is_relevant_listing("Software Engineer", jd) is False
+    assert is_relevant_listing("Machine Learning Engineer", jd) is True
+    # Non-generic titles can still pass via JD head keywords.
+    assert is_relevant_listing("Research Intern", jd) is True
     far_ml = ("x" * 600) + " machine learning"
-    assert is_relevant_listing("Software Engineer", far_ml) is False
+    assert is_relevant_listing("Research Intern", far_ml) is False
 
 
 def test_listing_relevance_synonyms():
-    assert is_relevant_listing("Member of Technical Staff", "")
+    assert is_relevant_listing("Member of Technical Staff", "") is False
+    assert is_relevant_listing(
+        "Member of Technical Staff",
+        "Build LLM evaluation and retrieval systems.",
+    )
     assert is_relevant_listing("Applied ML Engineer", "")
     assert is_relevant_listing(
         "Staff Engineer",
@@ -63,6 +73,31 @@ def test_listing_relevance_synonyms():
         "Deep learning model deployment for perception.",
     )
     assert is_relevant_listing("MTS", "Enterprise SaaS integrations.") is False
+
+
+def test_listing_relevance_prunes_clear_non_ds_titles():
+    assert is_relevant_listing("Delivery Driver(09168) - 18W333 Roosevelt Road", "") is False
+    assert is_relevant_listing(
+        "Customer Service Rep(04240) - 1137 Millmont St",
+        "We use data analytics and AI chatbots daily.",
+    ) is False
+    assert is_relevant_listing("DevOps Engineer", "Own our data platform and MLOps.") is False
+    assert is_relevant_listing("Data Platform DevOps Engineer", "") is True
+    assert is_relevant_listing(
+        "AI Full-Stack Engineer",
+        "React and Node services.",
+    ) is True
+    # Bare SWE must not pass on JD keyword noise alone.
+    assert is_relevant_listing(
+        "Software Engineer",
+        "Build APIs. Mentions machine learning once in benefits.",
+    ) is False
+    assert is_relevant_listing("Machine Learning Software Engineer", "") is True
+    assert is_relevant_listing("Help Desk Specialist", "AI ticket routing.") is False
+    assert is_relevant_listing("Retail Associate", "data analytics store metrics") is False
+    from discovery_filters import not_relevant_prune_reason
+    assert not_relevant_prune_reason("Recruiter", "Hire ML engineers.") == "not_relevant"
+    assert not_relevant_prune_reason("Machine Learning Engineer", "") is None
 
 
 def test_senior_engineer_keeps():
@@ -1429,4 +1464,5 @@ if __name__ == "__main__":
     test_listing_relevance_title_only()
     test_listing_relevance_description_head()
     test_listing_relevance_synonyms()
+    test_listing_relevance_prunes_clear_non_ds_titles()
     print("ok")

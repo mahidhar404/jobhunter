@@ -1210,7 +1210,8 @@ def test_app_js_start_failure_invalidates_etag_not_just_json():
     assert start_fn.count("invalidateJobsListCache()") >= 2
     poll_fn = src.split("async function poll()", 1)[1].split("\nfunction openUtil(", 1)[0]
     assert "if (lastJobsJSON == null)" in poll_fn
-    assert 'fetch("/api/jobs"' in poll_fn
+    assert "jobsListUrl" in poll_fn
+    assert "/api/jobs" in src
 
 
 def test_app_js_optimistic_fill_restores_fast_poll():
@@ -1513,7 +1514,7 @@ def test_app_js_activity_dot_active_vs_ready():
     assert "remaining" in backfill_block
     assert "resolve_total" not in backfill_block.split("Parallel")[0]
 
-    group_block = src.split("html = groupEntries.map", 1)[1].split("list.innerHTML", 1)[0]
+    group_block = src.split("function buildListRowPlan(", 1)[1].split("\nfunction listVirtualWindow", 1)[0]
     assert "jobActivityDot(" in group_block
 
     assert ".status-rail.activity-active" in html
@@ -1668,8 +1669,8 @@ def test_stale_fill_gen_blocks_pipeline_patch():
             srv, "locked_jobs_for_write", _fake_locked
         ):
             srv._patch_job("stale-run", status="navigating", status_detail="should not apply")
-        assert jobs["jobs"][0]["status"] == "discovered"
-        assert srv._job_fill_aborted("stale-run") is True
+            assert jobs["jobs"][0]["status"] == "discovered"
+            assert srv._job_fill_aborted("stale-run") is True
     finally:
         srv._fill_run_ctx.reset(tok)
 

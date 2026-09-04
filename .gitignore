@@ -129,3 +129,32 @@ data/jobs.db-shm
 data/jobs.db-journal
 jobs.sqlite
 jobs.sqlite-*
+
+# Local SQLite / caches (prod DB lives on Windows/WSL; never commit)
+*.db
+*.db-wal
+*.db-shm
+data/http_cache.db
+jobs.db
+
+# Experiment / probe outputs (keep PLAN/SUMMARY if tracked; ignore bulky dumps)
+skyvern_runtime/archive/
+skyvern_runtime/exp_*/
+skyvern_runtime/*_exp_*/
+skyvern_runtime/discovery_scrapling_*/
+skyvern_runtime/*_MERGED_*/
+skyvern_runtime/bugfix_plan_*/
+skyvern_runtime/exp_*/raw/
+skyvern_runtime/exp_*/results.json
+skyvern_runtime/exp_*/run.log
+skyvern_runtime/*_exp_*/results*.json
+skyvern_runtime/*_exp_*/run.log
+data/archive/
+scripts/archive/
+scripts/scrapling_bench_results.json
+ats_companies.json.lock
+web_keys.json.lock
+
+# Dashboard verify screenshots (local)
+dashboard/static/.*-verify.png
+dashboard/static/.*-write.png

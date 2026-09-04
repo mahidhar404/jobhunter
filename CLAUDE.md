@@ -78,8 +78,14 @@ Or `get_job.py` / `update_job.py` / `write_discovered_jobs.py`.
 
 ### Dashboard
 
-`http://127.0.0.1:8787` only (not 8788). `GET /api/jobs` is stamp-only; JD
-search uses `/api/jobs/search`.
+Production UI is **native Windows** (`C:\Users\yoges\job-hunter` + `.venv-win`
++ `JobHunterNativeStart`) via Tailscale `https://spiderman.tail393012.ts.net`.
+WSL systemd trio is **DISABLED** — do not start; do not enable
+`JobHunterWSLWatchdog`. Never run `python -m jobhunter start` on Mac while
+Windows owns `jobs.db`. Mac OmniDex is a thin browser client. Loopback
+`http://127.0.0.1:8787` is local debug only.
+
+`GET /api/jobs` is stamp-only; JD search uses `/api/jobs/search`.
 
 ## Do NOT read / run
 

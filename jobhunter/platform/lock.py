@@ -58,6 +58,15 @@ def _win_flock(fileobj: IO, flags: int) -> None:
         raise
 
 
+def _ensure_lock_byte(fileobj: IO) -> None:
+    """msvcrt.locking needs a byte to lock; empty files do not serialize."""
+    fileobj.seek(0, 2)
+    if fileobj.tell() < 1:
+        fileobj.write("0")
+        fileobj.flush()
+    fileobj.seek(0)
+
+
 def flock(fileobj: IO, flags: int) -> None:
     """Lock or unlock ``fileobj`` (fcntl-compatible flags)."""
     if _IS_WINDOWS:
@@ -88,6 +97,7 @@ def locked_file(
     p.parent.mkdir(parents=True, exist_ok=True)
     p.touch(exist_ok=True)
     fh = open(p, "r+")
+    _ensure_lock_byte(fh)
     flags = LOCK_EX if exclusive else LOCK_SH
     if not blocking:
         flags |= LOCK_NB

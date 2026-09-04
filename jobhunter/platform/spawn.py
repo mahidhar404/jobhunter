@@ -32,7 +32,7 @@ def terminate_pid(pid: int, *, graceful_s: float = 8.0) -> bool:
     if os.name == "nt":
         try:
             subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T"],
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
                 capture_output=True,
                 timeout=graceful_s + 2,
             )

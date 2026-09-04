@@ -122,14 +122,24 @@ class ResolveListingDescriptionTests(unittest.TestCase):
         kwargs = extract.call_args_list[0]
         self.assertFalse(kwargs.kwargs.get("allow_playwright", True))
 
-    def test_skips_workday_without_fetch(self):
+    def test_fetches_workday_via_cxs_api(self):
         item = {
             "description": "",
-            "job_url": "https://company.myworkdayjobs.com/en-US/job/1",
+            "job_url": (
+                "https://capitalone.wd12.myworkdayjobs.com/Capital_One/job/"
+                "New-York-NY/Applied-Researcher-I--AI-Foundations--VLM-_R999796-1"
+            ),
         }
-        with mock.patch.object(wdj, "extract_posting") as extract:
-            text = wdj.resolve_listing_description(item)
-        self.assertEqual(text, "")
+        full = (
+            "Build trustworthy AI systems at Capital One.\n\n"
+            "Requirements\n" + ("Python and deep learning experience. " * 40)
+        )
+        with mock.patch(
+            "backfill_missing_jds.fetch_via_source_api", return_value=full
+        ):
+            with mock.patch.object(wdj, "extract_posting", return_value=None) as extract:
+                text = wdj.resolve_listing_description(item)
+        self.assertIn("trustworthy AI systems", text)
         extract.assert_not_called()
 
 
@@ -443,6 +453,29 @@ class JobIdSafetyTests(unittest.TestCase):
         with mock.patch.object(wdj.Path, "mkdir", side_effect=OSError(63, "File name too long")):
             # Must not raise — merge batches survive one bad path.
             wdj.write_full_description("x" * 300, "jd text")
+
+
+class JdQualityStampTests(unittest.TestCase):
+    def test_stamp_template_sets_fetch_status(self):
+        job = {"id": "w1"}
+        kind = wdj.apply_jd_quality_stamp(
+            job,
+            "{{job.title}} {{savedJobsList.length}} dateApplyBy",
+        )
+        self.assertEqual(kind, "template")
+        self.assertEqual(job["jd_fetch_status"], "template")
+        self.assertTrue(job["jd_incomplete"])
+
+    def test_stamp_real_jd_clears_fetch_status(self):
+        job = {"id": "w2", "jd_fetch_status": "template"}
+        text = (
+            "About the role\nBuild ML systems.\n\nRequirements\n"
+            + ("Python and Spark experience. " * 40)
+        )
+        kind = wdj.apply_jd_quality_stamp(job, text)
+        self.assertEqual(kind, "ok")
+        self.assertFalse(job["jd_incomplete"])
+        self.assertNotIn("jd_fetch_status", job)
 
 
 if __name__ == "__main__":

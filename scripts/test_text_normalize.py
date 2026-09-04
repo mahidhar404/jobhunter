@@ -127,6 +127,8 @@ class TestBackfillCompanyKeys(unittest.TestCase):
                 mock.patch.object(mod, "JOBS_FILE", jobs_file),
                 mock.patch.object(mod.jobs_lock, "JOBS_FILE", jobs_file),
                 mock.patch.object(mod.jobs_lock, "LOCK_FILE", lock_file),
+                mock.patch.object(mod.jobs_lock, "use_jobs_db", return_value=False),
+                mock.patch.dict("os.environ", {"JOBS_STORE": "json"}, clear=False),
             ):
                 self.assertEqual(mod.main(), 0)
                 self.assertEqual(mod.main(), 0)

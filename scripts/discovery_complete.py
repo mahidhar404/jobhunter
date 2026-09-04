@@ -36,8 +36,11 @@ COMPLETION_PHASES: tuple[str, ...] = (
     "prune",
 )
 
-# Statuses where manual Discover holds the pipeline — continuous poll must yield.
+# Statuses where Discover may hold the pipeline. Poll yield uses
+# ``discovery_blocks_poll`` — bare disk ``incomplete`` alone must NOT block
+# forever (stranded checkpoint starvation / P0).
 DISCOVERY_ACTIVE_STATUSES = frozenset({"running", "completing", "incomplete"})
+DISCOVERY_LIVE_STATUSES = frozenset({"running", "completing"})
 
 CHECKPOINT_VERSION = 2
 
@@ -45,6 +48,7 @@ CHECKPOINT_VERSION = 2
 # unresolved_apply_url is intentionally omitted: leave Open for manual Resolve ATS.
 AUTO_PRUNE_REASONS: tuple[str, ...] = (
     "management_track",
+    "not_relevant",
     "non_us_location",
     "clearance_or_intel",
     "excessive_yoe",

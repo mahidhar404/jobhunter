@@ -195,10 +195,9 @@ def continuous_poll_merge_enabled() -> bool:
 
 
 def python_bin() -> str:
-    venv = ROOT / ".venv" / "bin" / "python3"
-    if venv.is_file():
-        return str(venv)
-    return sys.executable
+    from jobhunter.platform.paths import python_bin as _jh_python_bin
+
+    return str(_jh_python_bin())
 
 
 # ---------------------------------------------------------------------------
@@ -270,12 +269,19 @@ def _migrate_state(raw: dict[str, Any]) -> dict[str, Any]:
         if k not in out and k != "version":
             out[k] = v
     nt = raw.get("network_throttle")
-    if isinstance(nt, dict):
-        merged = out.get("network_throttle")
-        if isinstance(merged, dict):
-            merged.update(nt)
-        else:
-            out["network_throttle"] = nt
+    try:
+        from poll_adaptive import normalize_network_throttle
+
+        out["network_throttle"] = normalize_network_throttle(
+            nt if isinstance(nt, dict) else None
+        )
+    except Exception:
+        if isinstance(nt, dict):
+            merged = out.get("network_throttle")
+            if isinstance(merged, dict):
+                merged.update(nt)
+            else:
+                out["network_throttle"] = nt
     return out
 
 

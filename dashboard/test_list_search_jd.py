@@ -75,6 +75,9 @@ def test_search_jobs_jd_respects_timeout_and_limit():
 def test_api_jobs_search_route_returns_token_hits():
     srv = _load_server()
     handler = srv.Handler.__new__(srv.Handler)
+    handler.client_address = ("127.0.0.1", 9)
+    handler.headers = {**(getattr(handler, "headers", None) or {}), "Host": "127.0.0.1:8787"}
+    handler.request_version = "HTTP/1.1"
     handler.path = "/api/jobs/search?q=sponsorship,flexible"
     captured = {}
 

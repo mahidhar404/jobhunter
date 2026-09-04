@@ -1,6 +1,6 @@
-# windows_enable_cursor_ssh.ps1 — grant Mac passwordless SSH to this Windows PC
+# windows_enable_cursor_ssh.ps1 - grant Mac passwordless SSH to this Windows PC
 # 1) Copy this file to the Windows machine (Desktop is fine).
-# 2) Right-click → Run with PowerShell as Administrator
+# 2) Right-click - Run with PowerShell as Administrator
 #    OR open elevated PowerShell and run:
 #    Set-ExecutionPolicy Bypass -Scope Process; .\windows_enable_cursor_ssh.ps1
 # Optional: -Username yoges   (defaults to console session user / yoges)
@@ -13,7 +13,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# --- Embedded Mac public key (ed25519) — never embed the private key ---
+# --- Embedded Mac public key (ed25519) - never embed the private key ---
 $MacPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFOAG8RB/qT1El1/q7gnIh3nBirM2P3niI1eh5c8q44/ jobhunter-mac-to-win-scout"
 
 function Test-IsAdministrator {
@@ -59,7 +59,7 @@ function Get-ConsoleUsername {
         if (Test-Path $p) { return $candidate }
     }
 
-    # Last resort: whoamí without domain (may be Admin when elevated)
+    # Last resort: whoami without domain (may be Admin when elevated)
     $who = $env:USERNAME
     if ($who -and $who -notmatch '^(Administrator|SYSTEM)$') {
         return $who
@@ -293,7 +293,7 @@ Write-Host ""
 
 if (-not (Test-IsAdministrator)) {
     Write-Host "ERROR: This script must be Run as Administrator."
-    Write-Host "Right-click PowerShell → Run as administrator, then:"
+    Write-Host "Right-click PowerShell - Run as administrator, then:"
     Write-Host "  Set-ExecutionPolicy Bypass -Scope Process; .\windows_enable_cursor_ssh.ps1"
     exit 1
 }
@@ -321,7 +321,7 @@ Write-Host "[+] ACL fixed for user .ssh / authorized_keys"
 
 $isAdmin = Test-UserIsLocalAdmin -User $targetUser
 if ($isAdmin) {
-    Write-Host "[*] User is in Administrators — installing administrators_authorized_keys (Windows OpenSSH requirement)..."
+    Write-Host "[*] User is in Administrators - installing administrators_authorized_keys (Windows OpenSSH requirement)..."
     $adminKeysDir = "C:\ProgramData\ssh"
     if (-not (Test-Path $adminKeysDir)) {
         New-Item -ItemType Directory -Path $adminKeysDir -Force | Out-Null
@@ -331,7 +331,7 @@ if ($isAdmin) {
     Set-AdministratorsAuthorizedKeysAcl -KeysFile $adminKeys
     Write-Host "[+] ACL fixed for administrators_authorized_keys (SYSTEM + Administrators only)"
 } else {
-    Write-Host "[*] User is not in Administrators — user authorized_keys is sufficient."
+    Write-Host "[*] User is not in Administrators - user authorized_keys is sufficient."
 }
 
 # Restart sshd once more so key/ACL changes are picked up cleanly
@@ -343,7 +343,7 @@ Write-Host ""
 Write-Host "=== Done (password auth left enabled; no passwords printed) ==="
 Write-Host "LAN IPv4 address(es):"
 if ($ips.Count -eq 0) {
-    Write-Host "  (could not detect — check ipconfig on Windows)"
+    Write-Host "  (could not detect - check ipconfig on Windows)"
 } else {
     foreach ($ip in $ips) { Write-Host "  $ip" }
 }

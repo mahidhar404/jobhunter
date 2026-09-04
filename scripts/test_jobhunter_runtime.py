@@ -87,6 +87,38 @@ class ProcessAdapterTests(unittest.TestCase):
         finally:
             sock.close()
 
+    def test_parse_wmic_and_cim_cmdlines(self) -> None:
+        from jobhunter.platform import process as process_mod
+
+        wmic = (
+            "CommandLine=C:\\py\\python.exe -m jobhunter start\n"
+            "ProcessId=140292\n"
+            "\n"
+            "CommandLine=C:\\py\\python.exe -u dashboard\\server.py\n"
+            "ProcessId=140496\n"
+        )
+        got = process_mod._parse_wmic_cmdlines(wmic, "-m jobhunter start")
+        self.assertEqual(got, [(140292, "C:\\py\\python.exe -m jobhunter start")])
+
+        cim = (
+            "120276\tC:\\repo\\.venv-win\\Scripts\\python.exe -m jobhunter start\n"
+            "140292\tC:\\Python311\\python.exe -m jobhunter start\n"
+            "99\tnotepad.exe\n"
+        )
+        got = process_mod._parse_cim_cmdlines(cim, "-m jobhunter start")
+        self.assertEqual(
+            got,
+            [
+                (120276, "C:\\repo\\.venv-win\\Scripts\\python.exe -m jobhunter start"),
+                (140292, "C:\\Python311\\python.exe -m jobhunter start"),
+            ],
+        )
+        pipe = "140292|C:\\Python311\\python.exe -m jobhunter start\n"
+        self.assertEqual(
+            process_mod._parse_cim_cmdlines(pipe, "-m jobhunter start"),
+            [(140292, "C:\\Python311\\python.exe -m jobhunter start")],
+        )
+
     def test_pids_matching_finds_spawned(self) -> None:
         import subprocess
 
@@ -187,7 +219,7 @@ class SqliteQueueTests(unittest.TestCase):
 
 
 class DoctorTests(unittest.TestCase):
-    def test_doctor_fails_on_port_venv_db_cdp(self) -> None:
+    def test_doctor_fails_on_port_venv_db(self) -> None:
         def boom_venv():
             return doctor_mod.Check("venv", False, "missing venv")
 
@@ -197,17 +229,27 @@ class DoctorTests(unittest.TestCase):
         def boom_port():
             return doctor_mod.Check("port", False, "8787 in use")
 
-        def boom_cdp():
-            return doctor_mod.Check("cdp", False, "CDP absent")
+        def warn_cdp():
+            return doctor_mod.Check("cdp", True, "WARN CDP absent")
 
         report = doctor_mod.run_doctor(
-            [boom_venv, boom_db, boom_port, boom_cdp]
+            [boom_venv, boom_db, boom_port, warn_cdp]
         )
         self.assertFalse(report.ok)
-        self.assertEqual(report.fail_names(), ["venv", "db", "port", "cdp"])
+        self.assertEqual(report.fail_names(), ["venv", "db", "port"])
         rendered = report.render()
         self.assertIn("FAIL", rendered)
         self.assertIn("venv", rendered)
+
+    def test_doctor_cdp_warn_does_not_fail(self) -> None:
+        report = doctor_mod.run_doctor(
+            [
+                lambda: doctor_mod.Check("venv", True, "ok"),
+                lambda: doctor_mod.Check("cdp", True, "WARN Chrome CDP :18801 absent"),
+            ]
+        )
+        self.assertTrue(report.ok)
+        self.assertIn("WARN", report.render())
 
     def test_doctor_pass(self) -> None:
         report = doctor_mod.run_doctor(
@@ -224,14 +266,55 @@ class SingletonLockTests(unittest.TestCase):
             with mock.patch.object(supervisor_mod, "logs_dir", return_value=logs):
                 a = supervisor_mod.Supervisor(roles=())
                 a._lock_path = logs / "jobhunter-supervisor.lock"
+                a._pid_path = logs / "jobhunter-supervisor.pid"
                 a.acquire_singleton()
                 b = supervisor_mod.Supervisor(roles=())
                 b._lock_path = a._lock_path
+                b._pid_path = a._pid_path
                 with self.assertRaises(LockBusy):
                     b.acquire_singleton()
                 a.release_singleton()
                 b.acquire_singleton()
                 b.release_singleton()
+
+    def test_supervisor_pid_prefers_python311_over_stub(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp) / "logs"
+            logs.mkdir()
+            with mock.patch.object(supervisor_mod, "logs_dir", return_value=logs):
+                with mock.patch.object(
+                    supervisor_mod,
+                    "cmdlines_matching",
+                    return_value=[
+                        (120276, r"C:\repo\.venv-win\Scripts\python.exe -m jobhunter start"),
+                        (140292, r"C:\Users\yoges\AppData\Local\Programs\Python\Python311\python.exe -m jobhunter start"),
+                    ],
+                ):
+                    with mock.patch.object(supervisor_mod, "pid_alive", return_value=True):
+                        self.assertEqual(supervisor_mod.supervisor_pid(), 140292)
+
+    def test_stop_supervisor_targets_venv_stub_tree_root(self) -> None:
+        with mock.patch.object(
+            supervisor_mod,
+            "cmdlines_matching",
+            return_value=[
+                (120276, r"C:\repo\.venv-win\Scripts\python.exe -m jobhunter start"),
+                (140292, r"C:\Python311\python.exe -m jobhunter start"),
+            ],
+        ):
+            with mock.patch.object(supervisor_mod, "terminate_pid", return_value=True) as term:
+                self.assertTrue(supervisor_mod.stop_supervisor())
+                term.assert_called_once_with(120276)
+
+    def test_supervisor_pid_reads_sidecar_when_lock_unreadable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp) / "logs"
+            locks = logs / "run_locks"
+            locks.mkdir(parents=True)
+            (locks / "jobhunter-supervisor.pid").write_text("4242\n", encoding="utf-8")
+            with mock.patch.object(supervisor_mod, "logs_dir", return_value=logs):
+                with mock.patch.object(supervisor_mod, "pid_alive", return_value=True):
+                    self.assertEqual(supervisor_mod.supervisor_pid(), 4242)
 
 
 class EnrichWorkerTests(unittest.TestCase):
@@ -324,19 +407,82 @@ class EnrichWorkerTests(unittest.TestCase):
                 process_task(task)
 
         try:
-            with mock.patch(
-                "jobhunter.tasks.run_enrich",
-                return_value=(200, {"ok": True, "queued": True}),
-            ):
-                t = threading.Thread(target=_worker)
-                t.start()
-                handled = runtime.try_dispatch(H(), "enrich", "job-d", {})
-                t.join(timeout=3.0)
+            with mock.patch("jobhunter.roles.is_alive", return_value=True):
+                with mock.patch(
+                    "jobhunter.tasks.run_enrich",
+                    return_value=(200, {"ok": True, "queued": True}),
+                ):
+                    t = threading.Thread(target=_worker)
+                    t.start()
+                    handled = runtime.try_dispatch(H(), "enrich", "job-d", {})
+                    t.join(timeout=3.0)
             self.assertTrue(handled)
             self.assertEqual(sent[0][0], 200)
             self.assertTrue(sent[0][1].get("queued"))
         finally:
             os.environ.pop("JOBHUNTER_SEPARATE_WORKER", None)
+
+    def test_separate_worker_wins_over_inline(self) -> None:
+        os.environ["JOBHUNTER_SEPARATE_WORKER"] = "1"
+        os.environ["JOBHUNTER_INLINE_WORKER"] = "1"
+        try:
+            self.assertTrue(runtime.separate_worker_enabled())
+            self.assertTrue(runtime.worker_should_handle())
+        finally:
+            os.environ.pop("JOBHUNTER_SEPARATE_WORKER", None)
+            os.environ.pop("JOBHUNTER_INLINE_WORKER", None)
+
+    def test_separate_worker_down_returns_202_no_wait(self) -> None:
+        os.environ["JOBHUNTER_SEPARATE_WORKER"] = "1"
+        sent = []
+
+        class H:
+            def _send_json(self, body, status=200):
+                sent.append((status, body))
+
+        try:
+            with mock.patch("jobhunter.roles.is_alive", return_value=False):
+                with mock.patch("jobhunter.tasks.run_enrich") as enrich:
+                    handled = runtime.try_dispatch(H(), "enrich", "job-down", {})
+            self.assertTrue(handled)
+            self.assertEqual(sent[0][0], 202)
+            self.assertTrue(sent[0][1].get("queued"))
+            self.assertEqual(sent[0][1].get("reason"), "worker_down")
+            enrich.assert_not_called()
+            self.assertEqual(work_queue.depth("pending"), 1)
+        finally:
+            os.environ.pop("JOBHUNTER_SEPARATE_WORKER", None)
+
+    def test_enrich_calls_resolve_before_jd(self) -> None:
+        from jobhunter import tasks
+
+        order: list[str] = []
+
+        def _resolve(job_id, payload=None):
+            order.append("resolve")
+            return 200, {"ok": True, "confidence": "high", "url": "https://boards.greenhouse.io/x/1"}
+
+        def _fetch(job_id, payload=None):
+            order.append("fetch-jd")
+            return 200, {"ok": True, "job_description": "Requirements\n" + ("Python. " * 40)}
+
+        snap = {
+            "id": "ord-1",
+            "apply_url": "https://www.linkedin.com/jobs/view/1",
+            "job_description": "",
+        }
+        with mock.patch.object(tasks, "_read_job", return_value=dict(snap)):
+            with mock.patch.object(tasks, "job_needs_enrich_resolve", return_value=True):
+                with mock.patch.object(tasks, "run_resolve", side_effect=_resolve):
+                    with mock.patch.object(tasks, "run_fetch_jd", side_effect=_fetch):
+                        with mock.patch(
+                            "backfill_missing_jds.needs_jd",
+                            return_value=True,
+                        ):
+                            code, body = tasks.run_enrich("ord-1", {"force": False})
+        self.assertEqual(code, 200)
+        self.assertEqual(order, ["resolve", "fetch-jd"])
+        self.assertTrue(body.get("jd_filled") or body.get("ok"))
 
 
 class ServerImportHygieneTests(unittest.TestCase):
@@ -344,6 +490,23 @@ class ServerImportHygieneTests(unittest.TestCase):
         src = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")
         self.assertNotRegex(src, r"(?m)^import fcntl\s*$")
         self.assertNotIn("import fcntl", src.split("def ", 1)[0])
+
+    def test_web_import_chain_has_no_top_level_fcntl(self) -> None:
+        for rel in (
+            "scripts/blocked_urls.py",
+            "scripts/partyrock_tabs.py",
+            "scripts/jobs_lock.py",
+            "scripts/fastfill/field_map.py",
+            "dashboard/run_guard.py",
+            "dashboard/http_health.py",
+            "dashboard/http_jobs.py",
+            "dashboard/http_enrich.py",
+            "dashboard/dashboard_auth.py",
+        ):
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            header = src.split("def ", 1)[0]
+            self.assertNotRegex(src, r"(?m)^import fcntl\s*$", msg=rel)
+            self.assertNotIn("import fcntl", header, msg=rel)
 
     def test_server_does_not_import_extract_at_module_header(self) -> None:
         header = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")

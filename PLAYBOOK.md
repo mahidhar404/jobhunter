@@ -359,8 +359,7 @@ fan out more than that.
   iCIMS): `ats_notes/<platform>.md` — append new lessons here, not to a
   job-specific note (fill paths that still inject platform notes read these
   files directly; the old dashboard `ats_notes_for_url` helper was removed)
-- Command-center dashboard: `dashboard/server.py` (start with
-  `python3 dashboard/server.py`, view at http://127.0.0.1:8787 — **Ops `/` only**; Classic is frozen and `/classic` redirects here)
+- Command-center dashboard: production is Windows `JobHunterNativeStart` + Tailscale `https://spiderman.tail393012.ts.net` (not `python3 dashboard/server.py`). **Ops `/` only**; Classic is frozen and `/classic` redirects here.
 - **Dummy autofill (never submit):** `PRODUCTION.md` + `./scripts/fastfill/run_fill_visible.sh`
   for headed fills; `scripts/fastfill/fast_fill.py` for batch/CI. Real applications use
   dashboard **Start** (agent + `profile.json`), not fastfill.

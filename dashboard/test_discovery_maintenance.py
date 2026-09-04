@@ -228,8 +228,15 @@ def test_maintenance_idempotent_when_phases_done() -> None:
         }
         ck.write_text(json.dumps(payload, indent=2))
 
-        ran = srv._run_discovery_maintenance_once()
-        assert not ran
+        # First pass may close an idle completed checkpoint (status still
+        # "incomplete" on disk); must not start the completion pipeline.
+        with mock.patch.object(
+            srv, "_run_discovery_completion_pipeline",
+            side_effect=AssertionError("completion pipeline should not run"),
+        ):
+            ran = srv._run_discovery_maintenance_once()
+        ran2 = srv._run_discovery_maintenance_once()
+        assert not ran2  # idempotent after close/no-op
 
 
 if __name__ == "__main__":

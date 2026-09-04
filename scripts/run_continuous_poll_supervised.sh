@@ -1,5 +1,6 @@
 #!/bin/bash
-# Opt-in continuous discovery poller (sibling to run_dashboard_supervised.sh).
+# Legacy supervised poll loop. Production on WSL is jobhunter-poll.service
+# (or `python -m jobhunter start` on a host without those units — never both).
 #
 # Default OFF — OmniDex quit does NOT start this. Enable explicitly:
 #   JOBHUNTER_CONTINUOUS_POLL=1 ./scripts/run_continuous_poll_supervised.sh
@@ -12,14 +13,35 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 export JOBHUNTER_CONTINUOUS_POLL="${JOBHUNTER_CONTINUOUS_POLL:-1}"
-export JOBHUNTER_CONTINUOUS_POLL_SCOUT="${JOBHUNTER_CONTINUOUS_POLL_SCOUT:-0}"
+export JOBHUNTER_CONTINUOUS_POLL_SCOUT="${JOBHUNTER_CONTINUOUS_POLL_SCOUT:-1}"
 export JOBHUNTER_ATS_FETCH_MODE="${JOBHUNTER_ATS_FETCH_MODE:-hot}"
 export JOBHUNTER_LISTING_CONDITIONAL="${JOBHUNTER_LISTING_CONDITIONAL:-1}"
 export JOBHUNTER_FINGERPRINT_GATE="${JOBHUNTER_FINGERPRINT_GATE:-0}"
+export JOBHUNTER_UNITS_PER_TICK="${JOBHUNTER_UNITS_PER_TICK:-64}"
 
 mkdir -p "$ROOT/logs"
 
-PY="$ROOT/.venv/bin/python3"
+# Canonical WSL poller is systemd jobhunter-poll.service — do not start a
+# second loop from the dashboard supervised helper.
+if command -v systemctl >/dev/null 2>&1; then
+  if systemctl is-enabled --quiet jobhunter-poll.service 2>/dev/null \
+     || systemctl is-active --quiet jobhunter-poll.service 2>/dev/null; then
+    echo "continuous_poll: jobhunter-poll.service owns polling — exiting" >&2
+    exit 0
+  fi
+fi
+
+if [[ -f "$ROOT/logs/dashboard.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$ROOT/logs/dashboard.env"
+  set +a
+fi
+
+PY="${JOBHUNTER_WSL_PY:-/home/yoges/venvs/job-hunter/bin/python3}"
+if [[ ! -x "$PY" ]]; then
+  PY="$ROOT/.venv/bin/python3"
+fi
 if [[ ! -x "$PY" ]]; then
   PY="/opt/homebrew/bin/python3"
 fi

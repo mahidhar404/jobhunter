@@ -37,13 +37,15 @@ def jobs_db_path() -> Path:
 
 def venv_dir() -> Path | None:
     root = repo_root()
-    candidates = [
-        root / ".venv",
-        Path("/home/yoges/venvs/job-hunter"),
-    ]
     env = (os.environ.get("JOBHUNTER_VENV") or "").strip()
+    candidates: list[Path] = []
     if env:
-        candidates.insert(0, Path(env).expanduser().resolve())
+        candidates.append(Path(env).expanduser().resolve())
+    if os.name == "nt":
+        candidates.extend((root / ".venv-win", root / ".venv"))
+    else:
+        candidates.extend((root / ".venv", root / ".venv-win"))
+    candidates.append(Path("/home/yoges/venvs/job-hunter"))
     for d in candidates:
         if d.is_dir():
             return d

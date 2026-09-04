@@ -208,23 +208,26 @@ def _fetch_cursor_pages(
     return rows
 
 
-def fetch_pages(*, skip_keys: set[str] | None = None) -> list[dict]:
+def fetch_pages(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> list[dict]:
     """Latest pages plus targeted ``q=`` searches, then union.
 
     Untagged latest is newest-first — early-stop on consecutive all-known
-    pages is safe. ``q=`` walks are relevance-ranked (verified 2026-08), so
-    we still drop known URLs mid-walk but **never** early-stop those walks.
+    pages is safe. ``q=`` walks are relevance-ranked historically, but live
+    2026-08-31 probes showed ``q=`` ignored (identical guids to latest) —
+    continuous ``--poll-mode`` therefore skips ``q=`` walks.
     """
     rows: list[dict] = []
     rows.extend(_fetch_cursor_pages(skip_keys=skip_keys, early_stop=True))
+    if poll_mode:
+        return rows
     for q in SEARCH_QUERIES:
         rows.extend(_fetch_cursor_pages(q=q, skip_keys=skip_keys, early_stop=False))
     return rows
 
 
-def scrape(*, skip_keys: set[str] | None = None) -> list[dict]:
+def scrape(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> list[dict]:
     log(f"  {ATTRIBUTION}")
-    raw = fetch_pages(skip_keys=skip_keys)
+    raw = fetch_pages(skip_keys=skip_keys, poll_mode=poll_mode)
     jobs = dedup_by_url(normalize_jobs(raw))
     if skip_keys:
         jobs, skipped = filter_out_known_listings(jobs, skip_keys)
@@ -241,6 +244,11 @@ def main() -> None:
         "--skip-urls", default=None,
         help="JSON array of URL keys to drop (jobs.json / blocked / prior listing)",
     )
+    parser.add_argument(
+        "--poll-mode",
+        action="store_true",
+        help="Lean continuous poll: latest+cursor only (skip redundant q= walks)",
+    )
     args = parser.parse_args()
 
     out_path = (
@@ -251,7 +259,7 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(skip_keys=skip_keys)
+    listings = scrape(skip_keys=skip_keys, poll_mode=args.poll_mode)
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

@@ -1,4 +1,4 @@
-"""Web → worker dispatch. Inline fallback when no worker (tests / solo web)."""
+"""Web → worker dispatch. Inline fallback only when no separate worker (tests)."""
 
 from __future__ import annotations
 
@@ -35,10 +35,11 @@ def separate_worker_enabled() -> bool:
 
 
 def worker_should_handle() -> bool:
-    if inline_forced():
-        return False
+    # Production flag always wins — never silently fall back in-process.
     if separate_worker_enabled():
         return True
+    if inline_forced():
+        return False
     return roles.is_alive("worker")
 
 
@@ -66,16 +67,36 @@ def enqueue_and_wait(
     return status, body
 
 
+def enqueue_worker_down(
+    kind: str,
+    job_id: str | None,
+    payload: dict[str, Any] | None,
+) -> tuple[int, dict[str, Any]]:
+    """Queue work and return 202 immediately — never run extract in-process."""
+    tid = work_queue.enqueue(kind, job_id, payload or {})
+    return 202, {
+        "ok": False,
+        "queued": True,
+        "task_id": tid,
+        "reason": "worker_down",
+        "error": "Worker is down — queued; it will run when the worker returns.",
+    }
+
+
 def try_dispatch(handler: Any, kind: str, job_id: str | None, payload: dict | None) -> bool:
-    """If a worker should handle this, enqueue + wait + send JSON. Else False."""
+    """If a worker should handle this, enqueue + send JSON. Else False.
+
+    When JOBHUNTER_SEPARATE_WORKER=1 and the worker is down: enqueue and
+    202 immediately. Never fall through to in-process extract/backfill.
+    """
     if not worker_should_handle():
         return False
-    status, body = enqueue_and_wait(kind, job_id, payload)
+    if separate_worker_enabled() and not roles.is_alive("worker"):
+        status, body = enqueue_worker_down(kind, job_id, payload)
+    else:
+        status, body = enqueue_and_wait(kind, job_id, payload)
     send = getattr(handler, "_send_json", None)
     if send is None:
         return True
-    if status == 504:
-        send(body, 504)
-    else:
-        send(body, status)
+    send(body, status)
     return True

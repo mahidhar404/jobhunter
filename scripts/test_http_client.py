@@ -46,6 +46,72 @@ class HttpClientTests(unittest.TestCase):
         key = hc.etld1("foo.jobs.personio.de")
         self.assertTrue(bucket.try_acquire(key))
 
+    def test_listing_conditional_env(self):
+        import os
+
+        prev = os.environ.get("JOBHUNTER_LISTING_CONDITIONAL")
+        try:
+            os.environ["JOBHUNTER_LISTING_CONDITIONAL"] = "1"
+            self.assertTrue(hc.listing_conditional_enabled())
+            os.environ["JOBHUNTER_LISTING_CONDITIONAL"] = "0"
+            self.assertFalse(hc.listing_conditional_enabled())
+        finally:
+            if prev is None:
+                os.environ.pop("JOBHUNTER_LISTING_CONDITIONAL", None)
+            else:
+                os.environ["JOBHUNTER_LISTING_CONDITIONAL"] = prev
+
+
+class Conditional304Tests(unittest.TestCase):
+    def test_fetch_conditional_returns_was_304_with_etag(self):
+        from unittest import mock
+        from urllib.error import HTTPError
+
+        url = "https://boards.greenhouse.io/acme/jobs"
+        err = HTTPError(url, 304, "Not Modified", hdrs={}, fp=None)
+        with mock.patch.object(hc, "get_entry", return_value={"etag": '"abc"'}), \
+             mock.patch.object(hc, "_log_request"), \
+             mock.patch.object(hc, "urlopen", side_effect=err):
+            result = hc.fetch_conditional(url, platform="greenhouse")
+        self.assertTrue(result.was_304)
+        self.assertEqual(result.status, 304)
+        self.assertIsNone(result.body)
+        self.assertTrue(result.validator_sent)
+        self.assertEqual(result.validator_type, "etag")
+
+    def test_fetch_listing_json_not_modified_marker(self):
+        from unittest import mock
+
+        url = "https://boards-api.greenhouse.io/v1/boards/acme/jobs"
+        fake = hc.FetchResult(
+            status=304, body=None, was_304=True,
+            validator_sent=True, validator_type="etag",
+        )
+        with mock.patch.dict("os.environ", {"JOBHUNTER_LISTING_CONDITIONAL": "1"}), \
+             mock.patch.object(hc, "fetch_conditional", return_value=fake):
+            data = hc.fetch_listing_json(url, platform="greenhouse", unit_id="acme")
+        self.assertEqual(data, {"__not_modified__": True})
+
+    def test_fetch_conditional_sends_if_none_match_header(self):
+        from unittest import mock
+        from urllib.error import HTTPError
+
+        url = "https://api.lever.co/v0/postings/acme?mode=json"
+        captured = {}
+
+        def fake_urlopen(req, timeout=25):
+            captured["headers"] = dict(req.headers)
+            raise HTTPError(url, 304, "Not Modified", hdrs={}, fp=None)
+
+        with mock.patch.object(hc, "get_entry", return_value={"etag": 'W/"xyz"'}), \
+             mock.patch.object(hc, "_log_request"), \
+             mock.patch.object(hc, "urlopen", side_effect=fake_urlopen):
+            result = hc.fetch_conditional(url, platform="lever")
+        self.assertTrue(result.was_304)
+        # urllib Request lower-cases header names
+        headers = {k.lower(): v for k, v in captured["headers"].items()}
+        self.assertEqual(headers.get("if-none-match"), 'W/"xyz"')
+
 
 if __name__ == "__main__":
     unittest.main()

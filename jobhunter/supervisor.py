@@ -10,9 +10,9 @@ import time
 from pathlib import Path
 from typing import IO
 
-from jobhunter.platform.lock import LOCK_EX, LOCK_NB, LOCK_UN, LockBusy, flock
+from jobhunter.platform.lock import LOCK_EX, LOCK_NB, LOCK_UN, LockBusy, _ensure_lock_byte, flock
 from jobhunter.platform.paths import logs_dir, python_bin, repo_root
-from jobhunter.platform.process import pid_alive
+from jobhunter.platform.process import cmdlines_matching, pid_alive
 from jobhunter.platform.spawn import terminate_pid
 
 ROLES = ("web", "poll", "worker")
@@ -35,11 +35,13 @@ class Supervisor:
         self.restarts: dict[str, int] = {r: 0 for r in self.roles}
         self._lock_fh: IO | None = None
         self._lock_path = logs_dir() / "run_locks" / "jobhunter-supervisor.lock"
+        self._pid_path = logs_dir() / "run_locks" / "jobhunter-supervisor.pid"
 
     def acquire_singleton(self) -> None:
         self._lock_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock_path.touch(exist_ok=True)
         fh = open(self._lock_path, "r+")
+        _ensure_lock_byte(fh)
         if not _try_exclusive(fh):
             fh.close()
             raise LockBusy("jobhunter already running (supervisor lock held)")
@@ -48,6 +50,10 @@ class Supervisor:
         fh.truncate()
         fh.flush()
         self._lock_fh = fh
+        try:
+            self._pid_path.write_text(str(os.getpid()), encoding="utf-8")
+        except OSError:
+            pass
 
     def release_singleton(self) -> None:
         if self._lock_fh is None:
@@ -61,6 +67,10 @@ class Supervisor:
         except OSError:
             pass
         self._lock_fh = None
+        try:
+            self._pid_path.unlink()
+        except OSError:
+            pass
 
     def _argv(self, role: str) -> list[str]:
         py = str(self.python)
@@ -171,20 +181,43 @@ def request_stop(_signum=None, _frame=None) -> None:
     _STOP = True
 
 
-def supervisor_pid() -> int | None:
-    path = logs_dir() / "run_locks" / "jobhunter-supervisor.lock"
-    if not path.is_file():
-        return None
+def _read_pid_file(path: Path) -> int | None:
     try:
         raw = path.read_text(encoding="utf-8").strip()
-        pid = int(raw.split()[0])
+        return int(raw.split()[0])
     except (OSError, ValueError, IndexError):
         return None
-    return pid if pid_alive(pid) else None
+
+
+def _supervisor_pid_from_processes() -> int | None:
+    """Find ``-m jobhunter start``. Prefer Python311 over the venv stub."""
+    found = cmdlines_matching("-m jobhunter start")
+    if not found:
+        return None
+    preferred = [pid for pid, cmd in found if "Python311" in (cmd or "")]
+    if preferred:
+        return preferred[0]
+    return found[0][0]
+
+
+def supervisor_pid() -> int | None:
+    logs = logs_dir() / "run_locks"
+    for path in (logs / "jobhunter-supervisor.pid", logs / "jobhunter-supervisor.lock"):
+        pid = _read_pid_file(path)
+        if pid and pid_alive(pid):
+            return pid
+    pid = _supervisor_pid_from_processes()
+    return pid if pid and pid_alive(pid) else None
 
 
 def stop_supervisor() -> bool:
-    pid = supervisor_pid()
+    """Stop the start tree as one unit (venv stub + Python311 + children)."""
+    found = cmdlines_matching("-m jobhunter start")
+    if found:
+        stubs = [pid for pid, cmd in found if ".venv" in (cmd or "")]
+        pid = stubs[0] if stubs else found[0][0]
+    else:
+        pid = supervisor_pid()
     if pid is None:
         return False
     return terminate_pid(pid)

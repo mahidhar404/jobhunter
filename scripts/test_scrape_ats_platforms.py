@@ -155,7 +155,7 @@ class FixtureScrapeTests(unittest.TestCase):
             "limit": 100,
             "totalFound": 1,
             "content": [{
-                "id": "sr1",
+                "id": "123456",
                 "name": "Senior Machine Learning Engineer",
                 "visibility": "PUBLIC",
                 "location": {"city": "Chicago", "region": "IL", "country": "United States"},
@@ -163,10 +163,10 @@ class FixtureScrapeTests(unittest.TestCase):
             }],
         }
         detail = {
-            "id": "sr1",
+            "id": "123456",
             "name": "Senior Machine Learning Engineer",
             "company": {"name": "AbbVie"},
-            "postingUrl": "https://jobs.smartrecruiters.com/AbbVie/sr1",
+            "postingUrl": "https://jobs.smartrecruiters.com/AbbVie/123456",
             "jobAd": {
                 "sections": {
                     "jobDescription": {
@@ -184,7 +184,7 @@ class FixtureScrapeTests(unittest.TestCase):
         def fake_fetch(url, *args, **kwargs):
             if url.rstrip("/").endswith("/postings") or "offset=" in url:
                 return listing
-            if url.endswith("/postings/sr1"):
+            if url.endswith("/postings/123456"):
                 return detail
             return None
 
@@ -192,7 +192,7 @@ class FixtureScrapeTests(unittest.TestCase):
             jobs = sa.scrape_smartrecruiters("AbbVie")
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["site"], "smartrecruiters")
-        self.assertIn("smartrecruiters.com/AbbVie/sr1", jobs[0]["job_url"])
+        self.assertIn("smartrecruiters.com/AbbVie/123456", jobs[0]["job_url"])
         self.assertIn("Build ML models", jobs[0]["description"])
         self.assertIn("5+ years", jobs[0]["description"])
 

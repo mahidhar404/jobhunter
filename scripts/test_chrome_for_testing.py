@@ -1,100 +1,230 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/chrome_for_testing.py (CHR2-001)."""
+"""Unit tests for scripts/chrome_for_testing.py (CHR2-001 + PartyRock Windows/WSL)."""
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
+import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from chrome_for_testing import (  # noqa: E402
     CFT_QUIET_QUIT_ARGS,
+    OPENCLAW_USER_DATA,
+    WSL_PARTYROCK_USER_DATA,
+    _clear_stale_singleton,
     cft_quiet_quit_env,
     is_daily_google_chrome,
+    partyrock_user_data_dir,
+    path_for_chrome_argv,
     playwright_chromium_revision,
     resolve_chrome_for_testing,
+    windows_path_to_wsl,
 )
 
 
-def test_is_daily_google_chrome():
-    assert is_daily_google_chrome(
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-    )
-    assert not is_daily_google_chrome(
-        "/Users/x/Library/Caches/ms-playwright/chromium-1/chrome-mac-arm64/"
-        "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
-    )
-    assert not is_daily_google_chrome("/Applications/Chromium.app/Contents/MacOS/Chromium")
-    assert not is_daily_google_chrome(None)
-
-
-def test_cft_quiet_quit_args_disable_crash_reporter():
-    joined = " ".join(CFT_QUIET_QUIT_ARGS)
-    assert "--disable-crash-reporter" in joined
-    assert "--disable-breakpad" in joined
-    assert "Crashpad" in joined
-    env = cft_quiet_quit_env()
-    assert env.get("BREAKPAD_DUMP_LOCATION")
-
-
-def test_launch_cft_without_url_uses_no_startup_window() -> None:
-    src = (ROOT / "scripts" / "chrome_for_testing.py").read_text()
-    block = src.split("def launch_cft_with_openclaw_profile(", 1)[1].split(
-        "\ndef ensure_partyrock_browser_direct", 1
-    )[0]
-    assert "--no-startup-window" in block
-    assert "if url:" in block
-    assert "CFT_QUIET_QUIT_ARGS" in block
-    assert "cft_quiet_quit_env" in block
-
-
-def test_playwright_chromium_revision_from_path():
-    assert (
-        playwright_chromium_revision(
-            "/Users/x/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/"
-            "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+class ChromeMarkerTests(unittest.TestCase):
+    def test_is_daily_google_chrome(self):
+        self.assertTrue(
+            is_daily_google_chrome(
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+            )
         )
-        == 1234
-    )
-    assert playwright_chromium_revision("/Applications/Chromium.app/Contents/MacOS/Chromium") == 0
-    assert playwright_chromium_revision(None) == 0
+        self.assertFalse(
+            is_daily_google_chrome(
+                "/Users/x/Library/Caches/ms-playwright/chromium-1/chrome-mac-arm64/"
+                "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+            )
+        )
+        self.assertFalse(
+            is_daily_google_chrome("/Applications/Chromium.app/Contents/MacOS/Chromium")
+        )
+        self.assertFalse(is_daily_google_chrome(None))
+        # Windows chrome.exe is the PartyRock binary — not a macOS Dock-hijack daily Chrome.
+        self.assertFalse(
+            is_daily_google_chrome(
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+            )
+        )
+        self.assertFalse(
+            is_daily_google_chrome(
+                "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"
+            )
+        )
+
+    def test_windows_path_to_wsl(self):
+        self.assertEqual(
+            windows_path_to_wsl(
+                r"C:\Users\yoges\AppData\Local\JobHunter\ChromePartyRock"
+            ),
+            Path("/mnt/c/Users/yoges/AppData/Local/JobHunter/ChromePartyRock"),
+        )
+
+    def test_path_for_chrome_argv_win_exe(self):
+        ud = Path("/mnt/c/Users/yoges/AppData/Local/JobHunter/ChromePartyRock")
+        browser = Path("/mnt/c/Program Files/Google/Chrome/Application/chrome.exe")
+        self.assertTrue(path_for_chrome_argv(ud, browser=browser).startswith("C:\\"))
+
+    def test_cft_quiet_quit_args_disable_crash_reporter(self):
+        joined = " ".join(CFT_QUIET_QUIT_ARGS)
+        self.assertIn("--disable-crash-reporter", joined)
+        self.assertIn("--disable-breakpad", joined)
+        self.assertIn("Crashpad", joined)
+        env = cft_quiet_quit_env()
+        self.assertTrue(env.get("BREAKPAD_DUMP_LOCATION"))
+
+    def test_launch_cft_without_url_uses_no_startup_window(self) -> None:
+        src = (ROOT / "scripts" / "chrome_for_testing.py").read_text(encoding="utf-8")
+        block = src.split("def launch_cft_with_openclaw_profile(", 1)[1].split(
+            "\ndef ensure_partyrock_browser_direct", 1
+        )[0]
+        self.assertIn("--no-startup-window", block)
+        self.assertIn("if url:", block)
+        self.assertIn("CFT_QUIET_QUIT_ARGS", block)
+        self.assertIn("cft_quiet_quit_env", block)
+
+    def test_playwright_chromium_revision_from_path(self):
+        self.assertEqual(
+            playwright_chromium_revision(
+                "/Users/x/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/"
+                "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+            ),
+            1234,
+        )
+        self.assertEqual(
+            playwright_chromium_revision("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+            0,
+        )
+        self.assertEqual(playwright_chromium_revision(None), 0)
 
 
-def test_resolve_cft_finds_playwright_cache():
-    cft = resolve_chrome_for_testing()
-    assert cft is not None, "expected Playwright Chrome for Testing on this machine"
-    assert cft.is_file()
-    assert "Chrome for Testing" in str(cft) or "Chromium" in str(cft)
-    assert not is_daily_google_chrome(cft)
+class PartyRockProfileTests(unittest.TestCase):
+    def tearDown(self) -> None:
+        for key in (
+            "PARTYROCK_CHROME_USER_DATA_DIR",
+            "JOB_HUNTER_PARTYROCK_USER_DATA",
+            "JOB_HUNTER_PARTYROCK_BROWSER",
+        ):
+            os.environ.pop(key, None)
+
+    def test_partyrock_user_data_dir_env_posix(self):
+        os.environ["PARTYROCK_CHROME_USER_DATA_DIR"] = (
+            r"C:\Users\yoges\AppData\Local\JobHunter\ChromePartyRock"
+        )
+        with mock.patch("chrome_for_testing.is_wsl", return_value=False):
+            p = partyrock_user_data_dir()
+        self.assertIn("ChromePartyRock", str(p))
+
+    def test_partyrock_user_data_dir_env_maps_win_path_on_wsl(self):
+        os.environ["PARTYROCK_CHROME_USER_DATA_DIR"] = (
+            r"C:\Users\yoges\AppData\Local\JobHunter\ChromePartyRock"
+        )
+        with mock.patch("chrome_for_testing.is_wsl", return_value=True):
+            p = partyrock_user_data_dir()
+        self.assertEqual(
+            p,
+            Path("/mnt/c/Users/yoges/AppData/Local/JobHunter/ChromePartyRock"),
+        )
+
+    def test_partyrock_user_data_dir_job_hunter_env_alias(self):
+        os.environ.pop("PARTYROCK_CHROME_USER_DATA_DIR", None)
+        os.environ["JOB_HUNTER_PARTYROCK_USER_DATA"] = "/tmp/partyrock-fixture-profile"
+        with mock.patch("chrome_for_testing.is_wsl", return_value=False), \
+             mock.patch("chrome_for_testing.is_windows_partyrock_host", return_value=False):
+            p = partyrock_user_data_dir()
+        self.assertEqual(p, Path("/tmp/partyrock-fixture-profile"))
+
+    def test_default_wsl_profile_is_chrome_partyrock(self):
+        os.environ.pop("PARTYROCK_CHROME_USER_DATA_DIR", None)
+        os.environ.pop("JOB_HUNTER_PARTYROCK_USER_DATA", None)
+        with mock.patch("chrome_for_testing.is_wsl", return_value=True), \
+             mock.patch("chrome_for_testing.is_windows_partyrock_host", return_value=True):
+            p = partyrock_user_data_dir()
+        self.assertEqual(p, WSL_PARTYROCK_USER_DATA)
+        self.assertIn("ChromePartyRock", str(p))
+
+    def test_default_macos_profile_is_openclaw(self):
+        os.environ.pop("PARTYROCK_CHROME_USER_DATA_DIR", None)
+        os.environ.pop("JOB_HUNTER_PARTYROCK_USER_DATA", None)
+        with mock.patch("chrome_for_testing.is_wsl", return_value=False), \
+             mock.patch("chrome_for_testing.is_windows_partyrock_host", return_value=False):
+            p = partyrock_user_data_dir()
+        self.assertEqual(p, OPENCLAW_USER_DATA)
 
 
-def test_resolve_cft_prefers_highest_revision_not_mtime():
-    """Regression: newer-mtime older chromium-* must not beat higher revision."""
-    cft = resolve_chrome_for_testing()
-    assert cft is not None
-    cache = Path.home() / "Library" / "Caches" / "ms-playwright"
-    if not cache.is_dir():
-        return
-    revs = []
-    for p in cache.glob(
-        "chromium-*/chrome-mac-*/Google Chrome for Testing.app/Contents/MacOS/"
-        "Google Chrome for Testing"
-    ):
-        if p.is_file():
-            revs.append(playwright_chromium_revision(p))
-    if len(revs) < 2:
-        return
-    assert playwright_chromium_revision(cft) == max(revs), (
-        f"expected highest revision {max(revs)}, got {cft}"
-    )
+class SingletonLockSafetyTests(unittest.TestCase):
+    def test_never_unlink_locks_on_windows_partyrock_host(self):
+        with tempfile.TemporaryDirectory() as td:
+            profile = Path(td)
+            lock = profile / "SingletonLock"
+            sock = profile / "SingletonSocket"
+            cookie = profile / "SingletonCookie"
+            for p in (lock, sock, cookie):
+                p.write_text("x", encoding="utf-8")
+            with mock.patch(
+                "chrome_for_testing.is_windows_partyrock_host", return_value=True
+            ), mock.patch("subprocess.check_output") as pgrep:
+                _clear_stale_singleton(profile)
+            pgrep.assert_not_called()
+            self.assertTrue(lock.is_file())
+            self.assertTrue(sock.is_file())
+            self.assertTrue(cookie.is_file())
+
+    def test_macos_clears_stale_locks_when_no_pgrep_match(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as td:
+            profile = Path(td)
+            lock = profile / "SingletonLock"
+            lock.write_text("x", encoding="utf-8")
+            with mock.patch(
+                "chrome_for_testing.is_windows_partyrock_host", return_value=False
+            ), mock.patch(
+                "subprocess.check_output",
+                side_effect=subprocess.CalledProcessError(1, "pgrep"),
+            ):
+                _clear_stale_singleton(profile)
+            self.assertFalse(lock.exists())
+
+
+class ResolveCftTests(unittest.TestCase):
+    def test_resolve_cft_finds_playwright_cache(self):
+        cft = resolve_chrome_for_testing()
+        if cft is None:
+            self.skipTest("Playwright Chrome for Testing not installed on this machine")
+        self.assertTrue(cft.is_file())
+        self.assertTrue(
+            "Chrome for Testing" in str(cft) or "Chromium" in str(cft)
+        )
+        self.assertFalse(is_daily_google_chrome(cft))
+
+    def test_resolve_cft_prefers_highest_revision_not_mtime(self):
+        """Regression: newer-mtime older chromium-* must not beat higher revision."""
+        cft = resolve_chrome_for_testing()
+        if cft is None:
+            self.skipTest("Playwright Chrome for Testing not installed")
+        cache = Path.home() / "Library" / "Caches" / "ms-playwright"
+        if not cache.is_dir():
+            self.skipTest("no ms-playwright cache")
+        revs = []
+        for p in cache.glob(
+            "chromium-*/chrome-mac-*/Google Chrome for Testing.app/Contents/MacOS/"
+            "Google Chrome for Testing"
+        ):
+            if p.is_file():
+                revs.append(playwright_chromium_revision(p))
+        if len(revs) < 2:
+            self.skipTest("need >=2 chromium revisions to compare")
+        self.assertEqual(
+            playwright_chromium_revision(cft),
+            max(revs),
+            f"expected highest revision {max(revs)}, got {cft}",
+        )
 
 
 if __name__ == "__main__":
-    test_is_daily_google_chrome()
-    test_cft_quiet_quit_args_disable_crash_reporter()
-    test_launch_cft_without_url_uses_no_startup_window()
-    test_playwright_chromium_revision_from_path()
-    test_resolve_cft_finds_playwright_cache()
-    test_resolve_cft_prefers_highest_revision_not_mtime()
-    print("OK test_chrome_for_testing")
+    unittest.main()

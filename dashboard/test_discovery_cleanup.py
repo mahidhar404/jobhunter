@@ -169,10 +169,15 @@ def test_discover_preempts_cleanup_via_handler() -> None:
 
                 with mock.patch.object(srv, "_kill_all_discovery_procs", side_effect=finish_soon):
                     with mock.patch.object(srv, "is_session_running", return_value=False):
-                        with mock.patch.object(srv, "_begin_discovery", side_effect=fake_begin):
-                            with mock.patch.object(srv.threading, "Thread") as th:
-                                th.return_value.start = lambda: None
-                                handler._handle_discover({"sources": ["linkedin"]})
+                        with mock.patch.object(
+                            srv._poll_orchestrator,
+                            "independent_discover_allowed",
+                            return_value=True,
+                        ):
+                            with mock.patch.object(srv, "_begin_discovery", side_effect=fake_begin):
+                                with mock.patch.object(srv.threading, "Thread") as th:
+                                    th.return_value.start = lambda: None
+                                    handler._handle_discover({"sources": ["linkedin"]})
         assert sent
         body, code = sent[-1]
         assert code == 200
@@ -195,9 +200,16 @@ def test_dashboard_env_defaults() -> None:
                 assert os.environ["WRITE_DISCOVERED_STAMP_FIRST"] == "1"
 
 
-def test_auto_maintenance_disabled_by_default() -> None:
+def test_auto_maintenance_enabled_by_default() -> None:
+    """Open self-clean requires maintenance on unless explicitly opted out."""
     with mock.patch.dict(os.environ, {}, clear=True):
         os.environ.pop("JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE", None)
+        assert srv._discovery_auto_maintenance_enabled()
+        assert srv._discovery_maintenance_interval_s() == 1800
+
+
+def test_auto_maintenance_opt_out_via_env() -> None:
+    with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE": "0"}):
         assert not srv._discovery_auto_maintenance_enabled()
         assert srv._discovery_maintenance_interval_s() == 0
 
@@ -362,6 +374,9 @@ def test_ui_exposes_cleanup_button() -> None:
     assert "cleanup_pending" in src
     assert "saveAtsFetchMode" in src
     assert "discover_sources" in src
+    # Merge coverage must not show "Incomplete — click Discover" with Discover hidden.
+    assert "Merge coverage hides Discover/Fresh" in src
+    assert "incompleteCta" in src
     # Status bar honesty: cleanup must not inherit Completing discovery label.
     assert "Cleaning up…" in src
     assert "completing discovery" in src.lower()
@@ -376,7 +391,8 @@ def test_ui_exposes_cleanup_button() -> None:
 
 
 if __name__ == "__main__":
-    test_auto_maintenance_disabled_by_default()
+    test_auto_maintenance_enabled_by_default()
+    test_auto_maintenance_opt_out_via_env()
     test_auto_maintenance_enabled_via_env()
     test_startup_recovery_skipped_when_auto_disabled()
     test_begin_cleanup_sets_cleanup_only()

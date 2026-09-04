@@ -101,13 +101,20 @@ def run_fetch_jd(job_id: str, payload: dict | None = None) -> tuple[int, dict[st
         return 200, {**out, "job": _slim(snap)}
     if not out.get("ok"):
         reason = str(out.get("reason") or "")
-        if out.get("stamp_blocked") or reason in (
-            "blocked",
-            "challenge",
-            "captcha",
-            "jd_fetch_blocked",
-            "jd_fetch_challenge",
-        ):
+        stamp_kind = out.get("stamp_quality") or (
+            "blocked"
+            if out.get("stamp_blocked")
+            or reason
+            in (
+                "blocked",
+                "challenge",
+                "captcha",
+                "jd_fetch_blocked",
+                "jd_fetch_challenge",
+            )
+            else None
+        )
+        if stamp_kind:
             from jobs_lock import locked_jobs_for_write
 
             with locked_jobs_for_write() as data:
@@ -116,7 +123,7 @@ def run_fetch_jd(job_id: str, payload: dict | None = None) -> tuple[int, dict[st
                     None,
                 )
                 if job is not None:
-                    bfm.stamp_jd_fetch_blocked(job, reason)
+                    bfm.stamp_jd_quality(job, str(stamp_kind), reason=reason)
                     response_job = _slim(job)
                 else:
                     response_job = None

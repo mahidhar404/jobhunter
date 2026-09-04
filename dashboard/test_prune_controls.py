@@ -561,6 +561,28 @@ def test_unresolved_apply_url_opt_in_not_default_or_auto() -> None:
             ]
 
 
+def test_startup_reconcile_does_not_sweep_unresolved_apply_urls() -> None:
+    """Startup must not auto-delete unresolved URLs — chip + opt-in Prune only."""
+    import inspect
+
+    import resolve_apply_urls
+
+    src = inspect.getsource(srv._startup_reconcile_async)
+    # Comment may name the helper; ban the import/call that used to prune on boot.
+    assert "from resolve_apply_urls import sweep_unresolved_apply_urls" not in src
+    assert "sweep_unresolved_apply_urls(" not in src
+
+    with mock.patch.object(srv, "_force_stuck_orphaned_in_progress", return_value=[]):
+        with mock.patch.object(
+            srv, "migrate_triage_holding_pen_once", return_value={}
+        ):
+            with mock.patch.object(
+                resolve_apply_urls, "sweep_unresolved_apply_urls"
+            ) as sweep:
+                srv._startup_reconcile_async()
+                sweep.assert_not_called()
+
+
 def test_unresolved_apply_url_chip_in_ui() -> None:
     js = (ROOT / "dashboard" / "static" / "app.js").read_text()
     html = (ROOT / "dashboard" / "static" / "index.html").read_text()
@@ -861,6 +883,75 @@ def test_server_wires_empty_deleted_reason_route() -> None:
     assert "def _handle_empty_deleted_reason(" in src
     assert "def _job_matches_empty_deleted_reason(" in src
     assert "def _job_deleted_reason_group_key(" in src
+
+
+def test_nest_auto_prune_loop_started_in_main() -> None:
+    """Nest background loop must be wired — silent disable piled up Open debt."""
+    src = (ROOT / "dashboard" / "server.py").read_text()
+    assert "target=_backfill_auto_delete_loop" in src
+    assert 'name="nest-auto-prune"' in src
+    # Loop body must actually call prune when interval elapses / first pass.
+    loop_src = ""
+    start = src.find("def _backfill_auto_delete_loop")
+    assert start > 0
+    end = src.find("\ndef _run_closed_posting_liveness_once", start)
+    loop_src = src[start:end]
+    assert "_run_prune_once" in loop_src
+    assert "Disabled — dead-link" not in loop_src
+    assert "interval_s" in loop_src
+
+
+def test_nest_auto_prune_runs_when_interval_positive() -> None:
+    """Persisted interval_s > 0 must schedule Nest prune (not stay manual-only)."""
+    settings = {
+        "interval_s": 86400,
+        "reasons": ["stale_listing", "management_track"],
+    }
+    with mock.patch.object(srv, "load_prune_settings", return_value=settings):
+        with mock.patch.object(
+            srv, "_run_prune_once", return_value={"moved": 3, "by_reason": {"stale_listing": 3}},
+        ) as prune:
+            moved = srv._run_scheduled_prune_once(settings)
+    assert moved == 3
+    prune.assert_called_once()
+    called_settings = prune.call_args[0][0]
+    assert "stale_listing" in called_settings.get("reasons") or (
+        prune.call_args.kwargs.get("manual") is False
+        or prune.call_args[1].get("manual") is False
+        if len(prune.call_args) > 1 else True
+    )
+
+
+def test_post_ingest_cleanup_prunes_nest_reasons_not_unresolved_by_default() -> None:
+    """Heal cleanup uses settings Nest reasons; unresolved stays opt-in."""
+    with mock.patch.object(
+        srv,
+        "load_prune_settings",
+        return_value={
+            "interval_s": 86400,
+            "reasons": ["stale_listing", "not_relevant"],
+        },
+    ):
+        with mock.patch.object(
+            srv, "_run_subprocess_step", return_value=(0, Path("/tmp/x.log")),
+        ):
+            with mock.patch.object(
+                srv,
+                "_run_prune_once",
+                return_value={"moved": 2, "by_reason": {"stale_listing": 2}},
+            ) as prune:
+                with mock.patch.object(
+                    srv, "_discovery_actively_running", return_value=False,
+                ):
+                    with mock.patch.object(
+                        srv, "_discovery_running_blocks_poll", return_value=False,
+                    ):
+                        out = srv._run_post_ingest_cleanup(reason="unit")
+    assert out["ok"] is True
+    assert out["prune"]["moved"] == 2
+    reasons = set(prune.call_args[0][0].get("reasons") or [])
+    assert "stale_listing" in reasons
+    assert "unresolved_apply_url" not in reasons
 
 
 if __name__ == "__main__":

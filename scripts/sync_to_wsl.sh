@@ -81,6 +81,10 @@ else
     "$ROOT/dashboard/poll_discovery_pause.py" \
     "$ROOT/dashboard/poll_orchestrator.py" \
     "$ROOT/dashboard/dashboard_auth.py" \
+    "$ROOT/dashboard/http_health.py" \
+    "$ROOT/dashboard/http_jobs.py" \
+    "$ROOT/dashboard/http_enrich.py" \
+    "$ROOT/dashboard/test_http_routes.py" \
     "$ROOT/dashboard/jobs_list.py" \
     "$ROOT/dashboard/stats_aggregate.py" \
     "$ROOT/dashboard/scheduler.py" \
@@ -108,10 +112,13 @@ else
     "$WSL_HOST:$WIN_ROOT_SCP/scripts/systemd/"
   "${SCP[@]}" \
     "$ROOT/scripts/fastfill/platform_detect.py" \
+    "$ROOT/scripts/fastfill/field_map.py" \
     "$WSL_HOST:$WIN_ROOT_SCP/scripts/fastfill/"
   "${SCP[@]}" \
     "$ROOT/scripts/jobs_lock.py" \
     "$ROOT/scripts/jobs_db.py" \
+    "$ROOT/scripts/blocked_urls.py" \
+    "$ROOT/scripts/partyrock_tabs.py" \
     "$ROOT/scripts/test_jobhunter_runtime.py" \
     "$ROOT/scripts/continuous_poll.py" \
     "$ROOT/scripts/poll_units.py" \
@@ -153,7 +160,6 @@ else
     "$ROOT/scripts/run_dashboard_wsl_supervised.sh" \
     "$ROOT/scripts/restart_dashboard_wsl.sh" \
     "$ROOT/scripts/run_dashboard_wsl.sh" \
-    "$ROOT/scripts/_wsl_start.sh" \
     "$ROOT/scripts/wsl_keepalive_tick.sh" \
     "$ROOT/scripts/consolidate_wsl_prod.sh" \
     "$ROOT/scripts/install_wsl_systemd.sh" \

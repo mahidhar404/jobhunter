@@ -78,7 +78,31 @@ from discovery_filters import (  # noqa: E402
     extract_salary_fallback,
     stamp_clearance_us_person_tags,
 )
-from jd_quality import looks_truncated_jd  # noqa: E402
+from jd_quality import (  # noqa: E402
+    classify_jd_text,
+    looks_like_unrendered_template,
+    looks_truncated_jd,
+)
+
+
+def apply_jd_quality_stamp(job: dict, text: str | None) -> str:
+    """Set jd_incomplete + jd_fetch_status from existing schema fields."""
+    kind = classify_jd_text(text)
+    job["jd_incomplete"] = kind != "ok"
+    if kind in ("template", "blocked"):
+        job["jd_fetch_status"] = kind
+        job["jd_fetch_reason"] = f"jd_fetch_{kind}"
+        job["jd_fetch_message"] = (
+            "Page was an unrendered template / SPA shell — not a job description."
+            if kind == "template"
+            else "Blocked / login / cookie wall — not a job description."
+        )
+    elif kind == "ok":
+        job.pop("jd_fetch_status", None)
+        job.pop("jd_fetch_reason", None)
+        job.pop("jd_fetch_message", None)
+        job.pop("jd_fetch_at", None)
+    return kind
 from posted_date import apply_discovered_posted_fallback  # noqa: E402
 from listing_relevance import match_skill_tags  # noqa: E402
 from ats_hot_allowlist_promote import (  # noqa: E402
@@ -352,7 +376,7 @@ def _batch_promote_listings(items: list[dict]) -> None:
 
 
 UNREACHABLE_URL_RE = re.compile(
-    r"myworkdayjobs\.com|myworkdaysite\.com|\.icims\.com|linkedin\.com",
+    r"\.icims\.com|linkedin\.com",
     re.I,
 )
 
@@ -407,6 +431,8 @@ def _fetch_description_from_urls(item: dict) -> str:
                 api_text = ""
             if api_text and looks_like_block_or_challenge_text(api_text):
                 continue
+            if api_text and looks_like_unrendered_template(api_text):
+                continue
             if api_text and not looks_truncated_jd(api_text):
                 return api_text
             if api_text and (not best or len(api_text) > len(best)):
@@ -424,6 +450,13 @@ def _fetch_description_from_urls(item: dict) -> str:
         if desc and looks_like_block_or_challenge_text(desc):
             log(f"warn: JD extract hit block/challenge for {url} — skipped")
             continue
+        if desc and looks_like_unrendered_template(desc):
+            log(f"warn: JD extract hit unrendered SPA template for {url} — skipped")
+            continue
+        kind = classify_jd_text(desc) if desc else "incomplete"
+        if desc and kind in ("template", "blocked"):
+            log(f"warn: JD extract hit {kind} for {url} — skipped")
+            continue
         if desc and not looks_truncated_jd(desc):
             return desc
         if desc and (not best or len(desc) > len(best)):
@@ -440,11 +473,20 @@ def _fetch_description_from_urls(item: dict) -> str:
         if desc and looks_like_block_or_challenge_text(desc):
             log(f"warn: JD playwright extract hit block/challenge for {url} — skipped")
             continue
+        if desc and looks_like_unrendered_template(desc):
+            log(f"warn: JD playwright extract hit unrendered SPA template for {url} — skipped")
+            continue
+        kind = classify_jd_text(desc) if desc else "incomplete"
+        if desc and kind in ("template", "blocked"):
+            log(f"warn: JD playwright extract hit {kind} for {url} — skipped")
+            continue
         if desc and (not best or len(desc) > len(best)):
             best = desc
         if best and not looks_truncated_jd(best):
             return best
     if best and looks_like_block_or_challenge_text(best):
+        return ""
+    if best and looks_like_unrendered_template(best):
         return ""
     if best and not looks_truncated_jd(best):
         return best
@@ -513,7 +555,7 @@ def fold_discovered_urls(
             write_full_description(str(job_id), incoming)
     # Keep list stamps honest after fold (preview ≠ complete JD).
     best_text = incoming if should_write and incoming else _existing_full_jd(existing)
-    existing["jd_incomplete"] = looks_truncated_jd(best_text or "")
+    apply_jd_quality_stamp(existing, best_text or "")
     key = posting_key(existing) or posting_key(candidate)
     if key:
         existing["posting_key"] = key
@@ -871,6 +913,8 @@ def _ingest_prepared(
             "skill_tags": skill_tags,
             # Dual stamp: preview may be non-empty while still truncated.
             # List uses has_description (preview present) + jd_incomplete.
+            # jd_fetch_status (existing field): template | blocked when the
+            # listing text is a shell/wall — never persist that as a complete JD.
             "jd_incomplete": looks_truncated_jd(full_description or ""),
             "status": "discovered",
             "status_detail": f"New listing from {item.get('site')}, posted {date_posted or 'unknown date'}.",
@@ -882,6 +926,7 @@ def _ingest_prepared(
             "updated_at": now,
             "qa_log": [],
         }
+        apply_jd_quality_stamp(entry, full_description or "")
         apply_discovered_posted_fallback(entry)
         posted_for_detail = (
             entry.get("date_posted")

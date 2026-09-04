@@ -879,6 +879,31 @@ def test_failed_merged_source_not_rescraped_on_resume() -> None:
         srv._finish_discovery(False, "test")
 
 
+def test_heal_clears_stale_incomplete_cta_without_checkpoint() -> None:
+    """Orch heal / no-disk-ck must not leave Incomplete — click Discover in memory."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        _reset(ck)
+        with srv._discovery_lock:
+            srv._discovery_state["resume_available"] = True
+            srv._discovery_state["ok"] = False
+            srv._discovery_state["error"] = "Incomplete — click Discover to continue"
+            srv._discovery_state["last_outcome"] = "interrupted"
+        heal = srv._heal_stranded_discovery_checkpoint(reason="catchup_partial")
+        assert heal.get("ok") is True
+        assert heal.get("reason") == "no_checkpoint"
+        st = srv.discovery_status()
+        assert st["resume_available"] is False
+        assert st.get("error") in (None, "")
+        # Status reconcile also drops CTA if memory was poisoned again.
+        with srv._discovery_lock:
+            srv._discovery_state["resume_available"] = True
+            srv._discovery_state["error"] = "Incomplete — will auto-resume on reopen"
+        st2 = srv.discovery_status()
+        assert st2["resume_available"] is False
+        assert st2.get("error") in (None, "")
+
+
 if __name__ == "__main__":
     test_begin_discovery_skips_completed_from_checkpoint()
     test_hydrate_resume_banner_and_clear_on_full_finish()
@@ -898,4 +923,5 @@ if __name__ == "__main__":
     test_india_only_scout_not_skipped_when_us_enabled()
     test_soft_fail_detects_fetch_json_and_rate_limit_lines()
     test_failed_merged_source_not_rescraped_on_resume()
+    test_heal_clears_stale_incomplete_cta_without_checkpoint()
     print("ok: discovery resume tests passed")

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 LOGS = ROOT / "logs"
@@ -19,13 +21,134 @@ BACKOFF = 1.15
 FLOOR_ACTIVE_S = 20 * 60
 FLOOR_WARM_S = 2 * 3600
 FLOOR_COLD_S = 12 * 3600
-CEILING_S = 4 * 3600
-UNITS_PER_TICK = 120
+# Per-tier ceilings: must be >= floor so COLD can actually reach FLOOR_COLD_S.
+# (Historical bug: global CEILING_S=4h capped COLD below its 12h floor.)
+CEILING_ACTIVE_S = 4 * 3600
+CEILING_WARM_S = 12 * 3600
+CEILING_COLD_S = 24 * 3600
+CEILING_S = CEILING_ACTIVE_S  # backward-compat alias (ACTIVE)
+UNITS_PER_TICK_DEFAULT = 64
+UNITS_PER_TICK = UNITS_PER_TICK_DEFAULT  # overridden by units_per_tick()
 RAMP_FRACTION = 0.10
 RAMP_DURATION_S = 3600
 CIRCUIT_FAILURES = 5
 CIRCUIT_OPEN_S = 3600
+# Skip scheduling boards with N+ consecutive zero-relevant fetches (never ACTIVE).
+ZERO_YIELD_SKIP_COLD = 5
+ZERO_YIELD_SKIP_WARM = 10
+# VIP ATS boards use 1h backoff base even when tier floor is higher (WARM=2h).
+ATS_VIP_PLATFORMS = frozenset({"greenhouse", "lever", "ashby"})
+VIP_UNIT_BASE_S = 3600
 
+# Tier-0 hot feeds: never schedule faster than this SLA when backing off.
+HOT_TIER0_SOURCE_IDS = frozenset({"linkedin", "builtin", "himalayas"})
+FLOOR_TIER0_S = 15 * 60
+# Mild backoff cap for tier-0 (failures stretch interval but stay responsive).
+TIER0_BACKOFF_MAX_S = 2 * 3600
+# Never solve CAPTCHA; lean poll opens this immediately on challenge markers.
+SCOUT_CIRCUIT_OPEN_S = 36 * 3600
+SCOUT_CHALLENGE_MARKERS = (
+    "429",
+    "captcha",
+    "challenge",
+    "too many requests",
+    "blocked",
+    "/signup",
+    "authwall",
+)
+
+# Night quiet hours (local wall clock). Stretch intervals + cut units/tick so
+# overnight polling is quieter without changing stored day-rate state.
+# Quiet while local_hour >= start OR local_hour < end (default 18:00–09:00).
+DEFAULT_POLL_TZ = "America/New_York"
+NIGHT_QUIET_START_HOUR = 18
+NIGHT_QUIET_END_HOUR = 9
+NIGHT_INTERVAL_MULTIPLIER = 3.0
+NIGHT_UNITS_FRACTION = 0.25
+
+
+def poll_tz() -> ZoneInfo:
+    name = (os.environ.get("JOBHUNTER_POLL_TZ") or DEFAULT_POLL_TZ).strip()
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        return ZoneInfo(DEFAULT_POLL_TZ)
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def units_per_tick() -> int:
+    """Per-tick ATS unit budget; env JOBHUNTER_UNITS_PER_TICK overrides default."""
+    global UNITS_PER_TICK
+    val = _env_int("JOBHUNTER_UNITS_PER_TICK", UNITS_PER_TICK_DEFAULT)
+    UNITS_PER_TICK = val
+    return val
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def in_night_quiet_hours(now: datetime | None = None) -> bool:
+    """True during local quiet window [start, 24) ∪ [0, end)."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    local = now.astimezone(poll_tz())
+    start = _env_int("JOBHUNTER_NIGHT_QUIET_START", NIGHT_QUIET_START_HOUR)
+    end = _env_int("JOBHUNTER_NIGHT_QUIET_END", NIGHT_QUIET_END_HOUR)
+    start = max(0, min(23, start))
+    end = max(0, min(23, end))
+    hour = local.hour
+    if start == end:
+        return False  # disabled / no-op window
+    if start > end:
+        return hour >= start or hour < end
+    return start <= hour < end
+
+
+def night_interval_multiplier(now: datetime | None = None) -> float:
+    if not in_night_quiet_hours(now):
+        return 1.0
+    mult = _env_float("JOBHUNTER_NIGHT_INTERVAL_MULT", NIGHT_INTERVAL_MULTIPLIER)
+    return max(1.0, mult)
+
+
+def effective_interval_s(interval_s: int, now: datetime | None = None) -> int:
+    """Apply night multiplier to a base interval without mutating stored state."""
+    base = max(1, int(interval_s))
+    mult = night_interval_multiplier(now)
+    if mult <= 1.0:
+        return base
+    return max(base, int(base * mult))
+
+
+def night_units_limit(base_limit: int, now: datetime | None = None) -> int:
+    """Reduce ATS units/tick during quiet hours; restore full budget by day."""
+    limit = max(1, int(base_limit))
+    if not in_night_quiet_hours(now):
+        return limit
+    frac = _env_float("JOBHUNTER_NIGHT_UNITS_FRACTION", NIGHT_UNITS_FRACTION)
+    frac = min(1.0, max(0.05, frac))
+    return max(1, int(limit * frac))
+
+# Poll cruise terms — chosen for ≥~95% unique relevant coverage vs Discover
+# full sets (see skyvern_runtime/continuous_poll_discovery_merge/PLAN.md §A).
+# Catch-up still uses Discover-depth full term fanout for the off-window.
 ADZUNA_CONTINUOUS_TERMS = [
     "machine learning engineer",
     "data engineer",
@@ -37,7 +160,11 @@ ADZUNA_CONTINUOUS_TERMS = [
     "analytics engineer",
     "mlops engineer",
     "ai research scientist",
+    # Expanded from prior K=10 (85.6% live) → K=12 (~96% live).
+    "data scientist",
+    "ai engineer",
 ]
+# Discover-only Adzuna tails (dropped from poll): computer vision, nlp.
 
 BUILTIN_CONTINUOUS_TERMS = [
     "data scientist",
@@ -46,13 +173,106 @@ BUILTIN_CONTINUOUS_TERMS = [
     "ai engineer",
     "research scientist",
     "machine learning engineer",
+    # Expanded from prior K=6 (94% live) → K=7 (~97.7% live / 95.6% offline).
+    "analytics engineer",
 ]
+# Discover-only Built In tails: applied scientist, mlops, CV, BI, generative ai.
 
-REMOTEOK_CONTINUOUS_TAGS = ("python", "data", "devops", "ml")
-JOBICY_CONTINUOUS_INDUSTRIES = ("data-science", "engineering", "admin")
+# Drop devops — RemoteOK devops tag floods SRE/infra unrelated to ML/data.
+REMOTEOK_CONTINUOUS_TAGS = ("python", "data", "ml")
+# Drop engineering + admin (DevOps) — those industries pull generic SWE/ops.
+JOBICY_CONTINUOUS_INDUSTRIES = ("data-science",)
 
-INTERVAL_BUILTIN_S = 45 * 60
+# Scout slow-lane: rotate 2–4 terms/run through full Discover list (exclusive
+# attr is flat; title-proxy core leads so early slices stay high-recall).
+# Catch-up / Discover still run all SEARCH_TERMS via scout.py default.
+SCOUT_CONTINUOUS_TERMS = [
+    "data scientist",
+    "ai engineer",
+    "machine learning engineer",
+    "research engineer",
+    "applied scientist",
+    "data engineer",
+    "mlops engineer",
+    "generative ai engineer",
+    "llm engineer",
+    "analytics engineer",
+    "ai research scientist",
+    "ml platform engineer",
+    "computer vision engineer",
+    "nlp engineer",
+    "staff machine learning engineer",
+    "applied machine learning",
+]
+SCOUT_TERMS_PER_RUN_DEFAULT = 3  # clamp 2–4
+SCOUT_POLL_RESULTS_PER_TERM = 15  # modest vs Discover default 60
+SCOUT_LEAN_HOURS_OLD = 24  # lean poll: past day only (Indeed + LinkedIn)
+# No Early applicant / Under-10 filter: JobSpy has no f_EA (only easy_apply→f_AL).
+
+INTERVAL_BUILTIN_S = 30 * 60
 INTERVAL_ADZUNA_TERM_S = 45 * 60
+# Stagger Indeed vs LinkedIn so they rarely fire on the same tick.
+INTERVAL_SCOUT_INDEED_S = 3 * 3600
+INTERVAL_SCOUT_LINKEDIN_S = 4 * 3600
+
+
+def scout_terms_per_run() -> int:
+    """How many scout terms to walk per lean-poll run (2–4)."""
+    n = _env_int("JOBHUNTER_CONTINUOUS_POLL_SCOUT_TERMS_PER_RUN", SCOUT_TERMS_PER_RUN_DEFAULT)
+    return max(2, min(4, n))
+
+
+def scout_results_per_term() -> int:
+    n = _env_int("JOBHUNTER_SCOUT_POLL_RESULTS_PER_TERM", SCOUT_POLL_RESULTS_PER_TERM)
+    return max(1, min(60, n))
+
+
+def scout_circuit_open_s() -> int:
+    return max(3600, _env_int("JOBHUNTER_SCOUT_CIRCUIT_OPEN_S", SCOUT_CIRCUIT_OPEN_S))
+
+
+def scout_error_is_challenge(text: str | None) -> bool:
+    """True when stderr/stdout suggests 429 / CAPTCHA / auth challenge."""
+    blob = (text or "").lower()
+    if not blob:
+        return False
+    return any(m in blob for m in SCOUT_CHALLENGE_MARKERS)
+
+
+def next_scout_terms(
+    state: dict[str, Any],
+    source_id: str,
+    *,
+    n: int | None = None,
+) -> list[str]:
+    """Round-robin ``n`` terms for one scout source; advance persistent cursor."""
+    n = scout_terms_per_run() if n is None else max(2, min(4, int(n)))
+    terms = SCOUT_CONTINUOUS_TERMS
+    if not terms:
+        return []
+    cursors = state.setdefault("scout_term_idx", {})
+    if not isinstance(cursors, dict):
+        cursors = {}
+        state["scout_term_idx"] = cursors
+    idx = int(cursors.get(source_id) or 0) % len(terms)
+    out = [terms[(idx + i) % len(terms)] for i in range(n)]
+    cursors[source_id] = (idx + n) % len(terms)
+    return out
+
+
+def open_scout_circuit(
+    rec: dict[str, Any],
+    now: datetime,
+    *,
+    open_s: int | None = None,
+    reason: str | None = None,
+) -> None:
+    """Open scout source circuit for open_s (default 36h). Never solves CAPTCHA."""
+    secs = scout_circuit_open_s() if open_s is None else max(3600, int(open_s))
+    until = (now + timedelta(seconds=secs)).replace(tzinfo=timezone.utc)
+    rec["circuit_open_until"] = until.isoformat()
+    if reason:
+        rec["circuit_reason"] = str(reason)[:300]
 
 SLUG_PATTERNS: dict[str, re.Pattern[str]] = {}
 
@@ -81,6 +301,16 @@ def parse_unit_key(key: str) -> tuple[str, str]:
 
 
 def empty_unit_state(*, interval_s: int = FLOOR_WARM_S) -> dict[str, Any]:
+    try:
+        from poll_adaptive import empty_ewma
+        ewma = empty_ewma()
+    except Exception:
+        ewma = {
+            "relevant_new": None,
+            "latency_ms": None,
+            "error_rate": None,
+            "empty_streak": 0,
+        }
     return {
         "last_checked_at": None,
         "interval_s": interval_s,
@@ -92,6 +322,7 @@ def empty_unit_state(*, interval_s: int = FLOOR_WARM_S) -> dict[str, Any]:
         "circuit_open_until": None,
         "fingerprint": None,
         "runs": 0,
+        "ewma": ewma,
     }
 
 
@@ -222,32 +453,119 @@ def floor_for_tier(tier: str) -> int:
     return FLOOR_COLD_S
 
 
+def ceiling_for_tier(tier: str) -> int:
+    """Upper bound for unchanged backoff; always >= floor_for_tier(tier)."""
+    if tier == "ACTIVE":
+        ceil = CEILING_ACTIVE_S
+    elif tier == "WARM":
+        ceil = CEILING_WARM_S
+    else:
+        ceil = CEILING_COLD_S
+    return max(ceil, floor_for_tier(tier))
+
+
+def unit_backoff_base_s(tier: str, platform: str) -> int:
+    """Starting interval for exponential unit backoff (VIP boards default 1h)."""
+    floor = floor_for_tier(tier)
+    plat = (platform or "").strip().lower()
+    if plat in ATS_VIP_PLATFORMS:
+        return min(floor, VIP_UNIT_BASE_S)
+    return floor
+
+
+def source_floor_interval_s(source_id: str) -> int:
+    """Minimum adaptive interval for tier-0 hot sources."""
+    if source_id in HOT_TIER0_SOURCE_IDS:
+        return FLOOR_TIER0_S
+    return 0
+
+
+def source_backoff_max_s(source_id: str, base_s: int) -> int:
+    """Ceiling for per-source adaptive interval."""
+    from poll_backoff import MAX_INTERVAL_S
+
+    if source_id in HOT_TIER0_SOURCE_IDS:
+        return max(source_floor_interval_s(source_id), TIER0_BACKOFF_MAX_S)
+    return MAX_INTERVAL_S
+
+
 def next_interval(
     current: int,
     outcome: str,
     tier: str,
+    *,
+    streak: int = 0,
+    platform: str | None = None,
 ) -> int:
+    from poll_backoff import exponential_interval_s
+
     floor = floor_for_tier(tier)
+    if platform:
+        base = unit_backoff_base_s(tier, platform)
+        floor = min(floor, base)
+    else:
+        base = floor
+    ceiling = ceiling_for_tier(tier)
+    streak = max(0, int(streak))
     if outcome == "unchanged":
-        return min(CEILING_S, max(floor, int(current * BACKOFF)))
+        return exponential_interval_s(base, streak, max_s=ceiling, floor_s=floor)
     if outcome == "changed":
-        return max(floor, int(current / BACKOFF))
-    return current  # failed — do not backoff
+        return floor
+    if outcome == "failed":
+        return exponential_interval_s(base, streak, max_s=ceiling, floor_s=floor)
+    return current
 
 
 def ramp_limit(state: dict[str, Any], now: datetime) -> int:
+    budget = units_per_tick()
+    try:
+        from poll_adaptive import throttle_units_cap
+
+        budget = min(budget, throttle_units_cap(state))
+    except Exception:
+        pass
     started = state.get("started_at")
     if not started:
-        return UNITS_PER_TICK
+        base = budget
+    else:
+        try:
+            st = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
+            if st.tzinfo is None:
+                st = st.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return night_units_limit(budget, now)
+        if (now - st).total_seconds() > RAMP_DURATION_S:
+            base = budget
+        else:
+            base = max(1, int(budget * RAMP_FRACTION))
+    return night_units_limit(base, now)
+
+
+def zero_yield_skip_threshold(tier: str) -> int:
+    """Max consecutive zero-hit fetches before deferring a board this tick."""
+    tier_u = (tier or "").upper()
+    if tier_u == "ACTIVE":
+        return _env_int("JOBHUNTER_ZERO_YIELD_SKIP_ACTIVE", 0)
+    if tier_u == "WARM":
+        return _env_int("JOBHUNTER_ZERO_YIELD_SKIP_WARM", ZERO_YIELD_SKIP_WARM)
+    return _env_int("JOBHUNTER_ZERO_YIELD_SKIP_COLD", ZERO_YIELD_SKIP_COLD)
+
+
+def should_skip_zero_yield_unit(platform: str, slug: str, tier: str) -> bool:
+    """Defer cold/warm boards with long zero-yield streaks (throttle, not disable)."""
+    threshold = zero_yield_skip_threshold(tier)
+    if threshold <= 0:
+        return False
     try:
-        st = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
-        if st.tzinfo is None:
-            st = st.replace(tzinfo=timezone.utc)
-    except ValueError:
-        return UNITS_PER_TICK
-    if (now - st).total_seconds() > RAMP_DURATION_S:
-        return UNITS_PER_TICK
-    return max(1, int(UNITS_PER_TICK * RAMP_FRACTION))
+        from ats_board_activity import should_skip_cold
+
+        return should_skip_cold(platform, slug, max_zero_hits=threshold)
+    except Exception:
+        return False
+
+
+def tier_sort_rank(tier: str) -> int:
+    return {"ACTIVE": 0, "WARM": 1, "COLD": 2}.get((tier or "").upper(), 9)
 
 
 def is_circuit_open(rec: dict[str, Any], now: datetime) -> bool:
@@ -270,25 +588,161 @@ def update_unit_after_check(
     tier: str,
     now: datetime,
     fingerprint: str | None = None,
+    platform: str | None = None,
+    relevant_new: int = 0,
+    latency_ms: float | None = None,
+    storm: bool = False,
 ) -> None:
+    from poll_backoff import log_backoff_event
+
+    plat = platform or ""
     rec["last_checked_at"] = now.replace(tzinfo=timezone.utc).isoformat()
     rec["runs"] = int(rec.get("runs") or 0) + 1
     rec["tier"] = tier
     rec["outcome"] = outcome
     if fingerprint is not None:
         rec["fingerprint"] = fingerprint
-    if outcome == "unchanged":
-        rec["consecutive_unchanged"] = int(rec.get("consecutive_unchanged") or 0) + 1
-        rec["consecutive_failed"] = 0
-        rec["interval_s"] = next_interval(int(rec.get("interval_s") or floor_for_tier(tier)), "unchanged", tier)
-    elif outcome == "changed":
+    prev_interval = int(rec.get("interval_s") or unit_backoff_base_s(tier, plat))
+    if relevant_new > 0 or outcome == "changed":
         rec["consecutive_unchanged"] = 0
         rec["consecutive_failed"] = 0
-        rec["last_change_at"] = rec["last_checked_at"]
-        rec["interval_s"] = next_interval(int(rec.get("interval_s") or floor_for_tier(tier)), "changed", tier)
+        if relevant_new > 0 or outcome == "changed":
+            rec["last_change_at"] = rec["last_checked_at"]
+        rec["interval_s"] = next_interval(
+            prev_interval, "changed", tier, platform=plat or None,
+        )
+    elif outcome == "unchanged":
+        rec["consecutive_unchanged"] = int(rec.get("consecutive_unchanged") or 0) + 1
+        rec["consecutive_failed"] = 0
+        streak = int(rec["consecutive_unchanged"])
+        rec["interval_s"] = next_interval(
+            prev_interval,
+            "unchanged",
+            tier,
+            streak=streak,
+            platform=plat or None,
+        )
+        if rec["interval_s"] > prev_interval:
+            log_backoff_event(
+                kind="unit_zero_yield",
+                unit_key=rec.get("unit_key"),
+                failures=streak,
+                interval_s=int(rec["interval_s"]),
+                tier=tier,
+                outcome=outcome,
+            )
     else:  # failed
         rec["consecutive_failed"] = int(rec.get("consecutive_failed") or 0) + 1
+        streak = int(rec["consecutive_failed"])
+        rec["interval_s"] = next_interval(
+            prev_interval,
+            "failed",
+            tier,
+            streak=streak,
+            platform=plat or None,
+        )
+        if rec["interval_s"] > prev_interval:
+            log_backoff_event(
+                kind="unit_failed",
+                unit_key=rec.get("unit_key"),
+                failures=streak,
+                interval_s=int(rec["interval_s"]),
+                tier=tier,
+                outcome=outcome,
+            )
         if rec["consecutive_failed"] >= CIRCUIT_FAILURES:
             rec["circuit_open_until"] = (
                 now + timedelta(seconds=CIRCUIT_OPEN_S)
             ).replace(tzinfo=timezone.utc).isoformat()
+    try:
+        from poll_adaptive import apply_learned_interval, observe_ewma
+
+        observe_ewma(
+            rec,
+            relevant_new=max(int(relevant_new or 0), 1 if outcome == "changed" else 0),
+            latency_ms=latency_ms,
+            failed=outcome == "failed",
+        )
+        apply_learned_interval(
+            rec,
+            floor_s=floor_for_tier(tier) if not plat else min(
+                floor_for_tier(tier), unit_backoff_base_s(tier, plat),
+            ),
+            ceiling_s=ceiling_for_tier(tier),
+            base_s=unit_backoff_base_s(tier, plat),
+            source_id=plat or None,
+            storm=storm,
+        )
+    except Exception:
+        pass
+
+
+def update_source_after_check(
+    rec: dict[str, Any],
+    *,
+    source_id: str,
+    outcome: str,
+    now: datetime,
+    base_interval_s: int,
+    relevant_new: int = 0,
+    latency_ms: float | None = None,
+    storm: bool = False,
+) -> None:
+    """Adaptive per-source interval with tier-0 floors and exponential backoff."""
+    from poll_backoff import exponential_interval_s, log_backoff_event
+
+    floor = max(int(base_interval_s), source_floor_interval_s(source_id))
+    ceiling = source_backoff_max_s(source_id, floor)
+    prev = int(rec.get("interval_s") or floor)
+    if relevant_new > 0 or outcome == "changed":
+        rec["consecutive_unchanged"] = 0
+        rec["consecutive_failed"] = 0
+        rec["interval_s"] = floor
+    elif outcome == "unchanged":
+        rec["consecutive_unchanged"] = int(rec.get("consecutive_unchanged") or 0) + 1
+        rec["consecutive_failed"] = 0
+        streak = int(rec["consecutive_unchanged"])
+        rec["interval_s"] = exponential_interval_s(
+            floor, streak, max_s=ceiling, floor_s=floor,
+        )
+        if rec["interval_s"] > prev:
+            log_backoff_event(
+                kind="source_zero_yield",
+                source_id=source_id,
+                failures=streak,
+                interval_s=int(rec["interval_s"]),
+                outcome=outcome,
+            )
+    elif outcome == "failed":
+        rec["consecutive_failed"] = int(rec.get("consecutive_failed") or 0) + 1
+        streak = int(rec["consecutive_failed"])
+        rec["interval_s"] = exponential_interval_s(
+            floor, streak, max_s=ceiling, floor_s=floor,
+        )
+        if rec["interval_s"] > prev:
+            log_backoff_event(
+                kind="source_failed",
+                source_id=source_id,
+                failures=streak,
+                interval_s=int(rec["interval_s"]),
+                outcome=outcome,
+            )
+    try:
+        from poll_adaptive import apply_learned_interval, observe_ewma
+
+        observe_ewma(
+            rec,
+            relevant_new=max(int(relevant_new or 0), 1 if outcome == "changed" else 0),
+            latency_ms=latency_ms,
+            failed=outcome == "failed",
+        )
+        apply_learned_interval(
+            rec,
+            floor_s=floor,
+            ceiling_s=ceiling,
+            base_s=floor,
+            source_id=source_id,
+            storm=storm,
+        )
+    except Exception:
+        pass

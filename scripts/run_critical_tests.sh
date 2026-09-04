@@ -81,6 +81,9 @@ run_unittest scripts.test_omnidex_desktop
 run_unittest scripts.test_chrome_for_testing
 run_unittest scripts.test_platform_detect
 run_unittest scripts.test_jobhunter_runtime
+run_unittest scripts.test_jd_quality
+run_unittest scripts.test_block_page
+run_script dashboard/test_fetch_jd.py
 
 # Bare-function harnesses (call tests from __main__)
 run_script dashboard/test_continuous_poll_api.py
@@ -89,6 +92,7 @@ run_script dashboard/test_dashboard_auth.py
 run_script dashboard/test_fill_worker_dispatch.py
 run_script dashboard/test_discovery_normalize.py
 run_script dashboard/test_password_policy.py
+run_script dashboard/test_http_routes.py
 
 # Dashboard JS contracts (sort / filter / seen label) — node dashboard/test_*.js
 run_node dashboard/test_job_sort.js

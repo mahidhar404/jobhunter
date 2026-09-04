@@ -168,9 +168,10 @@ const listSrc = appSrc.slice(
   appSrc.indexOf("function buildSortedGroupEntries("),
   appSrc.indexOf("\nfunction ", appSrc.indexOf("function buildSortedGroupEntries(") + 1),
 );
-assert.match(listSrc, /compareByPosted\(/);
+assert.match(listSrc, /compareByPosted/);
+assert.match(listSrc, /compareByPulled/);
 assert.match(
-  appSrc.slice(appSrc.indexOf("function renderList("), appSrc.indexOf("\nfunction selectJob(")),
+  appSrc.slice(appSrc.indexOf("function buildListRowPlan("), appSrc.indexOf("\nfunction listVirtualWindow(")),
   /buildSortedGroupEntries\(/,
 );
 
