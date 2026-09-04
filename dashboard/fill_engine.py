@@ -1055,24 +1055,90 @@ def _dummy_restore_status(status: str | None) -> str:
     return "discovered"
 
 
+def _expand_resume_fs_path(raw: str) -> list[Path]:
+    """Candidate paths for a stored resume string, including WSL/Mac leftovers."""
+    text = (raw or "").strip()
+    if not text:
+        return []
+    found: list[Path] = []
+    p = Path(text)
+    found.append(p if p.is_absolute() else ROOT / p)
+    posix = text.replace("\\", "/")
+    marker = "/job-hunter/"
+    if marker in posix:
+        found.append(ROOT / posix.split(marker, 1)[1])
+    if (
+        posix.startswith("/mnt/")
+        and len(posix) > 6
+        and posix[5].isalpha()
+        and posix[6] == "/"
+        and sys.platform == "win32"
+    ):
+        found.append(Path(f"{posix[5]}:/{posix[7:]}"))
+    return found
+
+
+def _by_company_search_dirs() -> list[Path]:
+    """Live by_company plus pre-desktop backups when the live dir is a dangling symlink."""
+    dirs: list[Path] = [RESUMES_DIR / "by_company"]
+    try:
+        dirs.extend(
+            sorted(
+                p
+                for p in RESUMES_DIR.glob("by_company.pre-desktop-*")
+                if p.is_dir()
+            )
+        )
+    except OSError:
+        pass
+    return dirs
+
+
+def _writable_by_company_dir() -> Path:
+    """Prefer a real directory; skip a dangling Mac/WSL Desktop symlink."""
+    dest = RESUMES_DIR / "by_company"
+    try:
+        if dest.exists():
+            return dest
+        if dest.is_symlink():
+            backups = [
+                p for p in _by_company_search_dirs() if p != dest and p.is_dir()
+            ]
+            if backups:
+                return backups[-1]
+    except OSError:
+        pass
+    return dest
+
+
 def resolve_job_resume_file(job: dict | None) -> Path | None:
     """Return an on-disk resume PDF for this job, or None.
 
     Prefers ``job.resume_path`` only when the file exists, then
-    ``resumes/<id>/resume.pdf``, then ``uploaded_resume.pdf``.
-    Stale ``resume_path`` strings that point at missing files are ignored.
+    ``resume_by_company_path``, ``resumes/<id>/resume.pdf``, then
+    ``uploaded_resume.pdf``. Stale strings that point at missing files
+    are ignored. Also tries conventional ``Company_resume_<file_id>.pdf``
+    under by_company and ``by_company.pre-desktop-*`` backups.
     """
     if not isinstance(job, dict):
         return None
     candidates: list[Path] = []
     rp = (job.get("resume_path") or "").strip()
     if rp:
-        p = Path(rp)
-        candidates.append(p if p.is_absolute() else ROOT / p)
-    jid = (job.get("id") or "").strip()
+        candidates.extend(_expand_resume_fs_path(rp))
+    rbc = (job.get("resume_by_company_path") or "").strip()
+    if rbc:
+        candidates.extend(_expand_resume_fs_path(rbc))
+    published_name = conventional_resume_filename(job)
+    if published_name:
+        for folder in _by_company_search_dirs():
+            candidates.append(folder / published_name)
+    jid = str(job.get("id") or "").strip()
     if jid:
         candidates.append(RESUMES_DIR / jid / "resume.pdf")
         candidates.append(RESUMES_DIR / jid / "uploaded_resume.pdf")
+        if published_name:
+            candidates.append(RESUMES_DIR / jid / published_name)
     seen: set[str] = set()
     for cand in candidates:
         key = str(cand)
@@ -1173,6 +1239,7 @@ def _publish_resume_by_company(
             src,
             existing_file_ids=existing,
             root=ROOT,
+            by_company_dir=_writable_by_company_dir(),
         )
         tex_src = src.with_suffix(".tex")
         if not tex_src.is_file():
@@ -1190,20 +1257,35 @@ def _publish_resume_by_company(
 
 
 def _ensure_conventional_resume_pdf(job_id: str) -> Path | None:
-    """Publish and return the job's actual conventionally named resume PDF."""
+    """Return a readable resume PDF, publishing to by_company when possible.
+
+    Preview/download must not 404 when the job-dir PDF exists but publishing
+    fails (dangling ``resumes/by_company`` symlink to a Mac Desktop path).
+    """
     with _lock:
         with locked_jobs_for_write() as data:
-            job = next((j for j in data["jobs"] if j.get("id") == job_id), None)
+            job = next(
+                (
+                    j
+                    for j in data["jobs"]
+                    if str(j.get("id")) == str(job_id)
+                ),
+                None,
+            )
             if job is None:
                 return None
             source = resolve_job_resume_file(job)
             if source is None or source.suffix.lower() != ".pdf":
                 return None
             published = _publish_resume_by_company(job, source, data)
-            if published is None:
-                return None
-            job["updated_at"] = now_iso()
-            return published
+            if published is not None:
+                try:
+                    if published.is_file():
+                        job["updated_at"] = now_iso()
+                        return published
+                except OSError:
+                    pass
+            return source
 
 
 def _parse_multipart_file(body: bytes, content_type: str) -> tuple[str, bytes]:

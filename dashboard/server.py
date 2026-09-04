@@ -2459,7 +2459,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _job(self, data, job_id):
-        return next((j for j in data["jobs"] if j["id"] == job_id), None)
+        want = str(job_id)
+        return next((j for j in data["jobs"] if str(j.get("id")) == want), None)
 
     @contextmanager
     def _locked_job(self, job_id, *, allow_purge: bool = False):
@@ -2578,6 +2579,7 @@ class Handler(BaseHTTPRequestHandler):
             lock=_lock,
             read_jobs=read_jobs,
             ensure_resume_pdf=_ensure_conventional_resume_pdf,
+            resume_filename=conventional_resume_filename,
         ):
             return
         self._send_json({"error": "not found"}, 404)

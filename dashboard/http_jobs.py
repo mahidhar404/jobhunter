@@ -10,9 +10,22 @@ import re
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 from jobs_list import JobsListQuery
+
+# Shown in the PDF iframe / new-tab viewer instead of raw JSON 404.
+RESUME_EMPTY_HTML = """<!doctype html>
+<meta charset="utf-8">
+<title>Resume not found</title>
+<style>
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 2rem;
+         color: #e8eaed; background: #1a1b1e; }
+  p { max-width: 36rem; }
+</style>
+<p>No resume PDF is on disk for this job.</p>
+<p>Upload a PDF or generate a resume, then open preview again.</p>
+"""
 
 
 def handle_head_jobs(
@@ -199,6 +212,21 @@ JOB_ACTION_POST: dict[str, tuple[str, bool]] = {
 }
 
 
+def _send_resume_empty(handler: Any) -> None:
+    """404 HTML so a PDF iframe does not render raw JSON."""
+    body = RESUME_EMPTY_HTML.encode("utf-8")
+    wfile = getattr(handler, "wfile", None)
+    if wfile is not None and callable(getattr(handler, "send_response", None)):
+        handler.send_response(404)
+        handler.send_header("Content-Type", "text/html; charset=utf-8")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        wfile.write(body)
+        return
+    handler._send_json({"error": "not found"}, 404)
+
+
 def try_handle_write_get(
     handler: Any,
     parts: list[str],
@@ -207,28 +235,45 @@ def try_handle_write_get(
     lock: Any,
     read_jobs: Callable[[], dict],
     ensure_resume_pdf: Callable[[str], Any],
+    resume_filename: Callable[[dict], str] | None = None,
 ) -> bool:
     """GET /resume/<id> — authenticated PDF, never the stamp list."""
     if not (len(parts) == 2 and parts[0] == "resume"):
         return False
     if handler._reject_if_unauthenticated():
         return True
+    job_id = unquote(parts[1])
     with lock:
         data = read_jobs()
-    job = handler._job(data, parts[1])
+    job = handler._job(data, job_id)
     if not job:
-        handler._send_json({"error": "not found"}, 404)
+        _send_resume_empty(handler)
         return True
     disk = ensure_resume_pdf(job["id"])
     if disk is None:
-        handler._send_json({"error": "not found"}, 404)
+        _send_resume_empty(handler)
         return True
+    is_file = getattr(disk, "is_file", None)
+    if callable(is_file):
+        try:
+            missing = not is_file()
+        except OSError:
+            missing = True
+        if missing:
+            _send_resume_empty(handler)
+            return True
     qs = parse_qs(getattr(parsed, "query", None) or "")
     want_download = (qs.get("download") or [""])[0].lower() in ("1", "true", "yes")
+    display = ""
+    if resume_filename is not None:
+        try:
+            display = (resume_filename(job) or "").strip()
+        except Exception:
+            display = ""
     handler._send_file(
         disk,
         "application/pdf",
-        inline_filename=disk.name,
+        inline_filename=display or getattr(disk, "name", "resume.pdf"),
         attachment=want_download,
     )
     return True
