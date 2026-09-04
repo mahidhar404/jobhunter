@@ -4098,10 +4098,10 @@ function armTimelineAutoCollapseOnInteraction() {
 
 function countBucket(bucket, applyFilters = true) {
   const family = filterFamilyForBucket(bucket);
-  const familyFiltered = applyFilters
-    && typeof filterStateActivity === "function"
-    && filterStateActivity(filterStateForFamily(family)) > 0;
-  if (!familyFiltered && jobsListCounts && typeof jobsListCounts[bucket] === "number") {
+  // Store-wide /api/jobs `counts` — never the loaded ~80-row page. Open's
+  // default Region=US is filter activity, so gating on !familyFiltered made
+  // the Open badge show page length instead of the full-store total.
+  if (jobsListCounts && typeof jobsListCounts[bucket] === "number") {
     return jobsListCounts[bucket];
   }
   return jobs.filter(j =>

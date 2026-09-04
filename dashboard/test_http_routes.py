@@ -211,6 +211,55 @@ def test_head_jobs_headers_without_body():
     assert h.json_calls == []
 
 
+def test_get_jobs_paged_body_keeps_storewide_counts():
+    """GET /api/jobs must pass through full-store counts with a paged jobs array."""
+    h = _HeadHandler()
+    h.headers = {}
+    h._reject_if_unauthenticated = lambda: False
+    parsed = urlparse("/api/jobs?limit=80&offset=0&queue=open")
+    seen = {}
+    body = json.dumps(
+        {
+            "jobs": [{"id": "j1", "status": "discovered"}],
+            "counts": {
+                "open": 5755,
+                "applied": 32,
+                "ready": 1,
+                "stuck": 0,
+                "progress": 0,
+                "deleted": 10,
+            },
+            "limit": 80,
+            "offset": 0,
+            "has_more": True,
+            "queue": "open",
+        }
+    ).encode()
+
+    def cached(*, limit=None, offset=0, since_rev=None, queue=None):
+        seen["limit"] = limit
+        seen["offset"] = offset
+        seen["queue"] = queue
+        return body, '"etag-counts"'
+
+    http_jobs.handle_get_jobs(
+        h,
+        parsed,
+        parse_query=parse_jobs_list_query,
+        cached_response=cached,
+    )
+    assert seen == {"limit": 80, "offset": 0, "queue": "open"}
+    status, obj, kwargs = h.json_calls[0]
+    assert status == 200
+    assert kwargs["headers"]["ETag"] == '"etag-counts"'
+    assert kwargs["body_bytes"] == body
+    payload = json.loads(body)
+    assert len(payload["jobs"]) == 1
+    assert payload["counts"]["open"] == 5755
+    assert payload["counts"]["applied"] == 32
+    assert payload["counts"]["ready"] == 1
+
+
 def test_get_jobs_304_on_matching_etag():
     h = _HeadHandler()
     h.headers = {"If-None-Match": '"abc-2"'}
@@ -1046,6 +1095,7 @@ if __name__ == "__main__":
     test_get_build_sends_json()
     test_get_health_writes_heartbeat()
     test_head_jobs_headers_without_body()
+    test_get_jobs_paged_body_keeps_storewide_counts()
     test_get_jobs_304_on_matching_etag()
     test_enqueue_enrich_is_queue_only_when_separate_worker()
     test_enqueue_enrich_503_when_separate_worker_and_no_dispatch()

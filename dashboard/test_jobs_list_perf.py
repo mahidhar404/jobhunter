@@ -885,6 +885,8 @@ def test_app_js_poll_consumes_paged_jobs_api():
     size = int(size_line.split("=")[1].strip().rstrip(";"))
     assert 50 <= size <= 100
     assert "jobsListCounts" in source
+    assert "jobsListCounts[bucket]" in source
+    assert "!familyFiltered && jobsListCounts" not in source
     assert 'q.set("queue"' in source or "q.set('queue'" in source
     assert "fetchRemainingJobPages" not in source
 

@@ -48,10 +48,13 @@ const ctx = vm.createContext({
   },
 });
 
+ctx.filterStateActivity = () => 1; // Open default Region=US (and any other filter)
+ctx.jobMatchesListFiltersForFamily = () => true;
 vm.runInContext(extractFunction("countBucket"), ctx);
-assert.strictEqual(ctx.countBucket("applied", false), 32);
-assert.strictEqual(ctx.countBucket("open", false), 450);
-assert.strictEqual(ctx.countBucket("ready", false), 1);
+assert.strictEqual(ctx.countBucket("applied", true), 32);
+assert.strictEqual(ctx.countBucket("open", true), 450);
+assert.strictEqual(ctx.countBucket("ready", true), 1);
+assert.ok(ctx.jobs.length < 80, "fixture page must be smaller than store-wide Open");
 ctx.jobsListCounts = null;
 assert.strictEqual(ctx.countBucket("applied", false), 0);
 ctx.jobs.push({ id: "a1", status: "applied" });
