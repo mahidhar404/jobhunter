@@ -1308,8 +1308,10 @@ def _heal_wedged_poll_if_needed(*, force: bool = False) -> dict | None:
     print(f"coverage: wedged poll heal (state stale {int(stale_s)}s) — restarting")
     _poll_wedge_heal_active = True
     try:
-        stop_body, stop_code = _stop_continuous_poll_supervised()
-        start_body, start_code = _start_continuous_poll_supervised()
+        stop_body, stop_code = _stop_continuous_poll_supervised(persist_user_off=False)
+        start_body, start_code = _start_continuous_poll_supervised(
+            persist_user_on=False,
+        )
         return {
             "ok": start_code < 400,
             "reason": "wedged_poll",
@@ -1448,12 +1450,20 @@ def _heal_stale_catchup_if_needed(*, force: bool = False) -> dict | None:
                     orch_out = {"error": str(e2)}
         poll_body: dict = {}
         try:
-            pid = _read_continuous_poll_pid()
-            if pid is None or not _pid_is_alive(pid):
-                poll_body, code = _start_continuous_poll_supervised()
-                poll_body = {**poll_body, "start_code": code}
+            # Re-check sticky Off — user may have toggled Off while heal ran.
+            from jobhunter.poll_pref import read_poll_enabled
+
+            if not read_poll_enabled():
+                poll_body = {"ok": True, "skipped_user_off": True}
             else:
-                poll_body = {"ok": True, "already_running": True, "pid": pid}
+                pid = _read_continuous_poll_pid()
+                if pid is None or not _pid_is_alive(pid):
+                    poll_body, code = _start_continuous_poll_supervised(
+                        persist_user_on=False,
+                    )
+                    poll_body = {**poll_body, "start_code": code}
+                else:
+                    poll_body = {"ok": True, "already_running": True, "pid": pid}
         except Exception as e:
             poll_body = {"ok": False, "error": str(e)}
         return {
@@ -1642,16 +1652,35 @@ def _start_coverage_with_catchup() -> tuple[dict, int]:
     return body, 200
 
 
-def _start_continuous_poll_supervised() -> tuple[dict, int]:
+def _start_continuous_poll_supervised(
+    *, persist_user_on: bool = True,
+) -> tuple[dict, int]:
     # Discover owns the pipeline: refuse start until Discover finishes (API
     # clients cannot race the UI toggle back on mid-run).
     # Catch-up path uses _start_coverage_with_catchup instead.
-    try:
-        from jobhunter.poll_pref import write_poll_enabled
+    # Heal/restore may pass persist_user_on=False so a sticky OmniDex Off is
+    # never flipped back on by a background heal race.
+    if persist_user_on:
+        try:
+            from jobhunter.poll_pref import write_poll_enabled
 
-        write_poll_enabled(True)
-    except Exception as e:
-        print(f"warn: poll user pref enable failed: {e}")
+            write_poll_enabled(True)
+        except Exception as e:
+            print(f"warn: poll user pref enable failed: {e}")
+    else:
+        try:
+            from jobhunter.poll_pref import read_poll_enabled
+
+            if not read_poll_enabled():
+                status = continuous_poll_status(schedule_heal=False)
+                return {
+                    "ok": True,
+                    "started": False,
+                    "skipped_user_off": True,
+                    **status,
+                }, 200
+        except Exception as e:
+            print(f"warn: poll user pref read failed: {e}")
     if _discovery_running_blocks_poll() and not _catchup_active:
         status = continuous_poll_status()
         return {
@@ -1839,13 +1868,18 @@ def _stop_continuous_poll_supervised(
                 pass
             if persist_user_off:
                 _clear_stale_poll_runtime_files()
+            status = continuous_poll_status(schedule_heal=False)
+            # Explicit Off fields must win over status spread (heal races).
             return {
+                **status,
                 "ok": True,
-                "user_poll_enabled": False if persist_user_off else True,
+                "user_poll_enabled": False if persist_user_off else bool(
+                    status.get("user_poll_enabled", True)
+                ),
+                "running": False if persist_user_off else bool(status.get("running")),
                 "yield_only": not persist_user_off,
                 "stopped_supervisor_child": bool(persist_user_off and term_pid),
-                "pid": term_pid,
-                **continuous_poll_status(schedule_heal=False),
+                "pid": None if persist_user_off else term_pid,
             }, 200
         # Never SIGTERM the system unit — Discover pause yields inside the poller.
         if pid is not None and systemd_pid is not None and pid == systemd_pid:
@@ -1853,29 +1887,58 @@ def _stop_continuous_poll_supervised(
                 CONTINUOUS_POLL_PID_FILE.unlink(missing_ok=True)
             except OSError:
                 pass
+            status = continuous_poll_status(schedule_heal=False)
             return {
+                **status,
                 "ok": True,
                 "skipped_systemd": True,
                 "pid": systemd_pid,
-                **continuous_poll_status(schedule_heal=False),
+                "user_poll_enabled": False if persist_user_off else bool(
+                    status.get("user_poll_enabled", True)
+                ),
+                "running": False if persist_user_off else bool(status.get("running")),
             }, 200
         if pid is None or not _pid_is_alive(pid):
             _cleanup_continuous_poll_stale_files()
             _clear_stale_poll_runtime_files()
-            return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
+            status = continuous_poll_status(schedule_heal=False)
+            return {
+                **status,
+                "ok": True,
+                "user_poll_enabled": False if persist_user_off else bool(
+                    status.get("user_poll_enabled", True)
+                ),
+                "running": False if persist_user_off else bool(status.get("running")),
+            }, 200
         from jobhunter.platform.spawn import terminate_process_group
 
         try:
             terminate_process_group(pid, force=False)
         except ProcessLookupError:
             _cleanup_continuous_poll_stale_files()
-            return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
+            status = continuous_poll_status(schedule_heal=False)
+            return {
+                **status,
+                "ok": True,
+                "user_poll_enabled": False if persist_user_off else bool(
+                    status.get("user_poll_enabled", True)
+                ),
+                "running": False if persist_user_off else bool(status.get("running")),
+            }, 200
         except OSError:
             try:
                 os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
                 _cleanup_continuous_poll_stale_files()
-                return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
+                status = continuous_poll_status(schedule_heal=False)
+                return {
+                    **status,
+                    "ok": True,
+                    "user_poll_enabled": False if persist_user_off else bool(
+                        status.get("user_poll_enabled", True)
+                    ),
+                    "running": False if persist_user_off else bool(status.get("running")),
+                }, 200
             except (OSError, AttributeError):
                 pass
         deadline = time.monotonic() + 8.0
@@ -1886,7 +1949,15 @@ def _stop_continuous_poll_supervised(
                 except (ChildProcessError, OSError, AttributeError):
                     pass
                 _cleanup_continuous_poll_stale_files()
-                return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
+                status = continuous_poll_status(schedule_heal=False)
+                return {
+                    **status,
+                    "ok": True,
+                    "user_poll_enabled": False if persist_user_off else bool(
+                        status.get("user_poll_enabled", True)
+                    ),
+                    "running": False if persist_user_off else bool(status.get("running")),
+                }, 200
             time.sleep(0.1)
         try:
             terminate_process_group(pid, force=True)
@@ -1900,5 +1971,14 @@ def _stop_continuous_poll_supervised(
         except (ChildProcessError, OSError, AttributeError):
             pass
         _cleanup_continuous_poll_stale_files()
-        return {"ok": True, "forced": True, **continuous_poll_status(schedule_heal=False)}, 200
+        status = continuous_poll_status(schedule_heal=False)
+        return {
+            **status,
+            "ok": True,
+            "forced": True,
+            "user_poll_enabled": False if persist_user_off else bool(
+                status.get("user_poll_enabled", True)
+            ),
+            "running": False if persist_user_off else bool(status.get("running")),
+        }, 200
 
