@@ -878,7 +878,12 @@ def test_app_js_empty_deleted_reason_ui_wired() -> None:
 
 def test_server_wires_empty_deleted_reason_route() -> None:
     """UI Empty category must hit a real POST route (not fall through to 404)."""
-    src = (ROOT / "dashboard" / "server.py").read_text()
+    src = (
+        (ROOT / "dashboard" / "server.py").read_text()
+        + (ROOT / "dashboard" / "http_jobs.py").read_text()
+        + (ROOT / "dashboard" / "jobs_store.py").read_text()
+        + (ROOT / "dashboard" / "discovery_engine.py").read_text()
+    )
     assert 'parts == ["api", "jobs", "empty-deleted-reason"]' in src
     assert "def _handle_empty_deleted_reason(" in src
     assert "def _job_matches_empty_deleted_reason(" in src
@@ -887,7 +892,11 @@ def test_server_wires_empty_deleted_reason_route() -> None:
 
 def test_nest_auto_prune_loop_started_in_main() -> None:
     """Nest background loop must be wired — silent disable piled up Open debt."""
-    src = (ROOT / "dashboard" / "server.py").read_text()
+    src = (
+        (ROOT / "dashboard" / "server.py").read_text()
+        + (ROOT / "dashboard" / "discovery_engine.py").read_text()
+        + (ROOT / "dashboard" / "jobs_store.py").read_text()
+    )
     assert "target=_backfill_auto_delete_loop" in src
     assert 'name="nest-auto-prune"' in src
     # Loop body must actually call prune when interval elapses / first pass.

@@ -57,6 +57,10 @@ def test_extracted_modules_have_no_fcntl():
         "http_cron.py",
         "http_profile.py",
         "http_static.py",
+        "discovery_engine.py",
+        "fill_engine.py",
+        "poll_supervisor.py",
+        "jobs_store.py",
     ):
         _assert_no_top_level_fcntl(HERE / name)
 
@@ -84,11 +88,8 @@ def test_server_imports_route_modules():
     disc = (HERE / "http_discovery.py").read_text(encoding="utf-8")
     settings = (HERE / "http_settings.py").read_text(encoding="utf-8")
     poll = (HERE / "http_poll.py").read_text(encoding="utf-8")
-    detail = (HERE / "http_jobs_detail.py").read_text(encoding="utf-8")
+    jobs = (HERE / "http_jobs.py").read_text(encoding="utf-8")
     ops = (HERE / "http_ops.py").read_text(encoding="utf-8")
-    cron = (HERE / "http_cron.py").read_text(encoding="utf-8")
-    profile = (HERE / "http_profile.py").read_text(encoding="utf-8")
-    write = (HERE / "http_jobs_write.py").read_text(encoding="utf-8")
     static = (HERE / "http_static.py").read_text(encoding="utf-8")
     assert '["api", "discover"]' in disc
     assert '["api", "discover", "abort"]' in disc
@@ -96,20 +97,20 @@ def test_server_imports_route_modules():
     assert '["api", "prune", "settings"]' in settings
     assert '["api", "continuous-poll"]' in poll
     assert '["api", "continuous-poll", "activity"]' in poll
-    assert '["api", "jobs", "search"]' in detail
-    assert 'parts[3] == "description"' in detail
-    assert 'parts[3] == "copy-kit"' in detail
-    assert 'parts[3] == "activity"' in detail
+    assert '["api", "jobs", "search"]' in jobs
+    assert 'parts[3] == "description"' in jobs
+    assert 'parts[3] == "copy-kit"' in jobs
+    assert 'parts[3] == "activity"' in jobs
     assert '["api", "session"]' in ops
     assert '["api", "status"]' in ops
     assert '["api", "heartbeat"]' in ops
-    assert '["api", "cron"]' in cron
-    assert '["api", "cron", "toggle"]' in cron
-    assert '["api", "profile"]' in profile
-    assert '"enrich"' in write
-    assert '"resolve-apply"' in write
-    assert '["api", "jobs", "add"]' in write
-    assert '["api", "prune"]' in write
+    assert '["api", "cron"]' in settings
+    assert '["api", "cron", "toggle"]' in settings
+    assert '["api", "profile"]' in settings
+    assert '"enrich"' in jobs
+    assert '"resolve-apply"' in jobs
+    assert '["api", "jobs", "add"]' in jobs
+    assert '["api", "prune"]' in jobs
     assert "service-worker.js" in static
     assert "ops-preview" in static
 

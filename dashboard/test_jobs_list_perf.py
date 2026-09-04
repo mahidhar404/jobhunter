@@ -15,6 +15,19 @@ SERVER_PATH = HERE / "server.py"
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+_DOMAIN_PY = (
+    "server.py",
+    "http_jobs.py",
+    "http_ops.py",
+    "http_static.py",
+    "jobs_store.py",
+    "fill_engine.py",
+)
+
+
+def _src() -> str:
+    return "\n".join((HERE / n).read_text(encoding="utf-8") for n in _DOMAIN_PY)
+
 
 def _load_server():
     spec = importlib.util.spec_from_file_location("jh_dashboard_perf_srv", SERVER_PATH)
@@ -375,20 +388,20 @@ def test_jobs_head_matches_get_without_body():
 
 def test_stats_route_exists_alongside_jobs_etag():
     srv = _load_server()
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     assert 'parts == ["api", "stats"]' in src
     assert 'parts == ["api", "jobs"]' in src
     assert 'If-None-Match' in src
     assert 'aggregate_stats' in src
-    # Classic redirects must remain.
-    assert 'parts[0] in ("classic", "classic.html", "classic.js")' in src
+    # Classic redirects must remain (http_static.py).
+    assert '"classic.html"' in src
     assert "send_response(302)" in src
 
 
 def test_jobs_list_stamp_only_never_reads_jd_full():
     """Contract: GET /api/jobs / slim_job_for_list must not touch jd_full."""
     srv = _load_server()
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     # Hot-path slim + cache must delegate to jobs_list (single source of truth).
     assert "return _slim_job_for_list_impl(" in src
     assert "_cached_jobs_list_response_impl(" in src
@@ -433,7 +446,7 @@ def test_jobs_list_stamp_only_never_reads_jd_full():
 
 
 def test_jobs_list_contract_documented_in_source():
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     assert "stamp-only" in src.lower() or "Stamp-only" in src
     assert "never opens resumes/<id>/jd_full.txt" in src
 
@@ -848,7 +861,7 @@ def test_jobs_get_passes_page_query_to_cache():
 
 
 def test_jobs_list_prewarm_is_first_page_only():
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     fn = src.split("def _prewarm_jobs_list_cache", 1)[1].split("\ndef main(", 1)[0]
     assert "limit=" in fn
     assert "DEFAULT_PAGE_SIZE" in src or "limit=" in fn

@@ -177,9 +177,9 @@ def test_owner_write_not_rejected():
 def test_jobs_list_stamp_only_vs_search_routes_exist():
     """Stamp-only /api/jobs must not be the JD search endpoint."""
     src = (HERE / "server.py").read_text(encoding="utf-8")
+    jobs = (HERE / "http_jobs.py").read_text(encoding="utf-8")
     assert 'parts == ["api", "jobs"]' in src
-    assert 'parts == ["api", "jobs", "search"]' in src or "/api/jobs/search" in src
-    # Guard: list path must stay stamp/slim oriented in comments or helpers.
+    assert 'parts == ["api", "jobs", "search"]' in jobs or "/api/jobs/search" in jobs
     assert "slim_job_for_list" in src
     assert "search_jobs_jd" in src or "jd_search" in src
 

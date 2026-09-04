@@ -132,3 +132,67 @@ def try_handle_post(
         handler._send_json(body, code)
         return True
     return False
+
+
+# --- Handler bodies (bound onto Handler in server.py) ---
+# First argument is the Handler instance (`self`).
+
+def _handle_login(self, payload: dict) -> None:
+    password = str(payload.get("password") or "").strip()
+    role = _dashboard_auth_mod.password_role(ROOT, password)
+    if role is None:
+        self._send_json({"error": "invalid password"}, 401)
+        return
+    token = _issue_session_token(role)
+    if self._login_wants_html_redirect():
+        self.send_response(302)
+        self._set_session_cookie(token)
+        self.send_header("Location", "/")
+        self.end_headers()
+        return
+    self._pending_clear_session_cookie = False
+    self._pending_session_token = token
+    self._send_json({"ok": True, "role": role})
+
+def _handle_logout(self) -> None:
+    self._clear_session_cookie()
+    self._send_json({"ok": True})
+
+def _handle_session_info(self) -> None:
+    role = self._request_role()
+    if role is None and _auth_required() and not self._request_is_local_owner_bypass():
+        self._reject_if_unauthenticated()
+        return
+    if role is None and not _auth_required():
+        role = "owner"
+    self._send_json({"ok": True, "role": role or "owner", "auth_required": _auth_required()})
+
+def _handle_fill_worker_report(self, payload: dict) -> None:
+    token = (self.headers.get("Authorization") or "").strip()
+    expected = f"Bearer {_fill_worker_token()}"
+    if not _fill_worker_token() or token != expected:
+        self._send_json({"error": "forbidden"}, 403)
+        return
+    job_id = str(payload.get("job_id") or "").strip()
+    if not job_id:
+        self._send_json({"error": "job_id required"}, 400)
+        return
+    event = str(payload.get("event") or "fill").strip() or "fill"
+    detail = str(payload.get("detail") or "").strip()
+    if detail:
+        append_fill_activity(job_id, event=event, detail=detail[:500])
+    if event == "run_end":
+        try:
+            exit_code = int(payload.get("exit_code", 0))
+        except (TypeError, ValueError):
+            exit_code = 0
+        timed_out = bool(payload.get("timed_out"))
+        _complete_fill_worker_wait(job_id, exit_code, timed_out)
+    self._send_json({"ok": True})
+
+def _handle_open_url(self, payload):
+    """POST /api/open-url — open apply/application URL in Brave (macOS)."""
+    url = str((payload or {}).get("url") or "").strip()
+    result = open_url_in_brave(url)
+    self._send_json(result, 200 if result.get("ok") else 400)
+

@@ -530,20 +530,22 @@ def test_ui_wires_continuous_poll_toggle() -> None:
     assert "dp-poll-req-counts" in html
     server_src = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")
     poll_http = (ROOT / "dashboard" / "http_poll.py").read_text(encoding="utf-8")
-    assert "uptime_s" in server_src
-    assert "_continuous_poll_health_snapshot" in server_src
-    assert "ats_due_count" in server_src
+    poll_sup = (ROOT / "dashboard" / "poll_supervisor.py").read_text(encoding="utf-8")
+    combined = server_src + poll_http + poll_sup
+    assert "uptime_s" in combined
+    assert "_continuous_poll_health_snapshot" in combined
+    assert "ats_due_count" in combined
     assert '["api", "continuous-poll", "sources"]' in poll_http
     assert "_http_poll_post" in server_src
     assert "def do_PATCH" in server_src
-    assert "_pause_continuous_poll_for_discovery" in server_src
-    assert "_restore_continuous_poll_after_discovery" in server_src
-    assert "CONTINUOUS_POLL_DISCOVERY_PAUSE_FILE" in server_src
-    assert "_start_coverage_with_catchup" in server_src
-    assert "_heal_stale_catchup_if_needed" in server_src
-    assert "_schedule_stale_catchup_heal_if_needed" in server_src
-    assert "schedule_heal=False" in server_src
-    assert "poll_orchestrator" in server_src
+    assert "_pause_continuous_poll_for_discovery" in combined
+    assert "_restore_continuous_poll_after_discovery" in combined
+    assert "CONTINUOUS_POLL_DISCOVERY_PAUSE_FILE" in combined
+    assert "_start_coverage_with_catchup" in combined
+    assert "_heal_stale_catchup_if_needed" in combined
+    assert "_schedule_stale_catchup_heal_if_needed" in combined
+    assert "schedule_heal=False" in combined
+    assert "poll_orchestrator" in combined
     assert "discovery_blocks_poll" in (ROOT / "scripts" / "continuous_poll.py").read_text(encoding="utf-8")
     assert "relevant_new" in (ROOT / "scripts" / "continuous_poll.py").read_text(encoding="utf-8")
     assert "ats_units total=" in (ROOT / "scripts" / "continuous_poll.py").read_text(encoding="utf-8")

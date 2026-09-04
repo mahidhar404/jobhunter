@@ -620,7 +620,7 @@ class TestOpsUiNoSkippedChip(unittest.TestCase):
         self.assertIn("onclick: `deleteJob", app)
 
     def test_restore_error_message_updated(self):
-        src = (HERE / "server.py").read_text(encoding="utf-8")
+        src = (HERE / "http_jobs.py").read_text(encoding="utf-8")
         self.assertIn("only deleted (or legacy skipped/cancelled) jobs can be restored", src)
 
 

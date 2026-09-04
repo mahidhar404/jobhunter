@@ -1,0 +1,1218 @@
+"""Continuous-poll supervisor (non-HTTP). Adopted into server.py.
+
+Owns start/stop/heal/activity internals. HTTP stays in http_poll.py.
+No fcntl.
+"""
+from __future__ import annotations
+
+def _read_continuous_poll_pid() -> int | None:
+    try:
+        raw = CONTINUOUS_POLL_PID_FILE.read_text(encoding="utf-8").strip()
+        if not raw:
+            return None
+        pid = int(raw)
+        return pid if pid > 0 else None
+    except (OSError, ValueError):
+        return None
+
+
+def _systemd_jobhunter_poll_enabled() -> bool:
+    """True when the WSL system unit is enabled (canonical poller)."""
+    try:
+        r = subprocess.run(
+            ["systemctl", "is-enabled", "--quiet", "jobhunter-poll.service"],
+            timeout=2,
+        )
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _systemd_jobhunter_poll_pid() -> int | None:
+    """PID of system ``jobhunter-poll.service`` if active (canonical WSL poller)."""
+    try:
+        out = subprocess.check_output(
+            ["systemctl", "show", "-p", "MainPID", "--value", "jobhunter-poll.service"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+        pid = int((out or "0").strip() or 0)
+    except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return None
+    if pid > 0 and _pid_is_alive(pid):
+        return pid
+    return None
+
+
+def _find_orphan_continuous_poll_pid() -> int | None:
+    """Locate a live continuous_poll.py when the supervised pid file is missing.
+
+    Never returns the systemd ``jobhunter-poll`` MainPID — that process is owned
+    by systemctl and must not be adopted/killed by the dashboard helper.
+    """
+    systemd_pid = _systemd_jobhunter_poll_pid()
+    from jobhunter.platform.process import pids_matching
+
+    for pid in pids_matching("scripts/continuous_poll.py"):
+        if systemd_pid is not None and pid == systemd_pid:
+            continue
+        if pid > 0 and _pid_is_alive(pid):
+            return pid
+    return None
+
+
+def _cleanup_continuous_poll_stale_files() -> None:
+    """Remove pid file when the supervised loop is not alive."""
+    pid = _read_continuous_poll_pid()
+    if pid is not None and _pid_is_alive(pid):
+        return
+    # Recover if poller survived a dashboard restart without rewriting the pid file.
+    orphan = _find_orphan_continuous_poll_pid()
+    if orphan is not None:
+        try:
+            CONTINUOUS_POLL_PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+            CONTINUOUS_POLL_PID_FILE.write_text(str(orphan), encoding="utf-8")
+        except OSError:
+            pass
+        return
+    try:
+        CONTINUOUS_POLL_PID_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _poll_pid_uptime_s(pid: int | None) -> float | None:
+    """Elapsed seconds for a live poll PID (best-effort via ``ps -o etimes``)."""
+    if not pid:
+        return None
+    try:
+        out = subprocess.check_output(
+            ["ps", "-p", str(int(pid)), "-o", "etimes="],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if not out:
+            return None
+        return float(out.split()[0])
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return None
+
+
+def _continuous_poll_health_snapshot() -> dict:
+    """Cheap state-file snapshot for POLL hover (no due-scheduler work)."""
+    out: dict = {
+        "poll_started_at": None,
+        "state_updated_at": None,
+        "unit_count": 0,
+        "source_count": 0,
+        "open_circuits": [],
+        "adzuna_us": None,
+        "adzuna": None,
+        "ats_due_count": None,
+    }
+    try:
+        if not CONTINUOUS_POLL_STATE_FILE.is_file():
+            return out
+        raw = json.loads(CONTINUOUS_POLL_STATE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return out
+        out["poll_started_at"] = raw.get("started_at")
+        out["state_updated_at"] = raw.get("updated_at")
+        units = raw.get("units") if isinstance(raw.get("units"), dict) else {}
+        sources = raw.get("sources") if isinstance(raw.get("sources"), dict) else {}
+        out["unit_count"] = len(units)
+        out["source_count"] = len(sources)
+        now = datetime.now(timezone.utc)
+        due = 0
+        circuits: list[dict] = []
+        for uid, rec in units.items():
+            if not isinstance(rec, dict):
+                continue
+            nd = _parse_poll_ts(rec.get("next_due_at"))
+            if nd is not None and nd <= now:
+                due += 1
+            cu = _parse_poll_ts(rec.get("circuit_open_until"))
+            if cu is not None and cu > now:
+                circuits.append({
+                    "id": str(uid),
+                    "kind": "unit",
+                    "reason": rec.get("circuit_reason"),
+                    "until": rec.get("circuit_open_until"),
+                })
+        for sid, rec in sources.items():
+            if not isinstance(rec, dict):
+                continue
+            nd = _parse_poll_ts(rec.get("next_due_at") or rec.get("due_at"))
+            if nd is not None and nd <= now:
+                due += 1
+            cu = _parse_poll_ts(rec.get("circuit_open_until"))
+            if cu is not None and cu > now:
+                circuits.append({
+                    "id": str(sid),
+                    "kind": "source",
+                    "reason": rec.get("circuit_reason"),
+                    "until": rec.get("circuit_open_until"),
+                })
+            if sid in ("adzuna_us", "adzuna"):
+                out[sid] = {
+                    "last_checked_at": rec.get("last_checked_at"),
+                    "last_exit_code": rec.get("last_exit_code"),
+                    "runs": rec.get("runs"),
+                    "circuit_open_until": rec.get("circuit_open_until"),
+                    "circuit_reason": rec.get("circuit_reason"),
+                    "outcome": rec.get("outcome"),
+                }
+        out["ats_due_count"] = due
+        out["open_circuits"] = circuits[:12]
+        out["adzuna_term_idx"] = raw.get("adzuna_term_idx")
+    except Exception as e:
+        print(f"warn: continuous poll health snapshot failed: {e}")
+    return out
+
+
+def continuous_poll_status(*, schedule_heal: bool = True) -> dict:
+    """Return supervised continuous poll process state for the dashboard."""
+    if schedule_heal:
+        try:
+            _schedule_stale_catchup_heal_if_needed()
+        except Exception as e:
+            print(f"warn: stale catch-up heal schedule failed: {e}")
+        try:
+            _schedule_poll_wedge_heal_if_needed()
+        except Exception as e:
+            print(f"warn: poll wedge heal schedule failed: {e}")
+    _cleanup_continuous_poll_stale_files()
+    systemd_pid = _systemd_jobhunter_poll_pid()
+    pid = _read_continuous_poll_pid()
+    running = (pid is not None and _pid_is_alive(pid)) or systemd_pid is not None
+    pause = _read_continuous_poll_discovery_pause()
+    discovery_running = _discovery_running_blocks_poll()
+    orch = _poll_orchestrator.read_orchestrator(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+    fields = _poll_orchestrator.status_fields(orch)
+    catchup = bool(fields.get("catchup")) or (_catchup_active and discovery_running)
+    live_pid = systemd_pid or (pid if (pid is not None and _pid_is_alive(pid)) else None)
+    health = _continuous_poll_health_snapshot()
+    return {
+        "running": running or catchup,
+        "pid": live_pid,
+        "uptime_s": _poll_pid_uptime_s(live_pid) if live_pid else None,
+        # True only when Discover forced poll OFF (restore intent on disk).
+        "paused_for_discovery": bool(pause.get("active")) and not catchup,
+        "restore_after_discovery": bool(pause.get("restore")) if pause.get("active") else False,
+        # True while any discovery session is running (blocks poll start).
+        "discovery_running": discovery_running,
+        **fields,
+        "catchup": catchup,
+        "state_updated_at": health.get("state_updated_at"),
+        "poll_started_at": health.get("poll_started_at"),
+        "ats_due_count": health.get("ats_due_count"),
+        "open_circuits": health.get("open_circuits") or [],
+    }
+
+
+def _read_continuous_poll_discovery_pause() -> dict:
+    """Load Discover↔poll pause intent from disk (survives dashboard restart)."""
+    return _poll_discovery_pause.read_pause_file(CONTINUOUS_POLL_DISCOVERY_PAUSE_FILE)
+
+
+def _write_continuous_poll_discovery_pause(*, active: bool, restore: bool) -> dict:
+    return _poll_discovery_pause.write_pause_file(
+        CONTINUOUS_POLL_DISCOVERY_PAUSE_FILE,
+        active=active,
+        restore=restore,
+        now_iso=now_iso,
+        warn=print,
+    )
+
+
+def _pause_continuous_poll_for_discovery() -> dict:
+    """Force continuous poll OFF for Discover; remember prior ON/OFF for restore.
+
+    Idempotent: if already paused for Discover, keep the existing restore flag
+    (do not treat the already-stopped process as "was off").
+    """
+    existing = _read_continuous_poll_discovery_pause()
+    if existing.get("active"):
+        # Ensure poll is still stopped while Discover owns the pipeline.
+        status = continuous_poll_status()
+        if status.get("running"):
+            _stop_continuous_poll_supervised()
+        return existing
+    was_running = bool(continuous_poll_status().get("running"))
+    if was_running:
+        body, code = _stop_continuous_poll_supervised()
+        if code >= 400:
+            print(f"warn: stop continuous poll for Discover failed: {body}")
+    return _write_continuous_poll_discovery_pause(active=True, restore=was_running)
+
+
+def _restore_continuous_poll_after_discovery() -> dict:
+    """After Discover finishes, turn continuous poll back ON only if it was ON."""
+    pause = _read_continuous_poll_discovery_pause()
+    if not pause.get("active"):
+        return {"ok": True, "restored": False, "reason": "not paused"}
+    restore = bool(pause.get("restore"))
+    _write_continuous_poll_discovery_pause(active=False, restore=False)
+    if not restore:
+        return {"ok": True, "restored": False, "reason": "was off"}
+    if _discovery_running_blocks_poll():
+        # Another Discover started before we restored — re-arm pause as ON.
+        _write_continuous_poll_discovery_pause(active=True, restore=True)
+        return {"ok": True, "restored": False, "reason": "discovery still running"}
+    body, code = _start_continuous_poll_supervised()
+    if code == 409 and body.get("error") == "already running":
+        return {"ok": True, "restored": True, "already_running": True, **body}
+    if code >= 400:
+        print(f"warn: restore continuous poll after Discover failed: {body}")
+        return {"ok": False, "restored": False, "error": body.get("error"), **body}
+    return {"ok": True, "restored": True, **body}
+
+
+def _reconcile_continuous_poll_discovery_pause() -> None:
+    """If pause file is orphaned (Discover not running), restore or clear it."""
+    pause = _read_continuous_poll_discovery_pause()
+    if not pause.get("active"):
+        return
+    if _discovery_running_blocks_poll() or is_session_running(DISCOVERY_SESSION_KEY):
+        # Ensure poll stays off while Discover owns the pipeline.
+        if continuous_poll_status().get("running"):
+            _stop_continuous_poll_supervised()
+        return
+    try:
+        _restore_continuous_poll_after_discovery()
+    except Exception as e:
+        print(f"warn: reconcile continuous poll discovery pause failed: {e}")
+
+
+def _continuous_poll_mod():
+    import continuous_poll as cp  # noqa: E402
+    return cp
+
+
+def continuous_poll_sources_payload() -> dict:
+    """GET /api/continuous-poll/sources — current per-source ON/OFF map."""
+    return _continuous_poll_mod().poll_sources_api_get()
+
+
+def save_continuous_poll_sources(payload: dict | None) -> dict:
+    """POST/PATCH /api/continuous-poll/sources — set one or all sources."""
+    return _continuous_poll_mod().poll_sources_api_save(payload)
+
+
+def _poll_hhmm(ts: str | None) -> str:
+    """Format ISO ts as local HH:MM for compact activity lines."""
+    if not ts:
+        return "--:--"
+    try:
+        raw = str(ts).strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        local = dt.astimezone()
+        return local.strftime("%H:%M")
+    except Exception:
+        return str(ts)[11:16] if len(str(ts)) >= 16 else "--:--"
+
+
+def _poll_source_from_unit(unit_id: str | None, platform: str | None = None) -> str | None:
+    if platform:
+        return str(platform).strip() or None
+    uid = str(unit_id or "").strip()
+    if not uid:
+        return None
+    if ":" in uid:
+        return uid.split(":", 1)[0] or None
+    return uid or None
+
+
+def _parse_poll_ts(ts: str | None) -> datetime | None:
+    """Parse poll metrics ISO timestamp to aware UTC datetime."""
+    if not ts:
+        return None
+    try:
+        raw = str(ts).strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _count_poll_requests(
+    metrics_rows: list[dict],
+    *,
+    now: datetime | None = None,
+    window_s: float = 600.0,
+) -> dict:
+    """Count ``type=request`` lines: total in rows + last ``window_s`` seconds.
+
+    Also returns a per-source breakdown for future UI use.
+    """
+    now_dt = now or datetime.now(timezone.utc)
+    cutoff = now_dt - timedelta(seconds=window_s)
+    total = 0
+    recent = 0
+    by_source: dict[str, int] = {}
+    by_source_10m: dict[str, int] = {}
+    for row in metrics_rows:
+        if row.get("type") != "request":
+            continue
+        total += 1
+        src = _poll_source_from_unit(
+            row.get("unit_id"), row.get("platform") or row.get("source_id")
+        ) or row.get("host") or "unknown"
+        src = str(src)
+        by_source[src] = by_source.get(src, 0) + 1
+        ts = _parse_poll_ts(row.get("ts"))
+        if ts is not None and ts >= cutoff:
+            recent += 1
+            by_source_10m[src] = by_source_10m.get(src, 0) + 1
+    return {
+        "request_count_total": total,
+        "request_count_10m": recent,
+        "request_count_by_source": by_source,
+        "request_count_by_source_10m": by_source_10m,
+    }
+
+
+def _format_poll_activity_line(row: dict) -> str | None:
+    """Human-readable one-liner for the continuous-poll log window."""
+    rtype = row.get("type")
+    hhmm = _poll_hhmm(row.get("ts"))
+    if rtype == "tick":
+        scheduled = row.get("units_scheduled")
+        if scheduled is None:
+            scheduled = row.get("units_planned")
+        completed = row.get("units_completed")
+        if completed is None:
+            completed = row.get("units_run")
+        new_urls = row.get("new_urls")
+        relevant = row.get("relevant_new")
+        parts = [f"tick {scheduled if scheduled is not None else '?'} units"]
+        if completed is not None:
+            parts[0] = f"tick {completed}/{scheduled if scheduled is not None else '?'} units"
+        extras = []
+        if new_urls is not None:
+            extras.append(f"{new_urls} new")
+        if relevant is not None:
+            extras.append(f"{relevant} relevant")
+        if extras:
+            parts.append(", ".join(extras))
+        if row.get("discover_yielded"):
+            parts.append("(yielded to Discover)")
+        return f"{hhmm} {' · '.join(parts)}"
+    if rtype == "board":
+        src = _poll_source_from_unit(row.get("unit_id"), row.get("platform") or row.get("source_id"))
+        unit = row.get("unit_id") or src or "?"
+        # Prefer short label: greenhouse/okta over greenhouse:okta
+        label = str(unit).replace(":", "/", 1) if unit else "?"
+        outcome = row.get("outcome") or "unknown"
+        bits = [f"{hhmm} {label} → {outcome}"]
+        new_urls = row.get("new_urls")
+        relevant = row.get("relevant_new")
+        if outcome == "changed" and (new_urls is not None or relevant is not None):
+            detail = []
+            if new_urls is not None:
+                detail.append(f"+{new_urls} new")
+            if relevant is not None:
+                detail.append(f"{relevant} relevant")
+            if detail:
+                bits.append(f"({', '.join(detail)})")
+        return " ".join(bits)
+    if rtype == "yield":
+        status = row.get("discover_status") or "running"
+        return f"{hhmm} yield → Discover ({status})"
+    if rtype == "request":
+        src = row.get("source_id") or row.get("platform") or row.get("host") or "request"
+        status = row.get("status")
+        err = row.get("error_type")
+        if row.get("was_304"):
+            return f"{hhmm} {src} → unchanged (304)"
+        if err:
+            return f"{hhmm} {src} → failed ({err})"
+        if status:
+            return f"{hhmm} {src} → HTTP {status}"
+        return f"{hhmm} {src} → request"
+    return None
+
+
+def _compact_poll_event(row: dict) -> dict:
+    """Strip bulky fields; keep UI-relevant keys only (no secrets)."""
+    keep = (
+        "type", "ts", "platform", "unit_id", "source_id", "outcome",
+        "new_urls", "relevant_new", "urls_seen", "last_change_at",
+        "tick_ms", "units_scheduled", "units_completed", "units_planned",
+        "units_run", "discover_yielded", "discover_status", "host",
+        "status", "was_304", "error_type", "url_class",
+    )
+    out = {k: row[k] for k in keep if k in row and row[k] is not None}
+    return out
+
+
+def continuous_poll_activity(*, limit: int = 80) -> dict:
+    """Recent continuous-poll activity for the live dashboard panel.
+
+    Combines ``logs/poll_metrics.jsonl`` (tick/board/yield + request summary)
+    with recent unit/source updates from ``logs/continuous_poll_state.json``.
+    """
+    limit = max(10, min(int(limit or 80), 200))
+    status = continuous_poll_status()
+
+    metrics_rows: list[dict] = []
+    # Large tail so request totals / 10m window stay accurate (file rotates ~10MB).
+    metrics_scan_rows: list[dict] = []
+    try:
+        from poll_log import read_tail
+
+        metrics_scan_rows = read_tail(POLL_METRICS_FILE, max_lines=50_000)
+        metrics_rows = metrics_scan_rows[-max(limit * 4, 200):]
+    except Exception:
+        metrics_rows = []
+        metrics_scan_rows = []
+
+    request_counts = _count_poll_requests(metrics_scan_rows or metrics_rows)
+
+    preferred: list[dict] = []
+    request_summary: list[dict] = []
+    for row in metrics_rows:
+        rtype = row.get("type")
+        if rtype in ("tick", "board", "yield", "scheduler_decision", "circuit"):
+            preferred.append(row)
+        elif rtype == "request":
+            request_summary.append(row)
+
+    # Prefer tick/board; fill remaining slots with a thin request sample.
+    selected = preferred[-limit:]
+    if len(selected) < limit and request_summary:
+        need = limit - len(selected)
+        # Keep only one request per host/status to avoid noise.
+        seen_req: set[tuple] = set()
+        thin: list[dict] = []
+        for row in reversed(request_summary):
+            key = (row.get("host"), row.get("status"), row.get("error_type"), row.get("source_id"))
+            if key in seen_req:
+                continue
+            seen_req.add(key)
+            thin.append(row)
+            if len(thin) >= need:
+                break
+        selected = list(reversed(thin)) + selected
+        selected = selected[-limit:]
+
+    # Recent units/sources from state (board events may not be emitted yet).
+    recent_units: list[dict] = []
+    recent_sources: list[dict] = []
+    state_updated_at = None
+    try:
+        if CONTINUOUS_POLL_STATE_FILE.is_file():
+            raw_state = json.loads(
+                CONTINUOUS_POLL_STATE_FILE.read_text(encoding="utf-8")
+            )
+            if isinstance(raw_state, dict):
+                state_updated_at = raw_state.get("updated_at")
+                units = raw_state.get("units") or {}
+                if isinstance(units, dict):
+                    scored: list[tuple[str, str, dict]] = []
+                    for uid, rec in units.items():
+                        if not isinstance(rec, dict):
+                            continue
+                        ts = rec.get("last_checked_at") or ""
+                        if not ts:
+                            continue
+                        scored.append((str(ts), str(uid), rec))
+                    scored.sort(key=lambda x: x[0], reverse=True)
+                    for ts, uid, rec in scored[:40]:
+                        platform = _poll_source_from_unit(uid)
+                        recent_units.append({
+                            "unit_id": uid,
+                            "platform": platform,
+                            "outcome": rec.get("outcome"),
+                            "ts": ts,
+                            "tier": rec.get("tier"),
+                            "runs": rec.get("runs"),
+                        })
+                sources = raw_state.get("sources") or {}
+                if isinstance(sources, dict):
+                    src_scored: list[tuple[str, str, dict]] = []
+                    for sid, rec in sources.items():
+                        if not isinstance(rec, dict):
+                            continue
+                        ts = rec.get("last_checked_at") or ""
+                        if not ts:
+                            continue
+                        src_scored.append((str(ts), str(sid), rec))
+                    src_scored.sort(key=lambda x: x[0], reverse=True)
+                    for ts, sid, rec in src_scored[:20]:
+                        recent_sources.append({
+                            "source_id": sid,
+                            "outcome": rec.get("outcome"),
+                            "ts": ts,
+                            "last_exit_code": rec.get("last_exit_code"),
+                            "runs": rec.get("runs"),
+                        })
+    except Exception:
+        pass
+
+    # Synthesize board-like lines from state when metrics lack board events.
+    has_board = any(r.get("type") == "board" for r in selected)
+    synthetic_boards: list[dict] = []
+    if not has_board:
+        for u in recent_units[:25]:
+            synthetic_boards.append({
+                "type": "board",
+                "ts": u.get("ts"),
+                "unit_id": u.get("unit_id"),
+                "platform": u.get("platform"),
+                "outcome": u.get("outcome") or "unknown",
+                "relevant_new": None,
+                "synthetic": True,
+            })
+        for s in recent_sources[:10]:
+            synthetic_boards.append({
+                "type": "board",
+                "ts": s.get("ts"),
+                "unit_id": s.get("source_id"),
+                "platform": s.get("source_id"),
+                "source_id": s.get("source_id"),
+                "outcome": s.get("outcome") or (
+                    "changed" if s.get("last_exit_code") == 0 else "unknown"
+                ),
+                "relevant_new": None,
+                "synthetic": True,
+            })
+
+    display_rows = list(selected)
+    if synthetic_boards:
+        # Merge + sort by ts, keep last `limit`
+        display_rows = sorted(
+            display_rows + synthetic_boards,
+            key=lambda r: str(r.get("ts") or ""),
+        )[-limit:]
+
+    lines: list[dict] = []
+    for row in display_rows:
+        text = _format_poll_activity_line(row)
+        if not text:
+            continue
+        lines.append({
+            "ts": row.get("ts"),
+            "kind": row.get("type") or "event",
+            "text": text,
+            "source_id": _poll_source_from_unit(
+                row.get("unit_id"), row.get("platform") or row.get("source_id")
+            ),
+            "outcome": row.get("outcome"),
+            "synthetic": bool(row.get("synthetic")),
+        })
+
+    by_source: dict[str, int] = {}
+    for row in display_rows:
+        if row.get("type") not in ("board", "request") and not row.get("synthetic"):
+            continue
+        src = _poll_source_from_unit(
+            row.get("unit_id"), row.get("platform") or row.get("source_id")
+        )
+        if not src:
+            continue
+        by_source[src] = by_source.get(src, 0) + 1
+    for u in recent_units[:20]:
+        src = u.get("platform")
+        if src:
+            by_source[src] = by_source.get(src, 0) + 1
+
+    # Last outcome / unit / tick from newest preferred data.
+    last_tick_at = None
+    last_unit = None
+    last_source = None
+    last_outcome = None
+    new_urls = None
+    relevant_new = None
+    for row in reversed(display_rows):
+        if row.get("type") == "tick" and last_tick_at is None:
+            last_tick_at = row.get("ts")
+        if row.get("type") == "board" and last_unit is None:
+            last_unit = row.get("unit_id")
+            last_source = _poll_source_from_unit(
+                row.get("unit_id"), row.get("platform") or row.get("source_id")
+            )
+            last_outcome = row.get("outcome")
+            if row.get("new_urls") is not None:
+                new_urls = row.get("new_urls")
+            if row.get("relevant_new") is not None:
+                relevant_new = row.get("relevant_new")
+        if last_tick_at and last_unit:
+            break
+    if last_tick_at is None and state_updated_at:
+        last_tick_at = state_updated_at
+    if last_unit is None and recent_units:
+        last_unit = recent_units[0].get("unit_id")
+        last_source = recent_units[0].get("platform")
+        last_outcome = recent_units[0].get("outcome")
+
+    active_sources = sorted(by_source.keys(), key=lambda s: (-by_source[s], s))[:12]
+
+    health = _continuous_poll_health_snapshot()
+    # Prefer activity-derived state_updated_at when present.
+    if state_updated_at and not health.get("state_updated_at"):
+        health["state_updated_at"] = state_updated_at
+
+    return {
+        **status,
+        "last_tick_at": last_tick_at,
+        "last_source": last_source,
+        "last_unit": last_unit,
+        "last_outcome": last_outcome,
+        "new_urls": new_urls,
+        "relevant_new": relevant_new,
+        "by_source": by_source,
+        "active_sources": active_sources,
+        "lines": lines[-limit:],
+        "events": [_compact_poll_event(r) for r in selected[-min(40, limit):]],
+        "recent_units": recent_units[:25],
+        "state_updated_at": state_updated_at or health.get("state_updated_at"),
+        "request_count_total": request_counts["request_count_total"],
+        "request_count_10m": request_counts["request_count_10m"],
+        "request_count_by_source": request_counts["request_count_by_source"],
+        "request_count_by_source_10m": request_counts["request_count_by_source_10m"],
+        "poll_started_at": health.get("poll_started_at"),
+        "unit_count": health.get("unit_count"),
+        "source_count": health.get("source_count"),
+        "ats_due_count": health.get("ats_due_count"),
+        "open_circuits": health.get("open_circuits") or [],
+        "adzuna_us": health.get("adzuna_us"),
+        "adzuna": health.get("adzuna"),
+        "adzuna_term_idx": health.get("adzuna_term_idx"),
+    }
+
+
+def _schedule_stale_catchup_heal_if_needed(*, force: bool = False) -> None:
+    """Kick timer heal on a daemon thread — never block status/activity GET."""
+    global _stale_catchup_heal_thread
+    if _stale_catchup_heal_active:
+        return
+    now_mono = time.monotonic()
+    if not force and (now_mono - _last_stale_catchup_heal_check_mono) < _STALE_CATCHUP_HEAL_CHECK_INTERVAL_S:
+        return
+    with _stale_catchup_heal_schedule_lock:
+        if _stale_catchup_heal_active:
+            return
+        t = _stale_catchup_heal_thread
+        if t is not None and t.is_alive():
+            return
+
+        def _run() -> None:
+            try:
+                _heal_stale_catchup_if_needed(force=force)
+            except Exception as e:
+                print(f"warn: stale catch-up heal thread failed: {e}")
+
+        _stale_catchup_heal_thread = threading.Thread(
+            target=_run,
+            daemon=True,
+            name="stale-catchup-heal",
+        )
+        _stale_catchup_heal_thread.start()
+
+
+def _poll_state_stale_seconds() -> float | None:
+    """Seconds since continuous_poll_state.json updated_at (None if unknown)."""
+    try:
+        if not CONTINUOUS_POLL_STATE_FILE.is_file():
+            return None
+        raw = json.loads(CONTINUOUS_POLL_STATE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        ts = _parse_poll_ts(raw.get("updated_at"))
+        if ts is None:
+            return None
+        return max(0.0, (datetime.now(timezone.utc) - ts).total_seconds())
+    except Exception:
+        return None
+
+
+def _heal_wedged_poll_if_needed(*, force: bool = False) -> dict | None:
+    """Restart poll when PID is alive but state file stopped updating."""
+    global _last_poll_wedge_heal_check_mono, _poll_wedge_heal_active
+    if _poll_wedge_heal_active:
+        return None
+    now_mono = time.monotonic()
+    if not force and (now_mono - _last_poll_wedge_heal_check_mono) < _POLL_WEDGE_HEAL_CHECK_INTERVAL_S:
+        return None
+    _last_poll_wedge_heal_check_mono = now_mono
+
+    pause = _read_continuous_poll_discovery_pause()
+    if pause.get("active"):
+        return None
+    if _discovery_running_blocks_poll():
+        return None
+    orch = _poll_orchestrator.read_orchestrator(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+    if str(orch.get("intent") or "").lower() != "on":
+        return None
+    pid = _read_continuous_poll_pid()
+    if pid is None or not _pid_is_alive(pid):
+        return None
+    if _catchup_active or bool(orch.get("state") == "catchup"):
+        return None
+    stale_s = _poll_state_stale_seconds()
+    if stale_s is None or stale_s < _POLL_WEDGE_STALE_S:
+        return None
+
+    print(f"coverage: wedged poll heal (state stale {int(stale_s)}s) — restarting")
+    _poll_wedge_heal_active = True
+    try:
+        stop_body, stop_code = _stop_continuous_poll_supervised()
+        start_body, start_code = _start_continuous_poll_supervised()
+        return {
+            "ok": start_code < 400,
+            "reason": "wedged_poll",
+            "stale_s": int(stale_s),
+            "stop": stop_body,
+            "start": start_body,
+            "start_code": start_code,
+        }
+    finally:
+        _poll_wedge_heal_active = False
+
+
+def _schedule_poll_wedge_heal_if_needed(*, force: bool = False) -> None:
+    """Kick wedged-poll heal on a daemon thread — never block status GET."""
+    global _poll_wedge_heal_thread
+    if _poll_wedge_heal_active:
+        return
+    now_mono = time.monotonic()
+    if not force and (now_mono - _last_poll_wedge_heal_check_mono) < _POLL_WEDGE_HEAL_CHECK_INTERVAL_S:
+        return
+    with _poll_wedge_heal_schedule_lock:
+        if _poll_wedge_heal_active:
+            return
+        t = _poll_wedge_heal_thread
+        if t is not None and t.is_alive():
+            return
+
+        def _run() -> None:
+            try:
+                _heal_wedged_poll_if_needed(force=force)
+            except Exception as e:
+                print(f"warn: poll wedge heal thread failed: {e}")
+
+        _poll_wedge_heal_thread = threading.Thread(
+            target=_run,
+            daemon=True,
+            name="poll-wedge-heal",
+        )
+        _poll_wedge_heal_thread.start()
+
+
+def _heal_stale_catchup_if_needed(*, force: bool = False) -> dict | None:
+    """Timeout heal: stranded catch-up / incomplete merge → force polling.
+
+    Soft timer (default 45m): when Discover is *not* live. Hard timer
+    (default 360m): also force-finishes a live hung catch-up. Runs at most
+    every ~30s from status polls (or immediately when ``force``).
+    """
+    global _last_stale_catchup_heal_check_mono, _catchup_lookback_override_days
+    global _catchup_active, _stale_catchup_heal_active
+    if _stale_catchup_heal_active:
+        return None
+    now_mono = time.monotonic()
+    if not force and (now_mono - _last_stale_catchup_heal_check_mono) < _STALE_CATCHUP_HEAL_CHECK_INTERVAL_S:
+        return None
+    _last_stale_catchup_heal_check_mono = now_mono
+
+    if not _poll_orchestrator.merge_enabled():
+        return None
+    discovery_running = bool(
+        _discovery_running_blocks_poll() or is_session_running(DISCOVERY_SESSION_KEY)
+    )
+    orch = _poll_orchestrator.read_orchestrator(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+    checkpoint = None
+    try:
+        checkpoint = _load_discovery_checkpoint()
+    except Exception:
+        checkpoint = None
+    should, reason = _poll_orchestrator.should_force_polling_heal(
+        orch,
+        checkpoint,
+        discovery_running=discovery_running,
+    )
+    if not should:
+        return None
+
+    print(f"coverage: stale catch-up/incomplete heal ({reason}) — forcing polling")
+    _stale_catchup_heal_active = True
+    try:
+        _catchup_lookback_override_days = None
+        _catchup_active = False
+        # Hard timeout while Discover is live: force-finish the hung catch-up.
+        if reason == "hard_timeout_live_catchup" and discovery_running:
+            try:
+                _force_finish_stuck_discovery_abort(
+                    detail=f"Aborted — catch-up hard timeout ({reason})",
+                )
+            except Exception as e:
+                print(f"warn: force-finish hung catch-up failed: {e}")
+        # Merge any listing files from this run *before* clearing checkpoint /
+        # marking polling — timeout must never mean "success with orphans".
+        merge_result: dict = {"ok": True, "merged": 0, "reason": "skipped"}
+        try:
+            merge_result = _ingest_stranded_listings(reason=f"timeout_{reason}")
+        except Exception as e:
+            merge_result = {"ok": False, "error": str(e), "merged": 0}
+            print(f"warn: timeout heal merge failed: {e}")
+        backup = None
+        try:
+            backup = _backup_discovery_checkpoint(suffix=f"stale-{reason}")
+        except Exception:
+            backup = None
+        heal = {"ok": True, "reason": reason, "backup": backup}
+        try:
+            heal = _heal_stranded_discovery_checkpoint(reason=f"stale_{reason}")
+            if backup and not heal.get("backup"):
+                heal["backup"] = backup
+        except Exception as e:
+            heal = {"ok": False, "error": str(e), "reason": reason, "backup": backup}
+        try:
+            _write_continuous_poll_discovery_pause(active=False, restore=False)
+        except Exception:
+            pass
+        try:
+            orch_out = _poll_orchestrator.mark_catchup_timed_out_polling(
+                CONTINUOUS_POLL_ORCHESTRATOR_FILE,
+                reason=reason,
+            )
+        except Exception:
+            try:
+                orch_out = _poll_orchestrator.mark_catchup_done_polling(
+                    CONTINUOUS_POLL_ORCHESTRATOR_FILE
+                )
+            except Exception as e:
+                orch_out = {"error": str(e)}
+                try:
+                    orch_out = _poll_orchestrator.mark_polling(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+                except Exception as e2:
+                    orch_out = {"error": str(e2)}
+        poll_body: dict = {}
+        try:
+            pid = _read_continuous_poll_pid()
+            if pid is None or not _pid_is_alive(pid):
+                poll_body, code = _start_continuous_poll_supervised()
+                poll_body = {**poll_body, "start_code": code}
+            else:
+                poll_body = {"ok": True, "already_running": True, "pid": pid}
+        except Exception as e:
+            poll_body = {"ok": False, "error": str(e)}
+        return {
+            "ok": bool(heal.get("ok")),
+            "reason": reason,
+            "merge": merge_result,
+            "checkpoint_heal": heal,
+            "orchestrator": {
+                "state": (orch_out or {}).get("state") if isinstance(orch_out, dict) else None,
+                "intent": (orch_out or {}).get("intent") if isinstance(orch_out, dict) else None,
+            },
+            "poll": poll_body,
+        }
+    finally:
+        _stale_catchup_heal_active = False
+
+
+def _seed_poll_after_catchup() -> None:
+    try:
+        import continuous_poll as cp
+        cp.seed_poll_freshness_after_catchup()
+    except Exception as e:
+        print(f"warn: seed poll freshness after catch-up failed: {e}")
+
+
+def _catchup_gap_history() -> dict:
+    """Alternate stamps when orchestrator lacks ``last_poll_stopped_at``.
+
+    Prefer poll tick / discover finished over inventing Discover-max lookback.
+    """
+    tick_candidates: list[str | None] = []
+    try:
+        if CONTINUOUS_POLL_STATE_FILE.is_file():
+            raw = json.loads(CONTINUOUS_POLL_STATE_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                tick_candidates.append(raw.get("updated_at"))
+                sources = raw.get("sources") or {}
+                if isinstance(sources, dict):
+                    for rec in sources.values():
+                        if not isinstance(rec, dict):
+                            continue
+                        tick_candidates.append(rec.get("last_ok_at"))
+                        tick_candidates.append(rec.get("last_checked_at"))
+                units = raw.get("units") or {}
+                if isinstance(units, dict):
+                    for rec in units.values():
+                        if not isinstance(rec, dict):
+                            continue
+                        tick_candidates.append(rec.get("last_ok_at"))
+                        tick_candidates.append(rec.get("last_checked_at"))
+    except Exception as e:
+        print(f"warn: catch-up gap history from poll state failed: {e}")
+
+    discover_candidates: list[str | None] = []
+    try:
+        ck = _load_discovery_checkpoint()
+        if isinstance(ck, dict):
+            discover_candidates.extend([
+                ck.get("finished_at"),
+                ck.get("last_finished_at"),
+                ck.get("updated_at"),
+            ])
+    except Exception:
+        pass
+    try:
+        if DISCOVERY_LAST_RUN_FILE.is_file():
+            data = json.loads(DISCOVERY_LAST_RUN_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                discover_candidates.extend([
+                    data.get("last_successful_discover_at"),
+                    data.get("finished_at"),
+                    data.get("last_finished_at"),
+                ])
+    except Exception as e:
+        print(f"warn: catch-up gap history from discovery_last_run failed: {e}")
+    try:
+        discover_candidates.append(_last_successful_discover_at())
+    except Exception:
+        pass
+    try:
+        discover_candidates.extend([
+            _discovery_state.get("last_finished_at"),
+            _discovery_state.get("finished_at"),
+        ])
+    except Exception:
+        pass
+
+    return {
+        "last_poll_tick_at": _poll_orchestrator.latest_iso(*tick_candidates),
+        "last_discover_finished_at": _poll_orchestrator.latest_iso(*discover_candidates),
+    }
+
+
+def _start_coverage_with_catchup() -> tuple[dict, int]:
+    """CONTINUOUS ON: catch-up for off-duration, then lean poll (merge flag)."""
+    global _catchup_lookback_override_days, _catchup_active
+    if not _poll_orchestrator.merge_enabled():
+        return _start_continuous_poll_supervised()
+
+    orch = _poll_orchestrator.read_orchestrator(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+    incomplete = False
+    try:
+        ck = _load_discovery_checkpoint()
+        incomplete = bool(ck and ck.get("status") in ("incomplete", "completing"))
+    except Exception:
+        incomplete = False
+    history = _catchup_gap_history()
+    plan = _poll_orchestrator.plan_start(
+        orch,
+        incomplete_checkpoint=incomplete,
+        history=history,
+    )
+
+    if plan.get("action") != "catchup":
+        _poll_orchestrator.mark_polling(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+        return _start_continuous_poll_supervised()
+
+    lookback = int(plan["catchup_lookback_days"])
+    gap = float(plan["gap_hours"] or 0)
+    if _discovery_running_blocks_poll():
+        status = continuous_poll_status()
+        return {
+            "ok": False,
+            **status,
+            "error": "catch-up already running",
+        }, 409
+
+    # Force restore=True so finish starts lean poll even if poll was off.
+    _write_continuous_poll_discovery_pause(active=True, restore=True)
+    _catchup_lookback_override_days = lookback
+    _catchup_active = True
+    enabled = enabled_sources_from_settings()
+    regions = enabled_discovery_regions()
+    if "india" not in regions:
+        enabled = {sid for sid in enabled if sid not in INDIA_ONLY_SOURCE_IDS}
+    # Scout stays off unless already in enabled settings / poll scout on.
+    if not continuous_poll_status().get("running"):
+        try:
+            import continuous_poll as cp
+            if not cp.continuous_poll_scout_enabled():
+                enabled = {sid for sid in enabled if sid not in ("indeed", "linkedin")}
+        except Exception:
+            enabled = {sid for sid in enabled if sid not in ("indeed", "linkedin")}
+
+    if not enabled:
+        _catchup_lookback_override_days = None
+        _catchup_active = False
+        _write_continuous_poll_discovery_pause(active=False, restore=False)
+        return {"ok": False, "error": "no catch-up sources enabled"}, 400
+
+    if not _begin_discovery(enabled, fresh=False):
+        # If already running, surface status
+        _catchup_lookback_override_days = None
+        _catchup_active = False
+        return {"ok": False, "error": "discovery is already running", **continuous_poll_status()}, 409
+
+    with _discovery_lock:
+        _discovery_state["mode"] = "catchup"
+        _discovery_state["phase_label"] = (
+            f"Catching up ({lookback}d off-window)…"
+        )
+        run_id = _discovery_state.get("run_id")
+
+    _poll_orchestrator.mark_intent_on_catchup(
+        CONTINUOUS_POLL_ORCHESTRATOR_FILE,
+        gap_hours=gap,
+        lookback_days=lookback,
+        run_id=run_id,
+    )
+    threading.Thread(target=run_scout_scrape_then_dedup, daemon=True).start()
+    body = {
+        "ok": True,
+        "started": True,
+        "state": "catchup",
+        "gap_hours": gap,
+        "catchup_lookback_days": lookback,
+        "gap_anchor": plan.get("gap_anchor"),
+        **continuous_poll_status(),
+    }
+    return body, 200
+
+
+def _start_continuous_poll_supervised() -> tuple[dict, int]:
+    # Discover owns the pipeline: refuse start until Discover finishes (API
+    # clients cannot race the UI toggle back on mid-run).
+    # Catch-up path uses _start_coverage_with_catchup instead.
+    if _discovery_running_blocks_poll() and not _catchup_active:
+        status = continuous_poll_status()
+        return {
+            "ok": False,
+            **status,
+            "paused_for_discovery": True,
+            "error": "discovery is running — continuous poll stays off until Discover finishes",
+        }, 409
+    with _continuous_poll_lock:
+        if _discovery_running_blocks_poll() and not _catchup_active:
+            status = continuous_poll_status(schedule_heal=False)
+            return {
+                "ok": False,
+                **status,
+                "paused_for_discovery": True,
+                "error": "discovery is running — continuous poll stays off until Discover finishes",
+            }, 409
+        status = continuous_poll_status(schedule_heal=False)
+        systemd_pid = _systemd_jobhunter_poll_pid()
+        if systemd_pid is not None or _systemd_jobhunter_poll_enabled():
+            return {
+                "ok": False,
+                "error": "already running",
+                "via": "systemd",
+                "pid": systemd_pid,
+                **status,
+            }, 409
+        # status["running"] is True during catchup label — only block on real pid
+        pid = _read_continuous_poll_pid()
+        if pid is not None and _pid_is_alive(pid):
+            return {"ok": False, "error": "already running", **status}, 409
+        if not CONTINUOUS_POLL_SUPERVISED_SH.is_file():
+            return {"ok": False, "error": "supervised script missing"}, 500
+        CONTINUOUS_POLL_LOG.parent.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env["JOBHUNTER_CONTINUOUS_POLL"] = "1"
+        # Modest ATS drain budget (overridable); keeps --status/unit batches moving.
+        env.setdefault("JOBHUNTER_UNITS_PER_TICK", "64")
+        log_f = None
+        try:
+            log_f = open(CONTINUOUS_POLL_LOG, "a", encoding="utf-8")
+            subprocess.Popen(
+                ["/bin/bash", str(CONTINUOUS_POLL_SUPERVISED_SH)],
+                cwd=str(ROOT),
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                env=env,
+            )
+        except Exception as e:
+            return {"ok": False, "error": str(e)}, 500
+        finally:
+            # The detached child inherits its descriptor; do not leak the
+            # dashboard's copy on each fallback start.
+            if log_f is not None:
+                log_f.close()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            status = continuous_poll_status(schedule_heal=False)
+            pid = _read_continuous_poll_pid()
+            if pid is not None and _pid_is_alive(pid):
+                _poll_orchestrator.mark_polling(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
+                return {"ok": True, "state": "polling", **continuous_poll_status(schedule_heal=False)}, 200
+            time.sleep(0.1)
+        return {
+            "ok": False,
+            "error": "start timed out (check logs/continuous_poll_supervised.out)",
+            **continuous_poll_status(schedule_heal=False),
+        }, 500
+
+
+def _stop_continuous_poll_supervised() -> tuple[dict, int]:
+    with _continuous_poll_lock:
+        systemd_pid = _systemd_jobhunter_poll_pid()
+        pid = _read_continuous_poll_pid()
+        # Never SIGTERM the system unit — Discover pause yields inside the poller.
+        if pid is not None and systemd_pid is not None and pid == systemd_pid:
+            try:
+                CONTINUOUS_POLL_PID_FILE.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return {
+                "ok": True,
+                "skipped_systemd": True,
+                "pid": systemd_pid,
+                **continuous_poll_status(schedule_heal=False),
+            }, 200
+        if pid is None or not _pid_is_alive(pid):
+            _cleanup_continuous_poll_stale_files()
+            return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
+        except ProcessLookupError:
+            _cleanup_continuous_poll_stale_files()
+            return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
+        except OSError:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                _cleanup_continuous_poll_stale_files()
+                return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            if not _pid_is_alive(pid):
+                try:
+                    os.waitpid(pid, os.WNOHANG)
+                except (ChildProcessError, OSError):
+                    pass
+                _cleanup_continuous_poll_stale_files()
+                return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
+            time.sleep(0.1)
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+        except (ProcessLookupError, OSError):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except (ChildProcessError, OSError):
+            pass
+        _cleanup_continuous_poll_stale_files()
+        return {"ok": True, "forced": True, **continuous_poll_status(schedule_heal=False)}, 200
+

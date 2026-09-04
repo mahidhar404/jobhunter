@@ -587,7 +587,7 @@ def test_orphan_stuck_skip_returns_to_open():
 
 def test_resume_only_partyrock_failure_skips_agent_fallback_in_source() -> None:
     """Generate-resume-only must stuck+Retry — not thrash via agent PartyRock."""
-    src = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")
+    src = (ROOT / "dashboard" / "fill_engine.py").read_text(encoding="utf-8")
     assert "PartyRock generate-resume failed" in src
     assert "PartyRock tailor interrupted" in src
     assert "retrying once" in src
