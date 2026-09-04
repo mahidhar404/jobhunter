@@ -23,8 +23,10 @@ Policy:
     …). Preferred-only Secret with no obtain language stays. Do NOT drop
     civilian product “Security Engineer” roles at normal tech companies
     that lack clearance-requirement language.
-  - YOE: drop when an explicit minimum required experience is **> 6**
-    (≥7). Keep ≤6, ranges with lower bound ≤6, no number, undetermined.
+  - YOE: drop when display minimum YOE is **> 5** (hard floor, preferred
+    that raises the stamp, or fallback ``~N+``). Keep ≤5, ranges with
+    lower bound ≤5, no number, undetermined. Soft ``~N`` in the JD text
+    still does not stamp.
   - Citizenship / green card / U.S. Person: drop on explicit citizen-only
     or green-card / permanent-resident **required**, recruiter slang
     (USC/GC, “Visa: USC and GC only”), **U.S. Person required**, ITAR, or
@@ -648,7 +650,7 @@ CLEARANCE_EXCLUDE_HINTS = [
 # ---------------------------------------------------------------------------
 
 # Max acceptable minimum YOE (inclusive). Anything with min > this drops.
-MAX_ACCEPTABLE_MIN_YOE = 6
+MAX_ACCEPTABLE_MIN_YOE = 5
 
 # Optional adjective(s) between "years of" and "experience"
 # (e.g. "4+ years of professional experience").
@@ -945,9 +947,12 @@ US_PERSON_REQUIRED_RE = re.compile(
 NO_VISA_SPONSORSHIP_RE = re.compile(
     r"("
     r"\bno\s+(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|"
+    r"\bno\s+sponsorship\s+for\s+work\s+auth(?:orization)?\b|"
     r"\bwithout\s+(?:(?:the\s+)?(?:need\s+for\s+)?)?(?:employer\s+|company\s+)?"
     r"(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|"
     r"\b(?:does|do|will|can)\s+not\s+sponsor\b|"
+    r"\b(?:does|do)\s+not\s+provide\s+(?:visa\s+|h-?1b\s+|immigration\s+)?"
+    r"sponsorship\b|"
     r"\bunable\s+to\s+sponsor\b|"
     r"\bcannot\s+sponsor\b|"
     r"\bnot\s+(?:able|willing)\s+to\s+sponsor\b|"
@@ -960,11 +965,12 @@ NO_VISA_SPONSORSHIP_RE = re.compile(
 # Positive "we sponsor" — must not match "we do not sponsor".
 SPONSORS_VISA_RE = re.compile(
     r"("
-    r"\bwe\s+(?:do\s+)?sponsor(?:s)?\s+(?:h-?1b|visas?|work\s+visas?)\b|"
+    r"\bwe\s+(?:do\s+)?sponsor(?:s)?\s+(?:h-?1b|visas?|work\s+visas?)?\b|"
     r"\b(?:company|employer)\s+sponsors?\s+(?:h-?1b|visas?)\b|"
     r"\b(?:visa|h-?1b|immigration)\s+sponsorship\s+(?:is\s+)?"
     r"(?:available|provided|offered|ok|okay)\b|"
-    r"\b(?:will|can|may)\s+sponsor\s+(?:h-?1b|visas?|work\s+visas?)\b|"
+    r"\bh-?1b\s+sponsorship\b|"
+    r"\b(?:will|can|may)\s+sponsor(?:\s+(?:h-?1b|visas?|work\s+visas?))?\b|"
     r"\bsponsorship\s+(?:is\s+)?(?:available|provided|offered)\b|"
     r"\bopen\s+to\s+(?:visa|h-?1b|immigration)\s+sponsorship\b|"
     r"\bprovides?\s+(?:visa|h-?1b)\s+sponsorship\b"
@@ -1403,11 +1409,18 @@ def requires_excessive_experience(
     description: str | None = None,
     text: str | None = None,
 ) -> bool:
-    """True when an explicit **required** minimum YOE is > MAX_ACCEPTABLE_MIN_YOE.
+    """True when display minimum YOE is > MAX_ACCEPTABLE_MIN_YOE.
 
-    Uses hard floors only — preferred / fallback YOE never triggers prune.
+    Uses the same floor as list chips: stamped hard(+preferred raise) via
+    ``extract_min_required_yoe``, else fallback ``~N+``. Preferred-only text
+    (no hard floor) still returns None from extract and does not prune.
+    Soft ``~`` in the JD text still does not stamp or prune.
     """
-    ymin = extract_min_required_yoe_hard(text, title=title, description=description)
+    ymin = extract_min_required_yoe(text, title=title, description=description)
+    if ymin is None:
+        ymin = extract_min_required_yoe_fallback(
+            text, title=title, description=description
+        )
     return ymin is not None and ymin > MAX_ACCEPTABLE_MIN_YOE
 
 
@@ -1434,6 +1447,31 @@ def requires_us_person(
     return bool(US_PERSON_REQUIRED_RE.search(cleaned))
 
 
+def detect_visa_sponsorship(
+    *,
+    title: str | None = None,
+    description: str | None = None,
+    text: str | None = None,
+) -> str | None:
+    """Return ``"no"`` / ``"yes"`` / ``None`` for visa sponsorship language.
+
+    Explicit phrases only. When both no- and yes-sponsorship language appear,
+    prefer ``"no"`` (employer will not sponsor is the binding constraint).
+    """
+    blob = " ".join(
+        str(part or "")
+        for part in (text, title, description)
+        if part
+    )
+    if not blob.strip():
+        return None
+    if NO_VISA_SPONSORSHIP_RE.search(blob):
+        return "no"
+    if SPONSORS_VISA_RE.search(blob):
+        return "yes"
+    return None
+
+
 def stamp_clearance_us_person_tags(
     *,
     title: str | None = None,
@@ -1442,8 +1480,12 @@ def stamp_clearance_us_person_tags(
     description: str | None = None,
     url: str | None = None,
     job_type: str | None = None,
-) -> dict[str, bool]:
-    """Card chips: clearance / us_person / staffing_agency / c2c. Not prune gates."""
+) -> dict:
+    """Card chips: clearance / us_person / staffing / c2c / visa_sponsorship.
+
+    Boolean tags plus ``visa_sponsorship`` (``"no"`` | ``"yes"`` | ``None``).
+    Not prune gates (except YOE elsewhere).
+    """
     return {
         "clearance": requires_security_clearance(
             title=title,
@@ -1460,6 +1502,9 @@ def stamp_clearance_us_person_tags(
             job_type=job_type,
             title=title,
             description=description,
+        ),
+        "visa_sponsorship": detect_visa_sponsorship(
+            title=title, description=description
         ),
     }
 

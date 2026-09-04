@@ -66,12 +66,14 @@ def backfill_staffing_tags(*, dry_run: bool = False) -> dict[str, int | list[str
                 job.get("us_person"),
                 prev_staffing,
                 job.get("c2c"),
+                job.get("visa_sponsorship"),
             )
             new = (
                 tags["clearance"],
                 tags["us_person"],
                 tags["staffing_agency"],
                 tags["c2c"],
+                tags.get("visa_sponsorship"),
             )
             if prev == new:
                 continue
@@ -88,6 +90,7 @@ def backfill_staffing_tags(*, dry_run: bool = False) -> dict[str, int | list[str
             job["us_person"] = tags["us_person"]
             job["staffing_agency"] = tags["staffing_agency"]
             job["c2c"] = tags["c2c"]
+            job["visa_sponsorship"] = tags.get("visa_sponsorship")
             job["updated_at"] = now
 
     return {

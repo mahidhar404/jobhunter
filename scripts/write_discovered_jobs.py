@@ -910,6 +910,7 @@ def _ingest_prepared(
             "us_person": tags["us_person"],
             "staffing_agency": tags["staffing_agency"],
             "c2c": tags["c2c"],
+            "visa_sponsorship": tags.get("visa_sponsorship"),
             "skill_tags": skill_tags,
             # Dual stamp: preview may be non-empty while still truncated.
             # List uses has_description (preview present) + jd_incomplete.

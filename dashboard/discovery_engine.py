@@ -3791,18 +3791,21 @@ def _backfill_clearance_us_person_once() -> None:
                     job.get("us_person"),
                     job.get("staffing_agency"),
                     job.get("c2c"),
+                    job.get("visa_sponsorship"),
                 )
                 new = (
                     tags["clearance"],
                     tags["us_person"],
                     tags["staffing_agency"],
                     tags["c2c"],
+                    tags.get("visa_sponsorship"),
                 )
                 if prev != new:
                     job["clearance"] = tags["clearance"]
                     job["us_person"] = tags["us_person"]
                     job["staffing_agency"] = tags["staffing_agency"]
                     job["c2c"] = tags["c2c"]
+                    job["visa_sponsorship"] = tags.get("visa_sponsorship")
                     job["updated_at"] = now_iso()
                     changed += 1
     if changed:
@@ -5901,10 +5904,19 @@ def _backfill_clearance_us_person_loop() -> None:
                         description=_job_desc_for_backfill(job),
                         url=job.get("apply_url") or job.get("job_url"),
                     )
-                    prev = (job.get("clearance"), job.get("us_person"))
+                    prev = (
+                        job.get("clearance"),
+                        job.get("us_person"),
+                        job.get("visa_sponsorship"),
+                    )
                     job["clearance"] = tags["clearance"]
                     job["us_person"] = tags["us_person"]
-                    if missing or prev != (tags["clearance"], tags["us_person"]):
+                    job["visa_sponsorship"] = tags.get("visa_sponsorship")
+                    if missing or prev != (
+                        tags["clearance"],
+                        tags["us_person"],
+                        tags.get("visa_sponsorship"),
+                    ):
                         changed += 1
         if force:
             try:

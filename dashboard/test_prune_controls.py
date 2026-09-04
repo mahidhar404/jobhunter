@@ -438,7 +438,7 @@ def test_stale_uses_exact_date_posted_only() -> None:
 
 
 def test_approx_stamps_do_not_trigger_prune_sweep() -> None:
-    """``~`` fallback stamps (YOE / posted) must not move jobs to Deleted."""
+    """Approx posted date never prunes; display YOE fallback >5 does."""
     old_approx = (datetime.now(timezone.utc) - timedelta(days=45)).date().isoformat()
     jobs = {
         "jobs": [
@@ -487,8 +487,10 @@ def test_approx_stamps_do_not_trigger_prune_sweep() -> None:
                 j["id"]: j for j in json.loads(jobs_file.read_text())["jobs"]
             }
 
-    assert moved == 1
-    assert saved["approx-yoe-only"]["status"] == "discovered"
+    # Display YOE > 5 (fallback ~10 from JD) now prunes; approx posted still stays.
+    assert moved == 2
+    assert saved["approx-yoe-only"]["status"] == "deleted"
+    assert saved["approx-yoe-only"]["deleted_reason"] == "excessive_yoe"
     assert saved["approx-posted-only"]["status"] == "discovered"
     assert saved["strict-old-posted"]["status"] == "deleted"
     assert saved["strict-old-posted"]["deleted_reason"] == "stale_listing"
@@ -515,18 +517,20 @@ def test_app_js_open_excludes_needs_url_listings() -> None:
 
 
 def test_app_js_stale_and_yoe_hide_ignore_approx() -> None:
-    """Client hide mirrors server: strict YOE / exact posted only."""
+    """Client hide: display YOE (incl. fallback) for excessive; exact posted only."""
     js = (ROOT / "dashboard" / "static" / "app.js").read_text()
     assert "function jobMinYoe(job)" in js
     assert "Strict YOE only" in js
     assert "jobRequiresExcessiveYoe(job)" in js
-    # jobRequiresExcessiveYoe must call jobMinYoe, not jobMinYoeDisplay
+    # jobRequiresExcessiveYoe uses display YOE (strict or ~fallback)
     yoe_fn = js.split("function jobRequiresExcessiveYoe(job)", 1)[1].split(
         "function ", 1
     )[0]
-    assert "jobMinYoe(job)" in yoe_fn
-    assert "jobMinYoeDisplay" not in yoe_fn
-    assert "min_yoe_fallback" not in yoe_fn
+    assert "jobMinYoeDisplay" in yoe_fn
+    assert "MAX_ACCEPTABLE_MIN_YOE = 5" in js
+    assert "YOE_FALLBACK_YEARS_PLUS_CTX_RE" in js.split(
+        "function jdTagHighlightRegexes()", 1
+    )[1].split("function ", 1)[0]
     stale_fn = js.split("function isStaleListing(job)", 1)[1].split(
         "function ", 1
     )[0]

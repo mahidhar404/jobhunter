@@ -730,6 +730,7 @@ def apply_jd_fields(job: dict, full_text: str) -> str | None:
     job["us_person"] = tags["us_person"]
     job["staffing_agency"] = tags["staffing_agency"]
     job["c2c"] = tags["c2c"]
+    job["visa_sponsorship"] = tags.get("visa_sponsorship")
     job["jd_incomplete"] = jd_quality_truncated(full_text)
     job["updated_at"] = datetime.now(timezone.utc).isoformat()
     return maybe_prune_discovered_job(job, full_text)

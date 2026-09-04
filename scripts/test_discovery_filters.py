@@ -721,10 +721,12 @@ def test_yoe_extract_and_excessive():
     assert extract_min_required_yoe(
         description="5\\-8 years of professional AI/ML experience"
     ) == 5
-    assert not requires_excessive_experience(description="6+ years of experience")
+    assert requires_excessive_experience(description="6+ years of experience")
     assert not requires_excessive_experience(description="5-7 years of experience")
+    assert not requires_excessive_experience(description="5+ years of experience")
     assert requires_excessive_experience(description="7+ years of experience")
     assert requires_excessive_experience(description="minimum of 10 years experience")
+    # Preferred-only (no hard floor) still does not stamp or prune.
     assert not requires_excessive_experience(
         description="Preferred qualifications: 8+ years of experience."
     )
@@ -745,7 +747,7 @@ def test_yoe_extract_and_excessive():
     assert not requires_excessive_experience(
         description="We have 15 years of experience serving customers."
     )
-    # Basic + Preferred: chip takes the higher floor; prune still uses hard only.
+    # Basic + Preferred: chip takes the higher floor; prune uses display YOE.
     lillyish = (
         "Basic Requirements:\n"
         "3+ years of experience in data engineering or data analytics\n"
@@ -754,13 +756,13 @@ def test_yoe_extract_and_excessive():
     )
     assert extract_min_required_yoe(description=lillyish) == 5
     assert not requires_excessive_experience(description=lillyish)
-    # Preferred can raise the stamp above 6 without pruning when Basic is ≤6.
+    # Preferred raising display above 5 prunes (Yogesh: YOE > 5).
     high_pref = (
         "Basic Requirements: 3+ years of experience.\n"
         "Preferred Qualifications: 8+ years of experience."
     )
     assert extract_min_required_yoe(description=high_pref) == 8
-    assert not requires_excessive_experience(description=high_pref)
+    assert requires_excessive_experience(description=high_pref)
     assert should_keep_listing(
         title="Data Scientist",
         location="Remote, US",
@@ -799,15 +801,14 @@ def test_yoe_fallback_display_only():
     phrase = "* 4+ years in a data engineering, data science, or full-stack data role"
     assert extract_min_required_yoe(description=phrase) is None
     assert extract_min_required_yoe_fallback(description=phrase) == 4
-    # Fallback must never prune even if N > 6
-    assert not requires_excessive_experience(
+    # Fallback display YOE > 5 now prunes (Yogesh / Euna ~7+).
+    assert requires_excessive_experience(
         description="10+ years in a software engineering role"
     )
     assert extract_min_required_yoe_fallback(
         description="10+ years in a software engineering role"
     ) == 10
-    # Truncated high YOE still display-only (no prune)
-    assert not requires_excessive_experience(description=truncated)
+    assert requires_excessive_experience(description=truncated)
     # Strict hit → fallback returns None (caller uses strict)
     assert extract_min_required_yoe_fallback(
         description="4+ years of experience in data engineering"
@@ -1268,23 +1269,28 @@ def test_region_aware_auto_delete():
     ) == "non_us_location"
 
 
-def test_yoe_fallback_does_not_prune():
-    """Display-only fallback YOE (UI ``~``) must never move a job to Deleted."""
+def test_yoe_fallback_prunes_above_5():
+    """Display fallback YOE (UI ``~``) prunes when N > 5; ≤5 stays."""
     fallback_only = "7+ years of professional software/ML engineering exper"
     assert extract_min_required_yoe(description=fallback_only) is None
     assert extract_min_required_yoe_fallback(description=fallback_only) == 7
-    assert not requires_excessive_experience(description=fallback_only)
+    assert requires_excessive_experience(description=fallback_only)
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
         description=fallback_only,
-    ) is None
-    assert should_keep_listing(
+    ) == "excessive_yoe"
+    assert not should_keep_listing(
         title="Data Scientist",
         location="Remote, US",
         description=fallback_only,
     )
-    # Strict required floor ≥7 still prunes
+    assert auto_delete_reason(
+        title="Data Scientist",
+        location="Remote, US",
+        description="5+ years of hands-on software development",
+    ) is None
+    # Strict required floor >5 also prunes
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
@@ -1293,11 +1299,11 @@ def test_yoe_fallback_does_not_prune():
 
 
 def test_approx_yoe_never_prunes_via_auto_delete_reason():
-    """Narrative / preferred / fallback-only YOE must not prune; hard required does.
+    """Narrative / preferred-only YOE must not prune; display YOE >5 does.
 
-    UI may show ``~7`` from extract_min_required_yoe_fallback; that path is
-    display-only. auto_delete_reason / requires_excessive_experience use
-    hard floors only (preferred never prunes).
+    Preferred-only (no hard floor) still does not stamp or prune. Fallback
+    ``~N+`` with N>5 prunes (same as Nest excessive_yoe). Soft ``~`` in the
+    JD text still does not stamp.
     """
     preferred = "Preferred qualifications: 8+ years of experience."
     # Preferred-only: no invent — chip stays empty; never prune.
@@ -1317,23 +1323,33 @@ def test_approx_yoe_never_prunes_via_auto_delete_reason():
         description=narrative,
     ) is None
 
-    # Strict miss, fallback hit at N>6 (truncated exper / hyphenated junk)
+    # Strict miss, fallback hit at N>5 → prune
     approx_only = "7+ years of professional software/ML engineering exper"
     assert extract_min_required_yoe(description=approx_only) is None
     assert extract_min_required_yoe_fallback(description=approx_only) == 7
-    assert not requires_excessive_experience(description=approx_only)
+    assert requires_excessive_experience(description=approx_only)
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
         description=approx_only,
-    ) is None
+    ) == "excessive_yoe"
 
-    # Explicit required floor ≥7 → prune
+    # Explicit required floor >5 → prune
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
         description="7+ years of experience required",
     ) == "excessive_yoe"
+    assert auto_delete_reason(
+        title="Data Scientist",
+        location="Remote, US",
+        description="6+ years of experience",
+    ) == "excessive_yoe"
+    assert auto_delete_reason(
+        title="Data Scientist",
+        location="Remote, US",
+        description="5+ years of experience",
+    ) is None
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
@@ -1496,3 +1512,49 @@ if __name__ == "__main__":
     test_listing_relevance_synonyms()
     test_listing_relevance_prunes_clear_non_ds_titles()
     print("ok")
+
+
+def test_visa_sponsorship_detect_yes_no_both_none():
+    from discovery_filters import detect_visa_sponsorship
+    assert detect_visa_sponsorship(description="We are unable to sponsor visas.") == "no"
+    assert detect_visa_sponsorship(description="No visa sponsorship for this role.") == "no"
+    assert detect_visa_sponsorship(
+        description="Employer does not provide visa sponsorship."
+    ) == "no"
+    assert detect_visa_sponsorship(
+        description="No sponsorship for work authorization."
+    ) == "no"
+    assert detect_visa_sponsorship(
+        description="Visa sponsorship available for qualified candidates."
+    ) == "yes"
+    assert detect_visa_sponsorship(description="We will sponsor H-1B visas.") == "yes"
+    assert detect_visa_sponsorship(description="H-1B sponsorship for this role.") == "yes"
+    assert detect_visa_sponsorship(description="Sponsorship provided.") == "yes"
+    # no beats yes when both present
+    assert detect_visa_sponsorship(
+        description=(
+            "Visa sponsorship available in some cases. "
+            "We will not sponsor visas for this role."
+        )
+    ) == "no"
+    assert detect_visa_sponsorship(description="Build great ML systems.") is None
+    tags = stamp_clearance_us_person_tags(
+        title="Data Engineer",
+        description="Eli Lilly will not sponsor visas for this position.",
+    )
+    assert tags["visa_sponsorship"] == "no"
+
+
+def test_yoe_fallback_hands_on_software_prunes_above_5():
+    """Euna-style '7+ years of hands-on software development' is display ~7+."""
+    from discovery_filters import extract_min_required_yoe_fallback
+    jd = "7+ years of hands-on software development, with deep proficiency"
+    assert extract_min_required_yoe(description=jd) is None
+    assert extract_min_required_yoe_fallback(description=jd) == 7
+    assert requires_excessive_experience(description=jd)
+    assert not requires_excessive_experience(
+        description="5+ years of hands-on software development"
+    )
+    assert not requires_excessive_experience(
+        description="3+ years of hands-on software development"
+    )

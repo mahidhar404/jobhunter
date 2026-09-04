@@ -876,7 +876,8 @@
   }
   .trash-badge:empty, .trash-badge[data-n="0"] { display: none; }
 
-  /* Mode = green; YOE = orange; salary = blood-orange; applied-count = blood-orange; sources = blue.
+  /* Mode = green; YOE = orange; salary = blood-orange; applied-count = blood-orange; sources = blue;
+     visa no = blue; visa yes = green.
      Sentence-case labels (Remote / Hybrid / In-person) — do not force ALL CAPS. */
   .tag.work-mode,
   .tag.mode-tag {
@@ -894,6 +895,21 @@
     color: var(--red);
     border-color: var(--red-edge);
     background: var(--red-dim);
+    text-transform: none;
+    letter-spacing: 0.02em;
+  }
+  /* Visa sponsorship chips — blue = no (usual OmniDex blue family); green = yes. */
+  .tag.visa-sponsorship.visa-no {
+    color: var(--blue);
+    border-color: var(--blue-edge);
+    background: var(--blue-dim);
+    text-transform: none;
+    letter-spacing: 0.02em;
+  }
+  .tag.visa-sponsorship.visa-yes {
+    color: var(--green);
+    border-color: var(--green-edge);
+    background: var(--green-dim);
     text-transform: none;
     letter-spacing: 0.02em;
   }
@@ -4735,6 +4751,8 @@
                 <option value="clearance">Clearance required</option>
                 <option value="us_person">US person required</option>
                 <option value="staffing_agency">Staffing agency</option>
+                <option value="no_visa">No visa sponsorship</option>
+                <option value="yes_visa">Yes visa sponsorship</option>
                 <option value="c2c">Contract / C2C</option>
                 <option value="has_jd">Has description</option>
                 <option value="no_jd" title="Empty or truncated JD (from jd_full.txt, not the list preview)">No / incomplete JD</option>

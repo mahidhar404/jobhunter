@@ -513,6 +513,8 @@ _FLAGS_FILTER_VALUES = frozenset({
     "us_person",
     "staffing_agency",
     "c2c",
+    "no_visa",
+    "yes_visa",
 })
 
 
@@ -663,6 +665,10 @@ def job_search_slim_haystack(job: dict, jd_loader: Callable[[dict], str] | None 
         parts.extend(["us person", "us_person"])
     if job.get("staffing_agency"):
         parts.extend(["staffing agency", "staffing_agency"])
+    if job.get("visa_sponsorship") == "no":
+        parts.extend(["no visa", "visa_sponsorship"])
+    if job.get("visa_sponsorship") == "yes":
+        parts.extend(["yes visa", "visa_sponsorship"])
     if job.get("c2c"):
         parts.extend(["c2c", "contract"])
     if job.get("unresolved_apply_url"):
@@ -910,6 +916,10 @@ def job_matches_list_filters(
         if flags_key == "staffing_agency" and not job.get("staffing_agency"):
             return False
         if flags_key == "c2c" and not job.get("c2c"):
+            return False
+        if flags_key == "no_visa" and job.get("visa_sponsorship") != "no":
+            return False
+        if flags_key == "yes_visa" and job.get("visa_sponsorship") != "yes":
             return False
 
     if deleted_reason:
@@ -1164,6 +1174,10 @@ def _job_tags(job: dict) -> list[str]:
         tags.append("US Person")
     if job.get("staffing_agency"):
         tags.append("Staffing agency")
+    if job.get("visa_sponsorship") == "no":
+        tags.append("no visa")
+    elif job.get("visa_sponsorship") == "yes":
+        tags.append("yes visa")
     if job.get("c2c"):
         tags.append("C2C")
     if job.get("multi_opening"):

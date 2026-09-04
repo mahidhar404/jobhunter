@@ -1558,6 +1558,7 @@ def _auto_delete_sweep_once_unlocked(enabled_reasons: set[str]) -> tuple[int, di
                 job["us_person"] = tags["us_person"]
                 job["staffing_agency"] = tags["staffing_agency"]
                 job["c2c"] = tags["c2c"]
+                job["visa_sponsorship"] = tags.get("visa_sponsorship")
                 reason = auto_delete_reason(
                     title=job.get("title"),
                     location=job.get("location"),

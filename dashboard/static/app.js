@@ -149,7 +149,7 @@ const INTEL_AGENCY_URL_RE = /(intelligencecareers\.gov|(?:^|[\.\/])nsa\.gov|(?:^
 const STALE_LISTING_MAX_AGE_DAYS = 10;
 
 // Keep in sync with scripts/discovery_filters.py — YOE / citizenship / work mode.
-const MAX_ACCEPTABLE_MIN_YOE = 6;
+const MAX_ACCEPTABLE_MIN_YOE = 5;
 // Optional adjective(s) between "years of" and "experience" — keep in sync
 // with scripts/discovery_filters.py (_YOE_OF_EXP).
 const YOE_OF_EXP = "(?:of\\s+)?(?:\\w+\\s+){0,3}(?:experience|exp\\.?|yoe)";
@@ -231,8 +231,8 @@ const YOE_FALLBACK_YEARS_IN_FIELD_RE = new RegExp(
   "gi"
 );
 const CITIZENSHIP_OR_GC_REQUIREMENT_RE = /(\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+only\b|\bonly\s+(?:u\.?s\.?|us|united\s+states)\s+citizens?\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizenship\s+required\b|\bmust\s+be\s+(?:a\s+)?(?:u\.?s\.?|us|united\s+states)\s+citizen\b|\brequire[sd]?\s+(?:u\.?s\.?|us|united\s+states)\s+citizenship\b|\bcitizenship\s*(?:requirement|:)\s*(?:u\.?s\.?|us|united\s+states)\b|\bgreen\s*card\s+required\b|\bmust\s+(?:have|hold|possess)\s+(?:a\s+)?green\s*card\b|\brequire[sd]?\s+(?:a\s+)?green\s*card\b|\bmust\s+be\s+(?:a\s+)?(?:permanent\s+resident|lawful\s+permanent\s+resident)\b|\b(?:permanent\s+resident|lawful\s+permanent\s+resident)\s+(?:status\s+)?required\b|\bonly\s+(?:u\.?s\.?|us)\s+(?:citizens?|permanent\s+residents?)\b|\bgreen\s*card\s+holders?\s+only\b|\bonly\s+green\s*card\s+holders?\b|\bgreen\s*cards?\s+only\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+(?:and|or)\s+(?:green\s*card(?:\s+holders?)?|permanent\s+residents?|gc)\s+only\b|\busc\s*(?:and|&|\/)\s*gc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|\bgc\s*(?:and|&|\/)\s*usc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|\busc\s*\/\s*gc\b(?!\s+(?:is\s+)?preferred)|\bgc\s*\/\s*usc\b(?!\s+(?:is\s+)?preferred)|\bvisa\s*:\s*usc(?:\s*(?:and|&|\/)\s*gc(?:\s+only)?)\b(?!\s+(?:is\s+)?preferred)|\bvisa\s*:\s*usc\b(?!\s+(?:and\s+gc\s+)?(?:is\s+)?preferred))/i;
-const NO_VISA_SPONSORSHIP_RE = /(\bno\s+(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|\bwithout\s+(?:(?:the\s+)?(?:need\s+for\s+)?)?(?:employer\s+|company\s+)?(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|\b(?:does|do|will|can)\s+not\s+sponsor\b|\bunable\s+to\s+sponsor\b|\bcannot\s+sponsor\b|\bnot\s+(?:able|willing)\s+to\s+sponsor\b|\bno\s+(?:visa\s+)?sponsor(?:ship)?\s+(?:available|provided|offered)\b|\bsponsorship\s+(?:is\s+)?(?:not\s+available|unavailable)\b)/i;
-const SPONSORS_VISA_RE = /(\bwe\s+(?:do\s+)?sponsor(?:s)?\s+(?:h-?1b|visas?|work\s+visas?)\b|\b(?:company|employer)\s+sponsors?\s+(?:h-?1b|visas?)\b|\b(?:visa|h-?1b|immigration)\s+sponsorship\s+(?:is\s+)?(?:available|provided|offered|ok|okay)\b|\b(?:will|can|may)\s+sponsor\s+(?:h-?1b|visas?|work\s+visas?)\b|\bsponsorship\s+(?:is\s+)?(?:available|provided|offered)\b|\bopen\s+to\s+(?:visa|h-?1b|immigration)\s+sponsorship\b|\bprovides?\s+(?:visa|h-?1b)\s+sponsorship\b)/i;
+const NO_VISA_SPONSORSHIP_RE = /(\bno\s+(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|\bno\s+sponsorship\s+for\s+work\s+auth(?:orization)?\b|\bwithout\s+(?:(?:the\s+)?(?:need\s+for\s+)?)?(?:employer\s+|company\s+)?(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|\b(?:does|do|will|can)\s+not\s+sponsor\b|\b(?:does|do)\s+not\s+provide\s+(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|\bunable\s+to\s+sponsor\b|\bcannot\s+sponsor\b|\bnot\s+(?:able|willing)\s+to\s+sponsor\b|\bno\s+(?:visa\s+)?sponsor(?:ship)?\s+(?:available|provided|offered)\b|\bsponsorship\s+(?:is\s+)?(?:not\s+available|unavailable)\b)/i;
+const SPONSORS_VISA_RE = /(\bwe\s+(?:do\s+)?sponsor(?:s)?\s+(?:h-?1b|visas?|work\s+visas?)?\b|\b(?:company|employer)\s+sponsors?\s+(?:h-?1b|visas?)\b|\b(?:visa|h-?1b|immigration)\s+sponsorship\s+(?:is\s+)?(?:available|provided|offered|ok|okay)\b|\bh-?1b\s+sponsorship\b|\b(?:will|can|may)\s+sponsor(?:\s+(?:h-?1b|visas?|work\s+visas?))?\b|\bsponsorship\s+(?:is\s+)?(?:available|provided|offered)\b|\bopen\s+to\s+(?:visa|h-?1b|immigration)\s+sponsorship\b|\bprovides?\s+(?:visa|h-?1b)\s+sponsorship\b)/i;
 const US_PERSON_PREFERRED_ONLY_RE = /(\b(?:u\.?s\.?|us)\s+persons?(?:\s+status)?\s+(?:is\s+)?preferred\b|\bpreferred[\s:]+(?:a\s+)?(?:u\.?s\.?|us)\s+person(?:\s+status)?\b)/gi;
 const US_PERSON_IF_EXPORT_BOILERPLATE_RE = /\bif\s+access\s+to\s+export[\s\-]?controlled\b[\s\S]{0,280}?\bis\s+required\b/gi;
 const US_PERSON_REQUIRED_RE = /(\b(?:u\.?s\.?|us)\s+persons?(?:\s+status)?\s+(?:is\s+)?required\b|\brequire[sd]?\s+(?:a\s+)?(?:u\.?s\.?|us)\s+person(?:\s+status)?\b|\bmust\s+be\s+(?:a\s+)?(?:u\.?s\.?|us)\s+person\b|\bonly\s+(?:u\.?s\.?|us)\s+persons?\b|\b(?:u\.?s\.?|us)\s+persons?\s+only\b|\bitar\s+requirements?\b|\bitar[\s\-]controlled\b|\bsubject\s+to\s+itar\b|\bitar\b.{0,48}(?:required|restricted|compliance)\b|\b(?:requires?|requiring|needs?|needing|must\s+have)\s+access\s+to\s+(?:u\.?s\.?\s+)?export[\s\-]?controlled\b|\baccess(?:es|ing)?(?:\s+to)?\s+export[\s\-]?controlled\s+(?:data|information|items?|material|technology|source)\b)/i;
@@ -864,6 +864,13 @@ function stampListTagsFromCachedJd(jobId) {
       changed = true;
     }
   }
+  if (job.visa_sponsorship !== "no" && job.visa_sponsorship !== "yes") {
+    const vs = detectVisaSponsorship({ title, description: text });
+    if (vs === "no" || vs === "yes") {
+      job.visa_sponsorship = vs;
+      changed = true;
+    }
+  }
   if (!job.c2c) {
     if (looksLikeC2c(job.job_type, title, text)) {
       job.c2c = true;
@@ -964,6 +971,10 @@ function mergeJobsPreservingListTags(incoming) {
     if (!out.clearance && prev.clearance) out.clearance = true;
     if (!out.us_person && prev.us_person) out.us_person = true;
     if (!out.staffing_agency && prev.staffing_agency) out.staffing_agency = true;
+    if ((out.visa_sponsorship !== "no" && out.visa_sponsorship !== "yes")
+      && (prev.visa_sponsorship === "no" || prev.visa_sponsorship === "yes")) {
+      out.visa_sponsorship = prev.visa_sponsorship;
+    }
     if (!out.c2c && prev.c2c) out.c2c = true;
     const prevRegion = prev.region != null ? String(prev.region).trim() : "";
     const outRegion = out.region != null ? String(out.region).trim() : "";
@@ -1036,8 +1047,17 @@ function jobSalaryDisplay(job) {
 }
 
 function jobRequiresExcessiveYoe(job) {
-  const ymin = jobMinYoe(job);
+  // Display YOE (strict/preferred stamp, else fallback ~N+) — Nest prune gate.
+  const { n: ymin } = jobMinYoeDisplay(job);
   return ymin != null && ymin > MAX_ACCEPTABLE_MIN_YOE;
+}
+
+function detectVisaSponsorship({ title, description, text } = {}) {
+  const blob = [text, title, description].filter(Boolean).join(" ");
+  if (!blob.trim()) return null;
+  if (NO_VISA_SPONSORSHIP_RE.test(blob)) return "no";
+  if (SPONSORS_VISA_RE.test(blob)) return "yes";
+  return null;
 }
 
 function jobRequiresCitizenOrGc(job) {
@@ -1300,7 +1320,7 @@ let applyFilter = ""; // unresolved_url | resolved_ats | aggregator_url | easy_a
 /** Posted date stamp quality (pairs with date window). */
 let postedAccuracyFilter = ""; // exact | approx | unknown
 /** Listing health / content flags. */
-let flagsFilter = ""; // stale | closed_dead | clearance | us_person | staffing_agency | c2c | has_jd | no_jd | multi_opening | multi_source
+let flagsFilter = ""; // stale | closed_dead | clearance | us_person | staffing_agency | c2c | no_visa | yes_visa | has_jd | no_jd | multi_opening | multi_source
 /** Deleted queue prune/skip reason (normalized code). */
 let deletedReasonFilter = "";
 let expandedGroups = new Set();
@@ -2717,6 +2737,8 @@ function jobMatchesFlagsFilter(j) {
   if (key === "clearance") return !!j.clearance;
   if (key === "us_person") return !!j.us_person;
   if (key === "staffing_agency") return !!j.staffing_agency;
+  if (key === "no_visa") return j.visa_sponsorship === "no";
+  if (key === "yes_visa") return j.visa_sponsorship === "yes";
   if (key === "c2c") return !!j.c2c;
   return true;
 }
@@ -2973,6 +2995,8 @@ function jobSearchSlimHaystack(job) {
   if (job.clearance) parts.push("clearance");
   if (job.us_person) parts.push("us person", "us_person");
   if (job.staffing_agency) parts.push("staffing agency", "staffing_agency");
+  if (job.visa_sponsorship === "no") parts.push("no visa", "visa_sponsorship");
+  if (job.visa_sponsorship === "yes") parts.push("yes visa", "visa_sponsorship");
   if (job.c2c) parts.push("c2c", "contract");
   if (job.unresolved_apply_url) parts.push("unresolved url", "unresolved_apply_url");
   if (job.closed_posting || job.closed_posting_label) {
@@ -3488,6 +3512,8 @@ function isYoeTagHighlightRegex(rx) {
   return isYoePruneHighlightRegex(rx) || (
     rx === YOE_FALLBACK_YEARS_OF_WORDS_EXP_RE ||
     rx === YOE_FALLBACK_YEARS_APOS_RE ||
+    rx === YOE_FALLBACK_YEARS_NEAR_EXP_RE ||
+    rx === YOE_FALLBACK_YEARS_PLUS_CTX_RE ||
     rx === YOE_FALLBACK_AT_LEAST_RE ||
     rx === YOE_FALLBACK_YEARS_MINIMUM_RE ||
     rx === YOE_FALLBACK_EXP_LABEL_RE ||
@@ -3526,6 +3552,8 @@ function jdTagHighlightRegexes() {
     YOE_PLAIN_YEARS_EXP_RE,
     YOE_FALLBACK_YEARS_OF_WORDS_EXP_RE,
     YOE_FALLBACK_YEARS_APOS_RE,
+    YOE_FALLBACK_YEARS_NEAR_EXP_RE,
+    YOE_FALLBACK_YEARS_PLUS_CTX_RE,
     YOE_FALLBACK_AT_LEAST_RE,
     YOE_FALLBACK_YEARS_MINIMUM_RE,
     YOE_FALLBACK_EXP_LABEL_RE,
@@ -3650,6 +3678,18 @@ function pruneHighlightRegexesForReason(code) {
       YOE_YEARS_EXPERIENCE_RE,
       YOE_LABEL_RE,
       YOE_PLAIN_YEARS_EXP_RE,
+      YOE_FALLBACK_YEARS_OF_WORDS_EXP_RE,
+      YOE_FALLBACK_YEARS_APOS_RE,
+      YOE_FALLBACK_YEARS_NEAR_EXP_RE,
+      YOE_FALLBACK_YEARS_PLUS_CTX_RE,
+      YOE_FALLBACK_AT_LEAST_RE,
+      YOE_FALLBACK_YEARS_MINIMUM_RE,
+      YOE_FALLBACK_EXP_LABEL_RE,
+      YOE_FALLBACK_YOE_ABBREV_RE,
+      YOE_FALLBACK_RANGE_RE,
+      YOE_FALLBACK_IN_ROLE_RE,
+      YOE_FALLBACK_WORKING_AS_RE,
+      YOE_FALLBACK_YEARS_IN_FIELD_RE,
     ];
   }
   if (key === "management_track") return [SENIORITY_EXCLUDE_RE];
@@ -5029,6 +5069,13 @@ function renderJobRow(job, { nested = false, showCompany = true } = {}) {
   if (job.staffing_agency) {
     pushUniqueListTag(tags, seenTagLabels, "Staffing agency",
       `<span class="tag staffing-agency" title="Staffing / recruiting agency">${highlightSearchInText("Staffing agency", "tag")}</span>`);
+  }
+  if (job.visa_sponsorship === "no") {
+    pushUniqueListTag(tags, seenTagLabels, "no visa",
+      `<span class="tag visa-sponsorship visa-no" title="No visa sponsorship">${highlightSearchInText("no visa", "tag")}</span>`);
+  } else if (job.visa_sponsorship === "yes") {
+    pushUniqueListTag(tags, seenTagLabels, "yes visa",
+      `<span class="tag visa-sponsorship visa-yes" title="Visa sponsorship available">${highlightSearchInText("yes visa", "tag")}</span>`);
   }
   if (job.c2c) {
     pushUniqueListTag(tags, seenTagLabels, "C2C",
@@ -6782,6 +6829,8 @@ function renderDossier() {
       ${(typeof jobIsIncompleteOrMissingJd === "function" ? jobIsIncompleteOrMissingJd(job) : job.jd_incomplete) ? `<span class="tag incomplete-jd" title="Empty or truncated job description">Incomplete JD</span>` : ""}
       ${(job.unresolved_apply_url || (typeof jobIsUnresolvedApplyUrl === "function" && jobIsUnresolvedApplyUrl(job))) ? `<span class="tag unresolved-url" title="Apply URL still LinkedIn / aggregator after resolve">Unresolved URL</span>` : ""}
       ${job.staffing_agency ? `<span class="tag staffing-agency" title="Staffing / recruiting agency">Staffing agency</span>` : ""}
+      ${job.visa_sponsorship === "no" ? `<span class="tag visa-sponsorship visa-no" title="No visa sponsorship">no visa</span>` : ""}
+      ${job.visa_sponsorship === "yes" ? `<span class="tag visa-sponsorship visa-yes" title="Visa sponsorship available">yes visa</span>` : ""}
       ${job.c2c ? `<span class="tag c2c" title="Contract / C2C employment">C2C</span>` : ""}
       ${job.closed_posting || (bucket === "deleted" && /^(dead|closed)\//i.test(String(job.deleted_reason || "")))
         ? `<span class="tag closed-posting" title="Apply/listing URL dead or closed posting">${escapeHtml(String(job.closed_posting_label || job.deleted_reason || "dead/404"))}</span>`
