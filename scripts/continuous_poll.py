@@ -73,14 +73,19 @@ from discovery_sources import (  # noqa: E402
     US_FEED_SOURCE_IDS,
     adzuna_api_keys_present,
 )
-from poll_units import INTERVAL_ADZUNA_TERM_S  # noqa: E402
+from poll_units import (  # noqa: E402
+    INTERVAL_ADZUNA_TERM_S,
+    INTERVAL_DRIP_HIMALAYAS_S,
+    INTERVAL_DRIP_RSS_S,
+    INTERVAL_SHALLOW_FEED_S,
+)
 
 POLL_SOURCE_LABELS = {sid: label for sid, label in DISCOVERY_SOURCE_DEFS}
 
 # ---------------------------------------------------------------------------
 # Intervals (seconds) — staggered through the day
-# Adzuna/Built In 45m (1 term/tick round-robin); ATS VIP 1h; feeds 4–6h.
-# Documented in TOOLS.md + FINAL_PLAN.md.
+# Cheap drips 20–30m (RSS/Himalayas); shallow JSON ~1h; scouts 3–4h;
+# fat HTML aggregators 4–6h. ATS VIP 20m; Built In 30m; Adzuna 45m.
 # ---------------------------------------------------------------------------
 
 # Technique buckets for docs / adaptive flags (not separate schedulers).
@@ -112,17 +117,17 @@ DEFAULT_INTERVALS_S: dict[str, int] = {
     "indeed": 3 * 3600,
     "linkedin": 4 * 3600,
     "builtin": 30 * 60,
-    "expresskaam": 4 * 3600,
+    "expresskaam": 4 * 3600,  # JSON but paginates the whole 1d window — not a drip
     # Bucket A — 1 term/tick, round-robin ~45m (INTERVAL_ADZUNA_TERM_S)
     "adzuna_us": INTERVAL_ADZUNA_TERM_S,
     "adzuna": INTERVAL_ADZUNA_TERM_S,
-    # Bucket C
-    "himalayas": 2 * 3600,
-    # Bucket E
-    "remoteok": 4 * 3600,
-    "remotive": 4 * 3600,
-    "jobicy": 6 * 3600,
-    "rss_feeds": 6 * 3600,
+    # Bucket C — latest-only --poll-mode (q= dropped); HOT_TIER0 floor 15m
+    "himalayas": INTERVAL_DRIP_HIMALAYAS_S,
+    # Bucket E — cheap RSS drip vs optional 1h shallow JSON vs hours for RemoteOK
+    "remoteok": 4 * 3600,  # yield ~0; leave hours
+    "remotive": INTERVAL_SHALLOW_FEED_S,  # --poll-mode is one untagged GET
+    "jobicy": INTERVAL_SHALLOW_FEED_S,  # --poll-mode is one industry GET
+    "rss_feeds": INTERVAL_DRIP_RSS_S,
     # Bucket D — VIP 20m (night-exempt), other ATS 2h (night ×3 + adaptive)
     **{sid: 20 * 60 for sid in ATS_VIP_IDS},
     **{
@@ -1401,6 +1406,30 @@ def _listing_nonempty(path: Path) -> bool:
     return bool(data)
 
 
+def listing_url_fingerprint(path: Path) -> str | None:
+    """Order-independent hash of listing URLs. None if the file is unreadable."""
+    if not path.is_file():
+        return None
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+        if not raw:
+            return None
+        data = json.loads(raw)
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return None
+    rows = data if isinstance(data, list) else []
+    ids: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        url = row.get("job_url") or row.get("url") or row.get("guid")
+        if url:
+            ids.append(str(url))
+    from incremental_scrape import listings_fingerprint
+
+    return listings_fingerprint(ids)
+
+
 RunResult = dict[str, Any]
 
 
@@ -1480,16 +1509,34 @@ def run_one_source(
     ok = exit_code == 0
     outcome = "failed"
     err = None
+    fingerprint = None
+    hash_unchanged = False
     if not ok:
         err = ((proc.stderr or proc.stdout or "")[-500:] or f"exit {exit_code}")
         result["stderr"] = err
         print(f"continuous_poll: {source_id} scrape failed: {err}", flush=True)
     else:
-        outcome = "changed" if _listing_nonempty(listing) else "unchanged"
+        fingerprint = listing_url_fingerprint(listing)
+        prev_fp = source_record(state, source_id).get("fingerprint")
+        hash_unchanged = (
+            bool(fingerprint)
+            and bool(prev_fp)
+            and fingerprint == prev_fp
+        )
+        if hash_unchanged:
+            outcome = "unchanged"
+        else:
+            outcome = "changed" if _listing_nonempty(listing) else "unchanged"
 
     merge_msg = None
     relevant_new = 0
-    if ok and merge:
+    if ok and merge and hash_unchanged:
+        merge_msg = "unchanged listing hash — skip merge"
+        result["merge_ok"] = True
+        result["merge_detail"] = merge_msg
+        result["relevant_new"] = 0
+        result["merge_skipped"] = "listing_hash"
+    elif ok and merge:
         merge_ok, merge_msg, relevant_new = merge_listing(listing)
         result["merge_ok"] = merge_ok
         result["merge_detail"] = merge_msg
@@ -1515,6 +1562,7 @@ def run_one_source(
         exit_code=exit_code,
         error=err,
         listings_path=str(listing),
+        fingerprint=fingerprint if ok else None,
         outcome=outcome,
         relevant_new=relevant_new,
         base_interval_s=interval,

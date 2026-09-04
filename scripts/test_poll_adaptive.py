@@ -111,6 +111,36 @@ class EwmaTests(unittest.TestCase):
         self.assertLessEqual(calm, pa.HOT_SLA_MAX_S)
         self.assertLessEqual(storm, pa.TIER0_BACKOFF_MAX_S)
 
+    def test_himalayas_drip_empty_stretch_past_hot_sla(self):
+        """Himalayas is HOT_TIER0 but a cheap drip — empty may stretch to 2h."""
+        ewma = pa.empty_ewma()
+        ewma["empty_streak"] = 6
+        ewma["relevant_new"] = 0.0
+        got = pa.learned_interval_s(
+            ewma,
+            floor_s=20 * 60,
+            ceiling_s=pa.DRIP_CEILING_S,
+            base_s=20 * 60,
+            source_id="himalayas",
+            storm=False,
+        )
+        self.assertGreaterEqual(got, pa.FLOOR_TIER0_S)
+        self.assertGreater(got, pa.HOT_SLA_MAX_S)
+        self.assertLessEqual(got, pa.DRIP_CEILING_S)
+
+    def test_himalayas_hit_never_faster_than_15m(self):
+        ewma = pa.empty_ewma()
+        ewma["empty_streak"] = 0
+        ewma["relevant_new"] = 4.0
+        got = pa.learned_interval_s(
+            ewma,
+            floor_s=60,
+            ceiling_s=pa.DRIP_CEILING_S,
+            base_s=20 * 60,
+            source_id="himalayas",
+        )
+        self.assertGreaterEqual(got, pa.FLOOR_TIER0_S)
+
 
 class NetworkThrottleTests(unittest.TestCase):
     def test_scale_down_then_recover_gradually(self):

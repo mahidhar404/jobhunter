@@ -25,6 +25,9 @@ HOT_SLA_MAX_S = 30 * 60
 HOT_TIER0_SOURCE_IDS = frozenset({"linkedin", "builtin", "himalayas"})
 FLOOR_TIER0_S = 15 * 60
 TIER0_BACKOFF_MAX_S = 2 * 3600
+# Cheap drips: empty/unchanged may stretch to 2h (not the 30m hot SLA).
+DRIP_SOURCE_IDS = frozenset({"rss_feeds", "himalayas"})
+DRIP_CEILING_S = 2 * 3600
 SEVERE_429_THRESHOLD = 3
 
 _TRANSIENT_MARKERS = ("429", "503", "too many requests", "service unavailable")
@@ -227,7 +230,10 @@ def learned_interval_s(
         interval = min(ceiling, int(interval * 1.15))
 
     sid = (source_id or "").strip().lower()
-    if sid in HOT_TIER0_SOURCE_IDS:
+    if sid in DRIP_SOURCE_IDS:
+        # Floor 15m; empty stretch to 2h so a dead RSS is not hit every 20m.
+        interval = max(FLOOR_TIER0_S, min(DRIP_CEILING_S, interval))
+    elif sid in HOT_TIER0_SOURCE_IDS:
         interval = max(FLOOR_TIER0_S, min(hot_sla_ceiling_s(sid, base, storm=storm), interval))
 
     return max(floor, min(ceiling, interval))

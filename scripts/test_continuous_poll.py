@@ -459,6 +459,30 @@ class BuildCmdTests(unittest.TestCase):
         self.assertEqual(cp.DEFAULT_INTERVALS_S["adzuna_us"], INTERVAL_ADZUNA_TERM_S)
         self.assertEqual(cp.DEFAULT_INTERVALS_S["adzuna"], INTERVAL_ADZUNA_TERM_S)
 
+    def test_drip_and_sparse_default_intervals(self):
+        from poll_units import (
+            FLOOR_TIER0_S,
+            INTERVAL_DRIP_HIMALAYAS_S,
+            INTERVAL_DRIP_RSS_S,
+            INTERVAL_SHALLOW_FEED_S,
+        )
+
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["himalayas"], INTERVAL_DRIP_HIMALAYAS_S)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["rss_feeds"], INTERVAL_DRIP_RSS_S)
+        self.assertGreaterEqual(INTERVAL_DRIP_HIMALAYAS_S, FLOOR_TIER0_S)
+        self.assertGreaterEqual(INTERVAL_DRIP_RSS_S, FLOOR_TIER0_S)
+        self.assertLessEqual(INTERVAL_DRIP_HIMALAYAS_S, 30 * 60)
+        self.assertLessEqual(INTERVAL_DRIP_RSS_S, 30 * 60)
+        self.assertNotEqual(INTERVAL_DRIP_HIMALAYAS_S, INTERVAL_DRIP_RSS_S)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["jobicy"], INTERVAL_SHALLOW_FEED_S)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["remotive"], INTERVAL_SHALLOW_FEED_S)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["remoteok"], 4 * 3600)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["expresskaam"], 4 * 3600)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["indeed"], 3 * 3600)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["linkedin"], 4 * 3600)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["builtin"], 30 * 60)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["greenhouse"], 20 * 60)
+
 
 class PollOnceDryRunTests(unittest.TestCase):
 
@@ -545,6 +569,85 @@ class MergeYieldOutcomeTests(unittest.TestCase):
             self.assertEqual(result["relevant_new"], 0)
             self.assertEqual(state["sources"]["builtin"]["outcome"], "unchanged")
 
+    def test_unchanged_listing_hash_skips_merge(self):
+        with tempfile.TemporaryDirectory() as td:
+            listing = Path(td) / "rss.json"
+            listing.write_text(
+                json.dumps([{"job_url": "https://example.com/a", "title": "ML"}]),
+                encoding="utf-8",
+            )
+            state = cp.default_state()
+            fp = cp.listing_url_fingerprint(listing)
+            self.assertTrue(fp)
+            state["sources"]["rss_feeds"] = {
+                **cp.empty_source_state(),
+                "fingerprint": fp,
+                "interval_s": 25 * 60,
+            }
+            now = datetime(2026, 9, 4, 16, 0, tzinfo=timezone.utc)
+            proc = __import__("subprocess").CompletedProcess(
+                ["fake"], 0, stdout="", stderr="",
+            )
+            with mock.patch.object(cp, "listing_path_for", return_value=listing), \
+                 mock.patch.object(cp, "build_scrape_cmd", return_value=["fake"]), \
+                 mock.patch.object(cp, "merge_listing") as merge:
+                result = cp.run_one_source(
+                    "rss_feeds",
+                    state,
+                    merge=True,
+                    now=now,
+                    run_cmd=lambda _cmd: proc,
+                )
+            merge.assert_not_called()
+            self.assertTrue(result["ok"])
+            self.assertEqual(result.get("merge_skipped"), "listing_hash")
+            self.assertEqual(result["relevant_new"], 0)
+            rec = state["sources"]["rss_feeds"]
+            self.assertEqual(rec["outcome"], "unchanged")
+            self.assertEqual(rec["fingerprint"], fp)
+            self.assertGreater(rec["interval_s"], 25 * 60)
+
+    def test_listing_url_fingerprint_order_independent(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = Path(td) / "a.json"
+            b = Path(td) / "b.json"
+            a.write_text(json.dumps([
+                {"job_url": "https://x/1"}, {"job_url": "https://x/2"},
+            ]), encoding="utf-8")
+            b.write_text(json.dumps([
+                {"job_url": "https://x/2"}, {"job_url": "https://x/1"},
+            ]), encoding="utf-8")
+            self.assertEqual(cp.listing_url_fingerprint(a), cp.listing_url_fingerprint(b))
+            c = Path(td) / "c.json"
+            c.write_text(json.dumps([{"job_url": "https://x/3"}]), encoding="utf-8")
+            self.assertNotEqual(cp.listing_url_fingerprint(a), cp.listing_url_fingerprint(c))
+
+    def test_drip_empty_stretch_caps_at_2h_then_hit_pulls_back(self):
+        from poll_units import DRIP_CEILING_S, INTERVAL_DRIP_RSS_S, update_source_after_check
+
+        rec = cp.empty_source_state()
+        rec["interval_s"] = INTERVAL_DRIP_RSS_S
+        now = datetime(2026, 9, 4, 16, 0, tzinfo=timezone.utc)
+        for _ in range(8):
+            update_source_after_check(
+                rec,
+                source_id="rss_feeds",
+                outcome="unchanged",
+                now=now,
+                base_interval_s=INTERVAL_DRIP_RSS_S,
+                relevant_new=0,
+            )
+        self.assertEqual(rec["interval_s"], DRIP_CEILING_S)
+        self.assertLessEqual(rec["interval_s"], 2 * 3600)
+        update_source_after_check(
+            rec,
+            source_id="rss_feeds",
+            outcome="changed",
+            now=now,
+            base_interval_s=INTERVAL_DRIP_RSS_S,
+            relevant_new=2,
+        )
+        self.assertEqual(rec["interval_s"], INTERVAL_DRIP_RSS_S)
 
 
 class PerBoardAtsOutcomeTests(unittest.TestCase):
@@ -851,6 +954,8 @@ class EncodingPoisonHealTests(unittest.TestCase):
                     },
                     "adzuna_us": {"interval_s": 86400, "consecutive_failed": 4},
                     "remoteok": {"interval_s": 86400, "consecutive_failed": 2},
+                    "rss_feeds": {"interval_s": 6 * 3600, "consecutive_failed": 0},
+                    "himalayas": {"interval_s": 2 * 3600, "consecutive_failed": 0},
                     "builtin": {"interval_s": 1800, "consecutive_failed": 0},
                     "linkedin": {
                         "interval_s": 86400,
@@ -865,6 +970,8 @@ class EncodingPoisonHealTests(unittest.TestCase):
             self.assertEqual(loaded["sources"]["indeed"]["ewma"]["empty_streak"], 0)
             self.assertEqual(loaded["sources"]["adzuna_us"]["interval_s"], 45 * 60)
             self.assertEqual(loaded["sources"]["remoteok"]["interval_s"], 4 * 3600)
+            self.assertEqual(loaded["sources"]["rss_feeds"]["interval_s"], 25 * 60)
+            self.assertEqual(loaded["sources"]["himalayas"]["interval_s"], 20 * 60)
             self.assertEqual(loaded["sources"]["linkedin"]["interval_s"], 4 * 3600)
             self.assertEqual(loaded["sources"]["builtin"]["interval_s"], 1800)
             self.assertEqual(loaded["sources"]["greenhouse"]["interval_s"], 86400)

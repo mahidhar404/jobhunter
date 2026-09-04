@@ -41,14 +41,22 @@ ATS_VIP_PLATFORMS = frozenset({"greenhouse", "lever", "ashby"})
 VIP_UNIT_BASE_S = 20 * 60
 # Quiet VIP boards stretch, but stay inside a 2h SLA (not WARM/COLD 12–24h).
 VIP_BACKOFF_MAX_S = 2 * 3600
-# Built In stays on the same tight cadence at night; scouts/feeds do not.
-NIGHT_EXEMPT_SOURCE_IDS = frozenset({"builtin"})
+# Cheap drips + Built In keep daytime cadence overnight so morning recency
+# is not a 6h hole. Scouts / fat HTML aggregators still take ×3.
+NIGHT_EXEMPT_SOURCE_IDS = frozenset({"builtin", "rss_feeds", "himalayas"})
+# Cheap 20–30m drips (latest-only / one RSS pass). Empty stretch caps at 2h.
+DRIP_SOURCE_IDS = frozenset({"rss_feeds", "himalayas"})
+# JSON poll-mode is already one/few GETs — drip hourly, not 20m full crawls.
+SHALLOW_FEED_SOURCE_IDS = frozenset({"jobicy", "remotive"})
 
 # Tier-0 hot feeds: never schedule faster than this SLA when backing off.
 HOT_TIER0_SOURCE_IDS = frozenset({"linkedin", "builtin", "himalayas"})
 FLOOR_TIER0_S = 15 * 60
 # Mild backoff cap for tier-0 (failures stretch interval but stay responsive).
 TIER0_BACKOFF_MAX_S = 2 * 3600
+# Dead RSS/Himalayas stretch toward 2h, not 24h; a hit snaps back to drip.
+DRIP_CEILING_S = 2 * 3600
+SHALLOW_FEED_CEILING_S = 4 * 3600
 # Never solve CAPTCHA; lean poll opens this immediately on challenge markers.
 SCOUT_CIRCUIT_OPEN_S = 36 * 3600
 SCOUT_CHALLENGE_MARKERS = (
@@ -137,7 +145,7 @@ def night_quiet_exempt(
     source_id: str | None = None,
     platform: str | None = None,
 ) -> bool:
-    """VIP ATS + Built In keep daytime cadence through 18:00–09:00 ET."""
+    """VIP ATS + Built In + cheap drips keep daytime cadence through quiet hours."""
     plat = (platform or source_id or "").strip().lower()
     if plat in ATS_VIP_PLATFORMS:
         return True
@@ -154,8 +162,8 @@ def effective_interval_s(
 ) -> int:
     """Apply night multiplier to a base interval without mutating stored state.
 
-    VIP ATS (Greenhouse / Lever / Ashby) and Built In are exempt — 7–9 AM
-    recency matters, so quiet hours must not stretch them to 45–90 minutes.
+    VIP ATS, Built In, and cheap drips (RSS / Himalayas) are exempt — quiet
+    hours must not turn a 20–30m drip into a multi-hour morning hole.
     """
     base = max(1, int(interval_s))
     if night_quiet_exempt(source_id=source_id, platform=platform):
@@ -240,6 +248,10 @@ SCOUT_LEAN_HOURS_OLD = 24  # lean poll: past day only (Indeed + LinkedIn)
 
 INTERVAL_BUILTIN_S = 30 * 60
 INTERVAL_ADZUNA_TERM_S = 45 * 60
+# Cheap drips: stagger Himalayas vs RSS; never faster than HOT_TIER0 15m.
+INTERVAL_DRIP_HIMALAYAS_S = 20 * 60
+INTERVAL_DRIP_RSS_S = 25 * 60
+INTERVAL_SHALLOW_FEED_S = 60 * 60  # Jobicy/Remotive --poll-mode (1 JSON GET)
 # Stagger Indeed vs LinkedIn so they rarely fire on the same tick.
 INTERVAL_SCOUT_INDEED_S = 3 * 3600
 INTERVAL_SCOUT_LINKEDIN_S = 4 * 3600
@@ -508,8 +520,8 @@ def unit_backoff_base_s(tier: str, platform: str) -> int:
 
 
 def source_floor_interval_s(source_id: str) -> int:
-    """Minimum adaptive interval for tier-0 hot sources."""
-    if source_id in HOT_TIER0_SOURCE_IDS:
+    """Minimum adaptive interval for tier-0 / cheap drip sources."""
+    if source_id in HOT_TIER0_SOURCE_IDS or source_id in DRIP_SOURCE_IDS:
         return FLOOR_TIER0_S
     return 0
 
@@ -518,6 +530,10 @@ def source_backoff_max_s(source_id: str, base_s: int) -> int:
     """Ceiling for per-source adaptive interval."""
     from poll_backoff import MAX_INTERVAL_S
 
+    if source_id in DRIP_SOURCE_IDS:
+        return DRIP_CEILING_S
+    if source_id in SHALLOW_FEED_SOURCE_IDS:
+        return SHALLOW_FEED_CEILING_S
     if source_id in HOT_TIER0_SOURCE_IDS:
         return max(source_floor_interval_s(source_id), TIER0_BACKOFF_MAX_S)
     return MAX_INTERVAL_S

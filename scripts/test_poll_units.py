@@ -85,6 +85,17 @@ class NightQuietHoursTests(unittest.TestCase):
         )
         self.assertTrue(pu.night_quiet_exempt(platform="ashby"))
         self.assertFalse(pu.night_quiet_exempt(source_id="linkedin"))
+        self.assertTrue(pu.night_quiet_exempt(source_id="rss_feeds"))
+        self.assertTrue(pu.night_quiet_exempt(source_id="himalayas"))
+        self.assertEqual(
+            pu.effective_interval_s(25 * 60, night, source_id="rss_feeds"), 25 * 60
+        )
+        self.assertEqual(
+            pu.effective_interval_s(20 * 60, night, source_id="himalayas"), 20 * 60
+        )
+        self.assertEqual(
+            pu.effective_interval_s(4 * 3600, night, source_id="indeed"), 12 * 3600
+        )
 
     def test_env_multiplier_override(self):
         os.environ["JOBHUNTER_NIGHT_INTERVAL_MULT"] = "2"
@@ -141,6 +152,18 @@ class ContinuousPollNightDueTests(unittest.TestCase):
         cp.mark_checked(state, "builtin", ok=True, now=last)
         intervals = {"builtin": 60 * 60}
         self.assertTrue(cp.is_due("builtin", state, now=now, intervals=intervals))
+
+    def test_rss_and_himalayas_stay_due_at_night_without_triple(self):
+        state = cp.default_state()
+        now = datetime(2026, 9, 1, 23, 0, tzinfo=ZoneInfo("UTC"))
+        last = datetime(2026, 9, 1, 21, 30, tzinfo=ZoneInfo("UTC"))
+        for sid, interval in (("rss_feeds", 25 * 60), ("himalayas", 20 * 60)):
+            cp.mark_checked(state, sid, ok=True, now=last, base_interval_s=interval)
+            state["sources"][sid]["interval_s"] = interval
+            self.assertTrue(
+                cp.is_due(sid, state, now=now, intervals={sid: interval}),
+                msg=sid,
+            )
 
 
 class CircuitBreakerTests(unittest.TestCase):
