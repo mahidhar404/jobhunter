@@ -6,17 +6,14 @@ Default **OFF**. Enable with ``JOBHUNTER_CONTINUOUS_POLL=1`` or run
 does not start this — it is a separate supervised process, like the phone
 dashboard.
 
-Goals (v1):
-  * Pick due sources by interval; run **one** scrape per tick
-  * Adaptive CLI flags per bucket (Adzuna max_days_old + early-stop,
-    scout hours_old, Built In daysSinceUpdated, Expresskaam postedAfter,
-    Himalayas latest early-stop, feeds skip-known, ATS skip-urls)
-  * Persist ``last_checked_at`` (and optional ATS fingerprint stub) in
-    ``logs/continuous_poll_state.json``
-  * US-only unless India enabled; always skip Hirist/Cutshort
-  * Manual Discover is merged into CONTINUOUS catch-up (no independent product)
-  * Per-batch pipeline: merge → resolve → deferred JD→tag→prune for new ids
-  * Yield only while Discover live-owns the pipeline (not stranded incomplete)
+Goals:
+  * Independent fetch workers per source family (ATS / Built In / feeds / scouts)
+    run at the same time — Built In does not wait for an ATS batch
+  * Each family adapts its own interval / batch / backoff from yield and errors
+  * Workers enqueue listings; **one** merge writer owns ``jobs.db``
+  * VIP Greenhouse / Lever / Ashby + Built In stay 15–30m; night quiet does
+    not ×3 them. Other ATS / feeds stretch when empty. Scouts stay sparse.
+  * Yield merge only while Discover is actually writing (not stranded incomplete)
 
 Does **not** submit applications, solve CAPTCHAs, or touch fastfill.
 Fingerprint-delta short-circuit for ATS boards is phased (state field ready).
@@ -28,9 +25,12 @@ import contextlib
 import hashlib
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -92,6 +92,19 @@ BUCKET_E = "E"  # feeds: light dumps + skip-known
 
 # VIP ATS platforms get tighter intervals (HOT Discover allowlist peers).
 ATS_VIP_IDS = frozenset({"greenhouse", "lever", "ashby"})
+# Built In is its own family so ATS never starves it.
+VIP_ONLY_FEED_IDS = frozenset({"builtin"})
+# Independent fetch loops inside the one supervisor poll process.
+SOURCE_FAMILIES: tuple[str, ...] = ("ats", "builtin", "feeds", "scouts")
+FAMILY_WAKE_S: dict[str, float] = {
+    "ats": 15.0,
+    "builtin": 15.0,
+    "feeds": 30.0,
+    "scouts": 60.0,
+}
+FEEDS_FAMILY_IDS = frozenset(US_FEED_SOURCE_IDS) | frozenset({"expresskaam", "internshala"})
+_STATE_MU = threading.Lock()
+_MERGE_SENTINEL = object()
 
 DEFAULT_INTERVALS_S: dict[str, int] = {
     # Bucket B — Scout slow-lane (ON by default via CONTINUOUS_POLL_SCOUT);
@@ -110,8 +123,8 @@ DEFAULT_INTERVALS_S: dict[str, int] = {
     "remotive": 4 * 3600,
     "jobicy": 6 * 3600,
     "rss_feeds": 6 * 3600,
-    # Bucket D — VIP 1h, other ATS 2h
-    **{sid: 3600 for sid in ATS_VIP_IDS},
+    # Bucket D — VIP 20m (night-exempt), other ATS 2h (night ×3 + adaptive)
+    **{sid: 20 * 60 for sid in ATS_VIP_IDS},
     **{
         sid: 2 * 3600
         for sid in ATS_SOURCE_IDS
@@ -385,7 +398,41 @@ def mark_checked(
 ) -> dict[str, Any]:
     """Update last_checked_at (+ ok/error/outcome fields) for one source."""
     now = now or _now_utc()
-    rec = source_record(state, source_id)
+    with _STATE_MU:
+        rec = source_record(state, source_id)
+        return _mark_checked_unlocked(
+            rec,
+            state,
+            source_id,
+            ok=ok,
+            exit_code=exit_code,
+            error=error,
+            listings_path=listings_path,
+            fingerprint=fingerprint,
+            outcome=outcome,
+            relevant_new=relevant_new,
+            base_interval_s=base_interval_s,
+            now=now,
+            latency_ms=latency_ms,
+        )
+
+
+def _mark_checked_unlocked(
+    rec: dict[str, Any],
+    state: dict[str, Any],
+    source_id: str,
+    *,
+    ok: bool,
+    exit_code: int | None = None,
+    error: str | None = None,
+    listings_path: str | None = None,
+    fingerprint: str | None = None,
+    outcome: str | None = None,
+    relevant_new: int = 0,
+    base_interval_s: int | None = None,
+    now: datetime,
+    latency_ms: float | None = None,
+) -> dict[str, Any]:
     stamp = _iso(now)
     rec["last_checked_at"] = stamp
     rec["runs"] = int(rec.get("runs") or 0) + 1
@@ -1005,7 +1052,7 @@ def is_due(
         stored = rec.get("interval_s") if isinstance(rec, dict) else None
         interval = int(stored) if stored else base
         interval = max(interval, source_floor_interval_s(source_id), base)
-        interval = effective_interval_s(interval, now)
+        interval = effective_interval_s(interval, now, source_id=source_id)
         is_circuit_open_fn = is_circuit_open
     except Exception:
         interval = base
@@ -1419,13 +1466,16 @@ def _due_ats_units(
     limit: int,
     enabled: list[str] | set[str] | None = None,
     prefer_hot: bool = False,
+    vip_only: bool = False,
 ) -> tuple[list[tuple[str, str]], int]:
     from poll_units import (
+        ATS_VIP_PLATFORMS,
         compute_tier,
         effective_interval_s,
         floor_for_tier,
         is_circuit_open,
         load_hot_slugs,
+        night_non_vip_cap,
         should_skip_zero_yield_unit,
         tier_sort_rank,
         _active_set,
@@ -1434,7 +1484,8 @@ def _due_ats_units(
     enabled_set = set(enabled) if enabled is not None else None
     units = state.get("units") or {}
     active = _active_set()
-    due: list[tuple[int, datetime, str, str]] = []
+    vip_due: list[tuple[int, datetime, str, str]] = []
+    other_due: list[tuple[int, datetime, str, str]] = []
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     for plat, slug in load_hot_slugs():
         if enabled_set is not None and plat not in enabled_set:
@@ -1447,19 +1498,32 @@ def _due_ats_units(
         if should_skip_zero_yield_unit(plat, slug, tier):
             continue
         interval = effective_interval_s(
-            int(rec.get("interval_s") or floor_for_tier(tier)), now
+            int(rec.get("interval_s") or floor_for_tier(tier)),
+            now,
+            platform=plat,
         )
         last = parse_iso(rec.get("last_checked_at"))
         if last is not None and (now - last).total_seconds() < interval:
             continue
-        due.append((tier_sort_rank(tier), last or epoch, plat, slug))
-    due.sort(key=lambda t: (t[0], t[1]))
-    if prefer_hot:
-        hot = [row for row in due if row[0] <= 1]
+        row = (tier_sort_rank(tier), last or epoch, plat, slug)
+        if plat in ATS_VIP_PLATFORMS:
+            vip_due.append(row)
+        else:
+            other_due.append(row)
+    vip_due.sort(key=lambda t: (t[0], t[1]))
+    other_due.sort(key=lambda t: (t[0], t[1]))
+    if vip_only:
+        other_due = []
+    elif prefer_hot:
+        hot = [row for row in other_due if row[0] <= 1]
         if hot:
-            due = hot
-    selected = [(p, s) for _, _, p, s in due[:limit]]
-    deferred = max(0, len(due) - len(selected))
+            other_due = hot
+    cap = max(1, int(limit))
+    vip_selected = vip_due[:cap]
+    other_cap = night_non_vip_cap(cap, len(vip_selected), now)
+    other_selected = other_due[:other_cap]
+    selected = [(p, s) for _, _, p, s in vip_selected + other_selected]
+    deferred = max(0, len(vip_due) + len(other_due) - len(selected))
     return selected, deferred
 
 
@@ -1479,9 +1543,11 @@ def run_ats_batch(
     dry_run: bool = False,
     skip_urls: Path | None = None,
     now: datetime | None = None,
+    merge: bool | None = None,
 ) -> RunResult:
     """Fetch a batch of ATS boards via --slug-file."""
     now = now or _now_utc()
+    merge = continuous_poll_merge_enabled() if merge is None else bool(merge)
     listing = LISTINGS_POLL / f"{date.today().isoformat()}-ats-batch-poll.json"
     slug_file = SLUG_BATCH_FILE
     slug_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1514,12 +1580,6 @@ def run_ats_batch(
     batch_latency_ms = int((time.monotonic() - t0) * 1000)
     result["latency_ms"] = batch_latency_ms
     ok = proc.returncode == 0
-    merge_ok, merge_msg, batch_relevant_new = (True, "", 0)
-    if ok:
-        merge_ok, merge_msg, batch_relevant_new = merge_listing(listing)
-        ok = merge_ok
-    # Prefer per-board outcomes from scrape_ats sidecar. Falling back to a
-    # single batch-wide "changed" poisoned backoff for every quiet board.
     board_outcomes: dict[str, str] = {}
     try:
         from scrape_ats import board_outcomes_path
@@ -1535,6 +1595,17 @@ def run_ats_batch(
                 }
     except Exception:
         board_outcomes = {}
+    any_changed = any(v == "changed" for v in board_outcomes.values())
+    merge_ok, merge_msg, batch_relevant_new = (True, "", 0)
+    if ok and merge and any_changed:
+        merge_ok, merge_msg, batch_relevant_new = merge_listing(listing)
+        ok = merge_ok
+    elif ok and merge:
+        merge_msg = "unchanged — skip merge"
+    elif ok and not merge:
+        merge_msg = "merge paused (Discover writing)"
+    # Prefer per-board outcomes from scrape_ats sidecar. Falling back to a
+    # single batch-wide "changed" poisoned backoff for every quiet board.
 
     from poll_units import compute_tier, update_unit_after_check
     from poll_adaptive import severe_429_storm
@@ -1638,6 +1709,346 @@ def run_ats_batch(
     return result
 
 
+def poll_parallel_enabled() -> bool:
+    """Independent family fetches in one poll process (default ON)."""
+    return env_truthy("JOBHUNTER_POLL_PARALLEL", "1")
+
+
+def family_ids_for(family: str) -> frozenset[str]:
+    if family == "builtin":
+        return VIP_ONLY_FEED_IDS
+    if family == "feeds":
+        return FEEDS_FAMILY_IDS
+    if family == "scouts":
+        return frozenset(SCOUT_SOURCE_IDS)
+    return frozenset(ATS_SOURCE_IDS)
+
+
+def result_should_enqueue(result: dict[str, Any] | None) -> bool:
+    """True when a fetch produced listings the merge writer should ingest."""
+    if not result or not result.get("ok") or result.get("dry_run"):
+        return False
+    listing = result.get("listing")
+    if not listing:
+        return False
+    if result.get("source_id") == "ats_batch":
+        outcomes = result.get("board_outcomes") or {}
+        return any(v == "changed" for v in outcomes.values())
+    return _listing_nonempty(Path(str(listing)))
+
+
+def enqueue_merge_result(merge_q: queue.Queue | None, result: dict[str, Any]) -> None:
+    if merge_q is None or not result_should_enqueue(result):
+        return
+    merge_q.put({
+        "listing": result.get("listing"),
+        "source_id": result.get("source_id"),
+        "family": result.get("family"),
+    })
+
+
+def consume_merge_queue(
+    merge_q: queue.Queue,
+    *,
+    block_on_discover: bool = False,
+    stop: threading.Event | None = None,
+) -> int:
+    """Single jobs.db writer. Does not fetch. Skips empty / unchanged."""
+    merged = 0
+    while True:
+        if stop is not None and stop.is_set() and merge_q.empty():
+            break
+        try:
+            item = merge_q.get(timeout=0.2)
+        except queue.Empty:
+            if stop is None:
+                break
+            continue
+        if item is _MERGE_SENTINEL or item is None:
+            break
+        if not isinstance(item, dict):
+            continue
+        listing = item.get("listing")
+        if not listing:
+            continue
+        while True:
+            if stop is not None and stop.is_set():
+                merge_q.put(item)
+                return merged
+            status = discovery_blocks_poll()
+            if not status:
+                break
+            if not block_on_discover:
+                print(
+                    f"continuous_poll: merge paused ({status}) — listing kept {listing}",
+                    flush=True,
+                )
+                break
+            time.sleep(2.0)
+        if discovery_blocks_poll():
+            continue
+        ok, detail, _n = merge_listing(Path(str(listing)))
+        print(
+            f"continuous_poll: merge writer {item.get('source_id')} "
+            f"{'ok' if ok else 'fail'} {detail}",
+            flush=True,
+        )
+        if ok:
+            merged += 1
+    return merged
+
+
+def _apply_scratch_state(dst: dict[str, Any], scratch: dict[str, Any]) -> None:
+    dst.setdefault("units", {}).update(scratch.get("units") or {})
+    for sid, rec in (scratch.get("sources") or {}).items():
+        if isinstance(rec, dict):
+            dst.setdefault("sources", {})[sid] = rec
+    if "adzuna_term_idx" in scratch:
+        dst["adzuna_term_idx"] = scratch["adzuna_term_idx"]
+    cursors = scratch.get("scout_term_idx")
+    if isinstance(cursors, dict):
+        dst.setdefault("scout_term_idx", {}).update(cursors)
+
+
+def _scratch_from_state(state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "units": {k: dict(v) for k, v in (state.get("units") or {}).items() if isinstance(v, dict)},
+        "sources": {k: dict(v) for k, v in (state.get("sources") or {}).items() if isinstance(v, dict)},
+        "adzuna_term_idx": state.get("adzuna_term_idx") or 0,
+        "scout_term_idx": dict(state.get("scout_term_idx") or {}),
+        "network_throttle": state.get("network_throttle"),
+        "started_at": state.get("started_at"),
+    }
+
+
+def select_family_work(
+    family: str,
+    state: dict[str, Any],
+    now: datetime,
+    *,
+    enabled: list[str] | None = None,
+    unit_limit: int = 64,
+    prefer_hot: bool = False,
+    vip_only: bool = False,
+) -> dict[str, Any]:
+    """Pick due ATS boards or source ids for one family. No I/O."""
+    enabled = enabled if enabled is not None else enabled_poll_sources()
+    if family == "ats":
+        tasks, deferred = _due_ats_units(
+            state,
+            now,
+            unit_limit,
+            enabled=enabled,
+            prefer_hot=prefer_hot,
+            vip_only=vip_only,
+        )
+        return {"family": family, "ats_tasks": tasks, "deferred": deferred, "sources": []}
+    allowed = family_ids_for(family)
+    due = [
+        sid for sid in due_sources(state, now=now, enabled=enabled)
+        if sid in allowed
+    ]
+    if vip_only:
+        due = [sid for sid in due if sid in VIP_ONLY_FEED_IDS]
+    return {"family": family, "ats_tasks": [], "deferred": 0, "sources": due}
+
+
+def run_family_work(
+    family: str,
+    work: dict[str, Any],
+    state: dict[str, Any],
+    *,
+    dry_run: bool = False,
+    skip_urls: Path | None = None,
+    now: datetime | None = None,
+    merge: bool = False,
+    merge_q: queue.Queue | None = None,
+    max_sources: int = 8,
+) -> list[dict[str, Any]]:
+    """Fetch one family's due work. Enqueue listings; do not write jobs.db."""
+    now = now or _now_utc()
+    results: list[dict[str, Any]] = []
+    tasks = list(work.get("ats_tasks") or [])
+    if family == "ats" and tasks:
+        result = run_ats_batch(
+            state, tasks, dry_run=dry_run, skip_urls=skip_urls, now=now, merge=merge,
+        )
+        result["family"] = "ats"
+        enqueue_merge_result(merge_q, result)
+        results.append(result)
+        return results
+    from poll_units import next_scout_terms
+
+    for i, sid in enumerate(list(work.get("sources") or [])[: max(1, int(max_sources))]):
+        adzuna_term = _next_adzuna_term(state) if sid in ("adzuna_us", "adzuna") else None
+        scout_terms = next_scout_terms(state, sid) if sid in SCOUT_SOURCE_IDS else None
+        result = run_one_source(
+            sid,
+            state,
+            dry_run=dry_run,
+            merge=merge,
+            skip_urls=skip_urls,
+            now=now,
+            scout_terms=scout_terms,
+            adzuna_term=adzuna_term,
+        )
+        result["family"] = family
+        enqueue_merge_result(merge_q, result)
+        results.append(result)
+        if i > 0:
+            pass
+    return results
+
+
+def family_tick(
+    family: str,
+    *,
+    state_path: Path | None = None,
+    merge_q: queue.Queue | None = None,
+    dry_run: bool = False,
+    force_enabled: bool = False,
+    vip_only: bool = False,
+) -> list[dict[str, Any]]:
+    """One wake of a family worker: select under lock, fetch unlocked, stamp lock."""
+    if not force_enabled and not continuous_poll_enabled() and not dry_run:
+        return []
+    now = _now_utc()
+    with state_lock(state_path) as state:
+        from poll_units import ramp_limit, units_per_tick
+        from poll_adaptive import prefer_hot_tier
+
+        _ensure_units(state, now)
+        enabled = enabled_poll_sources()
+        skip = None if dry_run else prepare_skip_urls(force=False)
+        unit_limit = ramp_limit(state, now) if not dry_run else units_per_tick()
+        work = select_family_work(
+            family,
+            state,
+            now,
+            enabled=enabled,
+            unit_limit=unit_limit,
+            prefer_hot=prefer_hot_tier(state),
+            vip_only=vip_only,
+        )
+        scratch = _scratch_from_state(state)
+        if family == "ats":
+            scratch_work = dict(work)
+        else:
+            scratch_work = dict(work)
+
+    if family == "ats" and not work.get("ats_tasks"):
+        return []
+    if family != "ats" and not work.get("sources"):
+        return []
+
+    results = run_family_work(
+        family,
+        scratch_work,
+        scratch,
+        dry_run=dry_run,
+        skip_urls=skip,
+        now=now,
+        merge=False,
+        merge_q=merge_q,
+        max_sources=8 if family == "feeds" else 2,
+    )
+    with state_lock(state_path) as state:
+        _apply_scratch_state(state, scratch)
+    return results
+
+
+def family_loop(
+    family: str,
+    stop: threading.Event,
+    *,
+    state_path: Path | None = None,
+    merge_q: queue.Queue | None = None,
+    dry_run: bool = False,
+    force_enabled: bool = False,
+) -> None:
+    wake = float(FAMILY_WAKE_S.get(family, 30.0))
+    print(f"continuous_poll: family {family} wake={wake:.0f}s", flush=True)
+    while not stop.is_set():
+        t0 = time.monotonic()
+        try:
+            vip_only = bool(discovery_blocks_poll())
+            if vip_only and family in ("feeds", "scouts"):
+                print(
+                    f"continuous_poll: {family} fetch paused (Discover writing)",
+                    flush=True,
+                )
+            else:
+                family_tick(
+                    family,
+                    state_path=state_path,
+                    merge_q=merge_q,
+                    dry_run=dry_run,
+                    force_enabled=force_enabled,
+                    vip_only=vip_only,
+                )
+        except Exception as exc:
+            print(f"continuous_poll: {family} tick error: {exc}", flush=True)
+        elapsed = time.monotonic() - t0
+        stop.wait(max(5.0, wake - elapsed) if elapsed < wake else 5.0)
+
+
+def merge_writer_loop(
+    merge_q: queue.Queue,
+    stop: threading.Event,
+) -> None:
+    print("continuous_poll: merge writer started (single jobs.db owner)", flush=True)
+    consume_merge_queue(merge_q, block_on_discover=True, stop=stop)
+
+
+class PollWorkerBundle:
+    """In-process family threads + one merge writer. One supervisor poll child."""
+
+    def __init__(self) -> None:
+        self.stop = threading.Event()
+        self.merge_q: queue.Queue = queue.Queue()
+        self.threads: list[threading.Thread] = []
+
+    def start(
+        self,
+        *,
+        state_path: Path | None = None,
+        dry_run: bool = False,
+        force_enabled: bool = False,
+        families: tuple[str, ...] | None = None,
+    ) -> None:
+        writer = threading.Thread(
+            target=merge_writer_loop,
+            args=(self.merge_q, self.stop),
+            name="poll-merge",
+            daemon=True,
+        )
+        writer.start()
+        self.threads.append(writer)
+        for family in families or SOURCE_FAMILIES:
+            th = threading.Thread(
+                target=family_loop,
+                args=(family, self.stop),
+                kwargs={
+                    "state_path": state_path,
+                    "merge_q": self.merge_q,
+                    "dry_run": dry_run,
+                    "force_enabled": force_enabled,
+                },
+                name=f"poll-{family}",
+                daemon=True,
+            )
+            th.start()
+            self.threads.append(th)
+
+    def shutdown(self, timeout: float = 8.0) -> None:
+        self.stop.set()
+        self.merge_q.put(_MERGE_SENTINEL)
+        deadline = time.monotonic() + timeout
+        for th in self.threads:
+            remain = max(0.1, deadline - time.monotonic())
+            th.join(timeout=remain)
+
+
 def poll_once(
     *,
     dry_run: bool = False,
@@ -1645,7 +2056,7 @@ def poll_once(
     state_path: Path | None = None,
     force_enabled: bool = False,
 ) -> list[RunResult]:
-    """Select due sources/units and run up to budget."""
+    """Select due work and fetch families in parallel; one merge writer."""
     tick_start = time.monotonic()
     if not force_enabled and not continuous_poll_enabled() and not dry_run:
         print(
@@ -1657,17 +2068,25 @@ def poll_once(
 
     discover_status = discovery_blocks_poll()
     if discover_status == "pause_active":
-        # Self-heal: dead pause must not starve lean poll forever.
         if heal_stale_discovery_pause():
             discover_status = discovery_blocks_poll()
+    vip_only = bool(discover_status)
+    merge_now = not vip_only
     if discover_status:
-        print(f"continuous_poll: Discover is {discover_status} — yielding this tick", flush=True)
+        print(
+            f"continuous_poll: Discover is {discover_status} — "
+            "fetch VIP/Built In; merge writer paused",
+            flush=True,
+        )
         try:
             from poll_log import emit_metrics
-            emit_metrics({"type": "yield", "discover_status": discover_status})
+            emit_metrics({
+                "type": "yield",
+                "discover_status": discover_status,
+                "yield_mode": "merge_paused",
+            })
         except Exception:
             pass
-        return []
 
     results: list[RunResult] = []
     now = _now_utc()
@@ -1675,6 +2094,8 @@ def poll_once(
     ats_tasks: list[tuple[str, str]] = []
     ats_deferred = 0
     throttle_row: dict[str, Any] | None = None
+    merge_q: queue.Queue = queue.Queue()
+    parallel = poll_parallel_enabled() and not dry_run
     with state_lock(state_path) as state:
         from poll_units import ramp_limit, units_per_tick
         from poll_adaptive import (
@@ -1687,43 +2108,48 @@ def poll_once(
         enabled = enabled_poll_sources()
         skip = None if dry_run else prepare_skip_urls(force=False)
         unit_limit = ramp_limit(state, now) if not dry_run else units_per_tick()
-        ats_tasks, ats_deferred = _due_ats_units(
-            state,
-            now,
-            unit_limit,
-            enabled=enabled,
-            prefer_hot=prefer_hot_tier(state),
-        )
-        if ats_tasks:
-            results.append(
-                run_ats_batch(state, ats_tasks, dry_run=dry_run, skip_urls=skip, now=now)
+        prefer_hot = prefer_hot_tier(state)
+        family_work = {
+            fam: select_family_work(
+                fam,
+                state,
+                now,
+                enabled=enabled,
+                unit_limit=unit_limit,
+                prefer_hot=prefer_hot,
+                vip_only=vip_only,
             )
-        due = due_sources(state, enabled=enabled)
-        # ATS batch is a separate multi-board unit and must not consume the
-        # aggregator/feed budget — otherwise max_sources=1 starves non-ATS
-        # forever while HOT ATS units remain continuously due.
-        due_non_ats = [sid for sid in due if sid not in ATS_SOURCE_IDS]
-        slots = max_sources
-        from poll_units import next_scout_terms
+            for fam in SOURCE_FAMILIES
+        }
+        ats_tasks = list(family_work["ats"].get("ats_tasks") or [])
+        ats_deferred = int(family_work["ats"].get("deferred") or 0)
 
-        for i, sid in enumerate(due_non_ats[:slots]):
-            if i > 0 and not dry_run:
-                time.sleep(DEFAULT_STAGGER_S)
-            adzuna_term = _next_adzuna_term(state) if sid in ("adzuna_us", "adzuna") else None
-            scout_terms = (
-                next_scout_terms(state, sid) if sid in SCOUT_SOURCE_IDS else None
+        def _run_fam(fam: str) -> list[dict[str, Any]]:
+            work = family_work[fam]
+            cap = 64 if fam == "ats" else max(1, int(max_sources))
+            return run_family_work(
+                fam,
+                work,
+                state,
+                dry_run=dry_run,
+                skip_urls=skip,
+                now=now,
+                merge=False,
+                merge_q=merge_q if merge_now else None,
+                max_sources=cap,
             )
-            results.append(
-                run_one_source(
-                    sid,
-                    state,
-                    dry_run=dry_run,
-                    skip_urls=skip,
-                    now=now,
-                    scout_terms=scout_terms,
-                    adzuna_term=adzuna_term,
-                )
-            )
+
+        if parallel:
+            with ThreadPoolExecutor(max_workers=len(SOURCE_FAMILIES)) as pool:
+                futs = [pool.submit(_run_fam, fam) for fam in SOURCE_FAMILIES]
+                for fut in as_completed(futs):
+                    results.extend(fut.result())
+        else:
+            for fam in SOURCE_FAMILIES:
+                results.extend(_run_fam(fam))
+
+        if merge_now and not dry_run:
+            consume_merge_queue(merge_q, block_on_discover=False)
 
         tick_ms = int((time.monotonic() - tick_start) * 1000)
         if not dry_run:
@@ -1756,6 +2182,9 @@ def poll_once(
             "units_scheduled": len(results),
             "units_completed": sum(1 for r in results if r.get("ok")),
             "discover_yielded": False,
+            "discover_merge_paused": bool(discover_status),
+            "parallel": bool(parallel),
+            "families": [r.get("family") for r in results if r.get("family")],
             "relevant_new_total": relevant_new_total,
             "relevant_new": relevant_new_total,
         }
@@ -1783,34 +2212,54 @@ def run_loop(
             "continuous_poll refused: set JOBHUNTER_CONTINUOUS_POLL=1 "
             "or pass --force (opt-in; keeps OmniDex quit behavior clear)"
         )
+    parallel = poll_parallel_enabled() and not once and not dry_run
     print(
         f"continuous_poll: start tick={tick_s}s "
         f"sources/tick={max_sources_per_tick} "
         f"scout={'on' if continuous_poll_scout_enabled() else 'off'} "
         f"india={'on' if load_discover_india() else 'off'} "
+        f"parallel={int(parallel)} families={','.join(SOURCE_FAMILIES)} "
         f"state={state_path or STATE_FILE}",
         flush=True,
     )
-    while True:
-        try:
-            from jobhunter import roles as _jh_roles
+    if once or dry_run or not parallel:
+        while True:
+            try:
+                from jobhunter import roles as _jh_roles
 
-            os.environ.setdefault("JOBHUNTER_ROLE", "poll")
-            _jh_roles.write_heartbeat("poll")
-        except Exception:
-            pass
-        try:
-            poll_once(
-                dry_run=dry_run,
-                max_sources=max_sources_per_tick,
-                state_path=state_path,
-                force_enabled=force or dry_run,
-            )
-        except Exception as e:
-            print(f"continuous_poll: tick error: {e}", flush=True)
-        if once or dry_run:
-            break
-        time.sleep(max(5.0, float(tick_s)))
+                os.environ.setdefault("JOBHUNTER_ROLE", "poll")
+                _jh_roles.write_heartbeat("poll")
+            except Exception:
+                pass
+            try:
+                poll_once(
+                    dry_run=dry_run,
+                    max_sources=max_sources_per_tick,
+                    state_path=state_path,
+                    force_enabled=force or dry_run,
+                )
+            except Exception as e:
+                print(f"continuous_poll: tick error: {e}", flush=True)
+            if once or dry_run:
+                break
+            time.sleep(max(5.0, float(tick_s)))
+        return
+
+    bundle = PollWorkerBundle()
+    bundle.start(state_path=state_path, dry_run=False, force_enabled=force)
+    try:
+        while not bundle.stop.wait(max(5.0, float(tick_s))):
+            try:
+                from jobhunter import roles as _jh_roles
+
+                os.environ.setdefault("JOBHUNTER_ROLE", "poll")
+                _jh_roles.write_heartbeat("poll")
+            except Exception:
+                pass
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        bundle.shutdown()
 
 
 def main(argv: list[str] | None = None) -> int:

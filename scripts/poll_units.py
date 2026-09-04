@@ -36,9 +36,13 @@ CIRCUIT_OPEN_S = 3600
 # Skip scheduling boards with N+ consecutive zero-relevant fetches (never ACTIVE).
 ZERO_YIELD_SKIP_COLD = 5
 ZERO_YIELD_SKIP_WARM = 10
-# VIP ATS boards use 1h backoff base even when tier floor is higher (WARM=2h).
+# VIP ATS boards: daytime 15–30m (20m base). Night quiet does NOT ×3 these.
 ATS_VIP_PLATFORMS = frozenset({"greenhouse", "lever", "ashby"})
-VIP_UNIT_BASE_S = 3600
+VIP_UNIT_BASE_S = 20 * 60
+# Quiet VIP boards stretch, but stay inside a 2h SLA (not WARM/COLD 12–24h).
+VIP_BACKOFF_MAX_S = 2 * 3600
+# Built In stays on the same tight cadence at night; scouts/feeds do not.
+NIGHT_EXEMPT_SOURCE_IDS = frozenset({"builtin"})
 
 # Tier-0 hot feeds: never schedule faster than this SLA when backing off.
 HOT_TIER0_SOURCE_IDS = frozenset({"linkedin", "builtin", "himalayas"})
@@ -128,9 +132,34 @@ def night_interval_multiplier(now: datetime | None = None) -> float:
     return max(1.0, mult)
 
 
-def effective_interval_s(interval_s: int, now: datetime | None = None) -> int:
-    """Apply night multiplier to a base interval without mutating stored state."""
+def night_quiet_exempt(
+    *,
+    source_id: str | None = None,
+    platform: str | None = None,
+) -> bool:
+    """VIP ATS + Built In keep daytime cadence through 18:00–09:00 ET."""
+    plat = (platform or source_id or "").strip().lower()
+    if plat in ATS_VIP_PLATFORMS:
+        return True
+    sid = (source_id or "").strip().lower()
+    return sid in NIGHT_EXEMPT_SOURCE_IDS
+
+
+def effective_interval_s(
+    interval_s: int,
+    now: datetime | None = None,
+    *,
+    source_id: str | None = None,
+    platform: str | None = None,
+) -> int:
+    """Apply night multiplier to a base interval without mutating stored state.
+
+    VIP ATS (Greenhouse / Lever / Ashby) and Built In are exempt — 7–9 AM
+    recency matters, so quiet hours must not stretch them to 45–90 minutes.
+    """
     base = max(1, int(interval_s))
+    if night_quiet_exempt(source_id=source_id, platform=platform):
+        return base
     mult = night_interval_multiplier(now)
     if mult <= 1.0:
         return base
@@ -453,7 +482,7 @@ def floor_for_tier(tier: str) -> int:
     return FLOOR_COLD_S
 
 
-def ceiling_for_tier(tier: str) -> int:
+def ceiling_for_tier(tier: str, platform: str | None = None) -> int:
     """Upper bound for unchanged backoff; always >= floor_for_tier(tier)."""
     if tier == "ACTIVE":
         ceil = CEILING_ACTIVE_S
@@ -461,7 +490,12 @@ def ceiling_for_tier(tier: str) -> int:
         ceil = CEILING_WARM_S
     else:
         ceil = CEILING_COLD_S
-    return max(ceil, floor_for_tier(tier))
+    ceil = max(ceil, floor_for_tier(tier))
+    plat = (platform or "").strip().lower()
+    if plat in ATS_VIP_PLATFORMS:
+        floor = unit_backoff_base_s(tier, plat)
+        return max(floor, min(ceil, VIP_BACKOFF_MAX_S))
+    return ceil
 
 
 def unit_backoff_base_s(tier: str, platform: str) -> int:
@@ -505,7 +539,7 @@ def next_interval(
         floor = min(floor, base)
     else:
         base = floor
-    ceiling = ceiling_for_tier(tier)
+    ceiling = ceiling_for_tier(tier, platform)
     streak = max(0, int(streak))
     if outcome == "unchanged":
         return exponential_interval_s(base, streak, max_s=ceiling, floor_s=floor)
@@ -533,12 +567,20 @@ def ramp_limit(state: dict[str, Any], now: datetime) -> int:
             if st.tzinfo is None:
                 st = st.replace(tzinfo=timezone.utc)
         except ValueError:
-            return night_units_limit(budget, now)
+            return budget
         if (now - st).total_seconds() > RAMP_DURATION_S:
             base = budget
         else:
             base = max(1, int(budget * RAMP_FRACTION))
-    return night_units_limit(base, now)
+    return base
+
+
+def night_non_vip_cap(total_limit: int, vip_taken: int, now: datetime | None = None) -> int:
+    """Night quiet cuts cold/other ATS volume; VIP already counted in vip_taken."""
+    remaining = max(0, int(total_limit) - max(0, int(vip_taken)))
+    if not in_night_quiet_hours(now):
+        return remaining
+    return min(remaining, night_units_limit(total_limit, now))
 
 
 def zero_yield_skip_threshold(tier: str) -> int:
@@ -553,6 +595,8 @@ def zero_yield_skip_threshold(tier: str) -> int:
 
 def should_skip_zero_yield_unit(platform: str, slug: str, tier: str) -> bool:
     """Defer cold/warm boards with long zero-yield streaks (throttle, not disable)."""
+    if (platform or "").strip().lower() in ATS_VIP_PLATFORMS:
+        return False
     threshold = zero_yield_skip_threshold(tier)
     if threshold <= 0:
         return False
@@ -668,7 +712,7 @@ def update_unit_after_check(
             floor_s=floor_for_tier(tier) if not plat else min(
                 floor_for_tier(tier), unit_backoff_base_s(tier, plat),
             ),
-            ceiling_s=ceiling_for_tier(tier),
+            ceiling_s=ceiling_for_tier(tier, plat),
             base_s=unit_backoff_base_s(tier, plat),
             source_id=plat or None,
             storm=storm,

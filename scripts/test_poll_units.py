@@ -59,11 +59,32 @@ class NightQuietHoursTests(unittest.TestCase):
         self.assertEqual(pu.night_units_limit(64, night), 16)
         self.assertEqual(pu.night_units_limit(64, day), 64)
 
-    def test_ramp_limit_applies_night_cut_after_ramp(self):
+    def test_ramp_limit_keeps_full_budget_at_night(self):
         night = datetime(2026, 9, 1, 21, 0, tzinfo=ET)
-        # started long ago → full day budget, then night cut
+        # Night cuts cold volume in _due_ats_units, not the VIP budget.
         state = {"started_at": "2026-08-01T00:00:00+00:00"}
-        self.assertEqual(pu.ramp_limit(state, night), 16)
+        self.assertEqual(pu.ramp_limit(state, night), 64)
+
+    def test_night_non_vip_cap_cuts_cold_not_vip(self):
+        night = datetime(2026, 9, 1, 21, 0, tzinfo=ET)
+        day = datetime(2026, 9, 2, 12, 0, tzinfo=ET)
+        self.assertEqual(pu.night_non_vip_cap(64, 5, night), 16)
+        self.assertEqual(pu.night_non_vip_cap(64, 50, night), 14)
+        self.assertEqual(pu.night_non_vip_cap(64, 5, day), 59)
+
+    def test_vip_and_builtin_not_tripled_at_night(self):
+        night = datetime(2026, 9, 1, 20, 0, tzinfo=ET)
+        self.assertEqual(
+            pu.effective_interval_s(1200, night, platform="greenhouse"), 1200
+        )
+        self.assertEqual(
+            pu.effective_interval_s(1800, night, source_id="builtin"), 1800
+        )
+        self.assertEqual(
+            pu.effective_interval_s(1200, night, source_id="remoteok"), 3600
+        )
+        self.assertTrue(pu.night_quiet_exempt(platform="ashby"))
+        self.assertFalse(pu.night_quiet_exempt(source_id="linkedin"))
 
     def test_env_multiplier_override(self):
         os.environ["JOBHUNTER_NIGHT_INTERVAL_MULT"] = "2"
@@ -106,12 +127,20 @@ class ContinuousPollNightDueTests(unittest.TestCase):
         now = datetime(2026, 9, 1, 23, 0, tzinfo=ZoneInfo("UTC"))
         # last check 90 minutes ago; day interval 60m → due by day, not due at 3x night
         last = datetime(2026, 9, 1, 21, 30, tzinfo=ZoneInfo("UTC"))
+        cp.mark_checked(state, "remoteok", ok=True, now=last, base_interval_s=60 * 60)
+        state["sources"]["remoteok"]["interval_s"] = 60 * 60
+        intervals = {"remoteok": 60 * 60}
+        self.assertFalse(cp.is_due("remoteok", state, now=now, intervals=intervals))
+        later = datetime(2026, 9, 2, 1, 0, tzinfo=ZoneInfo("UTC"))
+        self.assertTrue(cp.is_due("remoteok", state, now=later, intervals=intervals))
+
+    def test_builtin_stays_due_at_night_without_triple(self):
+        state = cp.default_state()
+        now = datetime(2026, 9, 1, 23, 0, tzinfo=ZoneInfo("UTC"))
+        last = datetime(2026, 9, 1, 21, 30, tzinfo=ZoneInfo("UTC"))
         cp.mark_checked(state, "builtin", ok=True, now=last)
         intervals = {"builtin": 60 * 60}
-        self.assertFalse(cp.is_due("builtin", state, now=now, intervals=intervals))
-        # After 3h at night (3x 60m), should be due
-        later = datetime(2026, 9, 2, 1, 0, tzinfo=ZoneInfo("UTC"))
-        self.assertTrue(cp.is_due("builtin", state, now=later, intervals=intervals))
+        self.assertTrue(cp.is_due("builtin", state, now=now, intervals=intervals))
 
 
 class CircuitBreakerTests(unittest.TestCase):
@@ -177,9 +206,18 @@ class ZeroYieldSkipTests(unittest.TestCase):
     def test_cold_skipped_after_threshold(self):
         with mock.patch("ats_board_activity.should_skip_cold", return_value=True) as fn:
             self.assertTrue(
+                pu.should_skip_zero_yield_unit("workable", "ghost", "COLD")
+            )
+            fn.assert_called_once_with("workable", "ghost", max_zero_hits=5)
+
+    def test_vip_never_zero_yield_skipped(self):
+        with mock.patch("ats_board_activity.should_skip_cold", return_value=True):
+            self.assertFalse(
                 pu.should_skip_zero_yield_unit("ashby", "ghost", "COLD")
             )
-            fn.assert_called_once_with("ashby", "ghost", max_zero_hits=5)
+            self.assertFalse(
+                pu.should_skip_zero_yield_unit("greenhouse", "acme", "WARM")
+            )
 
     def test_due_ats_prefers_active_tier(self):
         from datetime import timezone
@@ -241,7 +279,7 @@ class ZeroYieldSkipTests(unittest.TestCase):
         now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
         state = cp.default_state()
         for slug in ("warm", "cold"):
-            state["units"][f"greenhouse:{slug}"] = {
+            state["units"][f"breezy:{slug}"] = {
                 "interval_s": 60,
                 "last_checked_at": "2020-01-01T00:00:00+00:00",
             }
@@ -250,13 +288,13 @@ class ZeroYieldSkipTests(unittest.TestCase):
             return "WARM" if slug == "warm" else "COLD"
 
         with mock.patch("poll_units.load_hot_slugs", return_value=[
-            ("greenhouse", "warm"),
-            ("greenhouse", "cold"),
+            ("breezy", "warm"),
+            ("breezy", "cold"),
         ]), mock.patch("poll_units.compute_tier", side_effect=tier_side_effect), mock.patch(
             "poll_units._active_set", return_value=set()
         ), mock.patch("poll_units.should_skip_zero_yield_unit", return_value=False):
             due, _ = cp._due_ats_units(state, now, limit=10, prefer_hot=True)
-        self.assertEqual(due, [("greenhouse", "warm")])
+        self.assertEqual(due, [("breezy", "warm")])
 
 
 class ScoutSlowLaneTests(unittest.TestCase):

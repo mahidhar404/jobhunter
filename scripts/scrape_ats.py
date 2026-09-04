@@ -2165,7 +2165,7 @@ def fetch_board_listings(
             json.dumps(outcomes_snap, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-    except OSError as exc:
+    except (OSError, TypeError) as exc:
         log(f"warn: could not write board outcomes sidecar: {exc}", err=True)
     if rate_limited_boards:
         # Soft-fail signal for discovery finalize/resume — do not treat a

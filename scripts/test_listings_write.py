@@ -25,6 +25,25 @@ class ListingsWriteTests(unittest.TestCase):
             lw.write_listing_text(path, "[]\n")
             self.assertEqual(path.read_text(encoding="utf-8"), "[]\n")
 
+    def test_accepts_encoding_kwarg_without_typeerror(self) -> None:
+        """ATS/feeds still pass encoding= after the Windows pwd-fix dropped it."""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "board_outcomes.json"
+            lw.write_listing_text(
+                path,
+                '{"greenhouse:acme": "unchanged"}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                path.read_text(encoding="utf-8"),
+                '{"greenhouse:acme": "unchanged"}\n',
+            )
+        # Unknown kwargs must not crash Windows callers either.
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "extra.json"
+            lw.write_listing_text(path, "{}\n", encoding="utf-8", newline="\n")
+            self.assertEqual(path.read_text(encoding="utf-8"), "{}\n")
+
     def test_root_run_chowns_to_jobhunter_owner(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "out.json"

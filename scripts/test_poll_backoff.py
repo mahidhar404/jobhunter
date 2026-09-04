@@ -37,11 +37,13 @@ class ExponentialIntervalTests(unittest.TestCase):
 
     def test_vip_ashby_zero_yield_sequence(self):
         base = pu.unit_backoff_base_s("WARM", "ashby")
-        self.assertEqual(base, 3600)
+        self.assertEqual(base, 20 * 60)
         i1 = pu.next_interval(base, "unchanged", "WARM", streak=1, platform="ashby")
         i2 = pu.next_interval(base, "unchanged", "WARM", streak=2, platform="ashby")
-        self.assertEqual(i1, 7200)
-        self.assertEqual(i2, 14400)
+        self.assertEqual(i1, 2400)
+        self.assertEqual(i2, 4800)
+        high = pu.next_interval(base, "unchanged", "WARM", streak=20, platform="ashby")
+        self.assertEqual(high, pu.VIP_BACKOFF_MAX_S)
 
     def test_hot_source_floor(self):
         self.assertEqual(pu.source_floor_interval_s("linkedin"), pu.FLOOR_TIER0_S)

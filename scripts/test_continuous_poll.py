@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -209,7 +211,7 @@ class DueSelectionTests(unittest.TestCase):
                 )
             seeded = cp.load_state(path)["units"]["greenhouse:acme"]
             self.assertEqual(seeded["tier"], "WARM")
-            self.assertEqual(seeded["interval_s"], 3600)
+            self.assertEqual(seeded["interval_s"], 20 * 60)
 
 
 class CatalogGatingTests(unittest.TestCase):
@@ -464,6 +466,7 @@ class PollOnceDryRunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_path = Path(td) / "state.json"
             with mock.patch.object(cp, "discovery_is_running", return_value=None), \
+                 mock.patch.object(cp, "discovery_blocks_poll", return_value=None), \
                  mock.patch.object(cp, "_ensure_units"), \
                  mock.patch.object(
                      cp, "_due_ats_units", return_value=([("ashby", "meter")], 0)
@@ -497,6 +500,7 @@ class PollOnceDryRunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_path = Path(td) / "state.json"
             with mock.patch.object(cp, "discovery_is_running", return_value=None), \
+                 mock.patch.object(cp, "discovery_blocks_poll", return_value=None), \
                  mock.patch.object(cp, "_ensure_units"), \
                  mock.patch.object(cp, "_due_ats_units", return_value=([], 0)), \
                  mock.patch.object(
@@ -671,6 +675,155 @@ class PerBoardAtsOutcomeTests(unittest.TestCase):
             self.assertTrue(ok)
             self.assertEqual(n, 0)
             self.assertIn("empty", msg)
+
+
+class ParallelFamilyTests(unittest.TestCase):
+    def test_poll_once_families_overlap(self):
+        """Built In fetch starts before a slow ATS batch finishes."""
+        starts: dict[str, float] = {}
+
+        def slow_ats(*_a, **_k):
+            starts["ats"] = time.monotonic()
+            time.sleep(0.25)
+            starts["ats_done"] = time.monotonic()
+            return {
+                "source_id": "ats_batch",
+                "ok": True,
+                "family": "ats",
+                "listing": None,
+                "board_outcomes": {},
+            }
+
+        def fast_src(sid, *_a, **_k):
+            starts[sid] = time.monotonic()
+            time.sleep(0.04)
+            return {
+                "source_id": sid,
+                "ok": True,
+                "dry_run": False,
+                "family": "builtin" if sid == "builtin" else "feeds",
+                "listing": None,
+            }
+
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "state.json"
+            with mock.patch.object(cp, "discovery_blocks_poll", return_value=None), \
+                 mock.patch.object(cp, "heal_stale_discovery_pause", return_value=False), \
+                 mock.patch.object(cp, "_ensure_units"), \
+                 mock.patch.object(
+                     cp, "select_family_work",
+                     side_effect=lambda fam, *a, **k: {
+                         "family": fam,
+                         "ats_tasks": [("greenhouse", "acme")] if fam == "ats" else [],
+                         "deferred": 0,
+                         "sources": ["builtin"] if fam == "builtin" else [],
+                     },
+                 ), \
+                 mock.patch.object(cp, "run_ats_batch", side_effect=slow_ats), \
+                 mock.patch.object(cp, "run_one_source", side_effect=fast_src), \
+                 mock.patch.object(cp, "poll_parallel_enabled", return_value=True), \
+                 mock.patch.object(cp, "prepare_skip_urls", return_value=None), \
+                 mock.patch.object(cp, "enabled_poll_sources", return_value=["greenhouse", "builtin"]):
+                results = cp.poll_once(
+                    dry_run=False, max_sources=1, state_path=state_path,
+                    force_enabled=True,
+                )
+        self.assertTrue(any(r.get("source_id") == "ats_batch" for r in results))
+        self.assertTrue(any(r.get("source_id") == "builtin" for r in results))
+        self.assertIn("ats", starts)
+        self.assertIn("builtin", starts)
+        self.assertLess(starts["builtin"], starts["ats_done"])
+
+    def test_discover_writing_pauses_merge_not_fetch(self):
+        merge_calls: list[str] = []
+
+        def fake_ats(*_a, **k):
+            self.assertFalse(k.get("merge"))
+            return {
+                "source_id": "ats_batch",
+                "ok": True,
+                "family": "ats",
+                "listing": "/tmp/ats.json",
+                "board_outcomes": {"greenhouse:acme": "changed"},
+            }
+
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "state.json"
+            with mock.patch.object(cp, "discovery_blocks_poll", return_value="pause_active"), \
+                 mock.patch.object(cp, "heal_stale_discovery_pause", return_value=False), \
+                 mock.patch.object(cp, "_ensure_units"), \
+                 mock.patch.object(
+                     cp, "select_family_work",
+                     return_value={
+                         "family": "ats",
+                         "ats_tasks": [("greenhouse", "acme")],
+                         "deferred": 0,
+                         "sources": [],
+                     },
+                 ), \
+                 mock.patch.object(cp, "run_ats_batch", side_effect=fake_ats), \
+                 mock.patch.object(cp, "run_one_source", return_value={"source_id": "x", "ok": True}), \
+                 mock.patch.object(cp, "merge_listing", side_effect=lambda p: merge_calls.append(str(p)) or (True, "ok", 1)), \
+                 mock.patch.object(cp, "prepare_skip_urls", return_value=None), \
+                 mock.patch.object(cp, "enabled_poll_sources", return_value=["greenhouse"]):
+                results = cp.poll_once(
+                    dry_run=True, max_sources=1, state_path=state_path,
+                    force_enabled=True,
+                )
+        self.assertTrue(results)
+        self.assertEqual(merge_calls, [])
+
+    def test_run_ats_batch_skips_merge_when_unchanged(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            state = cp.default_state()
+            now = datetime(2026, 9, 4, 12, 0, tzinfo=timezone.utc)
+            fake_proc = mock.Mock(returncode=0, stdout="", stderr="")
+            from datetime import date as date_cls
+
+            day = date_cls(2026, 9, 4)
+            target = td_path / f"{day.isoformat()}-ats-batch-poll.json"
+            target.write_text("[]", encoding="utf-8")
+            sidecar = target.with_name(target.stem + ".board_outcomes.json")
+            sidecar.write_text(
+                json.dumps({"greenhouse:alone": "unchanged"}), encoding="utf-8",
+            )
+            with mock.patch.object(cp, "build_scrape_cmd", return_value=["true"]), \
+                 mock.patch.object(cp.subprocess, "run", return_value=fake_proc), \
+                 mock.patch.object(cp, "merge_listing") as merge, \
+                 mock.patch.object(cp, "LISTINGS_POLL", td_path), \
+                 mock.patch.object(cp, "SLUG_BATCH_FILE", td_path / "slugs.json"), \
+                 mock.patch("poll_units.compute_tier", return_value="ACTIVE"), \
+                 mock.patch.object(cp, "date") as date_mod, \
+                 mock.patch("http_cache.promote_fingerprint", return_value=None):
+                date_mod.today.return_value = day
+                cp.run_ats_batch(
+                    state, [("greenhouse", "alone")], dry_run=False, now=now,
+                )
+            merge.assert_not_called()
+
+    def test_worker_bundle_starts_four_families_and_merge(self):
+        seen: list[str] = []
+        stop_holder: dict[str, threading.Event] = {}
+
+        def fake_loop(family, stop, **_k):
+            seen.append(family)
+            stop_holder["stop"] = stop
+            stop.wait(2)
+
+        def fake_writer(q, stop):
+            seen.append("merge")
+            stop.wait(2)
+
+        bundle = cp.PollWorkerBundle()
+        with mock.patch.object(cp, "family_loop", side_effect=fake_loop), \
+             mock.patch.object(cp, "merge_writer_loop", side_effect=fake_writer):
+            bundle.start(force_enabled=True)
+            time.sleep(0.15)
+            bundle.shutdown(timeout=2)
+        self.assertIn("merge", seen)
+        for fam in cp.SOURCE_FAMILIES:
+            self.assertIn(fam, seen)
 
 
 if __name__ == "__main__":
