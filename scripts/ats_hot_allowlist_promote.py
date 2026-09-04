@@ -6,13 +6,17 @@ Only appends missing (platform, slug) pairs found in listing URLs.
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from jobhunter.platform.lock import locked_file  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 LOGS = ROOT / "logs"
@@ -103,49 +107,44 @@ def promote_slugs(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
 
     added: list[tuple[str, str]] = []
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-    LOCK_FILE.touch(exist_ok=True)
     with _PROCESS_LOCK:
-        with open(LOCK_FILE, "r+") as lockfile:
-            fcntl.flock(lockfile, fcntl.LOCK_EX)
-            try:
-                data = _load_allowlist_unlocked()
-                slugs = _slug_lists(data)
-                existing_by_plat: dict[str, set[str]] = {
-                    ats: {_normalize_slug(s) for s in slugs.get(ats, []) if s}
-                    for ats in sa.SLUG_PATTERNS
-                }
-                for ats, slug in pairs:
-                    platform = (ats or "").strip().lower()
-                    normalized = _normalize_slug(slug)
-                    if (
-                        not platform
-                        or not normalized
-                        or platform not in sa.SLUG_PATTERNS
-                    ):
-                        continue
-                    if normalized in existing_by_plat.get(platform, set()):
-                        continue
+        with locked_file(LOCK_FILE, exclusive=True):
+            data = _load_allowlist_unlocked()
+            slugs = _slug_lists(data)
+            existing_by_plat: dict[str, set[str]] = {
+                ats: {_normalize_slug(s) for s in slugs.get(ats, []) if s}
+                for ats in sa.SLUG_PATTERNS
+            }
+            for ats, slug in pairs:
+                platform = (ats or "").strip().lower()
+                normalized = _normalize_slug(slug)
+                if (
+                    not platform
+                    or not normalized
+                    or platform not in sa.SLUG_PATTERNS
+                ):
+                    continue
+                if normalized in existing_by_plat.get(platform, set()):
+                    continue
 
-                    if not data:
-                        data = {
-                            "created_at": _now_iso(),
-                            "note": _DEFAULT_NOTE,
-                        }
-                        slugs = _slug_lists(data)
-                    elif "created_at" not in data:
-                        data["created_at"] = _now_iso()
-                    data.setdefault("note", _DEFAULT_NOTE)
+                if not data:
+                    data = {
+                        "created_at": _now_iso(),
+                        "note": _DEFAULT_NOTE,
+                    }
+                    slugs = _slug_lists(data)
+                elif "created_at" not in data:
+                    data["created_at"] = _now_iso()
+                data.setdefault("note", _DEFAULT_NOTE)
 
-                    slugs.setdefault(platform, []).append(normalized)
-                    existing_by_plat.setdefault(platform, set()).add(normalized)
-                    added.append((platform, normalized))
+                slugs.setdefault(platform, []).append(normalized)
+                existing_by_plat.setdefault(platform, set()).add(normalized)
+                added.append((platform, normalized))
 
-                if added:
-                    data["updated_at"] = _now_iso()
-                    _write_allowlist_atomic(data)
-                return added
-            finally:
-                fcntl.flock(lockfile, fcntl.LOCK_UN)
+            if added:
+                data["updated_at"] = _now_iso()
+                _write_allowlist_atomic(data)
+            return added
 
 
 def promote_slug(ats: str, slug: str) -> bool:
@@ -160,35 +159,30 @@ def promote_slug(ats: str, slug: str) -> bool:
         return False
 
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-    LOCK_FILE.touch(exist_ok=True)
     with _PROCESS_LOCK:
-        with open(LOCK_FILE, "r+") as lockfile:
-            fcntl.flock(lockfile, fcntl.LOCK_EX)
-            try:
-                data = _load_allowlist_unlocked()
-                slugs = _slug_lists(data)
-                existing = {
-                    _normalize_slug(s) for s in slugs.get(platform, []) if s
+        with locked_file(LOCK_FILE, exclusive=True):
+            data = _load_allowlist_unlocked()
+            slugs = _slug_lists(data)
+            existing = {
+                _normalize_slug(s) for s in slugs.get(platform, []) if s
+            }
+            if normalized in existing:
+                return False
+
+            if not data:
+                data = {
+                    "created_at": _now_iso(),
+                    "note": _DEFAULT_NOTE,
                 }
-                if normalized in existing:
-                    return False
+                slugs = _slug_lists(data)
+            elif "created_at" not in data:
+                data["created_at"] = _now_iso()
+            data.setdefault("note", _DEFAULT_NOTE)
 
-                if not data:
-                    data = {
-                        "created_at": _now_iso(),
-                        "note": _DEFAULT_NOTE,
-                    }
-                    slugs = _slug_lists(data)
-                elif "created_at" not in data:
-                    data["created_at"] = _now_iso()
-                data.setdefault("note", _DEFAULT_NOTE)
-
-                slugs.setdefault(platform, []).append(normalized)
-                data["updated_at"] = _now_iso()
-                _write_allowlist_atomic(data)
-                return True
-            finally:
-                fcntl.flock(lockfile, fcntl.LOCK_UN)
+            slugs.setdefault(platform, []).append(normalized)
+            data["updated_at"] = _now_iso()
+            _write_allowlist_atomic(data)
+            return True
 
 
 def promote_from_listing(item: dict) -> list[tuple[str, str]]:

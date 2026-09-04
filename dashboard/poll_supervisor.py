@@ -66,6 +66,27 @@ def _systemd_jobhunter_poll_pid() -> int | None:
     return None
 
 
+def _supervisor_poll_heartbeat() -> tuple[int | None, bool]:
+    """Return ``(pid, alive)`` from the supervisor poll role heartbeat.
+
+    Native Windows prod: supervisor writes ``logs/roles/poll.json``. The old
+    bash pid-file is often missing, so dashboard status must not depend on it.
+    """
+    try:
+        from jobhunter import roles
+    except ImportError:
+        return None, False
+    data = roles.read_role("poll")
+    if not data:
+        return None, False
+    try:
+        pid = int(data.get("pid") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    alive = roles.is_alive("poll")
+    return (pid if pid > 0 else None), bool(alive)
+
+
 def _find_orphan_continuous_poll_pid() -> int | None:
     """Locate a live continuous_poll.py when the supervised pid file is missing.
 
@@ -90,6 +111,10 @@ def _cleanup_continuous_poll_stale_files() -> None:
         return
     # Recover if poller survived a dashboard restart without rewriting the pid file.
     orphan = _find_orphan_continuous_poll_pid()
+    if orphan is None and _supervisor_owns_poll():
+        hb_pid, hb_alive = _supervisor_poll_heartbeat()
+        if hb_alive and hb_pid:
+            orphan = hb_pid
     if orphan is not None:
         try:
             CONTINUOUS_POLL_PID_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -206,13 +231,23 @@ def continuous_poll_status(*, schedule_heal: bool = True) -> dict:
     _cleanup_continuous_poll_stale_files()
     systemd_pid = _systemd_jobhunter_poll_pid()
     pid = _read_continuous_poll_pid()
-    running = (pid is not None and _pid_is_alive(pid)) or systemd_pid is not None
+    hb_pid, hb_alive = (None, False)
+    if _supervisor_owns_poll():
+        hb_pid, hb_alive = _supervisor_poll_heartbeat()
+    file_alive = pid is not None and _pid_is_alive(pid)
+    running = hb_alive or file_alive or systemd_pid is not None
     pause = _read_continuous_poll_discovery_pause()
     discovery_running = _discovery_running_blocks_poll()
     orch = _poll_orchestrator.read_orchestrator(CONTINUOUS_POLL_ORCHESTRATOR_FILE)
     fields = _poll_orchestrator.status_fields(orch)
     catchup = bool(fields.get("catchup")) or (_catchup_active and discovery_running)
-    live_pid = systemd_pid or (pid if (pid is not None and _pid_is_alive(pid)) else None)
+    live_pid = None
+    if hb_alive and hb_pid:
+        live_pid = hb_pid
+    elif systemd_pid is not None:
+        live_pid = systemd_pid
+    elif file_alive:
+        live_pid = pid
     health = _continuous_poll_health_snapshot()
     return {
         "running": running or catchup,
@@ -1224,8 +1259,10 @@ def _stop_continuous_poll_supervised() -> tuple[dict, int]:
         if pid is None or not _pid_is_alive(pid):
             _cleanup_continuous_poll_stale_files()
             return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
+        from jobhunter.platform.spawn import terminate_process_group
+
         try:
-            os.killpg(os.getpgid(pid), signal.SIGTERM)
+            terminate_process_group(pid, force=False)
         except ProcessLookupError:
             _cleanup_continuous_poll_stale_files()
             return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
@@ -1235,26 +1272,28 @@ def _stop_continuous_poll_supervised() -> tuple[dict, int]:
             except ProcessLookupError:
                 _cleanup_continuous_poll_stale_files()
                 return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
+            except (OSError, AttributeError):
+                pass
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
             if not _pid_is_alive(pid):
                 try:
                     os.waitpid(pid, os.WNOHANG)
-                except (ChildProcessError, OSError):
+                except (ChildProcessError, OSError, AttributeError):
                     pass
                 _cleanup_continuous_poll_stale_files()
                 return {"ok": True, **continuous_poll_status(schedule_heal=False)}, 200
             time.sleep(0.1)
         try:
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
-        except (ProcessLookupError, OSError):
+            terminate_process_group(pid, force=True)
+        except (ProcessLookupError, OSError, AttributeError):
             try:
                 os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, OSError, AttributeError):
                 pass
         try:
             os.waitpid(pid, os.WNOHANG)
-        except (ChildProcessError, OSError):
+        except (ChildProcessError, OSError, AttributeError):
             pass
         _cleanup_continuous_poll_stale_files()
         return {"ok": True, "forced": True, **continuous_poll_status(schedule_heal=False)}, 200

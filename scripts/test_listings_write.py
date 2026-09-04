@@ -15,6 +15,10 @@ import listings_write as lw  # noqa: E402
 
 
 class ListingsWriteTests(unittest.TestCase):
+    def test_module_has_no_top_level_pwd(self) -> None:
+        src = Path(lw.__file__).read_text(encoding="utf-8")
+        self.assertNotRegex(src, r"(?m)^import pwd\s*$")
+
     def test_writes_utf8_file(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "listings" / "2026-09-03-qualified-x.json"
@@ -24,13 +28,28 @@ class ListingsWriteTests(unittest.TestCase):
     def test_root_run_chowns_to_jobhunter_owner(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "out.json"
-            with mock.patch.object(lw.os, "getuid", return_value=0), mock.patch.object(
-                lw.os, "chown"
-            ) as chown, mock.patch.object(
-                lw.pwd, "getpwnam", return_value=mock.Mock(pw_uid=1000, pw_gid=1000)
+            fake_pwd = mock.Mock()
+            fake_pwd.getpwnam.return_value = mock.Mock(pw_uid=1000, pw_gid=1000)
+            with mock.patch.object(lw.os, "name", "posix"), mock.patch.object(
+                lw.os, "getuid", return_value=0
+            ), mock.patch.object(lw.os, "chown") as chown, mock.patch.dict(
+                sys.modules, {"pwd": fake_pwd}
             ), mock.patch.dict(os.environ, {"JOBHUNTER_OWNER": "yoges"}, clear=False):
                 lw.write_listing_text(path, "{}")
             chown.assert_called_once_with(path, 1000, 1000)
+
+    def test_windows_skips_chown(self) -> None:
+        with mock.patch("listings_write.os") as mos:
+            mos.name = "nt"
+            self.assertIsNone(lw._owner_ids_for_elevated_run())
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "out.json"
+            with mock.patch.object(lw, "_owner_ids_for_elevated_run", return_value=None), mock.patch.object(
+                lw.os, "chown", create=True
+            ) as chown:
+                lw.write_listing_text(path, "{}")
+            chown.assert_not_called()
+            self.assertEqual(path.read_text(encoding="utf-8"), "{}")
 
 
 if __name__ == "__main__":

@@ -806,37 +806,16 @@ def _kill_process_tree(proc: subprocess.Popen | None, *, wait_s: float = 8.0) ->
     """SIGTERM (then SIGKILL) a tracked child — prefer its process group.
 
     Discovery/fill/agent children are started with start_new_session=True so
-    killpg only hits that tree (Chrome-for-Testing, JobSpy, etc.), never the
-    user's unrelated browser.
+    POSIX killpg only hits that tree (Chrome-for-Testing, JobSpy, etc.), never
+    the user's unrelated browser. Windows has no ``os.killpg`` (AttributeError,
+    not OSError) — the platform helper uses ``taskkill /T``.
 
     Prefer a longer SIGTERM wait so Chrome-for-Testing can exit cleanly;
     SIGKILL of CfT triggers macOS "quit unexpectedly".
     """
-    if proc is None or proc.poll() is not None:
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError, OSError):
-        try:
-            proc.terminate()
-        except Exception:
-            pass
-    try:
-        proc.wait(timeout=max(1.0, float(wait_s)))
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
-        try:
-            proc.kill()
-        except Exception:
-            pass
-    try:
-        proc.wait(timeout=3)
-    except Exception:
-        pass
+    from jobhunter.platform.spawn import kill_process_tree
+
+    kill_process_tree(proc, wait_s=wait_s)
 
 
 # Back-compat alias used by discovery abort paths.
@@ -846,14 +825,17 @@ _kill_discovery_process_tree = _kill_process_tree
 def _pid_is_alive(pid: int) -> bool:
     """True if *pid* is a live (non-zombie) process.
 
-    ``os.kill(pid, 0)`` succeeds for zombies; treat ``Z`` state as dead so
-    supervised stop/status (continuous poll, etc.) clear after SIGTERM/KILL
-    when the parent has not reaped yet.
+    Uses the platform adapter (Windows OpenProcess; POSIX ``os.kill``). On
+    POSIX, ``os.kill(pid, 0)`` succeeds for zombies; treat ``Z`` state as
+    dead so supervised stop/status clear after SIGTERM/KILL when the parent
+    has not reaped yet.
     """
-    try:
-        os.kill(pid, 0)
-    except (ProcessLookupError, PermissionError, OSError):
+    from jobhunter.platform.process import pid_alive
+
+    if not pid_alive(int(pid or 0)):
         return False
+    if os.name == "nt":
+        return True
     try:
         state = subprocess.check_output(
             ["ps", "-p", str(pid), "-o", "state="],
@@ -1019,8 +1001,10 @@ def _launcher_is_alive() -> bool:
             if not raw:
                 continue
             pid = int(raw)
-            os.kill(pid, 0)
-            return True
+            from jobhunter.platform.process import pid_alive
+
+            if pid_alive(pid):
+                return True
         except (OSError, ValueError):
             continue
     return False
@@ -1032,7 +1016,14 @@ def _write_restart_flag() -> None:
 
 
 def _spawn_relaunch_fallback() -> None:
-    """When no launcher is waiting, spawn launch_dashboard.sh --restart."""
+    """When no launcher is waiting, spawn launch_dashboard.sh --restart.
+
+    Mac OmniDex debug only. Native Windows web is a supervisor child — never
+    ``/bin/bash`` (missing on Windows).
+    """
+    if os.name == "nt":
+        print("warn: Mac launcher fallback skipped on Windows (supervisor owns web)")
+        return
     if not LAUNCH_DASHBOARD_SH.is_file():
         print(f"warn: missing launcher script: {LAUNCH_DASHBOARD_SH}")
         return

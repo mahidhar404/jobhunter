@@ -42,6 +42,7 @@ def _isolated_poll_paths():
         mock.patch.object(srv, "CONTINUOUS_POLL_DISCOVERY_PAUSE_FILE", pause_file),
         mock.patch.object(srv, "CONTINUOUS_POLL_ORCHESTRATOR_FILE", orch_file),
         mock.patch.object(srv, "_find_orphan_continuous_poll_pid", return_value=None),
+        mock.patch.object(srv, "_supervisor_poll_heartbeat", return_value=(None, False)),
         mock.patch.object(srv, "_schedule_stale_catchup_heal_if_needed"),
         mock.patch.object(srv, "_heal_stale_catchup_if_needed", return_value=None),
     ]
@@ -178,13 +179,13 @@ def test_start_and_stop_supervised_loop() -> None:
         except OSError:
             return False
 
-    def fake_killpg(pgid: int, sig: int) -> None:
-        if sig in (signal.SIGTERM, signal.SIGKILL):
-            alive["v"] = False
-            pid_file.unlink(missing_ok=True)
+    def fake_terminate(pid: int, *, force: bool = False) -> bool:
+        alive["v"] = False
+        pid_file.unlink(missing_ok=True)
+        return True
 
     with td, ExitStack() as _ps:
-        _enter_poll_patches(_ps, patches, mock.patch.object(srv, "_pid_is_alive", side_effect=fake_is_alive), mock.patch.object(srv.os, "getpgid", return_value=424242), mock.patch.object(srv.os, "killpg", side_effect=fake_killpg))
+        _enter_poll_patches(_ps, patches, mock.patch.object(srv, "_pid_is_alive", side_effect=fake_is_alive), mock.patch("jobhunter.platform.spawn.terminate_process_group", side_effect=fake_terminate))
         pid_file.write_text("424242", encoding="utf-8")
         body, code = srv._start_continuous_poll_supervised()
         assert code == 409
@@ -219,13 +220,13 @@ def test_discover_pauses_poll_and_blocks_start() -> None:
         except OSError:
             return False
 
-    def fake_killpg(pgid: int, sig: int) -> None:
-        if sig in (signal.SIGTERM, signal.SIGKILL):
-            alive["v"] = False
-            pid_file.unlink(missing_ok=True)
+    def fake_terminate(pid: int, *, force: bool = False) -> bool:
+        alive["v"] = False
+        pid_file.unlink(missing_ok=True)
+        return True
 
     with td, ExitStack() as _ps:
-        _enter_poll_patches(_ps, patches, mock.patch.object(srv, "_pid_is_alive", side_effect=fake_is_alive), mock.patch.object(srv.os, "getpgid", return_value=424242), mock.patch.object(srv.os, "killpg", side_effect=fake_killpg))
+        _enter_poll_patches(_ps, patches, mock.patch.object(srv, "_pid_is_alive", side_effect=fake_is_alive), mock.patch("jobhunter.platform.spawn.terminate_process_group", side_effect=fake_terminate))
         pid_file.write_text("424242", encoding="utf-8")
         assert srv.continuous_poll_status()["running"] is True
 
@@ -602,13 +603,13 @@ def test_discover_pause_idempotent_keeps_restore_true() -> None:
         except OSError:
             return False
 
-    def fake_killpg(pgid: int, sig: int) -> None:
-        if sig in (signal.SIGTERM, signal.SIGKILL):
-            alive["v"] = False
-            pid_file.unlink(missing_ok=True)
+    def fake_terminate(pid: int, *, force: bool = False) -> bool:
+        alive["v"] = False
+        pid_file.unlink(missing_ok=True)
+        return True
 
     with td, ExitStack() as _ps:
-        _enter_poll_patches(_ps, patches, mock.patch.object(srv, "_pid_is_alive", side_effect=fake_is_alive), mock.patch.object(srv.os, "getpgid", return_value=777001), mock.patch.object(srv.os, "killpg", side_effect=fake_killpg))
+        _enter_poll_patches(_ps, patches, mock.patch.object(srv, "_pid_is_alive", side_effect=fake_is_alive), mock.patch("jobhunter.platform.spawn.terminate_process_group", side_effect=fake_terminate))
         pid_file.write_text("777001", encoding="utf-8")
         first = srv._pause_continuous_poll_for_discovery()
         assert first["restore"] is True
@@ -665,7 +666,7 @@ def test_supervisor_owns_poll_does_not_bash_start_or_sigterm() -> None:
                 return real_popen(args, *a, **kw)
 
             with mock.patch.object(srv.subprocess, "Popen", side_effect=guarded_popen):
-                with mock.patch.object(srv.os, "killpg") as killpg:
+                with mock.patch("jobhunter.platform.spawn.terminate_process_group") as term:
                     with mock.patch.object(srv.os, "kill") as kill:
                         body, code = srv._start_continuous_poll_supervised()
                         assert code == 409, body
@@ -676,7 +677,7 @@ def test_supervisor_owns_poll_does_not_bash_start_or_sigterm() -> None:
                         assert stop_code == 200
                         assert stop_body.get("skipped_supervisor") is True
                         assert stop_body.get("yield_only") is True
-                        killpg.assert_not_called()
+                        term.assert_not_called()
                         kill.assert_not_called()
                         assert pid_file.is_file()
                         assert pid_file.read_text(encoding="utf-8").strip() == "424242"
@@ -684,7 +685,7 @@ def test_supervisor_owns_poll_does_not_bash_start_or_sigterm() -> None:
                         pause = srv._pause_continuous_poll_for_discovery()
                         assert pause["active"] is True
                         assert pause["restore"] is True
-                        killpg.assert_not_called()
+                        term.assert_not_called()
                         status = srv.continuous_poll_status(schedule_heal=False)
                         assert status["running"] is True
                         assert status["paused_for_discovery"] is True
@@ -730,6 +731,29 @@ def test_supervisor_owns_poll_restore_does_not_bash_start() -> None:
             os.environ["JOBHUNTER_SUPERVISOR"] = prev
 
 
+def test_continuous_poll_status_uses_supervisor_heartbeat_when_pid_file_missing() -> None:
+    """Native Windows: bash pid-file is absent; heartbeat pid must show running."""
+    td, pid_file, _script, patches, _pause = _isolated_poll_paths()
+    prev = os.environ.get("JOBHUNTER_SUPERVISOR")
+    os.environ["JOBHUNTER_SUPERVISOR"] = "1"
+    try:
+        with td, ExitStack() as _ps:
+            _enter_poll_patches(
+                _ps,
+                patches,
+                mock.patch.object(srv, "_supervisor_poll_heartbeat", return_value=(16912, True)),
+                mock.patch.object(srv, "_pid_is_alive", side_effect=lambda p: int(p) == 16912),
+            )
+            status = srv.continuous_poll_status(schedule_heal=False)
+            _assert_poll_status(status, running=True, pid=16912)
+            assert pid_file.read_text(encoding="utf-8").strip() == "16912"
+    finally:
+        if prev is None:
+            os.environ.pop("JOBHUNTER_SUPERVISOR", None)
+        else:
+            os.environ["JOBHUNTER_SUPERVISOR"] = prev
+
+
 if __name__ == "__main__":
     test_continuous_poll_status_stopped_when_no_pid()
     test_continuous_poll_status_running_when_pid_alive()
@@ -747,6 +771,7 @@ if __name__ == "__main__":
     test_discover_pause_idempotent_keeps_restore_true()
     test_supervisor_owns_poll_does_not_bash_start_or_sigterm()
     test_supervisor_owns_poll_restore_does_not_bash_start()
+    test_continuous_poll_status_uses_supervisor_heartbeat_when_pid_file_missing()
     test_restore_when_not_paused_is_noop()
     test_restore_defers_when_discovery_still_running()
     test_continuous_poll_activity_from_metrics_and_state()

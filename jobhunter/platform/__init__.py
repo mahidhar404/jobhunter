@@ -26,7 +26,12 @@ from jobhunter.platform.process import (
     pids_matching,
     port_in_use,
 )
-from jobhunter.platform.spawn import run_cmd, terminate_pid
+from jobhunter.platform.spawn import (
+    kill_process_tree,
+    run_cmd,
+    terminate_pid,
+    terminate_process_group,
+)
 
 __all__ = [
     "LOCK_EX",
@@ -38,6 +43,7 @@ __all__ = [
     "data_dir",
     "flock",
     "jobs_db_path",
+    "kill_process_tree",
     "locked_file",
     "logs_dir",
     "pid_alive",
@@ -47,6 +53,7 @@ __all__ = [
     "repo_root",
     "run_cmd",
     "terminate_pid",
+    "terminate_process_group",
     "try_flock",
     "venv_dir",
 ]

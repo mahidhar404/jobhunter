@@ -136,6 +136,30 @@ class ProcessAdapterTests(unittest.TestCase):
             proc.wait(timeout=3)
 
 
+class SpawnAdapterTests(unittest.TestCase):
+    def test_kill_process_tree_swallows_missing_killpg(self) -> None:
+        from jobhunter.platform import spawn as spawn_mod
+
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        proc.pid = 4242
+        proc.wait.return_value = None
+        with mock.patch.object(spawn_mod.os, "name", "posix"), mock.patch.object(
+            spawn_mod.os, "killpg", side_effect=AttributeError("killpg")
+        ):
+            spawn_mod.kill_process_tree(proc, wait_s=1.0)
+        proc.terminate.assert_called()
+
+    def test_terminate_process_group_windows_uses_taskkill_helper(self) -> None:
+        from jobhunter.platform import spawn as spawn_mod
+
+        with mock.patch.object(spawn_mod.os, "name", "nt"), mock.patch.object(
+            spawn_mod, "terminate_pid", return_value=True
+        ) as term:
+            self.assertTrue(spawn_mod.terminate_process_group(99))
+        term.assert_called_once()
+
+
 class QueueTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -506,6 +530,10 @@ class ServerImportHygieneTests(unittest.TestCase):
             "scripts/blocked_urls.py",
             "scripts/partyrock_tabs.py",
             "scripts/jobs_lock.py",
+            "scripts/listings_write.py",
+            "scripts/tracker.py",
+            "scripts/ats_board_activity.py",
+            "scripts/ats_hot_allowlist_promote.py",
             "scripts/fastfill/field_map.py",
             "dashboard/run_guard.py",
             "dashboard/http_health.py",
@@ -516,7 +544,21 @@ class ServerImportHygieneTests(unittest.TestCase):
             src = (ROOT / rel).read_text(encoding="utf-8")
             header = src.split("def ", 1)[0]
             self.assertNotRegex(src, r"(?m)^import fcntl\s*$", msg=rel)
+            self.assertNotRegex(src, r"(?m)^import pwd\s*$", msg=rel)
             self.assertNotIn("import fcntl", header, msg=rel)
+            self.assertNotIn("import pwd", header, msg=rel)
+
+    def test_poll_discover_path_imports_without_posix_only_modules(self) -> None:
+        """Native Windows: scrape_ats → listings_write must import; tracker too."""
+        import listings_write  # noqa: F401
+        import scrape_ats  # noqa: F401
+        import ats_board_activity  # noqa: F401
+        import ats_hot_allowlist_promote  # noqa: F401
+        import tracker  # noqa: F401
+        from poll_units import load_hot_slugs
+
+        slugs = load_hot_slugs()
+        self.assertIsInstance(slugs, list)
 
     def test_gitignore_ignores_appledouble(self) -> None:
         src = (ROOT / ".gitignore").read_text(encoding="utf-8")

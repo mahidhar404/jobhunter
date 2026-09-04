@@ -57,7 +57,6 @@ Usage:
     Offer), same as any manually-kept job tracker.
 """
 import argparse
-import fcntl
 import json
 import random
 import shutil
@@ -65,6 +64,11 @@ import sys
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from jobhunter.platform.lock import locked_file  # noqa: E402
 
 from openpyxl import Workbook, load_workbook
 
@@ -102,13 +106,8 @@ COLUMNS = ["Company", "Role", "Status", "Job Posting Date", "Date Applied",
 def locked_tracker_for_write():
     """Exclusive lock spanning a full load-workbook/mutate/save-workbook
     round trip. Blocks until any other reader or writer is done."""
-    TRACKER_LOCK_FILE.touch(exist_ok=True)
-    with open(TRACKER_LOCK_FILE, "r+") as lockfile:
-        fcntl.flock(lockfile, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lockfile, fcntl.LOCK_UN)
+    with locked_file(TRACKER_LOCK_FILE, exclusive=True):
+        yield
 
 
 @contextmanager
@@ -118,13 +117,8 @@ def locked_tracker_for_read():
     a reader can never observe a half-written .xlsx (openpyxl's save()
     isn't atomic - it streams a new zip archive directly to the target
     path, not via a temp-file-then-rename)."""
-    TRACKER_LOCK_FILE.touch(exist_ok=True)
-    with open(TRACKER_LOCK_FILE, "r+") as lockfile:
-        fcntl.flock(lockfile, fcntl.LOCK_SH)
-        try:
-            yield
-        finally:
-            fcntl.flock(lockfile, fcntl.LOCK_UN)
+    with locked_file(TRACKER_LOCK_FILE, exclusive=False):
+        yield
 
 
 def ensure_workbook():

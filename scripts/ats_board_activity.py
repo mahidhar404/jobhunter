@@ -6,12 +6,17 @@ in ``logs/ats_board_activity.json`` (flock-protected writes).
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
+import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from jobhunter.platform.lock import locked_file  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 LOGS = ROOT / "logs"
@@ -95,38 +100,33 @@ def record_fetch(platform: str, slug: str, relevant_count: int) -> dict:
     count = max(0, int(relevant_count or 0))
 
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-    LOCK_FILE.touch(exist_ok=True)
     with _PROCESS_LOCK:
-        with open(LOCK_FILE, "r+") as lockfile:
-            fcntl.flock(lockfile, fcntl.LOCK_EX)
-            try:
-                data = _load_unlocked()
-                plat_bucket = data.setdefault(plat, {})
-                prev = plat_bucket.get(slug_n)
-                if not isinstance(prev, dict):
-                    prev = _empty_record()
+        with locked_file(LOCK_FILE, exclusive=True):
+            data = _load_unlocked()
+            plat_bucket = data.setdefault(plat, {})
+            prev = plat_bucket.get(slug_n)
+            if not isinstance(prev, dict):
+                prev = _empty_record()
 
-                streak = int(prev.get("consecutive_zero_hits") or 0)
-                if count == 0:
-                    streak += 1
-                    ghost_at = now
-                else:
-                    streak = 0
-                    ghost_at = prev.get("last_ghost_at")
+            streak = int(prev.get("consecutive_zero_hits") or 0)
+            if count == 0:
+                streak += 1
+                ghost_at = now
+            else:
+                streak = 0
+                ghost_at = prev.get("last_ghost_at")
 
-                rec = {
-                    "last_fetch_at": now,
-                    "last_relevant_count": count,
-                    "last_ghost_at": ghost_at,
-                    "consecutive_zero_hits": streak,
-                    "listings_fingerprint": prev.get("listings_fingerprint"),
-                    "listings_fingerprint_at": prev.get("listings_fingerprint_at"),
-                }
-                plat_bucket[slug_n] = rec
-                _write_atomic(data)
-                return dict(rec)
-            finally:
-                fcntl.flock(lockfile, fcntl.LOCK_UN)
+            rec = {
+                "last_fetch_at": now,
+                "last_relevant_count": count,
+                "last_ghost_at": ghost_at,
+                "consecutive_zero_hits": streak,
+                "listings_fingerprint": prev.get("listings_fingerprint"),
+                "listings_fingerprint_at": prev.get("listings_fingerprint_at"),
+            }
+            plat_bucket[slug_n] = rec
+            _write_atomic(data)
+            return dict(rec)
 
     return _empty_record()
 
@@ -140,24 +140,19 @@ def record_listings_fingerprint(platform: str, slug: str, fingerprint: str) -> d
 
     now = _now_iso()
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-    LOCK_FILE.touch(exist_ok=True)
     with _PROCESS_LOCK:
-        with open(LOCK_FILE, "r+") as lockfile:
-            fcntl.flock(lockfile, fcntl.LOCK_EX)
-            try:
-                data = _load_unlocked()
-                plat_bucket = data.setdefault(plat, {})
-                prev = plat_bucket.get(slug_n)
-                if not isinstance(prev, dict):
-                    prev = _empty_record()
-                rec = dict(prev)
-                rec["listings_fingerprint"] = fp
-                rec["listings_fingerprint_at"] = now
-                plat_bucket[slug_n] = rec
-                _write_atomic(data)
-                return dict(rec)
-            finally:
-                fcntl.flock(lockfile, fcntl.LOCK_UN)
+        with locked_file(LOCK_FILE, exclusive=True):
+            data = _load_unlocked()
+            plat_bucket = data.setdefault(plat, {})
+            prev = plat_bucket.get(slug_n)
+            if not isinstance(prev, dict):
+                prev = _empty_record()
+            rec = dict(prev)
+            rec["listings_fingerprint"] = fp
+            rec["listings_fingerprint_at"] = now
+            plat_bucket[slug_n] = rec
+            _write_atomic(data)
+            return dict(rec)
     return _empty_record()
 
 

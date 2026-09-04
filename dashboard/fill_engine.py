@@ -265,7 +265,7 @@ def _graceful_stop_fill_session(
     if proc is not None and proc.poll() is None:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError):
+        except (ProcessLookupError, PermissionError, OSError, AttributeError):
             try:
                 proc.terminate()
             except Exception:
@@ -283,7 +283,7 @@ def _graceful_stop_fill_session(
     if proc is not None and proc.poll() is None:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
+        except (ProcessLookupError, PermissionError, OSError, AttributeError):
             try:
                 proc.kill()
             except Exception:
