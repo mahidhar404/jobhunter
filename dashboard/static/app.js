@@ -1833,9 +1833,27 @@ function filtersToggleTitle(active, visible) {
   return `${filterPart} · ${jobPart}`;
 }
 
+/** Match total for `FILTERS · N · M` — never the loaded ~80-row page.
+ *  Prefer /api/jobs `total` (current queue query) or store-wide `counts[queue]`.
+ *  When the full queue is in memory, client-side visibleJobs() is exact. */
+function listFilterMatchTotal(loadedVisible) {
+  const loaded = loadedVisible == null
+    ? (typeof visibleJobs === "function" ? visibleJobs().length : 0)
+    : loadedVisible;
+  if (!_queueHasMore && _jobsPagesComplete) return loaded;
+  if (typeof jobsListTotal === "number" && Number.isFinite(jobsListTotal)) {
+    return jobsListTotal;
+  }
+  const bucket = (typeof queue === "string" && queue && queue !== "all") ? queue : "";
+  if (bucket && jobsListCounts && typeof jobsListCounts[bucket] === "number") {
+    return jobsListCounts[bucket];
+  }
+  return loaded;
+}
+
 function updateFiltersChrome(visibleCount) {
   const n = activeFilterCount();
-  const vis = visibleCount == null ? visibleJobs().length : visibleCount;
+  const vis = listFilterMatchTotal(visibleCount);
   const label = document.getElementById("filters-toggle-label");
   const toggle = document.getElementById("filters-toggle");
   const popClear = document.getElementById("filters-popover-clear");
@@ -7814,6 +7832,7 @@ function invalidateJobsListCache() {
   lastJobsJSON = null;
   lastJobsRevision = null;
   lastJobsEtag = null;
+  jobsListTotal = null;
   _jobsPagesComplete = false;
   _queueHasMore = false;
   _queueFetchInFlight = false;
@@ -9703,6 +9722,8 @@ let lastJobsRevision = null;
 let _jobsPagesComplete = true;
 /** Full-store sidebar counts from /api/jobs ``counts`` — not page length. */
 let jobsListCounts = null;
+/** Current-queue match total from /api/jobs ``total`` — not the loaded page. */
+let jobsListTotal = null;
 let _queueHasMore = false;
 let _queueFetchInFlight = false;
 let _jobsFillGen = 0;
@@ -10289,8 +10310,12 @@ function jobsListUrl({ limit = JOBS_PAGE_SIZE, offset = 0, sinceRev = null, queu
 
 function applyJobsListCounts(data) {
   const counts = data && data.counts;
-  if (!counts || typeof counts !== "object") return;
-  jobsListCounts = counts;
+  if (counts && typeof counts === "object") {
+    jobsListCounts = counts;
+  }
+  if (data && typeof data.total === "number" && Number.isFinite(data.total)) {
+    jobsListTotal = data.total;
+  }
 }
 
 function applyJobsPage(incoming, { reset } = {}) {

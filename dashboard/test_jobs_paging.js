@@ -22,6 +22,8 @@ assert.ok(pageSize >= 50 && pageSize <= 100, `page size ${pageSize} not 50-100`)
 assert.ok(src.includes('q.set("queue"') || src.includes("q.set('queue'"));
 assert.ok(!src.includes("function fetchRemainingJobPages"));
 assert.ok(src.includes("jobsListCounts"));
+assert.ok(src.includes("jobsListTotal"));
+assert.ok(src.includes("listFilterMatchTotal"));
 assert.ok(src.includes("fetchMoreQueueJobs") || src.includes("maybeFetchMoreQueue"));
 
 const ctx = vm.createContext({
@@ -59,6 +61,42 @@ ctx.jobsListCounts = null;
 assert.strictEqual(ctx.countBucket("applied", false), 0);
 ctx.jobs.push({ id: "a1", status: "applied" });
 assert.strictEqual(ctx.countBucket("applied", false), 1);
+
+const matchCtx = vm.createContext({
+  queue: "open",
+  _queueHasMore: true,
+  _jobsPagesComplete: false,
+  jobsListTotal: 450,
+  jobsListCounts: { open: 450, applied: 32 },
+  visibleJobs: () => Array.from({ length: 80 }, (_, i) => ({ id: `p${i}` })),
+});
+vm.runInContext(extractFunction("filtersToggleLabel"), matchCtx);
+vm.runInContext(extractFunction("listFilterMatchTotal"), matchCtx);
+assert.strictEqual(matchCtx.listFilterMatchTotal(80), 450, "paged Open must use API total, not page size");
+assert.strictEqual(
+  matchCtx.filtersToggleLabel(1, matchCtx.listFilterMatchTotal(80)),
+  "Filters · 1 · 450",
+);
+matchCtx._queueHasMore = false;
+matchCtx._jobsPagesComplete = true;
+assert.strictEqual(matchCtx.listFilterMatchTotal(12), 12, "fully loaded queue uses client-side filtered count");
+matchCtx._queueHasMore = true;
+matchCtx._jobsPagesComplete = false;
+matchCtx.jobsListTotal = null;
+assert.strictEqual(matchCtx.listFilterMatchTotal(80), 450, "paged fallback is store-wide counts[queue]");
+matchCtx.queue = "applied";
+assert.strictEqual(matchCtx.listFilterMatchTotal(80), 32);
+
+const countsCtx = vm.createContext({
+  jobsListCounts: null,
+  jobsListTotal: null,
+});
+vm.runInContext(extractFunction("applyJobsListCounts"), countsCtx);
+countsCtx.applyJobsListCounts({ counts: { open: 450, applied: 32 }, total: 450 });
+assert.strictEqual(countsCtx.jobsListTotal, 450);
+assert.strictEqual(countsCtx.jobsListCounts.open, 450);
+countsCtx.applyJobsListCounts({ unchanged: true, jobs: [] });
+assert.strictEqual(countsCtx.jobsListTotal, 450, "unchanged poll must keep queue total");
 
 const mergeCtx = vm.createContext({
   jobs: [

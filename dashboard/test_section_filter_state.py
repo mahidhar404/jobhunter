@@ -243,6 +243,8 @@ def expected_title(active: int, visible: int) -> str:
 
 
 def assert_filters_chrome(page, *, active: int, where: str) -> None:
+    # Stub /api/jobs is unpaged, so the chip's last number equals sidebar length.
+    # Production paged lists use /api/jobs ``total`` (see test_jobs_paging.js).
     visible = list_job_count(page)
     got = badge(page)
     want = expected_badge(active, visible)

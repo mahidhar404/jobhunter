@@ -886,6 +886,13 @@ def test_app_js_poll_consumes_paged_jobs_api():
     assert 50 <= size <= 100
     assert "jobsListCounts" in source
     assert "jobsListCounts[bucket]" in source
+    assert "jobsListTotal" in source
+    assert "function listFilterMatchTotal" in source
+    chrome_fn = source.split("function updateFiltersChrome(", 1)[1].split(
+        "\nfunction ", 1
+    )[0]
+    assert "listFilterMatchTotal" in chrome_fn
+    assert "visibleJobs().length" not in chrome_fn
     assert "!familyFiltered && jobsListCounts" not in source
     assert 'q.set("queue"' in source or "q.set('queue'" in source
     assert "fetchRemainingJobPages" not in source
