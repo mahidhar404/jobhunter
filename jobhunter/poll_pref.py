@@ -35,7 +35,8 @@ def read_poll_enabled(logs: Path | None = None) -> bool:
         if not path.is_file():
             return True
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            # utf-8-sig: Windows PowerShell Set-Content -Encoding utf8 writes BOM.
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             return True
         if not isinstance(raw, dict):
@@ -55,6 +56,7 @@ def write_poll_enabled(enabled: bool, logs: Path | None = None) -> dict[str, Any
     with _lock:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
+        # No BOM — keep file portable for PowerShell/notepad readers too.
         tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         tmp.replace(path)
     return payload
