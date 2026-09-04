@@ -250,6 +250,15 @@ def test_ui_exposes_fetch_jd_action():
     assert "AbortController" in enrich_fn
     assert "force" in enrich_fn
     assert "jobFetchJdNeedsAttention" in enrich_fn
+    # Drop WORKING and paint JD before the jobs-list poll — overlay used to
+    # show success while the pane still said Working / no description.
+    success = enrich_fn.split("stampResolveApplyFields", 1)[1]
+    cache_i = success.index("jdCache.set")
+    delete_i = success.index("enrichInflight.delete(jobId)")
+    paint_i = success.index("renderDossier()")
+    poll_i = success.index("await poll()")
+    assert cache_i < delete_i < paint_i < poll_i
+    assert "loading: false" in success
 
 
 def test_ui_fetch_jd_action_always_when_url():

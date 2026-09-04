@@ -5990,8 +5990,22 @@ async function enrichJob(jobId) {
       : null;
     if (local && data.job) Object.assign(local, data.job);
     if (data.job_description) {
-      jdCache.set(jobId, { text: data.job_description, source: data.source || "jd_full.txt" });
+      jdCache.set(jobId, {
+        loading: false,
+        text: data.job_description,
+        error: null,
+        source: data.source || "jd_full.txt",
+      });
+      if (local) {
+        local.has_description = true;
+        if (typeof stampListTagsFromCachedJd === "function") {
+          stampListTagsFromCachedJd(jobId);
+        }
+        if (typeof refreshJobListRow === "function") refreshJobListRow(jobId);
+      }
     }
+    enrichInflight.delete(jobId);
+    if (selectedId === jobId) renderDossier();
     if (data.message && !data.resolved && !data.jd_filled) {
       showToast(data.message, { kind: "ok", title: "Resolve & Fetch", ms: 4200 });
       await poll();

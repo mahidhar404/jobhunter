@@ -11,6 +11,10 @@ Fallback: long-lived Chrome-for-Testing + CDP (``:18801``), background tab,
 ``domcontentloaded`` only — concurrency ≤2 (env ``LINKEDIN_RESOLVE_CONCURRENCY``,
 max 3). Never one-shot ``launch_persistent_context`` relaunches.
 
+On-demand Resolve & Fetch (``extract_linkedin_listing``): one LinkedIn visit
+extracts JD + apply/ATS URL from that page and stops. It does not crawl
+amazon.jobs / Greenhouse as a required second hop. CAPTCHA → stop (never solve).
+
 Never: submit an application, click final Submit, solve CAPTCHA, automate
 Easy Apply, or use daily Chrome / dashboard_ui / PartyRock / fill profiles.
 
@@ -1652,6 +1656,7 @@ def resolve_linkedin_apply_url(
     timeout_ms: int = DEFAULT_TIMEOUT_MS,
     prefer_http: bool = True,
     allow_cdp: bool | None = None,
+    follow_ats: bool = True,
     http_session: Any = None,
     http_cookies: dict[str, str] | None = None,
 ) -> dict:
@@ -1661,6 +1666,9 @@ def resolve_linkedin_apply_url(
     only when ``allow_cdp`` is true (default: ``LINKEDIN_ALLOW_CDP=1`` only)
     and HTTP authwall / needs_cdp / transport failure. ``session_fn``
     injectable for tests (still runs when injected even if CDP is off).
+
+    ``follow_ats=False`` stays on the LinkedIn listing: href/JSON apply URL
+    only — never click Apply or wait for amazon.jobs / Greenhouse.
     """
     # LinkedIn session resolve must never run headless (sign-in wall / cookie wipe).
     headless = False
@@ -1823,6 +1831,10 @@ def resolve_linkedin_apply_url(
         apply_href_candidates=list(snap.get("apply_href_candidates") or []),
         page_html=str(snap.get("page_html") or "") or None,
     )
+    if decision.get("action") == "click_external_apply" and not follow_ats:
+        decision.pop("action", None)
+        decision.pop("click_label", None)
+        return decision
     if decision.get("action") == "click_external_apply":
         label = str(decision.get("click_label") or "")
         snap2 = _run(label)
@@ -1968,6 +1980,229 @@ def extract_linkedin_job_description(
     return best.strip()
 
 
+def _usable_linkedin_jd(
+    text: str,
+    *,
+    min_chars: int = _LINKEDIN_DESC_MIN_CHARS,
+) -> str:
+    """Return cleaned JD text, or empty when too short / wall / template."""
+    from block_page import classify_page_content, skip_method_for
+
+    cleaned = (text or "").strip()
+    if len(cleaned) < min_chars:
+        return ""
+    kind = classify_page_content(cleaned)
+    if skip_method_for(kind):
+        return ""
+    if looks_like_unrendered_template(cleaned):
+        return ""
+    kind = classify_jd_text(cleaned)
+    if kind in ("template", "blocked"):
+        return ""
+    if looks_like_heading_only_shell(cleaned):
+        return ""
+    return cleaned
+
+
+def _listing_payload(
+    *,
+    jd_text: str = "",
+    jd_method: str | None = None,
+    apply: dict | None = None,
+    captcha: bool = False,
+    followed_ats: bool = False,
+    reason: str | None = None,
+    message: str | None = None,
+) -> dict:
+    apply = apply or {}
+    apply_url = apply.get("url")
+    conf = str(apply.get("confidence") or ("high" if apply_url else "low"))
+    out = {
+        "ok": bool(jd_text or apply_url),
+        "jd_text": jd_text or "",
+        "jd_method": jd_method,
+        "apply_url": apply_url,
+        "confidence": conf,
+        "reason": reason or apply.get("reason") or ("linkedin_jd" if jd_text else "none"),
+        "method": apply.get("method") or jd_method or "linkedin_listing",
+        "captcha": captcha or bool(apply.get("captcha")),
+        "followed_ats": followed_ats,
+        "message": message or apply.get("message"),
+        "score": apply.get("score") or (1.0 if apply_url else 0.0),
+    }
+    for key in ("date_posted", "date_posted_fallback", "date_posted_source"):
+        if apply.get(key):
+            out[key] = apply[key]
+    return out
+
+
+def extract_linkedin_listing(
+    job_url: str,
+    *,
+    allow_cdp: bool = True,
+    follow_ats: bool = False,
+    session_fn: SessionFn | None = None,
+    profile_dir: Path | None = None,
+    profile_ready: bool | None = None,
+    prefer_http: bool = True,
+    min_chars: int = _LINKEDIN_DESC_MIN_CHARS,
+) -> dict:
+    """One LinkedIn listing visit: job description + apply/ATS URL.
+
+    Stays on the LinkedIn page (HTTP cookies, then CDP background tab).
+    Does **not** crawl amazon.jobs / Greenhouse unless *follow_ats* is true
+    **and** the listing yielded no apply URL. Never submit. Never CAPTCHA.
+    """
+    url = (job_url or "").strip()
+    if not is_linkedin_job_url(url):
+        return _listing_payload(reason="not_linkedin", message="not a LinkedIn job URL")
+
+    profile = Path(profile_dir) if profile_dir is not None else linkedin_resolve_profile_dir()
+    if profile_ready is not None:
+        ready = bool(profile_ready)
+    else:
+        ready = profile_session_ready(profile, allow_cdp=bool(allow_cdp))
+
+    http_jd = ""
+    http_apply: dict = {}
+
+    if prefer_http and session_fn is None:
+        fetched = http_fetch_linkedin_job(url, profile_dir=profile)
+        html = str(fetched.get("html") or "")
+        if fetched.get("ok") and html:
+            http_jd = _usable_linkedin_jd(
+                extract_linkedin_job_description(html), min_chars=min_chars
+            )
+            http_apply = decide_from_http_html(
+                job_url=url,
+                html=html,
+                final_url=str(fetched.get("final_url") or url),
+            )
+            if http_apply.get("captcha") or http_apply.get("reason") == "blocked_captcha":
+                return _listing_payload(
+                    apply=http_apply, captcha=True, reason="blocked_captcha"
+                )
+            have_apply = http_apply.get("confidence") == "high" and http_apply.get("url")
+            terminal_apply = str(http_apply.get("reason") or "") in (
+                "easy_apply",
+                "blocked_captcha",
+            )
+            if http_jd and (have_apply or terminal_apply):
+                return _listing_payload(
+                    jd_text=http_jd, jd_method="linkedin_http", apply=http_apply
+                )
+
+    if not allow_cdp and session_fn is None:
+        if http_jd or http_apply.get("url"):
+            return _listing_payload(
+                jd_text=http_jd, jd_method="linkedin_http" if http_jd else None, apply=http_apply
+            )
+        reason = "not_logged_in" if not ready else "none"
+        return _listing_payload(reason=reason, apply=http_apply)
+
+    if session_fn is None and not ready:
+        if http_jd:
+            return _listing_payload(
+                jd_text=http_jd, jd_method="linkedin_http", apply=http_apply
+            )
+        return _listing_payload(
+            reason="not_logged_in", message=login_required_message(), apply=http_apply
+        )
+
+    def _run_snap(click_label: str | None = None) -> dict:
+        if session_fn is not None:
+            try:
+                return session_fn(url, profile, click_label=click_label)
+            except TypeError:
+                if click_label is None:
+                    return session_fn(url, profile)
+                return session_fn(url, profile, click_label=click_label)
+        return playwright_session_fn(url, profile, click_label=click_label)
+
+    snap = _run_snap(None)
+    page_text = str(snap.get("page_text") or "")
+    cur = str(snap.get("current_url") or url)
+    html = str(snap.get("page_html") or "")
+    if snap.get("error") and not snap.get("current_url"):
+        if http_jd or http_apply.get("url"):
+            return _listing_payload(
+                jd_text=http_jd, jd_method="linkedin_http" if http_jd else None, apply=http_apply
+            )
+        return _listing_payload(
+            reason=str(snap.get("reason") or "browser_error"),
+            message=str(snap.get("error") or "")[:300],
+        )
+    if page_looks_like_captcha(page_text):
+        return _listing_payload(
+            captcha=True,
+            reason="blocked_captcha",
+            message="CAPTCHA / bot check on LinkedIn — stopped (never solve).",
+        )
+    if page_looks_like_signin_wall(page_text, cur):
+        if http_jd:
+            return _listing_payload(
+                jd_text=http_jd, jd_method="linkedin_http", apply=http_apply
+            )
+        return _listing_payload(
+            reason="not_logged_in", message=login_required_message()
+        )
+
+    snap_jd = _usable_linkedin_jd(
+        extract_linkedin_job_description(html, page_text=page_text),
+        min_chars=min_chars,
+    )
+    jd = snap_jd or http_jd
+    if snap_jd:
+        jd_method = "linkedin_cdp"
+    elif http_jd:
+        jd_method = "linkedin_http"
+    else:
+        jd_method = None
+
+    decision = decide_from_snapshot(
+        job_url=url,
+        current_url=cur,
+        page_text=page_text,
+        apply_labels=list(snap.get("apply_labels") or []),
+        profile_ready=True,
+        apply_href_candidates=list(snap.get("apply_href_candidates") or []),
+        page_html=html or None,
+    )
+    followed = False
+    if (
+        follow_ats
+        and decision.get("action") == "click_external_apply"
+        and not decision.get("url")
+    ):
+        label = str(decision.get("click_label") or "")
+        snap2 = _run_snap(label)
+        followed = True
+        decision = decide_from_snapshot(
+            job_url=url,
+            current_url=str(snap2.get("current_url") or ""),
+            page_text=str(snap2.get("page_text") or ""),
+            apply_labels=list(snap2.get("apply_labels") or []),
+            profile_ready=True,
+            apply_href_candidates=list(snap2.get("apply_href_candidates") or []),
+            page_html=str(snap2.get("page_html") or "") or None,
+        )
+        decision.pop("action", None)
+        decision.pop("click_label", None)
+    else:
+        decision.pop("action", None)
+        decision.pop("click_label", None)
+
+    if not decision.get("url") and http_apply.get("url") and http_apply.get("confidence") == "high":
+        decision = http_apply
+
+    return _listing_payload(
+        jd_text=jd,
+        jd_method=jd_method,
+        apply=decision,
+        followed_ats=followed,
+    )
+
+
 def fetch_linkedin_jd(
     job_url: str,
     *,
@@ -1975,56 +2210,17 @@ def fetch_linkedin_jd(
     min_chars: int = _LINKEDIN_DESC_MIN_CHARS,
 ) -> tuple[str, str]:
     """Fetch JD from a LinkedIn job page (HTTP cookies, then CDP). Never submit."""
-    from block_page import classify_page_content, skip_method_for
-
-    url = (job_url or "").strip()
-    if not is_linkedin_job_url(url):
-        return "", "skip:not_linkedin"
-
-    def _usable(text: str) -> str:
-        cleaned = (text or "").strip()
-        if len(cleaned) < min_chars:
-            return ""
-        kind = classify_page_content(cleaned)
-        if skip_method_for(kind):
-            return ""
-        if looks_like_unrendered_template(cleaned):
-            return ""
-        kind = classify_jd_text(cleaned)
-        if kind in ("template", "blocked"):
-            return ""
-        if looks_like_heading_only_shell(cleaned):
-            return ""
-        return cleaned
-
-    fetched = http_fetch_linkedin_job(url)
-    html = str(fetched.get("html") or "")
-    if fetched.get("ok") and html:
-        desc = _usable(extract_linkedin_job_description(html))
-        if desc:
-            return desc, "linkedin_http"
-
-    if not allow_cdp:
-        if fetched.get("authwall") or not fetched.get("ok"):
-            return "", "skip:linkedin"
-        return "", "none"
-
-    profile = linkedin_resolve_profile_dir()
-    if not profile_session_ready(profile, allow_cdp=True):
-        return "", "skip:linkedin"
-
-    snap = playwright_session_fn(url, profile, click_label=None)
-    page_text = str(snap.get("page_text") or "")
-    cur = str(snap.get("current_url") or url)
-    if snap.get("error"):
-        return "", "skip:linkedin"
-    if page_looks_like_captcha(page_text):
+    listing = extract_linkedin_listing(
+        job_url, allow_cdp=allow_cdp, follow_ats=False, min_chars=min_chars
+    )
+    if listing.get("captcha") or listing.get("reason") == "blocked_captcha":
         return "", "skip:challenge"
-    if page_looks_like_signin_wall(page_text, cur):
+    text = str(listing.get("jd_text") or "").strip()
+    if text:
+        return text, str(listing.get("jd_method") or "linkedin_cdp")
+    reason = str(listing.get("reason") or "")
+    if reason == "not_linkedin":
+        return "", "skip:not_linkedin"
+    if reason in ("not_logged_in", "authwall", "browser_error", "profile_in_use"):
         return "", "skip:linkedin"
-
-    html = str(snap.get("page_html") or "")
-    desc = _usable(extract_linkedin_job_description(html, page_text=page_text))
-    if desc:
-        return desc, "linkedin_cdp"
     return "", "none"

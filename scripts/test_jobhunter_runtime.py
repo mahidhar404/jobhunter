@@ -507,16 +507,75 @@ class EnrichWorkerTests(unittest.TestCase):
         }
         with mock.patch.object(tasks, "_read_job", return_value=dict(snap)):
             with mock.patch.object(tasks, "job_needs_enrich_resolve", return_value=True):
-                with mock.patch.object(tasks, "run_resolve", side_effect=_resolve):
-                    with mock.patch.object(tasks, "run_fetch_jd", side_effect=_fetch):
-                        with mock.patch(
-                            "backfill_missing_jds.needs_jd",
-                            return_value=True,
-                        ):
-                            code, body = tasks.run_enrich("ord-1", {"force": False})
+                with mock.patch(
+                    "linkedin_resolve_apply.extract_linkedin_listing",
+                    return_value={
+                        "ok": False,
+                        "jd_text": "",
+                        "apply_url": None,
+                        "confidence": "low",
+                        "captcha": False,
+                        "followed_ats": False,
+                        "reason": "none",
+                    },
+                ):
+                    with mock.patch.object(tasks, "run_resolve", side_effect=_resolve):
+                        with mock.patch.object(tasks, "run_fetch_jd", side_effect=_fetch):
+                            with mock.patch(
+                                "backfill_missing_jds.needs_jd",
+                                return_value=True,
+                            ):
+                                code, body = tasks.run_enrich("ord-1", {"force": False})
         self.assertEqual(code, 200)
         self.assertEqual(order, ["resolve", "fetch-jd"])
         self.assertTrue(body.get("jd_filled") or body.get("ok"))
+
+    def test_enrich_linkedin_listing_skips_ats_second_hop(self) -> None:
+        """LinkedIn CDP extract must not resolve+fetch amazon.jobs as a required hop."""
+        from jobhunter import tasks
+
+        snap = {
+            "id": "li-amz-1",
+            "source": "linkedin",
+            "apply_url": "https://www.linkedin.com/jobs/view/4452248501",
+            "job_url": "https://www.linkedin.com/jobs/view/4452248501",
+            "job_description": "",
+        }
+        listing = {
+            "ok": True,
+            "jd_text": "About the job\n" + ("Build applied science models for Stores Finance. " * 30),
+            "jd_method": "linkedin_cdp",
+            "apply_url": "https://www.amazon.jobs/en/jobs/123",
+            "confidence": "high",
+            "reason": "linkedin_apply_href",
+            "method": "linkedin_cdp",
+            "captcha": False,
+            "followed_ats": False,
+            "score": 1.0,
+        }
+        slim = {**snap, "apply_url": listing["apply_url"], "has_description": True}
+        with mock.patch.object(tasks, "_read_job", return_value=dict(snap)):
+            with mock.patch(
+                "linkedin_resolve_apply.extract_linkedin_listing",
+                return_value=listing,
+            ) as extract:
+                with mock.patch.object(
+                    tasks, "_persist_linkedin_listing", return_value=slim
+                ) as persist:
+                    with mock.patch.object(tasks, "run_resolve") as resolve:
+                        with mock.patch.object(tasks, "run_fetch_jd") as fetch:
+                            code, body = tasks.run_enrich("li-amz-1", {"force": False})
+        self.assertEqual(code, 200)
+        extract.assert_called_once()
+        self.assertFalse(extract.call_args.kwargs.get("follow_ats", True))
+        persist.assert_called_once()
+        resolve.assert_not_called()
+        fetch.assert_not_called()
+        self.assertTrue(body.get("resolved"))
+        self.assertTrue(body.get("jd_filled"))
+        self.assertEqual(body.get("jd_method"), "linkedin_cdp")
+        self.assertIn("amazon.jobs", body.get("url") or "")
+        self.assertFalse(listing.get("followed_ats"))
 
 
 class ServerImportHygieneTests(unittest.TestCase):

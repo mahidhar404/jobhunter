@@ -81,6 +81,7 @@ run_unittest scripts.test_omnidex_desktop
 run_unittest scripts.test_chrome_for_testing
 run_unittest scripts.test_platform_detect
 run_unittest scripts.test_jobhunter_runtime
+run_unittest scripts.test_linkedin_resolve_apply
 run_unittest scripts.test_listings_write
 run_unittest scripts.test_jd_quality
 run_unittest scripts.test_block_page

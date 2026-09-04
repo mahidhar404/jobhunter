@@ -49,6 +49,67 @@ def _read_job(job_id: str) -> dict[str, Any] | None:
     return None
 
 
+def _write_jd_to_job(job_id: str, text: str) -> dict[str, Any] | None:
+    """Persist jd_full + stamps. Returns slim job or None if missing."""
+    from datetime import datetime, timezone
+
+    import backfill_missing_jds as bfm
+    from jobs_lock import locked_jobs_for_write
+
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return None
+    with locked_jobs_for_write() as data:
+        job = next(
+            (j for j in data.get("jobs") or [] if str(j.get("id")) == str(job_id)),
+            None,
+        )
+        if job is None:
+            return None
+        bfm.write_full_description(job_id, cleaned)
+        bfm.apply_jd_fields(job, cleaned)
+        job.pop("jd_fetch_status", None)
+        job.pop("jd_fetch_reason", None)
+        job.pop("jd_fetch_message", None)
+        job.pop("jd_fetch_at", None)
+        job["updated_at"] = datetime.now(timezone.utc).isoformat()
+        return _slim(job)
+
+
+def _persist_linkedin_listing(job_id: str, listing: dict[str, Any]) -> dict[str, Any] | None:
+    """Write apply URL + JD from a LinkedIn listing extract. No ATS crawl."""
+    out_job = None
+    apply_url = str(listing.get("apply_url") or "").strip()
+    if apply_url and str(listing.get("confidence") or "") == "high":
+        try:
+            import resolve_apply_urls as rau
+
+            scored = {
+                "confidence": "high",
+                "url": apply_url,
+                "reason": listing.get("reason") or "linkedin_apply_href",
+                "method": listing.get("method")
+                or listing.get("jd_method")
+                or "linkedin_listing",
+                "score": listing.get("score") or 1.0,
+                "captcha": False,
+            }
+            for key in ("date_posted", "date_posted_fallback", "date_posted_source"):
+                if listing.get(key):
+                    scored[key] = listing[key]
+            out_job = rau.persist_job_resolution(job_id, scored)
+        except Exception:
+            out_job = None
+        if isinstance(out_job, dict):
+            out_job = _slim(out_job)
+    text = str(listing.get("jd_text") or "").strip()
+    if text:
+        written = _write_jd_to_job(job_id, text)
+        if written is not None:
+            out_job = written
+    return out_job
+
+
 def job_needs_enrich_resolve(job: dict) -> bool:
     try:
         import resolve_apply_urls as rau
@@ -131,25 +192,9 @@ def run_fetch_jd(job_id: str, payload: dict | None = None) -> tuple[int, dict[st
         code = 404 if reason == "missing job id" else 400
         return code, out
     text = (out.get("text") or "").strip()
-    from datetime import datetime, timezone
-
-    from jobs_lock import locked_jobs_for_write
-
-    with locked_jobs_for_write() as data:
-        job = next(
-            (j for j in data.get("jobs") or [] if str(j.get("id")) == str(job_id)),
-            None,
-        )
-        if job is None:
-            return 404, {"error": "not found"}
-        bfm.write_full_description(job_id, text)
-        bfm.apply_jd_fields(job, text)
-        job.pop("jd_fetch_status", None)
-        job.pop("jd_fetch_reason", None)
-        job.pop("jd_fetch_message", None)
-        job.pop("jd_fetch_at", None)
-        job["updated_at"] = datetime.now(timezone.utc).isoformat()
-        response_job = _slim(job)
+    response_job = _write_jd_to_job(job_id, text)
+    if response_job is None:
+        return 404, {"error": "not found"}
     return 200, {
         "ok": True,
         "method": out.get("method"),
@@ -176,8 +221,60 @@ def run_enrich(job_id: str, payload: dict | None = None) -> tuple[int, dict[str,
     if snap is None:
         return 404, {"error": "not found"}
 
+    listing: dict[str, Any] | None = None
+    skip_resolve = False
+    skip_jd = False
+    try:
+        from linkedin_resolve_apply import extract_linkedin_listing, job_linkedin_url
+
+        li_url = job_linkedin_url(snap)
+    except ImportError:
+        li_url = None
+    if li_url:
+        try:
+            listing = extract_linkedin_listing(
+                li_url, allow_cdp=True, follow_ats=False
+            )
+        except Exception:
+            listing = None
+    if listing:
+        if listing.get("captcha") or listing.get("reason") == "blocked_captcha":
+            msg = listing.get("message") or "CAPTCHA / bot check — stopped (never solve)."
+            return 400, {
+                **result,
+                "ok": False,
+                "error": msg,
+                "reason": "blocked_captcha",
+                "captcha": True,
+            }
+        persisted = _persist_linkedin_listing(job_id, listing)
+        if listing.get("apply_url") and listing.get("confidence") == "high":
+            result["resolved"] = True
+            result["resolve_method"] = listing.get("method") or listing.get("reason")
+            result["url"] = listing.get("apply_url")
+            result["apply_url"] = listing.get("apply_url")
+            result["confidence"] = listing.get("confidence")
+            skip_resolve = True
+        if listing.get("reason") in ("easy_apply", "blocked_captcha"):
+            skip_resolve = True
+        jd_text = str(listing.get("jd_text") or "").strip()
+        if jd_text:
+            result["jd_filled"] = True
+            result["jd_method"] = listing.get("jd_method")
+            result["job_description"] = _safe_jd_text(jd_text)
+            result["source"] = "jd_full.txt"
+            result["chars"] = len(jd_text)
+            skip_jd = True
+        if persisted:
+            result["job"] = persisted if isinstance(persisted, dict) else None
+        snap = _read_job(job_id) or snap
+        if skip_jd and (skip_resolve or not job_needs_enrich_resolve(snap)):
+            if listing.get("followed_ats"):
+                result["error"] = "listing extract followed ATS unexpectedly"
+            return 200, result
+
     resolve_out: dict | None = None
-    if job_needs_enrich_resolve(snap):
+    if (not skip_resolve) and job_needs_enrich_resolve(snap):
         code, resolve_out = run_resolve(job_id, {"write": write})
         if code != 200:
             return code, {**result, "ok": False, "error": resolve_out.get("error")}
@@ -194,7 +291,7 @@ def run_enrich(job_id: str, payload: dict | None = None) -> tuple[int, dict[str,
     except ImportError as e:
         return 500, {"error": f"fetch unavailable: {e}"}
 
-    if force_jd or bfm.needs_jd(snap):
+    if (not skip_jd) and (force_jd or bfm.needs_jd(snap)):
         jd_code, jd_out = run_fetch_jd(job_id, {"force": force_jd})
         if jd_out.get("skipped"):
             pass

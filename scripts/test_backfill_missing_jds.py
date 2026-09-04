@@ -75,7 +75,7 @@ class NeedsJdTests(unittest.TestCase):
         }
         long_jd = "Own dbt models and Looker explores for diagnostics. " * 12
         with mock.patch.object(bf, "fetch_via_source_api", return_value=""):
-            with mock.patch.object(bf, "extract_posting", return_value=None):
+            with mock.patch.object(bf, "extract_posting", return_value=None) as ex:
                 with mock.patch.object(bf, "fetch_html", return_value="<html>blocked</html>"):
                     with mock.patch(
                         "linkedin_resolve_apply.fetch_linkedin_jd",
@@ -84,6 +84,30 @@ class NeedsJdTests(unittest.TestCase):
                         text, method = bf.fetch_description_for_job(job, retry_on_block=False)
         self.assertEqual(method, "linkedin_http")
         self.assertIn("dbt models", text)
+        self.assertFalse(ex.called)
+
+    def test_linkedin_listing_skips_ats_extract_when_jd_present(self):
+        """LinkedIn source + listing URL: do not crawl amazon.jobs if LinkedIn JD works."""
+        li_url = "https://www.linkedin.com/jobs/view/4452248501"
+        job = {
+            "id": "amz-li-1",
+            "source": "linkedin",
+            "job_description": "",
+            "apply_url": li_url,
+            "job_url": li_url,
+        }
+        long_jd = "Applied Scientist for Amazon Stores Finance Science. " * 16
+        with mock.patch.object(bf, "fetch_via_source_api", return_value="") as api:
+            with mock.patch.object(bf, "extract_posting") as ex:
+                with mock.patch(
+                    "linkedin_resolve_apply.fetch_linkedin_jd",
+                    return_value=(long_jd, "linkedin_cdp"),
+                ):
+                    text, method = bf.fetch_description_for_job(job, retry_on_block=False)
+        self.assertEqual(method, "linkedin_cdp")
+        self.assertIn("Stores Finance", text)
+        ex.assert_not_called()
+        api.assert_not_called()
 
     def test_linkedin_in_alts_does_not_skip_ats_apply(self):
         job = {

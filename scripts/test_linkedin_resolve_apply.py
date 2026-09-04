@@ -1231,5 +1231,112 @@ class TestLinkedInJdExtract(unittest.TestCase):
         self.assertIn("trustworthy AI systems", text)
 
 
+class TestListingExtractNoAtsHop(unittest.TestCase):
+    """LinkedIn CDP listing extract must not follow amazon.jobs as a required hop."""
+
+    AMAZON_JOBS = "https://www.amazon.jobs/en/jobs/3078901"
+
+    def test_follow_ats_false_does_not_click(self):
+        calls = []
+
+        def session_fn(job_url, profile_dir, *, click_label=None):
+            calls.append(click_label)
+            if click_label:
+                raise AssertionError("must not click through to ATS when follow_ats=False")
+            return {
+                "current_url": LINKEDIN_JOB,
+                "page_text": "Apply on company website",
+                "apply_labels": ["Apply on company website"],
+            }
+
+        result = lra.resolve_linkedin_apply_url(
+            LINKEDIN_JOB,
+            profile_dir=Path("/tmp/fake-li-profile"),
+            profile_ready=True,
+            session_fn=session_fn,
+            prefer_http=False,
+            allow_cdp=True,
+            follow_ats=False,
+        )
+        self.assertEqual(calls, [None])
+        self.assertNotEqual(result.get("reason"), "linkedin_external_redirect")
+        self.assertIsNone(result.get("url"))
+
+    def test_extract_listing_uses_href_without_ats_navigation(self):
+        calls = []
+        page_text = (
+            "Amazon\nApplied Scientist, Amazon Stores Finance Science\nAbout the job\n"
+            + ("Build forecasting models for retail finance. " * 25)
+            + "\nShow less\nApply"
+        )
+
+        def session_fn(job_url, profile_dir, *, click_label=None):
+            calls.append({"url": job_url, "click": click_label})
+            if click_label:
+                raise AssertionError("listing extract must not click Apply")
+            if "amazon.jobs" in (job_url or ""):
+                raise AssertionError("must not open amazon.jobs as a second hop")
+            return {
+                "current_url": LINKEDIN_JOB,
+                "page_text": page_text,
+                "apply_labels": ["Apply on company website"],
+                "apply_href_candidates": [
+                    {"label": "Apply on company website", "href": self.AMAZON_JOBS}
+                ],
+                "page_html": (
+                    f'<a href="{self.AMAZON_JOBS}">Apply on company website</a>'
+                    f"<div>About the job</div><p>{page_text}</p>"
+                ),
+            }
+
+        out = lra.extract_linkedin_listing(
+            LINKEDIN_JOB,
+            allow_cdp=True,
+            follow_ats=False,
+            session_fn=session_fn,
+            profile_ready=True,
+            prefer_http=False,
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(calls[0]["click"])
+        self.assertFalse(out.get("followed_ats"))
+        self.assertTrue(str(out.get("apply_url") or "").endswith("amazon.jobs/en/jobs/3078901"))
+        self.assertIn("amazon.jobs", out.get("apply_url") or "")
+        self.assertIn("forecasting models", out.get("jd_text") or "")
+        self.assertEqual(out.get("jd_method"), "linkedin_cdp")
+        self.assertEqual(out.get("confidence"), "high")
+
+    def test_extract_listing_without_href_still_skips_click(self):
+        calls = []
+        page_text = (
+            "About the job\n" + ("Own causal inference for marketplace search. " * 20)
+        )
+
+        def session_fn(job_url, profile_dir, *, click_label=None):
+            calls.append(click_label)
+            if click_label:
+                raise AssertionError("follow_ats=False must not click even without href")
+            return {
+                "current_url": LINKEDIN_JOB,
+                "page_text": page_text,
+                "apply_labels": ["Apply on company website"],
+                "apply_href_candidates": [],
+                "page_html": "",
+            }
+
+        out = lra.extract_linkedin_listing(
+            LINKEDIN_JOB,
+            allow_cdp=True,
+            follow_ats=False,
+            session_fn=session_fn,
+            profile_ready=True,
+            prefer_http=False,
+        )
+        self.assertEqual(calls, [None])
+        self.assertFalse(out.get("followed_ats"))
+        self.assertIsNone(out.get("apply_url"))
+        self.assertIn("causal inference", out.get("jd_text") or "")
+
+
 if __name__ == "__main__":
     unittest.main()

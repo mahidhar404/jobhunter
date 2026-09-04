@@ -473,6 +473,16 @@ def fetch_description_for_job(
     if reason:
         return "", f"skip:{reason}"
     old = stored_jd_text(job)
+    linkedin_tried = False
+    if _job_has_linkedin_listing_url(job):
+        linkedin_tried = True
+        li_first = _try_linkedin_jd_fallback(job, old=old)
+        if li_first:
+            text, method = li_first
+            if text:
+                return text, method
+            if method.endswith("challenge") or method.endswith("captcha"):
+                return "", method
     urls = jd_fetch_urls_for_job(job, unwrap_aggregators=unwrap_aggregators)
     template_hit = False
     for url in urls:
@@ -584,7 +594,7 @@ def fetch_description_for_job(
                 break
         elif block_hit:
             break
-    li_fallback = _try_linkedin_jd_fallback(job, old=old)
+    li_fallback = None if linkedin_tried else _try_linkedin_jd_fallback(job, old=old)
     if li_fallback:
         return li_fallback
     if block_hit:
