@@ -189,11 +189,12 @@ def test_head_jobs_headers_without_body():
     parsed = urlparse("/api/jobs?limit=50&offset=100&since_rev=9&queue=applied")
     seen = {}
 
-    def cached(*, limit=None, offset=0, since_rev=None, queue=None):
+    def cached(*, limit=None, offset=0, since_rev=None, queue=None, filters=None):
         seen["limit"] = limit
         seen["offset"] = offset
         seen["since_rev"] = since_rev
         seen["queue"] = queue
+        seen["filters"] = filters
         return b'{"jobs":[]}', '"etag-1"'
 
     http_jobs.handle_head_jobs(
@@ -203,7 +204,13 @@ def test_head_jobs_headers_without_body():
         parse_query=parse_jobs_list_query,
         cached_response=cached,
     )
-    assert seen == {"limit": 50, "offset": 100, "since_rev": 9, "queue": "applied"}
+    assert seen == {
+        "limit": 50,
+        "offset": 100,
+        "since_rev": 9,
+        "queue": "applied",
+        "filters": None,
+    }
     assert h.code == 200
     assert h.ended is True
     assert h.headers["ETag"] == '"etag-1"'
@@ -236,10 +243,11 @@ def test_get_jobs_paged_body_keeps_storewide_counts():
         }
     ).encode()
 
-    def cached(*, limit=None, offset=0, since_rev=None, queue=None):
+    def cached(*, limit=None, offset=0, since_rev=None, queue=None, filters=None):
         seen["limit"] = limit
         seen["offset"] = offset
         seen["queue"] = queue
+        seen["filters"] = filters
         return body, '"etag-counts"'
 
     http_jobs.handle_get_jobs(
@@ -248,7 +256,7 @@ def test_get_jobs_paged_body_keeps_storewide_counts():
         parse_query=parse_jobs_list_query,
         cached_response=cached,
     )
-    assert seen == {"limit": 80, "offset": 0, "queue": "open"}
+    assert seen == {"limit": 80, "offset": 0, "queue": "open", "filters": None}
     status, obj, kwargs = h.json_calls[0]
     assert status == 200
     assert kwargs["headers"]["ETag"] == '"etag-counts"'

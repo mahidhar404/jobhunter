@@ -1789,6 +1789,7 @@ function clearListFilters() {
   saveFilterState();
   updateFiltersChrome();
   render();
+  if (typeof refetchJobsForListFilters === "function") refetchJobsForListFilters();
 }
 
 function applyTodayFilterPreset() {
@@ -1798,6 +1799,7 @@ function applyTodayFilterPreset() {
   updateFiltersChrome();
   render();
   scheduleJdSearch();
+  if (typeof refetchJobsForListFilters === "function") refetchJobsForListFilters();
 }
 
 function syncFilterControlsFromState() {
@@ -1854,8 +1856,8 @@ function filtersToggleTitle(active, visible) {
 }
 
 /** True when client list filters can shrink rows below the tab/API total.
- *  Open's default Region=US alone is NOT narrowing for match-total purposes
- *  (use /api/jobs total ≈ Open badge). Mode/YOE/Posted/search/etc. are. */
+ *  Used to keep pulling stamp pages when a heavy filter leaves a short list
+ *  (search/JD). Match-count chrome uses /api/jobs ``total`` instead. */
 function listFiltersNarrowBeyondTabDefault() {
   if (typeof searchText === "string" && searchText.trim()) return true;
   if (sourceFilter) return true;
@@ -1874,33 +1876,27 @@ function listFiltersNarrowBeyondTabDefault() {
     ? defaultFilterStateForFamily(fam)
     : {};
   const defRegion = def.region != null ? String(def.region) : "";
-  // Region only narrows the chip when it differs from the family default
-  // (Open default "us" → keep API total; india / other → visibleJobs).
+  // Region only narrows when it differs from the family default
+  // (Open default "us" → not "short list" for fetch-more).
   if (regionFilter && regionFilter !== defRegion) return true;
   return false;
 }
 
 /** Match total for `FILTERS · N · M`.
- *  Same source of truth as the sidebar list when client filters narrow:
- *  visibleJobs().length (exact for the loaded+filtered set).
- *  With only tab defaults (Open + Region=US), use /api/jobs total / counts
- *  so the chip is not stuck at the ~80-row page size. */
+ *  Always /api/jobs ``total`` for the current queue+filter query — never
+ *  jobs.length / visibleJobs().length (those grow on scroll). Sidebar
+ *  ``counts[queue]`` is the unfiltered tab badge fallback only. */
 function listFilterMatchTotal(loadedVisible) {
   const loaded = loadedVisible == null
     ? (typeof visibleJobs === "function" ? visibleJobs().length : 0)
     : loadedVisible;
-  if (listFiltersNarrowBeyondTabDefault()) return loaded;
-  if (!_queueHasMore && _jobsPagesComplete) return loaded;
-  const bucket = (typeof queue === "string" && queue && queue !== "all") ? queue : "";
-  const badge = bucket && jobsListCounts && typeof jobsListCounts[bucket] === "number"
-    ? jobsListCounts[bucket]
-    : null;
   if (typeof jobsListTotal === "number" && Number.isFinite(jobsListTotal)) {
-    // Clamp to tab badge: older APIs returned open+stubs as total (~6061) while
-    // counts.open stayed URL-bearing (~3826).
-    return badge == null ? jobsListTotal : Math.min(jobsListTotal, badge);
+    return jobsListTotal;
   }
-  if (badge != null) return badge;
+  const bucket = (typeof queue === "string" && queue && queue !== "all") ? queue : "";
+  if (bucket && jobsListCounts && typeof jobsListCounts[bucket] === "number") {
+    return jobsListCounts[bucket];
+  }
   return loaded;
 }
 
@@ -7390,6 +7386,7 @@ function bindOpsChrome() {
         updateFiltersChrome();
         render();
         scheduleJdSearch();
+        if (typeof refetchJobsForListFilters === "function") refetchJobsForListFilters();
       }, 180);
     });
     searchEl.addEventListener("keydown", e => {
@@ -7404,20 +7401,24 @@ function bindOpsChrome() {
       saveFilterState();
       updateFiltersChrome();
       render();
+      if (typeof refetchJobsForListFilters === "function") refetchJobsForListFilters();
     });
   }
 
-  const onFilterChange = (id, apply) => {
+  const onFilterChange = (id, apply, { refetch = true } = {}) => {
     document.getElementById(id)?.addEventListener("change", e => {
       apply(e.target.value || "");
       saveFilterState();
       updateFiltersChrome();
       render();
+      if (refetch && typeof refetchJobsForListFilters === "function") {
+        refetchJobsForListFilters();
+      }
     });
   };
   onFilterChange("source-filter", v => { sourceFilter = v; });
-  onFilterChange("group-by", v => { groupBy = v || "none"; });
-  onFilterChange("sort-by", v => { sortBy = v || "pulled"; });
+  onFilterChange("group-by", v => { groupBy = v || "none"; }, { refetch: false });
+  onFilterChange("sort-by", v => { sortBy = v || "pulled"; }, { refetch: false });
   onFilterChange("work-mode-filter", v => { workModeFilter = v; });
   onFilterChange("yoe-filter", v => { yoeFilter = v; });
   onFilterChange("date-filter", v => { dateFilter = v; });
@@ -7947,6 +7948,20 @@ function invalidateJobsListCache() {
   _queueHasMore = false;
   _queueFetchInFlight = false;
   _jobsFillGen += 1;
+}
+
+/** Refetch page 0 after match-affecting filter changes (Mode/Region/…).
+ *  Keeps prior ``jobsListTotal`` until the new body arrives so the FILTERS
+ *  chip does not flicker to the loaded page size. */
+function refetchJobsForListFilters() {
+  lastJobsJSON = null;
+  lastJobsRevision = null;
+  lastJobsEtag = null;
+  _jobsPagesComplete = false;
+  _queueHasMore = false;
+  _queueFetchInFlight = false;
+  _jobsFillGen += 1;
+  if (typeof poll === "function") poll();
 }
 
 /** Non-blocking toast in #toast-host (errors, quick confirmations). */
@@ -10415,6 +10430,29 @@ function jobsListUrl({ limit = JOBS_PAGE_SIZE, offset = 0, sinceRev = null, queu
   if (sinceRev != null && Number.isFinite(Number(sinceRev))) {
     q.set("since_rev", String(sinceRev));
   }
+  // Same dims as captureFilterState (minus group/sort) so ``total`` is the
+  // store-wide match for the FILTERS chip — not the loaded page size.
+  const setIf = (key, val) => {
+    if (val != null && String(val).trim() !== "") q.set(key, String(val));
+  };
+  setIf("mode", typeof workModeFilter === "string" ? workModeFilter : "");
+  setIf("region", typeof regionFilter === "string" ? regionFilter : "");
+  setIf("yoe", typeof yoeFilter === "string" ? yoeFilter : "");
+  setIf("date", typeof dateFilter === "string" ? dateFilter : "");
+  setIf("salary", typeof salaryFilter === "string" ? salaryFilter : "");
+  setIf("apply", typeof applyFilter === "string" ? applyFilter : "");
+  setIf("extras", typeof extrasFilter === "string" ? extrasFilter : "");
+  setIf("flags", typeof flagsFilter === "string" ? flagsFilter : "");
+  setIf(
+    "postedAccuracy",
+    typeof postedAccuracyFilter === "string" ? postedAccuracyFilter : "",
+  );
+  setIf(
+    "deletedReason",
+    typeof deletedReasonFilter === "string" ? deletedReasonFilter : "",
+  );
+  setIf("source", typeof sourceFilter === "string" ? sourceFilter : "");
+  setIf("search", typeof searchText === "string" ? searchText.trim() : "");
   return `/api/jobs?${q.toString()}`;
 }
 

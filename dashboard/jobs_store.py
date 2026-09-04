@@ -468,6 +468,7 @@ def jobs_list_response(
     limit: int | None = None,
     offset: int = 0,
     queue: str | None = None,
+    filters: dict[str, str] | None = None,
 ) -> dict:
     # UI-008: multi-job busy gate needs hold signal without gateway round-trip.
     hold = _fill_hold_browser_active() if fill_hold is None else bool(fill_hold)
@@ -479,6 +480,7 @@ def jobs_list_response(
         limit=limit,
         offset=offset,
         queue=queue,
+        filters=filters,
     )
 
 
@@ -496,6 +498,7 @@ def _cached_jobs_list_response(
     offset: int = 0,
     since_rev: int | None = None,
     queue: str | None = None,
+    filters: dict[str, str] | None = None,
 ) -> tuple[bytes, str]:
     """Build or reuse the slim /api/jobs body. Never takes ``_lock``.
 
@@ -512,7 +515,12 @@ def _cached_jobs_list_response(
         read_jobs=read_jobs,
         fill_hold_active=_fill_hold_browser_active,
         build_response=lambda data, hold: jobs_list_response(
-            data, fill_hold=hold, limit=limit, offset=offset, queue=queue
+            data,
+            fill_hold=hold,
+            limit=limit,
+            offset=offset,
+            queue=queue,
+            filters=filters,
         ),
         cache=_jobs_list_cache,
         lock=_jobs_list_cache_lock,
@@ -521,6 +529,7 @@ def _cached_jobs_list_response(
         offset=offset,
         since_rev=since_rev,
         queue=queue,
+        filters=filters,
     )
 
 

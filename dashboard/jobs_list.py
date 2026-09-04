@@ -54,6 +54,28 @@ class JobsListQuery(NamedTuple):
     offset: int
     since_rev: int | None
     queue: str | None
+    filters: dict[str, str]
+
+
+# Query-string → job_matches_list_filters keys (UI captureFilterState shape).
+# ``work_mode`` is accepted as an alias for ``mode``.
+_LIST_FILTER_PARAM_KEYS = (
+    ("mode", "mode"),
+    ("work_mode", "mode"),
+    ("region", "region"),
+    ("yoe", "yoe"),
+    ("date", "date"),
+    ("salary", "salary"),
+    ("apply", "apply"),
+    ("extras", "extras"),
+    ("flags", "flags"),
+    ("postedAccuracy", "postedAccuracy"),
+    ("posted_accuracy", "postedAccuracy"),
+    ("deletedReason", "deletedReason"),
+    ("deleted_reason", "deletedReason"),
+    ("source", "source"),
+    ("search", "search"),
+)
 
 
 def _first_query_int(qs: dict, key: str) -> int | None:
@@ -78,8 +100,47 @@ def _first_query_str(qs: dict, key: str) -> str | None:
     return text or None
 
 
+def _first_query_raw_str(qs: dict, key: str) -> str | None:
+    """Like ``_first_query_str`` but preserves case (search / source names)."""
+    raw = qs.get(key) if isinstance(qs, dict) else None
+    if isinstance(raw, list):
+        raw = raw[0] if raw else None
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
+def parse_list_filter_params(qs: dict | None) -> dict[str, str]:
+    """Extract stamp-list filter dims from GET /api/jobs query params."""
+    qs = qs or {}
+    out: dict[str, str] = {}
+    for param, dest in _LIST_FILTER_PARAM_KEYS:
+        if dest in out and out[dest]:
+            continue
+        if dest == "search" or dest == "source" or dest == "deletedReason":
+            val = _first_query_raw_str(qs, param)
+        else:
+            val = _first_query_str(qs, param)
+        if val:
+            out[dest] = val
+    return out
+
+
+def filters_cache_key(filters: dict[str, str] | None) -> str:
+    if not filters:
+        return ""
+    parts = [f"{k}={v}" for k, v in sorted(filters.items()) if v]
+    return "&".join(parts)
+
+
 def parse_jobs_list_query(qs: dict | None) -> JobsListQuery:
-    """Parse GET /api/jobs paging. Missing ``limit`` keeps the full-list compat path."""
+    """Parse GET /api/jobs paging + optional list filters.
+
+    Missing ``limit`` keeps the full-list compat path. Filter params mirror the
+    UI (mode/region/yoe/…) so ``total`` is the store-wide match count for the
+    current chip, not the loaded page size.
+    """
     qs = qs or {}
     limit_raw = _first_query_int(qs, "limit")
     offset_raw = _first_query_int(qs, "offset")
@@ -88,7 +149,14 @@ def parse_jobs_list_query(qs: dict | None) -> JobsListQuery:
     limit = None if limit_raw is None else max(1, min(int(limit_raw), MAX_PAGE_SIZE))
     offset = 0 if offset_raw is None else max(0, int(offset_raw))
     queue = queue_raw if queue_raw in VALID_QUEUES else None
-    return JobsListQuery(limit=limit, offset=offset, since_rev=since_raw, queue=queue)
+    filters = parse_list_filter_params(qs)
+    return JobsListQuery(
+        limit=limit,
+        offset=offset,
+        since_rev=since_raw,
+        queue=queue,
+        filters=filters,
+    )
 # Deleted queue only needs identity + reason chips — not every ATS mirror URL.
 _DELETED_LIST_KEYS = frozenset(
     {
@@ -358,6 +426,60 @@ def jobs_for_queue(jobs: list, queue: str | None) -> list:
     return out
 
 
+def _list_is_aggregator(url: str) -> bool:
+    try:
+        from apply_urls import is_aggregator_url
+
+        return bool(is_aggregator_url(url))
+    except Exception:
+        return False
+
+
+def _stamp_only_jd_loader(_job: dict) -> str:
+    """Never open jd_full on the /api/jobs path — empty string keeps stamps only."""
+    return ""
+
+
+def jobs_matching_list_filters(
+    jobs: list,
+    filters: dict[str, str] | None,
+) -> list:
+    """Apply UI list filters using stamped fields only (no jd_full reads)."""
+    if not filters:
+        return list(jobs)
+    # Drop empty values; mirror export normalize keys the matcher expects.
+    norm = {k: str(v).strip() for k, v in filters.items() if v is not None and str(v).strip()}
+    if not norm:
+        return list(jobs)
+    try:
+        from jobs_export import job_matches_list_filters, job_matches_search
+    except Exception:
+        # Matcher unavailable — return unfiltered rather than 500 the list.
+        return list(jobs)
+
+    search_raw = norm.pop("search", "") or ""
+    out: list = []
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        if norm and not job_matches_list_filters(
+            job,
+            norm,
+            jd_loader=_stamp_only_jd_loader,
+            is_aggregator=_list_is_aggregator,
+        ):
+            continue
+        if search_raw and not job_matches_search(
+            job,
+            search_raw,
+            jd_loader=_stamp_only_jd_loader,
+            jd_hits=None,
+        ):
+            continue
+        out.append(job)
+    return out
+
+
 def jobs_list_response(
     data: dict,
     *,
@@ -367,6 +489,7 @@ def jobs_list_response(
     limit: int | None = None,
     offset: int = 0,
     queue: str | None = None,
+    filters: dict[str, str] | None = None,
 ) -> dict:
     jobs = data.get("jobs") or []
     slim_fn = slim or (lambda j: slim_job_for_list(j))
@@ -375,19 +498,23 @@ def jobs_list_response(
             remember_runtime(job)
     counts = jobs_list_counts(jobs)
     off = max(0, int(offset or 0))
+    active_filters = {k: v for k, v in (filters or {}).items() if v}
     if queue:
         scoped = jobs_for_queue(jobs, queue)
+        scoped = jobs_matching_list_filters(scoped, active_filters)
         total = len(scoped)
         if limit is None:
             window = scoped
         else:
             window = scoped[off : off + max(1, int(limit))]
     elif limit is None:
-        window = jobs
-        total = len(jobs)
+        scoped = jobs_matching_list_filters(jobs, active_filters)
+        window = scoped
+        total = len(scoped)
     else:
         scoped = _jobs_for_page(jobs)
-        total = len(jobs)
+        scoped = jobs_matching_list_filters(scoped, active_filters)
+        total = len(scoped)
         window = scoped[off : off + max(1, int(limit))]
     out_jobs = [slim_fn(job) for job in window]
     payload = {
@@ -398,6 +525,8 @@ def jobs_list_response(
     }
     if queue:
         payload["queue"] = queue
+    if active_filters:
+        payload["filters"] = dict(sorted(active_filters.items()))
     if limit is not None:
         payload["total"] = total
         payload["limit"] = int(limit)
@@ -407,9 +536,19 @@ def jobs_list_response(
 
 
 def _page_entry_key(
-    fill_hold: bool, limit: int, offset: int, queue: str | None = None
+    fill_hold: bool,
+    limit: int,
+    offset: int,
+    queue: str | None = None,
+    filters: dict[str, str] | None = None,
 ) -> tuple:
-    return (bool(fill_hold), int(limit), int(offset), queue or "")
+    return (
+        bool(fill_hold),
+        int(limit),
+        int(offset),
+        queue or "",
+        filters_cache_key(filters),
+    )
 
 
 def _revision_fresh(
@@ -434,6 +573,7 @@ def _cache_hit(
     limit: int | None = None,
     offset: int = 0,
     queue: str | None = None,
+    filters: dict[str, str] | None = None,
 ) -> tuple[bytes, str] | None:
     if not _revision_fresh(
         target, mtime=mtime, revision=revision, use_revision_key=use_revision_key
@@ -443,7 +583,7 @@ def _cache_hit(
         pages = target.get("pages")
         if not isinstance(pages, dict):
             return None
-        entry = pages.get(_page_entry_key(fill_hold, limit, offset, queue))
+        entry = pages.get(_page_entry_key(fill_hold, limit, offset, queue, filters))
         if not isinstance(entry, dict):
             return None
         cached_page = entry.get("body_bytes")
@@ -451,6 +591,9 @@ def _cache_hit(
         if cached_page is None or etag is None:
             return None
         return cached_page, str(etag)
+    # Unpaged bodies are not keyed by filters — refuse cache when filters set.
+    if filters_cache_key(filters):
+        return None
     cached_body = target.get("body_bytes")
     if cached_body is None or target.get("fill_hold") != fill_hold:
         return None
@@ -468,6 +611,7 @@ def _store_list_cache(
     limit: int | None,
     offset: int,
     queue: str | None = None,
+    filters: dict[str, str] | None = None,
 ) -> None:
     if target.get("revision") != revision:
         target["pages"] = OrderedDict()
@@ -477,6 +621,9 @@ def _store_list_cache(
     target["revision"] = revision
     target["fill_hold"] = fill_hold
     if limit is None:
+        if filters_cache_key(filters):
+            # Do not poison the unpaged slot with a filtered subset.
+            return
         if len(body) <= MAX_CACHED_BODY_BYTES:
             target["body_bytes"] = body
             target["etag"] = etag
@@ -488,7 +635,7 @@ def _store_list_cache(
     if not isinstance(pages, OrderedDict):
         pages = OrderedDict(pages or {})
         target["pages"] = pages
-    key = _page_entry_key(fill_hold, limit, offset, queue)
+    key = _page_entry_key(fill_hold, limit, offset, queue, filters)
     pages[key] = {"body_bytes": body, "etag": etag}
     pages.move_to_end(key)
     while len(pages) > MAX_CACHED_PAGES:
@@ -502,6 +649,7 @@ def _list_etag(
     limit: int | None,
     offset: int,
     queue: str | None = None,
+    filters: dict[str, str] | None = None,
 ) -> str:
     hold = 1 if fill_hold else 0
     if limit is None:
@@ -510,6 +658,11 @@ def _list_etag(
         etag = f'"{mtime:x}-{revision:x}-{hold}-{int(limit):x}-{int(offset):x}"'
     if queue:
         etag = etag[:-1] + f'-{queue}"'
+    fkey = filters_cache_key(filters)
+    if fkey:
+        # Keep etag token-safe (no quotes / spaces).
+        safe = fkey.replace('"', "").replace(" ", "_")[:120]
+        etag = etag[:-1] + f'-f{abs(hash(safe)) & 0xFFFFFFFF:x}"'
     return etag
 
 
@@ -520,6 +673,7 @@ def _unchanged_list_payload(
     limit: int | None,
     offset: int,
     queue: str | None = None,
+    filters: dict[str, str] | None = None,
 ) -> tuple[bytes, str]:
     payload: dict[str, Any] = {
         "jobs": [],
@@ -529,6 +683,9 @@ def _unchanged_list_payload(
     }
     if queue:
         payload["queue"] = queue
+    active = {k: v for k, v in (filters or {}).items() if v}
+    if active:
+        payload["filters"] = dict(sorted(active.items()))
     if limit is not None:
         payload["limit"] = int(limit)
         payload["offset"] = int(offset)
@@ -537,6 +694,10 @@ def _unchanged_list_payload(
     etag = f'"rev-{int(revision):x}-{1 if fill_hold else 0}"'
     if queue:
         etag = etag[:-1] + f'-{queue}"'
+    fkey = filters_cache_key(filters)
+    if fkey:
+        safe = fkey.replace('"', "").replace(" ", "_")[:120]
+        etag = etag[:-1] + f'-f{abs(hash(safe)) & 0xFFFFFFFF:x}"'
     return body, etag
 
 
@@ -553,13 +714,15 @@ def cached_jobs_list_response(
     offset: int = 0,
     since_rev: int | None = None,
     queue: str | None = None,
+    filters: dict[str, str] | None = None,
 ) -> tuple[bytes, str]:
     """Build or reuse the slim /api/jobs body. Never takes a global jobs lock.
 
     Cache key is store ``revision`` + fill-hold verdict (mtime is kept for
     TOCTOU retry and JSON-mode fast hits). SQLite WAL commits often leave
     ``jobs.db`` mtime unchanged, so revision is the reliable stamp for list
-    freshness.
+    freshness. List filter dims (mode/region/…) are part of the page key so
+    Remote vs Open totals do not collide.
 
     When ``get_revision`` is provided (SQLite), a cache hit avoids
     ``read_jobs()`` entirely — critical for 7k+ job pollers.
@@ -575,6 +738,7 @@ def cached_jobs_list_response(
     fill_hold = fill_hold_active()
     page_limit = None if limit is None else int(limit)
     page_offset = max(0, int(offset or 0))
+    page_filters = {k: v for k, v in (filters or {}).items() if v} or None
 
     if since_rev is not None:
         current = None
@@ -595,6 +759,7 @@ def cached_jobs_list_response(
                 limit=page_limit,
                 offset=page_offset,
                 queue=queue,
+                filters=page_filters,
             )
 
     def _hit(mtime: int, revision: int | None) -> tuple[bytes, str] | None:
@@ -607,6 +772,7 @@ def cached_jobs_list_response(
             limit=page_limit,
             offset=page_offset,
             queue=queue,
+            filters=page_filters,
         )
 
     for _attempt in range(2):
@@ -643,7 +809,13 @@ def cached_jobs_list_response(
                 build_response(data, fill_hold), separators=(",", ":")
             ).encode()
             etag = _list_etag(
-                mtime, revision, fill_hold, page_limit, page_offset, queue
+                mtime,
+                revision,
+                fill_hold,
+                page_limit,
+                page_offset,
+                queue,
+                page_filters,
             )
             with cache_lock:
                 hit = _hit(mtime, revision)
@@ -659,6 +831,7 @@ def cached_jobs_list_response(
                     limit=page_limit,
                     offset=page_offset,
                     queue=queue,
+                    filters=page_filters,
                 )
             return body, etag
 
@@ -670,6 +843,12 @@ def cached_jobs_list_response(
         build_response(data, fill_hold), separators=(",", ":")
     ).encode()
     etag = _list_etag(
-        last_mtime, revision, fill_hold, page_limit, page_offset, queue
+        last_mtime,
+        revision,
+        fill_hold,
+        page_limit,
+        page_offset,
+        queue,
+        page_filters,
     )
     return body, etag

@@ -97,36 +97,36 @@ assert.strictEqual(
   matchCtx.filtersToggleLabel(1, matchCtx.listFilterMatchTotal(80)),
   "Filters · 1 · 450",
 );
-// Stale API: total includes needs_url stubs; counts.open is URL-bearing Open badge.
-matchCtx.jobsListTotal = 6061;
-matchCtx.jobsListCounts = { open: 3826, applied: 32 };
-assert.strictEqual(
-  matchCtx.listFilterMatchTotal(80),
-  3826,
-  "FILTERS match must clamp to Open badge when total still includes stubs",
-);
-// Mode=Remote narrows: chip must mirror visibleJobs (e.g. 5), not Open badge.
+// Mode=Remote: chip must use filtered API total (stable), never loaded visible count.
 matchCtx.workModeFilter = "remote";
-matchCtx.jobsListTotal = 3826;
-matchCtx.jobsListCounts = { open: 3826, applied: 32 };
+matchCtx.jobsListTotal = 240;
+matchCtx.jobsListCounts = { open: 3828, applied: 32 };
 assert.strictEqual(matchCtx.listFiltersNarrowBeyondTabDefault(), true);
 assert.strictEqual(
   matchCtx.listFilterMatchTotal(5),
-  5,
-  "Remote+US must use filtered visible count, not Open total",
+  240,
+  "Remote+US must use filtered API total, not visibleJobs (5)",
+);
+assert.strictEqual(
+  matchCtx.listFilterMatchTotal(80),
+  240,
+  "FILTERS match must stay fixed when more rows load (scroll)",
 );
 matchCtx.workModeFilter = "";
-matchCtx._queueHasMore = false;
-matchCtx._jobsPagesComplete = true;
-assert.strictEqual(matchCtx.listFilterMatchTotal(12), 12, "fully loaded queue uses client-side filtered count");
-matchCtx._queueHasMore = true;
-matchCtx._jobsPagesComplete = false;
+matchCtx.jobsListTotal = 3828;
+assert.strictEqual(matchCtx.listFilterMatchTotal(80), 3828, "Open default uses API total");
 matchCtx.jobsListTotal = null;
 matchCtx.jobsListCounts = { open: 450, applied: 32 };
 assert.strictEqual(matchCtx.listFilterMatchTotal(80), 450, "paged fallback is store-wide counts[queue]");
 matchCtx.queue = "applied";
 matchCtx.regionFilter = "";  // Applied family default is All regions
 assert.strictEqual(matchCtx.listFilterMatchTotal(80), 32);
+
+assert.ok(
+  src.includes('q.set("mode"') || src.includes("q.set('mode'") || src.includes('setIf("mode"'),
+  "jobsListUrl must send mode filter to /api/jobs",
+);
+assert.ok(src.includes("refetchJobsForListFilters"), "filter changes must refetch list total");
 
 const countsCtx = vm.createContext({
   jobsListCounts: null,

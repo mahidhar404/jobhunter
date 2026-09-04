@@ -559,6 +559,7 @@ def test_parse_jobs_list_query_pages_and_since_rev():
     assert empty.offset == 0
     assert empty.since_rev is None
     assert empty.queue is None
+    assert empty.filters == {}
 
     paged = jl.parse_jobs_list_query(
         {"limit": ["50"], "offset": ["100"], "since_rev": ["9"], "queue": ["applied"]}
@@ -567,6 +568,7 @@ def test_parse_jobs_list_query_pages_and_since_rev():
     assert paged.offset == 100
     assert paged.since_rev == 9
     assert paged.queue == "applied"
+    assert paged.filters == {}
 
     clamped = jl.parse_jobs_list_query({"limit": ["99999"], "offset": ["-3"]})
     assert clamped.limit == jl.MAX_PAGE_SIZE
@@ -696,6 +698,74 @@ def test_jobs_list_open_total_excludes_needs_url_stubs():
     assert open_page["total"] == 2
     assert [j["id"] for j in open_page["jobs"]] == ["o1", "o2"]
     assert open_page["has_more"] is False
+
+
+def test_jobs_list_filtered_total_stable_vs_page_size():
+    """FILTERS chip total must be store-wide match count, not page size."""
+    import jobs_list as jl
+
+    jobs = []
+    for i in range(120):
+        mode = "remote" if i < 40 else ("hybrid" if i < 70 else "onsite")
+        jobs.append(
+            {
+                "id": f"j{i}",
+                "status": "discovered",
+                "apply_url": f"https://example.com/{i}",
+                "work_mode": mode,
+                "region": "us",
+            }
+        )
+    data = {"revision": 3, "jobs": jobs}
+    slim = lambda j: {"id": j["id"], "work_mode": j["work_mode"]}
+    page0 = jl.jobs_list_response(
+        data,
+        fill_hold=False,
+        slim=slim,
+        limit=10,
+        offset=0,
+        queue="open",
+        filters={"mode": "remote", "region": "us"},
+    )
+    page1 = jl.jobs_list_response(
+        data,
+        fill_hold=False,
+        slim=slim,
+        limit=10,
+        offset=10,
+        queue="open",
+        filters={"mode": "remote", "region": "us"},
+    )
+    open_all = jl.jobs_list_response(
+        data, fill_hold=False, slim=slim, limit=10, offset=0, queue="open"
+    )
+    assert open_all["total"] == 120
+    assert open_all["counts"]["open"] == 120
+    assert page0["total"] == 40
+    assert page1["total"] == 40, "total must not change with offset/page"
+    assert page0["total"] < open_all["total"]
+    assert len(page0["jobs"]) == 10
+    assert all(j["work_mode"] == "remote" for j in page0["jobs"])
+    assert page0["filters"]["mode"] == "remote"
+
+
+def test_parse_jobs_list_query_includes_mode_filter():
+    import jobs_list as jl
+
+    q = jl.parse_jobs_list_query(
+        {
+            "limit": ["80"],
+            "offset": ["0"],
+            "queue": ["open"],
+            "mode": ["remote"],
+            "region": ["us"],
+            "work_mode": ["hybrid"],  # mode wins when already set
+        }
+    )
+    assert q.queue == "open"
+    assert q.filters["mode"] == "remote"
+    assert q.filters["region"] == "us"
+    assert "work_mode" not in q.filters
 
 
 def test_jobs_list_unpaged_returns_all_stamps():

@@ -49,6 +49,7 @@ def handle_head_jobs(
         offset=page.offset,
         since_rev=page.since_rev,
         queue=page.queue,
+        filters=page.filters or None,
     )
     handler.send_response(200)
     handler.send_header("Content-Type", "application/json")
@@ -73,6 +74,7 @@ def handle_get_jobs(
         offset=page.offset,
         since_rev=page.since_rev,
         queue=page.queue,
+        filters=page.filters or None,
     )
     headers = {"ETag": etag}
     if handler.headers.get("If-None-Match") == etag:
