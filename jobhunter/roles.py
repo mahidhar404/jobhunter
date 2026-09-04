@@ -20,15 +20,26 @@ def _role_path(role: str) -> Path:
     return logs_dir() / "roles" / f"{role}.json"
 
 
-def write_heartbeat(role: str, extra: dict[str, Any] | None = None) -> Path:
+def write_heartbeat(
+    role: str,
+    extra: dict[str, Any] | None = None,
+    *,
+    pid: int | None = None,
+) -> Path:
     role_s = str(role or "").strip()
     if role_s not in ROLES:
         raise ValueError(f"unknown role: {role}")
     path = _role_path(role_s)
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        pid_i = int(pid) if pid is not None else int(os.getpid())
+    except (TypeError, ValueError):
+        pid_i = int(os.getpid())
+    if pid_i <= 0:
+        pid_i = int(os.getpid())
     payload = {
         "role": role_s,
-        "pid": os.getpid(),
+        "pid": pid_i,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "monotonic": time.monotonic(),
     }

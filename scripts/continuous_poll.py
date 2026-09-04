@@ -2749,6 +2749,15 @@ def run_loop(
 
     bundle = PollWorkerBundle()
     bundle.start(state_path=state_path, dry_run=False, force_enabled=force)
+    # Seed heartbeat immediately so dashboard start/status see a live poll PID
+    # without waiting a full tick (parallel mode waits tick_s before the loop body).
+    try:
+        from jobhunter import roles as _jh_roles
+
+        os.environ.setdefault("JOBHUNTER_ROLE", "poll")
+        _jh_roles.write_heartbeat("poll")
+    except Exception:
+        pass
     try:
         while not bundle.stop.wait(max(5.0, float(tick_s))):
             try:

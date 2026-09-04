@@ -133,11 +133,22 @@ def _find_orphan_continuous_poll_pid() -> int | None:
     systemd_pid = _systemd_jobhunter_poll_pid()
     from jobhunter.platform.process import pids_matching
 
-    for pid in pids_matching("scripts/continuous_poll.py"):
-        if systemd_pid is not None and pid == systemd_pid:
-            continue
-        if pid > 0 and _pid_is_alive(pid):
-            return pid
+    # Windows cmdlines use backslashes; also match bare script name.
+    patterns = (
+        "scripts/continuous_poll.py",
+        "scripts\\continuous_poll.py",
+        "continuous_poll.py",
+    )
+    seen: set[int] = set()
+    for pattern in patterns:
+        for pid in pids_matching(pattern):
+            if pid in seen:
+                continue
+            seen.add(pid)
+            if systemd_pid is not None and pid == systemd_pid:
+                continue
+            if pid > 0 and _pid_is_alive(pid):
+                return pid
     return None
 
 

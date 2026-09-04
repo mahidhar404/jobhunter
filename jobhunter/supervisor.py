@@ -133,6 +133,15 @@ class Supervisor:
         )
         self.children[role] = proc
         print(f"jobhunter: started {role} pid={proc.pid}", flush=True)
+        if role == "poll":
+            # Seed role heartbeat with the child PID so OmniDex start/status
+            # observes running=true before continuous_poll's first tick write.
+            try:
+                from jobhunter import roles
+
+                roles.write_heartbeat("poll", pid=int(proc.pid))
+            except Exception as e:
+                print(f"jobhunter: warn seed poll heartbeat failed: {e}", flush=True)
         return proc
 
     def _stop_role(self, role: str, *, reason: str = "") -> None:
