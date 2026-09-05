@@ -614,7 +614,8 @@ def _try_linkedin_jd_fallback(job: dict, *, old: str) -> tuple[str, str] | None:
     li_url = job_linkedin_url(job)
     if not li_url:
         return None
-    text, method = fetch_linkedin_jd(li_url, allow_cdp=True)
+    # CDP only if LINKEDIN_ALLOW_CDP=1 — never force tabs from auto-backfill.
+    text, method = fetch_linkedin_jd(li_url, allow_cdp=None)
     if method.startswith("skip:"):
         return ("", method)
     if text and is_upgrade(old, text):

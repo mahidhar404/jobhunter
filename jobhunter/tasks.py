@@ -232,8 +232,9 @@ def run_enrich(job_id: str, payload: dict | None = None) -> tuple[int, dict[str,
         li_url = None
     if li_url:
         try:
+            # CDP only when LINKEDIN_ALLOW_CDP=1 (env hard kill-switch).
             listing = extract_linkedin_listing(
-                li_url, allow_cdp=True, follow_ats=False
+                li_url, allow_cdp=None, follow_ats=False
             )
         except Exception:
             listing = None

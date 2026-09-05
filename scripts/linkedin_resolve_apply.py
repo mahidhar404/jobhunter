@@ -156,6 +156,21 @@ def linkedin_allow_cdp_from_env() -> bool:
     return (os.environ.get("LINKEDIN_ALLOW_CDP") or "").strip() == "1"
 
 
+def effective_linkedin_allow_cdp(allow_cdp: bool | None = None) -> bool:
+    """Hard kill-switch: CDP never runs unless ``LINKEDIN_ALLOW_CDP=1``.
+
+    Callers historically passed ``allow_cdp=True`` (enrich / JD backfill),
+    which bypassed the env gate and kept opening ChromeLinkedInResolve tabs
+    unprompted. Env off always wins; ``allow_cdp=False`` also wins; ``None``
+    or ``True`` both require the env flag.
+    """
+    if not linkedin_allow_cdp_from_env():
+        return False
+    if allow_cdp is None:
+        return True
+    return bool(allow_cdp)
+
+
 def _cdp_semaphore() -> threading.Semaphore:
     global _cdp_tab_sema, _cdp_tab_sema_n
     n = resolve_concurrency_from_env()
@@ -1713,8 +1728,7 @@ def resolve_linkedin_apply_url(
     """
     # LinkedIn session resolve must never run headless (sign-in wall / cookie wipe).
     headless = False
-    if allow_cdp is None:
-        allow_cdp = linkedin_allow_cdp_from_env()
+    allow_cdp = effective_linkedin_allow_cdp(allow_cdp)
 
     profile = Path(profile_dir) if profile_dir is not None else linkedin_resolve_profile_dir()
     # li_at in cookie DB, or live CDP browser (cookie DB locked while Chrome runs).
@@ -2080,7 +2094,7 @@ def _listing_payload(
 def extract_linkedin_listing(
     job_url: str,
     *,
-    allow_cdp: bool = True,
+    allow_cdp: bool | None = None,
     follow_ats: bool = False,
     session_fn: SessionFn | None = None,
     profile_dir: Path | None = None,
@@ -2093,7 +2107,11 @@ def extract_linkedin_listing(
     Stays on the LinkedIn page (HTTP cookies, then CDP background tab).
     Does **not** crawl amazon.jobs / Greenhouse unless *follow_ats* is true
     **and** the listing yielded no apply URL. Never submit. Never CAPTCHA.
+
+    CDP requires ``LINKEDIN_ALLOW_CDP=1`` even when callers pass
+    ``allow_cdp=True`` (hard kill-switch against unsolicited tab spam).
     """
+    allow_cdp = effective_linkedin_allow_cdp(allow_cdp)
     url = (job_url or "").strip()
     if not is_linkedin_job_url(url):
         return _listing_payload(reason="not_linkedin", message="not a LinkedIn job URL")
@@ -2247,10 +2265,13 @@ def extract_linkedin_listing(
 def fetch_linkedin_jd(
     job_url: str,
     *,
-    allow_cdp: bool = True,
+    allow_cdp: bool | None = None,
     min_chars: int = _LINKEDIN_DESC_MIN_CHARS,
 ) -> tuple[str, str]:
-    """Fetch JD from a LinkedIn job page (HTTP cookies, then CDP). Never submit."""
+    """Fetch JD from a LinkedIn job page (HTTP cookies, then CDP). Never submit.
+
+    CDP only when ``LINKEDIN_ALLOW_CDP=1`` (see ``effective_linkedin_allow_cdp``).
+    """
     listing = extract_linkedin_listing(
         job_url, allow_cdp=allow_cdp, follow_ats=False, min_chars=min_chars
     )
