@@ -27,6 +27,7 @@ import itertools
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -972,13 +973,17 @@ def merge_listing(listing: Path) -> tuple[bool, str, int]:
             return False, f"write_discovered exit={write.returncode}: {(write.stderr or write.stdout)[-400:]}", 0
         if write.stdout:
             out_parts.append(write.stdout)
+        if write.stderr:
+            # added_id / added: lines also land on stderr when log() is redirected.
+            out_parts.append(write.stderr)
     out_text = "\n".join(out_parts)
     last = out_text.strip().splitlines()[-1] if out_text.strip() else "merged"
-    relevant_new = 0
+    relevant_new = _parse_merge_relevant_new(out_text)
     try:
         from poll_batch_pipeline import parse_added_job_ids, run_poll_batch_pipeline
         added_ids = parse_added_job_ids(out_text)
-        relevant_new = len(added_ids)
+        if relevant_new <= 0 and added_ids:
+            relevant_new = len(added_ids)
         if added_ids:
             pipe = run_poll_batch_pipeline(added_ids)
             defer = pipe.get("deferred_enrichment") or {}
@@ -995,6 +1000,30 @@ def merge_listing(listing: Path) -> tuple[bool, str, int]:
     except Exception as e:
         print(f"continuous_poll: batch pipeline warn: {e}", flush=True)
     return True, last, relevant_new
+
+
+_ADDED_COUNT_RE = re.compile(r"\badded:\s*(\d+)\b", re.IGNORECASE)
+_ADDED_ID_LINE_RE = re.compile(r"\badded_id:\s*(\S+)")
+
+
+def _parse_merge_relevant_new(text: str | None) -> int:
+    """Count newly written jobs from write_discovered stdout/stderr.
+
+    Prefers the summary ``added: N`` line (true inserts). Falls back to distinct
+    ``added_id:`` lines when the summary is missing so probe metrics stay honest.
+    """
+    if not text:
+        return 0
+    # Last summary wins when chunked merges emit multiple ``added:`` lines.
+    counts = [int(m.group(1)) for m in _ADDED_COUNT_RE.finditer(text)]
+    if counts:
+        return int(sum(counts))
+    seen: set[str] = set()
+    for m in _ADDED_ID_LINE_RE.finditer(text):
+        jid = (m.group(1) or "").strip()
+        if jid:
+            seen.add(jid)
+    return len(seen)
 
 
 def _emit_relevant_metrics(
@@ -1215,7 +1244,13 @@ def source_due_info(
         last = parse_iso(rec.get("last_checked_at") if isinstance(rec, dict) else None)
         elapsed = None if last is None else (now - last).total_seconds()
         interval_due = last is None or elapsed >= interval or elapsed >= tmax
-        watchdog = watchdog_force_due(rec if isinstance(rec, dict) else {}, now, mean_s=mean, tmax_s=tmax)
+        watchdog = watchdog_force_due(
+            rec if isinstance(rec, dict) else {},
+            now,
+            mean_s=mean,
+            tmax_s=tmax,
+            interval_s=interval,
+        )
         due = bool(interval_due or watchdog)
         anchor = None
         if not is_fast_poll_source(source_id):
@@ -1227,7 +1262,12 @@ def source_due_info(
             if not due:
                 anchor = None
                 watchdog = False
-        info.update(due=due, watchdog=bool(watchdog and due), anchor=anchor if due else None)
+        # Log true force only (not interval-due boards that also look "silent").
+        info.update(
+            due=due,
+            watchdog=bool(watchdog and due and not interval_due),
+            anchor=anchor if due else None,
+        )
         return info
     except Exception:
         rec = (state.get("sources") or {}).get(source_id) or {}
@@ -1388,8 +1428,10 @@ def build_scrape_cmd(
             "--terms", *terms,
         ]
         if source_id == "linkedin":
-            # Lean poll: skip expensive per-job description fetch.
+            # Lean poll: JobSpy HTTP only — never Chrome/CDP resolve.
             cmd.append("--no-linkedin-description")
+            # Defense in depth: scout subprocess must not inherit CDP opt-in.
+            # continuous_poll never flips poll On; sticky Off stays sticky.
         if skip_urls is not None:
             cmd.extend(["--skip-urls", str(skip_urls)])
         return cmd
@@ -1586,9 +1628,16 @@ def run_one_source(
         return result
 
     LISTINGS.mkdir(parents=True, exist_ok=True)
-    runner = run_cmd or (
-        lambda c: subprocess.run(c, cwd=str(ROOT), capture_output=True, text=True)
-    )
+
+    def _default_runner(c: list[str]) -> subprocess.CompletedProcess:
+        env = os.environ.copy()
+        if source_id in SCOUT_SOURCE_IDS:
+            # JobSpy HTTP only — never opt into LinkedIn Chrome/CDP from lean poll.
+            env["LINKEDIN_ALLOW_CDP"] = "0"
+            env.pop("JOBHUNTER_LINKEDIN_CDP", None)
+        return subprocess.run(c, cwd=str(ROOT), capture_output=True, text=True, env=env)
+
+    runner = run_cmd or _default_runner
     try:
         proc = runner(cmd)
     except OSError as e:
@@ -1759,6 +1808,7 @@ def _due_ats_units(
 ) -> tuple[list[tuple[str, str]], int]:
     from poll_units import (
         ATS_VIP_PLATFORMS,
+        ATS_VIP_WATCHDOG_SLOTS,
         ats_slot_split,
         compute_tier,
         effective_interval_s,
@@ -1779,7 +1829,9 @@ def _due_ats_units(
     enabled_set = set(enabled) if enabled is not None else None
     units = state.get("units") or {}
     active = _active_set()
-    vip_due: list[tuple[int, datetime, str, str]] = []
+    # VIP: prefer interval-due (20m ACTIVE lane) over watchdog-only recovery.
+    vip_interval_due: list[tuple[int, datetime, str, str]] = []
+    vip_watchdog_due: list[tuple[int, datetime, str, str]] = []
     coverage_due: list[tuple[datetime, int, str, str]] = []
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     meta: dict[str, dict[str, Any]] = {}
@@ -1805,7 +1857,13 @@ def _due_ats_units(
         last = parse_iso(rec.get("last_checked_at"))
         elapsed = None if last is None else (now - last).total_seconds()
         interval_due = last is None or (elapsed is not None and (elapsed >= interval or elapsed >= tmax))
-        watchdog = watchdog_force_due(rec, now, mean_s=mean, tmax_s=tmax)
+        watchdog = watchdog_force_due(
+            rec,
+            now,
+            mean_s=mean,
+            tmax_s=tmax,
+            interval_s=interval,
+        )
         coverage = is_coverage_ats(plat, tier)
         anchor = None if (plat in ATS_VIP_PLATFORMS and not coverage) else which_floor_anchor(now, key)
         due = interval_due or watchdog
@@ -1816,22 +1874,31 @@ def _due_ats_units(
         if coverage and night and not watchdog and not (elapsed is not None and elapsed >= tmax):
             continue
         last_ok = parse_iso(rec.get("last_ok_at")) or last or epoch
+        # True force only — interval-due boards that also pass the silence
+        # threshold must not inflate the "watchdog ate the budget" metric.
+        watchdog_only = bool(watchdog and not interval_due)
         flags = {
             "coverage_slot": False,
-            "watchdog": bool(watchdog),
+            "watchdog": watchdog_only,
             "anchor": anchor if due else None,
             "mean_s": mean,
             "t_max_s": tmax,
             "night_quiet": night,
+            "interval_due": bool(interval_due),
         }
         if coverage:
             coverage_due.append((last_ok, 0 if tier == "COLD" else 1, plat, slug))
             meta[key] = flags
         elif plat in ATS_VIP_PLATFORMS:
-            vip_due.append((tier_sort_rank(tier), last or epoch, plat, slug))
+            row = (tier_sort_rank(tier), last or epoch, plat, slug)
+            if interval_due:
+                vip_interval_due.append(row)
+            else:
+                vip_watchdog_due.append(row)
             meta[key] = flags
 
-    vip_due.sort(key=lambda t: (t[0], t[1]))
+    vip_interval_due.sort(key=lambda t: (t[0], t[1]))
+    vip_watchdog_due.sort(key=lambda t: (t[0], t[1]))
     # Least-recent last_success first; COLD before other ATS.
     coverage_due.sort(key=lambda t: (t[0], t[1]))
     if vip_only:
@@ -1841,7 +1908,12 @@ def _due_ats_units(
     vip_slots, cov_slots = ats_slot_split(cap)
     if night:
         cov_slots = min(cov_slots, 2)
-    vip_sel = vip_due[:vip_slots]
+    wd_cap = min(ATS_VIP_WATCHDOG_SLOTS, vip_slots)
+    # Fill VIP slots: interval-due first, then a capped watchdog recovery slice.
+    vip_sel = list(vip_interval_due[:vip_slots])
+    wd_room = min(wd_cap, max(0, vip_slots - len(vip_sel)))
+    if wd_room > 0:
+        vip_sel.extend(vip_watchdog_due[:wd_room])
     cov_sel = coverage_due[:cov_slots]
     remainder = vip_slots - len(vip_sel)
     extra: list[tuple[datetime, int, str, str]] = []
@@ -1868,12 +1940,21 @@ def _due_ats_units(
     state["_ats_probe_meta"] = meta
     n_vip = len(vip_sel)
     n_cov = len(cov_sel)
+    n_vip_wd = sum(
+        1
+        for _, _, p, s in vip_sel
+        if meta.get(f"{p}:{s}", {}).get("watchdog")
+    )
     print(
         f"continuous_poll: ats_batch vip={n_vip} coverage={n_cov} "
-        f"total={len(selected)} reserved={vip_slots}+{cov_slots}",
+        f"watchdog_only={n_vip_wd} total={len(selected)} "
+        f"reserved={vip_slots}+{cov_slots}",
         flush=True,
     )
-    deferred = max(0, len(vip_due) + len(coverage_due) - len(selected))
+    deferred = max(
+        0,
+        len(vip_interval_due) + len(vip_watchdog_due) + len(coverage_due) - len(selected),
+    )
     return selected, deferred
 
 
@@ -1962,9 +2043,18 @@ def run_ats_batch(
     from poll_adaptive import severe_429_storm
 
     units = state.setdefault("units", {})
-    remaining_new = int(batch_relevant_new or 0)
+    batch_new = int(batch_relevant_new or 0)
+    changed_keys = [
+        f"{p}:{s}" for p, s in tasks if board_outcomes.get(f"{p}:{s}") == "changed"
+    ]
+    # Spread merge yield across changed boards so probe rows are analyzable
+    # (avoid parking the entire batch count on the first changed unit only).
+    per_changed = (batch_new // len(changed_keys)) if (batch_new > 0 and changed_keys) else 0
+    extra_first = (batch_new - per_changed * len(changed_keys)) if (batch_new > 0 and changed_keys) else 0
+    assigned_new = 0
     per_unit_ms = batch_latency_ms / max(1, len(tasks))
     storm = severe_429_storm(state)
+    plat_relevant: dict[str, int] = {}
     for plat, slug in tasks:
         key = f"{plat}:{slug}"
         if key in board_outcomes:
@@ -1979,9 +2069,12 @@ def run_ats_batch(
         rec["unit_key"] = key
         tier = compute_tier(plat, slug)
         unit_new = 0
-        if outcome == "changed" and remaining_new:
-            unit_new = remaining_new
-            remaining_new = 0
+        if outcome == "changed" and batch_new > 0 and key in changed_keys:
+            unit_new = per_changed
+            if extra_first and key == changed_keys[0]:
+                unit_new += extra_first
+            assigned_new += unit_new
+        plat_relevant[plat] = int(plat_relevant.get(plat) or 0) + int(unit_new)
         update_unit_after_check(
             rec,
             outcome=outcome,
@@ -2061,17 +2154,17 @@ def run_ats_batch(
             exit_code=0 if plat_outcome != "failed" else (proc.returncode if proc else 1),
             listings_path=str(listing),
             outcome=plat_outcome,
-            relevant_new=0,
+            relevant_new=int(plat_relevant.get(plat) or 0),
             now=now,
         )
-    # If no board changed but merge still added jobs, emit a batch rollup row.
-    if remaining_new and batch_relevant_new:
+    # If merge added jobs but no board was marked changed, emit a batch rollup.
+    if batch_new and assigned_new < batch_new:
         _emit_relevant_metrics(
             source_id="ats_batch",
             platform="ats",
             unit_id="ats_batch",
             outcome="changed" if ok else "failed",
-            relevant_new=int(batch_relevant_new),
+            relevant_new=int(batch_new - assigned_new),
         )
     result["ok"] = ok
     result["merge_detail"] = merge_msg
@@ -2451,21 +2544,25 @@ def family_loop(
     while not stop.is_set():
         t0 = time.monotonic()
         try:
+            # Clear orphaned pause before deciding vip_only (family loops
+            # never hit poll_once's heal path when parallel mode is on).
+            try:
+                heal_stale_discovery_pause()
+            except Exception:
+                pass
             vip_only = bool(discovery_blocks_poll())
-            if vip_only and family in ("feeds", "scouts"):
-                print(
-                    f"continuous_poll: {family} fetch paused (Discover writing)",
-                    flush=True,
-                )
-            else:
-                family_tick(
-                    family,
-                    state_path=state_path,
-                    merge_q=merge_q,
-                    dry_run=dry_run,
-                    force_enabled=force_enabled,
-                    vip_only=vip_only,
-                )
+            # Fetch families keep running during Discover. Merge writer already
+            # yields on pause_active — pausing scouts/feeds here starved LinkedIn
+            # /Indeed/RemoteOK after midday when Discover left pause set.
+            # vip_only still narrows ATS to VIP boards only (merge contention).
+            family_tick(
+                family,
+                state_path=state_path,
+                merge_q=merge_q,
+                dry_run=dry_run,
+                force_enabled=force_enabled,
+                vip_only=vip_only,
+            )
         except Exception as exc:
             print(f"continuous_poll: {family} tick error: {exc}", flush=True)
             if not dry_run:

@@ -14,6 +14,9 @@ passes ``--hours-old 24``; Discover/catch-up may pass off-duration×24.
 Not supported: LinkedIn "Early applicant" / Under 10 applicants
 (``f_EA``). JobSpy only exposes ``easy_apply`` → ``f_AL`` (Easy Apply);
 we do not set either for scout (never automate LinkedIn apply).
+
+Hard rule: this script is **HTTP/JobSpy only**. It must never open Chrome,
+Playwright, or LinkedIn CDP — lean poll and Discover scouts share that gate.
 """
 import argparse
 import gc
@@ -25,12 +28,20 @@ import time
 from datetime import date, datetime
 from pathlib import Path
 
+# Fail closed if someone wires a browser stack into scout by mistake.
+for _blocked in ("playwright", "selenium"):
+    if _blocked in sys.modules:
+        raise SystemExit(f"scout.py refuses browser module {_blocked!r} (JobSpy HTTP only)")
+
 from jobspy import scrape_jobs
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discovery_filters import enabled_regions_from_env, normalize_regions  # noqa: E402
 from known_job_urls import listing_is_known, load_skip_urls_file  # noqa: E402
 from apply_urls import normalize_url  # noqa: E402
+
+# Never inherit CDP opt-in into JobSpy guest scrapes.
+os.environ["LINKEDIN_ALLOW_CDP"] = "0"
 
 # JobSpy query params per enabled region. Keep in sync with
 # discovery_filters region ids. LinkedIn India is brittle/low-priority

@@ -33,6 +33,10 @@ UNITS_PER_TICK = UNITS_PER_TICK_DEFAULT  # overridden by units_per_tick()
 # Reserved ATS mix: never "leftover after VIP fills 64".
 ATS_VIP_SLOTS = 56
 ATS_COVERAGE_SLOTS = 8
+# Watchdog-only VIP probes (silence recovery) may use at most this many of the
+# VIP slots per tick. Interval-due ACTIVE/20m boards fill the rest first so a
+# flood of backed-off boards cannot push median cadence from 20m → 2h.
+ATS_VIP_WATCHDOG_SLOTS = 8
 RAMP_FRACTION = 0.10
 RAMP_DURATION_S = 3600
 CIRCUIT_FAILURES = 5
@@ -795,10 +799,15 @@ def watchdog_force_due(
     *,
     mean_s: int,
     tmax_s: int,
+    interval_s: int | None = None,
 ) -> bool:
     """True when there has been no success for min(3×mean, T_max) and the last
-    probe itself is at least ``mean`` old — one extra probe, not a tight loop.
+    probe itself is at least ``max(mean, scheduled interval)`` old — one extra
+    probe, not a tight loop that preempts a healthy backoff schedule.
+
     Encoding/write failures do not stretch; this still recovers hours of silence.
+    Pass ``interval_s`` (unit/source scheduled wait) so VIP boards backed off to
+    2h are not force-due at 1h (=3×20m mean) and starve the 20m ACTIVE lane.
     """
     rec = rec if isinstance(rec, dict) else {}
     threshold = watchdog_threshold_s(mean_s, tmax_s)
@@ -809,7 +818,11 @@ def watchdog_force_due(
         return False
     if (now - basis).total_seconds() < threshold:
         return False
-    if last_chk is not None and (now - last_chk).total_seconds() < max(1, int(mean_s)):
+    # Never preempt the board's own scheduled interval (backoff-aware floor).
+    scheduled = max(1, int(mean_s))
+    if interval_s is not None:
+        scheduled = max(scheduled, int(interval_s))
+    if last_chk is not None and (now - last_chk).total_seconds() < scheduled:
         return False
     return True
 

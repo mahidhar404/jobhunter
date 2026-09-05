@@ -453,6 +453,103 @@ class TmaxAndWatchdogTests(unittest.TestCase):
             pu.watchdog_force_due(rec, now, mean_s=20 * 60, tmax_s=2 * 3600)
         )
 
+    def test_watchdog_respects_scheduled_interval(self):
+        """VIP boards backed off to 2h must not be force-due at 3×20m (1h)."""
+        now = datetime(2026, 9, 4, 16, 0, tzinfo=ZoneInfo("UTC"))
+        rec = {
+            "last_ok_at": "2026-09-04T14:50:00+00:00",  # 70m ago
+            "last_checked_at": "2026-09-04T14:50:00+00:00",
+            "interval_s": 2 * 3600,
+            "outcome": "unchanged",
+        }
+        # Without interval_s, mean floor alone would allow a 1h force.
+        self.assertTrue(
+            pu.watchdog_force_due(rec, now, mean_s=20 * 60, tmax_s=2 * 3600)
+        )
+        # With scheduled interval, stay quiet until the 2h wait elapses.
+        self.assertFalse(
+            pu.watchdog_force_due(
+                rec, now, mean_s=20 * 60, tmax_s=2 * 3600, interval_s=2 * 3600
+            )
+        )
+
+
+class VipWatchdogBudgetTests(unittest.TestCase):
+    def test_backed_off_vip_does_not_preempt_20m_lane(self):
+        """Quiet VIP at 70m with 2h backoff must not steal slots from 20m ACTIVE."""
+        now = datetime(2026, 9, 4, 16, 0, tzinfo=ZoneInfo("UTC"))  # 12:00 ET
+        state = cp.default_state()
+        slugs = []
+        for i in range(20):
+            key_slug = f"hot{i}"
+            slugs.append(("greenhouse", key_slug))
+            state["units"][f"greenhouse:{key_slug}"] = {
+                "interval_s": 20 * 60,
+                "last_checked_at": "2026-09-04T15:30:00+00:00",  # 30m ago → due
+                "last_ok_at": "2026-09-04T15:30:00+00:00",
+            }
+        for i in range(40):
+            key_slug = f"quiet{i}"
+            slugs.append(("ashby", key_slug))
+            state["units"][f"ashby:{key_slug}"] = {
+                "interval_s": 2 * 3600,
+                "last_checked_at": "2026-09-04T14:50:00+00:00",  # 70m ago
+                "last_ok_at": "2026-09-04T14:50:00+00:00",
+            }
+        slugs += [("workable", f"cov{i}") for i in range(10)]
+        for i in range(10):
+            state["units"][f"workable:cov{i}"] = {
+                "interval_s": 4 * 3600,
+                "last_checked_at": "2020-01-01T00:00:00+00:00",
+                "last_ok_at": "2020-01-01T00:00:00+00:00",
+            }
+
+        def tier_side_effect(plat, slug, **kwargs):
+            return "COLD" if plat == "workable" else "ACTIVE"
+
+        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+            "poll_units.compute_tier", side_effect=tier_side_effect
+        ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
+            "poll_units.should_skip_zero_yield_unit", return_value=False
+        ):
+            due, _ = cp._due_ats_units(state, now, limit=64)
+        meta = state.get("_ats_probe_meta") or {}
+        hot = [(p, s) for p, s in due if p == "greenhouse"]
+        quiet = [(p, s) for p, s in due if p == "ashby"]
+        cov = [(p, s) for p, s in due if p == "workable"]
+        self.assertEqual(len(hot), 20, due)
+        self.assertEqual(len(quiet), 0, "backed-off VIP must wait full interval")
+        # Reserved coverage slots stay 8; leftover VIP capacity may pull more
+        # long-tail boards (not counted as coverage_slot).
+        self.assertEqual(
+            sum(1 for p, s in due if meta.get(f"{p}:{s}", {}).get("coverage_slot")),
+            8,
+        )
+        self.assertGreaterEqual(len(cov), 8)
+        for p, s in hot:
+            self.assertFalse(meta[f"{p}:{s}"].get("watchdog"), meta[f"{p}:{s}"])
+            self.assertTrue(meta[f"{p}:{s}"].get("interval_due"))
+
+    def test_interval_due_vip_not_flagged_watchdog(self):
+        now = datetime(2026, 9, 4, 16, 0, tzinfo=ZoneInfo("UTC"))
+        state = cp.default_state()
+        slugs = [("lever", "acme")]
+        state["units"]["lever:acme"] = {
+            "interval_s": 2 * 3600,
+            "last_checked_at": "2026-09-04T13:00:00+00:00",  # 3h → interval due
+            "last_ok_at": "2026-09-04T13:00:00+00:00",
+        }
+        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+            "poll_units.compute_tier", return_value="ACTIVE"
+        ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
+            "poll_units.should_skip_zero_yield_unit", return_value=False
+        ):
+            due, _ = cp._due_ats_units(state, now, limit=64)
+        self.assertEqual(due, [("lever", "acme")])
+        flags = state["_ats_probe_meta"]["lever:acme"]
+        self.assertTrue(flags["interval_due"])
+        self.assertFalse(flags["watchdog"])
+
 
 class ScoutDelayVsPeakTests(unittest.TestCase):
     def test_overnight_due_is_delayed(self):

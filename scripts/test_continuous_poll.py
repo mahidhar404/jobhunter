@@ -783,6 +783,50 @@ class PerBoardAtsOutcomeTests(unittest.TestCase):
             self.assertEqual(n, 0)
             self.assertIn("empty", msg)
 
+    def test_parse_merge_relevant_new_from_added_summary(self):
+        text = "[12:00:00] added_id: job-a\n[12:00:01] added: 2\n[12:00:01] done"
+        self.assertEqual(cp._parse_merge_relevant_new(text), 2)
+        self.assertEqual(cp._parse_merge_relevant_new("added_id: x\nadded_id: y"), 2)
+        self.assertEqual(cp._parse_merge_relevant_new(""), 0)
+
+    def test_linkedin_scout_cmd_is_jobspy_http_only(self):
+        listing = Path("/tmp/li-poll.json")
+        cmd = cp.build_scrape_cmd(
+            "linkedin", listing, lookback_days=1, skip_urls=None
+        )
+        self.assertIn("scout.py", " ".join(cmd))
+        self.assertIn("--no-linkedin-description", cmd)
+        self.assertNotIn("linkedin_resolve", " ".join(cmd).lower())
+        self.assertNotIn("chrome", " ".join(cmd).lower())
+
+    def test_family_loop_still_fetches_scouts_during_discover(self):
+        """Discover pause must not skip scout JobSpy fetches (merge writer yields)."""
+        called: list[str] = []
+
+        def fake_tick(family, **kwargs):
+            called.append(family)
+            return []
+
+        stop = threading.Event()
+
+        def stop_soon():
+            time.sleep(0.15)
+            stop.set()
+
+        with mock.patch.object(cp, "discovery_blocks_poll", return_value="pause_active"), \
+             mock.patch.object(cp, "heal_stale_discovery_pause", return_value=False), \
+             mock.patch.object(cp, "family_tick", side_effect=fake_tick):
+            th = threading.Thread(
+                target=cp.family_loop,
+                args=("scouts", stop),
+                kwargs={"dry_run": True},
+                daemon=True,
+            )
+            th.start()
+            stop_soon()
+            th.join(timeout=2.0)
+        self.assertIn("scouts", called)
+
 
 class ParallelFamilyTests(unittest.TestCase):
     def test_poll_once_families_overlap(self):
