@@ -33,6 +33,7 @@ failure/timeout - the caller should fall back to ``./open_partyrock.sh``
 (manual paste) rather than guessing at a fix or using a generic browser tool.
 """
 import argparse
+import re
 import sys
 import time
 from datetime import datetime
@@ -139,12 +140,122 @@ def dismiss_partyrock_overlays(page) -> None:
         pass
 
 
+# Live Ultron-Resume-v3: Play is often aria-label / role only (empty visible
+# text). Visible-text has-text locators miss the real control.
+_PLAY_NAME_RE = re.compile(r"play(\s*app)?", re.I)
+_PLAY_ARIA_SEL = (
+    "button[aria-label='Play App'], "
+    "[role='button'][aria-label='Play App'], "
+    "[aria-label='Play App'], "
+    "button[aria-label*='Play' i], "
+    "[role='button'][aria-label*='Play' i], "
+    "button[title='Play App'], "
+    "[role='button'][title='Play App'], "
+    "button[title*='Play' i]"
+)
+
+
+def _locator_count(loc) -> int:
+    try:
+        return int(loc.count())
+    except Exception:
+        return 0
+
+
+def _first_visible(loc):
+    """Prefer a visible/enabled match; fall back to .first when count > 0."""
+    try:
+        n = int(loc.count())
+    except Exception:
+        return None
+    if n <= 0:
+        return None
+    for i in range(min(n, 8)):
+        item = loc.nth(i)
+        try:
+            if item.is_visible():
+                return item
+        except Exception:
+            continue
+    return loc.first
+
+
+def _mark_play_in_dom(page) -> bool:
+    """Last-resort scan: aria-label / role / title / text, skip Pause."""
+    try:
+        return bool(
+            page.evaluate(
+                """() => {
+                  const isPlay = (el) => {
+                    const aria = (el.getAttribute('aria-label') || '').trim();
+                    const title = (el.getAttribute('title') || '').trim();
+                    const text = (el.innerText || el.textContent || '').trim();
+                    const name = aria || title || text;
+                    if (!name || /pause/i.test(name)) return false;
+                    return /play(\\s*app)?/i.test(name);
+                  };
+                  for (const el of document.querySelectorAll(
+                    'button, [role="button"], a, [aria-label], [title]'
+                  )) {
+                    if (!isPlay(el)) continue;
+                    el.setAttribute('data-jh-play-app', '1');
+                    return true;
+                  }
+                  return false;
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
 def play_app_control(page):
-    """Play App control — prefer accessible name (aria-label), not visible text."""
-    by_role = page.get_by_role("button", name="Play App")
-    if by_role.count() > 0:
-        return by_role.first
+    """Play App control — live PartyRock uses aria-label / role, not visible text."""
+    try:
+        by_exact = page.get_by_role("button", name="Play App")
+        found = _first_visible(by_exact)
+        if found is not None:
+            return found
+    except Exception:
+        pass
+    try:
+        by_role = page.get_by_role("button", name=_PLAY_NAME_RE)
+        found = _first_visible(by_role)
+        if found is not None:
+            return found
+    except Exception:
+        pass
+    try:
+        by_aria = page.locator(_PLAY_ARIA_SEL)
+        found = _first_visible(by_aria)
+        if found is not None:
+            return found
+    except Exception:
+        pass
+    if _mark_play_in_dom(page):
+        marked = page.locator("[data-jh-play-app='1']")
+        found = _first_visible(marked)
+        if found is not None:
+            return found
     return page.locator("button[aria-label='Play App']").first
+
+
+def play_control_present(page) -> bool:
+    """True when a Play App control is in the DOM (overlays dismissed by caller)."""
+    try:
+        btn = play_app_control(page)
+        return btn is not None and _locator_count(btn) > 0
+    except Exception:
+        return False
+
+
+def reused_tab_missing_play(page, *, reused: bool) -> bool:
+    """Stale reused PartyRock tab: JD may be present but Play is gone / is Pause."""
+    if not reused:
+        return False
+    if play_control_present(page):
+        return False
+    return True
 
 
 def pause_app_started(page) -> bool:
@@ -257,6 +368,7 @@ def wait_for_partyrock_ui(page, timeout_s: float = UI_READY_TIMEOUT_S):
     """Return the JD box as soon as the PartyRock app can accept input.
 
     Polls overlays + placeholder — no long READY_WAIT / idle-tab sweep.
+    Paste happens at earliest interactive; Play is resolved separately.
     """
     deadline = time.monotonic() + max(0.0, timeout_s)
     last_err = None
@@ -273,6 +385,67 @@ def wait_for_partyrock_ui(page, timeout_s: float = UI_READY_TIMEOUT_S):
     if last_err:
         log(f"warn: PartyRock UI poll ended with {last_err!r}")
     return find_jd_box(page)
+
+
+def paste_jd_and_resolve_play(page, partyrock_input: str):
+    """Paste JD at earliest interactive, then resolve Play (after overlays)."""
+    jd_box = wait_for_partyrock_ui(page)
+    if _locator_count(jd_box) == 0:
+        return jd_box, None
+    jd_box.fill(partyrock_input)
+    dismiss_partyrock_overlays(page)
+    ensure_desktop_viewport(page)
+    return jd_box, play_app_control(page)
+
+
+def _load_partyrock_page(page, url: str, *, needs_navigate: bool) -> None:
+    try:
+        if needs_navigate:
+            page.goto(url, wait_until="domcontentloaded", timeout=15000)
+        else:
+            page.wait_for_load_state("domcontentloaded", timeout=8000)
+    except Exception as e:
+        log(f"warn: PartyRock load wait: {e} — polling for JD box")
+
+
+def open_fresh_partyrock_tab(
+    *,
+    job_id: str,
+    job_dir: Path,
+    url: str,
+    cdp_http: str,
+    browser,
+    old_target_id: str | None,
+):
+    """Close a stale reused tab and open a brand-new PartyRock app tab."""
+    log("stale reused tab — Play App missing; opening a fresh PartyRock app tab")
+    try:
+        if job_id:
+            close_job_partyrock_tab(job_id, job_dir, cdp_http=cdp_http)
+        elif old_target_id:
+            close_tab(old_target_id, cdp_http=cdp_http)
+    except Exception as e:
+        log(f"warn: close stale PartyRock tab: {e}")
+    if job_id:
+        tab_info = open_job_partyrock_tab(
+            job_dir,
+            job_id,
+            url,
+            cdp_http=cdp_http,
+            force_new=True,
+        )
+    else:
+        from partyrock_tabs import create_tab
+
+        tab_info = create_tab(url, cdp_http=cdp_http)
+        tab_info["reused"] = False
+        tab_info["needs_navigate"] = False
+    target_id = str(tab_info["id"])
+    page = _find_page_by_target_id(browser, target_id)
+    if page is None:
+        return None, tab_info
+    _load_partyrock_page(page, url, needs_navigate=bool(tab_info.get("needs_navigate")))
+    return page, tab_info
 
 
 def find_latex_code(page) -> str | None:
@@ -431,24 +604,61 @@ def main() -> None:
                 sys.exit(1)
             try:
                 ui_wait_start = time.monotonic()
-                try:
-                    if tab_info.get("needs_navigate"):
-                        page.goto(url, wait_until="domcontentloaded", timeout=15000)
-                    else:
-                        # /json/new may already be navigating; wait for app UI.
-                        page.wait_for_load_state("domcontentloaded", timeout=8000)
-                except Exception as e:
-                    log(f"warn: PartyRock load wait: {e} — polling for JD box")
-                jd_box = wait_for_partyrock_ui(page)
-                if jd_box.count() == 0:
+                _load_partyrock_page(
+                    page, url, needs_navigate=bool(tab_info.get("needs_navigate"))
+                )
+                jd_box, play_button = paste_jd_and_resolve_play(page, partyrock_input)
+                if _locator_count(jd_box) == 0:
                     log("error: could not find the job description textbox on the page")
                     sys.exit(1)
                 log(f"PartyRock UI ready in {time.monotonic() - ui_wait_start:.2f}s")
-                jd_box.fill(partyrock_input)
 
-                dismiss_partyrock_overlays(page)
-                play_button = play_app_control(page)
-                if play_button.count() == 0:
+                # Reused leftover tabs often have the JD box but a stale SPA
+                # (Pause leftover / overlay / Play never hydrated). Reload once,
+                # then open a brand-new app tab before failing Play lookup.
+                if reused_tab_missing_play(page, reused=reused):
+                    log(
+                        "reused tab missing Play App — reloading PartyRock app URL"
+                    )
+                    _load_partyrock_page(page, url, needs_navigate=True)
+                    jd_box, play_button = paste_jd_and_resolve_play(
+                        page, partyrock_input
+                    )
+                    log(
+                        f"PartyRock UI ready after reload in "
+                        f"{time.monotonic() - ui_wait_start:.2f}s"
+                    )
+                if reused_tab_missing_play(page, reused=reused):
+                    page, fresh = open_fresh_partyrock_tab(
+                        job_id=job_id,
+                        job_dir=job_dir,
+                        url=url,
+                        cdp_http=cdp_http,
+                        browser=browser,
+                        old_target_id=target_id,
+                    )
+                    if page is None:
+                        log(
+                            f"error: could not attach to fresh CDP target "
+                            f"{fresh.get('id')}"
+                        )
+                        sys.exit(1)
+                    target_id = str(fresh["id"])
+                    reused = False
+                    jd_box, play_button = paste_jd_and_resolve_play(
+                        page, partyrock_input
+                    )
+                    if _locator_count(jd_box) == 0:
+                        log(
+                            "error: could not find the job description textbox "
+                            "on the fresh PartyRock tab"
+                        )
+                        sys.exit(1)
+                    log(
+                        f"PartyRock UI ready on fresh tab in "
+                        f"{time.monotonic() - ui_wait_start:.2f}s"
+                    )
+                if play_button is None or _locator_count(play_button) == 0:
                     log("error: could not find the 'Play App' button")
                     sys.exit(1)
                 play_button.click(timeout=5000)
@@ -501,7 +711,7 @@ def main() -> None:
                         dismiss_partyrock_overlays(page)
                         ensure_desktop_viewport(page)
                         play_button = play_app_control(page)
-                        if play_button.count() == 0:
+                        if play_button is None or _locator_count(play_button) == 0:
                             break
                         play_button.click(timeout=5000)
                 if not started:

@@ -187,6 +187,22 @@ def is_session_running(session_key: str) -> bool:
     return session_key in _running_session_keys()
 
 
+def _fill_pipeline_live(job_id: str, session_key: str | None = None) -> bool:
+    """True when a tailor/fill thread or tracked proc still owns this job.
+
+    Used by Start to distinguish a leftover ``tailoring`` claim (web
+    restart / failed Play left status in-progress) from a live run.
+    """
+    jid = (job_id or "").strip()
+    if jid:
+        with _fill_job_guard:
+            if jid in _active_fill_jobs:
+                return True
+    if session_key:
+        return _session_running_local(session_key)
+    return False
+
+
 def _session_running_local(session_key: str) -> bool:
     """Fast, local-only 'is this session running?' — no gateway subprocess.
 
@@ -2393,6 +2409,7 @@ def run_tailor_then_fill(
     fill_options: dict | None = None,
     fill_run_gen: int | None = None,
     resume_only: bool = False,
+    preclaimed: bool = False,
 ) -> None:
     """Resume tailoring is "paste text, wait for a web app, copy the
     result" - no judgment calls, so it runs as a plain script
@@ -2427,10 +2444,12 @@ def run_tailor_then_fill(
     run_gen = fill_run_gen if fill_run_gen is not None else _job_fill_gen(job_id)
     # Bind fill_gen before claim-failure checks so stale runs never demote a
     # newer Start (``_job_fill_aborted`` / ``_patch_job`` need the ctx).
-    claimed = False
+    claimed = bool(preclaimed)
     ctx_token = _bind_fill_run_ctx(job_id, run_gen)
     try:
-        if not _claim_fill_job_for_run(job_id, run_gen):
+        if claimed:
+            pass
+        elif not _claim_fill_job_for_run(job_id, run_gen):
             if _job_fill_aborted(job_id):
                 print(
                     f"warn: tailor/fill claim skipped for {job_id} — "
@@ -2888,6 +2907,18 @@ def _run_tailor_then_fill_body(
                 job_id, event="pdf", detail="Resume PDF ready (≤2 pages or best effort).",
             )
     else:
+        # Generate / Tailor+fill (force_partyrock) must re-run PartyRock even
+        # when resume.tex/pdf leftovers exist from a prior attempt.
+        if force_partyrock and (resume_tex.exists() or resume_pdf.exists()):
+            append_fill_activity(
+                job_id,
+                event="partyrock",
+                detail=(
+                    "Leftover resume on disk — force_partyrock regenerating "
+                    "via PartyRock."
+                ),
+                persist=True,
+            )
         # Each run opens its own PartyRock CDP tab (partyrock_tabs.py); parallel
         # tailor across jobs is allowed. The tab closes after resume collection.
         pipeline_milestone(

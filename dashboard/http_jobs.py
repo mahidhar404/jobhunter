@@ -1712,9 +1712,13 @@ def _handle_start(self, job_id, payload=None):
         # Status claim closes the race vs Fast fill (dummy): both paths
         # register _running_procs only after Popen, so a double-click
         # could otherwise start tailor + dummy fill on the same job.
+        # Leftover tailoring/navigating after web SIGTERM / failed Play
+        # (no live thread or tracked proc) must be reclaimable — otherwise
+        # Generate stays on the claim and never writes a new tailor log.
         if job.get("status") in IN_PROGRESS_STATUSES:
-            self._send_json({"error": "this job is already running"}, 409)
-            return
+            if _fill_pipeline_live(job_id, job.get("session_key")):
+                self._send_json({"error": "this job is already running"}, 409)
+                return
         # UI-002: refuse second Start on same job while Ready/CAPTCHA hold
         # browser is still live.
         if (
@@ -1731,6 +1735,9 @@ def _handle_start(self, job_id, payload=None):
                 },
                 409,
             )
+            return
+        if not _claim_fill_job(job_id):
+            self._send_json({"error": "this job is already running"}, 409)
             return
         # Capture before claiming navigating/tailoring so Test Mode fill
         # can restore stuck / blocked_captcha instead of always discovered.
@@ -1822,6 +1829,7 @@ def _handle_start(self, job_id, payload=None):
             "fill_options": payload,
             "fill_run_gen": fill_run_gen,
             "resume_only": resume_only,
+            "preclaimed": True,
         },
         daemon=True,
     ).start()

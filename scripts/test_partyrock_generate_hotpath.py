@@ -63,10 +63,13 @@ class TailorHotPathTests(unittest.TestCase):
         main = src.split("def main", 1)[1]
         self.assertNotIn("page.wait_for_timeout(2000)", main)
         self.assertNotIn("READY_WAIT_S", src)
-        self.assertIn("wait_for_partyrock_ui", main)
+        self.assertIn("wait_for_partyrock_ui", src)
         self.assertIn("wait_for_cdp_http", main)
         self.assertIn("PASTE_PLAY_MARKER", main)
         self.assertIn("PASTE_PLAY_STARTED", src)
+        self.assertIn("paste_jd_and_resolve_play", main)
+        self.assertIn("opening a fresh PartyRock app tab", src)
+        self.assertIn("force_new=True", src)
 
     def test_wait_for_cdp_returns_immediately_when_ready(self) -> None:
         class _Resp:
@@ -215,6 +218,12 @@ class DashboardHotPathSourceTests(unittest.TestCase):
     def test_http_start_prewarms_with_url(self) -> None:
         src = _src("dashboard/http_jobs.py")
         self.assertIn("_prewarm_openclaw_browser_async(url=pr_url)", src)
+        self.assertIn("_fill_pipeline_live", src)
+        self.assertIn("preclaimed", src)
+
+    def test_force_partyrock_logs_leftover_resume(self) -> None:
+        src = _src("dashboard/fill_engine.py")
+        self.assertIn("Leftover resume on disk — force_partyrock", src)
 
     def test_fill_engine_defines_start_lock(self) -> None:
         src = _src("dashboard/fill_engine.py")

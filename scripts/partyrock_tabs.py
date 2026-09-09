@@ -451,12 +451,37 @@ def open_job_partyrock_tab(
 
     Sweeps other idle PartyRock pages. Tabs claimed by a live concurrent tailor
     (``partyrock_tab.json`` with ``in_use`` + live pid) are left alone.
+
+    ``force_new=True`` always opens a fresh app tab (stale reuse: JD box
+    present but Play App missing / leftover Pause).
     """
     job_path = Path(job_dir)
     resumes_dir = job_path.parent
     with tab_registry_lock(resumes_dir):
         claimed: dict[str, Any] | None = None
-        if not force_new:
+        if force_new:
+            # Stale reused tab (JD box but no Play): do not recycle leftovers.
+            meta = read_tab_meta(job_path)
+            if meta:
+                tid = str(meta.get("target_id") or "").strip()
+                if tid:
+                    try:
+                        close_tab(tid, cdp_http=cdp_http)
+                        wait_tab_gone(tid, cdp_http=cdp_http)
+                    except Exception:
+                        pass
+            tab_info = create_tab(url, cdp_http=cdp_http, place=False)
+            write_tab_meta(
+                job_path,
+                job_id=job_id,
+                target_id=str(tab_info["id"]),
+                url=url,
+                in_use=True,
+            )
+            tab_info["reused"] = False
+            tab_info["needs_navigate"] = False
+            claimed = tab_info
+        else:
             meta = read_tab_meta(job_path)
             if meta:
                 tid = str(meta.get("target_id") or "").strip()

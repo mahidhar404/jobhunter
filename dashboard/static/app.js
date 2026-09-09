@@ -7143,7 +7143,14 @@ function executeResumeOnly(jobId) {
   }
   const job = jobs.find(j => j.id === jobId);
   if (!job) return;
-  if (ACTIVE_PROGRESS_STATUSES.has(job.status) || HOLD_BUSY_STATUSES.has(job.status)) {
+  if (HOLD_BUSY_STATUSES.has(job.status)) {
+    alert("Generate resume blocked — this job is already running or held Ready/CAPTCHA.");
+    return;
+  }
+  // filling/resuming is a live apply — do not overlap. leftover
+  // tailoring/navigating (web restart / failed Play) is reclaimable;
+  // the server 409s if a live pipeline still holds the job.
+  if (job.status === "filling" || job.status === "resuming") {
     alert("Generate resume blocked — this job is already running or held Ready/CAPTCHA.");
     return;
   }
