@@ -23,7 +23,8 @@ param(
     [switch]$Test,
     [switch]$Real,
     [string]$Url = "",
-    [switch]$NoSchTask
+    [switch]$NoSchTask,
+    [switch]$NoWait
 )
 
 $ErrorActionPreference = "Stop"
@@ -241,8 +242,20 @@ call "$batEsc" "$urlEsc"
     Start-Process -FilePath $Chrome -ArgumentList $argsList
 }
 
-Start-Sleep -Seconds 8
-if (Test-Cdp) {
+if ($NoWait) {
+    Write-Host "CDP_LAUNCHED (NoWait — Python/tailor_resume polls CDP)"
+    Write-Host "PROFILE: $UserData"
+    exit 0
+}
+
+# Tight poll instead of a fixed 8s sleep. Generate paste starts as soon as CDP answers.
+$deadline = (Get-Date).AddSeconds(12)
+$cdpReady = $false
+while ((Get-Date) -lt $deadline) {
+    if (Test-Cdp) { $cdpReady = $true; break }
+    Start-Sleep -Milliseconds 150
+}
+if ($cdpReady) {
     $after = @(Get-PartyRockChromeSessions)
     Write-Host "CDP_OK sessions=$($after -join ',')"
     if (($after | Where-Object { $_ -ne 0 }).Count -eq 0 -and $after.Count -gt 0) {

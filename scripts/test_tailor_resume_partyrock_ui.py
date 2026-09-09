@@ -43,6 +43,15 @@ def test_helpers_exported() -> None:
     assert callable(tr.pause_app_started)
     assert callable(tr.ensure_desktop_viewport)
     assert callable(tr.find_jd_box)
+    assert callable(tr.wait_for_partyrock_ui)
+    assert callable(tr.wait_for_cdp_http)
+    assert callable(tr.sanitize_titlesec_corruption)
+
+
+def test_paste_play_marker_and_no_fixed_ready_wait() -> None:
+    assert "PASTE_PLAY_STARTED" in SRC
+    assert "wait_for_partyrock_ui(page)" in SRC
+    assert "page.wait_for_timeout(2000)" not in SRC.split("def main", 1)[1]
 
 
 if __name__ == "__main__":
@@ -51,4 +60,5 @@ if __name__ == "__main__":
     test_dismiss_overlays_targets_cookie_accept_and_whiskers()
     test_retry_play_after_overlay_clear()
     test_helpers_exported()
+    test_paste_play_marker_and_no_fixed_ready_wait()
     print("OK test_tailor_resume_partyrock_ui")

@@ -38,8 +38,6 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
-
 from partyrock_config import (
     build_partyrock_input,
     partyrock_mode_label,
@@ -60,6 +58,16 @@ POLL_INTERVAL_S = 4
 STABLE_POLLS_REQUIRED = 3
 EARLY_CHECK_DELAY_S = 15
 DESKTOP_VIEWPORT = {"width": 1280, "height": 900}
+CDP_WAIT_S = 20.0
+UI_READY_POLL_S = 0.1
+UI_READY_TIMEOUT_S = 30.0
+PASTE_PLAY_MARKER = "PASTE_PLAY_STARTED"
+# PartyRock titlesec corruption (seen on real generations):
+#   \MakeUppercase}(\vspace{1pt}\titlerule))
+# should be the titlesec after-code:
+#   \MakeUppercase}[\vspace{1pt}\titlerule]
+TITLESEC_CORRUPT = r"\MakeUppercase}(\vspace{1pt}\titlerule))"
+TITLESEC_FIXED = r"\MakeUppercase}[\vspace{1pt}\titlerule]"
 
 
 def log(msg: str) -> None:
@@ -219,7 +227,52 @@ def fix_known_latex_bugs(text: str) -> str:
     # The Latin Modern text font used here can't render a raw Unicode
     # em-dash (observed: "Missing character" warnings in tectonic) - the
     # LaTeX em-dash ligature (---) renders correctly and looks identical.
-    return result.replace("—", "---")
+    return sanitize_titlesec_corruption(result.replace("—", "---"))
+
+
+def sanitize_titlesec_corruption(text: str) -> str:
+    """Fix the known PartyRock titlesec after-code brace/paren corruption."""
+    return (text or "").replace(TITLESEC_CORRUPT, TITLESEC_FIXED)
+
+
+def wait_for_cdp_http(cdp_http: str, timeout_s: float = CDP_WAIT_S) -> bool:
+    """Poll CDP /json/version until Chrome answers. No fixed READY_WAIT sleep."""
+    import urllib.error
+    import urllib.request
+
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    url = cdp_http.rstrip("/") + "/json/version"
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=0.4) as resp:
+                if 200 <= getattr(resp, "status", 200) < 300:
+                    return True
+        except (urllib.error.URLError, TimeoutError, OSError):
+            pass
+        time.sleep(0.1)
+    return False
+
+
+def wait_for_partyrock_ui(page, timeout_s: float = UI_READY_TIMEOUT_S):
+    """Return the JD box as soon as the PartyRock app can accept input.
+
+    Polls overlays + placeholder — no long READY_WAIT / idle-tab sweep.
+    """
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    last_err = None
+    while time.monotonic() < deadline:
+        try:
+            ensure_desktop_viewport(page)
+            dismiss_partyrock_overlays(page)
+            jd_box = find_jd_box(page)
+            if jd_box.count() > 0:
+                return jd_box
+        except Exception as e:
+            last_err = e
+        time.sleep(UI_READY_POLL_S)
+    if last_err:
+        log(f"warn: PartyRock UI poll ended with {last_err!r}")
+    return find_jd_box(page)
 
 
 def find_latex_code(page) -> str | None:
@@ -341,6 +394,14 @@ def main() -> None:
     target_id: str | None = None
     success = False
     try:
+        cdp_wait_start = time.monotonic()
+        if not wait_for_cdp_http(cdp_http, timeout_s=CDP_WAIT_S):
+            log(
+                f"error: CDP {cdp_http} did not come up within {CDP_WAIT_S:.0f}s "
+                "(Chrome still launching?). Keep-warm should have started it."
+            )
+            sys.exit(1)
+        log(f"CDP ready in {time.monotonic() - cdp_wait_start:.2f}s")
         # One tab per job: reuse live registry entry when present (dedupe retries).
         if job_id:
             tab_info = open_job_partyrock_tab(
@@ -360,6 +421,8 @@ def main() -> None:
             f"target_id={target_id}"
         )
 
+        from playwright.sync_api import sync_playwright
+
         with sync_playwright() as p:
             browser = p.chromium.connect_over_cdp(args.cdp_url)
             page = _find_page_by_target_id(browser, target_id)
@@ -367,19 +430,20 @@ def main() -> None:
                 log(f"error: could not attach to CDP target {target_id}")
                 sys.exit(1)
             try:
-                if tab_info.get("needs_navigate"):
-                    page.goto(url, wait_until="domcontentloaded", timeout=30000)
-                else:
-                    # /json/new may already be navigating; wait for app UI.
-                    page.wait_for_load_state("domcontentloaded", timeout=30000)
-                page.wait_for_timeout(2000)
-                ensure_desktop_viewport(page)
-                dismiss_partyrock_overlays(page)
-
-                jd_box = find_jd_box(page)
+                ui_wait_start = time.monotonic()
+                try:
+                    if tab_info.get("needs_navigate"):
+                        page.goto(url, wait_until="domcontentloaded", timeout=15000)
+                    else:
+                        # /json/new may already be navigating; wait for app UI.
+                        page.wait_for_load_state("domcontentloaded", timeout=8000)
+                except Exception as e:
+                    log(f"warn: PartyRock load wait: {e} — polling for JD box")
+                jd_box = wait_for_partyrock_ui(page)
                 if jd_box.count() == 0:
                     log("error: could not find the job description textbox on the page")
                     sys.exit(1)
+                log(f"PartyRock UI ready in {time.monotonic() - ui_wait_start:.2f}s")
                 jd_box.fill(partyrock_input)
 
                 dismiss_partyrock_overlays(page)
@@ -389,7 +453,11 @@ def main() -> None:
                     sys.exit(1)
                 play_button.click(timeout=5000)
                 log(
-                    "submitted role title + company + location + JD, waiting "
+                    f"{PASTE_PLAY_MARKER} pasted JD and clicked Play App "
+                    f"(click_to_play={time.monotonic() - run_start:.2f}s)"
+                )
+                log(
+                    "submitted JD — Play running, waiting "
                     "for PartyRock to generate the resume..."
                 )
                 poll_start = time.monotonic()

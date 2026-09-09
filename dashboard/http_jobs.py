@@ -1788,10 +1788,9 @@ def _handle_start(self, job_id, payload=None):
         )
     clear_fill_activity(job_id)
     if not skip_partyrock:
-        # PartyRock will be used → warm the CDP browser now, concurrently,
-        # so it's ready by the time tailor_resume.py connects instead of
-        # cold-starting sequentially right before tailoring.
-        _prewarm_openclaw_browser_async()
+        # Kick Chrome immediately (fire-and-forget). Overlaps JD prep +
+        # tailor_resume spawn. url= is safe even on older ensure() signatures.
+        _prewarm_openclaw_browser_async(url=pr_url)
     if skip_partyrock:
         start_detail = (
             "Start queued (dummy fixture / PartyRock skipped)."

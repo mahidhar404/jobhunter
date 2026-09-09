@@ -79,6 +79,7 @@ run_unittest scripts.test_http_client
 run_unittest scripts.test_fill_worker
 run_unittest scripts.test_omnidex_desktop
 run_unittest scripts.test_chrome_for_testing
+run_unittest scripts.test_partyrock_generate_hotpath
 run_unittest scripts.test_platform_detect
 run_unittest scripts.test_jobhunter_runtime
 run_unittest scripts.test_linkedin_resolve_apply

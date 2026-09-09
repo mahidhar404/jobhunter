@@ -2830,10 +2830,13 @@ def _startup_reconcile_async() -> None:
 def main():
     global _http_server
     _apply_dashboard_env_defaults()
-    # Do NOT start OpenClaw/PartyRock CDP or Chrome-for-Testing here —
-    # only dashboard UI Chrome is opened by launch_dashboard.sh. PartyRock
-    # CDP starts on demand via _ensure_openclaw_managed_browser() when a
-    # Start/tailor path needs it; CfT is launched by Playwright fill.
+    # PartyRock CDP stays warm for the web role so Generate resume is not a
+    # cold Chrome start. Refresh must not tear it down (CHR3). Full quit still
+    # stops it. Never wipe ChromePartyRock. Fill CfT is still on-demand.
+    try:
+        start_partyrock_keepwarm()
+    except Exception as e:
+        print(f"warn: PartyRock keep-warm failed to start: {e}")
     _install_lifecycle_signal_handlers()
     # Listen ASAP. Orphan reconcile / triage / list prewarm run as daemons
     # so Refresh and cold open are not blocked on jobs.json sweeps.
