@@ -932,6 +932,25 @@ def _kill_chrome_user_data_dir(user_data_dir: Path | str) -> list[int]:
 _openclaw_browser_start_lock = threading.Lock()
 
 
+def _should_stop_partyrock_on_exit(reason: str | None = None) -> bool:
+    """Stop ChromePartyRock only on explicit OmniDex Quit.
+
+    Refresh (``ui restart``) and supervisor hard-kill of the web role
+    (``signal SIGTERM``) must leave CDP :18800 up so keep-warm / Generate
+    do not cold-start. After a true Quit, the next web start kicks Chrome
+    immediately.
+    """
+    if _restart_requested:
+        return False
+    text = (reason if reason is not None else _shutdown_reason) or ""
+    low = str(text).lower()
+    if "restart" in low:
+        return False
+    if low.startswith("signal "):
+        return False
+    return "shutdown" in low
+
+
 _FILL_HOLD_MEMO_S = 3.0
 _fill_hold_memo_verdict = False
 _fill_hold_memo_at: float | None = None
@@ -1184,7 +1203,7 @@ def shutdown_dashboard_stack(reason: str, client_id: str | None = None) -> bool:
         print(f"warn: child cleanup on shutdown: {e}")
     try:
         browser_summary = _kill_jh_associated_browsers(
-            stop_openclaw_browser=not is_restart,
+            stop_openclaw_browser=_should_stop_partyrock_on_exit(reason),
             preserve_fill_cft=preserve_fill,
         )
         print(f"dashboard browser cleanup: {browser_summary}")
@@ -1521,6 +1540,12 @@ _adopt_domain_module(_discovery_engine)
 _adopt_domain_module(_fill_engine)
 _adopt_domain_module(_poll_supervisor)
 _adopt_domain_module(_jobs_store)
+# Adopted fill_engine ensure() LOAD_GLOBALs this name. Windows copies of
+# fill_engine.py must still work if this module omitted the Lock.
+if not isinstance(globals().get("_openclaw_browser_start_lock"), type(threading.Lock())):
+    _openclaw_browser_start_lock = getattr(
+        _fill_engine, "_openclaw_browser_start_lock", None
+    ) or threading.Lock()
 
 _load_discovery_last_run()
 _hydrate_discovery_resume_banner()
@@ -3004,16 +3029,12 @@ def main():
         except Exception as e:
             print(f"warn: final child cleanup: {e}")
         try:
-            # Final quit path: always stop PartyRock CDP too (restart already
-            # ran shutdown_dashboard_stack with stop_openclaw_browser=False).
-            if not _restart_requested:
-                _kill_jh_associated_browsers(
-                    stop_openclaw_browser=True, preserve_fill_cft=False
-                )
-            else:
-                _kill_jh_associated_browsers(
-                    stop_openclaw_browser=False, preserve_fill_cft=preserve_fill
-                )
+            # Refresh / supervisor SIGTERM must not kill ChromePartyRock.
+            # Explicit UI Quit still stops it; keep-warm relaunches on next web start.
+            _kill_jh_associated_browsers(
+                stop_openclaw_browser=_should_stop_partyrock_on_exit(),
+                preserve_fill_cft=preserve_fill if _restart_requested else False,
+            )
         except Exception as e:
             print(f"warn: final JH browser cleanup: {e}")
         try:

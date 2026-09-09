@@ -5,6 +5,14 @@ HTTP start/cancel stay in http_jobs.py. No fcntl. Dummy PII only for fills.
 """
 from __future__ import annotations
 
+import os
+import threading
+import time
+
+# Must live on this module: Windows may call fill_engine helpers before/without
+# server adopt, and adopted LOAD_GLOBAL still needs the name if server omitted it.
+_openclaw_browser_start_lock = threading.Lock()
+
 def _job_fill_gen(job_id: str) -> int:
     with _lock:
         data = read_jobs()
@@ -263,9 +271,21 @@ def start_partyrock_keepwarm() -> None:
 
     Generate resume should hit an already-running Chrome in normal use.
     Cold start still kicks immediately on click; this loop heals a closed
-    window between clicks. Refresh must not stop the browser.
+    window between clicks. After a true Quit, the next web start kicks
+    immediately plus a short follow-up so CDP recovers without the 45s wait.
+    Refresh must not stop the browser.
     """
     _prewarm_openclaw_browser_async()
+
+    def _soon() -> None:
+        time.sleep(2.0)
+        _prewarm_openclaw_browser_async()
+
+    threading.Thread(
+        target=_soon,
+        daemon=True,
+        name="partyrock-keepwarm-soon",
+    ).start()
     threading.Thread(
         target=_partyrock_keepwarm_loop,
         daemon=True,

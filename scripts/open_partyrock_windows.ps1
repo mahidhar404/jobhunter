@@ -243,7 +243,7 @@ call "$batEsc" "$urlEsc"
 }
 
 if ($NoWait) {
-    Write-Host "CDP_LAUNCHED (NoWait — Python/tailor_resume polls CDP)"
+    Write-Host "CDP_LAUNCHED (NoWait - Python/tailor_resume polls CDP)"
     Write-Host "PROFILE: $UserData"
     exit 0
 }

@@ -163,6 +163,9 @@ class ChromeEnsureHotPathTests(unittest.TestCase):
         self.assertNotIn("Start-Sleep -Seconds 8", ps1)
         self.assertIn("ChromePartyRock", ps1)
         self.assertIn("NEVER wipe", ps1)
+        self.assertNotIn("\u2014", ps1)
+        self.assertNotIn("\u2013", ps1)
+        self.assertIn("NoWait - Python/tailor_resume", ps1)
 
 
 class DashboardHotPathSourceTests(unittest.TestCase):
@@ -212,6 +215,22 @@ class DashboardHotPathSourceTests(unittest.TestCase):
     def test_http_start_prewarms_with_url(self) -> None:
         src = _src("dashboard/http_jobs.py")
         self.assertIn("_prewarm_openclaw_browser_async(url=pr_url)", src)
+
+    def test_fill_engine_defines_start_lock(self) -> None:
+        src = _src("dashboard/fill_engine.py")
+        self.assertIn("import threading", src)
+        self.assertIn("_openclaw_browser_start_lock = threading.Lock()", src)
+        import fill_engine as fe
+
+        self.assertTrue(hasattr(fe, "_openclaw_browser_start_lock"))
+        with fe._openclaw_browser_start_lock:
+            pass
+
+    def test_signal_term_does_not_stop_partyrock(self) -> None:
+        src = _src("dashboard/server.py")
+        self.assertIn("def _should_stop_partyrock_on_exit", src)
+        self.assertIn('low.startswith("signal ")', src)
+        self.assertIn("stop_openclaw_browser=_should_stop_partyrock_on_exit", src)
 
     def test_ensure_accepts_url_kwarg(self) -> None:
         src = _src("dashboard/fill_engine.py")
