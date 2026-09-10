@@ -169,6 +169,10 @@ def cached_jobs_list_response(
 
     When ``get_revision`` is provided (SQLite), a cache hit avoids
     ``read_jobs()`` entirely — critical for 7k+ job pollers.
+
+    ``fill_hold_active()`` runs on every call *before* the cache-hit check.
+    Keep that callback cheap (process-snapshot + ~15s memo). Windows CIM
+    process listing is multi-second if uncached.
     """
     target = cache if cache is not None else _jobs_list_cache
     cache_lock = lock or _jobs_list_cache_lock

@@ -2935,9 +2935,9 @@ def _fill_chrome_pids_for_job(job_id: str | None) -> list[int]:
 
         bit = _sanitize_profile_token(job_id)
         marker = f"--user-data-dir={FILL_PROFILES_ROOT}/{bit}_"
-        return _pgrep_f_pids(marker)
+        return _pgrep_f_pids(marker, fresh=True)
     except Exception:
-        return _chrome_for_testing_main_pids()
+        return _chrome_for_testing_main_pids(fresh=True)
 
 
 def _graceful_stop_fill_session(
@@ -3004,6 +3004,7 @@ def _graceful_stop_fill_session(
         pass
     if leftover:
         _signal_pids(leftover, signal.SIGKILL)
+    _reset_fill_hold_caches()
 
 
 def _kill_all_discovery_procs() -> None:
@@ -3041,26 +3042,159 @@ def _kill_all_tracked_child_procs(*, preserve_fill_procs: bool = False) -> None:
     _kill_all_discovery_procs()
 
 
-def _pgrep_f_pids(pattern: str) -> list[int]:
-    """PIDs matching ``pgrep -f pattern`` (best-effort; empty on miss/error)."""
-    try:
-        out = subprocess.check_output(
-            ["/usr/bin/pgrep", "-f", "--", pattern],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
-        return []
-    pids: list[int] = []
-    for line in out.splitlines():
+# Process snapshot + fill-hold verdict (Windows CIM is 4–9s per scan).
+# /api/jobs calls _fill_hold_browser_active on every request *before* the
+# jobs-list cache-hit check, so an uncached CIM/pgrep scan made list polls
+# multi-second even when the stamp body was already warm.
+_FILL_HOLD_MEMO_S = 15.0
+_PROCESS_SNAPSHOT_TTL_S = 15.0
+_FILL_SCRIPT_PATTERNS = (
+    "fast_fill.py",
+    "run_fill_visible.sh",
+    "hybrid_fill.py",
+    "real_job_test.py",
+)
+_fill_hold_cache_lock = threading.RLock()
+_fill_hold_memo_verdict = False
+_fill_hold_memo_at: float | None = None
+_process_snapshot_rows: list[tuple[int, str]] | None = None
+_process_snapshot_at: float | None = None
+
+
+def _reset_fill_hold_caches() -> None:
+    """Drop verdict memo + process snapshot (tests / after fill start-stop)."""
+    global _fill_hold_memo_verdict, _fill_hold_memo_at
+    global _process_snapshot_rows, _process_snapshot_at
+    with _fill_hold_cache_lock:
+        _fill_hold_memo_verdict = False
+        _fill_hold_memo_at = None
+        _process_snapshot_rows = None
+        _process_snapshot_at = None
+
+
+def _parse_pid_cmd_lines(text: str) -> list[tuple[int, str]]:
+    """Parse ``pid cmdline`` rows (ps / pgrep -lf) into (pid, command) tuples."""
+    rows: list[tuple[int, str]] = []
+    for line in text.splitlines():
         line = line.strip()
         if not line:
             continue
+        parts = line.split(None, 1)
         try:
-            pids.append(int(line.split(None, 1)[0]))
+            pid = int(parts[0])
         except ValueError:
             continue
-    return pids
+        rows.append((pid, parts[1] if len(parts) > 1 else ""))
+    return rows
+
+
+def _parse_cim_process_json(text: str) -> list[tuple[int, str]]:
+    """Parse PowerShell ``ConvertTo-Json`` of Win32_Process Id + CommandLine."""
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return _parse_pid_cmd_lines(text)
+    if isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list):
+        return []
+    rows: list[tuple[int, str]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        pid = item.get("ProcessId")
+        if pid is None:
+            continue
+        try:
+            pid_i = int(pid)
+        except (TypeError, ValueError):
+            continue
+        cmd = item.get("CommandLine")
+        rows.append((pid_i, "" if cmd is None else str(cmd)))
+    return rows
+
+
+def _scan_process_snapshot() -> list[tuple[int, str]]:
+    """One OS process listing. Windows uses CIM; Unix uses ``ps`` / pgrep."""
+    if sys.platform == "win32":
+        cmd = [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            (
+                "Get-CimInstance -ClassName Win32_Process | "
+                "Select-Object ProcessId, CommandLine | "
+                "ConvertTo-Json -Compress"
+            ),
+        ]
+        try:
+            out = subprocess.check_output(
+                cmd,
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+            )
+        except (
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+            FileNotFoundError,
+            OSError,
+        ):
+            return []
+        return _parse_cim_process_json(out)
+
+    for argv in (
+        ["ps", "-ax", "-o", "pid=,args="],
+        ["/bin/ps", "-ax", "-o", "pid=,args="],
+        ["/usr/bin/pgrep", "-lf", "."],
+    ):
+        try:
+            out = subprocess.check_output(
+                argv,
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except (
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+            FileNotFoundError,
+            OSError,
+        ):
+            continue
+        rows = _parse_pid_cmd_lines(out)
+        if rows:
+            return rows
+    return []
+
+
+def _list_process_snapshot(*, fresh: bool = False) -> list[tuple[int, str]]:
+    """Cached (pid, command_line) rows. One CIM/ps scan per TTL window."""
+    global _process_snapshot_rows, _process_snapshot_at
+    now = time.monotonic()
+    with _fill_hold_cache_lock:
+        if (
+            not fresh
+            and _process_snapshot_rows is not None
+            and _process_snapshot_at is not None
+            and (now - _process_snapshot_at) < _PROCESS_SNAPSHOT_TTL_S
+        ):
+            return list(_process_snapshot_rows)
+        rows = _scan_process_snapshot()
+        _process_snapshot_rows = rows
+        _process_snapshot_at = time.monotonic()
+        return list(rows)
+
+
+def _pgrep_f_pids(pattern: str, *, fresh: bool = False) -> list[int]:
+    """PIDs whose command line contains *pattern* (snapshot-backed; no per-call CIM)."""
+    return [pid for pid, cmd in _list_process_snapshot(fresh=fresh) if pattern in cmd]
 
 
 def _signal_pids(pids: list[int], sig: int) -> list[int]:
@@ -3124,52 +3258,52 @@ def _fill_cft_exclude_markers() -> tuple[str, ...]:
     )
 
 
-def _chrome_for_testing_main_pids() -> list[int]:
+def _is_chrome_for_testing_main_cmd(cmd: str) -> bool:
+    """True when *cmd* looks like a CfT/chrome main (not Helper/crashpad)."""
+    if "Helper" in cmd or "crashpad" in cmd:
+        return False
+    if "MacOS/Google Chrome for Testing" in cmd:
+        return True
+    if "Google Chrome for Testing" in cmd:
+        return True
+    if re.search(r"/chrome(?:\s|$)", cmd):
+        return True
+    if re.search(r"(?i)(?:^|[\\/])chrome\.exe(?:\s|$)", cmd):
+        return True
+    return False
+
+
+def _chrome_for_testing_main_pids(*, fresh: bool = False) -> list[int]:
     """Main Google Chrome for Testing processes (Playwright / fast_fill headed).
 
     Excludes the dashboard UI window (``dashboard_ui_profile`` / ``--app=:8787``)
     and OpenClaw PartyRock CDP (``~/.openclaw/browser/openclaw/user-data`` /
     ``:18800``). UI teardown is ``launch_dashboard.sh``; PartyRock stop is
     ``_stop_openclaw_managed_browser`` only.
+
+    Reads the shared process snapshot (one CIM/ps scan per TTL) unless
+    *fresh* (teardown / kill must not miss a process started after the last scan).
     """
     exclude = _fill_cft_exclude_markers()
-    try:
-        out = subprocess.check_output(
-            ["/usr/bin/pgrep", "-lf", "Google Chrome for Testing"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
-        return []
     pids: list[int] = []
-    for line in out.splitlines():
-        if "Helper" in line or "crashpad" in line:
+    for pid, cmd in _list_process_snapshot(fresh=fresh):
+        if not _is_chrome_for_testing_main_cmd(cmd):
             continue
-        if "MacOS/Google Chrome for Testing" not in line and not re.search(
-            r"/chrome(?:\s|$)", line
-        ):
+        if any(marker in cmd for marker in exclude):
             continue
-        if any(marker in line for marker in exclude):
-            continue
-        parts = line.strip().split(None, 1)
-        if not parts:
-            continue
-        try:
-            pids.append(int(parts[0]))
-        except ValueError:
-            continue
+        pids.append(pid)
     return pids
 
 
 def _kill_chrome_for_testing() -> list[int]:
     """Tear down Playwright Chrome-for-Testing (form-fill), never daily Chrome."""
-    return _kill_pids_term_then_kill(_chrome_for_testing_main_pids())
+    return _kill_pids_term_then_kill(_chrome_for_testing_main_pids(fresh=True))
 
 
 def _pids_for_user_data_dir(user_data_dir: Path | str) -> list[int]:
     """Chrome processes whose argv includes ``--user-data-dir=<path>``."""
     path = str(user_data_dir)
-    return _pgrep_f_pids(f"--user-data-dir={path}")
+    return _pgrep_f_pids(f"--user-data-dir={path}", fresh=True)
 
 
 def _kill_chrome_user_data_dir(user_data_dir: Path | str) -> list[int]:
@@ -3230,41 +3364,14 @@ def _ensure_openclaw_managed_browser(*, required: bool = False) -> dict:
             return {"ok": False, "error": str(e)[:300]}
 
 
-def _fill_hold_browser_active() -> bool:
-    """True when a headed fill/CAPTCHA/Ready hold should protect CfT (CHR2-002/003).
-
-    Signals: fresh captcha wait marker (TTL — CHR2-005), live fast_fill /
-    run_fill_visible / hybrid_fill / real_job_test, or any Playwright fill
-    Chrome-for-Testing main (excludes dashboard UI + OpenClaw PartyRock —
-    CHR3-004). PartyRock-alone is never a fill hold.
-
-    Verdict is memoized process-wide for a few seconds: jobs_list.py calls
-    this before its cache-hit check, and each uncached call forks up to five
-    pgrep subprocesses, so bursts of callers must not fork repeatedly.
-    """
-    global _fill_hold_memo_verdict, _fill_hold_memo_at
-    now = time.monotonic()
-    if _fill_hold_memo_at is not None and (now - _fill_hold_memo_at) < _FILL_HOLD_MEMO_S:
-        return _fill_hold_memo_verdict
-    verdict = _fill_hold_browser_active_uncached()
-    _fill_hold_memo_verdict = verdict
-    _fill_hold_memo_at = now
-    return verdict
-
-
-_FILL_HOLD_MEMO_S = 3.0
-_fill_hold_memo_verdict = False
-_fill_hold_memo_at: float | None = None
-
-
-def _fill_hold_browser_active_uncached() -> bool:
+def _captcha_hold_marker_active() -> bool:
+    """Cheap file-marker check — never forks CIM/ps."""
     try:
         from captcha_pause import captcha_waiting_marker_active
 
         if captcha_waiting_marker_active():
             return True
     except Exception:
-        # Fallbacks if captcha_pause import fails mid-shutdown.
         for marker in (
             ROOT / "skyvern_runtime" / "real_job_results" / ".captcha_waiting.json",
             ROOT / "logs" / ".captcha_waiting.json",
@@ -3274,23 +3381,51 @@ def _fill_hold_browser_active_uncached() -> bool:
                     return True
             except OSError:
                 pass
-    for pattern in (
-        "fast_fill.py",
-        "run_fill_visible.sh",
-        "hybrid_fill.py",
-        "real_job_test.py",
-    ):
-        try:
-            out = subprocess.check_output(
-                ["/usr/bin/pgrep", "-lf", pattern],
-                text=True,
-                stderr=subprocess.DEVNULL,
-            )
-        except (subprocess.CalledProcessError, FileNotFoundError, OSError):
-            continue
-        if out.strip():
+    return False
+
+
+def _fill_hold_browser_active() -> bool:
+    """True when a headed fill/CAPTCHA/Ready hold should protect CfT (CHR2-002/003).
+
+    Signals: fresh captcha wait marker (TTL — CHR2-005), live fast_fill /
+    run_fill_visible / hybrid_fill / real_job_test, or any Playwright fill
+    Chrome-for-Testing main (excludes dashboard UI + OpenClaw PartyRock —
+    CHR3-004). PartyRock-alone is never a fill hold.
+
+    ``GET /api/jobs`` calls this on every request before the stamp-body cache
+    hit. Windows process listing is PowerShell CIM (4–9s), so we:
+
+    1. Reuse one process snapshot (CIM/ps) for ~15s
+    2. Memoize the boolean verdict after that scan (~15s TTL)
+    3. Still honor a live captcha marker immediately (file check, no CIM)
+    """
+    global _fill_hold_memo_verdict, _fill_hold_memo_at
+    if _captcha_hold_marker_active():
+        return True
+    now = time.monotonic()
+    if _fill_hold_memo_at is not None and (now - _fill_hold_memo_at) < _FILL_HOLD_MEMO_S:
+        return _fill_hold_memo_verdict
+    with _fill_hold_cache_lock:
+        now = time.monotonic()
+        if (
+            _fill_hold_memo_at is not None
+            and (now - _fill_hold_memo_at) < _FILL_HOLD_MEMO_S
+        ):
+            return _fill_hold_memo_verdict
+        verdict = _fill_hold_browser_active_uncached()
+        _fill_hold_memo_verdict = verdict
+        _fill_hold_memo_at = time.monotonic()
+        return verdict
+
+
+def _fill_hold_browser_active_uncached() -> bool:
+    if _captcha_hold_marker_active():
+        return True
+    # One snapshot covers fill-script patterns + CfT mains (no per-pattern CIM).
+    rows = _list_process_snapshot()
+    for _pid, cmd in rows:
+        if any(pat in cmd for pat in _FILL_SCRIPT_PATTERNS):
             return True
-    # Fill CfT only — PartyRock OpenClaw alone must not look like a fill hold.
     return bool(_chrome_for_testing_main_pids())
 
 
@@ -3310,7 +3445,7 @@ def _stop_openclaw_managed_browser() -> dict:
     ]
     leftover: list[int] = []
     for pat in patterns:
-        leftover.extend(_pgrep_f_pids(pat))
+        leftover.extend(_pgrep_f_pids(pat, fresh=True))
     # Drop helpers — killing the main Chrome is enough; helpers die with it.
     # Still include all matched PIDs: Helpers share the same user-data-dir argv
     # and can linger in Dock if the main exits oddly; SIGTERM on helpers is safe.
@@ -3363,6 +3498,7 @@ def _kill_jh_associated_browsers(
         except Exception as e:
             print(f"warn: openclaw browser cleanup: {e}")
             summary["openclaw_browser"] = {"error": str(e)[:200]}
+    _reset_fill_hold_caches()
     return summary
 
 
@@ -8037,6 +8173,7 @@ def _run_fill_subprocess_streaming(
         )
         with _running_procs_lock:
             _running_procs[session_key] = proc
+        _reset_fill_hold_caches()
 
         def _reader() -> None:
             assert proc.stdout is not None
