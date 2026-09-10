@@ -1052,15 +1052,29 @@ def pipeline_milestone(
             persist=False,
         )
         return
-    append_fill_activity(job_id, event=event, detail=detail, persist=True)
+    # Hot path: PartyRock/PDF intermediate milestones must not EX-flock jobs.db
+    # (Stripe Generate 2026-09-09: ~20–30s gaps per persist while tectonic/fit were 1–4s).
+    terminal = status in {
+        "resume_ready",
+        "stuck",
+        "ready_for_review",
+        "applied",
+        "error",
+    }
+    persist = bool(terminal) or event not in {"partyrock", "pdf", "resume", "log"}
+    append_fill_activity(job_id, event=event, detail=detail, persist=persist)
+    # status_detail-only patches also EX-flock the whole jobs store (~20s+ under
+    # load). For Generate hot-path chatter, Live activity is enough; only patch
+    # when status actually changes or we hit a terminal outcome.
     patch: dict = {}
     if status is not None:
         patch["status"] = status
     if status_detail is not None:
         patch["status_detail"] = status_detail
-    elif detail:
+    elif detail and (terminal or status is not None):
         patch["status_detail"] = detail
-    if patch:
+    hot = event in {"partyrock", "pdf", "resume", "log"}
+    if patch and (not hot or status is not None or terminal):
         _patch_job(job_id, **patch)
 
 

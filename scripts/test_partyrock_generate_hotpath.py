@@ -56,6 +56,18 @@ class TitlesecSanitizerTests(unittest.TestCase):
         out = tr.fix_known_latex_bugs(body)
         self.assertIn(tr.TITLESEC_FIXED, out)
 
+    def test_paren_brace_corruption_variant(self) -> None:
+        # Google 2026-09-09 real failure: Missing \begin{document} at titleformat
+        bad = r"\titleformat{\section}{\large\bfseries}{}{0pt}{\MakeUppercase}(\vspace{1pt}\titlerule)}"
+        out = tr.sanitize_titlesec_corruption(bad)
+        self.assertIn(tr.TITLESEC_FIXED, out)
+        self.assertNotIn(r"}(\vspace{1pt}\titlerule)}", out)
+
+    def test_bare_paren_corruption_variant(self) -> None:
+        bad = r"\titleformat{\section}{}{}{0pt}{\MakeUppercase}(\vspace{1pt}\titlerule)"
+        out = tr.sanitize_titlesec_corruption(bad)
+        self.assertIn(tr.TITLESEC_FIXED, out)
+
 
 class TailorHotPathTests(unittest.TestCase):
     def test_no_fixed_ready_wait_before_paste(self) -> None:

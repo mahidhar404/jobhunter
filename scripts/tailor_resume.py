@@ -64,10 +64,19 @@ UI_READY_POLL_S = 0.1
 UI_READY_TIMEOUT_S = 30.0
 PASTE_PLAY_MARKER = "PASTE_PLAY_STARTED"
 # PartyRock titlesec corruption (seen on real generations):
-#   \MakeUppercase}(\vspace{1pt}\titlerule))
+#   \MakeUppercase}(\vspace{1pt}\titlerule))   # double paren
+#   \MakeUppercase}(\vspace{1pt}\titlerule)}   # paren + brace (Google 2026-09-09)
 # should be the titlesec after-code:
 #   \MakeUppercase}[\vspace{1pt}\titlerule]
 TITLESEC_CORRUPT = r"\MakeUppercase}(\vspace{1pt}\titlerule))"
+TITLESEC_CORRUPT_VARIANTS = (
+    TITLESEC_CORRUPT,
+    r"\MakeUppercase}(\vspace{1pt}\titlerule)}",
+    r"\MakeUppercase}(\vspace{1pt}\titlerule)",
+)
+TITLESEC_CORRUPT_RE = re.compile(
+    r"\\MakeUppercase\}\(\s*\\vspace\{1pt\}\\titlerule\)\s*[)\}]?"
+)
 TITLESEC_FIXED = r"\MakeUppercase}[\vspace{1pt}\titlerule]"
 
 
@@ -342,8 +351,16 @@ def fix_known_latex_bugs(text: str) -> str:
 
 
 def sanitize_titlesec_corruption(text: str) -> str:
-    """Fix the known PartyRock titlesec after-code brace/paren corruption."""
-    return (text or "").replace(TITLESEC_CORRUPT, TITLESEC_FIXED)
+    """Fix known PartyRock titlesec after-code brace/paren corruption.
+
+    PartyRock has emitted multiple near-miss endings for the after-code:
+    ``))``, ``)}``, and bare ``)``. All must become titlesec ``[...]``.
+    """
+    raw = text or ""
+    for bad in TITLESEC_CORRUPT_VARIANTS:
+        if bad in raw:
+            raw = raw.replace(bad, TITLESEC_FIXED)
+    return TITLESEC_CORRUPT_RE.sub(lambda _m: TITLESEC_FIXED, raw)
 
 
 def wait_for_cdp_http(cdp_http: str, timeout_s: float = CDP_WAIT_S) -> bool:
