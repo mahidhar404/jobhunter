@@ -166,6 +166,7 @@ for path in \
   scripts/test_http_backoff.py \
   scripts/test_listing_relevance_onet.py \
   scripts/test_multi_opening.py \
+  scripts/test_partyrock_generate_hotpath.py \
   scripts/test_partyrock_tabs.py \
   scripts/test_profile_disk_hygiene.py \
   scripts/test_prune_tag_goldens.py \

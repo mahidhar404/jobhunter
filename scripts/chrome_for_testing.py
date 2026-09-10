@@ -430,6 +430,7 @@ def launch_partyrock_interactive_windows(
     *,
     url: str | None = None,
     wait_s: float = 45.0,
+    wait_for_cdp: bool = True,
 ) -> dict:
     """Launch PartyRock Chrome on the interactive desktop via schtasks /IT.
 
@@ -437,6 +438,11 @@ def launch_partyrock_interactive_windows(
     ``subprocess.Popen(chrome.exe)`` from Session 0 is invisible on AnyDesk
     even when CDP :18800 answers. ``open_partyrock_windows.ps1`` uses the
     LinkedIn pattern: space-free ``.bat`` as ``/TR`` + ``/IT``.
+
+    When CDP is already up, return immediately (no schtasks bounce). When
+    ``wait_for_cdp`` is False, kick the launcher and return without the
+    stacked 8s PS1 sleep + 45s Python poll — tailor_resume pastes as soon
+    as the page is interactive.
     """
     ps1 = open_partyrock_windows_ps1()
     result: dict = {
@@ -447,6 +453,11 @@ def launch_partyrock_interactive_windows(
         "started": False,
         "error": None,
     }
+    if cdp_port_open(OPENCLAW_CDP_PORT):
+        result["ok"] = True
+        result["started"] = True
+        result["via"] = "already_running"
+        return result
     if not ps1.is_file():
         result["error"] = f"missing open_partyrock_windows.ps1: {ps1}"
         return result
@@ -467,15 +478,31 @@ def launch_partyrock_interactive_windows(
         "Bypass",
         "-File",
         ps1_arg,
+        "-NoWait",
     ]
     if url:
         cmd.extend(["-Url", url])
+    if not wait_for_cdp:
+        try:
+            subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as e:
+            result["error"] = f"open_partyrock_windows.ps1 kick failed: {e}"[:300]
+            return result
+        result["ok"] = True
+        result["started"] = True
+        result["via"] = "schtasks_it_nowait"
+        return result
     try:
         proc = subprocess.run(
             cmd,
             capture_output=True,
             text=True,
-            timeout=max(60.0, wait_s + 30.0),
+            timeout=max(20.0, min(wait_s, 45.0) + 15.0),
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         result["error"] = f"open_partyrock_windows.ps1 failed: {e}"[:300]
@@ -483,17 +510,21 @@ def launch_partyrock_interactive_windows(
     out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
     result["stdout_tail"] = out[-800:] if out else ""
     result["returncode"] = proc.returncode
-    # Wait for CDP even if PS1 already slept — Session 0 kill+relaunch can lag.
-    deadline = time.monotonic() + wait_s
+    # Poll tightly — do not stack the old PS1 Start-Sleep 8s + 45s wait.
+    deadline = time.monotonic() + max(0.0, wait_s)
     while time.monotonic() < deadline:
         if cdp_port_open(OPENCLAW_CDP_PORT):
             result["started"] = True
-            result["ok"] = proc.returncode == 0 or "CDP_OK" in out
+            result["ok"] = proc.returncode == 0 or "CDP_OK" in out or "CDP_LAUNCHED" in out
             if not result["ok"] and cdp_port_open(OPENCLAW_CDP_PORT):
                 # CDP up after Session 0 kill is success even if PS1 warned.
                 result["ok"] = True
             return result
-        time.sleep(0.35)
+        time.sleep(0.1)
+    if cdp_port_open(OPENCLAW_CDP_PORT):
+        result["started"] = True
+        result["ok"] = True
+        return result
     result["error"] = (
         f"CDP :{OPENCLAW_CDP_PORT} did not come up after schtasks /IT launch "
         f"(rc={proc.returncode})"
@@ -569,6 +600,7 @@ def ensure_partyrock_browser_direct(
     *,
     url: str | None = None,
     wait_s: float = 25.0,
+    wait_for_cdp: bool = True,
 ) -> dict:
     """PartyRock CDP: launch the configured Chrome against the persistent profile.
 
@@ -576,6 +608,11 @@ def ensure_partyrock_browser_direct(
     cookies persist forever) launched via schtasks ``/IT`` so the window is
     on the interactive desktop (Session 1), not Session 0. macOS uses
     Chrome-for-Testing + OpenClaw user-data. Never wipes the profile directory.
+
+    Hot path: if CDP is already up, return ``already_running`` immediately
+    (no schtasks / 45s poll / extra /json/new tab). ``wait_for_cdp=False``
+    kicks a cold launch and returns so Generate can paste as soon as the
+    PartyRock UI is interactive.
     """
     cft = resolve_partyrock_browser()
     profile = partyrock_user_data_dir()
@@ -597,24 +634,38 @@ def ensure_partyrock_browser_direct(
         )
         return result
 
-    # Windows/WSL: always go through the /IT launcher. It detects Session 0
-    # CDP (invisible), kills it, and relaunches on the interactive desktop.
+    # Fast path for Generate / keep-warm: do not bounce schtasks when CDP lives.
+    if cdp_port_open(OPENCLAW_CDP_PORT):
+        result["ok"] = True
+        result["started"] = True
+        result["via"] = "already_running"
+        return result
+
+    # Windows/WSL: /IT launcher so Chrome is on the interactive desktop.
     if is_windows_partyrock_host():
         launched = launch_partyrock_interactive_windows(
             url=url,
-            wait_s=max(wait_s, 45.0),
+            wait_s=0.0 if not wait_for_cdp else max(float(wait_s or 0.0), 20.0),
+            wait_for_cdp=wait_for_cdp,
         )
         result.update({k: v for k, v in launched.items() if k != "error" or v})
-        if launched.get("ok") and cdp_port_open(OPENCLAW_CDP_PORT):
+        if launched.get("ok") and (not wait_for_cdp or cdp_port_open(OPENCLAW_CDP_PORT)):
             result["ok"] = True
             result["started"] = True
-            result["via"] = launched.get("via") or "schtasks_it"
+            result["via"] = launched.get("via") or (
+                "schtasks_it_nowait" if not wait_for_cdp else "schtasks_it"
+            )
             return result
-        if not cdp_port_open(OPENCLAW_CDP_PORT):
+        if wait_for_cdp and not cdp_port_open(OPENCLAW_CDP_PORT):
             result["error"] = launched.get("error") or (
                 f"CDP :{OPENCLAW_CDP_PORT} did not come up (interactive launch)"
             )
             result["ok"] = False
+            return result
+        if not wait_for_cdp:
+            result["ok"] = True
+            result["started"] = True
+            result["via"] = launched.get("via") or "schtasks_it_nowait"
             return result
         # CDP up but PS1 returned non-zero (e.g. still Session 0) — fail loudly.
         result["error"] = launched.get("error") or (
@@ -624,52 +675,32 @@ def ensure_partyrock_browser_direct(
         result["ok"] = False
         return result
 
-    if cdp_port_open(OPENCLAW_CDP_PORT):
-        result["via"] = "already_running"
+    launch_cft_with_openclaw_profile(cft, user_data=profile, url=url)
+    result["via"] = "cft_direct"
+    if not wait_for_cdp:
+        result["ok"] = True
         result["started"] = True
-    else:
-        launch_cft_with_openclaw_profile(cft, user_data=profile, url=url)
-        result["via"] = "cft_direct"
-        deadline = time.monotonic() + wait_s
-        started = False
-        while time.monotonic() < deadline:
-            if cdp_port_open(OPENCLAW_CDP_PORT):
-                started = True
-                break
-            time.sleep(0.25)
-        result["started"] = started
+        return result
+    deadline = time.monotonic() + wait_s
+    started = False
+    while time.monotonic() < deadline:
+        if cdp_port_open(OPENCLAW_CDP_PORT):
+            started = True
+            break
+        time.sleep(0.1)
+    result["started"] = started
 
     if not cdp_port_open(OPENCLAW_CDP_PORT):
         result["error"] = f"CDP :{OPENCLAW_CDP_PORT} did not come up"
         return result
 
-    if url and result["via"] != "cft_direct":
-        # Only need to open the URL explicitly when we didn't just launch with
-        # it. Use the CDP HTTP /json/new endpoint (no openclaw browser open).
-        opened = False
-        try:
-            import urllib.parse
-            import urllib.request
-
-            quoted = urllib.parse.quote(url, safe="")
-            for method in ("PUT", "GET"):
-                try:
-                    req = urllib.request.Request(
-                        f"http://127.0.0.1:{OPENCLAW_CDP_PORT}/json/new?{quoted}",
-                        method=method,
-                    )
-                    with urllib.request.urlopen(req, timeout=10) as resp:
-                        if 200 <= resp.status < 300:
-                            opened = True
-                            break
-                except Exception as e:
-                    result["open_error"] = str(e)[:200]
-        except Exception as e:
-            result["open_error"] = str(e)[:200]
-        result["opened_url"] = opened
-
     result["ok"] = True
     return result
+
+
+def kick_partyrock_browser(*, url: str | None = None) -> dict:
+    """Start PartyRock Chrome if CDP is down. Never blocks on the old 45s wait."""
+    return ensure_partyrock_browser_direct(url=url, wait_s=0.0, wait_for_cdp=False)
 
 
 def ensure_openclaw_partyrock_browser(

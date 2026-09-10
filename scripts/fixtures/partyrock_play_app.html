@@ -1,0 +1,47 @@
+<!doctype html>
+<!--
+  Live PartyRock (Ultron-Resume-v3) Play App shapes observed in production.
+
+  The real control is often aria-label / role only — empty visible text.
+  button:has-text('Play App') misses it. A stale reused CDP tab can show
+  the JD box while Play is gone (Pause leftover / overlay / SPA not hydrated).
+
+  tailor_resume.play_app_control() must find variants 1–3 after overlay
+  dismiss. Variant 4 is the stale-reuse case: open a fresh app tab.
+
+  Dummy fixture only — no applicant PII.
+-->
+<meta charset="utf-8">
+<title>PartyRock Play App fixture</title>
+<style>
+  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.35); }
+</style>
+<body>
+  <h1>PartyRock Play App locator fixture</h1>
+  <p>Placeholder: Paste the complete job description here</p>
+  <textarea placeholder="Paste the complete job description here" id="job-description"></textarea>
+
+  <!-- 1. Live Ultron: aria-label only, empty visible text -->
+  <section id="aria-only">
+    <button type="button" aria-label="Play App"></button>
+  </section>
+
+  <!-- 2. role=button (not a &lt;button&gt;) -->
+  <section id="role-button">
+    <div role="button" aria-label="Play App" tabindex="0"></div>
+  </section>
+
+  <!-- 3. Cookie overlay covering Play — dismiss via aria Accept all cookies -->
+  <section id="overlay">
+    <button type="button" aria-label="Play App" id="play-under-overlay"></button>
+    <div class="overlay" id="cookie-banner">
+      <button type="button" data-id="awsccc-cb-btn-accept" aria-label="Accept all cookies"
+              onclick="this.parentElement.remove()">Accept all</button>
+    </div>
+  </section>
+
+  <!-- 4. Stale reused tab: Pause leftover, no Play — must open a fresh tab -->
+  <section id="stale-pause">
+    <button type="button" aria-label="Pause">Pause</button>
+  </section>
+</body>
