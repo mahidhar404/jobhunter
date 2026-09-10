@@ -72,6 +72,7 @@ run_unittest scripts.test_poll_units
 run_unittest scripts.test_poll_backoff
 run_unittest scripts.test_poll_adaptive
 run_unittest scripts.test_continuous_poll
+run_unittest scripts.test_poll_singleton
 run_unittest scripts.test_poll_batch_pipeline
 run_unittest scripts.test_poll_log
 run_unittest scripts.test_http_cache

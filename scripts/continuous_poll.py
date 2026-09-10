@@ -2797,6 +2797,41 @@ def run_loop(
     dry_run: bool = False,
     force: bool = False,
 ) -> None:
+    singleton = None
+    if not dry_run:
+        from jobhunter.poll_singleton import acquire_poll_singleton, live_poll_holder
+
+        singleton = acquire_poll_singleton()
+        if singleton is None:
+            other = live_poll_holder()
+            print(
+                f"continuous_poll: already running (pid={other or '?'}) — exiting",
+                flush=True,
+            )
+            return
+    try:
+        _run_loop_body(
+            tick_s=tick_s,
+            max_sources_per_tick=max_sources_per_tick,
+            state_path=state_path,
+            once=once,
+            dry_run=dry_run,
+            force=force,
+        )
+    finally:
+        if singleton is not None:
+            singleton.release()
+
+
+def _run_loop_body(
+    *,
+    tick_s: float,
+    max_sources_per_tick: int,
+    state_path: Path | None,
+    once: bool,
+    dry_run: bool,
+    force: bool,
+) -> None:
     if not force and not continuous_poll_enabled() and not dry_run:
         raise SystemExit(
             "continuous_poll refused: set JOBHUNTER_CONTINUOUS_POLL=1 "
