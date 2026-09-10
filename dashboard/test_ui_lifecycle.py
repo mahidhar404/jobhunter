@@ -40,6 +40,7 @@ def _reset() -> None:
     srv._running_procs.clear()
     os.environ.pop("JOB_HUNTER_UI_LIFECYCLE", None)
     srv._kill_jh_associated_browsers = _noop_jh_browsers  # type: ignore[assignment]
+    srv._reset_fill_hold_caches()
     try:
         if srv.RESTART_FLAG_PATH.exists():
             srv.RESTART_FLAG_PATH.unlink()
@@ -287,6 +288,7 @@ def test_chrome_for_testing_teardown_skips_dashboard_ui() -> None:
         "--app=http://127.0.0.1:8787/"
     )
     fill_line = "67890 /path/MacOS/Google Chrome for Testing --remote-debugging-pipe"
+    srv._reset_fill_hold_caches()
     with mock.patch.object(
         srv.subprocess, "check_output", return_value=f"{ui_line}\n{fill_line}\n"
     ):
@@ -302,12 +304,14 @@ def test_chrome_for_testing_teardown_skips_openclaw_partyrock() -> None:
         f"--remote-debugging-port={srv.OPENCLAW_BROWSER_CDP_PORT}"
     )
     fill_line = "22222 /path/MacOS/Google Chrome for Testing --remote-debugging-pipe"
+    srv._reset_fill_hold_caches()
     with mock.patch.object(
         srv.subprocess, "check_output", return_value=f"{openclaw_line}\n{fill_line}\n"
     ):
         pids = srv._chrome_for_testing_main_pids()
     assert pids == [22222]
     # CHR3-004: PartyRock alone must not look like a fill hold.
+    srv._reset_fill_hold_caches()
     missing = Path("/nonexistent/.captcha_waiting.json")
     with mock.patch.object(srv, "_chrome_for_testing_main_pids", return_value=[]):
         with mock.patch.object(

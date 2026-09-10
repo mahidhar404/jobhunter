@@ -315,6 +315,7 @@ def test_count_fill_cft_excludes_openclaw_partyrock():
         f"333 /path/MacOS/Google Chrome for Testing "
         f"--user-data-dir={srv.DASHBOARD_UI_PROFILE} --app=http://127.0.0.1:8787"
     )
+    srv._reset_fill_hold_caches()
     with mock.patch.object(
         srv.subprocess,
         "check_output",
