@@ -211,6 +211,52 @@ class TestJdFingerprint(unittest.TestCase):
         self.assertEqual(a["deleted_reason"], "repost")
         self.assertNotEqual(b.get("status"), "deleted")
 
+    def test_linkedin_same_title_different_companies_is_not_repost(self):
+        a = {
+            "id": "msft",
+            "company": "Microsoft",
+            "title": "Data Scientist",
+            "date_posted": "2026-07-01",
+            "apply_url": "https://www.linkedin.com/jobs/view/1111111111",
+        }
+        b = {
+            "id": "wellsky",
+            "company": "WellSky",
+            "title": "Data Scientist",
+            "date_posted": "2026-08-01",
+            "apply_url": "https://www.linkedin.com/jobs/view/2222222222",
+        }
+        self.assertEqual(ats_org_key(a), "company:microsoft")
+        self.assertEqual(ats_org_key(b), "company:wellsky")
+        self.assertIsNone(duplicate_reason(a, b))
+        self.assertFalse(should_merge(a, b))
+        jobs = [a, b]
+        self.assertEqual(_merge_active_jobs(jobs, {"msft": a, "wellsky": b}), 0)
+        self.assertNotEqual(a.get("status"), "deleted")
+        self.assertNotEqual(b.get("status"), "deleted")
+
+    def test_ashby_same_org_title_newer_key_is_repost(self):
+        a = {
+            "id": "old",
+            "company": "Acme",
+            "title": "Data Scientist",
+            "date_posted": "2026-07-01",
+            "apply_url": "https://jobs.ashbyhq.com/acme/11111111-1111-1111-1111-111111111111",
+        }
+        b = {
+            "id": "new",
+            "company": "Acme",
+            "title": "Data Scientist",
+            "date_posted": "2026-08-01",
+            "apply_url": "https://jobs.ashbyhq.com/acme/22222222-2222-2222-2222-222222222222",
+        }
+        self.assertEqual(ats_org_key(a), "ashby:acme")
+        self.assertEqual(duplicate_reason(a, b), "repost")
+        jobs = [a, b]
+        self.assertEqual(_merge_active_jobs(jobs, {"old": a, "new": b}), 1)
+        self.assertEqual(a["status"], "deleted")
+        self.assertEqual(a["deleted_reason"], "repost")
+
     def test_merge_listing_pair_keeps_source_names(self):
         jd = _long_jd("pair")
         li = {

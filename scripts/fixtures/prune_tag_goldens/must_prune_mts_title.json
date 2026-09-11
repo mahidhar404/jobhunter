@@ -1,0 +1,13 @@
+{
+  "id": "must_prune_mts_title",
+  "title": "Member of Technical Staff",
+  "company": "Fixture Labs",
+  "location": "Remote, US",
+  "description": "Build LLM evaluation and retrieval systems. No clearance required.",
+  "expect": {
+    "keep": false,
+    "reason": "management_track",
+    "tags": { "clearance": false, "us_person": false },
+    "work_mode": "remote"
+  }
+}

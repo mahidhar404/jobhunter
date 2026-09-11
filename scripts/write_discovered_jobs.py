@@ -64,13 +64,16 @@ from dedup_jobs import (  # noqa: E402
     fold_urls_into_winner,
     soft_link_exact_title_peers,
 )
-from posting_identity import posting_key  # noqa: E402
+from posting_identity import ats_org_key, company_org_key, posting_key  # noqa: E402
+from discovery_complete import ALWAYS_ON_PRUNE_REASONS  # noqa: E402
 from multi_opening import detect_multi_opening  # noqa: E402
 from discovery_filters import (  # noqa: E402
     auto_delete_reason,
+    is_stale_posted_date,
     region_for_job,
     detect_work_mode,
     detect_work_mode_fallback,
+    detect_extra_precision_tags,
     extract_inr_salary,
     extract_min_required_yoe,
     extract_min_required_yoe_fallback,
@@ -253,6 +256,9 @@ class _JobIdentityIndex:
         self._active_recovered_stub: dict[tuple[str, str], dict] = {}
         self._inactive_by_posting_key: dict[str, dict] = {}
         self._inactive_by_url: dict[str, dict] = {}
+        # Permanent-prune tombstones: company-org + exact title so a new
+        # LinkedIn/Indeed id for the same role stays deleted, not Open.
+        self._inactive_by_org_title: dict[tuple[str, str], dict] = {}
         for i, job in enumerate(jobs):
             if isinstance(job, dict):
                 self._register(job, i)
@@ -280,6 +286,14 @@ class _JobIdentityIndex:
             for url in _normalized_url_keys(job):
                 if url not in self._inactive_by_url:
                     self._inactive_by_url[url] = job
+            reason = str(job.get("deleted_reason") or "").strip()
+            if reason in ALWAYS_ON_PRUNE_REASONS:
+                org = ats_org_key(job) or company_org_key(job)
+                title = normalize_title(job.get("title"))
+                if org and title:
+                    key = (org, title)
+                    if key not in self._inactive_by_org_title:
+                        self._inactive_by_org_title[key] = job
 
     def register_new(self, job: dict, index: int) -> None:
         """Register a job appended during ingest (first-wins for each key)."""
@@ -325,9 +339,17 @@ class _JobIdentityIndex:
     def find_inactive_identity_match(self, item: dict) -> dict | None:
         item_key = posting_key(item)
         url_jobs = [self._inactive_by_url.get(u) for u in _normalized_url_keys(item)]
+        org = ats_org_key(item) or company_org_key(item)
+        title = normalize_title(item.get("title"))
+        org_title = (
+            self._inactive_by_org_title.get((org, title))
+            if org and title
+            else None
+        )
         return self._earliest(
             self._inactive_by_posting_key.get(item_key) if item_key else None,
             *url_jobs,
+            org_title,
         )
 
 
@@ -341,7 +363,13 @@ def find_existing_match(item: dict, jobs: list[dict]) -> dict | None:
 
 
 def find_inactive_identity_match(item: dict, jobs: list[dict]) -> dict | None:
-    """Match deleted/inactive rows by posting key or URL so we don't mint copies."""
+    """Match deleted tombstones by posting key, URL, or permanent-prune identity.
+
+    Permanent prune (management_track / non_us_location / stale_listing /
+    excessive_yoe) also
+    matches company-org + exact title so a new apply_url / LinkedIn id for
+    the same role stays deleted — never a fresh Open row.
+    """
     return _JobIdentityIndex(jobs).find_inactive_identity_match(item)
 
 
@@ -639,6 +667,10 @@ def _prep_listing_for_ingest(
     title = item.get("title") or ""
     location = item.get("location") or ""
     full_description = resolve_listing_description(item)
+    date_posted = _clean_posted_value(item.get("date_posted"))
+    date_posted_fallback = _clean_posted_value(item.get("date_posted_fallback"))
+    if date_posted:
+        date_posted_fallback = None
     prune_reason = auto_delete_reason(
         title=title,
         location=location,
@@ -646,6 +678,7 @@ def _prep_listing_for_ingest(
         description=full_description,
         url=apply_url or direct_url or url,
         job_type=item.get("job_type"),
+        date_posted=date_posted,
     )
     work_mode = detect_work_mode(
         title=title, location=location, description=full_description
@@ -664,11 +697,15 @@ def _prep_listing_for_ingest(
         url=apply_url or direct_url or url,
         job_type=item.get("job_type"),
     )
+    # Extra precision chips for training/filters — never prune reasons.
+    # New ingest only (no bulk Open rewrite).
+    extra_tags = detect_extra_precision_tags(
+        title=title,
+        description=full_description,
+        location=location,
+        company=company,
+    )
     skill_tags = match_skill_tags(title, full_description)
-    date_posted = _clean_posted_value(item.get("date_posted"))
-    date_posted_fallback = _clean_posted_value(item.get("date_posted_fallback"))
-    if date_posted:
-        date_posted_fallback = None
     return {
         "skip": None,
         "item": item,
@@ -687,6 +724,7 @@ def _prep_listing_for_ingest(
         "sal_fb": sal_fb,
         "inr": inr,
         "tags": tags,
+        "extra_tags": extra_tags,
         "skill_tags": skill_tags,
         "date_posted": date_posted,
         "date_posted_fallback": date_posted_fallback,
@@ -759,6 +797,7 @@ def _ingest_prepared(
     blocked_ids: set,
     blocked_urls: set | None = None,
     to_block: list | None = None,
+    drop_prune: bool = False,
 ) -> dict:
     """Phase 2: in-memory ingest of prepared listings onto ``data['jobs']``.
 
@@ -833,10 +872,72 @@ def _ingest_prepared(
                 prefetched_description=full_description,
             )
             stamp_company_key(existing_match)
-            skipped_existing += 1
+            identity_index.refresh_job_keys(existing_match)
+            always_reason = (
+                prune_reason if prune_reason in ALWAYS_ON_PRUNE_REASONS else None
+            )
+            if (
+                not always_reason
+                and existing_match.get("status") == "discovered"
+                and is_stale_posted_date(existing_match.get("date_posted"))
+            ):
+                always_reason = "stale_listing"
+            if (
+                always_reason
+                and existing_match.get("status") == "discovered"
+            ):
+                now = now_iso()
+                existing_match["status"] = "deleted"
+                existing_match["deleted_reason"] = always_reason
+                existing_match["deleted_at"] = now
+                existing_match["updated_at"] = now
+                existing_match["status_detail"] = (
+                    f"Pruned at ingest ({always_reason})."
+                )
+                skipped_filtered[always_reason] = skipped_filtered.get(
+                    always_reason, 0
+                ) + 1
+                to_block.append({
+                    "id": existing_match.get("id"),
+                    "company": existing_match.get("company"),
+                    "title": existing_match.get("title"),
+                    "apply_url": existing_match.get("apply_url") or apply_url,
+                    "job_url": existing_match.get("job_url") or url or apply_url,
+                    "alternate_urls": list(
+                        existing_match.get("alternate_urls") or []
+                    ),
+                })
+            else:
+                skipped_existing += 1
             _maybe_emit(i)
             continue
-        if not existing_match and identity_index.find_inactive_identity_match(item):
+        if drop_prune and prune_reason:
+            skipped_filtered[prune_reason] = skipped_filtered.get(prune_reason, 0) + 1
+            _maybe_emit(i)
+            continue
+        tomb = (
+            None
+            if existing_match
+            else identity_index.find_inactive_identity_match(item)
+        )
+        if tomb is not None:
+            # Keep the deleted tombstone row. Fold the new URL / posting_key
+            # onto it and re-block so a new LinkedIn id cannot remint Open.
+            fold_discovered_urls(
+                tomb,
+                item,
+                prefetched_description=full_description,
+            )
+            stamp_company_key(tomb)
+            identity_index.refresh_job_keys(tomb)
+            to_block.append({
+                "id": tomb.get("id"),
+                "company": tomb.get("company"),
+                "title": tomb.get("title"),
+                "apply_url": tomb.get("apply_url") or apply_url,
+                "job_url": tomb.get("job_url") or url or apply_url,
+                "alternate_urls": list(tomb.get("alternate_urls") or []),
+            })
             skipped_existing += 1
             _maybe_emit(i)
             continue
@@ -862,6 +963,7 @@ def _ingest_prepared(
         inr = prep["inr"]
         tags = prep["tags"]
         skill_tags = prep.get("skill_tags") or []
+        extra_tags = prep.get("extra_tags") or {}
 
         if full_description:
             write_full_description(job_id, full_description)
@@ -912,6 +1014,15 @@ def _ingest_prepared(
             "c2c": tags["c2c"],
             "visa_sponsorship": tags.get("visa_sponsorship"),
             "skill_tags": skill_tags,
+            # Precision chips (training/filters). Not prune reasons.
+            "phd_required": bool(extra_tags.get("phd_required")),
+            "phd_preferred": bool(extra_tags.get("phd_preferred")),
+            "relocation_required": bool(extra_tags.get("relocation_required")),
+            "travel_required": bool(extra_tags.get("travel_required")),
+            "internship_title": bool(extra_tags.get("internship_title")),
+            "new_grad_or_entry": bool(extra_tags.get("new_grad_or_entry")),
+            "senior_ic_title": bool(extra_tags.get("senior_ic_title")),
+            "management_track_title": bool(extra_tags.get("management_track_title")),
             # Dual stamp: preview may be non-empty while still truncated.
             # List uses has_description (preview present) + jd_incomplete.
             # jd_fetch_status (existing field): template | blocked when the
@@ -1024,6 +1135,7 @@ def ingest_qualified_listings(
     blocked_urls: set,
     blocked_ids: set,
     to_block: list | None = None,
+    drop_prune: bool = False,
 ) -> dict:
     """Prep + ingest in one call.
 
@@ -1043,6 +1155,7 @@ def ingest_qualified_listings(
         blocked_ids=blocked_ids,
         blocked_urls=blocked_urls,
         to_block=to_block,
+        drop_prune=drop_prune,
     )
 
 
@@ -1067,6 +1180,11 @@ def main() -> None:
     )
     parser.add_argument("--skip-companies", default=None,
                          help="JSON file: array of company names already tracked (scripts/tracker.py list-companies)")
+    parser.add_argument(
+        "--drop-prune",
+        action="store_true",
+        help="Do not mint deleted rows for prune:* listings",
+    )
     args = parser.parse_args()
 
     paths = [Path(p) for p in args.qualified_files]
@@ -1108,6 +1226,7 @@ def main() -> None:
             blocked_ids=blocked_ids,
             blocked_urls=blocked_urls,
             to_block=to_block,
+            drop_prune=bool(args.drop_prune),
         )
     for snap in to_block:
         try:

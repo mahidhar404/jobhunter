@@ -35,7 +35,7 @@ function extractFrom(startTok, endTok) {
 }
 
 const ctx = vm.createContext({
-  MAX_ACCEPTABLE_MIN_YOE: 6,
+  MAX_ACCEPTABLE_MIN_YOE: 5,
   jdCache: new Map(),
   jobs: [],
   selectedId: null,

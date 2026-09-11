@@ -98,8 +98,15 @@ def read_jobs_cached() -> dict:
     if _jl_use_jobs_db():
         try:
             rev = int(_jobs_db_mod.get_revision() or 0)
-        except (TypeError, ValueError):
-            rev = None
+        except Exception as exc:
+            if type(exc).__name__ == "JobsDbBusy":
+                with _jobs_snapshot_lock:
+                    cached_data = _jobs_snapshot["data"]
+                if cached_data is not None:
+                    return cached_data
+                rev = None
+            else:
+                rev = None
         if rev is not None:
             with _jobs_snapshot_lock:
                 cached_data = _jobs_snapshot["data"]
@@ -508,11 +515,25 @@ def _cached_jobs_list_response(
     full dumps are not retained when they exceed the in-memory cap.
     """
     get_revision = None
+    read_for_list = read_jobs
     if _jl_use_jobs_db():
         get_revision = lambda: int(_jobs_db_mod.get_revision() or 0)
+
+        def read_for_list() -> dict:
+            return sqlite_jobs_list_data(
+                queue=queue,
+                limit=limit,
+                offset=offset,
+                filters=filters,
+                list_stamps=_jobs_db_mod.list_stamps,
+                count_by_status=_jobs_db_mod.count_by_status,
+                count_open_stubs=_jobs_db_mod.count_open_stubs,
+                get_revision=get_revision,
+            )
+
     return _cached_jobs_list_response_impl(
         jobs_file=jobs_cache_stamp_path(),
-        read_jobs=read_jobs,
+        read_jobs=read_for_list,
         fill_hold_active=_fill_hold_browser_active,
         build_response=lambda data, hold: jobs_list_response(
             data,
@@ -1323,6 +1344,13 @@ def migrate_triage_holding_pen_once() -> dict:
     return counts
 
 
+def is_permanent_prune_tombstone(job: dict | None) -> bool:
+    """True when the row must stay in jobs.db as a permanent-prune identity."""
+    if not job or str(job.get("status") or "").strip().lower() != "deleted":
+        return False
+    return str(job.get("deleted_reason") or "").strip() in ALWAYS_ON_PRUNE_REASONS
+
+
 def _normalize_prune_reasons(raw) -> list[str]:
     if raw is None:
         return list(DEFAULT_PRUNE_REASONS)
@@ -1337,6 +1365,8 @@ def _normalize_prune_reasons(raw) -> list[str]:
     if unknown:
         raise ValueError(f"unknown prune reason: {sorted(unknown)[0]}")
     # Drop legacy codes (staffing/contract/c2c) silently; keep known order.
+    # Always-on permanent reasons cannot be unchecked.
+    requested |= set(ALWAYS_ON_PRUNE_REASONS)
     return [reason for reason in PRUNE_REASON_CODES if reason in requested]
 
 
@@ -1456,6 +1486,7 @@ def load_prune_settings() -> dict:
                     tmp.replace(PRUNE_SETTINGS_FILE)
                 except OSError:
                     pass
+            requested |= set(ALWAYS_ON_PRUNE_REASONS)
             reasons = [code for code in PRUNE_REASON_CODES if code in requested]
     except (AttributeError, TypeError, ValueError):
         return defaults
@@ -1482,19 +1513,36 @@ def save_prune_settings(payload: dict) -> dict:
     return settings
 
 
-def _auto_delete_sweep_once(reasons: set[str] | None = None) -> tuple[int, dict[str, int]]:
+def _auto_delete_sweep_once(
+    reasons: set[str] | None = None,
+    *,
+    honor_discovery_abort: bool = True,
+    force_always_on: bool = True,
+) -> tuple[int, dict[str, int]]:
     """Move untouched discovered jobs that match prune rules into Deleted.
 
     Retries a few times on jobs RMW conflicts so Nest daily sweeps do not
     silently no-op while poll/heal writers are active.
+
+    ``honor_discovery_abort=False`` for Nest / manual prune so a sticky
+    Discover abort cannot no-op always-on stale_listing at row 0.
+
+    ``force_always_on=False`` for soft Nest / post-ingest event paths so we
+    do not re-union title/location/stale into an Open rescan that ingest
+    and the daily stale sweep already cover.
     """
     enabled_reasons = set(PRUNE_REASON_CODES if reasons is None else reasons)
+    if force_always_on:
+        enabled_reasons |= set(ALWAYS_ON_PRUNE_REASONS)
     if not enabled_reasons:
         return 0, {}
     last_err: Exception | None = None
     for attempt in range(1, 4):
         try:
-            return _auto_delete_sweep_once_unlocked(enabled_reasons)
+            return _auto_delete_sweep_once_unlocked(
+                enabled_reasons,
+                honor_discovery_abort=honor_discovery_abort,
+            )
         except Exception as e:
             last_err = e
             msg = str(e).lower()
@@ -1511,11 +1559,17 @@ def _auto_delete_sweep_once(reasons: set[str] | None = None) -> tuple[int, dict[
     return 0, {}
 
 
-def _auto_delete_sweep_once_unlocked(enabled_reasons: set[str]) -> tuple[int, dict[str, int]]:
+def _auto_delete_sweep_once_unlocked(
+    enabled_reasons: set[str],
+    *,
+    honor_discovery_abort: bool = True,
+) -> tuple[int, dict[str, int]]:
     """Single Nest sweep attempt (caller handles RMW retries)."""
     try:
         from discovery_filters import (
             auto_delete_reason,
+            is_stale_posted_date,
+            job_stamp_requires_excessive_yoe,
             not_relevant_prune_reason,
             stamp_clearance_us_person_tags,
         )
@@ -1543,10 +1597,21 @@ def _auto_delete_sweep_once_unlocked(enabled_reasons: set[str]) -> tuple[int, di
             now_dt = datetime.now(timezone.utc)
             now = now_dt.isoformat()
             regions = enabled_discovery_regions()
+            jd_reasons = enabled_reasons & {
+                "clearance_or_intel",
+                "excessive_yoe",
+                "citizenship_or_greencard",
+                "not_relevant",
+            }
             for i, job in enumerate(data.get("jobs") or []):
-                # Cooperative abort: Abort mid-prune must not spin forever
-                # on a large jobs.json (known stuck-abort failure mode).
-                if i % 25 == 0 and _discovery_abort_requested():
+                # Cooperative abort: Discover Abort mid-prune must not spin
+                # forever on a large store. Nest / manual pass honor_discovery_abort=False
+                # so a sticky abort cannot skip the whole Open queue (row 0 break).
+                if (
+                    honor_discovery_abort
+                    and i % 25 == 0
+                    and _discovery_abort_requested()
+                ):
                     print(
                         f"auto-delete sweep: abort requested after {i} job(s) "
                         f"— stopping early (moved={moved})"
@@ -1554,30 +1619,41 @@ def _auto_delete_sweep_once_unlocked(enabled_reasons: set[str]) -> tuple[int, di
                     break
                 if job.get("status") != "discovered":
                     continue
-                desc = _job_desc_for_backfill(job)
-                tags = stamp_clearance_us_person_tags(
-                    title=job.get("title"),
-                    company=job.get("company"),
-                    location=job.get("location"),
-                    description=desc,
-                    url=job.get("apply_url") or job.get("job_url"),
-                    job_type=job.get("job_type"),
-                )
-                job["clearance"] = tags["clearance"]
-                job["us_person"] = tags["us_person"]
-                job["staffing_agency"] = tags["staffing_agency"]
-                job["c2c"] = tags["c2c"]
-                job["visa_sponsorship"] = tags.get("visa_sponsorship")
+                # Cheap always-on first (title / location / job_type / exact
+                # date_posted). Do not read JD or stamp keeper tags — that used
+                # to mutate every Open row, inflate RMW, and lose to poll.
                 reason = auto_delete_reason(
                     title=job.get("title"),
                     location=job.get("location"),
                     company=job.get("company"),
-                    description=desc,
+                    description="",
                     url=job.get("apply_url") or job.get("job_url"),
                     job_type=job.get("job_type"),
                     regions=regions,
+                    date_posted=job.get("date_posted"),
                 )
+                desc = ""
+                if not reason and jd_reasons:
+                    desc = _job_desc_for_backfill(job)
+                    reason = auto_delete_reason(
+                        title=job.get("title"),
+                        location=job.get("location"),
+                        company=job.get("company"),
+                        description=desc,
+                        url=job.get("apply_url") or job.get("job_url"),
+                        job_type=job.get("job_type"),
+                        regions=regions,
+                        date_posted=job.get("date_posted"),
+                    )
+                if (
+                    not reason
+                    and "excessive_yoe" in enabled_reasons
+                    and job_stamp_requires_excessive_yoe(job)
+                ):
+                    reason = "excessive_yoe"
                 if not reason and "not_relevant" in enabled_reasons:
+                    if not desc:
+                        desc = _job_desc_for_backfill(job)
                     reason = not_relevant_prune_reason(
                         title=job.get("title"),
                         description=desc,
@@ -1589,21 +1665,9 @@ def _auto_delete_sweep_once_unlocked(enabled_reasons: set[str]) -> tuple[int, di
                 elif reason not in enabled_reasons:
                     reason = None
                 if not reason and "stale_listing" in enabled_reasons:
-                    # Exact date_posted only (same as isStaleListing).
-                    # Never created_at; date_posted_fallback (~) never prunes.
-                    posted = job.get("date_posted")
-                    try:
-                        posted_dt = datetime.fromisoformat(
-                            str(posted or "").replace("Z", "+00:00")
-                        )
-                        if posted_dt.tzinfo is None:
-                            posted_dt = posted_dt.replace(tzinfo=timezone.utc)
-                        if (now_dt - posted_dt.astimezone(timezone.utc)).total_seconds() > (
-                            STALE_LISTING_MAX_AGE_DAYS * 86400
-                        ):
-                            reason = "stale_listing"
-                    except (TypeError, ValueError):
-                        pass
+                    # Exact date_posted only. Never created_at; ~ fallback never prunes.
+                    if is_stale_posted_date(job.get("date_posted"), now=now_dt):
+                        reason = "stale_listing"
                 if (
                     not reason
                     and tombstone_unresolved is not None
@@ -1613,6 +1677,23 @@ def _auto_delete_sweep_once_unlocked(enabled_reasons: set[str]) -> tuple[int, di
                     # Sets deleted_reason / chip / status_detail (sanitized).
                     tombstone_unresolved(job)
                     reason = "unresolved_apply_url"
+                # Stamp chips only after a JD read (or on delete). Never rewrite
+                # every Open keeper during a cheap stale/management pass — that
+                # used to make the RMW so large poll writers aborted the sweep.
+                if desc or reason:
+                    tags = stamp_clearance_us_person_tags(
+                        title=job.get("title"),
+                        company=job.get("company"),
+                        location=job.get("location"),
+                        description=desc,
+                        url=job.get("apply_url") or job.get("job_url"),
+                        job_type=job.get("job_type"),
+                    )
+                    job["clearance"] = tags["clearance"]
+                    job["us_person"] = tags["us_person"]
+                    job["staffing_agency"] = tags["staffing_agency"]
+                    job["c2c"] = tags["c2c"]
+                    job["visa_sponsorship"] = tags.get("visa_sponsorship")
                 if not reason:
                     continue
                 if reason != "unresolved_apply_url":
@@ -1730,19 +1811,38 @@ def _run_closed_posting_liveness_once(
         return 0, None
 
 
-def _run_prune_once(settings: dict, *, manual: bool = False) -> dict:
+def _run_prune_once(
+    settings: dict,
+    *,
+    manual: bool = False,
+    force_always_on: bool | None = None,
+    strip_ingest_static: bool = False,
+) -> dict:
     """Run one prune pass with the persisted rule selection.
 
-    ``manual=True`` (Prune button): full closed_posting HTTP sweep (all ATS).
+    ``manual=True`` (Prune button): full closed_posting HTTP sweep (all ATS)
+    and force always-on policy reasons.
+    Soft Nest (``manual=False``, ``strip_ingest_static=True``): optional
+    checkbox reasons only — no redundant title/location/stale Open rescans.
     Returns moved count plus per-reason breakdown for UI feedback.
     """
+    if force_always_on is None:
+        force_always_on = bool(manual) or not strip_ingest_static
     reasons = set(settings.get("reasons") or [])
+    if force_always_on:
+        reasons = with_always_on_prune_reasons(reasons)
+    if strip_ingest_static:
+        reasons = soft_nest_prune_reasons(reasons)
     local_reasons = reasons - {"closed_posting"}
     by_reason: dict[str, int] = {}
     moved = 0
     closed_posting: dict | None = None
     if local_reasons:
-        local_moved, local_by = _auto_delete_sweep_once(local_reasons)
+        local_moved, local_by = _auto_delete_sweep_once(
+            local_reasons,
+            honor_discovery_abort=False,
+            force_always_on=force_always_on,
+        )
         moved += local_moved
         by_reason.update(local_by)
     if "closed_posting" in reasons:
@@ -1759,9 +1859,25 @@ def _run_prune_once(settings: dict, *, manual: bool = False) -> dict:
     }
 
 
+def _run_daily_stale_prune_once() -> dict:
+    """Dedicated stale_listing sweep (daily midnight ET / boot catchup)."""
+    moved, by_reason = _auto_delete_sweep_once(
+        {STALE_PRUNE_REASON},
+        honor_discovery_abort=False,
+        force_always_on=False,
+    )
+    return {"moved": moved, "by_reason": by_reason}
+
+
 def _run_scheduled_prune_once(settings: dict) -> int:
-    """Backward-compatible wrapper — returns moved count only."""
-    return int(_run_prune_once(settings, manual=False).get("moved") or 0)
+    """Soft Nest wrapper - strips ingest-static / stale / YOE Open rescans."""
+    return int(
+        _run_prune_once(
+            settings, manual=False, strip_ingest_static=True
+        ).get("moved")
+        or 0
+    )
+
 
 
 def _wait_jobs_list_boot(timeout: float = 120.0) -> None:

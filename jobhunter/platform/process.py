@@ -39,8 +39,14 @@ def _win_pid_alive(pid: int) -> bool:
 
 
 def cmdlines_matching(pattern: str) -> list[tuple[int, str]]:
-    """Return ``(pid, cmdline)`` pairs whose command line contains ``pattern``."""
+    """Return ``(pid, cmdline)`` pairs whose command line contains ``pattern``.
+
+    On Windows, ``pattern=""`` returns the cached full process list so callers
+    can filter multiple needles without re-forking PowerShell CIM.
+    """
     if not pattern:
+        if os.name == "nt":
+            return _win_cmdlines_matching("")
         return []
     if os.name == "nt":
         return _win_cmdlines_matching(pattern)
@@ -156,17 +162,59 @@ def _win_cim_cmdlines(pattern: str) -> list[tuple[int, str]]:
     return _parse_cim_cmdlines(out, pattern)
 
 
+# Short-lived snapshot so fill-hold's 5 pattern scans do not each fork
+# PowerShell Get-CimInstance (~1s/call on Windows prod).
+_win_proc_cache_lock = __import__("threading").Lock()
+_win_proc_cache_at = 0.0
+_win_proc_cache: list[tuple[int, str]] | None = None
+_WIN_PROC_CACHE_S = 2.5
+_win_prefer_cim = False
+
+
+def _win_fetch_all_cmdlines() -> list[tuple[int, str]]:
+    """One full process cmdline list (WMIC or CIM)."""
+    global _win_prefer_cim
+    if not _win_prefer_cim:
+        try:
+            out = subprocess.check_output(
+                ["wmic", "process", "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+            )
+            # Empty pattern → keep every row with a command line.
+            found = _parse_wmic_cmdlines(out, "")
+            if found:
+                return found
+        except FileNotFoundError:
+            _win_prefer_cim = True
+        except (
+            subprocess.CalledProcessError,
+            OSError,
+            subprocess.TimeoutExpired,
+        ):
+            pass
+    return _win_cim_cmdlines("")
+
+
+def _win_process_cmdlines() -> list[tuple[int, str]]:
+    """Cached Windows process cmdlines for process-scan bursts."""
+    global _win_proc_cache_at, _win_proc_cache
+    now = __import__("time").monotonic()
+    with _win_proc_cache_lock:
+        if _win_proc_cache is not None and (now - _win_proc_cache_at) < _WIN_PROC_CACHE_S:
+            return _win_proc_cache
+    rows = _win_fetch_all_cmdlines()
+    with _win_proc_cache_lock:
+        _win_proc_cache = rows
+        _win_proc_cache_at = __import__("time").monotonic()
+        return _win_proc_cache
+
+
 def _win_cmdlines_matching(pattern: str) -> list[tuple[int, str]]:
-    try:
-        out = subprocess.check_output(
-            ["wmic", "process", "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
-        return _win_cim_cmdlines(pattern)
-    found = _parse_wmic_cmdlines(out, pattern)
-    return found or _win_cim_cmdlines(pattern)
+    if not pattern:
+        return list(_win_process_cmdlines())
+    return [(pid, cmd) for pid, cmd in _win_process_cmdlines() if pattern in cmd]
 
 
 def port_in_use(port: int, host: str = "127.0.0.1") -> bool:

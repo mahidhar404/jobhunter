@@ -948,6 +948,29 @@ class TransientFetchError(Exception):
     just because we asked too fast, never to be probed again."""
 
 
+class SlugNotFound(Exception):
+    """Listing URL returned HTTP 404/410 — the board slug is gone."""
+
+
+class ListingNotModified(Exception):
+    """Conditional GET 304 — listing body unchanged."""
+
+
+def listing_board_outcome(
+    *,
+    got_n: int,
+    added_ids: int,
+    not_modified: bool = False,
+) -> str:
+    """Sidecar outcome: 304 / added listing ids — never ``got_n > 0``."""
+    _ = got_n
+    if not_modified:
+        return "skipped_304"
+    if int(added_ids or 0) > 0:
+        return "changed"
+    return "unchanged"
+
+
 def fetch_json(
     url: str,
     method: str = "GET",
@@ -1021,20 +1044,29 @@ def fetch_json(
                         pass
                 return json.loads(raw)
         except HTTPError as exc:
-            if exc.code in effective_not_found:
+            listing_gone = (
+                str(url_class or "") in ("listing_peek", "listing")
+                and exc.code in (404, 410)
+            )
+            if listing_gone or exc.code in effective_not_found:
                 try:
                     from poll_log import log_fetch_error
 
                     log_fetch_error(url, exc, status=exc.code, url_class=url_class)
                 except Exception:
                     pass
-                if enable_404_circuit and exc.code in (404, 400):
+                if enable_404_circuit and exc.code in (404, 400, 410):
                     try:
                         from http_cache import record_detail_404
 
                         record_detail_404(url, status=exc.code)
                     except Exception:
                         pass
+                if listing_gone or (
+                    str(url_class or "") in ("listing_peek", "listing")
+                    and exc.code in (404, 410)
+                ):
+                    raise SlugNotFound(url) from exc
                 return None
             last_exc = exc
             if http_should_retry(exc.code, attempt):
@@ -1098,8 +1130,12 @@ def _listing_fetch_json(
                 headers=kwargs.get("headers"),
             )
             if isinstance(data, dict) and data.get("__not_modified__"):
-                return {"__not_modified__": True}
+                raise ListingNotModified()
             return data
+    except ListingNotModified:
+        raise
+    except SlugNotFound:
+        raise
     except Exception as exc:
         try:
             log(f"warn: listing conditional fetch failed for {url}: {exc}", err=True)
@@ -1267,7 +1303,7 @@ def scrape_greenhouse(slug: str) -> list[dict]:
         platform="greenhouse", unit_id=slug,
     )
     if isinstance(light, dict) and light.get("__not_modified__"):
-        return []
+        raise ListingNotModified()
     if not light:
         return []
     light_jobs = light.get("jobs") or []
@@ -1349,7 +1385,7 @@ def scrape_lever(slug: str) -> list[dict]:
     list_url = f"https://api.lever.co/v0/postings/{slug}?mode=json"
     data = _listing_fetch_json(list_url, platform="lever", unit_id=slug)
     if isinstance(data, dict) and data.get("__not_modified__"):
-        return []
+        raise ListingNotModified()
     if not data:
         return []
     if not isinstance(data, list):
@@ -1389,7 +1425,7 @@ def scrape_ashby(slug: str) -> list[dict]:
     list_url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
     data = _listing_fetch_json(list_url, platform="ashby", unit_id=slug)
     if isinstance(data, dict) and data.get("__not_modified__"):
-        return []
+        raise ListingNotModified()
     if not data:
         return []
     jobs = data.get("jobs", []) if isinstance(data, dict) else []
@@ -1541,12 +1577,31 @@ def personio_description_from_html(html_text: str) -> str:
         return "\n\n".join(uniq).strip()
     return description_from_job_html(html_text)
 
+def smartrecruiters_peek_ids(data: dict) -> list:
+    """Fingerprint tokens for a page-0 peek: ``totalFound`` plus first-page ids.
+
+    AbbVie-class boards (``totalFound=1854``) must not full-paginate when the
+    peek set is unchanged. Including ``tf:N`` catches adds beyond offset 100
+    that leave page-0 ids alone.
+    """
+    total = int(data.get("totalFound") or 0)
+    ids: list = [f"tf:{total}"]
+    for job in data.get("content") or []:
+        if isinstance(job, dict) and job.get("id") is not None:
+            ids.append(job.get("id"))
+    return ids
+
+
 def scrape_smartrecruiters(slug: str) -> list[dict]:
     """api.smartrecruiters.com public postings API - no auth. Paginated.
 
     List payload has titles/locations but no JD body; for title-relevant
     roles only, pull sections from the per-posting detail endpoint (same
     pattern as Workable/BambooHR).
+
+    Coverage poll: page-0 peek for every SR board (not a ≤80 VIP lane).
+    Full offset + detail N+1 only when ``(totalFound, page-0 ids)`` changed
+    (or the listing GET was not 304).
     """
     out = []
     offset = 0
@@ -1558,19 +1613,23 @@ def scrape_smartrecruiters(slug: str) -> list[dict]:
                 list_url, platform="smartrecruiters", unit_id=slug,
             )
             if isinstance(data, dict) and data.get("__not_modified__"):
-                return []
+                raise ListingNotModified()
         else:
             data = fetch_json(list_url, url_class="listing_page")
         if not data or not isinstance(data, dict):
             break
         if offset == 0:
-            ids = [
-                j.get("id") for j in (data.get("content") or [])
-                if isinstance(j, dict)
-            ]
-            _record_board_listing_fingerprint(
+            ids = smartrecruiters_peek_ids(data)
+            _fp, fp_unchanged = _record_board_listing_fingerprint(
                 "smartrecruiters", slug, list_url, ids,
             )
+            if fp_unchanged:
+                total = int(data.get("totalFound") or 0)
+                log(
+                    f"  smartrecruiters/{slug}: page-0 peek unchanged "
+                    f"(totalFound={total}), skip paginate"
+                )
+                return []
         content = data.get("content") or []
         for job in content:
             if job.get("visibility") not in (None, "PUBLIC"):
@@ -1746,7 +1805,7 @@ def scrape_breezy(slug: str) -> list[dict]:
         not_found_codes=(404, 403),
     )
     if isinstance(data, dict) and data.get("__not_modified__"):
-        return []
+        raise ListingNotModified()
     if not isinstance(data, list):
         return []
     ids = [j.get("id") for j in data if isinstance(j, dict)]
@@ -1928,7 +1987,7 @@ def scrape_pinpoint(slug: str) -> list[dict]:
         },
     )
     if isinstance(data, dict) and data.get("__not_modified__"):
-        return []
+        raise ListingNotModified()
     if not isinstance(data, dict):
         return []
     items = data.get("data") or []
@@ -1993,7 +2052,7 @@ def scrape_teamtailor(slug: str) -> list[dict]:
     list_url = f"https://{slug}/jobs.json"
     data = _listing_fetch_json(list_url, platform="teamtailor", unit_id=slug)
     if isinstance(data, dict) and data.get("__not_modified__"):
-        return []
+        raise ListingNotModified()
     if not isinstance(data, dict):
         return []
     items = data.get("items") or []
@@ -2097,6 +2156,17 @@ def fetch_board_listings(
             board_key = f"{ats}:{slug}"
             try:
                 jobs = future.result()
+            except ListingNotModified:
+                with seen_lock:
+                    outcomes[board_key] = "skipped_304"
+                log(f"  skipped_304 {ats}/{slug}")
+                completed += 1
+                continue
+            except SlugNotFound:
+                with seen_lock:
+                    outcomes[board_key] = "http_404"
+                log(f"warn: board gone (404/410) for {ats}/{slug}", err=True)
+                continue
             except Exception as exc:
                 log(f"warn: fetch failed for {ats}/{slug}: {exc}", err=True)
                 if "429" in str(exc) or "Too Many Requests" in str(exc):
@@ -2105,6 +2175,7 @@ def fetch_board_listings(
                     outcomes[board_key] = "failed"
                 continue
             with seen_lock:
+                added_n = 0
                 for j in jobs:
                     # Keyed by url+title, not url alone - Personio has no
                     # per-job URL, so every job at one company shares the same
@@ -2118,10 +2189,13 @@ def fetch_board_listings(
                     key = f"{url}|{j.get('title')}"
                     if url and key not in seen:
                         seen[key] = j
+                        added_n += 1
                 completed += 1
                 done_n = completed
                 got_n = len(jobs)
-                outcomes[board_key] = "changed" if got_n > 0 else "unchanged"
+                outcomes[board_key] = listing_board_outcome(
+                    got_n=got_n, added_ids=added_n, not_modified=False,
+                )
             log(f"  got {got_n} relevant results from {ats}/{slug} ({done_n}/{total_n} done)")
             try:
                 from ats_board_activity import record_fetch

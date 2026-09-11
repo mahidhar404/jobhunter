@@ -454,7 +454,7 @@ def is_stale_listing(job: dict, *, now_ms: int | None = None) -> bool:
     days = posted_age_days(job, now_ms=now_ms)
     if days is None:
         return False
-    return days > STALE_LISTING_MAX_AGE_DAYS
+    return days >= STALE_LISTING_MAX_AGE_DAYS
 
 
 def is_hidden_untouched_listing(

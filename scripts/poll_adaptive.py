@@ -93,14 +93,20 @@ def observe_ewma(
     relevant_new: int = 0,
     latency_ms: float | None = None,
     failed: bool = False,
+    empty: bool | None = None,
 ) -> dict[str, Any]:
-    """Update per-unit/source EWMA signals in-place."""
+    """Update per-unit/source EWMA signals in-place.
+
+    ``empty=False`` is cheap recency (HTTP 304): do not treat as an empty body.
+    """
     ewma = ensure_ewma(rec)
     ewma["relevant_new"] = ewma_update(ewma.get("relevant_new"), float(max(0, relevant_new)))
     if latency_ms is not None:
         ewma["latency_ms"] = ewma_update(ewma.get("latency_ms"), float(max(0.0, latency_ms)))
     ewma["error_rate"] = ewma_update(ewma.get("error_rate"), 1.0 if failed else 0.0)
-    if int(relevant_new or 0) > 0:
+    if empty is False:
+        ewma["empty_streak"] = 0
+    elif int(relevant_new or 0) > 0:
         ewma["empty_streak"] = 0
     else:
         ewma["empty_streak"] = int(ewma.get("empty_streak") or 0) + 1
@@ -230,8 +236,9 @@ def learned_interval_s(
         interval = min(ceiling, int(interval * 1.15))
 
     sid = (source_id or "").strip().lower()
-    if sid in DRIP_SOURCE_IDS:
-        # Floor 15m; empty stretch to 2h so a dead RSS is not hit every 20m.
+    if sid in DRIP_SOURCE_IDS or sid == "builtin":
+        # Floor 15m; empty/hash_skip stretch to 2h (Built In must not stay
+        # glued at the 30m hot SLA after dozens of unchanged crawls).
         interval = max(FLOOR_TIER0_S, min(DRIP_CEILING_S, interval))
     elif sid in HOT_TIER0_SOURCE_IDS:
         interval = max(FLOOR_TIER0_S, min(hot_sla_ceiling_s(sid, base, storm=storm), interval))

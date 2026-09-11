@@ -7,8 +7,12 @@ WWR: programming + devops + back-end (not sales/marketing/design). Authentic
 Jobs: split keyword queries (ML / data / mlops) so WP search is not one giant
 AND. Jobspresso: site feed, still title-filtered.
 
+Continuous poll ``--poll-mode`` fetches **WWR only** (Authentic Jobs +
+Jobspresso were 310/310 Saturday hash_skip empties). Discover keeps the
+full FEEDS set.
+
 Usage:
-  python3 scrape_rss_feeds.py [--out PATH]
+  python3 scrape_rss_feeds.py [--out PATH] [--poll-mode]
 
 Writes a JSON array of listings to --out (default: ../listings/<date>-rss_feeds.json).
 """
@@ -85,6 +89,15 @@ FEEDS: list[tuple[str, str, str]] = [
         "jobspresso",
     ),
 ]
+
+# Poll cruise: WWR only. Discover keeps Authentic Jobs + Jobspresso.
+POLL_FEED_PARSER_IDS = frozenset({"weworkremotely"})
+
+
+def feeds_for_mode(*, poll_mode: bool = False) -> list[tuple[str, str, str]]:
+    if poll_mode:
+        return [row for row in FEEDS if row[0] in POLL_FEED_PARSER_IDS]
+    return list(FEEDS)
 
 
 def is_relevant(title: str) -> bool:
@@ -256,13 +269,12 @@ def scrape(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> lis
     first but we still keep every relevant unknown — CPU cost is tiny vs
     the network fetch already paid.
 
-    ``poll_mode`` is accepted for continuous-poll CLI parity; the chosen lean
-    set keeps all FEEDS (experiment: drop none), so behavior matches Discover.
+    ``poll_mode`` drops Authentic Jobs + Jobspresso (empty Saturday GETs).
+    Discover (``poll_mode=False``) keeps the full FEEDS set.
     """
-    del poll_mode  # accepted; full feed set is already optimal for poll
     known = skip_keys or set()
     all_jobs: list[dict] = []
-    for feed_id, url, label in FEEDS:
+    for feed_id, url, label in feeds_for_mode(poll_mode=poll_mode):
         root = fetch_rss(url)
         if root is None:
             continue
@@ -296,7 +308,7 @@ def main() -> None:
     parser.add_argument(
         "--poll-mode",
         action="store_true",
-        help="Lean continuous poll (accepted; keeps full FEEDS set)",
+        help="Lean continuous poll (WWR only; skip Authentic Jobs + Jobspresso)",
     )
     args = parser.parse_args()
 

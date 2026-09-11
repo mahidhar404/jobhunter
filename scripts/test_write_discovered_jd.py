@@ -237,7 +237,7 @@ class PostedDateAndDescriptionHardeningTests(unittest.TestCase):
             "job_url": "https://www.linkedin.com/jobs/view/contract-1",
             "apply_url": "https://www.linkedin.com/jobs/view/contract-1",
             "description": "Build models. 3+ years of experience required.",
-            "date_posted": "2026-08-18",
+            "date_posted": "2026-09-08",
             "job_type": "contract",
         }
         stats = wdj.ingest_qualified_listings(
@@ -269,7 +269,7 @@ class BlocklistReloadUnderLockTests(unittest.TestCase):
             "description": (
                 "Build ML systems. Requirements\n" + ("Experience with Python. " * 40)
             ),
-            "date_posted": "2026-08-18",
+            "date_posted": "2026-09-08",
             "job_type": "fulltime",
             "location": "Remote, US",
         }
@@ -286,7 +286,7 @@ class BlocklistReloadUnderLockTests(unittest.TestCase):
             "full_description": listing["description"],
             "prune_reason": None,
             "enriched": {},
-            "date_posted": "2026-08-18",
+            "date_posted": "2026-09-08",
             "date_posted_fallback": None,
             "work_mode": "remote",
             "wm_fb": "unknown",

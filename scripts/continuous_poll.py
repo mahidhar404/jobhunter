@@ -33,14 +33,14 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock  # noqa: E402
+from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock, try_flock  # noqa: E402
 SCRIPTS = ROOT / "scripts"
 LOGS = ROOT / "logs"
 LISTINGS = ROOT / "listings"
@@ -48,6 +48,8 @@ LISTINGS_POLL = LISTINGS / "poll"
 STATE_FILE = LOGS / "continuous_poll_state.json"
 SKIP_URLS_FILE = LOGS / "continuous_poll_skip_urls.json"
 SLUG_BATCH_FILE = LOGS / "continuous_poll_slug_batch.json"
+ADZUNA_FETCH_GATE_FILE = LOGS / "adzuna_us_fetch_gate.json"
+BUILTIN_SEARCH_FP_FILE = LOGS / "builtin_search_fp.json"
 POLL_SOURCES_FILE = LOGS / "continuous_poll_sources.json"
 DISCOVERY_SETTINGS_FILE = LOGS / "discovery_settings.json"
 DISCOVERY_CHECKPOINT_FILE = LOGS / "discovery_checkpoint.json"
@@ -79,6 +81,8 @@ from poll_units import (  # noqa: E402
     INTERVAL_ADZUNA_TERM_S,
     INTERVAL_DRIP_HIMALAYAS_S,
     INTERVAL_DRIP_RSS_S,
+    INTERVAL_REMOTEOK_S,
+    INTERVAL_REMOTIVE_S,
     INTERVAL_SHALLOW_FEED_S,
 )
 
@@ -113,6 +117,16 @@ FEEDS_FAMILY_IDS = frozenset(US_FEED_SOURCE_IDS) | frozenset({"expresskaam", "in
 _STATE_MU = threading.Lock()
 _MERGE_SENTINEL = object()
 _merge_seq = itertools.count()
+# Survives a failed state.json persist (Windows msvcrt EDEADLK / Errno 36)
+# so hash_skip / last_checked still gate the next family wake.
+_DUE_MEMORY: dict[str, dict[str, Any]] = {}
+_DUE_MEMORY_MU = threading.Lock()
+_LOCK_CONTENTION_ERRNOS = frozenset({11, 16, 35, 36})
+# Windows msvcrt LK_LOCK waits ~10s then EDEADLK; poll instead, then retry.
+STATE_LOCK_ACQUIRE_S = 8.0
+STATE_LOCK_POLL_S = 0.05
+STATE_LOCK_RETRY_ATTEMPTS = 12
+STATE_LOCK_RETRY_DELAY_S = 0.05
 
 DEFAULT_INTERVALS_S: dict[str, int] = {
     # Bucket B — Scout slow-lane (ON by default via CONTINUOUS_POLL_SCOUT);
@@ -126,10 +140,10 @@ DEFAULT_INTERVALS_S: dict[str, int] = {
     "adzuna": INTERVAL_ADZUNA_TERM_S,
     # Bucket C — latest-only --poll-mode (q= dropped); HOT_TIER0 floor 15m
     "himalayas": INTERVAL_DRIP_HIMALAYAS_S,
-    # Bucket E — cheap RSS drip vs optional 1h shallow JSON vs hours for RemoteOK
-    "remoteok": 4 * 3600,  # yield ~0; leave hours
-    "remotive": INTERVAL_SHALLOW_FEED_S,  # --poll-mode is one untagged GET
-    "jobicy": INTERVAL_SHALLOW_FEED_S,  # --poll-mode is one industry GET
+    # Bucket E — RSS 2h; Remotive 4h; RemoteOK 8h; Jobicy stays 60m
+    "remoteok": INTERVAL_REMOTEOK_S,
+    "remotive": INTERVAL_REMOTIVE_S,
+    "jobicy": INTERVAL_SHALLOW_FEED_S,
     "rss_feeds": INTERVAL_DRIP_RSS_S,
     # Bucket D — VIP 20m (night-exempt), other ATS 2h (night ×3 + adaptive)
     **{sid: 20 * 60 for sid in ATS_VIP_IDS},
@@ -191,6 +205,106 @@ POLL_LOOKBACK_DAYS_FLOOR = 1
 POLL_LOOKBACK_DAYS_CAP = 3  # continuous is tighter than Discover's 7–10
 
 
+def _is_lock_contention(exc: BaseException) -> bool:
+    """True for flock/msvcrt deadlock or busy (Windows Errno 36 ~10s timeout)."""
+    if not isinstance(exc, OSError):
+        return False
+    if getattr(exc, "errno", None) in _LOCK_CONTENTION_ERRNOS:
+        return True
+    msg = str(exc).lower()
+    return "deadlock" in msg or "resource deadlock" in msg or "locked" in msg
+
+
+def _due_memory_key(kind: str, ident: str) -> str:
+    return f"{kind}:{ident}"
+
+
+def capture_due_memory(scratch: dict[str, Any]) -> None:
+    """Keep last_checked / interval in process memory even if persist fails."""
+    stamp: dict[str, dict[str, Any]] = {}
+    for sid, rec in (scratch.get("sources") or {}).items():
+        if not isinstance(rec, dict) or not rec.get("last_checked_at"):
+            continue
+        stamp[_due_memory_key("source", str(sid))] = {
+            "last_checked_at": rec.get("last_checked_at"),
+            "interval_s": rec.get("interval_s"),
+            "outcome": rec.get("outcome"),
+            "fingerprint": rec.get("fingerprint"),
+            "search_fingerprint": rec.get("search_fingerprint"),
+            "circuit_open_until": rec.get("circuit_open_until"),
+            "circuit_reason": rec.get("circuit_reason"),
+        }
+    for key, rec in (scratch.get("units") or {}).items():
+        if not isinstance(rec, dict) or not rec.get("last_checked_at"):
+            continue
+        stamp[_due_memory_key("unit", str(key))] = {
+            "last_checked_at": rec.get("last_checked_at"),
+            "interval_s": rec.get("interval_s"),
+            "outcome": rec.get("outcome"),
+            "circuit_open_until": rec.get("circuit_open_until"),
+        }
+    if not stamp:
+        return
+    with _DUE_MEMORY_MU:
+        _DUE_MEMORY.update(stamp)
+
+
+def apply_due_memory(state: dict[str, Any]) -> None:
+    """Overlay in-memory last_checked onto disk state when overlay is newer.
+
+    Upserts missing source/unit keys so a persist-fail + Off/Recover cannot
+    treat Adzuna/feeds as ``last_checked is None`` (always due).
+    """
+    with _DUE_MEMORY_MU:
+        overlay = dict(_DUE_MEMORY)
+    if not overlay:
+        return
+    sources = state.setdefault("sources", {})
+    for mem_key, mem in overlay.items():
+        if not str(mem_key).startswith("source:"):
+            continue
+        sid = str(mem_key).split(":", 1)[1]
+        rec = sources.get(sid)
+        if not isinstance(rec, dict):
+            rec = empty_source_state()
+            sources[sid] = rec
+        disk = str(rec.get("last_checked_at") or "")
+        mem_ts = str(mem.get("last_checked_at") or "")
+        if mem_ts and (not disk or mem_ts >= disk):
+            rec["last_checked_at"] = mem_ts
+            if mem.get("interval_s") is not None:
+                rec["interval_s"] = mem["interval_s"]
+            if mem.get("outcome") is not None:
+                rec["outcome"] = mem["outcome"]
+            if mem.get("fingerprint") is not None:
+                rec["fingerprint"] = mem["fingerprint"]
+            if mem.get("search_fingerprint") is not None:
+                rec["search_fingerprint"] = mem["search_fingerprint"]
+            if mem.get("circuit_open_until") is not None:
+                rec["circuit_open_until"] = mem["circuit_open_until"]
+            if mem.get("circuit_reason") is not None:
+                rec["circuit_reason"] = mem["circuit_reason"]
+    units = state.setdefault("units", {})
+    for mem_key, mem in overlay.items():
+        if not str(mem_key).startswith("unit:"):
+            continue
+        key = str(mem_key).split(":", 1)[1]
+        rec = units.get(key)
+        if not isinstance(rec, dict):
+            rec = {}
+            units[key] = rec
+        disk = str(rec.get("last_checked_at") or "")
+        mem_ts = str(mem.get("last_checked_at") or "")
+        if mem_ts and (not disk or mem_ts >= disk):
+            rec["last_checked_at"] = mem_ts
+            if mem.get("interval_s") is not None:
+                rec["interval_s"] = mem["interval_s"]
+            if mem.get("outcome") is not None:
+                rec["outcome"] = mem["outcome"]
+            if mem.get("circuit_open_until") is not None:
+                rec["circuit_open_until"] = mem["circuit_open_until"]
+
+
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -200,6 +314,136 @@ def _iso(dt: datetime | None = None) -> str:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.isoformat()
+
+
+def _atomic_json_write(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def claim_adzuna_fetch_gate(now: datetime | None = None, *, min_gap_s: int | None = None) -> bool:
+    """Write-at-start 45m sidecar so Off/Recover cannot 1/min-burst Adzuna."""
+    now = now or _now_utc()
+    gap = int(min_gap_s if min_gap_s is not None else INTERVAL_ADZUNA_TERM_S)
+    path = ADZUNA_FETCH_GATE_FILE
+    last = None
+    try:
+        if path.is_file():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                until = parse_iso(raw.get("circuit_open_until"))
+                if until is not None and now < until:
+                    return False
+                last = parse_iso(raw.get("claimed_at") or raw.get("ts"))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        last = None
+    if last is not None and (now - last).total_seconds() < gap:
+        return False
+    payload = {
+        "claimed_at": _iso(now),
+        "ts": _iso(now),
+        "min_gap_s": gap,
+    }
+    try:
+        existing = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        if isinstance(existing, dict) and existing.get("circuit_open_until"):
+            payload["circuit_open_until"] = existing["circuit_open_until"]
+            payload["circuit_reason"] = existing.get("circuit_reason")
+    except (OSError, json.JSONDecodeError):
+        pass
+    _atomic_json_write(path, payload)
+    return True
+
+
+def open_adzuna_fetch_circuit(
+    now: datetime | None = None,
+    *,
+    open_s: int = 3600,
+    reason: str | None = None,
+) -> None:
+    now = now or _now_utc()
+    until = now + timedelta(seconds=max(2700, int(open_s)))
+    payload = {
+        "claimed_at": _iso(now),
+        "ts": _iso(now),
+        "circuit_open_until": _iso(until),
+        "circuit_reason": str(reason or "adzuna_503")[:300],
+        "min_gap_s": INTERVAL_ADZUNA_TERM_S,
+    }
+    try:
+        _atomic_json_write(ADZUNA_FETCH_GATE_FILE, payload)
+    except OSError:
+        pass
+
+
+def read_builtin_search_fp() -> str | None:
+    path = BUILTIN_SEARCH_FP_FILE
+    try:
+        if not path.is_file():
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if isinstance(raw, dict):
+        fp = raw.get("search_fingerprint") or raw.get("fingerprint")
+        return str(fp) if fp else None
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
+
+
+def write_builtin_search_fp(fingerprint: str | None) -> None:
+    if not fingerprint:
+        return
+    try:
+        _atomic_json_write(
+            BUILTIN_SEARCH_FP_FILE,
+            {"search_fingerprint": str(fingerprint), "updated_at": _iso()},
+        )
+    except OSError:
+        pass
+
+
+def ensure_source_clocks(state: dict[str, Any], now: datetime | None = None) -> None:
+    """Jitter-seed missing scout/feed last_checked so Recover is not due-now."""
+    from poll_units import jitter_seed_ts
+
+    now = now or _now_utc()
+    sources = state.setdefault("sources", {})
+    seed_ids = (
+        list(DEFAULT_INTERVALS_S.keys())
+    )
+    for sid in seed_ids:
+        rec = sources.get(sid)
+        if not isinstance(rec, dict):
+            rec = empty_source_state()
+            sources[sid] = rec
+        if rec.get("last_checked_at"):
+            continue
+        interval = int(rec.get("interval_s") or DEFAULT_INTERVALS_S.get(sid) or 4 * 3600)
+        rec["interval_s"] = interval
+        rec["last_checked_at"] = jitter_seed_ts(sid, interval, now)
+
+
+def scout_catchup_hours_old(rec: dict[str, Any] | None, now: datetime | None = None) -> int:
+    """Monday first peak: widen hours_old from last_ok (cap 168), else 24."""
+    from poll_units import SCOUT_LEAN_HOURS_OLD
+
+    now = now or _now_utc()
+    rec = rec if isinstance(rec, dict) else {}
+    last = parse_iso(rec.get("last_ok_at") if isinstance(rec.get("last_ok_at"), str) else None)
+    if last is None:
+        last = parse_iso(
+            rec.get("last_checked_at") if isinstance(rec.get("last_checked_at"), str) else None
+        )
+    if last is None:
+        return int(SCOUT_LEAN_HOURS_OLD)
+    gap_h = max(0.0, (now - last).total_seconds() / 3600.0)
+    if gap_h <= float(SCOUT_LEAN_HOURS_OLD):
+        return int(SCOUT_LEAN_HOURS_OLD)
+    return min(168, max(int(SCOUT_LEAN_HOURS_OLD), int(gap_h) + 1))
 
 
 def parse_iso(value: str | None) -> datetime | None:
@@ -256,7 +500,8 @@ def empty_source_state() -> dict[str, Any]:
         "last_error": None,
         "last_exit_code": None,
         "listings_path": None,
-        "fingerprint": None,  # ATS id-delta (phased)
+        "fingerprint": None,  # ATS id-delta / listing JSON
+        "search_fingerprint": None,  # Built In search-URL set
         "runs": 0,
         "circuit_open_until": None,
         "circuit_reason": None,
@@ -330,6 +575,47 @@ def heal_poisoned_source_intervals(state: dict[str, Any]) -> list[str]:
     return healed
 
 
+def heal_vip_304_parked_intervals(state: dict[str, Any]) -> int:
+    """One-time reset of leftover Saturday VIP ``interval_s=t_max`` parks.
+
+    304/empty-as-304 snapped VIP boards to 2h. New 304s keep mean 20m; this
+    migrate makes leftover 7200 rows due again. Coverage ATS is untouched.
+    """
+    if state.get("vip_304_interval_healed"):
+        return 0
+    from poll_units import ATS_VIP_PLATFORMS, VIP_BACKOFF_MAX_S, VIP_UNIT_BASE_S
+
+    n = 0
+    units = state.get("units")
+    if not isinstance(units, dict):
+        state["vip_304_interval_healed"] = True
+        return 0
+    parked_outcomes = frozenset({"skipped_304", "unchanged", "hash_skip", ""})
+    for key, rec in units.items():
+        if not isinstance(rec, dict):
+            continue
+        plat = str(key).split(":", 1)[0].strip().lower()
+        if plat not in ATS_VIP_PLATFORMS:
+            continue
+        try:
+            stored = int(rec.get("interval_s") or 0)
+        except (TypeError, ValueError):
+            stored = 0
+        if stored < VIP_BACKOFF_MAX_S:
+            continue
+        outcome = str(rec.get("outcome") or "")
+        if outcome not in parked_outcomes:
+            continue
+        rec["interval_s"] = VIP_UNIT_BASE_S
+        rec["consecutive_unchanged"] = 0
+        ewma = rec.get("ewma")
+        if isinstance(ewma, dict):
+            ewma["empty_streak"] = 0
+        n += 1
+    state["vip_304_interval_healed"] = True
+    return n
+
+
 def default_state() -> dict[str, Any]:
     try:
         from poll_adaptive import empty_network_throttle
@@ -373,6 +659,12 @@ def _migrate_state(raw: dict[str, Any]) -> dict[str, Any]:
     units = raw.get("units")
     if isinstance(units, dict):
         out["units"] = dict(units)
+        try:
+            from poll_units import snap_coverage_intervals
+
+            snap_coverage_intervals(out["units"])
+        except Exception:
+            pass
     for k, v in raw.items():
         if k not in out and k != "version":
             out[k] = v
@@ -451,20 +743,66 @@ def save_state(
 
 
 @contextlib.contextmanager
-def state_lock(path: Path | None = None) -> Iterator[dict[str, Any]]:
-    """Hold flock across load→mutate→save for one tick."""
+def state_lock(
+    path: Path | None = None,
+    *,
+    save: bool = True,
+) -> Iterator[dict[str, Any]]:
+    """Hold flock across load→mutate→[save].
+
+    ``save=False`` is a short read snapshot so ATS persist cannot starve
+    Built In / feeds for a full JSON rewrite. Polls with LOCK_NB instead of
+    Windows msvcrt's ~10s blocking wait.
+    """
     path = path or STATE_FILE
     lock = path.with_suffix(path.suffix + ".lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
     lock.touch(exist_ok=True)
+    deadline = time.monotonic() + STATE_LOCK_ACQUIRE_S
     with open(lock, "r+") as lockfile:
-        flock(lockfile, LOCK_EX)
-        state = load_state(path)
+        acquired = False
+        while True:
+            if try_flock(lockfile, exclusive=True):
+                acquired = True
+                break
+            if time.monotonic() >= deadline:
+                raise OSError(36, "Resource deadlock avoided")
+            time.sleep(STATE_LOCK_POLL_S)
+        if not acquired:
+            raise OSError(36, "Resource deadlock avoided")
         try:
+            state = load_state(path)
             yield state
-            save_state(state, path, _lock_held=True)
+            if save:
+                save_state(state, path, _lock_held=True)
         finally:
             flock(lockfile, LOCK_UN)
+
+
+def _with_state_lock(
+    path: Path | None,
+    *,
+    save: bool,
+    fn: Callable[[dict[str, Any]], Any],
+    attempts: int = STATE_LOCK_RETRY_ATTEMPTS,
+    delay_s: float = STATE_LOCK_RETRY_DELAY_S,
+) -> Any:
+    """Run ``fn(state)`` under ``state_lock``; retry contention instead of skip."""
+    last: OSError | None = None
+    for i in range(max(1, int(attempts))):
+        try:
+            with state_lock(path, save=save) as state:
+                return fn(state)
+        except OSError as exc:
+            if not _is_lock_contention(exc):
+                raise
+            last = exc
+            if i >= attempts - 1:
+                raise
+            time.sleep(delay_s)
+    if last is not None:
+        raise last
+    raise OSError(36, "Resource deadlock avoided")
 
 
 def source_record(state: dict[str, Any], source_id: str) -> dict[str, Any]:
@@ -950,7 +1288,7 @@ def merge_listing(listing: Path) -> tuple[bool, str, int]:
     qualified = LISTINGS_POLL / f"{day}-qualified-poll-{listing.stem}.json"
     py = python_bin()
     dedup = subprocess.run(
-        [py, "-u", str(SCRIPTS / "dedup_listings.py"), str(listing), "--out", str(qualified)],
+        [py, "-u", str(SCRIPTS / "dedup_listings.py"), str(listing), "--out", str(qualified), "--drop-prune"],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
@@ -964,7 +1302,7 @@ def merge_listing(listing: Path) -> tuple[bool, str, int]:
     write = None
     for chunk in chunks:
         write = subprocess.run(
-            [py, "-u", str(SCRIPTS / "write_discovered_jobs.py"), str(chunk)],
+            [py, "-u", str(SCRIPTS / "write_discovered_jobs.py"), str(chunk), "--drop-prune"],
             cwd=str(ROOT),
             capture_output=True,
             text=True,
@@ -1353,8 +1691,21 @@ def _jobs_db_mtime() -> float:
         return 0.0
 
 
-def prepare_skip_urls(path: Path | None = None, *, force: bool = False) -> Path | None:
-    """Build skip-urls file; cache rebuild for SKIP_URLS_CACHE_TTL_S or jobs.db mtime."""
+def prepare_skip_urls(
+    path: Path | None = None,
+    *,
+    force: bool = False,
+    allow_db: bool = True,
+    readonly: bool = False,
+) -> Path | None:
+    """Build skip-urls file; cache rebuild for SKIP_URLS_CACHE_TTL_S or jobs.db mtime.
+
+    ATS may pass ``allow_db=True`` (normal store read). Scouts/builtin must
+    pass ``allow_db=False`` so fetch workers never open ``jobs.db`` (ATS merge
+    holds that lock; Windows msvcrt then kills scouts). Feeds/Adzuna pass
+    ``readonly=True``: sqlite ``mode=ro``, no ``write_serial``, so Adzuna
+    early-stop sees a fresh skip set without taking the write lock.
+    """
     global _skip_urls_cache
     path = path or SKIP_URLS_FILE
     now = time.time()
@@ -1367,18 +1718,35 @@ def prepare_skip_urls(path: Path | None = None, *, force: bool = False) -> Path 
         and float(_skip_urls_cache.get("jobs_mtime") or 0) == mtime
     ):
         return path
+    if not allow_db and not readonly:
+        if path.is_file():
+            return path
+        return None
     try:
         from known_job_urls import load_known_url_keys, write_skip_urls_file
     except ImportError:
-        return None
+        return path if path.is_file() else None
     try:
-        known = load_known_url_keys()
+        known = load_known_url_keys(readonly=bool(readonly))
         write_skip_urls_file(path, known)
         _skip_urls_cache = {"path": path, "built_at": now, "jobs_mtime": mtime}
         return path
     except Exception as e:
         print(f"continuous_poll: warn skip-urls build failed: {e}", flush=True)
         return path if path.is_file() else None
+
+
+def poll_scrape_env(source_id: str, env: dict[str, str] | None = None) -> dict[str, str]:
+    """Env for a poll scrape subprocess. Built In stays HTTP-only (no Scrapling/PW)."""
+    out = dict(os.environ if env is None else env)
+    out.setdefault("PYTHONUTF8", "1")
+    if source_id in SCOUT_SOURCE_IDS:
+        out["LINKEDIN_ALLOW_CDP"] = "0"
+        out.pop("JOBHUNTER_LINKEDIN_CDP", None)
+    if source_id == "builtin":
+        # scrape_builtin treats SCRAPLING=0 as no browser/Playwright too.
+        out["JOBHUNTER_SCRAPLING"] = "0"
+    return out
 
 
 def build_scrape_cmd(
@@ -1392,13 +1760,13 @@ def build_scrape_cmd(
     hours_old: int | None = None,
     scout_terms: list[str] | None = None,
     poll_mode: bool | None = None,
+    prev_fingerprint: str | None = None,
+    search_fp_out: Path | None = None,
 ) -> list[str]:
     py = python_bin()
-    # lookback_days kept in signature for callers/logging; lean recipes below
-    # pin recency windows (scout=24h, builtin/adzuna/express=1d) rather than
-    # multiplying lookback. Catch-up Discover still uses off-duration×24 via
-    # dashboard/server.py.
-    _ = lookback_days
+    # lookback_days is used by Expresskaam (--days 2–3). Other lean recipes
+    # pin recency (scout=24h, builtin/adzuna=1d). Catch-up Discover still uses
+    # off-duration×24 via dashboard/server.py.
 
     if source_id in SCOUT_SOURCE_IDS:
         from poll_units import (
@@ -1461,6 +1829,10 @@ def build_scrape_cmd(
         ]
         if skip_urls is not None:
             cmd.extend(["--skip-urls", str(skip_urls)])
+        if prev_fingerprint:
+            cmd.extend(["--prev-fingerprint", str(prev_fingerprint)])
+        if search_fp_out is not None:
+            cmd.extend(["--search-fp-out", str(search_fp_out)])
         return cmd
 
     if source_id == "expresskaam":
@@ -1469,7 +1841,7 @@ def build_scrape_cmd(
             "--out", str(listing),
             "--country", "United States",
             "--job-category", "Technology",
-            "--days", "1",
+            "--days", str(max(2, min(3, int(lookback_days or 2)))),
         ]
         if skip_urls is not None:
             cmd.extend(["--skip-urls", str(skip_urls)])
@@ -1489,6 +1861,7 @@ def build_scrape_cmd(
             "--country", country,
             "--out", str(listing),
             "--max-days", "1",
+            "--max-pages", "2",
             "--terms", *terms,
         ]
         if skip_urls is not None:
@@ -1551,6 +1924,14 @@ def listing_url_fingerprint(path: Path) -> str | None:
         if not isinstance(row, dict):
             continue
         url = row.get("job_url") or row.get("url") or row.get("guid")
+        aid = row.get("adzuna_id") or row.get("id")
+        if str(row.get("site") or "").lower().startswith("adzuna") or row.get("adzuna_id"):
+            if aid:
+                ids.append(f"adzuna:{aid}")
+                continue
+        if aid and "adzuna" in str(url or "").lower():
+            ids.append(f"adzuna:{aid}")
+            continue
         if url:
             ids.append(str(url))
     from incremental_scrape import listings_fingerprint
@@ -1572,6 +1953,7 @@ def run_one_source(
     run_cmd: Callable[..., subprocess.CompletedProcess] | None = None,
     scout_terms: list[str] | None = None,
     adzuna_term: str | None = None,
+    hours_old: int | None = None,
 ) -> RunResult:
     """Scrape one due source; update state. Returns a result dict."""
     now = now or _now_utc()
@@ -1591,6 +1973,18 @@ def run_one_source(
         "ok": False,
     }
 
+    if source_id in ("adzuna_us", "adzuna") and not dry_run:
+        if not claim_adzuna_fetch_gate(now):
+            mark_checked(
+                state, source_id, ok=True, outcome="unchanged", now=now,
+                listings_path=str(listing),
+            )
+            result["ok"] = True
+            result["skipped"] = "adzuna_gate"
+            result["outcome"] = "unchanged"
+            result["latency_ms"] = 0
+            return result
+
     due_info = source_due_info(source_id, state, now=now)
     full_feed = False
     try:
@@ -1602,10 +1996,19 @@ def run_one_source(
         full_feed = False
     poll_mode = False if full_feed else None
     try:
+        prev_fp = None
+        search_fp_out = None
+        if source_id == "builtin":
+            rec_bi = source_record(state, source_id)
+            prev_fp = rec_bi.get("search_fingerprint") or read_builtin_search_fp()
+            search_fp_out = BUILTIN_SEARCH_FP_FILE
         cmd = build_scrape_cmd(
             source_id, listing, lookback_days=lookback, skip_urls=skip_urls,
             scout_terms=scout_terms, adzuna_term=adzuna_term,
             poll_mode=poll_mode,
+            hours_old=hours_old,
+            prev_fingerprint=str(prev_fp) if prev_fp else None,
+            search_fp_out=search_fp_out,
         )
     except ValueError as e:
         mark_checked(state, source_id, ok=False, error=str(e), now=now)
@@ -1617,7 +2020,7 @@ def run_one_source(
         result["scout_terms"] = list(scout_terms)
     print(
         f"continuous_poll: [{bucket}] {source_id} lookback={lookback}d "
-        f"interval={interval // 60}m → {listing.name}",
+        f"interval={interval // 60}m -> {listing.name}",
         flush=True,
     )
     t0 = time.monotonic()
@@ -1630,11 +2033,7 @@ def run_one_source(
     LISTINGS.mkdir(parents=True, exist_ok=True)
 
     def _default_runner(c: list[str]) -> subprocess.CompletedProcess:
-        env = os.environ.copy()
-        if source_id in SCOUT_SOURCE_IDS:
-            # JobSpy HTTP only — never opt into LinkedIn Chrome/CDP from lean poll.
-            env["LINKEDIN_ALLOW_CDP"] = "0"
-            env.pop("JOBHUNTER_LINKEDIN_CDP", None)
+        env = poll_scrape_env(source_id, os.environ.copy())
         return subprocess.run(c, cwd=str(ROOT), capture_output=True, text=True, env=env)
 
     runner = run_cmd or _default_runner
@@ -1661,6 +2060,15 @@ def run_one_source(
         err = ((proc.stderr or proc.stdout or "")[-500:] or f"exit {exit_code}")
         result["stderr"] = err
         print(f"continuous_poll: {source_id} scrape failed: {err}", flush=True)
+        if source_id in ("adzuna_us", "adzuna"):
+            open_adzuna_fetch_circuit(now, open_s=3600, reason=err)
+            try:
+                from poll_units import open_scout_circuit
+                open_scout_circuit(
+                    source_record(state, source_id), now, open_s=3600, reason="adzuna_503",
+                )
+            except Exception:
+                pass
     else:
         fingerprint = listing_url_fingerprint(listing)
         prev_fp = source_record(state, source_id).get("fingerprint")
@@ -1669,10 +2077,32 @@ def run_one_source(
             and bool(prev_fp)
             and fingerprint == prev_fp
         )
+        if source_id == "builtin":
+            search_fp = read_builtin_search_fp()
+            rec_bi = source_record(state, source_id)
+            prev_search = rec_bi.get("search_fingerprint") or prev_fp
+            if search_fp:
+                rec_bi["search_fingerprint"] = search_fp
+                write_builtin_search_fp(search_fp)
+                if prev_search and search_fp == prev_search:
+                    hash_unchanged = True
+            fingerprint = search_fp or fingerprint
         if hash_unchanged:
             outcome = "hash_skip"
         else:
             outcome = "changed" if _listing_nonempty(listing) else "unchanged"
+        # Built In empty `[]` is a dead crawl (0 search URLs), not a quiet
+        # unchanged. Mark failed so backoff stretches and we skip merge.
+        # Live poll already treats scrape exit 2 as failed; this covers
+        # exit 0 + empty listing after a recycle.
+        if (
+            source_id == "builtin"
+            and not hash_unchanged
+            and not _listing_nonempty(listing)
+        ):
+            ok = False
+            outcome = "failed"
+            err = "empty listing — 0 search URLs"
 
     merge_msg = None
     relevant_new = 0
@@ -1780,9 +2210,9 @@ def _ensure_units(state: dict[str, Any], now: datetime) -> None:
     from poll_units import (
         compute_tier,
         empty_unit_state,
-        floor_for_tier,
         jitter_seed_ts,
         load_hot_slugs,
+        unit_backoff_base_s,
         _active_set,
     )
 
@@ -1792,7 +2222,7 @@ def _ensure_units(state: dict[str, Any], now: datetime) -> None:
         key = f"{plat}:{slug}"
         if key not in units:
             tier = compute_tier(plat, slug, active=active)
-            rec = empty_unit_state(interval_s=floor_for_tier(tier))
+            rec = empty_unit_state(interval_s=unit_backoff_base_s(tier, plat))
             rec["tier"] = tier
             rec["last_checked_at"] = jitter_seed_ts(key, rec["interval_s"], now)
             units[key] = rec
@@ -1812,7 +2242,6 @@ def _due_ats_units(
         ats_slot_split,
         compute_tier,
         effective_interval_s,
-        floor_for_tier,
         in_night_quiet_hours,
         is_circuit_open,
         is_coverage_ats,
@@ -1820,7 +2249,10 @@ def _due_ats_units(
         source_mean_s,
         source_tmax_s,
         should_skip_zero_yield_unit,
+        is_http_404_demoted,
+        clamp_interval_to_tmax,
         tier_sort_rank,
+        unit_backoff_base_s,
         watchdog_force_due,
         which_floor_anchor,
         _active_set,
@@ -1844,13 +2276,23 @@ def _due_ats_units(
         rec = units.get(key) if isinstance(units.get(key), dict) else {}
         if is_circuit_open(rec, now):
             continue
+        if is_http_404_demoted(rec):
+            continue
         tier = compute_tier(plat, slug, active=active)
         if should_skip_zero_yield_unit(plat, slug, tier):
             continue
         mean = source_mean_s(plat)
         tmax = source_tmax_s(plat, tier=tier)
+        base = unit_backoff_base_s(tier, plat)
+        try:
+            stored = int(rec.get("interval_s") or base)
+        except (TypeError, ValueError):
+            stored = base
+        stored = clamp_interval_to_tmax(stored, tmax, floor_s=min(base, tmax))
+        if rec is units.get(key) and isinstance(rec, dict):
+            rec["interval_s"] = stored
         interval = effective_interval_s(
-            int(rec.get("interval_s") or floor_for_tier(tier)),
+            stored,
             now,
             platform=plat,
         )
@@ -2023,7 +2465,7 @@ def run_ats_batch(
                 board_outcomes = {
                     str(k): str(v)
                     for k, v in raw_out.items()
-                    if str(v) in ("changed", "unchanged", "failed")
+                    if str(v) in ("changed", "unchanged", "failed", "http_404", "skipped_304", "http_410")
                 }
     except Exception:
         board_outcomes = {}
@@ -2213,6 +2655,7 @@ def enqueue_merge_result(merge_q: queue.Queue | None, result: dict[str, Any]) ->
         "listing": result.get("listing"),
         "source_id": result.get("source_id"),
         "family": result.get("family"),
+        "board_outcomes": result.get("board_outcomes"),
     }
     try:
         from poll_units import in_peak_hours, merge_priority
@@ -2237,11 +2680,172 @@ def _unpack_merge_item(item: Any) -> dict[str, Any] | None:
     return None
 
 
+def record_merge_writer_yield(
+    item: dict[str, Any],
+    *,
+    relevant_new: int,
+    merge_ok: bool,
+    state_path: Path | None = None,
+    now: datetime | None = None,
+) -> None:
+    """Persist merge ``relevant_new`` onto probe/board metrics and backoff state.
+
+    Parallel families fetch with ``merge=False`` so fetch-time probes are 0.
+    Empty VIP backoff must use this count, not a missing field.
+    """
+    n = max(0, int(relevant_new or 0))
+    sid = str(item.get("source_id") or "unknown")
+    family = item.get("family")
+    outcome = "changed" if n > 0 else "unchanged"
+    try:
+        from poll_log import emit_probe
+
+        emit_probe(
+            family=str(family) if family else None,
+            source_id=sid,
+            outcome=outcome,
+            relevant_new=n,
+            merge_ok=merge_ok,
+            extra={"merge_writer": True},
+        )
+    except Exception:
+        pass
+    _emit_relevant_metrics(
+        source_id=sid,
+        platform="ats" if sid == "ats_batch" else sid,
+        outcome=outcome,
+        relevant_new=n,
+        extra={"merge_writer": True},
+    )
+    if state_path is None:
+        return
+    now = now or _now_utc()
+    try:
+        with state_lock(state_path) as state:
+            apply_merge_yield_to_state(state, item, n, now=now)
+            capture_due_memory(_scratch_from_state(state))
+    except OSError as exc:
+        if not _is_lock_contention(exc):
+            raise
+        print(
+            f"continuous_poll: merge yield state persist skipped: {exc}",
+            flush=True,
+        )
+
+
+def apply_merge_yield_to_state(
+    state: dict[str, Any],
+    item: dict[str, Any],
+    relevant_new: int,
+    *,
+    now: datetime,
+) -> None:
+    """Correct interval/EWMA from actual inserts without bumping run counts."""
+    from poll_units import (
+        compute_tier,
+        next_interval,
+        source_floor_interval_s,
+        source_tmax_s,
+        unit_backoff_base_s,
+        update_source_after_check,
+    )
+    from poll_adaptive import apply_learned_interval, observe_ewma
+    from poll_backoff import exponential_interval_s
+
+    n = max(0, int(relevant_new or 0))
+    outcomes = item.get("board_outcomes") if isinstance(item.get("board_outcomes"), dict) else {}
+    units = state.setdefault("units", {})
+    changed_keys = [k for k, v in outcomes.items() if v == "changed"]
+    if changed_keys:
+        per = (n // len(changed_keys)) if n else 0
+        extra = (n - per * len(changed_keys)) if n else 0
+        for i, key in enumerate(changed_keys):
+            plat, _, _slug = str(key).partition(":")
+            rec = units.get(key)
+            if not isinstance(rec, dict):
+                rec = {}
+                units[key] = rec
+            unit_new = per + (extra if i == 0 else 0)
+            tier = compute_tier(plat, _slug)
+            plat_l = (plat or "").strip().lower()
+            if unit_new > 0:
+                rec["consecutive_unchanged"] = 0
+                rec["consecutive_failed"] = 0
+                rec["outcome"] = "changed"
+                rec["last_change_at"] = now.replace(tzinfo=timezone.utc).isoformat()
+                rec["interval_s"] = next_interval(
+                    int(rec.get("interval_s") or unit_backoff_base_s(tier, plat_l)),
+                    "changed",
+                    tier,
+                    platform=plat_l,
+                )
+            else:
+                rec["consecutive_unchanged"] = max(int(rec.get("consecutive_unchanged") or 0), 1)
+                rec["outcome"] = "unchanged"
+                rec["interval_s"] = next_interval(
+                    int(rec.get("interval_s") or unit_backoff_base_s(tier, plat_l)),
+                    "unchanged",
+                    tier,
+                    streak=int(rec["consecutive_unchanged"]),
+                    platform=plat_l,
+                )
+            try:
+                observe_ewma(rec, relevant_new=unit_new, failed=False)
+                apply_learned_interval(
+                    rec,
+                    floor_s=unit_backoff_base_s(tier, plat_l),
+                    ceiling_s=source_tmax_s(plat_l, tier=tier),
+                    base_s=unit_backoff_base_s(tier, plat_l),
+                    source_id=plat_l,
+                )
+            except Exception:
+                pass
+            units[key] = rec
+        return
+
+    sid = str(item.get("source_id") or "")
+    if not sid or sid == "ats_batch" or sid in ATS_SOURCE_IDS:
+        return
+    rec = source_record(state, sid)
+    base = DEFAULT_INTERVALS_S.get(sid, 4 * 3600)
+    if n > 0:
+        update_source_after_check(
+            rec,
+            source_id=sid,
+            outcome="changed",
+            now=now,
+            base_interval_s=base,
+            relevant_new=n,
+        )
+    else:
+        floor = max(int(base), source_floor_interval_s(sid))
+        rec["consecutive_unchanged"] = max(int(rec.get("consecutive_unchanged") or 0), 1)
+        rec["outcome"] = "unchanged"
+        rec["interval_s"] = exponential_interval_s(
+            floor,
+            int(rec["consecutive_unchanged"]),
+            max_s=source_tmax_s(sid),
+            floor_s=floor,
+        )
+        try:
+            observe_ewma(rec, relevant_new=0, failed=False)
+            apply_learned_interval(
+                rec,
+                floor_s=floor,
+                ceiling_s=source_tmax_s(sid),
+                base_s=floor,
+                source_id=sid,
+            )
+        except Exception:
+            pass
+
+
 def consume_merge_queue(
     merge_q: queue.Queue,
     *,
     block_on_discover: bool = True,
     stop: threading.Event | None = None,
+    state_path: Path | None = None,
 ) -> int:
     """Single jobs.db writer. Never drops a queued listing.
 
@@ -2307,29 +2911,61 @@ def consume_merge_queue(
                     merge_q.put(item)
                     return merged
                 time.sleep(2.0)
-            ok, detail, _n = merge_listing(Path(str(listing)))
+            ok, detail, n_new = merge_listing(Path(str(listing)))
             print(
                 f"continuous_poll: merge writer {item.get('source_id')} "
-                f"{'ok' if ok else 'fail'} {detail}",
+                f"{'ok' if ok else 'fail'} {detail} relevant_new={n_new}",
                 flush=True,
             )
             if ok:
                 merged += 1
+            try:
+                record_merge_writer_yield(
+                    item,
+                    relevant_new=int(n_new or 0),
+                    merge_ok=bool(ok),
+                    state_path=state_path,
+                )
+            except Exception as exc:
+                print(f"continuous_poll: merge yield metrics warn: {exc}", flush=True)
         if saw_sentinel:
             break
     return merged
 
 
+def _stamp_is_newer_or_equal(candidate: str, incumbent: str) -> bool:
+    if not incumbent:
+        return True
+    if not candidate:
+        return False
+    return candidate >= incumbent
+
+
+def _apply_rec_if_newer(dst_map: dict[str, Any], key: str, rec: dict[str, Any]) -> None:
+    cur = dst_map.get(key)
+    if isinstance(cur, dict) and not _stamp_is_newer_or_equal(
+        str(rec.get("last_checked_at") or ""),
+        str(cur.get("last_checked_at") or ""),
+    ):
+        return
+    dst_map[key] = rec
+
+
 def _apply_scratch_state(dst: dict[str, Any], scratch: dict[str, Any]) -> None:
-    dst.setdefault("units", {}).update(scratch.get("units") or {})
+    units = dst.setdefault("units", {})
+    for key, rec in (scratch.get("units") or {}).items():
+        if isinstance(rec, dict):
+            _apply_rec_if_newer(units, str(key), rec)
     for sid, rec in (scratch.get("sources") or {}).items():
         if isinstance(rec, dict):
-            dst.setdefault("sources", {})[sid] = rec
+            _apply_rec_if_newer(dst.setdefault("sources", {}), str(sid), rec)
     if "adzuna_term_idx" in scratch:
         dst["adzuna_term_idx"] = scratch["adzuna_term_idx"]
     cursors = scratch.get("scout_term_idx")
     if isinstance(cursors, dict):
         dst.setdefault("scout_term_idx", {}).update(cursors)
+    if scratch.get("vip_304_interval_healed"):
+        dst["vip_304_interval_healed"] = True
 
 
 def _scratch_from_state(state: dict[str, Any]) -> dict[str, Any]:
@@ -2341,6 +2977,7 @@ def _scratch_from_state(state: dict[str, Any]) -> dict[str, Any]:
         "scout_term_idx": dict(state.get("scout_term_idx") or {}),
         "network_throttle": state.get("network_throttle"),
         "started_at": state.get("started_at"),
+        "vip_304_interval_healed": bool(state.get("vip_304_interval_healed")),
     }
 
 
@@ -2377,6 +3014,15 @@ def select_family_work(
         sid for sid in due_sources(state, now=now, enabled=enabled)
         if sid in allowed
     ]
+    if family == "scouts" and "linkedin" in due:
+        indeed_rec = (state.get("sources") or {}).get("indeed") or {}
+        indeed_last = parse_iso(
+            indeed_rec.get("last_checked_at") if isinstance(indeed_rec, dict) else None
+        )
+        if "indeed" in due:
+            due = [sid for sid in due if sid != "linkedin"]
+        elif indeed_last is not None and (now - indeed_last).total_seconds() < 15 * 60:
+            due = [sid for sid in due if sid != "linkedin"]
     if vip_only:
         due = [sid for sid in due if sid in VIP_ONLY_FEED_IDS]
     return {"family": family, "ats_tasks": [], "deferred": 0, "sources": due}
@@ -2417,6 +3063,9 @@ def run_family_work(
     for i, sid in enumerate(list(work.get("sources") or [])[: max(1, int(max_sources))]):
         adzuna_term = _next_adzuna_term(state) if sid in ("adzuna_us", "adzuna") else None
         scout_terms = next_scout_terms(state, sid) if sid in SCOUT_SOURCE_IDS else None
+        hours_old = None
+        if sid in SCOUT_SOURCE_IDS:
+            hours_old = scout_catchup_hours_old(source_record(state, sid), now)
         result = run_one_source(
             sid,
             state,
@@ -2426,6 +3075,7 @@ def run_family_work(
             now=now,
             scout_terms=scout_terms,
             adzuna_term=adzuna_term,
+            hours_old=hours_old,
         )
         result["family"] = family
         enqueue_merge_result(merge_q, result)
@@ -2476,25 +3126,56 @@ def family_tick(
     if not force_enabled and not continuous_poll_enabled() and not dry_run:
         return []
     now = _now_utc()
-    with state_lock(state_path) as state:
-        from poll_units import ramp_limit, units_per_tick
-        from poll_adaptive import prefer_hot_tier
-
-        _ensure_units(state, now)
-        enabled = enabled_poll_sources()
-        skip = None if dry_run else prepare_skip_urls(force=False)
-        unit_limit = ramp_limit(state, now) if not dry_run else units_per_tick()
-        work = select_family_work(
-            family,
-            state,
-            now,
-            enabled=enabled,
-            unit_limit=unit_limit,
-            prefer_hot=prefer_hot_tier(state),
-            vip_only=vip_only,
+    skip = None
+    if not dry_run:
+        # ATS: normal jobs.db read. Feeds/Adzuna: sqlite mode=ro so early-stop
+        # has a fresh skip set without write_serial. Scouts/builtin: reuse the
+        # skip file; never open jobs.db (Windows msvcrt Errno 36 vs ATS merge).
+        skip = prepare_skip_urls(
+            force=False,
+            allow_db=(family == "ats"),
+            readonly=(family == "feeds"),
         )
-        scratch = _scratch_from_state(state)
-        scratch_work = dict(work)
+    scratch: dict[str, Any] = {}
+    scratch_work: dict[str, Any] = {
+        "family": family, "ats_tasks": [], "deferred": 0, "sources": [],
+    }
+
+    def _load_snapshot(state: dict[str, Any]) -> dict[str, Any]:
+        apply_due_memory(state)
+        return _scratch_from_state(state)
+
+    try:
+        scratch = _with_state_lock(state_path, save=False, fn=_load_snapshot)
+    except OSError as exc:
+        if _is_lock_contention(exc):
+            print(
+                f"continuous_poll: {family} tick skipped (state lock): {exc}",
+                flush=True,
+            )
+            return []
+        raise
+
+    from poll_units import ramp_limit, units_per_tick
+    from poll_adaptive import prefer_hot_tier
+
+    ensure_source_clocks(scratch, now)
+    if family == "ats":
+        _ensure_units(scratch, now)
+        heal_vip_304_parked_intervals(scratch)
+    capture_due_memory(scratch)
+    enabled = enabled_poll_sources()
+    unit_limit = ramp_limit(scratch, now) if not dry_run else units_per_tick()
+    work = select_family_work(
+        family,
+        scratch,
+        now,
+        enabled=enabled,
+        unit_limit=unit_limit,
+        prefer_hot=prefer_hot_tier(scratch),
+        vip_only=vip_only,
+    )
+    scratch_work = dict(work)
 
     if family == "ats" and not work.get("ats_tasks"):
         return []
@@ -2513,8 +3194,23 @@ def family_tick(
         merge_q=merge_q,
         max_sources=8 if family == "feeds" else 2,
     )
-    with state_lock(state_path) as state:
+    capture_due_memory(scratch)
+
+    def _persist(state: dict[str, Any]) -> None:
+        apply_due_memory(state)
         _apply_scratch_state(state, scratch)
+
+    try:
+        _with_state_lock(state_path, save=True, fn=_persist)
+    except OSError as exc:
+        if _is_lock_contention(exc):
+            print(
+                f"continuous_poll: {family} last_checked kept in memory "
+                f"(persist failed): {exc}",
+                flush=True,
+            )
+        else:
+            raise
     if not dry_run:
         _emit_family_tick_metrics(
             family,
@@ -2579,9 +3275,11 @@ def family_loop(
 def merge_writer_loop(
     merge_q: queue.Queue,
     stop: threading.Event,
+    *,
+    state_path: Path | None = None,
 ) -> None:
     print("continuous_poll: merge writer started (single jobs.db owner)", flush=True)
-    consume_merge_queue(merge_q, block_on_discover=True, stop=stop)
+    consume_merge_queue(merge_q, block_on_discover=True, stop=stop, state_path=state_path)
 
 
 class PollWorkerBundle:
@@ -2603,6 +3301,7 @@ class PollWorkerBundle:
         writer = threading.Thread(
             target=merge_writer_loop,
             args=(self.merge_q, self.stop),
+            kwargs={"state_path": state_path},
             name="poll-merge",
             daemon=True,
         )
@@ -2680,6 +3379,7 @@ def poll_once(
     throttle_row: dict[str, Any] | None = None
     merge_q: queue.Queue = queue.Queue()
     parallel = poll_parallel_enabled() and not dry_run
+    skip = None if dry_run else prepare_skip_urls(force=False, allow_db=False)
     with state_lock(state_path) as state:
         from poll_units import ramp_limit, units_per_tick
         from poll_adaptive import (
@@ -2688,9 +3388,10 @@ def poll_once(
             summarize_tick_errors,
         )
 
+        apply_due_memory(state)
+        ensure_source_clocks(state, now)
         _ensure_units(state, now)
         enabled = enabled_poll_sources()
-        skip = None if dry_run else prepare_skip_urls(force=False)
         unit_limit = ramp_limit(state, now) if not dry_run else units_per_tick()
         prefer_hot = prefer_hot_tier(state)
         family_work = {
@@ -2707,6 +3408,12 @@ def poll_once(
         }
         ats_tasks = list(family_work["ats"].get("ats_tasks") or [])
         ats_deferred = int(family_work["ats"].get("deferred") or 0)
+        if not dry_run and ats_tasks:
+            skip = prepare_skip_urls(force=False, allow_db=True)
+        elif not dry_run and (family_work["feeds"].get("sources") or []):
+            skip = prepare_skip_urls(
+                force=False, allow_db=False, readonly=True,
+            )
 
         def _run_fam(fam: str) -> list[dict[str, Any]]:
             work = family_work[fam]
@@ -2751,7 +3458,7 @@ def poll_once(
             )
 
     if not dry_run:
-        consume_merge_queue(merge_q, block_on_discover=True)
+        consume_merge_queue(merge_q, block_on_discover=True, state_path=state_path)
         try:
             from poll_log import maybe_write_daily_rollup
 
@@ -2790,18 +3497,54 @@ def poll_once(
 
 def run_loop(
     *,
-    tick_s: float = DEFAULT_TICK_S,
-    max_sources_per_tick: int = 1,
+    tick_s: float = 10.0,
+    max_sources_per_tick: int = 0,
     state_path: Path | None = None,
     once: bool = False,
     dry_run: bool = False,
     force: bool = False,
+) -> None:
+    singleton = None
+    if not dry_run:
+        from jobhunter.poll_singleton import acquire_poll_singleton, live_poll_holder
+
+        singleton = acquire_poll_singleton()
+        if singleton is None:
+            other = live_poll_holder()
+            print(
+                f"continuous_poll: already running (pid={other or '?'}) — exiting",
+                flush=True,
+            )
+            return
+    try:
+        _run_loop_body(
+            tick_s=tick_s,
+            max_sources_per_tick=max_sources_per_tick,
+            state_path=state_path,
+            once=once,
+            dry_run=dry_run,
+            force=force,
+        )
+    finally:
+        if singleton is not None:
+            singleton.release()
+
+
+def _run_loop_body(
+    *,
+    tick_s: float,
+    max_sources_per_tick: int,
+    state_path: Path | None,
+    once: bool,
+    dry_run: bool,
+    force: bool,
 ) -> None:
     if not force and not continuous_poll_enabled() and not dry_run:
         raise SystemExit(
             "continuous_poll refused: set JOBHUNTER_CONTINUOUS_POLL=1 "
             "or pass --force (opt-in; keeps OmniDex quit behavior clear)"
         )
+    os.environ.setdefault("PYTHONUTF8", "1")
     parallel = poll_parallel_enabled() and not once and not dry_run
     print(
         f"continuous_poll: start tick={tick_s}s "

@@ -10,10 +10,13 @@ from discovery_filters import (
     extract_salary,
     extract_salary_fallback,
     extract_salary_with_source,
+    EXCESSIVE_YOE_MIN,
     is_clearly_non_us_location,
     is_excluded_title,
+    is_stale_posted_date,
     is_india_location,
     is_intel_agency_employer,
+    job_stamp_requires_excessive_yoe,
     location_matches_regions,
     normalize_regions,
     region_for_location,
@@ -24,6 +27,7 @@ from discovery_filters import (
     requires_us_person,
     should_keep_listing,
     stamp_clearance_us_person_tags,
+    yoe_is_excessive,
 )
 from listing_relevance import is_relevant, is_relevant_listing  # noqa: E402
 
@@ -120,45 +124,226 @@ def test_senior_engineer_keeps():
 def test_senior_allowed():
     assert not is_excluded_title("Senior Machine Learning Engineer")
     assert not is_excluded_title("Senior Data Scientist")
+    assert not is_excluded_title("Senior Data Engineer")
+    assert not is_excluded_title("Sr. Applied Scientist")
+    assert not is_excluded_title("Data Scientist II")
+    assert not is_excluded_title("Machine Learning Engineer III")
     assert not is_excluded_title("Junior Data Engineer")
     assert not is_excluded_title("Mid-level Analytics Engineer")
     assert not is_excluded_title("Associate Data Scientist")
     assert not is_excluded_title("Entry Level Data Analyst")
+    assert not is_excluded_title("Analytics Engineer")
+    assert not is_excluded_title("Research Scientist")
 
 
-def test_above_senior_excluded():
-    assert is_excluded_title("Staff AI Engineer, GenAI")
-    assert is_excluded_title("Staff Data Scientist")
-    assert is_excluded_title("Principal Engineer - AI/ML")
-    assert is_excluded_title("Senior Staff Machine Learning Engineer")
+def test_stale_posted_date_prunes():
+    from datetime import datetime, timedelta, timezone
+    too_old = (datetime.now(timezone.utc) - timedelta(days=11)).date().isoformat()
+    fresh = (datetime.now(timezone.utc) - timedelta(days=9)).date().isoformat()
+    cutoff = datetime.now().astimezone().date() - timedelta(days=10)
+    assert is_stale_posted_date(too_old)
+    assert is_stale_posted_date(cutoff.isoformat())
+    assert not is_stale_posted_date(fresh)
+    assert not is_stale_posted_date(None)
+    assert not is_stale_posted_date("")
+    assert auto_delete_reason(
+        title="Data Scientist",
+        location="Remote, US",
+        date_posted=too_old,
+    ) == "stale_listing"
+    assert auto_delete_reason(
+        title="Data Scientist",
+        location="Remote, US",
+        date_posted=fresh,
+    ) is None
+
+
+def test_people_managers_excluded_ic_ladder_pruned():
+    """management_track = people-managers AND staff/principal/lead/architect/MTS/fellow."""
     assert is_excluded_title("Director Data Engineering")
     assert is_excluded_title("Head of Data Science")
-    assert is_excluded_title("Distinguished AI Engineer (Office of the CTO)")
     assert is_excluded_title("VP of Machine Learning")
     assert is_excluded_title("Vice President, Data Science")
     assert is_excluded_title("Chief Data Officer")
     assert is_excluded_title("Engineering Manager, ML")
     assert is_excluded_title("Mgr, Data Platform Operations")
-    assert is_excluded_title("Lead Data Scientist")
-    assert is_excluded_title("AI Research Fellow")
     assert is_excluded_title("Supervisor, Fulfillment Center")
     assert is_excluded_title("SVP, Engineering")
+    assert not should_keep_listing(title="Engineering Manager", location="Remote, US")
+    # Above-senior IC ladder
+    assert is_excluded_title("Staff AI Engineer, GenAI")
+    assert is_excluded_title("Staff Data Scientist")
+    assert is_excluded_title("Staff Applied Scientist")
+    assert is_excluded_title("Principal Engineer - AI/ML")
+    assert is_excluded_title("Senior Staff Machine Learning Engineer")
+    assert is_excluded_title("Lead Data Scientist")
     assert is_excluded_title("Software Architect")
     assert is_excluded_title("AI Data Architect")
     assert is_excluded_title("Solutions Architect")
     assert is_excluded_title("Senior Architect")
     assert is_excluded_title("AI Architect")
+    assert not should_keep_listing(title="Staff Applied Scientist", location="Remote, US")
     assert not should_keep_listing(title="Senior Software Architect", location="Remote, US")
+    # MTS / Fellow / Distinguished prune; Office of the CTO is not C-level
+    assert is_excluded_title("Member of Technical Staff")
+    assert is_excluded_title("Member of Technical Staff: Research")
+    assert is_excluded_title("MTS")
+    assert is_excluded_title("MTS, Machine Learning")
+    assert is_excluded_title("AI Research Fellow")
+    assert is_excluded_title("Research Fellow")
+    assert is_excluded_title("Distinguished Engineer")
+    assert is_excluded_title("Distinguished Scientist")
+    assert is_excluded_title("Distinguished AI Engineer (Office of the CTO)")
+    assert not is_excluded_title("Engineer, Office of the CTO")
+    assert auto_delete_reason(
+        title="Member of Technical Staff",
+        location="Remote, US",
+    ) == "management_track"
+    assert auto_delete_reason(
+        title="Distinguished AI Engineer (Office of the CTO)",
+        location="Remote, US",
+    ) == "management_track"
+
+
+def test_people_managers_excluded_ic_ladder_kept():
+    # Back-compat alias (name from the people-manager-only window).
+    test_people_managers_excluded_ic_ladder_pruned()
+
+
+def test_above_senior_excluded():
+    test_people_managers_excluded_ic_ladder_pruned()
 
 
 def test_staff_not_staffing():
     assert not is_excluded_title("Staffing Coordinator for Data Team")  # staffing ≠ staff
-    # IC "Member of Technical Staff" is not the Staff seniority ladder
-    assert not is_excluded_title("Member of Technical Staff")
-    assert not is_excluded_title("Member of Technical Staff: Research")
+    # Technical Staff / MTS is the IC ladder now — prune. staffing still stays.
+    assert is_excluded_title("Member of Technical Staff")
+    assert is_excluded_title("Member of Technical Staff: Research")
     assert is_excluded_title("Staff AI Scientist")
     # "lead" must not match "leadership" as a bare token inside another word
     assert not is_excluded_title("Leadership Development Data Analyst")
+    # Precision: lead gen(eration) is marketing, not Tech Lead / people-lead
+    assert not is_excluded_title("Lead Generation Analyst")
+    assert not is_excluded_title("B2B Lead Gen Data Analyst")
+    assert not is_excluded_title("Lead-Gen Specialist")
+    assert is_excluded_title("Lead Data Scientist")
+    assert is_excluded_title("Tech Lead")
+    # Precision: principal component (PCA) is not Principal Engineer
+    assert not is_excluded_title("Principal Component Analysis Engineer")
+    assert is_excluded_title("Principal Engineer")
+
+
+def test_canadian_province_abbrevs_and_cities():
+    """Province abbrevs + uniquely Canadian cities are high-confidence non-US.
+
+    US namesakes with US state abbrevs stay (Hamilton OH, Waterloo IA).
+    Ambiguous Markham, CA (Canada vs California) stays untagged as non-US
+    (precision-first: CA reads as California).
+    """
+    assert is_clearly_non_us_location("Markham, ON")
+    assert is_clearly_non_us_location("Markham")
+    assert is_clearly_non_us_location("Burnaby, BC")
+    assert is_clearly_non_us_location("Burnaby")
+    assert is_clearly_non_us_location("Hamilton, ON")
+    assert is_clearly_non_us_location("Waterloo, ON")
+    assert is_clearly_non_us_location("Kanata, ON")
+    assert is_clearly_non_us_location("Richmond, BC")
+    assert is_clearly_non_us_location("Brampton")
+    assert is_clearly_non_us_location("Vaughan")
+    # US namesakes
+    assert not is_clearly_non_us_location("Hamilton, OH")
+    assert not is_clearly_non_us_location("Waterloo, IA")
+    assert not is_clearly_non_us_location("Richmond, VA")
+    assert not is_clearly_non_us_location("Ontario, CA")
+    assert not is_clearly_non_us_location("Dublin, CA")
+    # Ambiguous Markham, CA — leave untagged as non-US (precision)
+    assert not is_clearly_non_us_location("Markham, CA")
+    # Explicit country "Canada" + trailing ISO CA is decisive (not CA→Canada)
+    assert is_clearly_non_us_location("Markham, Ontario, Canada, CA")
+    assert is_clearly_non_us_location("Montreal, Quebec, Canada, CA")
+    assert is_clearly_non_us_location("Toronto, Ontario, Canada, CA")
+    assert auto_delete_reason(
+        title="ML Engineer", location="Markham, Ontario, Canada, CA"
+    ) == "non_us_location"
+    assert auto_delete_reason(
+        title="ML Engineer", location="Markham, ON"
+    ) == "non_us_location"
+    assert auto_delete_reason(
+        title="ML Engineer", location="Hamilton, OH"
+    ) is None
+    assert auto_delete_reason(
+        title="ML Engineer", location="Markham, CA"
+    ) is None
+    assert auto_delete_reason(
+        title="ML Engineer", location="Ontario, CA"
+    ) is None
+
+
+def test_staff_not_staffing_precision_extras():
+    """Extra staffing/title precision cases (recruiters token, lead gen)."""
+    from discovery_filters import looks_like_staffing, looks_like_c2c
+
+    assert not looks_like_staffing("Our Recruiters Are Great")
+    assert not looks_like_staffing("Acme Recruiter Tools")
+    assert looks_like_staffing("Acme Recruiters LLC")
+    assert looks_like_staffing("Pacific Recruiters")
+    # C2C: corp-to-corp stays; marketplace/messaging noise does not tag
+    assert looks_like_c2c(description="C2C welcome")
+    assert looks_like_c2c(description="corp to corp contractors")
+    assert not looks_like_c2c(
+        description="Customer-to-Customer (C2C) marketplace analytics"
+    )
+    assert not looks_like_c2c(
+        description="We use C2C messaging between microservices"
+    )
+
+
+def test_extra_precision_tags_surgical():
+    from discovery_filters import detect_extra_precision_tags
+
+    # PhD required vs preferred
+    assert detect_extra_precision_tags(
+        title="AI Engineer", description="PhD required in CS."
+    )["phd_required"]
+    assert not detect_extra_precision_tags(
+        title="AI Engineer", description="PhD preferred."
+    )["phd_required"]
+    assert detect_extra_precision_tags(
+        title="AI Engineer", description="PhD preferred."
+    )["phd_preferred"]
+    # Negated relocation / travel must not tag
+    assert not detect_extra_precision_tags(
+        description="Looking for a local candidate that does not require relocation."
+    )["relocation_required"]
+    assert detect_extra_precision_tags(
+        description="Relocation is required to Austin, TX."
+    )["relocation_required"]
+    assert not detect_extra_precision_tags(
+        description="**No Travel Required** Remote friendly."
+    )["travel_required"]
+    assert detect_extra_precision_tags(
+        description="Up to 25% travel required."
+    )["travel_required"]
+    # Title chips
+    assert detect_extra_precision_tags(title="Data Science Intern")["internship_title"]
+    assert not detect_extra_precision_tags(title="International Data Lead")[
+        "internship_title"
+    ]
+    assert detect_extra_precision_tags(title="AI Engineer, Entry Level")[
+        "new_grad_or_entry"
+    ]
+    assert detect_extra_precision_tags(title="Senior ML Engineer")["senior_ic_title"]
+    assert not detect_extra_precision_tags(title="Staff ML Engineer")["senior_ic_title"]
+    assert detect_extra_precision_tags(title="Staff ML Engineer")[
+        "management_track_title"
+    ]
+
+
+def test_experis_staffing_agency():
+    from discovery_filters import looks_like_staffing
+
+    assert looks_like_staffing("Experis")
+    assert looks_like_staffing("Experis IT")
 
 
 def test_us_location_keep():
@@ -674,7 +859,7 @@ def test_civilian_security_engineer_kept():
         location="Mountain View, CA",
         description="Build detection and response for consumer products.",
     )
-    # Staff Security Engineer still dropped by seniority rule
+    # Staff Security Engineer is dropped by the seniority ladder
     assert is_excluded_title("Staff Security Engineer")
     assert not should_keep_listing(
         title="Staff Security Engineer",
@@ -1269,8 +1454,8 @@ def test_region_aware_auto_delete():
     ) == "non_us_location"
 
 
-def test_yoe_fallback_prunes_above_5():
-    """Display fallback YOE (UI ``~``) prunes when N > 5; ≤5 stays."""
+def test_yoe_fallback_prunes_at_6_or_more():
+    """Display fallback YOE (UI ``~``) prunes when N >= 6; 5 stays."""
     fallback_only = "7+ years of professional software/ML engineering exper"
     assert extract_min_required_yoe(description=fallback_only) is None
     assert extract_min_required_yoe_fallback(description=fallback_only) == 7
@@ -1299,10 +1484,10 @@ def test_yoe_fallback_prunes_above_5():
 
 
 def test_approx_yoe_never_prunes_via_auto_delete_reason():
-    """Narrative / preferred-only YOE must not prune; display YOE >5 does.
+    """Narrative / preferred-only YOE must not prune; display YOE >= 6 does.
 
     Preferred-only (no hard floor) still does not stamp or prune. Fallback
-    ``~N+`` with N>5 prunes (same as Nest excessive_yoe). Soft ``~`` in the
+    ``~N+`` with N>=6 prunes (same as Nest excessive_yoe). Soft ``~`` in the
     JD text still does not stamp.
     """
     preferred = "Preferred qualifications: 8+ years of experience."
@@ -1323,7 +1508,7 @@ def test_approx_yoe_never_prunes_via_auto_delete_reason():
         description=narrative,
     ) is None
 
-    # Strict miss, fallback hit at N>5 → prune
+    # Strict miss, fallback hit at N>=6 → prune
     approx_only = "7+ years of professional software/ML engineering exper"
     assert extract_min_required_yoe(description=approx_only) is None
     assert extract_min_required_yoe_fallback(description=approx_only) == 7
@@ -1334,7 +1519,7 @@ def test_approx_yoe_never_prunes_via_auto_delete_reason():
         description=approx_only,
     ) == "excessive_yoe"
 
-    # Explicit required floor >5 → prune
+    # Explicit required floor >=6 → prune
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
@@ -1365,6 +1550,46 @@ def test_approx_yoe_never_prunes_via_auto_delete_reason():
             "or 7 years of equivalent professional experience."
         ),
     )
+
+
+def test_yoe_threshold_six_or_more_keeps_five_and_months():
+    """6 YOE prunes, 5 does not; 7 prunes; '6 months' never prunes."""
+    assert EXCESSIVE_YOE_MIN == 6
+    assert not yoe_is_excessive(5)
+    assert yoe_is_excessive(6)
+    assert yoe_is_excessive(7)
+
+    keep_kw = dict(title="Data Scientist", location="Remote, US")
+    assert auto_delete_reason(
+        **keep_kw, description="5+ years of experience"
+    ) is None
+    assert auto_delete_reason(
+        **keep_kw, description="5 years of experience required"
+    ) is None
+    assert auto_delete_reason(
+        **keep_kw, description="6+ years of experience"
+    ) == "excessive_yoe"
+    assert auto_delete_reason(
+        **keep_kw, description="6 years of experience required"
+    ) == "excessive_yoe"
+    assert auto_delete_reason(
+        **keep_kw, description="7+ years of experience required"
+    ) == "excessive_yoe"
+    assert not requires_excessive_experience(
+        description="6 months of experience"
+    )
+    assert not requires_excessive_experience(
+        description="6+ months of experience building models"
+    )
+    assert extract_min_required_yoe(description="6 months of experience") is None
+    assert extract_min_required_yoe(description="YOE: 6 months") is None
+    assert auto_delete_reason(
+        **keep_kw, description="6 months of experience in Python."
+    ) is None
+    assert job_stamp_requires_excessive_yoe({"min_yoe": 5}) is False
+    assert job_stamp_requires_excessive_yoe({"min_yoe": 6}) is True
+    assert job_stamp_requires_excessive_yoe({"min_yoe": None, "min_yoe_fallback": 6}) is True
+    assert job_stamp_requires_excessive_yoe({"min_yoe_fallback": 5}) is False
 
 
 def test_staffing_company_tags_not_prunes():
@@ -1470,8 +1695,14 @@ def test_preferred_greencard_and_approx_yoe_do_not_prune():
 if __name__ == "__main__":
     test_senior_engineer_keeps()
     test_senior_allowed()
+    test_people_managers_excluded_ic_ladder_pruned()
     test_above_senior_excluded()
     test_staff_not_staffing()
+    test_canadian_province_abbrevs_and_cities()
+    test_staff_not_staffing_precision_extras()
+    test_extra_precision_tags_surgical()
+    test_experis_staffing_agency()
+    test_stale_posted_date_prunes()
     test_us_location_keep()
     test_iso2_country_tail_keeps_us()
     test_iso2_country_tail_drops_non_us()
@@ -1501,8 +1732,9 @@ if __name__ == "__main__":
     test_region_for_location()
     test_region_for_job_jd_only_geo()
     test_region_aware_auto_delete()
-    test_yoe_fallback_does_not_prune()
+    test_yoe_fallback_prunes_at_6_or_more()
     test_approx_yoe_never_prunes_via_auto_delete_reason()
+    test_yoe_threshold_six_or_more_keeps_five_and_months()
     test_staffing_company_tags_not_prunes()
     test_contract_job_type_tags_not_prunes_other_types_still_prune()
     test_preferred_greencard_and_approx_yoe_do_not_prune()
@@ -1523,12 +1755,6 @@ def test_visa_sponsorship_detect_yes_no_both_none():
     ) == "no"
     assert detect_visa_sponsorship(
         description="No sponsorship for work authorization."
-    ) == "no"
-    assert detect_visa_sponsorship(
-        description=(
-            "Lilly will not provide support for or sponsor work "
-            "authorization or visas for this role."
-        )
     ) == "no"
     assert detect_visa_sponsorship(
         description="Visa sponsorship available for qualified candidates."

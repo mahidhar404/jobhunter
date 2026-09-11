@@ -1599,9 +1599,6 @@ def apply_scored_resolution(job: dict, scored: dict) -> dict:
         if before and not after:
             job["apply_url"] = before
         job.pop("apply_url_manual", None)
-        # Upgrade truncated aggregator snippets once we have a real ATS URL.
-        if after and after != before:
-            maybe_upgrade_jd_from_ats_url(job, after)
     new_res = {
         "confidence": conf,
         "url": url or None,
@@ -3363,7 +3360,50 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
                 seed_jazzhr_slug(scored["url"])
             except Exception:
                 pass
-        return dict(job)
+        out_job = dict(job)
+        ats_url = (
+            str(job.get("apply_url") or "").strip()
+            if scored.get("confidence") == "high"
+            else ""
+        )
+    if ats_url:
+        try:
+            upgraded = maybe_upgrade_jd_from_ats_url(out_job, ats_url)
+        except Exception:
+            upgraded = False
+        if upgraded:
+            with locked_jobs_for_write() as data:
+                job = next(
+                    (j for j in data.get("jobs") or [] if j.get("id") == job_id),
+                    None,
+                )
+                if job is not None:
+                    for key in (
+                        "job_description",
+                        "jd_incomplete",
+                        "min_yoe",
+                        "min_yoe_fallback",
+                        "work_mode",
+                        "work_mode_fallback",
+                        "salary_min",
+                        "salary_max",
+                        "salary_min_fallback",
+                        "salary_max_fallback",
+                        "clearance",
+                        "us_person",
+                        "staffing_agency",
+                        "c2c",
+                        "visa_sponsorship",
+                        "updated_at",
+                    ):
+                        if key in out_job:
+                            job[key] = out_job[key]
+                    job.pop("jd_fetch_status", None)
+                    job.pop("jd_fetch_reason", None)
+                    job.pop("jd_fetch_message", None)
+                    job.pop("jd_fetch_at", None)
+                    out_job = dict(job)
+    return out_job
 
 
 def resolve_job_id(

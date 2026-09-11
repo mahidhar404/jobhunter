@@ -127,6 +127,38 @@ assert.ok(
   "jobsListUrl must send mode filter to /api/jobs",
 );
 assert.ok(src.includes("refetchJobsForListFilters"), "filter changes must refetch list total");
+assert.ok(src.includes("jobsByQueue"));
+assert.ok(src.includes("rememberQueueJobs"));
+assert.ok(src.includes("POLL_JOBS_TIMEOUT_MS"));
+assert.ok(!src.includes("POLL_JOBS_TIMEOUT_MS_IDLE = 90000"));
+
+const filterCountCtx = vm.createContext({
+  searchText: "",
+  sourceFilter: "",
+  groupBy: "none",
+  sortBy: "pulled",
+  workModeFilter: "",
+  yoeFilter: "",
+  dateFilter: "",
+  salaryFilter: "",
+  applyFilter: "",
+  extrasFilter: "",
+  postedAccuracyFilter: "",
+  flagsFilter: "",
+  deletedReasonFilter: "",
+  regionFilter: "us",
+  queue: "open",
+  filterFamilyForQueue: (q) => (q === "applied" ? "applied" : "open"),
+  defaultFilterStateForFamily: (fam) => (fam === "open" ? { region: "us" } : {}),
+});
+vm.runInContext(extractFunction("activeFilterCount"), filterCountCtx);
+assert.strictEqual(
+  filterCountCtx.activeFilterCount(),
+  0,
+  "default Open Region=US is not an extra FILTERS chip",
+);
+filterCountCtx.regionFilter = "india";
+assert.strictEqual(filterCountCtx.activeFilterCount(), 1);
 
 const countsCtx = vm.createContext({
   jobsListCounts: null,

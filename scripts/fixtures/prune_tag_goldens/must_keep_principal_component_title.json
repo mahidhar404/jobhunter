@@ -1,0 +1,13 @@
+{
+  "id": "must_keep_principal_component_title",
+  "title": "Principal Component Analysis Engineer",
+  "company": "Fixture Labs",
+  "location": "Boston, MA",
+  "description": "Build PCA and dimensionality-reduction pipelines. 4 years of experience.",
+  "expect": {
+    "keep": true,
+    "reason": null,
+    "tags": { "clearance": false, "us_person": false },
+    "min_yoe": 4
+  }
+}

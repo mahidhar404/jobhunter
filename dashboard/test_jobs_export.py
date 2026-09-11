@@ -192,8 +192,11 @@ def test_filter_jobs_for_export_date_uses_calendar_days():
     assert exp.is_stale_listing(
         {"date_posted": (today - timedelta(days=11)).isoformat()},
     )
-    assert not exp.is_stale_listing(
+    assert exp.is_stale_listing(
         {"date_posted": (today - timedelta(days=10)).isoformat()},
+    )
+    assert not exp.is_stale_listing(
+        {"date_posted": (today - timedelta(days=9)).isoformat()},
     )
 
 

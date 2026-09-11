@@ -5,6 +5,14 @@ HTTP start/cancel stay in http_jobs.py. No fcntl. Dummy PII only for fills.
 """
 from __future__ import annotations
 
+import os
+import threading
+import time
+
+# Must live on this module: Windows may call fill_engine helpers before/without
+# server adopt, and adopted LOAD_GLOBAL still needs the name if server omitted it.
+_openclaw_browser_start_lock = threading.Lock()
+
 def _job_fill_gen(job_id: str) -> int:
     with _lock:
         data = read_jobs()
@@ -179,6 +187,22 @@ def is_session_running(session_key: str) -> bool:
     return session_key in _running_session_keys()
 
 
+def _fill_pipeline_live(job_id: str, session_key: str | None = None) -> bool:
+    """True when a tailor/fill thread or tracked proc still owns this job.
+
+    Used by Start to distinguish a leftover ``tailoring`` claim (web
+    restart / failed Play left status in-progress) from a live run.
+    """
+    jid = (job_id or "").strip()
+    if jid:
+        with _fill_job_guard:
+            if jid in _active_fill_jobs:
+                return True
+    if session_key:
+        return _session_running_local(session_key)
+    return False
+
+
 def _session_running_local(session_key: str) -> bool:
     """Fast, local-only 'is this session running?' — no gateway subprocess.
 
@@ -203,15 +227,85 @@ def _session_running_local(session_key: str) -> bool:
         return False
 
 
-def _prewarm_openclaw_browser_async() -> None:
-    """Kick the OpenClaw CDP browser start concurrently so its subprocess
-    overlaps with status writes + tailor_resume.py startup instead of
-    running sequentially right before tailoring. ``openclaw browser start``
-    is idempotent, so the tailor thread's own call becomes a fast no-op."""
+def _prewarm_openclaw_browser_async(url: str | None = None, **_kwargs) -> None:
+    """Kick PartyRock Chrome without blocking Generate.
+
+    Accepts unused ``url=`` / kwargs so a Windows hotfix caller cannot
+    TypeError the Start path. Launch is fire-and-forget (no 45s schtasks
+    poll, no idle-tab sweep).
+    """
+
+    def _run() -> None:
+        try:
+            _ensure_openclaw_managed_browser(
+                required=False,
+                url=url,
+                wait_for_cdp=False,
+                sweep_idle=False,
+            )
+        except TypeError:
+            # Older adopted ensure() without url=/wait_for_cdp=.
+            _ensure_openclaw_managed_browser(required=False)
+        except Exception as e:
+            print(f"warn: PartyRock prewarm failed: {e}")
+
     threading.Thread(
-        target=_ensure_openclaw_managed_browser,
+        target=_run,
         daemon=True,
         name="partyrock-browser-prewarm",
+    ).start()
+
+
+def _partyrock_keepwarm_loop() -> None:
+    """Re-kick PartyRock if Chrome was closed; never wipe ChromePartyRock."""
+    raw = ""
+    try:
+        raw = (os.environ.get("PARTYROCK_KEEPWARM_S") or "45").strip()
+        interval = float(raw or "45")
+    except ValueError:
+        interval = 45.0
+    interval = max(15.0, interval)
+    while True:
+        time.sleep(interval)
+        try:
+            _ensure_openclaw_managed_browser(
+                required=False,
+                wait_for_cdp=False,
+                sweep_idle=False,
+            )
+        except TypeError:
+            try:
+                _ensure_openclaw_managed_browser(required=False)
+            except Exception as e:
+                print(f"warn: partyrock keepwarm: {e}")
+        except Exception as e:
+            print(f"warn: partyrock keepwarm: {e}")
+
+
+def start_partyrock_keepwarm() -> None:
+    """Keep PartyRock CDP up for the life of the web role.
+
+    Generate resume should hit an already-running Chrome in normal use.
+    Cold start still kicks immediately on click; this loop heals a closed
+    window between clicks. After a true Quit, the next web start kicks
+    immediately plus a short follow-up so CDP recovers without the 45s wait.
+    Refresh must not stop the browser.
+    """
+    _prewarm_openclaw_browser_async()
+
+    def _soon() -> None:
+        time.sleep(2.0)
+        _prewarm_openclaw_browser_async()
+
+    threading.Thread(
+        target=_soon,
+        daemon=True,
+        name="partyrock-keepwarm-soon",
+    ).start()
+    threading.Thread(
+        target=_partyrock_keepwarm_loop,
+        daemon=True,
+        name="partyrock-keepwarm",
     ).start()
 
 
@@ -372,27 +466,33 @@ def _kill_chrome_for_testing() -> list[int]:
     return _kill_pids_term_then_kill(_chrome_for_testing_main_pids())
 
 
-def _ensure_openclaw_managed_browser(*, required: bool = False) -> dict:
-    """Start OpenClaw PartyRock CDP only when tailor needs it (CHR2-001).
+def _ensure_openclaw_managed_browser(
+    *,
+    required: bool = False,
+    url: str | None = None,
+    wait_for_cdp: bool = True,
+    sweep_idle: bool = True,
+    **_kwargs,
+) -> dict:
+    """Start PartyRock CDP Chrome (ChromePartyRock on Windows). Never wipes it.
 
-    Forces Chrome for Testing / Chromium — never daily Google Chrome.app —
-    via ``scripts/chrome_for_testing.py`` (pins ``browser.executablePath``
-    and falls back to a direct CfT launch on the OpenClaw user-data dir).
+    ``url=`` is accepted so Start/prewarm cannot TypeError. Generate uses
+    ``wait_for_cdp=False`` + ``sweep_idle=False`` so paste is not gated on
+    schtasks polls or leftover-tab sweeps (tailor_resume claims its own tab).
 
-    Dashboard launch / refresh / idle must not start PartyRock CDP.
-
-    Serialized so the Start-path pre-warm and the tailor thread never race
-    two concurrent starts.
-
-    *required* (PR2-002): raise ``RuntimeError`` on failure instead of warn-only
-    (tailor path). Prewarm / best-effort callers keep ``required=False``.
+    *required* (PR2-002): raise ``RuntimeError`` on failure instead of warn-only.
+    Keep-warm / Generate kick keep ``required=False``.
     """
     with _openclaw_browser_start_lock:
         try:
-            # OpenClaw-free: launch Chrome-for-Testing directly on the same
-            # persistent user-data dir + CDP :18800 (login/cookies persist as
-            # before). No `openclaw browser start` call.
-            result = ensure_partyrock_browser_direct()
+            try:
+                result = ensure_partyrock_browser_direct(
+                    url=url,
+                    wait_for_cdp=wait_for_cdp,
+                    wait_s=0.0 if not wait_for_cdp else 20.0,
+                )
+            except TypeError:
+                result = ensure_partyrock_browser_direct(url=url)
             if not result.get("ok"):
                 msg = (
                     "PartyRock Chrome-for-Testing CDP start failed: "
@@ -401,11 +501,9 @@ def _ensure_openclaw_managed_browser(*, required: bool = False) -> dict:
                 if required:
                     raise RuntimeError(msg)
                 print(f"warn: {msg}")
-            if result.get("ok"):
-                # Cold start restores leftover PartyRock tabs; an already-running
-                # CfT also accumulates idle app tabs from failed closes / prior
-                # runs. Sweep on every tailor-path ensure (not cold-start only).
-                # Live concurrent tailors are protected via in_use + live pid.
+            if result.get("ok") and sweep_idle:
+                # Leftover tabs; skip on Generate/keep-warm (open_job_partyrock_tab
+                # still reuses/sweeps when claiming a job tab).
                 try:
                     swept = close_idle_partyrock_tabs(resumes_dir=RESUMES_DIR)
                     if swept.get("closed"):
@@ -441,7 +539,10 @@ def _fill_hold_browser_active() -> bool:
         return _fill_hold_memo_verdict
     verdict = _fill_hold_browser_active_uncached()
     _fill_hold_memo_verdict = verdict
-    _fill_hold_memo_at = now
+    # Stamp AFTER the slow Windows process scan. Using the pre-call ``now``
+    # made the memo already expired when uncached work took > memo TTL
+    # (~3s), so every /api/jobs paid a full multi-second fill-hold probe.
+    _fill_hold_memo_at = time.monotonic()
     return verdict
 
 
@@ -462,16 +563,30 @@ def _fill_hold_browser_active_uncached() -> bool:
                     return True
             except OSError:
                 pass
-    from jobhunter.platform.process import pids_matching
+    from jobhunter.platform.process import cmdlines_matching
 
-    for pattern in (
+    # One process snapshot covers all fill-script probes (Windows CIM is ~1s).
+    patterns = (
         "fast_fill.py",
         "run_fill_visible.sh",
         "hybrid_fill.py",
         "real_job_test.py",
-    ):
-        if pids_matching(pattern):
-            return True
+    )
+    # cmdlines_matching("") returns the cached full list on Windows.
+    try:
+        rows = cmdlines_matching("")
+    except Exception:
+        rows = []
+    if rows:
+        for _pid, line in rows:
+            if any(p in line for p in patterns):
+                return True
+    else:
+        from jobhunter.platform.process import pids_matching
+
+        for pattern in patterns:
+            if pids_matching(pattern):
+                return True
     # Fill CfT only — PartyRock OpenClaw alone must not look like a fill hold.
     return bool(_chrome_for_testing_main_pids())
 
@@ -899,8 +1014,12 @@ def _classify_pipeline_stdout_line(line: str) -> tuple[str, str] | None:
     low = s_body.lower()
     if "partyrock mode=" in low or (low.startswith("opening") and "partyrock" in low):
         return "partyrock", s_body[:500]
-    if "submitted jd" in low:
-        return "partyrock", "Pasted job description into PartyRock"
+    if "paste_play_started" in low:
+        return "partyrock", "Pasted JD and clicked Play — PartyRock generating…"
+    if "submitted jd" in low or "pasted jd" in low:
+        return "partyrock", "Pasted job description into PartyRock — Play running"
+    if "cdp ready" in low or "partyrock ui ready" in low:
+        return "partyrock", s_body[:500]
     if "waiting for partyrock" in low:
         return "wait", "Waiting on resume from PartyRock…"
     if "wrote tailored resume" in low:
@@ -919,7 +1038,13 @@ def ingest_pipeline_stdout_line(job_id: str, line: str) -> None:
     if not classified:
         return
     event, detail = classified
-    append_fill_activity(job_id, event=event, detail=detail)
+    low = (detail or "").lower()
+    paste_play = event == "partyrock" and (
+        "play" in low or "pasted" in low or "paste_play" in low
+    )
+    append_fill_activity(job_id, event=event, detail=detail, persist=paste_play)
+    if paste_play and not _job_fill_aborted(job_id):
+        _patch_job(job_id, status_detail=detail)
 
 
 def pipeline_milestone(
@@ -930,7 +1055,7 @@ def pipeline_milestone(
     status: str | None = None,
     status_detail: str | None = None,
 ) -> None:
-    """Emit a human milestone into Live activity (+ durable timeline + optional patch).
+    """Emit a human milestone into Live activity (+ optional durable timeline + patch).
 
     No-ops all job patches when cancelled/skipped/deleted/applied (DASH2-018)
     so a Cancel mid-PartyRock cannot be overwritten by compile/fit milestones
@@ -944,15 +1069,29 @@ def pipeline_milestone(
             persist=False,
         )
         return
-    append_fill_activity(job_id, event=event, detail=detail, persist=True)
+    # Hot path: PartyRock/PDF intermediate milestones must not EX-flock jobs.db
+    # (Stripe Generate 2026-09-09: ~20–30s gaps per persist while tectonic/fit were 1–4s).
+    terminal = status in {
+        "resume_ready",
+        "stuck",
+        "ready_for_review",
+        "applied",
+        "error",
+    }
+    persist = bool(terminal) or event not in {"partyrock", "pdf", "resume", "log"}
+    append_fill_activity(job_id, event=event, detail=detail, persist=persist)
+    # status_detail-only patches also EX-flock the whole jobs store (~20s+ under
+    # load). For Generate hot-path chatter, Live activity is enough; only patch
+    # when status actually changes or we hit a terminal outcome.
     patch: dict = {}
     if status is not None:
         patch["status"] = status
     if status_detail is not None:
         patch["status_detail"] = status_detail
-    elif detail:
+    elif detail and (terminal or status is not None):
         patch["status_detail"] = detail
-    if patch:
+    hot = event in {"partyrock", "pdf", "resume", "log"}
+    if patch and (not hot or status is not None or terminal):
         _patch_job(job_id, **patch)
 
 
@@ -2301,6 +2440,7 @@ def run_tailor_then_fill(
     fill_options: dict | None = None,
     fill_run_gen: int | None = None,
     resume_only: bool = False,
+    preclaimed: bool = False,
 ) -> None:
     """Resume tailoring is "paste text, wait for a web app, copy the
     result" - no judgment calls, so it runs as a plain script
@@ -2335,10 +2475,12 @@ def run_tailor_then_fill(
     run_gen = fill_run_gen if fill_run_gen is not None else _job_fill_gen(job_id)
     # Bind fill_gen before claim-failure checks so stale runs never demote a
     # newer Start (``_job_fill_aborted`` / ``_patch_job`` need the ctx).
-    claimed = False
+    claimed = bool(preclaimed)
     ctx_token = _bind_fill_run_ctx(job_id, run_gen)
     try:
-        if not _claim_fill_job_for_run(job_id, run_gen):
+        if claimed:
+            pass
+        elif not _claim_fill_job_for_run(job_id, run_gen):
             if _job_fill_aborted(job_id):
                 print(
                     f"warn: tailor/fill claim skipped for {job_id} — "
@@ -2741,7 +2883,7 @@ def _run_tailor_then_fill_body(
         if _pipeline_stop_if_aborted(job_id, "compile-only (before PDF compile)"):
             return
         compile_exit, compile_log = _run_subprocess_step(
-            [TECTONIC_BIN, str(resume_tex)],
+            [TECTONIC_BIN, "-o", str(resume_tex.parent), str(resume_tex)],
             f"tectonic_{job_id}.log", 120, track_key=session_key,
             activity_job_id=job_id,
         )
@@ -2796,6 +2938,18 @@ def _run_tailor_then_fill_body(
                 job_id, event="pdf", detail="Resume PDF ready (≤2 pages or best effort).",
             )
     else:
+        # Generate / Tailor+fill (force_partyrock) must re-run PartyRock even
+        # when resume.tex/pdf leftovers exist from a prior attempt.
+        if force_partyrock and (resume_tex.exists() or resume_pdf.exists()):
+            append_fill_activity(
+                job_id,
+                event="partyrock",
+                detail=(
+                    "Leftover resume on disk — force_partyrock regenerating "
+                    "via PartyRock."
+                ),
+                persist=True,
+            )
         # Each run opens its own PartyRock CDP tab (partyrock_tabs.py); parallel
         # tailor across jobs is allowed. The tab closes after resume collection.
         pipeline_milestone(
@@ -2808,8 +2962,18 @@ def _run_tailor_then_fill_body(
         if _pipeline_stop_if_aborted(job_id, "PartyRock browser open"):
             return
         try:
-            # PR2-002: fail loud when CDP cannot start (not warn-only).
-            _ensure_openclaw_managed_browser(required=True)
+            # Kick Chrome immediately. Do not wait for schtasks / CDP / idle
+            # sweep — tailor_resume pastes as soon as the PartyRock UI is
+            # interactive. url= is absorbed even on older ensure() signatures.
+            try:
+                _ensure_openclaw_managed_browser(
+                    required=False,
+                    url=pr_url,
+                    wait_for_cdp=False,
+                    sweep_idle=False,
+                )
+            except TypeError:
+                _ensure_openclaw_managed_browser(required=False)
         except RuntimeError as e:
             # PR2-003: replace stale "Opening PartyRock…" with actionable stuck.
             if not _job_fill_aborted(job_id):
@@ -2818,14 +2982,15 @@ def _run_tailor_then_fill_body(
                     status="stuck",
                     status_detail=(
                         f"PartyRock browser failed to start: {e}. "
-                        "Fix: `./open_partyrock.sh` (Chrome for Testing + "
-                        "OpenClaw CDP :18800), then Retry."
+                        "Fix: `./open_partyrock.sh` or "
+                        "scripts\\open_partyrock_windows.ps1 "
+                        "(ChromePartyRock + CDP :18800), then Retry."
                     ),
                     question=(
-                        "PartyRock CDP did not come up. Run `./open_partyrock.sh` "
-                        "to re-auth/start CfT, then Retry. "
-                        "Install CfT if needed: "
-                        "python3 -m playwright install chromium"
+                        "PartyRock CDP did not come up. Run "
+                        "`./open_partyrock.sh` or "
+                        "scripts\\open_partyrock_windows.ps1, then Retry. "
+                        "Never wipe ChromePartyRock."
                     ),
                 )
             return
@@ -2998,7 +3163,7 @@ def _run_tailor_then_fill_body(
                 job_id,
                 event="partyrock",
                 detail=f"resume.tex ready ({resume_tex.name}) — starting PDF compile.",
-                persist=True,
+                persist=False,
             )
             pipeline_milestone(
                 job_id,
@@ -3018,7 +3183,7 @@ def _run_tailor_then_fill_body(
             status_detail="Converting resume to PDF…",
         )
         compile_exit, compile_log = _run_subprocess_step(
-            [TECTONIC_BIN, str(resume_tex)],
+            [TECTONIC_BIN, "-o", str(resume_tex.parent), str(resume_tex)],
             f"tectonic_{job_id}.log", 120, track_key=session_key,
             activity_job_id=job_id,
         )

@@ -1,3 +1,4 @@
+# Poll singleton enforced in Python (jobhunter.poll_singleton); Recover must not force a second poll.
 # Post-reboot JobHunter recovery (no desktop, no stored password).
 #
 # SSH operator tool + optional S4U scheduled task JobHunterNativeRecover.

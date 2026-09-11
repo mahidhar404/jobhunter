@@ -1,0 +1,13 @@
+{
+  "id": "must_prune_distinguished_title",
+  "title": "Distinguished Engineer",
+  "company": "Fixture Labs",
+  "location": "Remote, US",
+  "description": "Set technical direction for ML platforms. No clearance required.",
+  "expect": {
+    "keep": false,
+    "reason": "management_track",
+    "tags": { "clearance": false, "us_person": false },
+    "work_mode": "remote"
+  }
+}

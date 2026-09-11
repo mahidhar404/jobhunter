@@ -2487,7 +2487,8 @@ def _run_subprocess_step(cmd: list[str], log_name: str, timeout_s: int,
                           *, allow_abort: bool = False,
                           protect_from_abort: bool = False,
                           log_parse_mode: str | None = None,
-                          activity_job_id: str | None = None) -> tuple[int, Path]:
+                          activity_job_id: str | None = None,
+                          cwd: str | Path | None = None) -> tuple[int, Path]:
     """Run one pipeline step as a plain subprocess with real logging (not
     /dev/null - piping output away makes it impossible to check progress
     mid-run). Tracked under track_key for is_session_running()'s
@@ -2503,20 +2504,33 @@ def _run_subprocess_step(cmd: list[str], log_name: str, timeout_s: int,
     of killing mid-jobs.json.
 
     activity_job_id: when set, tee new log lines into the job's Live activity
-    buffer (same feed Fast fill uses)."""
+    buffer (same feed Fast fill uses).
+    cwd: working directory (default ROOT). Tectonic writes the PDF to cwd,
+    so resume compiles must pass the job folder, not the repo root."""
     global _discovery_protect_proc
     ROOT.joinpath("logs").mkdir(exist_ok=True)
     log_path = ROOT / "logs" / log_name
     log_file = open(log_path, "w")
     step_start = time.monotonic()
+    workdir = str(cwd) if cwd is not None else str(ROOT)
     # New session = own process group so abort can kill children (JobSpy, etc.).
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(ROOT),
-        stdout=log_file,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=workdir,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except OSError as e:
+        try:
+            exe = cmd[0] if cmd else "command"
+            log_file.write(f"error: could not start {exe}: {e}\n")
+        except OSError:
+            pass
+        log_file.close()
+        _log_timing(log_name.removesuffix(".log"), time.monotonic() - step_start, "exit=127")
+        return 127, log_path
     with _running_procs_lock:
         _running_procs[track_key] = proc
     if allow_abort:
@@ -3848,15 +3862,19 @@ def _backfill_salary_once() -> None:
 
 
 def _run_completion_prune() -> bool:
-    """Rule-based prune only — no HTTP closed-posting sweep on auto paths.
+    """Post-ingest event prune after JD/tag — no title/location/stale rescan.
 
-    Returns False when abort was requested (before or during the sweep) so the
-    completion pipeline does not mark prune done.
+    Title/location always-on already applied at write; stale is the daily ET
+    sweep. Returns False when abort was requested so the completion pipeline
+    does not mark prune done.
     """
     if _discovery_abort_requested():
         return False
     _set_discovery_phase("prune")
-    moved, by_reason = _auto_delete_sweep_once(set(AUTO_PRUNE_REASONS))
+    moved, by_reason = _auto_delete_sweep_once(
+        set(POST_INGEST_EVENT_PRUNE_REASONS),
+        force_always_on=False,
+    )
     if moved:
         print(f"completion prune: moved={moved} by_reason={by_reason or {}}")
     return not _discovery_abort_requested()
@@ -5388,11 +5406,16 @@ def _run_post_ingest_cleanup(*, reason: str = "heal") -> dict:
         out["dedup_error"] = str(e)
         print(f"warn: post-ingest dedup failed ({reason}): {e}")
     try:
-        reasons = _nest_prune_reasons_from_settings()
-        # Prefer Nest auto set when settings empty; still respect unresolved opt-in.
+        reasons = soft_nest_prune_reasons(_nest_prune_reasons_from_settings())
+        # Prefer Nest soft set when settings empty; still respect unresolved opt-in.
         if not reasons:
-            reasons = set(AUTO_PRUNE_REASONS)
-        summary = _run_prune_once({"reasons": sorted(reasons)}, manual=False)
+            reasons = set(POST_INGEST_EVENT_PRUNE_REASONS)
+        summary = _run_prune_once(
+            {"reasons": sorted(reasons)},
+            manual=False,
+            force_always_on=False,
+            strip_ingest_static=True,
+        )
         out["prune"] = summary
         print(
             f"coverage heal [{reason}]: post-ingest prune "
@@ -6167,52 +6190,118 @@ def _backfill_yoe_work_mode_loop() -> None:
 
 
 def _backfill_auto_delete_loop() -> None:
-    """Background Nest prune on ``prune_settings.json`` interval.
+    """Background soft Nest schedule + dedicated daily stale (midnight ET).
 
-    When ``interval_s`` > 0 (e.g. daily 86400), runs Nest reasons from settings
-    without requiring a Prune button click. ``interval_s`` 0 parks until
-    settings change wakes the loop. Manual Prune still runs closed_posting HTTP
-    sweep; this auto path uses ``_run_prune_once(..., manual=False)``.
+    Soft Nest (``interval_s`` > 0): optional checkbox reasons from
+    ``prune_settings.json`` (closed_posting HTTP, not_relevant, …) without
+    redundant title/location or stale Open rescans. ``interval_s`` 0 parks
+    soft Nest until settings change.
 
-    Runs one sweep soon after boot (so restart clears debt), then sleeps the
-    configured interval between subsequent sweeps.
+    ``stale_listing`` runs once per America/New_York calendar day near
+    midnight (plus a one-shot boot catchup). Title/location always-on apply
+    at ingest; JD-dependent reasons run on JD/tag events. Manual Prune still
+    runs the full locked always-on set + closed_posting HTTP.
     """
     _wait_jobs_list_boot()
-    print("nest auto-prune: loop started (interval from prune_settings.json)")
+    print(
+        "nest auto-prune: loop started "
+        "(soft Nest + daily stale America/New_York)"
+    )
     first_pass = True
+    last_stale_et_day: str | None = None
+    last_soft_mono = 0.0
     while True:
         _prune_schedule_wakeup.clear()
         settings = load_prune_settings()
         interval_s = int(settings.get("interval_s") or 0)
-        if interval_s <= 0:
-            print("nest auto-prune: idle (interval_s=0); waiting for settings")
-            first_pass = True
-            _prune_schedule_wakeup.wait()
-            continue
         if first_pass:
             # Brief settle so list boot / stranded startup heal can finish.
             _prune_schedule_wakeup.wait(15)
             first_pass = False
-        else:
-            print(f"nest auto-prune: sleeping {interval_s}s then sweeping")
-            changed = _prune_schedule_wakeup.wait(interval_s)
-            if changed:
-                # Settings changed — re-read interval next iteration.
-                continue
-        try:
-            # Heal stranded listings before Nest sweep so day-roll orphans
-            # are ingested, then Nest-pruned in the same maintenance window.
             try:
-                _run_coverage_self_heal_once(reason="nest_interval")
+                summary = _run_daily_stale_prune_once()
+                last_stale_et_day = et_today_iso()
+                print(
+                    f"nest auto-prune: boot stale catchup "
+                    f"moved={summary.get('moved')} "
+                    f"by_reason={summary.get('by_reason') or {}}"
+                )
             except Exception as e:
-                print(f"warn: nest-interval coverage heal failed: {e}")
-            summary = _run_prune_once(settings, manual=False)
-            print(
-                f"nest auto-prune: moved={summary.get('moved')} "
-                f"by_reason={summary.get('by_reason') or {}}"
-            )
-        except Exception as e:
-            print(f"warn: nest auto-prune sweep failed: {e}")
+                print(f"warn: nest boot stale catchup failed: {e}")
+                last_stale_et_day = et_today_iso()
+            if interval_s > 0:
+                try:
+                    try:
+                        _run_coverage_self_heal_once(reason="nest_interval")
+                    except Exception as e:
+                        print(f"warn: nest-interval coverage heal failed: {e}")
+                    summary = _run_prune_once(
+                        settings,
+                        manual=False,
+                        force_always_on=False,
+                        strip_ingest_static=True,
+                    )
+                    last_soft_mono = time.monotonic()
+                    print(
+                        f"nest auto-prune: soft Nest moved={summary.get('moved')} "
+                        f"by_reason={summary.get('by_reason') or {}}"
+                    )
+                except Exception as e:
+                    print(f"warn: nest soft prune failed: {e}")
+            continue
+
+        # Sleep until the nearer of: settings wakeup, soft Nest due, next
+        # midnight ET. Cap chunks so long waits re-evaluate settings.
+        sleep_s = float(seconds_until_next_midnight_et())
+        if interval_s > 0:
+            due_in = max(0.0, float(interval_s) - (time.monotonic() - last_soft_mono))
+            sleep_s = min(sleep_s, due_in)
+        sleep_s = max(1.0, min(sleep_s, 3600.0))
+        label = (
+            f"sleeping {int(sleep_s)}s "
+            f"(soft_interval={interval_s or 'off'}, next_midnight_et)"
+        )
+        print(f"nest auto-prune: {label}")
+        changed = _prune_schedule_wakeup.wait(sleep_s)
+        if changed:
+            continue
+
+        today = et_today_iso()
+        if last_stale_et_day != today:
+            try:
+                summary = _run_daily_stale_prune_once()
+                last_stale_et_day = today
+                print(
+                    f"nest auto-prune: daily stale ({STALE_PRUNE_TZ}) "
+                    f"moved={summary.get('moved')} "
+                    f"by_reason={summary.get('by_reason') or {}}"
+                )
+            except Exception as e:
+                print(f"warn: nest daily stale failed: {e}")
+                last_stale_et_day = today
+
+        if interval_s > 0 and (time.monotonic() - last_soft_mono) >= max(
+            1.0, float(interval_s) - 1.0
+        ):
+            try:
+                try:
+                    _run_coverage_self_heal_once(reason="nest_interval")
+                except Exception as e:
+                    print(f"warn: nest-interval coverage heal failed: {e}")
+                summary = _run_prune_once(
+                    settings,
+                    manual=False,
+                    force_always_on=False,
+                    strip_ingest_static=True,
+                )
+                last_soft_mono = time.monotonic()
+                print(
+                    f"nest auto-prune: soft Nest moved={summary.get('moved')} "
+                    f"by_reason={summary.get('by_reason') or {}}"
+                )
+            except Exception as e:
+                print(f"warn: nest soft prune failed: {e}")
+                last_soft_mono = time.monotonic()
 
 
 def _stamp_jd_incomplete_into_jobs() -> int:

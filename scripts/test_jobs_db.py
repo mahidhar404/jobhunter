@@ -2,6 +2,7 @@
 """Unit tests for scripts/jobs_db.py (temp DB; no real jobs.json writes)."""
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import sys
@@ -229,6 +230,37 @@ class JobsDbTests(unittest.TestCase):
         got = jobs_db.get_job("race-1", path=self.db_path)
         assert got is not None
         self.assertEqual(got["title"], "Concurrent")
+
+    def test_list_stamps_status_limit_skips_other_statuses(self) -> None:
+        jobs_db.init_db(self.db_path)
+        jobs_db.upsert_job(
+            {
+                "id": "open-1",
+                "status": "discovered",
+                "created_at": "2026-08-02T00:00:00+00:00",
+                "updated_at": "2026-08-02T00:00:00+00:00",
+            },
+            path=self.db_path,
+        )
+        jobs_db.upsert_job(
+            {
+                "id": "del-1",
+                "status": "deleted",
+                "created_at": "2026-08-03T00:00:00+00:00",
+                "updated_at": "2026-08-03T00:00:00+00:00",
+            },
+            path=self.db_path,
+        )
+        stamps = jobs_db.list_stamps(
+            path=self.db_path, status="discovered", limit=80
+        )
+        self.assertEqual([j["id"] for j in stamps], ["open-1"])
+        hist = jobs_db.count_by_status(path=self.db_path)
+        self.assertEqual(hist.get("discovered"), 1)
+        self.assertEqual(hist.get("deleted"), 1)
+        rev_src = inspect.getsource(jobs_db.get_revision)
+        self.assertIn("connect_readonly_hot", rev_src)
+        self.assertNotIn("busy_timeout=60000", rev_src)
 
 
 if __name__ == "__main__":

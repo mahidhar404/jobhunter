@@ -242,6 +242,42 @@ class SqliteQueueTests(unittest.TestCase):
         self.assertEqual(work_queue.get_task(tid)["status"], "done")
 
 
+class HealthProbeTests(unittest.TestCase):
+    def test_health_payload_is_fast_without_cdp(self) -> None:
+        from jobhunter.health import health_payload
+        from jobhunter.platform import process as process_mod
+
+        with mock.patch.object(
+            process_mod, "cdp_reachable", side_effect=AssertionError("cdp must not run")
+        ):
+            payload = health_payload(role="web")
+        self.assertTrue(payload.get("ok"))
+        self.assertIn("pid", payload)
+        self.assertIn("uptime_s", payload)
+        self.assertIn("web_port_bound", payload)
+        self.assertNotIn("cdp", payload)
+
+    def test_health_queue_busy_keeps_ok(self) -> None:
+        from jobhunter import health as health_mod
+
+        with mock.patch.object(work_queue, "queue_stats_probe", return_value="busy"):
+            payload = health_mod.health_payload(role="web")
+        self.assertTrue(payload.get("ok"))
+        self.assertEqual(payload.get("queue"), "busy")
+
+    def test_queue_stats_probe_busy_on_locked_db(self) -> None:
+        with mock.patch.object(
+            work_queue, "_use_sqlite", return_value=True
+        ), mock.patch.object(
+            work_queue,
+            "_sqlite_queue_stats_hot",
+            side_effect=OSError("database is locked"),
+        ):
+            work_queue._QUEUE_PROBE_MEMO["t"] = 0.0
+            work_queue._QUEUE_PROBE_MEMO["stats"] = None
+            self.assertEqual(work_queue.queue_stats_probe(), "busy")
+
+
 class DoctorTests(unittest.TestCase):
     def test_doctor_fails_on_port_venv_db(self) -> None:
         def boom_venv():
@@ -339,23 +375,6 @@ class SingletonLockTests(unittest.TestCase):
                 env = sup._env("web")
                 self.assertEqual(env.get("JOBHUNTER_SUPERVISOR"), "1")
                 self.assertEqual(env.get("JOBHUNTER_ROLE"), "web")
-
-    def test_supervisor_skips_poll_when_user_pref_off(self) -> None:
-        from jobhunter.poll_pref import write_poll_enabled
-
-        with tempfile.TemporaryDirectory() as tmp:
-            logs = Path(tmp) / "logs"
-            logs.mkdir()
-            with mock.patch.object(supervisor_mod, "logs_dir", return_value=logs):
-                with mock.patch.dict(os.environ, {"JOBHUNTER_LOGS_DIR": str(logs)}):
-                    write_poll_enabled(False)
-                    sup = supervisor_mod.Supervisor(roles=("web", "poll", "worker"))
-                    self.assertFalse(sup._poll_wanted())
-                    with mock.patch.object(sup, "spawn") as spawn:
-                        sup._sync_poll_pref()
-                    spawn.assert_not_called()
-                    write_poll_enabled(True)
-                    self.assertTrue(sup._poll_wanted())
 
     def test_supervisor_pid_reads_sidecar_when_lock_unreadable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

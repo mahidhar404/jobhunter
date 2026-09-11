@@ -1592,7 +1592,9 @@ def _handle_empty_deleted(self):
         with locked_jobs_for_write(allow_purge=True) as data:
             before = len(data.get("jobs") or [])
             data["jobs"] = [
-                j for j in (data.get("jobs") or []) if j.get("status") != "deleted"
+                j
+                for j in (data.get("jobs") or [])
+                if j.get("status") != "deleted" or is_permanent_prune_tombstone(j)
             ]
             purged = before - len(data["jobs"])
     self._send_json({"ok": True, "purged": purged, "blocked_keys": blocked_n})
@@ -1634,6 +1636,7 @@ def _handle_empty_deleted_reason(self, payload=None):
                 for j in (data.get("jobs") or [])
                 if not (
                     j.get("status") == "deleted"
+                    and not is_permanent_prune_tombstone(j)
                     and (
                         (j.get("id") in purge_ids)
                         if purge_ids
@@ -1712,9 +1715,13 @@ def _handle_start(self, job_id, payload=None):
         # Status claim closes the race vs Fast fill (dummy): both paths
         # register _running_procs only after Popen, so a double-click
         # could otherwise start tailor + dummy fill on the same job.
+        # Leftover tailoring/navigating after web SIGTERM / failed Play
+        # (no live thread or tracked proc) must be reclaimable — otherwise
+        # Generate stays on the claim and never writes a new tailor log.
         if job.get("status") in IN_PROGRESS_STATUSES:
-            self._send_json({"error": "this job is already running"}, 409)
-            return
+            if _fill_pipeline_live(job_id, job.get("session_key")):
+                self._send_json({"error": "this job is already running"}, 409)
+                return
         # UI-002: refuse second Start on same job while Ready/CAPTCHA hold
         # browser is still live.
         if (
@@ -1731,6 +1738,9 @@ def _handle_start(self, job_id, payload=None):
                 },
                 409,
             )
+            return
+        if not _claim_fill_job(job_id):
+            self._send_json({"error": "this job is already running"}, 409)
             return
         # Capture before claiming navigating/tailoring so Test Mode fill
         # can restore stuck / blocked_captcha instead of always discovered.
@@ -1788,10 +1798,9 @@ def _handle_start(self, job_id, payload=None):
         )
     clear_fill_activity(job_id)
     if not skip_partyrock:
-        # PartyRock will be used → warm the CDP browser now, concurrently,
-        # so it's ready by the time tailor_resume.py connects instead of
-        # cold-starting sequentially right before tailoring.
-        _prewarm_openclaw_browser_async()
+        # Kick Chrome immediately (fire-and-forget). Overlaps JD prep +
+        # tailor_resume spawn. url= is safe even on older ensure() signatures.
+        _prewarm_openclaw_browser_async(url=pr_url)
     if skip_partyrock:
         start_detail = (
             "Start queued (dummy fixture / PartyRock skipped)."
@@ -1823,6 +1832,7 @@ def _handle_start(self, job_id, payload=None):
             "fill_options": payload,
             "fill_run_gen": fill_run_gen,
             "resume_only": resume_only,
+            "preclaimed": True,
         },
         daemon=True,
     ).start()

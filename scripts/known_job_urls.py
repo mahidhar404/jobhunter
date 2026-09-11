@@ -56,8 +56,12 @@ def _keys_from_jobs(jobs: list) -> set[str]:
     return keys
 
 
-def _load_jobs_via_store() -> list | None:
-    """Return jobs list from SQLite/locked read when that store is active."""
+def _load_jobs_via_store(*, readonly: bool = False) -> list | None:
+    """Return jobs list from SQLite/locked read when that store is active.
+
+    ``readonly=True`` snapshots via ``jobs_db.load_all_as_dict(readonly=True)``
+    so poll feeds never take ``write_serial`` or a write-capable handle.
+    """
     try:
         from jobs_lock import locked_jobs_for_read, use_jobs_db
     except ImportError:
@@ -65,6 +69,12 @@ def _load_jobs_via_store() -> list | None:
     if not use_jobs_db():
         return None
     try:
+        if readonly:
+            import jobs_db
+
+            data = jobs_db.load_all_as_dict(readonly=True)
+            jobs = data.get("jobs") if isinstance(data, dict) else None
+            return list(jobs) if isinstance(jobs, list) else []
         with locked_jobs_for_read() as data:
             jobs = data.get("jobs") if isinstance(data, dict) else None
             return list(jobs) if isinstance(jobs, list) else []
@@ -72,18 +82,33 @@ def _load_jobs_via_store() -> list | None:
         return None
 
 
-def load_jobs_url_keys(jobs_path: Path | None = None) -> set[str]:
+def load_jobs_url_keys(
+    jobs_path: Path | None = None,
+    *,
+    readonly: bool = False,
+) -> set[str]:
     """URL/posting keys from the jobs store.
 
     When ``jobs_path`` is omitted and SQLite is the active store, reads via
     ``locked_jobs_for_read()`` so skip sets stay current without requiring
     a ``jobs.json`` export. Explicit ``jobs_path`` always reads that JSON
-    (tests / offline fixtures).
+    (tests / offline fixtures). ``readonly=True`` uses sqlite ``mode=ro``
+    and never takes ``write_serial``.
     """
     if jobs_path is None:
-        store_jobs = _load_jobs_via_store()
+        store_jobs = _load_jobs_via_store(readonly=readonly)
         if store_jobs is not None:
             return _keys_from_jobs(store_jobs)
+        if readonly:
+            try:
+                from jobs_lock import use_jobs_db
+
+                if use_jobs_db():
+                    raise RuntimeError("readonly jobs.db skip-keys unavailable")
+            except RuntimeError:
+                raise
+            except Exception:
+                raise RuntimeError("readonly jobs.db skip-keys unavailable")
     path = jobs_path or JOBS_FILE
     keys: set[str] = set()
     if not path.exists():
@@ -121,8 +146,9 @@ def load_known_url_keys(
     jobs_path: Path | None = None,
     extra_listing_paths: list[Path] | None = None,
     include_blocked: bool = True,
+    readonly: bool = False,
 ) -> set[str]:
-    keys = load_jobs_url_keys(jobs_path)
+    keys = load_jobs_url_keys(jobs_path, readonly=readonly)
     if include_blocked:
         keys |= load_blocked_url_set()
     if extra_listing_paths:

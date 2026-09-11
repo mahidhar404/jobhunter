@@ -37,6 +37,10 @@ if [[ -f "$ROOT/logs/dashboard.env" ]]; then
   source "$ROOT/logs/dashboard.env"
   set +a
 fi
+# Discover / dashboard.env may set LISTING_CONDITIONAL=0. Poll child must 304.
+export JOBHUNTER_LISTING_CONDITIONAL=1
+export JOBHUNTER_FINGERPRINT_GATE=0
+export PYTHONUTF8=1
 
 PY="${JOBHUNTER_WSL_PY:-/home/yoges/venvs/job-hunter/bin/python3}"
 if [[ ! -x "$PY" ]]; then

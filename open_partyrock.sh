@@ -12,14 +12,14 @@
 #   Prefer Windows for real PartyRock login.
 #
 # URL comes from partyrock.json via scripts/partyrock_config.py:
-#   Test Mode (default): Ultron-Resume-v3-Testing
-#   Real Mode:           Ultron-Resume-v3
+#   Real / Test Mode OFF (default): Ultron-Resume-v3
+#   Test Mode ON / TEST_MODE=1:     Ultron-Resume-v3-Testing
 #
 # Usage:
-#   ./open_partyrock.sh                        # Testing app (safe default)
+#   ./open_partyrock.sh                        # Real app (production default)
 #   ./open_partyrock.sh --test                 # Testing app
 #   ./open_partyrock.sh --real                 # Real app
-#   PARTYROCK_TEST_MODE=0 ./open_partyrock.sh  # Real app via env (not TEST_MODE)
+#   TEST_MODE=1 ./open_partyrock.sh            # Testing app via env
 # Windows PowerShell helper:
 #   powershell -ExecutionPolicy Bypass -File scripts/open_partyrock_windows.ps1
 set -euo pipefail
@@ -42,7 +42,7 @@ case "${1:-}" in
 esac
 
 # bash 3.2 (macOS default) errors on "${ARGS[@]}" with set -u when empty;
-# ${ARGS[@]+...} guard keeps no-args (test mode) working.
+# ${ARGS[@]+...} guard keeps no-args (production real) working.
 URL="$("$PY" "$ROOT/scripts/partyrock_config.py" ${ARGS[@]+"${ARGS[@]}"})"
 
 is_wsl() {
