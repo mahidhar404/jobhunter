@@ -1,0 +1,12 @@
+{
+  "id": "must_prune_canada_country_ca_tail",
+  "title": "Researcher - Computer Vision",
+  "company": "Fixture Canada Co",
+  "location": "Markham, Ontario, Canada, CA",
+  "description": "ATS dump with spelled-out Canada plus ISO-2 CA tail. Must hard-prune as non-US; not the ambiguous Markham, CA case.",
+  "expect": {
+    "keep": false,
+    "reason": "non_us_location",
+    "tags": { "clearance": false, "us_person": false }
+  }
+}

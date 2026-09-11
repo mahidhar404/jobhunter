@@ -569,6 +569,60 @@ class MergeYieldOutcomeTests(unittest.TestCase):
             self.assertEqual(result["relevant_new"], 0)
             self.assertEqual(state["sources"]["builtin"]["outcome"], "unchanged")
 
+    def test_builtin_empty_listing_is_failed_not_unchanged(self):
+        with tempfile.TemporaryDirectory() as td:
+            listing = Path(td) / "builtin.json"
+            listing.write_text("[]", encoding="utf-8")
+            state = cp.default_state()
+            now = datetime(2026, 9, 10, 18, 0, tzinfo=timezone.utc)
+            proc = __import__("subprocess").CompletedProcess(
+                ["fake"], 0, stdout="", stderr="",
+            )
+            with mock.patch.object(cp, "listing_path_for", return_value=listing), \
+                 mock.patch.object(cp, "build_scrape_cmd", return_value=["fake"]), \
+                 mock.patch.object(cp, "merge_listing") as merge:
+                result = cp.run_one_source(
+                    "builtin",
+                    state,
+                    merge=True,
+                    now=now,
+                    run_cmd=lambda _cmd: proc,
+                )
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["outcome"], "failed")
+            self.assertEqual(state["sources"]["builtin"]["outcome"], "failed")
+            merge.assert_not_called()
+
+    def test_builtin_scrape_exit_2_is_failed(self):
+        with tempfile.TemporaryDirectory() as td:
+            listing = Path(td) / "builtin.json"
+            listing.write_text("[]", encoding="utf-8")
+            state = cp.default_state()
+            now = datetime(2026, 9, 10, 18, 0, tzinfo=timezone.utc)
+            proc = __import__("subprocess").CompletedProcess(
+                ["fake"], 2, stdout="", stderr="failed: 0 search URLs collected",
+            )
+            with mock.patch.object(cp, "listing_path_for", return_value=listing), \
+                 mock.patch.object(cp, "build_scrape_cmd", return_value=["fake"]), \
+                 mock.patch.object(cp, "merge_listing") as merge:
+                result = cp.run_one_source(
+                    "builtin",
+                    state,
+                    merge=True,
+                    now=now,
+                    run_cmd=lambda _cmd: proc,
+                )
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["outcome"], "failed")
+            self.assertEqual(result["exit_code"], 2)
+            merge.assert_not_called()
+
+    def test_poll_scrape_env_builtin_disables_scrapling(self):
+        env = cp.poll_scrape_env("builtin", {"PATH": "/x", "PYTHONUTF8": "1"})
+        self.assertEqual(env["JOBHUNTER_SCRAPLING"], "0")
+        rss = cp.poll_scrape_env("himalayas", {"PATH": "/x"})
+        self.assertNotEqual(rss.get("JOBHUNTER_SCRAPLING"), "0")
+
     def test_unchanged_listing_hash_skips_merge(self):
         with tempfile.TemporaryDirectory() as td:
             listing = Path(td) / "rss.json"

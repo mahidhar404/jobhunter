@@ -1,5 +1,7 @@
 # AGENTS.md - Your Workspace
 
+**Start here: [`PROJECT_STATE.md`](PROJECT_STATE.md)** — canonical onboarding + live state hub (prod map, agent roles, poll soak, PartyRock, deploy/SSH, doc index).
+
 This folder is home. Treat it that way.
 
 ## Who you are

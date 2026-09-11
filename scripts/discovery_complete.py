@@ -44,6 +44,41 @@ DISCOVERY_LIVE_STATUSES = frozenset({"running", "completing"})
 
 CHECKPOINT_VERSION = 2
 
+# Always-on permanent prune **policy**. Soft-delete keeps the jobs.db row
+# (status=deleted + URLs + posting_key + company + title) and also writes
+# blocked_urls so the same listing cannot remint as Open. A later pull
+# with a new URL / LinkedIn id still matches the tombstone by posting_key
+# or company-org + exact title.
+#
+# Trigger timing (not thresholds) — when these run:
+# - management_track / non_us_location → ingest write (title/location known)
+# - excessive_yoe → ingest when stamps/JD present; else on-JD update
+# - stale_listing → ingest when date_posted already old; else daily midnight ET
+# Manual Prune still runs the full locked always-on set.
+ALWAYS_ON_PRUNE_REASONS: tuple[str, ...] = (
+    "management_track",
+    "non_us_location",
+    "stale_listing",
+    "excessive_yoe",
+)
+
+# Title/location known at ingest — do NOT hourly re-scan Open for these.
+INGEST_TITLE_LOCATION_PRUNE_REASONS: tuple[str, ...] = (
+    "management_track",
+    "non_us_location",
+)
+
+# Run when JD text / key stamps newly appear or materially update.
+JD_DEPENDENT_PRUNE_REASONS: tuple[str, ...] = (
+    "excessive_yoe",
+    "clearance_or_intel",
+    "citizenship_or_greencard",
+    "not_relevant",
+)
+
+STALE_PRUNE_REASON = "stale_listing"
+STALE_PRUNE_TZ = "America/New_York"
+
 # Rule-based prune only — no HTTP closed-posting liveness on auto paths.
 # unresolved_apply_url is intentionally omitted: leave Open for manual Resolve ATS.
 AUTO_PRUNE_REASONS: tuple[str, ...] = (
@@ -55,6 +90,63 @@ AUTO_PRUNE_REASONS: tuple[str, ...] = (
     "citizenship_or_greencard",
     "stale_listing",
 )
+
+# Post-ingest event prune (completion / streaming / on-JD): JD-dependent +
+# soft AUTO reasons, without redundant title/location or daily-stale rescans.
+POST_INGEST_EVENT_PRUNE_REASONS: tuple[str, ...] = tuple(
+    r
+    for r in AUTO_PRUNE_REASONS
+    if r not in INGEST_TITLE_LOCATION_PRUNE_REASONS and r != STALE_PRUNE_REASON
+)
+
+
+def with_always_on_prune_reasons(reasons=None) -> set[str]:
+    """Union ``ALWAYS_ON_PRUNE_REASONS`` onto a caller reason set."""
+    return set(reasons or ()) | set(ALWAYS_ON_PRUNE_REASONS)
+
+
+def soft_nest_prune_reasons(reasons=None) -> set[str]:
+    """Nest schedule reasons without redundant title/location/stale/YOE rescans.
+
+    Soft Nest may still run closed_posting HTTP, not_relevant, clearance, etc.
+    Title/location always-on apply at ingest; stale is the daily ET sweep;
+    excessive_yoe runs on-JD / ingest when stamps are present.
+    """
+    out = {str(r).strip() for r in (reasons or ()) if str(r).strip()}
+    out -= set(INGEST_TITLE_LOCATION_PRUNE_REASONS)
+    out.discard(STALE_PRUNE_REASON)
+    out.discard("excessive_yoe")
+    return out
+
+
+def et_today_iso(*, now=None) -> str:
+    """Calendar date in ``STALE_PRUNE_TZ`` (America/New_York)."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(STALE_PRUNE_TZ)
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(tz).date().isoformat()
+
+
+def seconds_until_next_midnight_et(*, now=None) -> float:
+    """Seconds until next local midnight in ``STALE_PRUNE_TZ`` (≥ 1s)."""
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(STALE_PRUNE_TZ)
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    local = now.astimezone(tz)
+    nxt = (local + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    return max(1.0, (nxt - local).total_seconds())
 
 # JobSpy listing-path ids (Indeed/LinkedIn are the only ones Discover scrapes;
 # glassdoor/etc. kept for orphan path inference from older listing files).

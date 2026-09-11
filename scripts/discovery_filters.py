@@ -11,10 +11,12 @@ Policy:
     option). Dotted "U.S." / "U.S.A." count as US signals. ATS strings that
     end in an ISO-3166 alpha-2 country ("Bengaluru, KA, in") resolve on that
     tail first, since half those codes are also US state abbreviations.
-  - Title: keep junior/mid/senior/associate/entry IC roles; drop
-    leadership / above-senior ladder titles (staff, principal, lead,
-    architect, …). Plain "Senior …" titles are allowed, but
-    "Senior Architect" (and any other * Architect) is dropped.
+  - Title (management_track): people-managers / execs AND above-senior
+    IC ladder. Drop manager/director/head of/VP/chief/C-level/founder/
+    supervisor, plus staff / principal / lead / architect / MTS /
+    fellow / distinguished (word-boundary). Keep plain "Senior …"
+    (and II/III). "Member of Technical Staff" / MTS prune. "Office of
+    the CTO" is not a C-level role. Do not match "staffing".
   - Clearance / intel: drop when title, company, location, description, or
     URL clearly requires or emphasizes security clearance (TS/SCI,
     polygraph, Secret/Q/L clearance, “clearance required”, eligibility to
@@ -23,10 +25,11 @@ Policy:
     …). Preferred-only Secret with no obtain language stays. Do NOT drop
     civilian product “Security Engineer” roles at normal tech companies
     that lack clearance-requirement language.
-  - YOE: drop when display minimum YOE is **> 5** (hard floor, preferred
+  - YOE: drop when display minimum YOE is **>= 6** (hard floor, preferred
     that raises the stamp, or fallback ``~N+``). Keep ≤5, ranges with
-    lower bound ≤5, no number, undetermined. Soft ``~N`` in the JD text
-    still does not stamp.
+    lower bound ≤5, no number, undetermined, and **months** durations
+    ("6 months of experience"). Soft ``~N`` in the JD text still does
+    not stamp.
   - Citizenship / green card / U.S. Person: drop on explicit citizen-only
     or green-card / permanent-resident **required**, recruiter slang
     (USC/GC, “Visa: USC and GC only”), **U.S. Person required**, ITAR, or
@@ -53,16 +56,30 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
+from datetime import date, datetime, timezone
 
-# Word-boundary patterns so "staff" does not match "staffing", "lead" does
-# not match "leadership", and short tokens like "vp"/"cto" stay precise.
-# Mirror the same semantic set in dashboard/static/app.js.
+# People-manager / exec titles plus above-senior IC ladder (staff /
+# principal / lead / architect / mts / fellow / distinguished). Word
+# boundaries so "staff" does not match "staffing", "lead" does not match
+# "leadership", and "vp"/"cto" stay precise. "Office of the CTO" is
+# stripped before matching (see is_excluded_title). Mirror the same
+# semantic set in dashboard/static/app.js.
+# Precision lookarounds:
+#   - principal ≠ "principal component" (PCA math, not IC ladder)
+#   - lead ≠ "lead gen(eration)" (marketing, not people-lead / Tech Lead)
 SENIORITY_EXCLUDE_RE = re.compile(
     r"\b("
-    r"principal|(?<!technical\s)staff|lead|manager|mgr|director|vp|svp|evp|"
-    r"vice[\s-]+president|head\s+of|chief|founder|partner|fellow|"
-    r"distinguished|supervisor|architect|cto|ceo|cpo|cfo|coo|cio"
+    r"principal(?!\s+component)|staff|"
+    r"lead(?![\s\-]*gen(?:eration|erating)?\b)|"
+    r"mts|fellow|distinguished|"
+    r"manager|mgr|director|vp|svp|evp|"
+    r"vice[\s-]+president|head\s+of|chief|founder|"
+    r"supervisor|architect|cto|ceo|cpo|cfo|coo|cio"
     r")\b",
+    re.I,
+)
+_OFFICE_OF_CXO_RE = re.compile(
+    r"office\s+of\s+the\s+(?:cto|ceo|cpo|cfo|coo|cio)\b",
     re.I,
 )
 
@@ -71,6 +88,9 @@ SENIORITY_EXCLUDE_HINTS = [
     "principal",
     "staff",
     "lead",
+    "mts",
+    "fellow",
+    "distinguished",
     "manager",
     "mgr",
     "director",
@@ -81,9 +101,6 @@ SENIORITY_EXCLUDE_HINTS = [
     "head of",
     "chief",
     "founder",
-    "partner",
-    "fellow",
-    "distinguished",
     "supervisor",
     "architect",
     "cto",
@@ -93,6 +110,11 @@ SENIORITY_EXCLUDE_HINTS = [
     "coo",
     "cio",
 ]
+
+# Exact date_posted this many local calendar days old (or older) is
+# stale_listing (always-on permanent). Inclusive: posted today-10 prunes.
+# date_posted_fallback / ~ never prunes. Keep in sync with server.py / app.js.
+STALE_LISTING_MAX_AGE_DAYS = 10
 
 # Clear non-US geography. Ambiguous bare US-namesake towns that are rare in
 # tech postings (London, Paris, Melbourne, Berlin) are treated as non-US —
@@ -142,6 +164,10 @@ NON_US_LOCATION_RE = re.compile(
     r"tokyo|osaka|shanghai|beijing|shenzhen|manila|jakarta|"
     r"toronto|vancouver|montreal|ottawa|calgary|edmonton|"
     r"kitchener|kitchener-waterloo|mississauga|winnipeg|halifax|"
+    # Uniquely Canadian metros (low US-name collision). Skip ambiguous
+    # Richmond / Burlington / Surrey-alone edge cases that need a province.
+    r"markham|burnaby|brampton|vaughan|scarborough|etobicoke|kanata|"
+    r"oakville|gatineau|laval|richmond\s+hill|"
     r"london|paris|munich|berlin|amsterdam|dublin|zurich|geneva|"
     r"stockholm|copenhagen|oslo|helsinki|lisbon|madrid|barcelona|"
     r"rotterdam|eindhoven|utrecht|den\s+haag|the\s+hague|groningen|"
@@ -223,6 +249,17 @@ US_TERRITORY_ISO2_CODES = ("PR", "VI", "GU", "AS", "MP")
 # Bare city names that are also non-US hubs still drop without this.
 US_STATE_ABBREV_RE = re.compile(
     r",\s*(?:" + "|".join(US_STATE_ABBREV_CODES) + r")\b",
+    re.I,
+)
+
+# Canadian province / territory abbreviations. None collide with US state
+# codes, so ", ON" / ", BC" after a city is a high-confidence non-US signal
+# (Hamilton, ON vs Hamilton, OH; Waterloo, ON vs Waterloo, IA).
+CA_PROVINCE_ABBREV_CODES = (
+    "ON", "BC", "AB", "QC", "MB", "SK", "NS", "NB", "NL", "PE", "NT", "YT", "NU",
+)
+CA_PROVINCE_ABBREV_RE = re.compile(
+    r",\s*(?:" + "|".join(CA_PROVINCE_ABBREV_CODES) + r")\b",
     re.I,
 )
 
@@ -646,11 +683,14 @@ CLEARANCE_EXCLUDE_HINTS = [
 ]
 
 # ---------------------------------------------------------------------------
-# Years of experience (YOE) — drop only when min required > 6
+# Years of experience (YOE) — drop when display min is >= 6 (5 stays).
 # ---------------------------------------------------------------------------
 
-# Max acceptable minimum YOE (inclusive). Anything with min > this drops.
-MAX_ACCEPTABLE_MIN_YOE = 5
+# Prune when display minimum YOE is >= this. 6 YOE prunes; 5 does not.
+EXCESSIVE_YOE_MIN = 6
+# Inclusive keep ceiling (ymin > this == ymin >= EXCESSIVE_YOE_MIN). Kept as
+# the historical name for jobs_export / JS sync comments.
+MAX_ACCEPTABLE_MIN_YOE = EXCESSIVE_YOE_MIN - 1
 
 # Optional adjective(s) between "years of" and "experience"
 # (e.g. "4+ years of professional experience").
@@ -697,6 +737,8 @@ _YOE_LABEL_RE = re.compile(
     r"(\d{1,2})\s*\+?",
     re.I,
 )
+# After a captured number, skip when the unit is months (not years).
+_YOE_AFTER_NUMBER_MONTHS_RE = re.compile(r"\s*\+?\s*months?\b", re.I)
 
 # Company-history / tenure blurbs — not candidate requirements.
 # e.g. "holding company with more than 20 years of experience"
@@ -1153,11 +1195,53 @@ def _work_mode_hit(rx: re.Pattern, blob: str, kind: str, *, strict: bool) -> boo
 
 
 def is_excluded_title(title: str | None) -> bool:
-    """True if the title indicates leadership / above-senior IC ladder."""
+    """True if the title is management_track (people-manager or IC ladder).
+
+    Staff / Principal / Lead / Architect / MTS / Fellow / Distinguished
+    prune. ``Office of the CTO`` is not treated as a C-level role.
+    """
     t = str(title or "")
     if not t.strip():
         return False
-    return bool(SENIORITY_EXCLUDE_RE.search(t))
+    cleaned = _OFFICE_OF_CXO_RE.sub(" ", t)
+    return bool(SENIORITY_EXCLUDE_RE.search(cleaned))
+
+
+def is_stale_posted_date(
+    date_posted,
+    *,
+    now: datetime | None = None,
+    max_age_days: int = STALE_LISTING_MAX_AGE_DAYS,
+) -> bool:
+    """True when an exact ``date_posted`` is ``max_age_days`` calendar days old or older.
+
+    Uses local calendar days (same as dashboard ``postedAgeDays``), inclusive
+    so a date-only stamp from today-10 prunes all day. Fallback / ``~``
+    stamps are never passed here. Unparseable values stay.
+    """
+    if date_posted is None:
+        return False
+    s = str(date_posted).strip()
+    if not s:
+        return False
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+            posted_day = date(int(s[0:4]), int(s[5:7]), int(s[8:10]))
+        else:
+            posted_dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if posted_dt.tzinfo is None:
+                posted_dt = posted_dt.replace(tzinfo=timezone.utc)
+            posted_day = posted_dt.astimezone().date()
+    except ValueError:
+        return False
+    if now is None:
+        ref_day = datetime.now().astimezone().date()
+    else:
+        now_dt = now
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+        ref_day = now_dt.astimezone().date()
+    return (ref_day - posted_day).days >= max_age_days
 
 
 def is_clearly_non_us_location(location: str | None) -> bool:
@@ -1192,12 +1276,27 @@ def is_clearly_non_us_location(location: str | None) -> bool:
                 tail.islower()
                 and (len(head_parts) >= 2 or NON_US_LOCATION_RE.search(head))
             )
+            # ATS dumps often append uppercase ISO-2 "CA" after spelling out
+            # the country ("Markham, Ontario, Canada, CA"). That is Canada,
+            # not California — and not ambiguous "Markham, CA" / "Ontario, CA".
+            if (
+                not decisive
+                and code == "ca"
+                and re.search(r"\bcanada\b", head, re.I)
+            ):
+                decisive = True
             if decisive and not US_LOCATION_STRONG_RE.search(head):
                 return True
     if is_india_location(loc) and not US_LOCATION_STRONG_RE.search(loc):
         return True
     if US_LOCATION_RE.search(loc):
         return False
+    # Canadian province abbrevs (", ON", ", BC") — only after US state
+    # abbrevs failed, so Hamilton OH / Waterloo IA stay US.
+    if CA_PROVINCE_ABBREV_RE.search(loc) and not US_LOCATION_STRONG_RE.search(
+        loc
+    ):
+        return True
     return bool(NON_US_LOCATION_RE.search(loc))
 
 
@@ -1238,6 +1337,14 @@ def requires_security_clearance(
     cleaned = CLEARANCE_EXPLICITLY_NOT_REQUIRED_RE.sub(" ", blob)
     cleaned = CLEARANCE_PREFERRED_ONLY_RE.sub(" ", cleaned)
     return bool(CLEARANCE_REQUIREMENT_RE.search(cleaned))
+
+
+def _yoe_match_unit_is_months(blob: str, match: re.Match) -> bool:
+    """True when the captured number is a months duration, not years."""
+    idx = match.lastindex
+    if not idx:
+        return False
+    return bool(_YOE_AFTER_NUMBER_MONTHS_RE.match(blob[match.end(idx) :]))
 
 
 def _yoe_match_is_company_tenure(
@@ -1285,7 +1392,9 @@ def _collect_strict_yoe_pools(blob: str) -> tuple[list[int], list[int]]:
     preferred: list[int] = []
     range_spans: list[tuple[int, int]] = []
 
-    def _take(n: int, start: int, end: int) -> None:
+    def _take(n: int, start: int, end: int, match: re.Match | None = None) -> None:
+        if match is not None and _yoe_match_unit_is_months(blob, match):
+            return
         if _yoe_match_is_company_tenure(blob, start, end):
             return
         if _yoe_match_is_approx(blob, start, end):
@@ -1296,8 +1405,11 @@ def _collect_strict_yoe_pools(blob: str) -> tuple[list[int], list[int]]:
             hard.append(n)
 
     for m in _YOE_RANGE_RE.finditer(blob):
+        if _yoe_match_unit_is_months(blob, m):
+            range_spans.append(m.span())
+            continue
         lo, hi = int(m.group(1)), int(m.group(2))
-        _take(min(lo, hi), m.start(), m.end())
+        _take(min(lo, hi), m.start(), m.end(), m)
         # Always record span so plain matches don't re-hit the upper bound,
         # even when the range itself was soft/preferred.
         range_spans.append(m.span())
@@ -1312,7 +1424,7 @@ def _collect_strict_yoe_pools(blob: str) -> tuple[list[int], list[int]]:
             start, end = m.span()
             if any(rs <= start < re_ for rs, re_ in range_spans):
                 continue
-            _take(int(m.group(1)), start, end)
+            _take(int(m.group(1)), start, end, m)
     return hard, preferred
 
 
@@ -1376,6 +1488,9 @@ def extract_min_required_yoe_fallback(
     mins: list[int] = []
     range_spans: list[tuple[int, int]] = []
     for m in _YOE_FALLBACK_RANGE_RE.finditer(blob):
+        if _yoe_match_unit_is_months(blob, m):
+            range_spans.append(m.span())
+            continue
         if _yoe_match_is_soft(blob, m.start(), m.end()):
             continue
         lo, hi = int(m.group(1)), int(m.group(2))
@@ -1398,6 +1513,8 @@ def extract_min_required_yoe_fallback(
             start = m.start()
             if any(rs <= start < re_ for rs, re_ in range_spans):
                 continue
+            if _yoe_match_unit_is_months(blob, m):
+                continue
             if _yoe_match_is_soft(blob, start, m.end()):
                 continue
             mins.append(int(m.group(1)))
@@ -1406,25 +1523,52 @@ def extract_min_required_yoe_fallback(
     return _sane_yoe_max(mins)
 
 
+def yoe_is_excessive(ymin: int | None) -> bool:
+    """True when a display YOE floor is >= EXCESSIVE_YOE_MIN (6+)."""
+    return ymin is not None and ymin >= EXCESSIVE_YOE_MIN
+
+
+def coerce_yoe_stamp(raw) -> int | None:
+    """Parse a jobs.json min_yoe / min_yoe_fallback stamp to an int, or None."""
+    if raw is None or raw == "":
+        return None
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return n if 0 < n <= 40 else None
+
+
+def job_stamp_requires_excessive_yoe(job: dict | None) -> bool:
+    """True when list stamps already say 6+ YOE (strict or fallback ``~``)."""
+    if not job:
+        return False
+    for key in ("min_yoe", "min_yoe_fallback"):
+        if yoe_is_excessive(coerce_yoe_stamp(job.get(key))):
+            return True
+    return False
+
+
 def requires_excessive_experience(
     *,
     title: str | None = None,
     description: str | None = None,
     text: str | None = None,
 ) -> bool:
-    """True when display minimum YOE is > MAX_ACCEPTABLE_MIN_YOE.
+    """True when display minimum YOE is >= EXCESSIVE_YOE_MIN (6+).
 
     Uses the same floor as list chips: stamped hard(+preferred raise) via
     ``extract_min_required_yoe``, else fallback ``~N+``. Preferred-only text
     (no hard floor) still returns None from extract and does not prune.
-    Soft ``~`` in the JD text still does not stamp or prune.
+    Soft ``~`` in the JD text still does not stamp or prune. Months
+    durations ("6 months") are not years and do not prune.
     """
     ymin = extract_min_required_yoe(text, title=title, description=description)
     if ymin is None:
         ymin = extract_min_required_yoe_fallback(
             text, title=title, description=description
         )
-    return ymin is not None and ymin > MAX_ACCEPTABLE_MIN_YOE
+    return yoe_is_excessive(ymin)
 
 
 def requires_us_person(
@@ -1509,6 +1653,150 @@ def stamp_clearance_us_person_tags(
         "visa_sponsorship": detect_visa_sponsorship(
             title=title, description=description
         ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Extra precision tags (chips / training features — NOT prune reasons)
+#
+# High-precision only. Ambiguous → False. Validated via
+# scripts/validate_tagging_precision.py against jobs.db before any bulk stamp.
+# ---------------------------------------------------------------------------
+
+_PHD_REQUIRED_RE = re.compile(
+    r"("
+    r"\bph\.?\s*d\.?\s+(?:required|preferred|must|needed)\b|"
+    r"\b(?:requires?|required|must\s+have|must\s+hold|need(?:s|ed)?)\b"
+    r".{0,40}\bph\.?\s*d\.?\b|"
+    r"\bph\.?\s*d\.?\b.{0,24}\b(?:required|mandatory|needed)\b|"
+    r"\bdoctorate\s+(?:required|preferred|needed)\b|"
+    r"\b(?:requires?|required|must\s+have)\b.{0,40}\bdoctorate\b"
+    r")",
+    re.I,
+)
+# Preferred-only PhD is a weaker chip (separate key) — not phd_required.
+_PHD_PREFERRED_ONLY_RE = re.compile(
+    r"("
+    r"\bph\.?\s*d\.?\s+(?:is\s+)?preferred\b|"
+    r"\bpreferred[\s:]+(?:a\s+)?ph\.?\s*d\.?\b|"
+    r"\bdoctorate\s+(?:is\s+)?preferred\b"
+    r")",
+    re.I,
+)
+
+# Negations stripped before matching hard relocation / travel requirements.
+_RELOCATION_NEGATED_RE = re.compile(
+    r"("
+    r"\b(?:does\s+not|do\s+not|no|not)\s+require\s+relocation\b|"
+    r"\bno\s+relocation\s+(?:required|necessary|needed)\b|"
+    r"\brelocation\s+(?:is\s+)?not\s+(?:required|necessary|needed)\b|"
+    r"\bdoes\s+not\s+require\s+relocation\b"
+    r")",
+    re.I,
+)
+_RELOCATION_REQUIRED_RE = re.compile(
+    r"("
+    r"\brelocation\s+(?:is\s+)?(?:required|mandatory|necessary)\b|"
+    r"\bmust\s+relocate\b|"
+    r"\b(?:willing(?:ness)?\s+to\s+)?relocate\s+(?:is\s+)?required\b|"
+    r"\brequires?\s+relocation\b|"
+    r"\brelocation\s+to\s+.{0,40}\s+(?:is\s+)?required\b"
+    r")",
+    re.I,
+)
+
+_INTERNSHIP_TITLE_RE = re.compile(
+    r"("
+    r"\bintern(?:ship)?\b|"
+    r"\bco[\s\-]?op\b|"
+    r"\bco[\s\-]?op\s+(?:student|engineer|analyst)\b"
+    r")",
+    re.I,
+)
+
+_NEW_GRAD_TITLE_RE = re.compile(
+    r"("
+    r"\bnew\s+grad(?:uate)?\b|"
+    r"\buniversity\s+grad(?:uate)?\b|"
+    r"\bentry[\s\-]?level\b|"
+    r"\bearly\s+career\b|"
+    r"\bjunior\b|"
+    r"\bassociate\s+(?:data\s+scientist|ml\s+engineer|machine\s+learning|"
+    r"software\s+engineer|data\s+engineer)\b"
+    r")",
+    re.I,
+)
+
+_SENIOR_IC_TITLE_RE = re.compile(
+    r"("
+    r"\bsenior\b|"
+    r"\bsr\.?\b|"
+    r"\bii\b|"
+    r"\biii\b"
+    r")",
+    re.I,
+)
+
+_TRAVEL_NEGATED_RE = re.compile(
+    r"("
+    r"\bno\s+travel\s+(?:required|necessary|needed|expected)\b|"
+    r"\btravel\s+(?:is\s+)?not\s+(?:required|necessary|needed|expected)\b|"
+    r"\b(?:does\s+not|do\s+not)\s+require\s+travel\b|"
+    r"\bminimal\s+travel\b|"
+    r"\blittle\s+to\s+no\s+travel\b"
+    r")",
+    re.I,
+)
+_TRAVEL_REQUIRED_RE = re.compile(
+    r"("
+    r"\btravel\s+(?:is\s+)?(?:required|mandatory|necessary)\b|"
+    r"\bmust\s+be\s+able\s+to\s+travel\b|"
+    r"\bup\s+to\s+\d{1,2}\s*%\s+travel\b|"
+    r"\b\d{1,2}\s*%\s+travel\s+(?:required|expected)\b"
+    r")",
+    re.I,
+)
+
+
+def detect_extra_precision_tags(
+    *,
+    title: str | None = None,
+    description: str | None = None,
+    location: str | None = None,
+    company: str | None = None,
+) -> dict:
+    """High-precision chip/training tags — never used as prune reasons.
+
+    Ambiguous → False. Preferred-only PhD is ``phd_preferred`` not required.
+    ``senior_ic_title`` is True only when Senior/Sr/II/III and NOT
+    management_track. Negated relocation/travel phrases are stripped first.
+    """
+    t = str(title or "")
+    jd = str(description or "")
+    blob = f"{t} {jd}".strip()
+    phd_req = False
+    phd_pref = False
+    reloc = False
+    travel = False
+    if blob:
+        cleaned_phd = _PHD_PREFERRED_ONLY_RE.sub(" ", blob)
+        phd_req = bool(_PHD_REQUIRED_RE.search(cleaned_phd))
+        phd_pref = bool(_PHD_PREFERRED_ONLY_RE.search(blob)) and not phd_req
+        cleaned_reloc = _RELOCATION_NEGATED_RE.sub(" ", blob)
+        reloc = bool(_RELOCATION_REQUIRED_RE.search(cleaned_reloc))
+        cleaned_travel = _TRAVEL_NEGATED_RE.sub(" ", blob)
+        travel = bool(_TRAVEL_REQUIRED_RE.search(cleaned_travel))
+    mgmt = is_excluded_title(t)
+    senior = bool(_SENIOR_IC_TITLE_RE.search(t)) and not mgmt
+    return {
+        "phd_required": phd_req,
+        "phd_preferred": phd_pref,
+        "relocation_required": reloc,
+        "travel_required": travel,
+        "internship_title": bool(t and _INTERNSHIP_TITLE_RE.search(t)),
+        "new_grad_or_entry": bool(t and _NEW_GRAD_TITLE_RE.search(t)),
+        "senior_ic_title": senior,
+        "management_track_title": mgmt,
     }
 
 
@@ -2059,15 +2347,27 @@ STAFFING_COMPANY_PHRASES = (
     "staffing services",
     "robert half",
     "insight global",
+    "experis",
 )
 STAFFING_COMPANY_TOKENS = (
     "staffing",
-    "recruiters",
-    "recruiter",
+    # Bare "recruiter(s)" removed — product/tool names ("Acme Recruiter Tools")
+    # and fluff ("Our Recruiters Are Great") were false positives. Agency-shaped
+    # names still match via STAFFING_RECRUITER_AGENCY_RE below.
     "randstad",
     "adecco",
     "manpower",
     "kforce",
+)
+# Agency-shaped "… Recruiters" / "Recruiter Inc" — not every use of recruiter.
+STAFFING_RECRUITER_AGENCY_RE = re.compile(
+    r"("
+    r"\brecruiters?\s+(?:inc\.?|llc|ltd\.?|group|agency|services|partners|"
+    r"solutions|firm)\b|"
+    r"\b(?:the\s+)?recruiters?\s*$|"
+    r",\s*recruiters?\b"
+    r")",
+    re.I,
 )
 # Strong client-placement language; avoid bare "on behalf of" (job boards use it).
 STAFFING_JD_RE = re.compile(
@@ -2105,6 +2405,8 @@ def looks_like_staffing(
         for hint in STAFFING_COMPANY_TOKENS:
             if re.search(rf"\b{re.escape(hint)}", blob):
                 return True
+        if STAFFING_RECRUITER_AGENCY_RE.search(blob):
+            return True
     jd = " ".join(str(part or "") for part in (description, title) if part)
     if not jd.strip():
         return False
@@ -2135,8 +2437,22 @@ _OTHER_EXCLUDED_JOB_TYPES = frozenset({
 })
 _EXCLUDED_JOB_TYPES = _C2C_JOB_TYPES | _OTHER_EXCLUDED_JOB_TYPES
 
-_C2C_TEXT_RE = re.compile(
-    r"\b(c2c|corp[\s-]?to[\s-]?corp|corp2corp|corpcorp)\b",
+# Corp-to-corp spellings are high-confidence employment slang.
+_C2C_CORP_RE = re.compile(
+    r"\b(corp[\s-]?to[\s-]?corp|corp2corp|corpcorp)\b",
+    re.I,
+)
+# Bare "C2C" is noisier (marketplace / messaging / microservices).
+_C2C_BARE_RE = re.compile(r"\bc2c\b", re.I)
+_C2C_NOISE_RE = re.compile(
+    r"("
+    r"customer[\s\-]?to[\s\-]?customer|"
+    r"consumer[\s\-]?to[\s\-]?consumer|"
+    r"c2c\s+messaging|"
+    r"peer[\s\-]?to[\s\-]?peer|"
+    r"business[\s\-]?to[\s\-]?consumer|"
+    r"microservices?"
+    r")",
     re.I,
 )
 
@@ -2158,7 +2474,14 @@ def looks_like_c2c(
     blob = " ".join(str(part or "") for part in (title, description) if part)
     if not blob.strip():
         return False
-    return bool(_C2C_TEXT_RE.search(blob))
+    if _C2C_CORP_RE.search(blob):
+        return True
+    if not _C2C_BARE_RE.search(blob):
+        return False
+    # Bare C2C with product/marketplace noise → leave untagged (precision).
+    if _C2C_NOISE_RE.search(blob):
+        return False
+    return True
 
 
 def is_excluded_job_type(job_type: str | None) -> bool:
@@ -2206,6 +2529,7 @@ def auto_delete_reason(
     url: str | None = None,
     job_type: str | None = None,
     regions=None,
+    date_posted=None,
 ) -> str | None:
     """Return prune reason code, or None if the listing should stay active.
 
@@ -2213,6 +2537,10 @@ def auto_delete_reason(
     listing outside every enabled region is dropped with reason
     ``"non_us_location"`` (kept as the stable code for "outside enabled
     regions" so existing prune tooling/labels don't need a schema change).
+
+    ``management_track``, ``non_us_location``, ``stale_listing``, and
+    ``excessive_yoe`` are always-on permanent prune reasons (tombstone
+    row + blocked_urls).
     """
     if is_excluded_title(title):
         return "management_track"
@@ -2232,6 +2560,8 @@ def auto_delete_reason(
         return "excessive_yoe"
     if requires_us_citizen_or_greencard(title=title, description=description):
         return "citizenship_or_greencard"
+    if is_stale_posted_date(date_posted):
+        return "stale_listing"
     return None
 
 

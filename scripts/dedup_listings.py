@@ -194,6 +194,7 @@ def evaluate_listing(
         url=apply_url or direct_url or url,
         job_type=item.get("job_type"),
         regions=regions,
+        date_posted=item.get("date_posted"),
     )
     if prune_reason:
         return (f"prune:{prune_reason}", enriched)
@@ -290,6 +291,11 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("listings_files", nargs="*")
     parser.add_argument("--out", default=None)
+    parser.add_argument(
+        "--drop-prune",
+        action="store_true",
+        help="Drop prune:* rows instead of passing them to write_discovered tombstones",
+    )
     args = parser.parse_args()
 
     if args.listings_files:
@@ -331,7 +337,8 @@ def main() -> None:
         if drop_reason.startswith("prune:"):
             prune_key = drop_reason.split(":", 1)[1]
             skipped[prune_key] = skipped.get(prune_key, 0) + 1
-            candidates.append(enriched)
+            if not args.drop_prune:
+                candidates.append(enriched)
             continue
         skipped[drop_reason] = skipped.get(drop_reason, 0) + 1
 

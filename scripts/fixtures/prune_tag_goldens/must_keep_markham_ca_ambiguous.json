@@ -1,0 +1,12 @@
+{
+  "id": "must_keep_markham_ca_ambiguous",
+  "title": "Data Scientist",
+  "company": "Fixture Ambiguous Loc",
+  "location": "Markham, CA",
+  "description": "Ambiguous CA (Canada vs California). Precision-first: do not hard-prune as non-US.",
+  "expect": {
+    "keep": true,
+    "reason": null,
+    "tags": { "clearance": false, "us_person": false }
+  }
+}

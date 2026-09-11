@@ -47,6 +47,8 @@ import os
 import re
 from datetime import date
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from india_scrape_common import (
     ROOT,
@@ -66,6 +68,41 @@ from known_job_urls import (  # noqa: E402
 
 SITE = "adzuna"
 REQUEST_DELAY_S = 1.0
+ADZUNA_FETCH_ATTEMPTS = 3  # 2 retries after the first 503/429
+
+
+class AdzunaTransientError(Exception):
+    """Adzuna origin 503/429 after retries — not an empty-success scrape."""
+
+    def __init__(self, status: int, url: str):
+        self.status = status
+        self.url = url
+        super().__init__(f"Adzuna HTTP {status} for {url}")
+
+
+def fetch_adzuna_json(url: str):
+    """One Adzuna GET. Raises HTTPError on 503/429; other failures → None."""
+    hdrs = {
+        "User-Agent": "Mozilla/5.0 (compatible; job-hunter-agent/1.0)",
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip, deflate",
+    }
+    req = Request(url, method="GET", headers=hdrs)
+    try:
+        with urlopen(req, timeout=20) as resp:
+            from http_decode import decode_http_body
+            import json as _json
+
+            raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
+            return _json.loads(raw)
+    except HTTPError as exc:
+        if exc.code in (503, 429):
+            raise
+        log(f"warn: fetch_adzuna_json failed for {url}: {exc}", err=True)
+        return None
+    except (URLError, TimeoutError, ValueError) as exc:
+        log(f"warn: fetch_adzuna_json failed for {url}: {exc}", err=True)
+        return None
 ADZUNA_MAX_RESULTS_PER_PAGE = 50
 ADZUNA_MAX_PAGES_CAP = 5
 US_DEFAULT_MAX_PAGES = 3
@@ -219,7 +256,21 @@ def scrape(
             if max_days:
                 params += f"&max_days_old={int(max_days)}"
             url = f"{api_base}/{page}?{params}"
-            data = fetch_json(url)
+            data = None
+            last_http: HTTPError | None = None
+            for attempt in range(ADZUNA_FETCH_ATTEMPTS):
+                try:
+                    data = fetch_adzuna_json(url)
+                    last_http = None
+                    break
+                except HTTPError as exc:
+                    last_http = exc
+                    if exc.code in (503, 429) and attempt < ADZUNA_FETCH_ATTEMPTS - 1:
+                        polite_sleep(REQUEST_DELAY_S)
+                        continue
+                    raise AdzunaTransientError(exc.code, url) from exc
+            if last_http is not None:
+                raise AdzunaTransientError(last_http.code, url) from last_http
             try:
                 from poll_log import emit_quota
                 emit_quota({
@@ -309,15 +360,19 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(
-        app_id, app_key,
-        country=country,
-        results_per_term=max(1, min(args.results_per_term, ADZUNA_MAX_RESULTS_PER_PAGE)),
-        max_pages=resolve_max_pages(country, args.max_pages),
-        max_days=args.max_days if args.max_days and args.max_days > 0 else None,
-        skip_keys=skip_keys,
-        terms=args.terms,
-    )
+    try:
+        listings = scrape(
+            app_id, app_key,
+            country=country,
+            results_per_term=max(1, min(args.results_per_term, ADZUNA_MAX_RESULTS_PER_PAGE)),
+            max_pages=resolve_max_pages(country, args.max_pages),
+            max_days=args.max_days if args.max_days and args.max_days > 0 else None,
+            skip_keys=skip_keys,
+            terms=args.terms,
+        )
+    except AdzunaTransientError as exc:
+        log(f"failed: {exc}", err=True)
+        raise SystemExit(2) from exc
     # Belt-and-suspenders: scrape() already drops known rows when skip_keys
     # is set; re-filter covers the no-skip path and any race with rebuild.
     listings, skipped = filter_out_known_listings(listings, skip_keys)

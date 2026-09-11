@@ -155,6 +155,71 @@ def queue_stats() -> dict[str, int]:
     }
 
 
+_QUEUE_PROBE_MEMO: dict[str, Any] = {"t": 0.0, "stats": None}
+_QUEUE_PROBE_TTL_S = 2.0
+_HEALTH_BUSY_TIMEOUT_MS = 50
+_HEALTH_CONNECT_TIMEOUT_S = 0.05
+
+
+def queue_stats_probe() -> dict[str, int] | str:
+    """Health-path queue depth. Memoized; never ensure_schema or 60s sqlite.
+
+    On SQLite busy (~50ms): return ``\"busy\"`` so GET /api/health stays ok:true.
+    """
+    now = time.monotonic()
+    memo = _QUEUE_PROBE_MEMO
+    cached = memo.get("stats")
+    if isinstance(cached, dict) and (now - float(memo.get("t") or 0)) < _QUEUE_PROBE_TTL_S:
+        return cached
+    if not _use_sqlite():
+        stats = queue_stats()
+        memo["t"] = now
+        memo["stats"] = stats
+        return stats
+    try:
+        stats = _sqlite_queue_stats_hot()
+    except Exception:
+        return "busy"
+    memo["t"] = now
+    memo["stats"] = stats
+    return stats
+
+
+def _sqlite_queue_stats_hot() -> dict[str, int]:
+    """GROUP BY work_queue.status with ~50ms busy. No schema create."""
+    import sqlite3
+
+    import jobs_db
+
+    path = jobs_db.get_db_path()
+    empty = {"pending": 0, "running": 0, "done": 0, "error": 0}
+    if not jobs_db.db_file_exists(path):
+        return empty
+    conn = jobs_db.connect_readonly(
+        path,
+        timeout=_HEALTH_CONNECT_TIMEOUT_S,
+        busy_timeout_ms=_HEALTH_BUSY_TIMEOUT_MS,
+    )
+    try:
+        try:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS n FROM work_queue GROUP BY status"
+            ).fetchall()
+        except sqlite3.OperationalError as e:
+            if jobs_db.is_sqlite_busy(e):
+                raise
+            return empty
+    finally:
+        conn.close()
+    out = dict(empty)
+    for row in rows:
+        status = str(row["status"] if "status" in row.keys() else row[0] or "")
+        n = int(row["n"] if "n" in row.keys() else row[1] or 0)
+        if status in out:
+            out[status] = n
+    return out
+
+
 # --- SQLite ---------------------------------------------------------------
 
 

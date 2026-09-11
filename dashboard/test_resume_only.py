@@ -585,6 +585,87 @@ def test_orphan_stuck_skip_returns_to_open():
         assert saved.get("question") is None
 
 
+def test_handle_start_real_mode_uses_ultron_v3_url() -> None:
+    """Test Mode OFF / TEST_MODE=0 must open Ultron Resume v3, not Testing."""
+    job_id = "start-real-v3"
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        jobs_file = td_path / "jobs.json"
+        lock_file = td_path / "jobs.json.lock"
+        jobs_file.write_text(json.dumps({"revision": 1, "jobs": [_dummy_job(job_id)]}))
+        lock_file.touch()
+        handler = _FakeStartHandler()
+        with (
+            mock.patch.object(srv, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file),
+            mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
+            mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+            mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
+            mock.patch.object(srv, "_session_running_local", return_value=False),
+            mock.patch.object(srv, "_prewarm_openclaw_browser_async"),
+            mock.patch.object(srv, "clear_fill_activity"),
+            mock.patch.object(srv, "append_fill_activity"),
+            mock.patch.object(srv.threading, "Thread"),
+        ):
+            handler._handle_start(
+                job_id,
+                {"test_mode": False, "resume_only": True},
+            )
+        status, payload = handler.last
+        assert status == 200, payload
+        assert payload.get("test_mode") is False
+        assert payload.get("partyrock_mode") == "real"
+        url = payload.get("partyrock_url") or ""
+        assert "VLnKjx0N6" in url
+        assert url.endswith("/Ultron-Resume-v3")
+        assert "Testing" not in url
+        assert "qmkzfuEtp" not in url
+
+
+def test_handle_start_test_mode_uses_testing_url() -> None:
+    job_id = "start-test-url"
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        jobs_file = td_path / "jobs.json"
+        lock_file = td_path / "jobs.json.lock"
+        jobs_file.write_text(json.dumps({"revision": 1, "jobs": [_dummy_job(job_id)]}))
+        lock_file.touch()
+        handler = _FakeStartHandler()
+        with (
+            mock.patch.object(srv, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file),
+            mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
+            mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+            mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
+            mock.patch.object(srv, "_session_running_local", return_value=False),
+            mock.patch.object(srv, "_prewarm_openclaw_browser_async"),
+            mock.patch.object(srv, "clear_fill_activity"),
+            mock.patch.object(srv, "append_fill_activity"),
+            mock.patch.object(srv.threading, "Thread"),
+        ):
+            handler._handle_start(
+                job_id,
+                {"test_mode": True, "resume_only": True},
+            )
+        status, payload = handler.last
+        assert status == 200, payload
+        assert payload.get("test_mode") is True
+        assert payload.get("partyrock_mode") == "test"
+        url = payload.get("partyrock_url") or ""
+        assert "qmkzfuEtp" in url
+        assert "Ultron-Resume-v3-Testing" in url
+
+
+def test_ensure_partyrock_passes_mode_url() -> None:
+    src = (ROOT / "dashboard" / "fill_engine.py").read_text(encoding="utf-8")
+    assert "ensure_partyrock_browser_direct(url=url)" in src
+    assert '_ensure_openclaw_managed_browser(required=True, url=pr_url)' in src
+    jobs_src = (ROOT / "dashboard" / "http_jobs.py").read_text(encoding="utf-8")
+    assert "_prewarm_openclaw_browser_async(url=pr_url)" in jobs_src
+
+
 def test_resume_only_partyrock_failure_skips_agent_fallback_in_source() -> None:
     """Generate-resume-only must stuck+Retry — not thrash via agent PartyRock."""
     src = (ROOT / "dashboard" / "fill_engine.py").read_text(encoding="utf-8")
@@ -600,6 +681,9 @@ def test_resume_only_partyrock_failure_skips_agent_fallback_in_source() -> None:
 if __name__ == "__main__":
     test_parse_resume_only_accepts_resume_only_and_skip_fill()
     test_handle_start_resume_only_forces_tailor_and_skips_fill_handoff()
+    test_handle_start_real_mode_uses_ultron_v3_url()
+    test_handle_start_test_mode_uses_testing_url()
+    test_ensure_partyrock_passes_mode_url()
     test_resume_only_forces_partyrock_despite_skip_flags()
     test_pipeline_resume_only_stops_before_fill()
     test_persist_compiled_resume_only_does_not_prepare_fill()

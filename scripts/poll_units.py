@@ -22,10 +22,13 @@ BACKOFF = 1.15
 FLOOR_ACTIVE_S = 20 * 60
 FLOOR_WARM_S = 2 * 3600
 FLOOR_COLD_S = 12 * 3600
+# Coverage stretch cap. WARM leftover 12h parked Workable/Recruitee off the
+# 8-slot rotation for days; weekday floor stays 2h, weekend clamp stays 4h.
+COVERAGE_TMAX_S = 4 * 3600
 # Per-tier ceilings: must be >= floor so COLD can actually reach FLOOR_COLD_S.
 # (Historical bug: global CEILING_S=4h capped COLD below its 12h floor.)
 CEILING_ACTIVE_S = 4 * 3600
-CEILING_WARM_S = 12 * 3600
+CEILING_WARM_S = COVERAGE_TMAX_S
 CEILING_COLD_S = 24 * 3600
 CEILING_S = CEILING_ACTIVE_S  # backward-compat alias (ACTIVE)
 UNITS_PER_TICK_DEFAULT = 64
@@ -41,6 +44,8 @@ RAMP_FRACTION = 0.10
 RAMP_DURATION_S = 3600
 CIRCUIT_FAILURES = 5
 CIRCUIT_OPEN_S = 3600
+# Dead VIP board listing (HTTP 404/410): drop from hot rotation for a day.
+HTTP_404_COOLDOWN_S = 24 * 3600
 # Skip scheduling boards with N+ consecutive zero-relevant fetches (never ACTIVE).
 ZERO_YIELD_SKIP_COLD = 5
 ZERO_YIELD_SKIP_WARM = 10
@@ -52,16 +57,21 @@ VIP_BACKOFF_MAX_S = 2 * 3600
 # Cheap drips + Built In keep daytime cadence overnight so morning recency
 # is not a 6h hole. Scouts / fat HTML aggregators still take ×3.
 NIGHT_EXEMPT_SOURCE_IDS = frozenset({"builtin", "rss_feeds", "himalayas"})
-# Cheap 20–30m drips (latest-only / one RSS pass). Empty stretch caps at 2h.
-DRIP_SOURCE_IDS = frozenset({"rss_feeds", "himalayas"})
+# Cheap 20–30m drips (latest-only). Empty stretch caps at 2h.
+DRIP_SOURCE_IDS = frozenset({"himalayas"})
 # JSON poll-mode is already one/few GETs — drip hourly, not 20m full crawls.
-SHALLOW_FEED_SOURCE_IDS = frozenset({"jobicy", "remotive"})
+SHALLOW_FEED_SOURCE_IDS = frozenset({"jobicy"})
 # Fast recency sources ignore peak floor-anchors (own mean cadence).
 FAST_POLL_SOURCE_IDS = frozenset({
     "greenhouse", "lever", "ashby", "builtin",
     "adzuna_us", "adzuna", "rss_feeds", "himalayas",
 })
 SCOUT_SOURCE_ID_SET = frozenset({"indeed", "linkedin"})
+_FEED_AND_SCOUT_IDS = frozenset({
+    "builtin", "adzuna_us", "adzuna", "expresskaam", "internshala",
+    "remoteok", "remotive", "jobicy", "rss_feeds", "himalayas",
+    "indeed", "linkedin",
+})
 # Two-phase HTML: page-1 on the 1h drip; full pass at T_max / anchor / new IDs.
 SHALLOW_FEED_FULL_TMAX_S = 8 * 3600
 REMOTEOK_TMAX_S = 12 * 3600
@@ -76,6 +86,8 @@ PEAK_END_HM = (16, 30)
 FLOOR_ANCHORS_HM: tuple[tuple[int, int], ...] = ((9, 10), (12, 15), (15, 40))
 FLOOR_ANCHOR_JITTER_S = 20 * 60
 FLOOR_ANCHOR_WINDOW_S = 3 * 60
+# LinkedIn floor-anchor after Indeed (same 15m as select_family_work catch-up).
+SCOUT_FLOOR_ANCHOR_STAGGER_S = 15 * 60
 # Auto Discover catch-up: 19:00–08:30 ET weekdays only.
 CATCHUP_START_HM = (19, 0)
 CATCHUP_END_HM = (8, 30)
@@ -109,6 +121,15 @@ NIGHT_QUIET_START_HOUR = 18
 NIGHT_QUIET_END_HOUR = 9
 NIGHT_INTERVAL_MULTIPLIER = 3.0
 NIGHT_UNITS_FRACTION = 0.25
+
+
+def _is_ats_platform(platform: str | None) -> bool:
+    plat = (platform or "").strip().lower()
+    if not plat:
+        return False
+    if plat in ATS_VIP_PLATFORMS:
+        return True
+    return plat not in _FEED_AND_SCOUT_IDS
 
 
 def poll_tz() -> ZoneInfo:
@@ -198,6 +219,9 @@ def effective_interval_s(
     hours must not turn a 20–30m drip into a multi-hour morning hole.
     """
     base = max(1, int(interval_s))
+    plat = (platform or source_id or "").strip().lower()
+    if plat and plat not in ATS_VIP_PLATFORMS and _is_ats_platform(plat) and is_weekend(now):
+        return max(base, 4 * 3600)
     if night_quiet_exempt(source_id=source_id, platform=platform):
         return base
     mult = night_interval_multiplier(now)
@@ -282,8 +306,10 @@ INTERVAL_BUILTIN_S = 30 * 60
 INTERVAL_ADZUNA_TERM_S = 45 * 60
 # Cheap drips: stagger Himalayas vs RSS; never faster than HOT_TIER0 15m.
 INTERVAL_DRIP_HIMALAYAS_S = 20 * 60
-INTERVAL_DRIP_RSS_S = 25 * 60
-INTERVAL_SHALLOW_FEED_S = 60 * 60  # Jobicy/Remotive --poll-mode (1 JSON GET)
+INTERVAL_DRIP_RSS_S = 2 * 3600
+INTERVAL_SHALLOW_FEED_S = 60 * 60  # Jobicy --poll-mode (1 JSON GET)
+INTERVAL_REMOTIVE_S = 4 * 3600
+INTERVAL_REMOTEOK_S = 8 * 3600
 # Stagger Indeed vs LinkedIn so they rarely fire on the same tick.
 INTERVAL_SCOUT_INDEED_S = 3 * 3600
 INTERVAL_SCOUT_LINKEDIN_S = 4 * 3600
@@ -519,7 +545,10 @@ def compute_tier(
     return "COLD"
 
 
-def floor_for_tier(tier: str) -> int:
+def floor_for_tier(tier: str, platform: str | None = None) -> int:
+    plat = (platform or "").strip().lower()
+    if plat and plat not in ATS_VIP_PLATFORMS and _is_ats_platform(plat) and tier == "ACTIVE":
+        return FLOOR_WARM_S
     if tier == "ACTIVE":
         return FLOOR_ACTIVE_S
     if tier == "WARM":
@@ -535,7 +564,7 @@ def ceiling_for_tier(tier: str, platform: str | None = None) -> int:
         ceil = CEILING_WARM_S
     else:
         ceil = CEILING_COLD_S
-    ceil = max(ceil, floor_for_tier(tier))
+    ceil = max(ceil, floor_for_tier(tier, platform))
     plat = (platform or "").strip().lower()
     if plat in ATS_VIP_PLATFORMS:
         floor = unit_backoff_base_s(tier, plat)
@@ -544,12 +573,17 @@ def ceiling_for_tier(tier: str, platform: str | None = None) -> int:
 
 
 def unit_backoff_base_s(tier: str, platform: str) -> int:
-    """Starting interval for exponential unit backoff (VIP boards default 1h)."""
-    floor = floor_for_tier(tier)
+    """Starting interval for exponential unit backoff.
+
+    VIP boards: 20m ACTIVE. Coverage ATS never inherit the VIP 20m floor
+    even when jobs.db marks the slug ACTIVE.
+    """
     plat = (platform or "").strip().lower()
     if plat in ATS_VIP_PLATFORMS:
-        return min(floor, VIP_UNIT_BASE_S)
-    return floor
+        return min(floor_for_tier(tier, plat), VIP_UNIT_BASE_S)
+    if _is_ats_platform(plat) and (tier or "").upper() == "ACTIVE":
+        return FLOOR_WARM_S
+    return floor_for_tier(tier, plat)
 
 
 def source_floor_interval_s(source_id: str) -> int:
@@ -575,7 +609,7 @@ def next_interval(
 ) -> int:
     from poll_backoff import exponential_interval_s
 
-    floor = floor_for_tier(tier)
+    floor = floor_for_tier(tier, platform)
     if platform:
         base = unit_backoff_base_s(tier, platform)
         floor = min(floor, base)
@@ -720,8 +754,8 @@ def source_mean_s(source_id: str) -> int:
         "himalayas": INTERVAL_DRIP_HIMALAYAS_S,
         "rss_feeds": INTERVAL_DRIP_RSS_S,
         "jobicy": INTERVAL_SHALLOW_FEED_S,
-        "remotive": INTERVAL_SHALLOW_FEED_S,
-        "remoteok": 4 * 3600,
+        "remotive": INTERVAL_REMOTIVE_S,
+        "remoteok": INTERVAL_REMOTEOK_S,
         "expresskaam": 4 * 3600,
         "indeed": INTERVAL_SCOUT_INDEED_S,
         "linkedin": INTERVAL_SCOUT_LINKEDIN_S,
@@ -742,13 +776,13 @@ def source_tmax_s(source_id: str, *, tier: str | None = None) -> int:
             return FLOOR_COLD_S
         return VIP_BACKOFF_MAX_S
     mapping = {
-        "builtin": INTERVAL_BUILTIN_S,
+        "builtin": DRIP_CEILING_S,
         "adzuna_us": ADZUNA_TMAX_S,
         "adzuna": ADZUNA_TMAX_S,
         "himalayas": DRIP_CEILING_S,
         "rss_feeds": DRIP_CEILING_S,
         "jobicy": SHALLOW_FEED_FULL_TMAX_S,
-        "remotive": SHALLOW_FEED_FULL_TMAX_S,
+        "remotive": max(INTERVAL_REMOTIVE_S, SHALLOW_FEED_FULL_TMAX_S),
         "remoteok": REMOTEOK_TMAX_S,
         "expresskaam": EXPRESSKAAM_TMAX_S,
         "indeed": INTERVAL_SCOUT_INDEED_S,
@@ -757,7 +791,7 @@ def source_tmax_s(source_id: str, *, tier: str | None = None) -> int:
     }
     if sid in mapping:
         return int(mapping[sid])
-    return FLOOR_COLD_S
+    return COVERAGE_TMAX_S
 
 
 def watchdog_threshold_s(mean_s: int, tmax_s: int) -> int:
@@ -831,6 +865,40 @@ def clamp_interval_to_tmax(interval_s: int, tmax_s: int, *, floor_s: int = 1) ->
     return max(int(floor_s), min(int(tmax_s), int(interval_s)))
 
 
+def snap_coverage_intervals(units: dict[str, Any] | None) -> int:
+    """Clamp leftover 12h coverage intervals down to today's tmax (4h).
+
+    VIP rows are untouched. Returns the number of rows changed.
+    """
+    n = 0
+    for key, rec in (units or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        plat = str(key).split(":", 1)[0].strip().lower()
+        if plat in ATS_VIP_PLATFORMS or not _is_ats_platform(plat):
+            continue
+        tier = str(rec.get("tier") or "WARM").upper()
+        tmax = source_tmax_s(plat, tier=tier)
+        base = unit_backoff_base_s(tier, plat)
+        try:
+            stored = int(rec.get("interval_s") or 0)
+        except (TypeError, ValueError):
+            stored = 0
+        snapped = clamp_interval_to_tmax(stored, tmax, floor_s=min(base, tmax))
+        if snapped != stored:
+            rec["interval_s"] = snapped
+            n += 1
+    return n
+
+
+def is_http_404_demoted(rec: dict[str, Any] | None) -> bool:
+    """True after 3 consecutive listing-404/410 circuits (24h each)."""
+    try:
+        return int((rec or {}).get("http_404_circuits") or 0) >= 3
+    except (TypeError, ValueError):
+        return False
+
+
 def drip_next_wait_s(
     source_id: str,
     *,
@@ -852,6 +920,9 @@ def drip_next_wait_s(
 
 def anchor_offset_s(key: str, day_iso: str) -> int:
     """0–20 min deterministic jitter so anchors are not a :00 metronome."""
+    sid = (key or "").strip().lower().split(":", 1)[0]
+    if sid == "linkedin":
+        return int(anchor_offset_s("indeed", day_iso)) + int(SCOUT_FLOOR_ANCHOR_STAGGER_S)
     h = int(hashlib.sha256(f"{key}:{day_iso}".encode()).hexdigest()[:8], 16)
     return h % (FLOOR_ANCHOR_JITTER_S + 1)
 
@@ -1029,17 +1100,60 @@ def update_unit_after_check(
     if fingerprint is not None:
         rec["fingerprint"] = fingerprint
     prev_interval = int(rec.get("interval_s") or unit_backoff_base_s(tier, plat))
-    if relevant_new > 0 or outcome == "changed":
+    if outcome == "skipped_304":
+        # Cheap If-None-Match recency: keep VIP mean 20m. Stretch to t_max only
+        # after a full GET with 0 added ids (unchanged / hash_skip).
+        rec["consecutive_failed"] = 0
+        rec["http_404_circuits"] = 0
+        rec["last_ok_at"] = rec["last_checked_at"]
+        rec["interval_s"] = unit_backoff_base_s(tier, plat)
+        try:
+            from poll_adaptive import observe_ewma
+
+            observe_ewma(
+                rec,
+                relevant_new=0,
+                latency_ms=latency_ms,
+                failed=False,
+                empty=False,
+            )
+            rec["interval_s"] = clamp_interval_to_tmax(
+                int(rec.get("interval_s") or 0),
+                source_tmax_s(plat, tier=tier),
+                floor_s=unit_backoff_base_s(tier, plat),
+            )
+        except Exception:
+            pass
+        return
+    if outcome in ("http_404", "http_410"):
+        rec["consecutive_failed"] = int(rec.get("consecutive_failed") or 0) + 1
+        rec["consecutive_unchanged"] = 0
+        rec["http_404_circuits"] = int(rec.get("http_404_circuits") or 0) + 1
+        rec["interval_s"] = ceiling_for_tier(tier, plat)
+        rec["circuit_open_until"] = (
+            now + timedelta(seconds=HTTP_404_COOLDOWN_S)
+        ).replace(tzinfo=timezone.utc).isoformat()
+        log_backoff_event(
+            kind="unit_http_404",
+            unit_key=rec.get("unit_key") or f"{plat}",
+            failures=int(rec["consecutive_failed"]),
+            interval_s=int(rec["interval_s"]),
+            tier=tier,
+            outcome=outcome,
+        )
+        return
+    if relevant_new > 0:
         rec["consecutive_unchanged"] = 0
         rec["consecutive_failed"] = 0
-        if relevant_new > 0 or outcome == "changed":
-            rec["last_change_at"] = rec["last_checked_at"]
+        rec["http_404_circuits"] = 0
+        rec["last_change_at"] = rec["last_checked_at"]
         rec["interval_s"] = next_interval(
             prev_interval, "changed", tier, platform=plat or None,
         )
-    elif outcome in ("unchanged", "hash_skip", "skipped_304"):
+    elif outcome in ("unchanged", "hash_skip", "changed"):
         rec["consecutive_unchanged"] = int(rec.get("consecutive_unchanged") or 0) + 1
         rec["consecutive_failed"] = 0
+        rec["http_404_circuits"] = 0
         streak = int(rec["consecutive_unchanged"])
         rec["interval_s"] = next_interval(
             prev_interval,
@@ -1085,24 +1199,28 @@ def update_unit_after_check(
 
         observe_ewma(
             rec,
-            relevant_new=max(int(relevant_new or 0), 1 if outcome == "changed" else 0),
+            relevant_new=int(relevant_new or 0),
             latency_ms=latency_ms,
             failed=outcome == "failed",
         )
         apply_learned_interval(
             rec,
-            floor_s=floor_for_tier(tier) if not plat else min(
-                floor_for_tier(tier), unit_backoff_base_s(tier, plat),
+            floor_s=floor_for_tier(tier, plat) if not plat else min(
+                floor_for_tier(tier, plat), unit_backoff_base_s(tier, plat),
             ),
             ceiling_s=ceiling_for_tier(tier, plat),
             base_s=unit_backoff_base_s(tier, plat),
             source_id=plat or None,
             storm=storm,
         )
+        floor = unit_backoff_base_s(tier, plat)
+        tmax = source_tmax_s(plat, tier=tier)
+        if plat and plat not in ATS_VIP_PLATFORMS and _is_ats_platform(plat):
+            floor = min(floor, tmax)
         rec["interval_s"] = clamp_interval_to_tmax(
             int(rec.get("interval_s") or 0),
-            source_tmax_s(plat, tier=tier),
-            floor_s=unit_backoff_base_s(tier, plat),
+            tmax,
+            floor_s=floor,
         )
     except Exception:
         pass
@@ -1125,11 +1243,11 @@ def update_source_after_check(
     floor = max(int(base_interval_s), source_floor_interval_s(source_id))
     ceiling = source_backoff_max_s(source_id, floor)
     prev = int(rec.get("interval_s") or floor)
-    if relevant_new > 0 or outcome == "changed":
+    if relevant_new > 0:
         rec["consecutive_unchanged"] = 0
         rec["consecutive_failed"] = 0
         rec["interval_s"] = floor
-    elif outcome in ("unchanged", "hash_skip", "skipped_304"):
+    elif outcome in ("unchanged", "hash_skip", "skipped_304", "changed"):
         rec["consecutive_unchanged"] = int(rec.get("consecutive_unchanged") or 0) + 1
         rec["consecutive_failed"] = 0
         streak = int(rec["consecutive_unchanged"])
@@ -1163,7 +1281,7 @@ def update_source_after_check(
 
         observe_ewma(
             rec,
-            relevant_new=max(int(relevant_new or 0), 1 if outcome == "changed" else 0),
+            relevant_new=int(relevant_new or 0),
             latency_ms=latency_ms,
             failed=outcome == "failed",
         )
@@ -1179,7 +1297,7 @@ def update_source_after_check(
         pass
     tmax = source_tmax_s(source_id)
     floor_s = max(int(base_interval_s), source_floor_interval_s(source_id))
-    if source_id in DRIP_SOURCE_IDS and outcome == "changed":
+    if source_id in DRIP_SOURCE_IDS and relevant_new > 0:
         rec["interval_s"] = drip_next_wait_s(source_id, mean_s=floor_s)
     elif source_id in DRIP_SOURCE_IDS:
         rec["interval_s"] = clamp_interval_to_tmax(

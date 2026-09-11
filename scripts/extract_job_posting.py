@@ -100,6 +100,14 @@ WORKDAY_SITE_JOB_RE = re.compile(
 GREENHOUSE_RE = re.compile(r"(?:boards|job-boards)\.greenhouse\.io/([^/]+)/jobs/(\d+)")
 LEVER_RE = re.compile(r"jobs\.lever\.co/([^/]+)/([0-9a-f-]+)")
 ASHBY_RE = re.compile(r"jobs\.ashbyhq\.com/([^/]+)/([0-9a-f-]+)")
+
+
+def is_json_board_job_url(url: str) -> bool:
+    """True when the URL is a Greenhouse / Lever / Ashby posting we can fetch as JSON."""
+    u = url or ""
+    return bool(GREENHOUSE_RE.search(u) or LEVER_RE.search(u) or ASHBY_RE.search(u))
+
+
 RECRUITEE_RE = re.compile(r"([a-z0-9-]+)\.recruitee\.com/o/([^/?]+)")
 PERSONIO_RE = re.compile(r"([a-z0-9-]+)\.jobs\.personio\.(?:com|de)")
 SMARTRECRUITERS_RE = re.compile(r"jobs\.smartrecruiters\.com/([^/?#]+)/([^/?#]+)")

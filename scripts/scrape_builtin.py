@@ -47,6 +47,7 @@ re-downloading pages already collected.
 """
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -345,12 +346,26 @@ def _http_needs_browser(html: str | None, *, hit_429: bool) -> bool:
     return False
 
 
+def browser_fallback_allowed() -> bool:
+    """Poll (JOBHUNTER_SCRAPLING=0) stays HTTP-only — no browser, no Playwright.
+
+    Discover leaves Scrapling on (default) and may still escalate. Tests that
+    need urllib→Playwright with Scrapling off can set JOBHUNTER_PLAYWRIGHT=1.
+    """
+    pw = (os.environ.get("JOBHUNTER_PLAYWRIGHT") or "").strip().lower()
+    if pw in ("1", "true", "yes", "on"):
+        return True
+    scrapling = (os.environ.get("JOBHUNTER_SCRAPLING") or "1").strip().lower()
+    return scrapling not in ("0", "false", "no", "off")
+
+
 def fetch_html(url: str) -> str | None:
     """HTTP first; escalate Scrapling browser then Playwright on soft miss.
 
     Escalates when HTTP is 429-exhausted, a challenge wall, or a thin SPA shell
     (Ashby/Workable-style). CAPTCHA solving stays off unless
-    JOBHUNTER_SCRAPLING_SOLVE_CF=1.
+    JOBHUNTER_SCRAPLING_SOLVE_CF=1. Poll sets JOBHUNTER_SCRAPLING=0 so this
+    stays HTTP-only (no Playwright on the poll path).
     """
     global _pw_fallback_hits
     html, hit_429 = _fetch_html_http(url)
@@ -359,6 +374,9 @@ def fetch_html(url: str) -> str | None:
     if html is None and not hit_429 and not _http_needs_browser(html, hit_429=False):
         # Hard miss (404 / transport) — do not burn a browser launch.
         return None
+    if not browser_fallback_allowed():
+        log(f"poll HTTP-only: skip browser/Playwright for {url}", err=True)
+        return html
 
     reason = "429" if hit_429 else ("thin/challenge" if html else "http-miss")
     try:
@@ -397,6 +415,29 @@ def fetch_html(url: str) -> str | None:
 
 def extract_job_urls(search_html: str) -> list[str]:
     return sorted(set(re.findall(r'href="(/job/[^"?]+)"', search_html)))
+
+
+def fetch_search_html(url: str) -> str | None:
+    """Search listing pages: HTTP-only when ``/job/`` hrefs exist; escalate only if empty.
+
+    Poll (JOBHUNTER_SCRAPLING=0) never escalates an empty search page to
+    Playwright — 0 hrefs is a failed collect, not a browser crawl.
+    """
+    html, _hit_429 = _fetch_html_http(url)
+    found = extract_job_urls(html or "")
+    if found:
+        return html
+    if not browser_fallback_allowed():
+        return html
+    return fetch_html(url)
+
+
+def search_collect_status(urls, prev_fingerprint: str | None) -> str:
+    if not urls:
+        return "failed"
+    if search_urls_unchanged(urls, prev_fingerprint):
+        return "hash_skip"
+    return "ok"
 
 
 def unwrap_tracking_redirect(url: str) -> str:
@@ -536,7 +577,7 @@ def collect_job_urls(
                 })
             except Exception:
                 pass
-            html = fetch_html(search_url)
+            html = fetch_search_html(search_url)
             if not html:
                 consecutive_empty += 1
                 log(
@@ -576,6 +617,26 @@ def collect_job_urls(
     return urls
 
 
+def search_url_fingerprint(urls) -> str:
+    """Order-independent hash of Built In search result URLs."""
+    from incremental_scrape import listings_fingerprint
+
+    if isinstance(urls, dict):
+        keys = urls.keys()
+    else:
+        keys = urls
+    return listings_fingerprint(keys)
+
+
+def search_urls_unchanged(urls, prev_fingerprint: str | None) -> bool:
+    """True when search listing URLs match the previous poll fingerprint."""
+    prev = (prev_fingerprint or "").strip()
+    if not prev:
+        return False
+    fp = search_url_fingerprint(urls)
+    return bool(fp) and fp == prev
+
+
 def _load_existing_listings(out_path: Path) -> list[dict]:
     if not out_path.exists() or out_path.stat().st_size == 0:
         return []
@@ -608,6 +669,14 @@ def main() -> None:
         "--terms", nargs="+", default=None,
         help="Search term subset (continuous poll uses K=6)",
     )
+    parser.add_argument(
+        "--prev-fingerprint", default=None,
+        help="Skip the 8-minute detail crawl when the search URL set is unchanged",
+    )
+    parser.add_argument(
+        "--search-fp-out", default=None,
+        help="Write the search-URL fingerprint JSON sidecar (survives Off)",
+    )
     args = parser.parse_args()
     days_since_updated = normalize_days_since_updated(args.days_since_updated)
 
@@ -638,6 +707,26 @@ def main() -> None:
     )
     term_count = len(args.terms) if args.terms else len(SEARCH_TERMS)
     log(f"found {len(url_to_term)} unique job URLs across {term_count} search terms")
+    status = search_collect_status(url_to_term, args.prev_fingerprint)
+    fp = search_url_fingerprint(url_to_term) if url_to_term else None
+    if args.search_fp_out and fp:
+        out_fp = Path(args.search_fp_out)
+        out_fp.parent.mkdir(parents=True, exist_ok=True)
+        out_fp.write_text(
+            json.dumps({"search_fingerprint": fp}) + "\n",
+            encoding="utf-8",
+        )
+    if status == "failed":
+        log("failed: 0 search URLs collected — not hash_skip")
+        out_path.write_text("[]\n", encoding="utf-8")
+        raise SystemExit(2)
+    if status == "hash_skip":
+        log("hash_skip: search URL set unchanged — skip detail crawl")
+        log(
+            f"left {out_path} unchanged (hash_skip) "
+            f"(total {time.monotonic() - run_start:.1f}s)"
+        )
+        return
 
     skipped_unusable = 0  # Easy Apply, or no real apply link - a genuine "don't want this one"
     fetch_failed = 0  # 404/malformed/exhausted 429 retries - not the same thing, don't conflate in the log

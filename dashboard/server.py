@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Local-only command-center dashboard for the job-hunter agent.
 
 No external deps (stdlib http.server). Reads/writes jobs.json as the
@@ -58,10 +58,10 @@ from chrome_for_testing import (  # noqa: E402
 )
 # OpenClaw-free replacement modules (sibling files in dashboard/). These make
 # the whole pipeline run with the `openclaw` binary/runtime completely absent:
-#   agent_runner   → direct DeepSeek tool-loop (replaces `openclaw agent`)
-#   scheduler_mod  → in-process daily discovery (replaces `openclaw cron`)
-#   run_guard      → local flock double-start guard (replaces `sessions list`)
-#   approvals_store→ local exec-approvals JSON (replaces `approvals allowlist add`)
+#   agent_runner   â†’ direct DeepSeek tool-loop (replaces `openclaw agent`)
+#   scheduler_mod  â†’ in-process daily discovery (replaces `openclaw cron`)
+#   run_guard      â†’ local flock double-start guard (replaces `sessions list`)
+#   approvals_storeâ†’ local exec-approvals JSON (replaces `approvals allowlist add`)
 import agent_runner  # noqa: E402
 import approvals_store  # noqa: E402
 import run_guard  # noqa: E402
@@ -161,6 +161,7 @@ from jobs_list import (  # noqa: E402
     jobs_list_response as _jobs_list_response_impl,
     parse_jobs_list_query as _parse_jobs_list_query,
     slim_job_for_list as _slim_job_for_list_impl,
+    sqlite_jobs_list_data,
 )
 from jd_search import search_jobs_jd_tokens as _search_jobs_jd_tokens_impl  # noqa: E402
 from jobs_export import (  # noqa: E402
@@ -202,7 +203,17 @@ from jd_quality import looks_truncated_jd  # noqa: E402
 import dashboard_auth as _dashboard_auth_mod  # noqa: E402
 from discovery_complete import (  # noqa: E402
     cleanup_needs_work,
+    ALWAYS_ON_PRUNE_REASONS,
     AUTO_PRUNE_REASONS,
+    INGEST_TITLE_LOCATION_PRUNE_REASONS,
+    JD_DEPENDENT_PRUNE_REASONS,
+    POST_INGEST_EVENT_PRUNE_REASONS,
+    STALE_PRUNE_REASON,
+    STALE_PRUNE_TZ,
+    et_today_iso,
+    seconds_until_next_midnight_et,
+    soft_nest_prune_reasons,
+    with_always_on_prune_reasons,
     COMPLETION_PHASES,
     CHECKPOINT_VERSION,
     completion_all_done,
@@ -230,7 +241,7 @@ JOBS_FILE = ROOT / "jobs.json"
 # vice versa). _lock still serializes this process's own threads; this
 # additionally guards against every other process that touches the file.
 JOBS_LOCK_FILE = JOBS_FILE.with_suffix(".json.lock")
-# SQLite store (data/jobs.db) — preferred when populated; see TOOLS.md.
+# SQLite store (data/jobs.db) â€” preferred when populated; see TOOLS.md.
 JOBS_DB_FILE = _jobs_db_mod.DEFAULT_DB_PATH
 # Keep module paths aligned so flock + RMW hit the same files as scripts/.
 _jobs_lock_mod.JOBS_FILE = JOBS_FILE
@@ -342,10 +353,10 @@ def dashboard_build_info(*, port: int | None = None) -> dict:
 
 
 def _resolve_bin(env_var: str, name: str, default: str) -> str:
-    """Resolve an external binary: explicit env override → PATH lookup →
+    """Resolve an external binary: explicit env override â†’ PATH lookup â†’
     the macOS Homebrew default. Keeps the existing macOS behavior as the
     final fallback while letting Linux/containers point at their own path
-    (or find it on PATH). A missing binary is not fatal here — the value is
+    (or find it on PATH). A missing binary is not fatal here â€” the value is
     only invoked on demand, so the dashboard still starts if it's absent."""
     override = (os.environ.get(env_var) or "").strip()
     if override:
@@ -387,7 +398,7 @@ PRUNE_REASON_CODES = (
     "stale_listing",
     "unresolved_apply_url",
     # ATS apply/listing URL dead (404/410 / known closed page). Concrete
-    # deleted_reason stamped per hit: dead/404, closed/lever, …
+    # deleted_reason stamped per hit: dead/404, closed/lever, â€¦
     "closed_posting",
 )
 # Default prune checkboxes: everything except opt-in unresolved_apply_url.
@@ -411,7 +422,7 @@ PRUNE_INTERVALS_S = (0, 300, 900, 3600, 86400)
 # Day-roll otherwise strands yesterday's Discover files forever (Sep 2 orphans).
 STRANDED_LISTING_LOOKBACK_DAYS = 3
 LISTINGS_MERGED_STAMP_FILE = ROOT / "logs" / "listings_merged_stamp.json"
-# Per-source progress for crash/quit resume (under logs/ — gitignored).
+# Per-source progress for crash/quit resume (under logs/ â€” gitignored).
 DISCOVERY_CHECKPOINT_FILE = ROOT / "logs" / "discovery_checkpoint.json"
 SCOUT_TIMEOUT_S = 1500  # raised alongside SEARCH_TERMS growing from 6 to 14 terms
 # Per-platform ATS board fetch. 300s was starving Greenhouse/Ashby while
@@ -454,10 +465,10 @@ Python, SQL, machine learning, data pipelines, cloud platforms
 INBOUND_MEDIA_DIR = Path.home() / ".openclaw" / "media" / "inbound"
 INBOUND_RESUME_MAX_AGE_S = 7 * 24 * 3600
 PLAYBOOK_FILE = ROOT / "PLAYBOOK.md"
-# Dummy/test fill timeouts — Playwright path must cover fill + headed hold
+# Dummy/test fill timeouts â€” Playwright path must cover fill + headed hold
 # + Flash refill. Hold itself is indefinite (--hold-open); once hold starts
 # the subprocess waiter stops applying this deadline so review isn't killed.
-# Observed live fills ~114–240s elapsed including old 90s hold — 180s falsely
+# Observed live fills ~114â€“240s elapsed including old 90s hold â€” 180s falsely
 # killed mid-review and left jobs looking hung.
 DUMMY_FILL_PLAYWRIGHT_TIMEOUT_S = 420
 DUMMY_FILL_HYBRID_TIMEOUT_S = 1800
@@ -499,7 +510,7 @@ LEGACY_SKIP_STATUSES = frozenset({
     "skipped_contract",
     "skipped_easy_apply",
 })
-# Skip reason → (deleted_reason code, status_detail).
+# Skip reason â†’ (deleted_reason code, status_detail).
 SKIP_REASON_TO_DELETED = {
     "duplicate": ("duplicate", "Skipped: duplicate company/role."),
     "not_us": ("non_us_location", "Skipped: not US."),
@@ -513,7 +524,7 @@ SKIP_REASON_TO_DELETED = {
 _lock = threading.Lock()
 _running_procs: dict[str, subprocess.Popen] = {}
 # _running_procs is mutated by fill/discovery threads while status/reconcile
-# paths iterate it — every touchpoint takes this small dedicated lock and
+# paths iterate it â€” every touchpoint takes this small dedicated lock and
 # iterates only a snapshot.
 _running_procs_lock = threading.Lock()
 # Last job-list metadata keyed by session key. /api/status uses this in-memory
@@ -521,7 +532,7 @@ _running_procs_lock = threading.Lock()
 _runtime_job_snapshots: dict[str, dict] = {}
 # Serialized /api/jobs response. mtime catches writes from sibling processes;
 # write_jobs invalidates eagerly for writes made by this server.
-# Dedicated lock — never share `_lock` with JD backfills (that hung first paint
+# Dedicated lock â€” never share `_lock` with JD backfills (that hung first paint
 # for minutes while salary/YOE threads held `_lock` and scanned jd_full).
 _jobs_list_cache_lock = threading.Lock()
 _jobs_list_cache = {
@@ -554,7 +565,7 @@ _shutdown_lock = threading.Lock()
 _shutdown_requested = False
 _shutdown_reason = ""
 _restart_requested = False
-# CHR3-001/002: Refresh with CAPTCHA/Ready hold — finally must not undo preserve.
+# CHR3-001/002: Refresh with CAPTCHA/Ready hold â€” finally must not undo preserve.
 _preserve_fill_cft_on_exit = False
 _http_server: ThreadingHTTPServer | None = None
 RESTART_FLAG_PATH = ROOT / "logs" / "dashboard_restart.flag"
@@ -574,7 +585,7 @@ _catchup_lookback_override_days: int | None = None
 _catchup_active = False
 LAUNCHER_PID_PATH = ROOT / "logs" / "dashboard_launcher.pid"
 LAUNCH_DASHBOARD_SH = Path(__file__).resolve().parent / "launch_dashboard.sh"
-# Dedicated Chrome profiles / CDP — never the user's daily Chrome profile.
+# Dedicated Chrome profiles / CDP â€” never the user's daily Chrome profile.
 DASHBOARD_CHROME_PROFILE = ROOT / "dashboard_chrome_profile"  # legacy (Google Chrome era)
 # The UI window runs on Chrome-for-Testing under this profile so that
 # /Applications/Google Chrome.app stays free for the user's daily profile.
@@ -676,7 +687,7 @@ _discovery_state: dict = {
     "resolve_only": False,
     # Standalone POST /api/discover/cleanup (manual completion pipeline).
     "cleanup_only": False,
-    # Current post-scrape completion step (merge, dedup_jobs, resolve, …).
+    # Current post-scrape completion step (merge, dedup_jobs, resolve, â€¦).
     "completion_subphase": None,
     # Prior crash/abort detail for resume banner (also persisted in checkpoint).
     "last_interruption": None,
@@ -706,11 +717,11 @@ _discovery_maintenance_last_run: str | None = None
 # Bounded missing-JD batches during completion / startup recovery.
 COMPLETION_BACKFILL_JD_LIMIT = 20
 COMPLETION_BACKFILL_JD_MAX_BATCHES = 5
-# Active discovery procs keyed by track_key (per-source: …:src:{id}).
+# Active discovery procs keyed by track_key (per-source: â€¦:src:{id}).
 _discovery_procs_by_key: dict[str, subprocess.Popen] = {}
 # Per-source aborts (do not set global abort_requested / do not finish discovery).
 _discovery_source_aborts: set[str] = set()
-_discovery_protect_proc = False  # True during write — finish write instead of killing mid-file.
+_discovery_protect_proc = False  # True during write â€” finish write instead of killing mid-file.
 
 
 class _DiscoveryProcSetView:
@@ -739,24 +750,24 @@ _discovery_current_procs = _DiscoveryProcSetView()
 
 
 DISCOVERY_PHASE_LABELS = {
-    "starting": "Starting discovery…",
-    "resuming": "Continuing previous run…",
-    "scraping": "Scraping sources…",
-    "scout": "Scouting Indeed/LinkedIn…",
-    "ats": "Scraping ATS boards…",
-    "builtin": "Scraping Built In…",
-    "dedup": "Deduplicating listings…",
-    "tracker": "Checking tracked companies…",
-    "write": "Writing jobs…",
-    "tagging": "Tagging & pruning jobs…",
-    "dedup_jobs": "Merging duplicate jobs…",
-    "resolving": "Resolving apply links…",
-    "completing": "Completing discovery…",
-    "backfill_jd": "Backfilling missing job descriptions…",
-    "tag": "Tagging jobs from descriptions…",
-    "prune": "Pruning disqualified jobs…",
-    "agent_recovery": "Agent recovering from error…",
-    "aborting": "Aborting discovery…",
+    "starting": "Starting discoveryâ€¦",
+    "resuming": "Continuing previous runâ€¦",
+    "scraping": "Scraping sourcesâ€¦",
+    "scout": "Scouting Indeed/LinkedInâ€¦",
+    "ats": "Scraping ATS boardsâ€¦",
+    "builtin": "Scraping Built Inâ€¦",
+    "dedup": "Deduplicating listingsâ€¦",
+    "tracker": "Checking tracked companiesâ€¦",
+    "write": "Writing jobsâ€¦",
+    "tagging": "Tagging & pruning jobsâ€¦",
+    "dedup_jobs": "Merging duplicate jobsâ€¦",
+    "resolving": "Resolving apply linksâ€¦",
+    "completing": "Completing discoveryâ€¦",
+    "backfill_jd": "Backfilling missing job descriptionsâ€¦",
+    "tag": "Tagging jobs from descriptionsâ€¦",
+    "prune": "Pruning disqualified jobsâ€¦",
+    "agent_recovery": "Agent recovering from errorâ€¦",
+    "aborting": "Aborting discoveryâ€¦",
 }
 
 # Phases that belong to the post-scrape completion pipeline.
@@ -781,7 +792,7 @@ _DISCOVERY_SOURCE_DONE = frozenset({"completed", "merged", "skipped"})
 
 def _apply_dashboard_env_defaults() -> None:
     """Sync persisted discovery settings into child-process env defaults."""
-    # Only override ATS mode when the key was explicitly persisted — empty/missing
+    # Only override ATS mode when the key was explicitly persisted â€” empty/missing
     # settings keep an operator env (e.g. JOBHUNTER_ATS_FETCH_MODE=full).
     explicit_mode = None
     try:
@@ -803,12 +814,12 @@ _discovery_skip_urls_cache: dict = {"key": None}
 
 
 def _kill_process_tree(proc: subprocess.Popen | None, *, wait_s: float = 8.0) -> None:
-    """SIGTERM (then SIGKILL) a tracked child — prefer its process group.
+    """SIGTERM (then SIGKILL) a tracked child â€” prefer its process group.
 
     Discovery/fill/agent children are started with start_new_session=True so
     POSIX killpg only hits that tree (Chrome-for-Testing, JobSpy, etc.), never
     the user's unrelated browser. Windows has no ``os.killpg`` (AttributeError,
-    not OSError) — the platform helper uses ``taskkill /T``.
+    not OSError) â€” the platform helper uses ``taskkill /T``.
 
     Prefer a longer SIGTERM wait so Chrome-for-Testing can exit cleanly;
     SIGKILL of CfT triggers macOS "quit unexpectedly".
@@ -852,9 +863,9 @@ def _pid_is_alive(pid: int) -> bool:
 def _kill_all_tracked_child_procs(*, preserve_fill_procs: bool = False) -> None:
     """Kill fill/agent/discovery children registered on this server.
 
-    Only process groups we started (start_new_session=True) — never the user's
+    Only process groups we started (start_new_session=True) â€” never the user's
     unrelated Chrome profile. Gap: browsers/agents not registered in
-    `_running_procs` / `_discovery_current_procs` are not killed — see
+    `_running_procs` / `_discovery_current_procs` are not killed â€” see
     `_kill_jh_associated_browsers` for orphaned Chrome-for-Testing / PartyRock.
 
     CHR3-002: when *preserve_fill_procs* (Refresh + CAPTCHA/Ready hold), leave
@@ -932,7 +943,26 @@ def _kill_chrome_user_data_dir(user_data_dir: Path | str) -> list[int]:
 _openclaw_browser_start_lock = threading.Lock()
 
 
-_FILL_HOLD_MEMO_S = 3.0
+def _should_stop_partyrock_on_exit(reason: str | None = None) -> bool:
+    """Stop ChromePartyRock only on explicit OmniDex Quit.
+
+    Refresh (``ui restart``) and supervisor hard-kill of the web role
+    (``signal SIGTERM``) must leave CDP :18800 up so keep-warm / Generate
+    do not cold-start. After a true Quit, the next web start kicks Chrome
+    immediately.
+    """
+    if _restart_requested:
+        return False
+    text = (reason if reason is not None else _shutdown_reason) or ""
+    low = str(text).lower()
+    if "restart" in low:
+        return False
+    if low.startswith("signal "):
+        return False
+    return "shutdown" in low
+
+
+_FILL_HOLD_MEMO_S = 15.0
 _fill_hold_memo_verdict = False
 _fill_hold_memo_at: float | None = None
 
@@ -1018,7 +1048,7 @@ def _write_restart_flag() -> None:
 def _spawn_relaunch_fallback() -> None:
     """When no launcher is waiting, spawn launch_dashboard.sh --restart.
 
-    Mac OmniDex debug only. Native Windows web is a supervisor child — never
+    Mac OmniDex debug only. Native Windows web is a supervisor child â€” never
     ``/bin/bash`` (missing on Windows).
     """
     if os.name == "nt":
@@ -1148,7 +1178,7 @@ def shutdown_dashboard_stack(reason: str, client_id: str | None = None) -> bool:
 
     Always tears down form-fill Chrome-for-Testing and legacy
     ``partyrock_chrome_profile`` on quit. On Refresh (``ui restart``): keeps
-    OpenClaw PartyRock CDP (never counted as fill CfT — CHR3-003), and also
+    OpenClaw PartyRock CDP (never counted as fill CfT â€” CHR3-003), and also
     preserves fill CfT + fill/agent procs when a CAPTCHA / Ready hold is live
     (CHR2-003 / CHR3-001 / CHR3-002). Dashboard UI Chrome is closed by
     ``launch_dashboard.sh``, not here.
@@ -1163,7 +1193,7 @@ def shutdown_dashboard_stack(reason: str, client_id: str | None = None) -> bool:
     try:
         if _discovery_state.get("running"):
             request_discovery_abort()
-            # Flush before process exit — discovery thread may not finish.
+            # Flush before process exit â€” discovery thread may not finish.
             _persist_discovery_interrupted_on_exit(reason)
     except Exception as e:
         print(f"warn: discovery abort on shutdown: {e}")
@@ -1175,7 +1205,7 @@ def shutdown_dashboard_stack(reason: str, client_id: str | None = None) -> bool:
             preserve_fill = _fill_hold_browser_active()
         except Exception as e:
             print(f"warn: fill-hold probe on restart: {e}")
-            preserve_fill = True  # fail closed — keep review window
+            preserve_fill = True  # fail closed â€” keep review window
     _preserve_fill_cft_on_exit = bool(preserve_fill)
     try:
         # CHR3-002: do not SIGTERM fill/agent while CAPTCHA/Ready hold is live.
@@ -1184,7 +1214,7 @@ def shutdown_dashboard_stack(reason: str, client_id: str | None = None) -> bool:
         print(f"warn: child cleanup on shutdown: {e}")
     try:
         browser_summary = _kill_jh_associated_browsers(
-            stop_openclaw_browser=not is_restart,
+            stop_openclaw_browser=_should_stop_partyrock_on_exit(reason),
             preserve_fill_cft=preserve_fill,
         )
         print(f"dashboard browser cleanup: {browser_summary}")
@@ -1211,7 +1241,7 @@ def request_ui_restart(client_id: str | None = None) -> tuple[dict, int]:
     place). If no launcher is waiting, spawns `launch_dashboard.sh --restart`
     as a fallback. Forces cleanup even when other tabs are open.
 
-    Deferred while discovery is running — aborting mid-scrape is worse than
+    Deferred while discovery is running â€” aborting mid-scrape is worse than
     waiting for the current pass to finish.
     """
     global _restart_requested
@@ -1222,7 +1252,7 @@ def request_ui_restart(client_id: str | None = None) -> tuple[dict, int]:
             "restart": False,
             "shutdown": False,
             "deferred": True,
-            "error": "discovery is running — refresh deferred until discovery finishes",
+            "error": "discovery is running â€” refresh deferred until discovery finishes",
             "discovery": discovery_status(),
         }, 409
     _restart_requested = True
@@ -1253,7 +1283,7 @@ def _ui_watchdog_loop() -> None:
 
     Heartbeats still track connected clients for multi-tab shutdown
     (last explicit Quit / pagehide / Cmd+Q). Stalled pulses alone must not
-    call shutdown_dashboard_stack — laptop sleep / background tabs used to
+    call shutdown_dashboard_stack â€” laptop sleep / background tabs used to
     kill the stack after UI_HEARTBEAT_TIMEOUT_S.
     """
     while True:
@@ -1301,7 +1331,7 @@ class _LogTail:
         return lines
 
 
-# Soft-fail log signals: empty listing + these → mark source failed so resume
+# Soft-fail log signals: empty listing + these â†’ mark source failed so resume
 # re-runs (Indeed ReadTimeout, scout exit-2 soft-fail line, etc.).
 _SOFT_FAIL_LOG_RE = re.compile(
     r"(?i)(?:soft-fail:|timed out after|ReadTimeout|warn:\s*scrape failed|"
@@ -1317,7 +1347,7 @@ def _metrics_timeline_payload() -> dict:
     """Ops fill-quality trend + ratchet floors (counts only; no PII).
 
     Reads ``scripts/fastfill/learning_store/metrics_timeline.jsonl``. Missing
-    file → empty rows with ratchet ok. Import failures never break the dashboard.
+    file â†’ empty rows with ratchet ok. Import failures never break the dashboard.
     """
     try:
         sys.path.insert(0, str(ROOT / "scripts" / "fastfill"))
@@ -1364,7 +1394,7 @@ def _metrics_timeline_payload() -> dict:
 
 def runtime_status() -> dict:
     """Dashboard status bar payload: discovery phase + what's actively
-    running. Deliberately excludes profile/PII — ids, company, title,
+    running. Deliberately excludes profile/PII â€” ids, company, title,
     status only."""
     local_keys: set[str] = set()
     with _running_procs_lock:
@@ -1417,14 +1447,14 @@ def runtime_status() -> dict:
 
 # mtime-gated snapshot of the last parsed jobs store, for hot read-only pollers
 # (fill supervisor loop, hard-abort checks). The dedicated lock only protects
-# the (mtime, data) pair — never held across file I/O.
+# the (mtime, data) pair â€” never held across file I/O.
 _jobs_snapshot_lock = threading.Lock()
 _jobs_snapshot: dict = {"mtime_ns": None, "revision": None, "data": None}
 
 
 # Truncation note written by write_discovered_jobs.trim_description / manual add.
 _JD_PREVIEW_SUFFIX_RE = re.compile(
-    r"\s*(?:…|\.\.\.)\s*\[full text in resumes/[^\]]+\]\s*$",
+    r"\s*(?:â€¦|\.\.\.)\s*\[full text in resumes/[^\]]+\]\s*$",
     re.IGNORECASE,
 )
 # Common markdown/CommonMark backslash-escapes that look like junk in plain text.
@@ -1464,7 +1494,7 @@ def locked_jobs_for_write(*, allow_purge: bool = False):
     """Hold EX flock for an entire read-mutate-write (scripts/jobs_lock).
 
     Mutate the yielded dict in place; it is written on clean exit. Always
-    prefer this over ``read_jobs()`` → mutate → ``write_jobs(snapshot)``.
+    prefer this over ``read_jobs()`` â†’ mutate â†’ ``write_jobs(snapshot)``.
     """
     # Keep jobs_lock paths synced when tests patch dashboard JOBS_FILE.
     _jobs_lock_mod.JOBS_FILE = JOBS_FILE
@@ -1475,7 +1505,7 @@ def locked_jobs_for_write(*, allow_purge: bool = False):
 
 
 # Load persisted last-run + incomplete checkpoint once at import
-# (after now_iso — hydrate may rewrite checkpoint timestamps).
+# (after now_iso â€” hydrate may rewrite checkpoint timestamps).
 
 def _adopt_fn(fn):
     """Rebind a domain/HTTP function so LOAD_GLOBAL hits this module (tests patch server.X)."""
@@ -1521,13 +1551,19 @@ _adopt_domain_module(_discovery_engine)
 _adopt_domain_module(_fill_engine)
 _adopt_domain_module(_poll_supervisor)
 _adopt_domain_module(_jobs_store)
+# Adopted fill_engine ensure() LOAD_GLOBALs this name. Windows copies of
+# fill_engine.py must still work if this module omitted the Lock.
+if not isinstance(globals().get("_openclaw_browser_start_lock"), type(threading.Lock())):
+    _openclaw_browser_start_lock = getattr(
+        _fill_engine, "_openclaw_browser_start_lock", None
+    ) or threading.Lock()
 
 _load_discovery_last_run()
 _hydrate_discovery_resume_banner()
 
 
 _ORPHAN_STUCK_DETAIL_MARKER = (
-    "No running fill/tailor process — in-progress status was orphaned"
+    "No running fill/tailor process â€” in-progress status was orphaned"
 )
 
 
@@ -1546,9 +1582,9 @@ _FILL_TAG_LINE_RE = re.compile(
 # Keep readable; skip pure JSON dumps that blow up the feed.
 _SKIP_FILL_LINE_PREFIXES = (
     "{",
-    "║",
-    "╔",
-    "╚",
+    "â•‘",
+    "â•”",
+    "â•š",
 )
 
 
@@ -1641,8 +1677,10 @@ STALE_AFTER_S = 90
 STARTUP_ORPHAN_GRACE_S = 120
 NOTIFY_STATUSES = {"stuck", "blocked_captcha"}
 NOTIFY_INTERVAL_S = 5
-# Nest prune default when prune_settings.json is missing. Live settings use
-# interval_s=86400 (daily). 0 = off until Nest settings enable a schedule.
+# Nest soft-schedule default when prune_settings.json is missing.
+# interval_s=0 parks optional Nest reasons (closed_posting HTTP, …).
+# Title/location always-on apply at ingest; stale_listing is a dedicated
+# daily midnight America/New_York sweep — not an hourly Open rescan.
 AUTO_DELETE_SWEEP_INTERVAL_S = 0
 _notified_fingerprints: dict[str, str] = {}
 
@@ -1846,7 +1884,7 @@ _auto_retried_job_ids: set[str] = set()
 
 
 def _force_stuck_orphaned_in_progress(*, ignore_age: bool = False) -> list[str]:
-    """DASH2-002: IN_PROGRESS with no live tracked proc → stuck.
+    """DASH2-002: IN_PROGRESS with no live tracked proc â†’ stuck.
 
     After a dashboard crash/restart, local fast-fill jobs can remain
     ``filling``/``navigating``/``tailoring`` forever because reconcile used
@@ -1892,7 +1930,7 @@ def _force_stuck_orphaned_in_progress(*, ignore_age: bool = False) -> list[str]:
                 jid = job.get("id") or "?"
                 job["status"] = "stuck"
                 job["status_detail"] = (
-                    "No running fill/tailor process — in-progress status was orphaned "
+                    "No running fill/tailor process â€” in-progress status was orphaned "
                     "(server restart or crashed worker). Use Retry or Skip."
                 )
                 job["question"] = (
@@ -1981,12 +2019,12 @@ def reconcile_loop():
             # would queue up behind however long these calls took.
             to_retry = []  # (job_id, session_key, detail)
             to_stuck = []  # (job_id, detail)
-            to_orphan_stuck = []  # (job_id, detail) — local fill, no session.ended
+            to_orphan_stuck = []  # (job_id, detail) â€” local fill, no session.ended
             for job_id, session_key, job_status in candidates:
                 events = get_activity(session_key, tail=5) if session_key else []
                 last = events[-1] if events else None
                 # UI-018 / DASH2-010: only agent turns (tailoring/resuming) get
-                # auto agent retry. Local fast_fill uses filling/navigating —
+                # auto agent retry. Local fast_fill uses filling/navigating â€”
                 # never spawn run_agent_message for those.
                 agentish = job_status in ("tailoring", "resuming")
                 if last and last.get("event") == "session.ended" and agentish:
@@ -1998,7 +2036,7 @@ def reconcile_loop():
                         to_stuck.append((job_id, detail))
                 else:
                     # DASH2-002 / UI-018: no live proc + aged past STALE, or
-                    # non-agent fill with session.ended noise. Force stuck —
+                    # non-agent fill with session.ended noise. Force stuck â€”
                     # do not spawn an agent retry for a local fill.
                     to_orphan_stuck.append(
                         (
@@ -2054,7 +2092,7 @@ def reconcile_loop():
                             continue
                         job["status"] = "stuck"
                         job["status_detail"] = (
-                            "No running fill/tailor process — in-progress status was orphaned "
+                            "No running fill/tailor process â€” in-progress status was orphaned "
                             "(server restart or crashed worker). Use Retry or Skip."
                         )
                         job["question"] = (
@@ -2116,7 +2154,7 @@ def _origin_allowed(origin: str | None, request_host: str | None = None) -> bool
     return _dashboard_auth_mod.origin_allowed(origin, request_host)
 
 
-# Remote fill worker (Mac Chrome) — when set, fast_fill runs on the worker host.
+# Remote fill worker (Mac Chrome) â€” when set, fast_fill runs on the worker host.
 _fill_worker_events: dict[str, threading.Event] = {}
 _fill_worker_results: dict[str, tuple[int, bool]] = {}
 _fill_worker_events_lock = threading.Lock()
@@ -2182,7 +2220,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_HEAD(self):
-        """HEAD must succeed — some embedded browsers / proxies probe before GET."""
+        """HEAD must succeed â€” some embedded browsers / proxies probe before GET."""
         parsed = urlparse(self.path)
         parts = [p for p in parsed.path.split("/") if p]
         # Match GET /api/jobs so probes do not 404 while the list endpoint works.
@@ -2306,9 +2344,9 @@ class Handler(BaseHTTPRequestHandler):
     def _clear_session_cookie(self) -> None:
         """Queue a session-clear cookie for the next ``_send_json`` / response.
 
-        Must NOT call ``send_header`` before ``send_response`` — BaseHTTP would
+        Must NOT call ``send_header`` before ``send_response`` â€” BaseHTTP would
         emit ``Set-Cookie`` before the status line, which breaks Windows
-        portproxy / Tailscale Serve (protocol violation → 502).
+        portproxy / Tailscale Serve (protocol violation â†’ 502).
         """
         self._pending_session_token = None
         self._pending_clear_session_cookie = True
@@ -2474,13 +2512,13 @@ class Handler(BaseHTTPRequestHandler):
             with locked_jobs_for_write(allow_purge=allow_purge) as data:
                 yield data, self._job(data, job_id)
 
-    # POST /api/jobs/<id>/<action> → (handler method name, whether it takes the
+    # POST /api/jobs/<id>/<action> â†’ (handler method name, whether it takes the
     # JSON payload). Data-driven replacement for the hand-unrolled per-action
-    # `len(parts)==4 and parts[3]=="…"` index checks. Matching + precedence are
+    # `len(parts)==4 and parts[3]=="â€¦"` index checks. Matching + precedence are
     # identical: dispatch is gated on the same `len==4 and parts[0:2]==api/jobs`
     # guard, and any action not in this table falls through to the exact-path
     # routes below exactly as an unmatched `if` chain did. (The multipart
-    # `resume` upload is intentionally absent — it is routed before the body is
+    # `resume` upload is intentionally absent â€” it is routed before the body is
     # read, above.)
     _JOB_ACTION_POST = _JOB_ACTION_POST_TABLE
 
@@ -2502,9 +2540,9 @@ class Handler(BaseHTTPRequestHandler):
         ):
             return
         if parts == ["api", "jobs"]:
-            # Stamp-only paged list — never opens resumes/<id>/jd_full.txt.
+            # Stamp-only paged list â€” never opens resumes/<id>/jd_full.txt.
             # If-None-Match / ETag + paging live in http_jobs.handle_get_jobs.
-            # Do not take `_lock`; omit JD bodies (GET …/description on expand).
+            # Do not take `_lock`; omit JD bodies (GET â€¦/description on expand).
             _http_get_jobs(
                 self,
                 parsed,
@@ -2632,7 +2670,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json({"error": "not found"}, 404)
 
     def do_PATCH(self):
-        """PATCH /api/continuous-poll/sources — same body as POST."""
+        """PATCH /api/continuous-poll/sources â€” same body as POST."""
         self.do_POST()
 
     # ------------------------------------------------------------- DELETE
@@ -2745,13 +2783,13 @@ MISSING_JD_BACKFILL_INTERVAL_S = 300
 MISSING_JD_BACKFILL_LIMIT = 5
 
 
-        # Intentionally idle — see policy comment above.
+        # Intentionally idle â€” see policy comment above.
 
 
 # Bump when detection / full-JD backfill logic changes so stamps get
 # another pass (including previously wrong tags, not only undetermined).
 _YOE_WM_BACKFILL_MARKER = ROOT / "logs" / "yoe_wm_full_jd_backfill_v5.done"
-# Tier-2 display fallbacks (min_yoe_fallback / work_mode_fallback) — separate
+# Tier-2 display fallbacks (min_yoe_fallback / work_mode_fallback) â€” separate
 # marker so an older strict pass is not the only refresh.
 _YOE_WM_FALLBACK_MARKER = ROOT / "logs" / "yoe_wm_fallback_v4.done"
 # Salary stamps (display only). Marker under logs/.
@@ -2773,7 +2811,7 @@ _DELETED_REASON_ALIASES = {
 
 
 def _install_lifecycle_signal_handlers() -> None:
-    """SIGTERM/SIGINT → same teardown as /api/shutdown (tracked child trees).
+    """SIGTERM/SIGINT â†’ same teardown as /api/shutdown (tracked child trees).
 
     launch_dashboard.sh may kill this process when the Desktop applet gets
     Cmd+Q; without handlers, start_new_session children (fills/discovery)
@@ -2801,14 +2839,14 @@ def _install_lifecycle_signal_handlers() -> None:
 
 
 def _startup_reconcile_async() -> None:
-    """Orphan + triage migrate after listen — never block first HTML/API."""
+    """Orphan + triage migrate after listen â€” never block first HTML/API."""
     try:
         orphaned = _force_stuck_orphaned_in_progress(ignore_age=True)
         if orphaned:
             print(
                 f"reconcile startup: force-stuck {len(orphaned)} orphaned "
                 f"in-progress job(s): {', '.join(orphaned[:8])}"
-                + ("…" if len(orphaned) > 8 else "")
+                + ("â€¦" if len(orphaned) > 8 else "")
             )
     except Exception as e:
         print(f"warn: startup orphan reconcile failed: {e}")
@@ -2817,23 +2855,26 @@ def _startup_reconcile_async() -> None:
         if triage.get("skipped_to_deleted") or triage.get("cancelled_to_open"):
             print(
                 "triage migrate: "
-                f"{triage.get('skipped_to_deleted', 0)} skipped_* → deleted, "
-                f"{triage.get('cancelled_to_open', 0)} cancelled → open"
+                f"{triage.get('skipped_to_deleted', 0)} skipped_* â†’ deleted, "
+                f"{triage.get('cancelled_to_open', 0)} cancelled â†’ open"
             )
     except Exception as e:
         print(f"warn: triage holding-pen migration failed: {e}")
     # Do NOT call sweep_unresolved_apply_urls on startup. Unresolved apply URLs
     # stay in Open with a chip; soft-delete only via opt-in Prune checkbox.
-    # No startup HTTP closed-posting prune — rule-based only in completion pipeline.
+    # No startup HTTP closed-posting prune â€” rule-based only in completion pipeline.
 
 
 def main():
     global _http_server
     _apply_dashboard_env_defaults()
-    # Do NOT start OpenClaw/PartyRock CDP or Chrome-for-Testing here —
-    # only dashboard UI Chrome is opened by launch_dashboard.sh. PartyRock
-    # CDP starts on demand via _ensure_openclaw_managed_browser() when a
-    # Start/tailor path needs it; CfT is launched by Playwright fill.
+    # PartyRock CDP stays warm for the web role so Generate resume is not a
+    # cold Chrome start. Refresh must not tear it down (CHR3). Full quit still
+    # stops it. Never wipe ChromePartyRock. Fill CfT is still on-demand.
+    try:
+        start_partyrock_keepwarm()
+    except Exception as e:
+        print(f"warn: PartyRock keep-warm failed to start: {e}")
     _install_lifecycle_signal_handlers()
     # Listen ASAP. Orphan reconcile / triage / list prewarm run as daemons
     # so Refresh and cold open are not blocked on jobs.json sweeps.
@@ -2873,8 +2914,8 @@ def main():
     threading.Thread(target=reconcile_loop, daemon=True).start()
     threading.Thread(target=notify_stuck_jobs_loop, daemon=True).start()
     # OpenClaw-free daily coverage scheduler (replaces `openclaw cron`).
-    # Merge on → POST /api/continuous-poll/start (catch-up+poll); never raw Discover.
-    # Merge off → legacy POST /api/discover.
+    # Merge on â†’ POST /api/continuous-poll/start (catch-up+poll); never raw Discover.
+    # Merge off â†’ legacy POST /api/discover.
     try:
         _bind_host_env = (os.environ.get("JOBHUNTER_DASHBOARD_HOST") or "127.0.0.1").strip()
         _sched_host = "127.0.0.1" if _bind_host_env in ("", "0.0.0.0") else _bind_host_env
@@ -2923,18 +2964,18 @@ def main():
         daemon=True,
         name="clearance-us-person-backfill",
     ).start()
-    # Nest auto-prune: honors logs/prune_settings.json interval_s (>0 → schedule).
-    # Was defined but never started — Open Nest debt piled up for weeks.
+    # Nest auto-prune: honors logs/prune_settings.json interval_s (>0 â†’ schedule).
+    # Was defined but never started â€” Open Nest debt piled up for weeks.
     threading.Thread(
         target=_backfill_auto_delete_loop,
         daemon=True,
         name="nest-auto-prune",
     ).start()
     # Auto prune on startup/completion pipeline; manual Prune still runs full HTTP sweep.
-    # apply-resolve backlog thread removed — resolution runs in completion pipeline.
+    # apply-resolve backlog thread removed â€” resolution runs in completion pipeline.
     # PID file for launch_dashboard.sh wait/cleanup (best-effort).
     # Companion files (also under logs/): dashboard_launcher.pid,
-    # dashboard_chrome.pid — see launch_dashboard.sh header.
+    # dashboard_chrome.pid â€” see launch_dashboard.sh header.
     try:
         pid_path = ROOT / "logs" / "dashboard_server.pid"
         pid_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2950,7 +2991,7 @@ def main():
         print(f"warn: could not write web role heartbeat: {e}")
     # Host/port default to loopback:8787 (unchanged macOS behavior). Containers
     # set JOBHUNTER_DASHBOARD_HOST=0.0.0.0 so the port is reachable from the host.
-    # Sticky port: never hop to :8788+ from this process — launcher must pass
+    # Sticky port: never hop to :8788+ from this process â€” launcher must pass
     # JOBHUNTER_DASHBOARD_PORT=8787 (or explicit override).
     _bind_host = (os.environ.get("JOBHUNTER_DASHBOARD_HOST") or "127.0.0.1").strip()
     _assert_bind_allowed(_bind_host)
@@ -2968,7 +3009,7 @@ def main():
     if ui_lifecycle_enabled():
         print(
             "UI lifecycle on: heartbeats track connected tabs; quit only via "
-            "explicit POST /api/shutdown (header × / last window close / "
+            "explicit POST /api/shutdown (header Ã— / last window close / "
             "Cmd+Q) or POST /api/restart (Refresh). Idle heartbeat stall "
             "does not shut down the stack."
         )
@@ -3001,16 +3042,12 @@ def main():
         except Exception as e:
             print(f"warn: final child cleanup: {e}")
         try:
-            # Final quit path: always stop PartyRock CDP too (restart already
-            # ran shutdown_dashboard_stack with stop_openclaw_browser=False).
-            if not _restart_requested:
-                _kill_jh_associated_browsers(
-                    stop_openclaw_browser=True, preserve_fill_cft=False
-                )
-            else:
-                _kill_jh_associated_browsers(
-                    stop_openclaw_browser=False, preserve_fill_cft=preserve_fill
-                )
+            # Refresh / supervisor SIGTERM must not kill ChromePartyRock.
+            # Explicit UI Quit still stops it; keep-warm relaunches on next web start.
+            _kill_jh_associated_browsers(
+                stop_openclaw_browser=_should_stop_partyrock_on_exit(),
+                preserve_fill_cft=preserve_fill if _restart_requested else False,
+            )
         except Exception as e:
             print(f"warn: final JH browser cleanup: {e}")
         try:
@@ -3020,7 +3057,7 @@ def main():
         try:
             (ROOT / "logs" / "dashboard_server.pid").unlink(missing_ok=True)
         except TypeError:
-            # py<3.8 compat — not expected here, but keep cleanup best-effort
+            # py<3.8 compat â€” not expected here, but keep cleanup best-effort
             p = ROOT / "logs" / "dashboard_server.pid"
             if p.exists():
                 p.unlink()

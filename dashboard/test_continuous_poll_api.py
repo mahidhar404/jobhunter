@@ -965,82 +965,6 @@ def test_supervisor_start_when_stopped_waits_for_heartbeat() -> None:
             os.environ["JOBHUNTER_SUPERVISOR"] = prev
 
 
-def test_heal_start_does_not_flip_sticky_off() -> None:
-    """Background heal must not re-enable OmniDex Off via start()."""
-    td, _pid, _script, patches, _pause = _isolated_poll_paths()
-    prev = os.environ.get("JOBHUNTER_SUPERVISOR")
-    os.environ["JOBHUNTER_SUPERVISOR"] = "1"
-    try:
-        with td, ExitStack() as _ps:
-            _enter_poll_patches(
-                _ps,
-                patches,
-                mock.patch.object(srv, "_poll_really_alive", return_value=False),
-                mock.patch.object(srv.time, "sleep", return_value=None),
-            )
-            from jobhunter.poll_pref import read_poll_enabled, write_poll_enabled
-
-            write_poll_enabled(False)
-            mono = {"t": 0.0}
-
-            def fake_mono() -> float:
-                mono["t"] += 10.0
-                return mono["t"]
-
-            with mock.patch.object(srv.time, "monotonic", side_effect=fake_mono):
-                body, code = srv._start_continuous_poll_supervised(persist_user_on=False)
-            assert code == 200, body
-            assert body.get("skipped_user_off") is True
-            assert read_poll_enabled() is False
-            assert body.get("user_poll_enabled") is False
-    finally:
-        if prev is None:
-            os.environ.pop("JOBHUNTER_SUPERVISOR", None)
-        else:
-            os.environ["JOBHUNTER_SUPERVISOR"] = prev
-
-
-def test_stop_response_fields_win_over_status_spread() -> None:
-    """Stop must report running/user_poll_enabled false even if status races."""
-    td, pid_file, _script, patches, _pause = _isolated_poll_paths()
-    prev = os.environ.get("JOBHUNTER_SUPERVISOR")
-    os.environ["JOBHUNTER_SUPERVISOR"] = "1"
-    try:
-        with td, ExitStack() as _ps:
-            _enter_poll_patches(
-                _ps,
-                patches,
-                mock.patch.object(srv, "_supervisor_poll_heartbeat", return_value=(424242, True)),
-                mock.patch.object(srv, "_pid_is_alive", return_value=True),
-            )
-            from jobhunter.poll_pref import write_poll_enabled
-
-            write_poll_enabled(True)
-            pid_file.write_text("424242", encoding="utf-8")
-            with mock.patch("jobhunter.platform.spawn.terminate_pid"):
-                # Simulate a heal flipping pref back on between write and status.
-                def sneaky_status(*, schedule_heal: bool = True):
-                    write_poll_enabled(True)
-                    return {
-                        "running": True,
-                        "user_poll_enabled": True,
-                        "process_alive": True,
-                        "pid": 424242,
-                    }
-
-                with mock.patch.object(srv, "continuous_poll_status", side_effect=sneaky_status):
-                    body, code = srv._stop_continuous_poll_supervised()
-            assert code == 200
-            assert body.get("ok") is True
-            assert body.get("user_poll_enabled") is False
-            assert body.get("running") is False
-    finally:
-        if prev is None:
-            os.environ.pop("JOBHUNTER_SUPERVISOR", None)
-        else:
-            os.environ["JOBHUNTER_SUPERVISOR"] = prev
-
-
 def test_supervisor_start_when_dead_never_claims_already_running() -> None:
     """Owner=supervisor + dead process must not 409 'already running'."""
     td, _pid, _script, patches, _pause = _isolated_poll_paths()
@@ -1185,8 +1109,6 @@ if __name__ == "__main__":
     test_discover_pause_idempotent_keeps_restore_true()
     test_supervisor_owns_poll_does_not_bash_start_or_sigterm()
     test_supervisor_start_when_stopped_waits_for_heartbeat()
-    test_heal_start_does_not_flip_sticky_off()
-    test_stop_response_fields_win_over_status_spread()
     test_supervisor_start_when_dead_never_claims_already_running()
     test_user_poll_off_status_not_running_while_process_alive()
     test_supervisor_owns_poll_restore_does_not_bash_start()

@@ -92,6 +92,10 @@ def normalize_jobs(rows: list, *, skip_keys: set[str] | None = None) -> list[dic
         url = job.get("url")
         if not url:
             continue
+        from discovery_filters import location_matches_regions
+
+        if not location_matches_regions(job.get("jobGeo"), ["us"]):
+            continue
         company = job.get("companyName") or ""
         description = clean_html_content(
             job.get("jobDescription") or job.get("jobExcerpt") or ""

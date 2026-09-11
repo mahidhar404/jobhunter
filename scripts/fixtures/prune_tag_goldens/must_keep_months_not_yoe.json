@@ -1,0 +1,13 @@
+{
+  "id": "must_keep_months_not_yoe",
+  "title": "Junior ML Engineer",
+  "company": "Fixture Startup",
+  "location": "Remote, US",
+  "description": "Ideal candidate has 6 months of experience building models in Python.",
+  "expect": {
+    "keep": true,
+    "reason": null,
+    "tags": { "clearance": false, "us_person": false },
+    "min_yoe": null
+  }
+}

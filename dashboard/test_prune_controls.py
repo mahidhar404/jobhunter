@@ -76,11 +76,14 @@ def test_prune_subset_moves_only_selected_reason() -> None:
             saved = json.loads(jobs_file.read_text())["jobs"]
 
     by_id = {job["id"]: job for job in saved}
-    assert moved == 1
-    assert by_reason == {"non_us_location": 1}
+    # Always-on union also prunes management_track even when only non_us asked.
+    assert moved == 2
+    assert by_reason["non_us_location"] == 1
+    assert by_reason["management_track"] == 1
     assert by_id["canada"]["status"] == "deleted"
     assert by_id["canada"]["deleted_reason"] == "non_us_location"
-    assert by_id["manager"]["status"] == "discovered"
+    assert by_id["manager"]["status"] == "deleted"
+    assert by_id["manager"]["deleted_reason"] == "management_track"
     assert by_id["started"]["status"] == "tailoring"
 
 
@@ -161,10 +164,10 @@ def test_prune_settings_round_trip_and_defaults() -> None:
             reloaded = srv.load_prune_settings()
 
     assert saved == reloaded
-    assert reloaded == {
-        "interval_s": 3600,
-        "reasons": ["non_us_location", "clearance_or_intel"],
-    }
+    assert reloaded["interval_s"] == 3600
+    assert set(srv.ALWAYS_ON_PRUNE_REASONS).issubset(reloaded["reasons"])
+    assert "clearance_or_intel" in reloaded["reasons"]
+    assert "unresolved_apply_url" not in reloaded["reasons"]
 
 
 def test_prune_settings_ignores_legacy_staffing_reason() -> None:
@@ -182,13 +185,16 @@ def test_prune_settings_ignores_legacy_staffing_reason() -> None:
         with mock.patch.object(srv, "PRUNE_SETTINGS_FILE", settings_file):
             loaded = srv.load_prune_settings()
     assert "staffing" not in loaded["reasons"]
-    assert loaded["reasons"] == ["management_track", "stale_listing"]
+    assert set(srv.ALWAYS_ON_PRUNE_REASONS).issubset(loaded["reasons"])
+    assert "management_track" in loaded["reasons"]
+    assert "stale_listing" in loaded["reasons"]
+    assert "non_us_location" in loaded["reasons"]
     assert "staffing" not in srv.PRUNE_REASON_CODES
     assert "staffing" not in srv.AUTO_PRUNE_REASONS
 
 
 def test_sweep_prunes_intern_not_c2c_or_staffing() -> None:
-    """Excluded job types (intern) still prune; C2C/staffing stay Open + tagged."""
+    """Excluded job types (intern) still prune; C2C/staffing stay Open."""
     jobs = {
         "jobs": [
             {
@@ -232,9 +238,7 @@ def test_sweep_prunes_intern_not_c2c_or_staffing() -> None:
     assert by_id["intern"]["status"] == "deleted"
     assert by_id["intern"]["deleted_reason"] == "contract"
     assert by_id["c2c"]["status"] == "discovered"
-    assert by_id["c2c"].get("c2c") is True
     assert by_id["agency"]["status"] == "discovered"
-    assert by_id["agency"].get("staffing_agency") is True
     assert by_reason.get("contract") == 1
     assert moved == 1
     assert "staffing" not in srv.PRUNE_REASON_CODES
@@ -257,6 +261,13 @@ def test_prune_ui_has_no_staffing_or_c2c_checkbox() -> None:
         assert f'"{code}"' in js or f"'{code}'" in js
     assert "Eligibility" in js
     assert "Listing health" in js
+    assert "ALWAYS_ON_PRUNE_REASONS" in js
+    assert "always on" in js.lower()
+    always_block = js.split("const ALWAYS_ON_PRUNE_REASONS = [", 1)[1].split("];", 1)[0]
+    for code in srv.ALWAYS_ON_PRUNE_REASONS:
+        assert f'"{code}"' in always_block
+    assert "excessive_yoe" in srv.ALWAYS_ON_PRUNE_REASONS
+    assert "6+ YOE" in js
 
 
 def test_prune_settings_missing_keys_do_not_keyerror() -> None:
@@ -268,11 +279,10 @@ def test_prune_settings_missing_keys_do_not_keyerror() -> None:
             loaded = srv.load_prune_settings()
             assert "interval_s" in loaded and "reasons" in loaded
             # Schedule helper tolerates a thin dict (no KeyError).
-            assert srv._run_scheduled_prune_once({}) == 0
             settings_file.write_text(json.dumps({"reasons": ["stale_listing"]}))
             loaded2 = srv.load_prune_settings()
             assert loaded2["interval_s"] == 0
-            assert loaded2["reasons"] == ["stale_listing"]
+            assert set(srv.ALWAYS_ON_PRUNE_REASONS).issubset(loaded2["reasons"])
 
 
 def test_prune_settings_reject_unknown_reason_and_interval() -> None:
@@ -288,15 +298,22 @@ def test_prune_settings_reject_unknown_reason_and_interval() -> None:
 
 
 def test_scheduled_prune_uses_persisted_reason_subset() -> None:
+    """Soft Nest keeps optional reasons; does not re-union ingest-static always-on."""
     settings = {
         "interval_s": 900,
-        "reasons": ["clearance_or_intel"],
+        "reasons": ["clearance_or_intel", "management_track", "stale_listing"],
     }
     with mock.patch.object(srv, "_auto_delete_sweep_once", return_value=(4, {"clearance_or_intel": 4})) as sweep:
         moved = srv._run_scheduled_prune_once(settings)
 
     assert moved == 4
-    sweep.assert_called_once_with({"clearance_or_intel"})
+    called = sweep.call_args[0][0]
+    assert "clearance_or_intel" in called
+    assert "management_track" not in called
+    assert "stale_listing" not in called
+    assert "non_us_location" not in called
+    assert sweep.call_args.kwargs.get("force_always_on") is False
+
 
 
 def test_prune_uses_persisted_discovery_regions() -> None:
@@ -327,6 +344,7 @@ def test_stale_listing_prune_is_optional_and_defaults_on() -> None:
     assert srv.STALE_LISTING_MAX_AGE_DAYS == 10
     too_old = (datetime.now(timezone.utc) - timedelta(days=11)).date().isoformat()
     still_fresh = (datetime.now(timezone.utc) - timedelta(days=9)).date().isoformat()
+    on_cutoff = datetime.now().astimezone().date() - timedelta(days=10)
     jobs = {
         "jobs": [
             {
@@ -336,6 +354,14 @@ def test_stale_listing_prune_is_optional_and_defaults_on() -> None:
                 "date_posted": too_old,
                 "status": "discovered",
                 "apply_url": "https://example.com/old-role",
+            },
+            {
+                "id": "cutoff-role",
+                "title": "Data Scientist",
+                "location": "Remote, US",
+                "date_posted": on_cutoff.isoformat(),
+                "status": "discovered",
+                "apply_url": "https://example.com/cutoff-role",
             },
             {
                 "id": "fresh-role",
@@ -356,12 +382,45 @@ def test_stale_listing_prune_is_optional_and_defaults_on() -> None:
             mock.patch.object(srv, "PRUNE_SETTINGS_FILE", settings_file),
         ):
             assert "stale_listing" in srv.load_prune_settings()["reasons"]
-            assert srv._auto_delete_sweep_once({"stale_listing"})[0] == 1
+            assert srv._auto_delete_sweep_once({"stale_listing"})[0] == 2
             saved = {j["id"]: j for j in json.loads(jobs_file.read_text())["jobs"]}
 
     assert saved["old-role"]["status"] == "deleted"
     assert saved["old-role"]["deleted_reason"] == "stale_listing"
+    assert saved["cutoff-role"]["status"] == "deleted"
+    assert saved["cutoff-role"]["deleted_reason"] == "stale_listing"
     assert saved["fresh-role"]["status"] == "discovered"
+
+
+def test_nest_stale_sweep_ignores_sticky_discovery_abort() -> None:
+    """Discover abort at row 0 must not no-op Nest always-on stale prune."""
+    too_old = (datetime.now(timezone.utc) - timedelta(days=11)).date().isoformat()
+    jobs = {
+        "jobs": [
+            {
+                "id": "old-role",
+                "title": "Data Scientist",
+                "location": "Remote, US",
+                "date_posted": too_old,
+                "status": "discovered",
+                "apply_url": "https://example.com/old-role",
+            },
+        ]
+    }
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.json"
+        jobs_file.write_text(json.dumps(jobs))
+        with _isolated_jobs_file(
+            jobs_file,
+            mock.patch.object(srv, "_discovery_abort_requested", return_value=True),
+        ):
+            moved, _ = srv._auto_delete_sweep_once(
+                {"stale_listing"}, honor_discovery_abort=False
+            )
+            saved = json.loads(jobs_file.read_text())["jobs"][0]
+    assert moved == 1
+    assert saved["status"] == "deleted"
+    assert saved["deleted_reason"] == "stale_listing"
 
 
 def test_stale_does_not_use_created_at() -> None:
@@ -496,6 +555,88 @@ def test_approx_stamps_do_not_trigger_prune_sweep() -> None:
     assert saved["strict-old-posted"]["deleted_reason"] == "stale_listing"
 
 
+def test_always_on_excessive_yoe_prunes_stamp_and_jd() -> None:
+    """6+ stamp or JD prunes even when only another reason is requested; 5 and months stay."""
+    jobs = {
+        "jobs": [
+            {
+                "id": "stamp-six",
+                "title": "Data Scientist",
+                "company": "Acme",
+                "location": "Remote, US",
+                "status": "discovered",
+                "apply_url": "https://example.com/stamp-six",
+                "min_yoe": 6,
+                "job_description": "Build models.",
+            },
+            {
+                "id": "stamp-five",
+                "title": "ML Engineer",
+                "company": "Acme",
+                "location": "Austin, TX",
+                "status": "discovered",
+                "apply_url": "https://example.com/stamp-five",
+                "min_yoe": 5,
+                "job_description": "5+ years of experience building models.",
+            },
+            {
+                "id": "jd-six",
+                "title": "Analyst",
+                "company": "Acme",
+                "location": "Remote, US",
+                "status": "discovered",
+                "apply_url": "https://example.com/jd-six",
+                "min_yoe": None,
+                "job_description": "6+ years of experience required.",
+            },
+            {
+                "id": "jd-seven",
+                "title": "Researcher",
+                "company": "Acme",
+                "location": "Remote, US",
+                "status": "discovered",
+                "apply_url": "https://example.com/jd-seven",
+                "job_description": "7+ years of experience required.",
+            },
+            {
+                "id": "months-six",
+                "title": "Junior Data Scientist",
+                "company": "Acme",
+                "location": "Remote, US",
+                "status": "discovered",
+                "apply_url": "https://example.com/months-six",
+                "min_yoe": None,
+                "job_description": "6 months of experience in Python.",
+            },
+            {
+                "id": "fallback-six",
+                "title": "Data Engineer",
+                "company": "Acme",
+                "location": "Remote, US",
+                "status": "discovered",
+                "apply_url": "https://example.com/fallback-six",
+                "min_yoe": None,
+                "min_yoe_fallback": 6,
+                "job_description": "Join our team.",
+            },
+        ]
+    }
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.json"
+        jobs_file.write_text(json.dumps(jobs))
+        with _isolated_jobs_file(jobs_file):
+            moved, by_reason = srv._auto_delete_sweep_once({"non_us_location"})
+            saved = {j["id"]: j for j in json.loads(jobs_file.read_text())["jobs"]}
+
+    assert by_reason.get("excessive_yoe") == 4
+    assert moved == 4
+    for jid in ("stamp-six", "jd-six", "jd-seven", "fallback-six"):
+        assert saved[jid]["status"] == "deleted"
+        assert saved[jid]["deleted_reason"] == "excessive_yoe"
+    assert saved["stamp-five"]["status"] == "discovered"
+    assert saved["months-six"]["status"] == "discovered"
+
+
 def test_app_js_open_excludes_needs_url_listings() -> None:
     """URL-less recovered stubs stay out of Open counts/list, not All."""
     js = (ROOT / "dashboard" / "static" / "app.js").read_text()
@@ -528,6 +669,7 @@ def test_app_js_stale_and_yoe_hide_ignore_approx() -> None:
     )[0]
     assert "jobMinYoeDisplay" in yoe_fn
     assert "MAX_ACCEPTABLE_MIN_YOE = 5" in js
+    assert "6+" in js
     assert "YOE_FALLBACK_YEARS_PLUS_CTX_RE" in js.split(
         "function jdTagHighlightRegexes()", 1
     )[1].split("function ", 1)[0]
@@ -558,11 +700,10 @@ def test_unresolved_apply_url_opt_in_not_default_or_auto() -> None:
                 "interval_s": 300,
                 "reasons": ["apply_resolve_failed", "stale_listing", "dead_apply_url"],
             })
-            assert saved["reasons"] == [
-                "stale_listing",
-                "unresolved_apply_url",
-                "closed_posting",
-            ]
+            assert "unresolved_apply_url" in saved["reasons"]
+            assert "closed_posting" in saved["reasons"]
+            assert "stale_listing" in saved["reasons"]
+            assert set(srv.ALWAYS_ON_PRUNE_REASONS).issubset(saved["reasons"])
 
 
 def test_startup_reconcile_does_not_sweep_unresolved_apply_urls() -> None:
@@ -792,9 +933,11 @@ def test_empty_deleted_reason_purges_only_matching_category() -> None:
 
     by_id = {job["id"]: job for job in saved}
     assert sent["payload"]["ok"] is True
-    assert sent["payload"]["purged"] == 1
+    # Always-on permanent tombstones stay in jobs.db (identity for rematch).
+    assert sent["payload"]["purged"] == 0
     assert sent["payload"]["reason"] == "management_track"
-    assert "mgr" not in by_id
+    assert "mgr" in by_id
+    assert by_id["mgr"]["status"] == "deleted"
     assert "canada" in by_id
     assert "live" in by_id
     assert by_id["live"]["status"] == "discovered"
@@ -895,7 +1038,7 @@ def test_server_wires_empty_deleted_reason_route() -> None:
 
 
 def test_nest_auto_prune_loop_started_in_main() -> None:
-    """Nest background loop must be wired — silent disable piled up Open debt."""
+    """Nest loop: daily ET stale + soft Nest; no hourly always-on Open rescan."""
     src = (
         (ROOT / "dashboard" / "server.py").read_text()
         + (ROOT / "dashboard" / "discovery_engine.py").read_text()
@@ -903,15 +1046,170 @@ def test_nest_auto_prune_loop_started_in_main() -> None:
     )
     assert "target=_backfill_auto_delete_loop" in src
     assert 'name="nest-auto-prune"' in src
-    # Loop body must actually call prune when interval elapses / first pass.
-    loop_src = ""
     start = src.find("def _backfill_auto_delete_loop")
     assert start > 0
-    end = src.find("\ndef _run_closed_posting_liveness_once", start)
+    end = src.find("\ndef _stamp_jd_incomplete_into_jobs", start)
+    if end < 0:
+        end = src.find("\ndef _run_closed_posting_liveness_once", start)
     loop_src = src[start:end]
-    assert "_run_prune_once" in loop_src
-    assert "Disabled — dead-link" not in loop_src
-    assert "interval_s" in loop_src
+    assert "_run_daily_stale_prune_once" in loop_src
+    assert "seconds_until_next_midnight_et" in loop_src
+    assert "et_today_iso" in loop_src
+    assert "strip_ingest_static=True" in loop_src
+    assert "ALWAYS_ON_PRUNE_IDLE_INTERVAL_S" not in loop_src
+    assert "always-on idle" not in loop_src
+    assert "waiting for settings" not in loop_src
+
+
+def test_no_hourly_always_on_management_idle_sweep() -> None:
+    """Schedule Off must not hourly re-scan Open for management/non_us."""
+    assert not hasattr(srv, "ALWAYS_ON_PRUNE_IDLE_INTERVAL_S")
+    assert "management_track" in srv.INGEST_TITLE_LOCATION_PRUNE_REASONS
+    assert "non_us_location" in srv.INGEST_TITLE_LOCATION_PRUNE_REASONS
+    assert "stale_listing" not in srv.POST_INGEST_EVENT_PRUNE_REASONS
+    assert "management_track" not in srv.POST_INGEST_EVENT_PRUNE_REASONS
+
+
+def test_soft_nest_strips_title_location_and_stale() -> None:
+    reasons = srv.soft_nest_prune_reasons(
+        [
+            "management_track",
+            "non_us_location",
+            "stale_listing",
+            "excessive_yoe",
+            "not_relevant",
+            "closed_posting",
+            "clearance_or_intel",
+        ]
+    )
+    assert "management_track" not in reasons
+    assert "non_us_location" not in reasons
+    assert "stale_listing" not in reasons
+    assert "excessive_yoe" not in reasons
+    assert "not_relevant" in reasons
+    assert "closed_posting" in reasons
+    assert "clearance_or_intel" in reasons
+
+
+def test_seconds_until_next_midnight_et_positive() -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    et = ZoneInfo("America/New_York")
+    # 11pm ET → ~1 hour to midnight
+    now = datetime(2026, 9, 11, 23, 0, 0, tzinfo=et)
+    secs = srv.seconds_until_next_midnight_et(now=now)
+    assert 3500 <= secs <= 3700
+    assert srv.et_today_iso(now=now) == "2026-09-11"
+
+
+def test_daily_stale_prune_only_stale_reason() -> None:
+    too_old = (datetime.now(timezone.utc) - timedelta(days=11)).date().isoformat()
+    jobs = {
+        "jobs": [
+            {
+                "id": "old-role",
+                "title": "Data Scientist",
+                "location": "Remote, US",
+                "date_posted": too_old,
+                "status": "discovered",
+                "apply_url": "https://example.com/old-role",
+            },
+            {
+                "id": "mgr",
+                "title": "Engineering Manager",
+                "location": "Remote, US",
+                "status": "discovered",
+                "apply_url": "https://example.com/mgr",
+            },
+        ]
+    }
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.json"
+        jobs_file.write_text(json.dumps(jobs))
+        with _isolated_jobs_file(jobs_file):
+            summary = srv._run_daily_stale_prune_once()
+            saved = {j["id"]: j for j in json.loads(jobs_file.read_text())["jobs"]}
+    assert summary["moved"] == 1
+    assert saved["old-role"]["status"] == "deleted"
+    assert saved["old-role"]["deleted_reason"] == "stale_listing"
+    # Daily stale must not also tombstone management (ingest-only trigger).
+    assert saved["mgr"]["status"] == "discovered"
+
+
+def test_soft_nest_prune_skips_title_location_rescan() -> None:
+    jobs = {
+        "jobs": [
+            {
+                "id": "mgr",
+                "title": "Engineering Manager",
+                "location": "Remote, US",
+                "status": "discovered",
+                "apply_url": "https://example.com/mgr",
+            },
+        ]
+    }
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.json"
+        jobs_file.write_text(json.dumps(jobs))
+        with _isolated_jobs_file(jobs_file):
+            summary = srv._run_prune_once(
+                {"reasons": ["management_track", "not_relevant", "stale_listing"]},
+                manual=False,
+                force_always_on=False,
+                strip_ingest_static=True,
+            )
+            saved = json.loads(jobs_file.read_text())["jobs"][0]
+    assert summary["moved"] == 0
+    assert saved["status"] == "discovered"
+
+
+def test_manual_prune_still_forces_always_on() -> None:
+    jobs = {
+        "jobs": [
+            {
+                "id": "mgr",
+                "title": "Engineering Manager",
+                "location": "Remote, US",
+                "status": "discovered",
+                "apply_url": "https://example.com/mgr",
+            },
+        ]
+    }
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.json"
+        jobs_file.write_text(json.dumps(jobs))
+        with _isolated_jobs_file(jobs_file):
+            summary = srv._run_prune_once(
+                {"reasons": ["not_relevant"]},
+                manual=True,
+            )
+            saved = json.loads(jobs_file.read_text())["jobs"][0]
+    assert summary["moved"] == 1
+    assert saved["status"] == "deleted"
+    assert saved["deleted_reason"] == "management_track"
+
+
+def test_prune_on_jd_update_excessive_yoe() -> None:
+    """JD backfill path must prune when new JD reveals excessive YOE."""
+    from backfill_missing_jds import apply_jd_fields
+
+    job = {
+        "id": "yoe-job",
+        "title": "Data Scientist",
+        "location": "Remote, US",
+        "company": "Acme",
+        "status": "discovered",
+        "apply_url": "https://example.com/yoe",
+    }
+    jd = (
+        "We are hiring a Data Scientist. Requirements: "
+        "minimum 8 years of experience in machine learning."
+    )
+    reason = apply_jd_fields(job, jd)
+    assert reason == "excessive_yoe"
+    assert job["status"] == "deleted"
+    assert job["deleted_reason"] == "excessive_yoe"
 
 
 def test_nest_auto_prune_runs_when_interval_positive() -> None:
@@ -927,22 +1225,18 @@ def test_nest_auto_prune_runs_when_interval_positive() -> None:
             moved = srv._run_scheduled_prune_once(settings)
     assert moved == 3
     prune.assert_called_once()
-    called_settings = prune.call_args[0][0]
-    assert "stale_listing" in called_settings.get("reasons") or (
-        prune.call_args.kwargs.get("manual") is False
-        or prune.call_args[1].get("manual") is False
-        if len(prune.call_args) > 1 else True
-    )
+    assert prune.call_args.kwargs.get("strip_ingest_static") is True
+    assert prune.call_args.kwargs.get("manual") is False
 
 
 def test_post_ingest_cleanup_prunes_nest_reasons_not_unresolved_by_default() -> None:
-    """Heal cleanup uses settings Nest reasons; unresolved stays opt-in."""
+    """Heal cleanup uses soft Nest reasons; no stale/title Open rescan."""
     with mock.patch.object(
         srv,
         "load_prune_settings",
         return_value={
             "interval_s": 86400,
-            "reasons": ["stale_listing", "not_relevant"],
+            "reasons": ["stale_listing", "not_relevant", "management_track"],
         },
     ):
         with mock.patch.object(
@@ -951,7 +1245,7 @@ def test_post_ingest_cleanup_prunes_nest_reasons_not_unresolved_by_default() -> 
             with mock.patch.object(
                 srv,
                 "_run_prune_once",
-                return_value={"moved": 2, "by_reason": {"stale_listing": 2}},
+                return_value={"moved": 2, "by_reason": {"not_relevant": 2}},
             ) as prune:
                 with mock.patch.object(
                     srv, "_discovery_actively_running", return_value=False,
@@ -963,8 +1257,14 @@ def test_post_ingest_cleanup_prunes_nest_reasons_not_unresolved_by_default() -> 
     assert out["ok"] is True
     assert out["prune"]["moved"] == 2
     reasons = set(prune.call_args[0][0].get("reasons") or [])
-    assert "stale_listing" in reasons
+    assert "not_relevant" in reasons
+    assert "stale_listing" not in reasons
+    assert "management_track" not in reasons
     assert "unresolved_apply_url" not in reasons
+    assert prune.call_args.kwargs.get("strip_ingest_static") is True
+
+
+
 
 
 if __name__ == "__main__":

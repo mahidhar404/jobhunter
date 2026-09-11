@@ -22,7 +22,7 @@ def _listing(**overrides):
         "job_url": "https://boards.greenhouse.io/acme/jobs/1",
         "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
         "description": "Build models. 3+ years of experience required.",
-        "date_posted": "2026-08-18",
+        "date_posted": "2026-09-08",
     }
     item.update(overrides)
     return item
@@ -176,6 +176,163 @@ class TombstoneOnWriteTests(unittest.TestCase):
         self.assertEqual(job["status"], "discovered")
         self.assertNotIn("deleted_reason", job)
         self.assertEqual(len(to_block), 0)
+
+    def test_stale_listing_is_written_deleted(self):
+        from datetime import datetime, timedelta, timezone
+        too_old = (datetime.now(timezone.utc) - timedelta(days=11)).date().isoformat()
+        data = {"jobs": []}
+        to_block: list = []
+        listing = _listing(date_posted=too_old)
+        wdj.ingest_qualified_listings(
+            [listing],
+            data,
+            skip_companies=set(),
+            blocked_urls=set(),
+            blocked_ids=set(),
+            to_block=to_block,
+        )
+        self.assertEqual(data["jobs"][0]["deleted_reason"], "stale_listing")
+        self.assertEqual(data["jobs"][0]["status"], "deleted")
+        self.assertEqual(len(to_block), 1)
+
+    def test_stale_rediscovery_tombstones_existing_open(self):
+        """Always-on stale must not skip an existing Open twin (fold-only leak)."""
+        from datetime import datetime, timedelta, timezone
+        too_old = (datetime.now(timezone.utc) - timedelta(days=11)).date().isoformat()
+        open_job = {
+            "id": "acme-data-scientist",
+            "company": "Acme",
+            "title": "Data Scientist",
+            "location": "Remote, US",
+            "status": "discovered",
+            "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
+            "job_url": "https://boards.greenhouse.io/acme/jobs/1",
+            "date_posted": too_old,
+        }
+        data = {"jobs": [open_job]}
+        to_block: list = []
+        listing = _listing(date_posted=too_old)
+        stats = wdj.ingest_qualified_listings(
+            [listing],
+            data,
+            skip_companies=set(),
+            blocked_urls=set(),
+            blocked_ids=set(),
+            to_block=to_block,
+        )
+        self.assertEqual(len(data["jobs"]), 1)
+        self.assertEqual(data["jobs"][0]["status"], "deleted")
+        self.assertEqual(data["jobs"][0]["deleted_reason"], "stale_listing")
+        self.assertEqual(len(to_block), 1)
+        self.assertGreaterEqual(stats["skipped_filtered"].get("stale_listing", 0), 1)
+
+    def test_permanent_tombstone_matches_new_linkedin_id(self):
+        """New LinkedIn id for the same manager role stays on the tombstone."""
+        tomb = {
+            "id": "acme-engineering-manager",
+            "company": "Acme",
+            "title": "Engineering Manager",
+            "status": "deleted",
+            "deleted_reason": "management_track",
+            "apply_url": "https://www.linkedin.com/jobs/view/1111111111",
+            "job_url": "https://www.linkedin.com/jobs/view/1111111111",
+        }
+        data = {"jobs": [tomb]}
+        to_block: list = []
+        listing = _listing(
+            company="Acme Inc.",
+            title="Engineering Manager",
+            job_url="https://www.linkedin.com/jobs/view/9999999999",
+            apply_url="https://www.linkedin.com/jobs/view/9999999999",
+        )
+        stats = wdj.ingest_qualified_listings(
+            [listing],
+            data,
+            skip_companies=set(),
+            blocked_urls=set(),
+            blocked_ids=set(),
+            to_block=to_block,
+        )
+        self.assertEqual(len(data["jobs"]), 1)
+        self.assertEqual(data["jobs"][0]["status"], "deleted")
+        self.assertEqual(data["jobs"][0]["deleted_reason"], "management_track")
+        self.assertGreaterEqual(stats["skipped_existing"], 1)
+        self.assertEqual(len(to_block), 1)
+        folded = " ".join(
+            str(data["jobs"][0].get(k) or "")
+            for k in ("apply_url", "job_url", "source_url")
+        ) + " " + " ".join(data["jobs"][0].get("alternate_urls") or [])
+        self.assertIn("9999999999", folded)
+
+    def test_excessive_yoe_tombstone_matches_new_linkedin_id(self):
+        """New URL for the same 6+ YOE role stays on the tombstone."""
+        tomb = {
+            "id": "acme-data-scientist",
+            "company": "Acme",
+            "title": "Data Scientist",
+            "status": "deleted",
+            "deleted_reason": "excessive_yoe",
+            "apply_url": "https://www.linkedin.com/jobs/view/1111111111",
+            "job_url": "https://www.linkedin.com/jobs/view/1111111111",
+        }
+        data = {"jobs": [tomb]}
+        to_block: list = []
+        listing = _listing(
+            company="Acme Inc.",
+            title="Data Scientist",
+            job_url="https://www.linkedin.com/jobs/view/9999999999",
+            apply_url="https://www.linkedin.com/jobs/view/9999999999",
+            description="3+ years of experience required.",
+        )
+        stats = wdj.ingest_qualified_listings(
+            [listing],
+            data,
+            skip_companies=set(),
+            blocked_urls=set(),
+            blocked_ids=set(),
+            to_block=to_block,
+        )
+        self.assertEqual(len(data["jobs"]), 1)
+        self.assertEqual(data["jobs"][0]["status"], "deleted")
+        self.assertEqual(data["jobs"][0]["deleted_reason"], "excessive_yoe")
+        self.assertGreaterEqual(stats["skipped_existing"], 1)
+        self.assertEqual(len(to_block), 1)
+        folded = " ".join(
+            str(data["jobs"][0].get(k) or "")
+            for k in ("apply_url", "job_url", "source_url")
+        ) + " " + " ".join(data["jobs"][0].get("alternate_urls") or [])
+        self.assertIn("9999999999", folded)
+
+    def test_repost_deleted_does_not_org_title_swallow(self):
+        """False-repost / generic deleted_reason=repost is not a permanent tombstone."""
+        deleted = {
+            "id": "wellsky-ds",
+            "company": "WellSky",
+            "title": "Data Scientist",
+            "status": "deleted",
+            "deleted_reason": "repost",
+            "apply_url": "https://www.linkedin.com/jobs/view/1111111111",
+        }
+        data = {"jobs": [deleted]}
+        listing = _listing(
+            company="Microsoft",
+            title="Data Scientist",
+            job_url="https://www.linkedin.com/jobs/view/2222222222",
+            apply_url="https://www.linkedin.com/jobs/view/2222222222",
+        )
+        stats = wdj.ingest_qualified_listings(
+            [listing],
+            data,
+            skip_companies=set(),
+            blocked_urls=set(),
+            blocked_ids=set(),
+            to_block=[],
+        )
+        self.assertEqual(stats["added"], 1)
+        self.assertEqual(len(data["jobs"]), 2)
+        minted = [j for j in data["jobs"] if j.get("id") != "wellsky-ds"][0]
+        self.assertEqual(minted["status"], "discovered")
+        self.assertEqual(minted.get("company"), "Microsoft")
 
 
 class StaffingAgencyTagTests(unittest.TestCase):

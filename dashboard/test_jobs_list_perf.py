@@ -288,8 +288,12 @@ def test_jobs_list_etag_includes_fill_hold():
         data = {"revision": 3, "jobs": []}
         srv._invalidate_jobs_list_cache()
         with mock.patch.object(srv, "JOBS_FILE", jobs_file), mock.patch.object(
-            srv, "read_jobs", return_value=data
-        ), mock.patch.object(srv, "_fill_hold_browser_active", return_value=True):
+            srv, "jobs_cache_stamp_path", return_value=jobs_file
+        ), mock.patch.object(
+            srv, "_jl_use_jobs_db", return_value=False
+        ), mock.patch.object(srv, "read_jobs", return_value=data), mock.patch.object(
+            srv, "_fill_hold_browser_active", return_value=True
+        ):
             _body, etag = srv._cached_jobs_list_response()
     assert etag.endswith('-3-1"')
 
@@ -432,7 +436,9 @@ def test_jobs_list_stamp_only_never_reads_jd_full():
         jobs_file.write_text(json.dumps(data), encoding="utf-8")
         srv._invalidate_jobs_list_cache()
         with mock.patch.object(srv, "JOBS_FILE", jobs_file), mock.patch.object(
-            srv, "RESUMES_DIR", resumes
+            srv, "jobs_cache_stamp_path", return_value=jobs_file
+        ), mock.patch.object(srv, "RESUMES_DIR", resumes), mock.patch.object(
+            srv, "_jl_use_jobs_db", return_value=False
         ), mock.patch.object(srv, "read_jobs", return_value=data), mock.patch.object(
             srv, "_fill_hold_browser_active", return_value=False
         ), mock.patch.object(
@@ -987,6 +993,180 @@ def test_app_js_poll_consumes_paged_jobs_api():
     assert "!familyFiltered && jobsListCounts" not in source
     assert 'q.set("queue"' in source or "q.set('queue'" in source
     assert "fetchRemainingJobPages" not in source
+    assert "POLL_JOBS_TIMEOUT_MS" in source
+    assert "90000" not in poll_fn
+    assert "120000" not in poll_fn
+    assert "_jobsFillGen" in poll_fn
+    assert "rememberQueueJobs" in poll_fn
+
+
+def test_sqlite_open_list_does_not_load_deleted_payloads(tmp_path=None):
+    """Open page uses SQL-scoped stamps — deleted payload_json is not loaded."""
+    import gc
+    import jobs_db
+    import jobs_list as jl
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        db_path = Path(td) / "jobs.db"
+        prev = jobs_db.get_db_path()
+        jobs_db.set_db_path(db_path)
+        try:
+            jobs_db.init_db(db_path)
+            for i in range(5):
+                jobs_db.upsert_job(
+                    {
+                        "id": f"open-{i}",
+                        "company": "Co",
+                        "title": f"Role {i}",
+                        "status": "discovered",
+                        "apply_url": f"https://example.com/{i}",
+                        "created_at": f"2026-08-01T00:00:0{i}+00:00",
+                        "updated_at": "2026-08-01T00:00:00+00:00",
+                    },
+                    path=db_path,
+                )
+            for i in range(40):
+                jobs_db.upsert_job(
+                    {
+                        "id": f"del-{i}",
+                        "company": "Gone",
+                        "title": f"Old {i}",
+                        "status": "deleted",
+                        "created_at": f"2026-07-01T00:00:{i:02d}+00:00",
+                        "updated_at": "2026-07-01T00:00:00+00:00",
+                    },
+                    path=db_path,
+                )
+            loaded_ids: list[str] = []
+            orig = jobs_db.list_stamps
+
+            def _stamps(**kw):
+                rows = orig(path=db_path, **kw)
+                loaded_ids.extend(str(j.get("id") or "") for j in rows)
+                return rows
+
+            data = jl.sqlite_jobs_list_data(
+                queue="open",
+                limit=80,
+                offset=0,
+                filters={"region": "us"},
+                list_stamps=_stamps,
+                count_by_status=lambda: jobs_db.count_by_status(path=db_path),
+                count_open_stubs=lambda **kw: jobs_db.count_open_stubs(
+                    path=db_path, **kw
+                ),
+                get_revision=lambda: jobs_db.get_revision(db_path),
+            )
+            assert data.get("list_scoped") is True
+            assert all(not i.startswith("del-") for i in loaded_ids)
+            assert {j["id"] for j in data["jobs"]} == {f"open-{i}" for i in range(5)}
+            assert data["counts"]["open"] == 5
+            assert data["counts"]["deleted"] == 40
+            assert data["total"] == 5
+            slim = lambda j: {"id": j["id"], "status": j["status"]}
+            page = jl.jobs_list_response(
+                data, fill_hold=False, slim=slim, limit=80, offset=0, queue="open"
+            )
+            assert all(j["status"] == "discovered" for j in page["jobs"])
+            assert page["counts"]["deleted"] == 40
+
+            jobs_db.upsert_job(
+                {
+                    "id": "stub-1",
+                    "status": "discovered",
+                    "needs_url": True,
+                    "source": "recovered",
+                    "created_at": "2026-08-01T00:00:09+00:00",
+                    "updated_at": "2026-08-01T00:00:00+00:00",
+                },
+                path=db_path,
+            )
+            loaded_ids.clear()
+            data2 = jl.sqlite_jobs_list_data(
+                queue="open",
+                limit=80,
+                offset=0,
+                filters=None,
+                list_stamps=_stamps,
+                count_by_status=lambda: jobs_db.count_by_status(path=db_path),
+                count_open_stubs=lambda **kw: jobs_db.count_open_stubs(
+                    path=db_path, **kw
+                ),
+                get_revision=lambda: jobs_db.get_revision(db_path),
+            )
+            assert "stub-1" not in {j["id"] for j in data2["jobs"]}
+            assert data2["counts"]["open"] == 5
+        finally:
+            jobs_db.set_db_path(prev)
+            gc.collect()
+
+
+def test_cached_jobs_list_serves_last_page_on_busy():
+    """SQLite busy on get_revision serves the last cached page, not a 60s wait."""
+    import jobs_list as jl
+    from jobs_db import JobsDbBusy
+
+    reads = {"n": 0}
+
+    def _read():
+        reads["n"] += 1
+        return {
+            "revision": 1,
+            "jobs": [{"id": "a", "status": "discovered"}],
+            "counts": {"open": 1, "deleted": 0, "applied": 0, "ready": 0, "stuck": 0, "progress": 0},
+            "list_scoped": True,
+            "total": 1,
+        }
+
+    revs = {"n": 0}
+
+    def _rev():
+        revs["n"] += 1
+        if revs["n"] > 1:
+            raise JobsDbBusy("revision busy")
+        return 1
+
+    def _build(payload, hold):
+        return jl.jobs_list_response(
+            payload, fill_hold=hold, slim=lambda j: {"id": j["id"]}, limit=80, offset=0, queue="open"
+        )
+
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.db"
+        jobs_file.write_text("x", encoding="utf-8")
+        cache: dict = {
+            "mtime": None,
+            "revision": None,
+            "body_bytes": None,
+            "etag": None,
+            "fill_hold": None,
+        }
+        first, etag1 = jl.cached_jobs_list_response(
+            jobs_file=jobs_file,
+            read_jobs=_read,
+            fill_hold_active=lambda: False,
+            build_response=_build,
+            cache=cache,
+            get_revision=_rev,
+            limit=80,
+            offset=0,
+            queue="open",
+        )
+        assert reads["n"] == 1
+        second, etag2 = jl.cached_jobs_list_response(
+            jobs_file=jobs_file,
+            read_jobs=_read,
+            fill_hold_active=lambda: False,
+            build_response=_build,
+            cache=cache,
+            get_revision=_rev,
+            limit=80,
+            offset=0,
+            queue="open",
+        )
+        assert reads["n"] == 1, "busy path must not rebuild via read_jobs"
+        assert first == second
+        assert etag1 == etag2
 
 
 if __name__ == "__main__":

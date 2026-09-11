@@ -102,14 +102,22 @@ const IN_PROGRESS_OR_NEEDS_ATTENTION = [
 // (real example: "Sr. Lead Machine Learning Engineer (IC)" matches "lead"
 // but had real completed work behind it).
 // Keep in sync with scripts/discovery_filters.py (single source of policy).
-const SENIORITY_EXCLUDE_RE = /\b(principal|(?<!technical\s)staff|lead|manager|mgr|director|vp|svp|evp|vice[\s-]+president|head\s+of|chief|founder|partner|fellow|distinguished|supervisor|architect|cto|ceo|cpo|cfo|coo|cio)\b/i;
-const NON_US_LOCATION_RE = /\b(india|japan|china|singapore|philippines|germany|france|poland|mexico|brazil|australia|vietnam|indonesia|malaysia|thailand|canada|united\s+kingdom|\buk\b|england|scotland|ireland|wales|netherlands|nederland|holland|zuid[\s\-]?holland|noord[\s\-]?holland|noord[\s\-]?brabant|spain|italy|sweden|norway|denmark|switzerland|belgium|portugal|austria|finland|israel|south\s+korea|\bkorea\b|taiwan|hong\s+kong|dubai|u\.?a\.?e\.?|united\s+arab\s+emirates|new\s+zealand|argentina|colombia|chile|peru|ecuador|bolivia|uruguay|paraguay|venezuela|guatemala|honduras|nicaragua|costa\s+rica|panama|dominican\s+republic|saudi\s+arabia|\bksa\b|qatar|kuwait|bahrain|oman|jordan|lebanon|egypt|morocco|tunisia|nigeria|kenya|ghana|ethiopia|south\s+africa|ukraine|romania|serbia|slovakia|slovenia|croatia|hungary|czech(\s+republic)?|\bczechia\b|bulgaria|lithuania|latvia|estonia|greece|turkey|turkiye|pakistan|bangladesh|sri\s+lanka|nepal|cambodia|myanmar|armenia|azerbaijan|kazakhstan|uzbekistan|tajikistan|north\s+macedonia|macedonia|belarus|moldova|europe|european(\s+union)?|emea|apac|latam|\basia\b|africa|middle\s+east|worldwide|\bglobal\b|ontario|quebec|alberta|manitoba|saskatchewan|british\s+columbia|nova\s+scotia|new\s+brunswick|newfoundland|prince\s+edward|karnataka|telangana|maharashtra|tamil\s+nadu|kerala|gujarat|haryana|uttar\s+pradesh|west\s+bengal|andhra\s+pradesh|rajasthan|madhya\s+pradesh|odisha|assam|jharkhand|bangalore|bengaluru|mumbai|delhi|hyderabad|pune|chennai|kolkata|gurgaon|gurugram|noida|ahmedabad|jaipur|coimbatore|kochi|thiruvananthapuram|trivandrum|indore|bhubaneswar|vadodara|nagpur|mysuru|visakhapatnam|lucknow|chandigarh|kuala\s+lumpur|penang|bangkok|hanoi|ho\s+chi\s+minh|istanbul|athens|zagreb|gdansk|wroclaw|tokyo|osaka|shanghai|beijing|shenzhen|manila|jakarta|toronto|vancouver|montreal|ottawa|calgary|edmonton|kitchener|kitchener-waterloo|mississauga|winnipeg|halifax|london|paris|munich|berlin|amsterdam|dublin|zurich|geneva|stockholm|copenhagen|oslo|helsinki|lisbon|madrid|barcelona|rotterdam|eindhoven|utrecht|den\s+haag|the\s+hague|groningen|tilburg|breda|nijmegen|enschede|haarlem|arnhem|maastricht|leiden|dordrecht|zwolle|gouda|delft|hilversum|rome|milan|prague|budapest|vienna|brussels|warsaw|krakow|bucharest|sofia|belgrade|bratislava|vilnius|tallinn|riga|edinburgh|glasgow|melbourne|sydney|brisbane|perth|adelaide|auckland|wellington|seoul|taipei|tel\s+aviv|jerusalem|haifa|sao\s+paulo|rio\s+de\s+janeiro|bogota|medellin|santiago|buenos\s+aires|lima|quito|montevideo|mexico\s+city|ciudad\s+de\s+mexico|guadalajara|monterrey|dubai|abu\s+dhabi|doha|riyadh|jeddah|cape\s+town|johannesburg|lagos|nairobi|almaty|astana|nur-sultan|san\s+salvador|stuttgart|frankfurt|hamburg|cologne|dusseldorf|lyon|marseille|toulouse|lille|\bgbr\b|\bcan\b|\bind\b|\baus\b|\bdeu\b|\bfra\b|\bnld\b|\bsgp\b|\birl\b|\bnzl\b|\bpol\b|\bmex\b|\bbra\b|\besp\b|\bita\b|\bswe\b|\bnor\b|\bdnk\b|\bche\b|\bbel\b|\bprt\b|\baut\b|\bfin\b|\bisr\b|\bkor\b|\btwn\b|\bphl\b|\bare\b|\brou\b|\buae\b|\bsau\b|\bqat\b)\b/i;
+// People-managers / execs plus staff / principal / lead / architect /
+// MTS / fellow / distinguished. Word-boundary "staff" does not match
+// "staffing". Office of the CTO is stripped first so it is not a false
+// C-level hit. Member of Technical Staff / MTS prune.
+// Precision: principal ≠ "principal component"; lead ≠ "lead gen(eration)".
+const OFFICE_OF_CXO_RE = /office\s+of\s+the\s+(?:cto|ceo|cpo|cfo|coo|cio)\b/i;
+const SENIORITY_EXCLUDE_RE = /\b(principal(?!\s+component)|staff|lead(?![\s\-]*gen(?:eration|erating)?\b)|mts|fellow|distinguished|manager|mgr|director|vp|svp|evp|vice[\s-]+president|head\s+of|chief|founder|supervisor|architect|cto|ceo|cpo|cfo|coo|cio)\b/i;
+const NON_US_LOCATION_RE = /\b(india|japan|china|singapore|philippines|germany|france|poland|mexico|brazil|australia|vietnam|indonesia|malaysia|thailand|canada|united\s+kingdom|\buk\b|england|scotland|ireland|wales|netherlands|nederland|holland|zuid[\s\-]?holland|noord[\s\-]?holland|noord[\s\-]?brabant|spain|italy|sweden|norway|denmark|switzerland|belgium|portugal|austria|finland|israel|south\s+korea|\bkorea\b|taiwan|hong\s+kong|dubai|u\.?a\.?e\.?|united\s+arab\s+emirates|new\s+zealand|argentina|colombia|chile|peru|ecuador|bolivia|uruguay|paraguay|venezuela|guatemala|honduras|nicaragua|costa\s+rica|panama|dominican\s+republic|saudi\s+arabia|\bksa\b|qatar|kuwait|bahrain|oman|jordan|lebanon|egypt|morocco|tunisia|nigeria|kenya|ghana|ethiopia|south\s+africa|ukraine|romania|serbia|slovakia|slovenia|croatia|hungary|czech(\s+republic)?|\bczechia\b|bulgaria|lithuania|latvia|estonia|greece|turkey|turkiye|pakistan|bangladesh|sri\s+lanka|nepal|cambodia|myanmar|armenia|azerbaijan|kazakhstan|uzbekistan|tajikistan|north\s+macedonia|macedonia|belarus|moldova|europe|european(\s+union)?|emea|apac|latam|\basia\b|africa|middle\s+east|worldwide|\bglobal\b|ontario|quebec|alberta|manitoba|saskatchewan|british\s+columbia|nova\s+scotia|new\s+brunswick|newfoundland|prince\s+edward|karnataka|telangana|maharashtra|tamil\s+nadu|kerala|gujarat|haryana|uttar\s+pradesh|west\s+bengal|andhra\s+pradesh|rajasthan|madhya\s+pradesh|odisha|assam|jharkhand|bangalore|bengaluru|mumbai|delhi|hyderabad|pune|chennai|kolkata|gurgaon|gurugram|noida|ahmedabad|jaipur|coimbatore|kochi|thiruvananthapuram|trivandrum|indore|bhubaneswar|vadodara|nagpur|mysuru|visakhapatnam|lucknow|chandigarh|kuala\s+lumpur|penang|bangkok|hanoi|ho\s+chi\s+minh|istanbul|athens|zagreb|gdansk|wroclaw|tokyo|osaka|shanghai|beijing|shenzhen|manila|jakarta|toronto|vancouver|montreal|ottawa|calgary|edmonton|kitchener|kitchener-waterloo|mississauga|winnipeg|halifax|markham|burnaby|brampton|vaughan|scarborough|etobicoke|kanata|oakville|gatineau|laval|richmond\s+hill|london|paris|munich|berlin|amsterdam|dublin|zurich|geneva|stockholm|copenhagen|oslo|helsinki|lisbon|madrid|barcelona|rotterdam|eindhoven|utrecht|den\s+haag|the\s+hague|groningen|tilburg|breda|nijmegen|enschede|haarlem|arnhem|maastricht|leiden|dordrecht|zwolle|gouda|delft|hilversum|rome|milan|prague|budapest|vienna|brussels|warsaw|krakow|bucharest|sofia|belgrade|bratislava|vilnius|tallinn|riga|edinburgh|glasgow|melbourne|sydney|brisbane|perth|adelaide|auckland|wellington|seoul|taipei|tel\s+aviv|jerusalem|haifa|sao\s+paulo|rio\s+de\s+janeiro|bogota|medellin|santiago|buenos\s+aires|lima|quito|montevideo|mexico\s+city|ciudad\s+de\s+mexico|guadalajara|monterrey|dubai|abu\s+dhabi|doha|riyadh|jeddah|cape\s+town|johannesburg|lagos|nairobi|almaty|astana|nur-sultan|san\s+salvador|stuttgart|frankfurt|hamburg|cologne|dusseldorf|lyon|marseille|toulouse|lille|\bgbr\b|\bcan\b|\bind\b|\baus\b|\bdeu\b|\bfra\b|\bnld\b|\bsgp\b|\birl\b|\bnzl\b|\bpol\b|\bmex\b|\bbra\b|\besp\b|\bita\b|\bswe\b|\bnor\b|\bdnk\b|\bche\b|\bbel\b|\bprt\b|\baut\b|\bfin\b|\bisr\b|\bkor\b|\btwn\b|\bphl\b|\bare\b|\brou\b|\buae\b|\bsau\b|\bqat\b)\b/i;
 // u.s(?!\w) — not u.s. + \b; trailing "." is non-word so \b after u.s. never matches.
 const US_LOCATION_STRONG_RE = /\b(united\s+states|u\.s\.a\.?|u\.s(?!\w)|\busa\b|\bus\b|remote[,\s\/-]*us|us[,\s\/-]*remote|us[-\s]?based|us[-\s]?only|alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new\s+hampshire|new\s+jersey|new\s+mexico|new\s+york|north\s+carolina|north\s+dakota|ohio|oklahoma|oregon|pennsylvania|rhode\s+island|south\s+carolina|south\s+dakota|tennessee|texas|utah|vermont|virginia|washington|west\s+virginia|wisconsin|wyoming|district\s+of\s+columbia|san\s+francisco|seattle|austin|boston|chicago|denver|atlanta|dallas|houston|miami|phoenix|portland|salt\s+lake|los\s+angeles|san\s+diego|san\s+jose|palo\s+alto|mountain\s+view|sunnyvale|redmond|bellevue|cupertino|menlo\s+park|foster\s+city|oakland|irvine|raleigh|durham|charlotte|nashville|minneapolis|pittsburgh|philadelphia|washington,\s*dc|new\s+york\s+city|\bnyc\b|bay\s+area|silicon\s+valley)\b/i;
 // Bare ", XX" state abbreviations are a weaker US signal: ATS region codes
 // collide with them ("Chennai, TN, in" - TN is Tamil Nadu). Ignored once an
 // ISO-2 country tail resolves the location.
 const US_STATE_ABBREV_RE = /,\s*(?:AL|AK|AZ|AR|CA|CO|CT|DC|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)\b/i;
+// Canadian province / territory abbrevs (no US-state collisions).
+const CA_PROVINCE_ABBREV_RE = /,\s*(?:ON|BC|AB|QC|MB|SK|NS|NB|NL|PE|NT|YT|NU)\b/i;
 const US_LOCATION_RE = new RegExp(
   `(?:${US_LOCATION_STRONG_RE.source}|${US_STATE_ABBREV_RE.source})`,
   "i",
@@ -149,6 +157,7 @@ const INTEL_AGENCY_URL_RE = /(intelligencecareers\.gov|(?:^|[\.\/])nsa\.gov|(?:^
 const STALE_LISTING_MAX_AGE_DAYS = 10;
 
 // Keep in sync with scripts/discovery_filters.py — YOE / citizenship / work mode.
+// Inclusive keep ceiling: ymin > 5 means 6+ YOE prunes (5 stays).
 const MAX_ACCEPTABLE_MIN_YOE = 5;
 // Optional adjective(s) between "years of" and "experience" — keep in sync
 // with scripts/discovery_filters.py (_YOE_OF_EXP).
@@ -403,7 +412,7 @@ function foldAccents(s) {
 }
 
 function isExcludedTitle(title) {
-  const t = title || "";
+  const t = String(title || "").replace(OFFICE_OF_CXO_RE, " ");
   return SENIORITY_EXCLUDE_RE.test(t);
 }
 
@@ -425,15 +434,22 @@ function isClearlyNonUsLocation(location) {
       // Unambiguous codes (my, gb, sg, …) decide alone; codes that double as
       // state abbreviations need the lowercase ATS spelling plus corroboration,
       // so "Dublin, CA" and "Indianapolis, IN" stay US.
-      const decisive = !collidesWithState || (
+      let decisive = !collidesWithState || (
         tail === code
         && (parts.length >= 3 || NON_US_LOCATION_RE.test(head))
       );
+      // ATS dumps often append uppercase ISO-2 "CA" after spelling out
+      // Canada ("Markham, Ontario, Canada, CA"). Not ambiguous Markham, CA.
+      if (!decisive && code === "ca" && /\bcanada\b/i.test(head)) {
+        decisive = true;
+      }
       if (decisive && !US_LOCATION_STRONG_RE.test(head)) return true;
     }
   }
   if (isIndiaLocation(loc) && !US_LOCATION_STRONG_RE.test(loc)) return true;
   if (US_LOCATION_RE.test(loc)) return false;
+  // Canadian province abbrevs after US state check (Hamilton OH stays US).
+  if (CA_PROVINCE_ABBREV_RE.test(loc) && !US_LOCATION_STRONG_RE.test(loc)) return true;
   return NON_US_LOCATION_RE.test(loc);
 }
 
@@ -639,11 +655,15 @@ function requiresUsPerson({ title, description, text } = {}) {
 }
 
 // Keep in sync with scripts/discovery_filters.py (looks_like_staffing / looks_like_c2c).
-const STAFFING_COMPANY_TOKEN_RE = /\b(staffing|recruiters|recruiter|randstad|adecco|manpower|kforce)\b/i;
-const STAFFING_COMPANY_PHRASE_RE = /(beacon hill|tek systems|teksystems|apex systems|motion recruitment|collabera|aerotek|kelly services|robert half|insight global|staffing solutions|staffing group|staffing services|recruiting agency)/i;
+// Bare recruiter(s) removed — agency-shaped names only (Recruiter Inc / … Recruiters).
+const STAFFING_COMPANY_TOKEN_RE = /\b(staffing|randstad|adecco|manpower|kforce)\b/i;
+const STAFFING_RECRUITER_AGENCY_RE = /\b(recruiters?\s+(?:inc\.?|llc|ltd\.?|group|agency|services|partners|solutions|firm)|(?:the\s+)?recruiters?\s*$|,\s*recruiters?\b)/i;
+const STAFFING_COMPANY_PHRASE_RE = /(beacon hill|tek systems|teksystems|apex systems|motion recruitment|collabera|aerotek|kelly services|robert half|insight global|experis|staffing solutions|staffing group|staffing services|recruiting agency)/i;
 const STAFFING_JD_RE = /\b(for our client(?:s)?|for one of our clients|on behalf of our client|staffing (?:agency|firm|company)|recruiting (?:agency|firm|company))\b/i;
 const STAFFING_JD_DENY_RE = /do not accept (?:submissions from )?staffing|not accept (?:submissions from )?(?:third.?party )?staffing|no (?:third.?party|staffing agency)/i;
-const C2C_TEXT_RE = /\b(c2c|corp[\s-]?to[\s-]?corp|corp2corp|corpcorp)\b/i;
+const C2C_CORP_RE = /\b(corp[\s-]?to[\s-]?corp|corp2corp|corpcorp)\b/i;
+const C2C_BARE_RE = /\bc2c\b/i;
+const C2C_NOISE_RE = /(customer[\s\-]?to[\s\-]?customer|consumer[\s\-]?to[\s\-]?consumer|c2c\s+messaging|peer[\s\-]?to[\s\-]?peer|business[\s\-]?to[\s\-]?consumer|microservices?)/i;
 const C2C_JOB_TYPES = new Set(["contract", "contractor", "c2c", "corpcorp", "corp2corp"]);
 
 function looksLikeStaffing(company, description, title) {
@@ -651,6 +671,7 @@ function looksLikeStaffing(company, description, title) {
   if (blob) {
     if (STAFFING_COMPANY_TOKEN_RE.test(blob)) return true;
     if (STAFFING_COMPANY_PHRASE_RE.test(blob)) return true;
+    if (STAFFING_RECRUITER_AGENCY_RE.test(blob)) return true;
   }
   const jd = [description, title].filter(Boolean).join(" ");
   if (!jd.trim()) return false;
@@ -662,7 +683,11 @@ function looksLikeC2c(jobType, title, description) {
   const jt = String(jobType || "").toLowerCase().replace(/[\s_\-]+/g, "");
   if (C2C_JOB_TYPES.has(jt)) return true;
   const blob = [title, description].filter(Boolean).join(" ");
-  return blob.trim() ? C2C_TEXT_RE.test(blob) : false;
+  if (!blob.trim()) return false;
+  if (C2C_CORP_RE.test(blob)) return true;
+  if (!C2C_BARE_RE.test(blob)) return false;
+  if (C2C_NOISE_RE.test(blob)) return false;
+  return true;
 }
 
 function requiresUsCitizenOrGreencard({ title, description, text } = {}) {
@@ -1142,7 +1167,7 @@ function isStaleListing(job) {
   if (time == null || approx) return false;
   const days = typeof postedAgeDays === "function" ? postedAgeDays(job) : null;
   if (days == null) return false;
-  return days > STALE_LISTING_MAX_AGE_DAYS;
+  return days >= STALE_LISTING_MAX_AGE_DAYS;
 }
 
 function isNeedsUrlListing(job) {
@@ -1330,6 +1355,8 @@ let expandedGroups = new Set();
  * In Progress / Stuck (etc.) so the list does not jump to the top or drop selection.
  */
 const queueViewStateByQueue = Object.create(null);
+/** Last-good stamp page per sidebar tab (rows + ETag + total). */
+const jobsByQueue = Object.create(null);
 let appliedSortKey = "date";
 let appliedSortDir = "desc";
 let editingAppliedId = null;
@@ -1840,7 +1867,16 @@ function activeFilterCount() {
   if (postedAccuracyFilter) n++;
   if (flagsFilter) n++;
   if (deletedReasonFilter) n++;
-  if (regionFilter) n++;
+  // Default Open Region=US is the tab default, not an extra FILTERS chip.
+  // Same rule as listFiltersNarrowBeyondTabDefault.
+  const fam = typeof filterFamilyForQueue === "function"
+    ? filterFamilyForQueue(queue)
+    : "open";
+  const def = typeof defaultFilterStateForFamily === "function"
+    ? defaultFilterStateForFamily(fam)
+    : {};
+  const defRegion = def.region != null ? String(def.region) : "";
+  if (regionFilter && regionFilter !== defRegion) n++;
   return n;
 }
 
@@ -3920,6 +3956,46 @@ function restoreJobListScrollTop(scrollTop) {
   }
 }
 
+function rememberQueueJobs(tab) {
+  if (!tab) return;
+  jobsByQueue[tab] = {
+    jobs: Array.isArray(jobs) ? jobs.slice() : [],
+    etag: lastJobsEtag,
+    revision: lastJobsRevision,
+    total: jobsListTotal,
+    hasMore: _queueHasMore,
+    pagesComplete: _jobsPagesComplete,
+    json: lastJobsJSON,
+    fillHold: fillHoldActive,
+    counts: jobsListCounts,
+  };
+}
+
+function restoreQueueJobs(tab) {
+  const snap = jobsByQueue[tab];
+  if (!snap) {
+    jobs = [];
+    lastJobsJSON = null;
+    lastJobsEtag = null;
+    lastJobsRevision = null;
+    _jobsPagesComplete = false;
+    _queueHasMore = false;
+    return false;
+  }
+  jobs = Array.isArray(snap.jobs) ? snap.jobs.slice() : [];
+  lastJobsEtag = snap.etag;
+  lastJobsRevision = snap.revision;
+  if (typeof snap.total === "number" && Number.isFinite(snap.total)) {
+    jobsListTotal = snap.total;
+  }
+  _queueHasMore = !!snap.hasMore;
+  _jobsPagesComplete = !!snap.pagesComplete;
+  lastJobsJSON = snap.json;
+  fillHoldActive = !!snap.fillHold;
+  if (snap.counts) jobsListCounts = snap.counts;
+  return true;
+}
+
 function setQueue(next) {
   if (isGuestRole() && next !== "open") {
     next = "open";
@@ -3929,12 +4005,16 @@ function setQueue(next) {
   const queueChanged = next !== queue;
   if (queueChanged) {
     saveQueueViewState(queue);
+    rememberQueueJobs(queue);
     swapQueueFilterState(next);
     queue = next;
+    restoreQueueJobs(next);
     restoredFromSaved = Object.prototype.hasOwnProperty.call(queueViewStateByQueue, next);
     pendingScrollTop = applyQueueViewState(next);
-    invalidateJobsListCache();
-    jobs = [];
+    _jobsFillGen += 1;
+    if (_jobsPollAbort) {
+      try { _jobsPollAbort.abort(); } catch (_) { /* ignore */ }
+    }
     poll();
   } else {
     queue = next;
@@ -7943,7 +8023,6 @@ function invalidateJobsListCache() {
   lastJobsJSON = null;
   lastJobsRevision = null;
   lastJobsEtag = null;
-  jobsListTotal = null;
   _jobsPagesComplete = false;
   _queueHasMore = false;
   _queueFetchInFlight = false;
@@ -8453,6 +8532,12 @@ async function emptyDeletedReason(reason) {
 }
 
 /** Cached prune settings so Discovery re-renders keep checkbox state. */
+const ALWAYS_ON_PRUNE_REASONS = [
+  "management_track",
+  "non_us_location",
+  "stale_listing",
+  "excessive_yoe",
+];
 const DEFAULT_PRUNE_REASONS = [
   "management_track",
   "not_relevant",
@@ -8476,9 +8561,12 @@ function pruneReasonChecked(code) {
 function buildDiscoveryPrunePanelHtml(wasOpen) {
   const interval = String(pruneSettingsCache.interval_s ?? 0);
   const opt = (code, label, title) => {
-    const checked = pruneReasonChecked(code) ? " checked" : "";
-    const titleAttr = title ? ` title="${escapeAttr(title)}"` : "";
-    return `<label class="prune-opt"${titleAttr}><input type="checkbox" data-prune-reason="${code}"${checked} onchange="savePruneSettings()"><span>${escapeHtml(label)}</span></label>`;
+    const locked = ALWAYS_ON_PRUNE_REASONS.includes(code);
+    const checked = (locked || pruneReasonChecked(code)) ? " checked" : "";
+    const disabled = locked ? " disabled" : "";
+    const lockedTitle = "Always on - permanently tombstoned (row stays in jobs.db; Discover/poll cannot remint).";
+    const titleAttr = ` title="${escapeAttr(locked ? lockedTitle : (title || ""))}"`;
+    return `<label class="prune-opt"${titleAttr}><input type="checkbox" data-prune-reason="${code}"${checked}${disabled} onchange="savePruneSettings()"><span>${escapeHtml(label)}${locked ? " (always on)" : ""}</span></label>`;
   };
   const intervalOpts = [
     [0, "Off"],
@@ -8498,7 +8586,7 @@ function buildDiscoveryPrunePanelHtml(wasOpen) {
         <div class="dp-prune-panel" id="dp-prune-panel" role="dialog" aria-label="Prune jobs">
           <div class="prune-head">
             <div class="pop-title">Prune discovered jobs</div>
-            <p class="prune-desc">Move matching Open jobs to Deleted. Staffing and Contract/C2C stay tagged.</p>
+            <p class="prune-desc">Move matching Open jobs to Deleted. Management track, non-US, stale, and 6+ YOE are always-on permanent tombstones. Staffing and Contract/C2C stay tagged.</p>
           </div>
           <div class="prune-rules">
             <div class="prune-group" role="group" aria-label="Eligibility">
@@ -8507,7 +8595,7 @@ function buildDiscoveryPrunePanelHtml(wasOpen) {
               ${opt("not_relevant", "Not AI/ML/data role", "Title/JD outside AI, ML, data science, or data engineering — clear non-DS titles and keyword misses")}
               ${opt("non_us_location", "Non-US location")}
               ${opt("clearance_or_intel", "Requires clearance")}
-              ${opt("excessive_yoe", "Excessive YOE")}
+              ${opt("excessive_yoe", "Excessive YOE (6+)")}
               ${opt("citizenship_or_greencard", "Citizenship / green card")}
             </div>
             <div class="prune-group" role="group" aria-label="Listing health">
@@ -8532,8 +8620,9 @@ function buildDiscoveryPrunePanelHtml(wasOpen) {
 }
 
 function selectedPruneReasons() {
-  return Array.from(document.querySelectorAll("[data-prune-reason]:checked"))
+  const checked = Array.from(document.querySelectorAll("[data-prune-reason]:checked"))
     .map(el => el.dataset.pruneReason);
+  return [...new Set([...checked, ...ALWAYS_ON_PRUNE_REASONS])];
 }
 
 async function loadPruneSettings() {
@@ -8547,7 +8636,8 @@ async function loadPruneSettings() {
     };
     const enabled = new Set(pruneSettingsCache.reasons);
     document.querySelectorAll("[data-prune-reason]").forEach(el => {
-      el.checked = enabled.has(el.dataset.pruneReason);
+      const code = el.dataset.pruneReason;
+      el.checked = ALWAYS_ON_PRUNE_REASONS.includes(code) || enabled.has(code);
     });
     const interval = document.getElementById("prune-interval");
     if (interval) interval.value = String(pruneSettingsCache.interval_s);
@@ -9856,6 +9946,8 @@ let jobsListTotal = null;
 let _queueHasMore = false;
 let _queueFetchInFlight = false;
 let _jobsFillGen = 0;
+let _jobsPollAbort = null;
+let _pollWanted = false;
 
 let _pollSeq = 0;
 let lastJobsEtag = null;
@@ -9864,9 +9956,10 @@ const POLL_JOBS_MS_ACTIVE = 3000;
 const POLL_JOBS_MS_IDLE = 30000;
 const POLL_STATUS_MS_ACTIVE = 1500;
 const POLL_STATUS_MS_IDLE = 15000;
-/** Idle timeout must cover ~7MB stamp list over Tailscale cellular. */
-const POLL_JOBS_TIMEOUT_MS_IDLE = 90000;
-const POLL_JOBS_TIMEOUT_MS_ACTIVE = 120000;
+/** Fail to last-good quickly; retry on POLL_RECOVERY_MS. Do not wait 90s. */
+const POLL_JOBS_TIMEOUT_MS = 10000;
+const POLL_JOBS_TIMEOUT_MS_IDLE = POLL_JOBS_TIMEOUT_MS;
+const POLL_JOBS_TIMEOUT_MS_ACTIVE = 12000;
 /** Cap backoff so phone recovers within seconds after the server is back. */
 const POLL_BACKOFF_MAX_MS = 8000;
 const POLL_RECOVERY_MS = 2000;
@@ -10537,36 +10630,48 @@ function maybeFetchMoreQueue() {
 }
 
 async function poll() {
-  if (_pollInFlight) return;
+  if (_pollInFlight) {
+    _pollWanted = true;
+    if (_jobsPollAbort) {
+      try { _jobsPollAbort.abort(); } catch (_) { /* ignore */ }
+    }
+    return;
+  }
   _pollInFlight = true;
+  _pollWanted = false;
+  const fillGen = _jobsFillGen;
+  const tab = queue;
+  const stale = () => fillGen !== _jobsFillGen || tab !== queue;
   applySyncDotUI(_syncState === "error" ? "error" : "live");
   const seq = ++_pollSeq;
   const active = hasActivePipelineJobs(jobs) || !!(discoveryState && discoveryState.running);
   const timeoutMs = active ? POLL_JOBS_TIMEOUT_MS_ACTIVE : POLL_JOBS_TIMEOUT_MS_IDLE;
   const controller = new AbortController();
+  _jobsPollAbort = controller;
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const headers = {};
     if (lastJobsEtag) headers["If-None-Match"] = lastJobsEtag;
     const sinceRev = lastJobsJSON != null && lastJobsRevision != null ? lastJobsRevision : null;
-    let res = await fetch(jobsListUrl({ offset: 0, sinceRev }), {
+    let res = await fetch(jobsListUrl({ offset: 0, sinceRev, queue: tab }), {
       headers,
       signal: controller.signal,
     });
-    if (seq !== _pollSeq) return;
+    if (stale()) return;
     if (redirectToLoginIfUnauthorized(res)) return;
     if (res.status === 304) {
       // A forced refresh (failed Start, empty-deleted) clears lastJobsJSON so
       // we must not keep optimistic/partial local jobs behind a 304.
       if (lastJobsJSON == null) {
         lastJobsEtag = null;
-        res = await fetch(jobsListUrl({ offset: 0 }), { signal: controller.signal });
-        if (seq !== _pollSeq) return;
+        res = await fetch(jobsListUrl({ offset: 0, queue: tab }), { signal: controller.signal });
+        if (stale()) return;
         if (redirectToLoginIfUnauthorized(res)) return;
       } else {
         lastPollAt = Date.now();
         _pollFailCount = 0;
         setSyncState("live");
+        rememberQueueJobs(tab);
         syncPollTimers();
         return;
       }
@@ -10575,7 +10680,7 @@ async function poll() {
     const etag = res.headers.get("ETag");
     if (etag) lastJobsEtag = etag;
     const data = await res.json();
-    if (seq !== _pollSeq) return;
+    if (stale()) return;
     lastPollAt = Date.now();
     _pollFailCount = 0;
     const hold = !!data.fill_hold_active;
@@ -10584,6 +10689,7 @@ async function poll() {
     if (data.unchanged) {
       if (rev != null) lastJobsRevision = rev;
       fillHoldActive = hold;
+      rememberQueueJobs(tab);
       setSyncState("live");
       syncPollTimers();
       return;
@@ -10594,6 +10700,7 @@ async function poll() {
       && hold === fillHoldActive
       && lastJobsJSON != null
     ) {
+      rememberQueueJobs(tab);
       setSyncState("live");
       syncPollTimers();
       return;
@@ -10604,6 +10711,7 @@ async function poll() {
       if (rev != null) lastJobsRevision = rev;
       _queueHasMore = !!data.has_more;
       _jobsPagesComplete = !_queueHasMore;
+      rememberQueueJobs(tab);
       setSyncState("live");
       syncPollTimers();
       return;
@@ -10613,6 +10721,7 @@ async function poll() {
     if (rev != null) lastJobsRevision = rev;
     _queueHasMore = !!data.has_more;
     _jobsPagesComplete = !_queueHasMore;
+    rememberQueueJobs(tab);
     restampAllFromJdCache();
     checkReadyForReviewAnnouncements(jobs);
     syncPollTimers();
@@ -10624,22 +10733,16 @@ async function poll() {
     }
     render();
   } catch (e) {
-    if (seq !== _pollSeq) return;
+    if (stale()) return;
     console.error("poll failed", e);
     _pollFailCount = Math.min(_pollFailCount + 1, 6);
-    // One blip → amber stale; sustained failure → red unreachable banner.
+    // Last-good rows stay on screen. One blip → amber; sustained → red banner.
     if (_pollFailCount >= POLL_FAILS_BEFORE_BANNER) {
       setSyncState("error");
     } else {
       applySyncDotUI("stale");
     }
-    // While recovering, retry every 2s (not exponential up to a minute).
-    const backoffMs = (_syncState === "error" || _pollFailCount >= 1)
-      ? POLL_RECOVERY_MS
-      : Math.min(
-          POLL_BACKOFF_MAX_MS,
-          (active ? POLL_JOBS_MS_ACTIVE : POLL_JOBS_MS_IDLE) * (2 ** (_pollFailCount - 1)),
-        );
+    const backoffMs = POLL_RECOVERY_MS;
     if (_pollBackoffTimer != null) clearTimeout(_pollBackoffTimer);
     _pollBackoffTimer = setTimeout(() => {
       _pollBackoffTimer = null;
@@ -10647,9 +10750,12 @@ async function poll() {
     }, backoffMs);
   } finally {
     clearTimeout(timeoutId);
-    if (seq === _pollSeq) {
-      _pollInFlight = false;
-      updateSyncAgeIndicator();
+    if (_jobsPollAbort === controller) _jobsPollAbort = null;
+    _pollInFlight = false;
+    if (!stale()) updateSyncAgeIndicator();
+    if (_pollWanted || stale()) {
+      _pollWanted = false;
+      queueMicrotask(() => { if (!_pollInFlight) poll(); });
     }
   }
 }

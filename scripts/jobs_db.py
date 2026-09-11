@@ -32,6 +32,30 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = ROOT / "data" / "jobs.db"
 DEFAULT_JOBS_JSON = ROOT / "jobs.json"
 
+# List / health hot path — never inherit connect() 60s busy_timeout.
+HOT_BUSY_TIMEOUT_MS = 150
+HOT_CONNECT_TIMEOUT_S = 0.15
+# Open recovered stubs (needs_url) — hot columns + json_extract, no payload walk.
+_OPEN_STUB_SQL = (
+    "(COALESCE(json_extract(payload_json, '$.needs_url'), 0) = 1 "
+    "OR (lower(COALESCE(source, '')) = 'recovered' "
+    "AND IFNULL(apply_url, '') = '' AND IFNULL(job_url, '') = ''))"
+)
+
+
+class JobsDbBusy(Exception):
+    """SQLite was locked/busy on a short-timeout readonly probe."""
+
+
+def is_sqlite_busy(exc: BaseException) -> bool:
+    if isinstance(exc, JobsDbBusy):
+        return True
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
 # Hot columns mirrored from the job blob for indexes / cheap filters.
 # Full record always lives in payload_json.
 _HOT_COLUMNS = (
@@ -201,6 +225,74 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def sqlite_readonly_uri(path: Path | str) -> str:
+    """URI for ``sqlite3.connect(..., uri=True)`` that cannot create or write.
+
+    Windows drive paths become ``file:///C:/...``; POSIX stays ``file:///...``.
+    """
+    posix = Path(path).resolve().as_posix()
+    if posix.startswith("/"):
+        return f"file://{posix}?mode=ro"
+    return f"file:///{posix}?mode=ro"
+
+
+class _AutoCloseConnection:
+    """Close the SQLite handle on ``with`` exit (Python 3.11 does not)."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def __enter__(self) -> sqlite3.Connection:
+        return self._conn
+
+    def __exit__(self, *exc: object) -> None:
+        self._conn.close()
+
+    def __getattr__(self, name: str):
+        return getattr(self._conn, name)
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+def connect_readonly(
+    path: Path | None = None,
+    *,
+    timeout: float = 30.0,
+    busy_timeout_ms: int = 5000,
+) -> sqlite3.Connection:
+    """Open ``jobs.db`` for read only — no WAL pragma, no mkdir, no write_serial.
+
+    Poll feeds (Adzuna skip-urls) use this so a fetch worker never takes the
+    in-process write lock or a write-capable SQLite handle while ATS merge
+    owns the DB (Windows msvcrt Errno 36).
+
+    List/health hot path should pass ``timeout=HOT_CONNECT_TIMEOUT_S`` and
+    ``busy_timeout_ms=HOT_BUSY_TIMEOUT_MS`` so a writer never stalls OmniDex.
+    """
+    p = Path(path) if path is not None else _db_path
+    conn = sqlite3.connect(
+        sqlite_readonly_uri(p),
+        uri=True,
+        timeout=float(timeout),
+        isolation_level=None,
+        check_same_thread=False,
+    )
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA query_only=ON")
+    conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+    return _AutoCloseConnection(conn)
+
+
+def connect_readonly_hot(path: Path | None = None) -> sqlite3.Connection:
+    """Readonly handle with ~150ms busy — list GET / health / get_revision."""
+    return connect_readonly(
+        path,
+        timeout=HOT_CONNECT_TIMEOUT_S,
+        busy_timeout_ms=HOT_BUSY_TIMEOUT_MS,
+    )
+
+
 def connect(path: Path | None = None) -> sqlite3.Connection:
     """Open a connection with WAL + sensible defaults."""
     p = Path(path) if path is not None else _db_path
@@ -216,7 +308,7 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=60000")
-    return conn
+    return _AutoCloseConnection(conn)
 
 
 def init_db(path: Path | None = None) -> Path:
@@ -254,15 +346,30 @@ def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
     )
 
 
-def get_revision(path: Path | None = None) -> int:
+def get_revision(path: Path | None = None, *, fast: bool = True) -> int:
+    """Store revision. Hot path uses ``connect_readonly_hot`` (~150ms busy).
+
+    ``fast=False`` keeps the 60s writer-style handle for diagnostics.
+    On a short-timeout lock, raises ``JobsDbBusy`` when ``fast=True``.
+    """
     p = Path(path) if path is not None else _db_path
     if not db_file_exists(p):
         return 0
-    with connect(p) as conn:
+    opener = connect_readonly_hot if fast else connect
+    conn = None
+    try:
+        conn = opener(p)
         try:
             return int(get_meta(conn, "revision", "0") or 0)
         except (TypeError, ValueError):
             return 0
+    except sqlite3.OperationalError as e:
+        if fast and is_sqlite_busy(e):
+            raise JobsDbBusy("revision busy") from e
+        raise
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def bump_revision(conn: sqlite3.Connection) -> int:
@@ -478,36 +585,155 @@ def list_stamps(
     *,
     path: Path | None = None,
     status: str | None = None,
+    statuses: Iterable[str] | None = None,
+    exclude_statuses: Iterable[str] | None = None,
+    exclude_open_stubs: bool = False,
     limit: int | None = None,
+    offset: int = 0,
+    readonly: bool = True,
+    fast: bool = True,
 ) -> list[dict]:
     """Return full job payloads (stamp list consumers strip JD themselves).
 
-    Optional status filter / limit for diagnostics. Order: created_at DESC
-    then id for stability.
+    Optional status / statuses / exclude_statuses for queue-scoped lists.
+    Open uses ``exclude_statuses`` (unknown statuses map to Open) plus
+    ``exclude_open_stubs``. Order: created_at DESC then id.
+
+    Hot path: ``readonly=True`` + ``fast=True`` → ~150ms busy timeout.
     """
     p = Path(path) if path is not None else _db_path
     if not db_file_exists(p):
         return []
     sql = "SELECT payload_json FROM jobs"
+    clauses: list[str] = []
     params: list[Any] = []
-    if status is not None:
-        sql += " WHERE status = ?"
+    status_list = [str(s) for s in (statuses or ()) if s is not None and str(s) != ""]
+    exclude_list = [
+        str(s) for s in (exclude_statuses or ()) if s is not None and str(s) != ""
+    ]
+    if status_list:
+        placeholders = ",".join("?" * len(status_list))
+        clauses.append(f"status IN ({placeholders})")
+        params.extend(status_list)
+    elif status is not None:
+        clauses.append("status = ?")
         params.append(status)
+    elif exclude_list:
+        placeholders = ",".join("?" * len(exclude_list))
+        clauses.append(f"(status IS NULL OR status NOT IN ({placeholders}))")
+        params.extend(exclude_list)
+    if exclude_open_stubs:
+        clauses.append(f"NOT {_OPEN_STUB_SQL}")
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
     sql += " ORDER BY created_at DESC, id ASC"
+    off = max(0, int(offset or 0))
     if limit is not None:
         sql += " LIMIT ?"
         params.append(int(limit))
-    with connect(p) as conn:
+        if off:
+            sql += " OFFSET ?"
+            params.append(off)
+    elif off:
+        sql += " LIMIT -1 OFFSET ?"
+        params.append(off)
+    opener = connect_readonly_hot if (readonly and fast) else (
+        connect_readonly if readonly else connect
+    )
+    conn = None
+    try:
+        conn = opener(p)
         rows = conn.execute(sql, params).fetchall()
+    except sqlite3.OperationalError as e:
+        if fast and is_sqlite_busy(e):
+            raise JobsDbBusy("list_stamps busy") from e
+        raise
+    finally:
+        if conn is not None:
+            conn.close()
     return [_payload_from_row(r) for r in rows]
 
 
-def load_all_as_dict(*, path: Path | None = None) -> dict:
-    """Shape compatible with jobs.json: {\"jobs\": [...], \"revision\": N}."""
+def count_by_status(
+    path: Path | None = None,
+    *,
+    readonly: bool = True,
+    fast: bool = True,
+) -> dict[str, int]:
+    """``GROUP BY status`` histogram. No payload_json walk."""
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return {}
+    opener = connect_readonly_hot if (readonly and fast) else (
+        connect_readonly if readonly else connect
+    )
+    conn = None
+    try:
+        conn = opener(p)
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS n FROM jobs GROUP BY status"
+        ).fetchall()
+    except sqlite3.OperationalError as e:
+        if fast and is_sqlite_busy(e):
+            raise JobsDbBusy("count_by_status busy") from e
+        raise
+    finally:
+        if conn is not None:
+            conn.close()
+    out: dict[str, int] = {}
+    for row in rows:
+        key = row["status"] if isinstance(row, sqlite3.Row) else row[0]
+        n = row["n"] if isinstance(row, sqlite3.Row) else row[1]
+        out[str(key or "")] = int(n or 0)
+    return out
+
+
+def count_open_stubs(
+    path: Path | None = None,
+    *,
+    exclude_statuses: Iterable[str],
+    readonly: bool = True,
+    fast: bool = True,
+) -> int:
+    """needs_url / recovered stubs among Open-mapped statuses."""
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return 0
+    exclude_list = [str(s) for s in exclude_statuses if s is not None and str(s) != ""]
+    sql = f"SELECT COUNT(*) AS n FROM jobs WHERE {_OPEN_STUB_SQL}"
+    params: list[Any] = []
+    if exclude_list:
+        placeholders = ",".join("?" * len(exclude_list))
+        sql += f" AND (status IS NULL OR status NOT IN ({placeholders}))"
+        params.extend(exclude_list)
+    opener = connect_readonly_hot if (readonly and fast) else (
+        connect_readonly if readonly else connect
+    )
+    conn = None
+    try:
+        conn = opener(p)
+        row = conn.execute(sql, params).fetchone()
+    except sqlite3.OperationalError as e:
+        if fast and is_sqlite_busy(e):
+            raise JobsDbBusy("count_open_stubs busy") from e
+        raise
+    finally:
+        if conn is not None:
+            conn.close()
+    return int(row["n"] if row else 0)
+
+
+def load_all_as_dict(*, path: Path | None = None, readonly: bool = False) -> dict:
+    """Shape compatible with jobs.json: {\"jobs\": [...], \"revision\": N}.
+
+    ``readonly=True`` uses ``connect_readonly`` (no write_serial, no WAL
+    pragma). Callers that must not block ATS merge should pass that flag.
+    """
     p = Path(path) if path is not None else _db_path
     if not db_file_exists(p):
         return {"jobs": [], "revision": 0}
-    with connect(p) as conn:
+    opener = connect_readonly if readonly else connect
+    with opener(p) as conn:
         revision = int(get_meta(conn, "revision", "0") or 0)
         rows = conn.execute(
             "SELECT payload_json FROM jobs ORDER BY created_at DESC, id ASC"

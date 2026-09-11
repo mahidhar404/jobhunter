@@ -110,6 +110,26 @@ def _persist_linkedin_listing(job_id: str, listing: dict[str, Any]) -> dict[str,
     return out_job
 
 
+def _json_board_url_from(*blobs: dict | None) -> str | None:
+    """First Greenhouse/Lever/Ashby posting URL on a listing or job record."""
+    try:
+        from extract_job_posting import is_json_board_job_url
+    except ImportError:
+        return None
+    for blob in blobs:
+        if not isinstance(blob, dict):
+            continue
+        for key in ("apply_url", "url", "job_url", "source_url"):
+            u = str(blob.get(key) or "").strip()
+            if u and is_json_board_job_url(u):
+                return u
+        for u in blob.get("alternate_urls") or []:
+            s = str(u or "").strip()
+            if s and is_json_board_job_url(s):
+                return s
+    return None
+
+
 def job_needs_enrich_resolve(job: dict) -> bool:
     try:
         import resolve_apply_urls as rau
@@ -277,16 +297,21 @@ def run_enrich(job_id: str, payload: dict | None = None) -> tuple[int, dict[str,
         if listing.get("reason") in ("easy_apply", "blocked_captcha"):
             skip_resolve = True
         jd_text = str(listing.get("jd_text") or "").strip()
+        json_ats = _json_board_url_from(listing, snap)
         if jd_text:
             result["jd_filled"] = True
             result["jd_method"] = listing.get("jd_method")
             result["job_description"] = _safe_jd_text(jd_text)
             result["source"] = "jd_full.txt"
             result["chars"] = len(jd_text)
-            skip_jd = True
+            # Listing snippets are not a substitute for Greenhouse/Lever/Ashby JSON.
+            skip_jd = not json_ats
         if persisted:
             result["job"] = persisted if isinstance(persisted, dict) else None
         snap = _read_job(job_id) or snap
+        json_ats = json_ats or _json_board_url_from(listing, snap)
+        if json_ats:
+            skip_jd = False
         if skip_jd and (skip_resolve or not job_needs_enrich_resolve(snap)):
             if listing.get("followed_ats"):
                 result["error"] = "listing extract followed ATS unexpectedly"

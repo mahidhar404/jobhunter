@@ -21,6 +21,19 @@ _BACKOFF = (1.0, 2.0, 5.0, 10.0, 20.0, 30.0)
 _STOP = False
 
 
+def apply_poll_child_env(env: dict[str, str]) -> dict[str, str]:
+    """Force poll-process HTTP flags after env copy.
+
+    Unset or inherited Discover ``JOBHUNTER_LISTING_CONDITIONAL=0`` would
+    disable If-None-Match (Saturday NativeStart 304=0). Discover stays 0.
+    """
+    env["JOBHUNTER_CONTINUOUS_POLL"] = env.get("JOBHUNTER_CONTINUOUS_POLL") or "1"
+    env["JOBHUNTER_LISTING_CONDITIONAL"] = "1"
+    env["JOBHUNTER_FINGERPRINT_GATE"] = "0"
+    env["PYTHONUTF8"] = "1"
+    return env
+
+
 class Supervisor:
     def __init__(
         self,
@@ -95,7 +108,7 @@ class Supervisor:
         if role == "web":
             env["JOBHUNTER_SEPARATE_WORKER"] = "1"
         if role == "poll":
-            env.setdefault("JOBHUNTER_CONTINUOUS_POLL", "1")
+            apply_poll_child_env(env)
         env["PYTHONPATH"] = os.pathsep.join(
             [
                 str(self.root),
@@ -120,7 +133,28 @@ class Supervisor:
             print(f"jobhunter: warn poll pref read failed: {e}", flush=True)
             return True
 
-    def spawn(self, role: str) -> subprocess.Popen:
+    def _foreign_poll_holder(self) -> int | None:
+        """Live poll singleton / orphan that is not this supervisor's child."""
+        proc = self.children.get("poll")
+        if proc is not None and proc.poll() is None:
+            return None
+        try:
+            from jobhunter.poll_singleton import live_poll_holder
+
+            return live_poll_holder()
+        except Exception as e:
+            print(f"jobhunter: warn poll singleton probe failed: {e}", flush=True)
+            return None
+
+    def spawn(self, role: str) -> subprocess.Popen | None:
+        if role == "poll":
+            holder = self._foreign_poll_holder()
+            if holder is not None:
+                print(
+                    f"jobhunter: poll spawn skipped — live singleton pid={holder}",
+                    flush=True,
+                )
+                return None
         log = self._log_path(role)
         fh = open(log, "a", encoding="utf-8")
         proc = subprocess.Popen(
@@ -172,6 +206,13 @@ class Supervisor:
         if wanted:
             self._poll_user_off_logged = False
             if not alive:
+                holder = self._foreign_poll_holder()
+                if holder is not None:
+                    print(
+                        f"jobhunter: poll not spawned — live singleton pid={holder}",
+                        flush=True,
+                    )
+                    return
                 self.restarts["poll"] = 0
                 self.spawn("poll")
             return
@@ -209,6 +250,16 @@ class Supervisor:
             if role == "poll" and not self._poll_wanted():
                 self.children.pop("poll", None)
                 continue
+            if role == "poll":
+                holder = self._foreign_poll_holder()
+                if holder is not None:
+                    self.children.pop("poll", None)
+                    print(
+                        f"jobhunter: poll exited {rc}; live singleton "
+                        f"pid={holder} — not respawning",
+                        flush=True,
+                    )
+                    continue
             n = self.restarts.get(role, 0)
             delay = _BACKOFF[min(n, len(_BACKOFF) - 1)]
             self.restarts[role] = n + 1

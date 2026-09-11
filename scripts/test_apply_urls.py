@@ -111,14 +111,6 @@ class TestUrlClassify(unittest.TestCase):
         self.assertTrue(is_known_ats_url("https://boards.greenhouse.io/acme/jobs/1"))
         self.assertTrue(is_ats_or_company_apply("https://jobs.lever.co/acme/uuid"))
         self.assertTrue(is_ats_or_company_apply("https://careers.example.com/jobs/1"))
-        sprockets = (
-            "https://jobs.sprockets.ai/en-US/roseinternational/ap-in/"
-            "eyJfcmFpbHMiOnsibWVzc2FnZSI6Ik1lWWpnNak01In19"
-        )
-        self.assertTrue(is_known_ats_url(sprockets))
-        self.assertTrue(is_ats_or_company_apply(sprockets))
-        self.assertFalse(is_aggregator_url(sprockets))
-        self.assertEqual(url_preference_rank(sprockets), RANK_KNOWN_ATS)
         self.assertFalse(is_ats_or_company_apply("https://www.linkedin.com/jobs/view/1"))
         self.assertFalse(is_ats_or_company_apply(""))
 

@@ -111,6 +111,11 @@ class ChromeMarkerTests(unittest.TestCase):
         self.assertIn("/IT", ps1)
         self.assertIn("JobHunterPartyRockChrome", ps1)
         self.assertIn("Session 0", ps1)
+        # Interactive CDP already up must not schtasks /Run another tab.
+        already = ps1.split("if ($cdpUp) {", 1)[1].split("Write-Host \"Opening PartyRock", 1)[0]
+        self.assertIn("no extra tab", already)
+        self.assertNotIn("opening PartyRock tab", already)
+        self.assertNotIn('Invoke-Schtasks @("/Run"', already)
 
     def test_playwright_chromium_revision_from_path(self):
         self.assertEqual(

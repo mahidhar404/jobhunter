@@ -26,6 +26,13 @@ assert.match(setQueueBody, /saveQueueViewState\(queue\)/);
 assert.match(setQueueBody, /applyQueueViewState\(next\)/);
 assert.match(setQueueBody, /restoreJobListScrollTop/);
 assert.match(setQueueBody, /swapQueueFilterState/);
+assert.match(setQueueBody, /rememberQueueJobs\(queue\)/);
+assert.match(setQueueBody, /restoreQueueJobs\(next\)/);
+assert.match(src, /function rememberQueueJobs\(/);
+assert.match(src, /function restoreQueueJobs\(/);
+assert.match(src, /const jobsByQueue/);
+assert.doesNotMatch(setQueueBody, /invalidateJobsListCache\(\)/);
+assert.doesNotMatch(setQueueBody, /jobs = \[\]/);
 // Discovery chip must still go through setMainView, not setQueue.
 const bindOps = src.split("function bindOpsChrome()")[1].split("\nfunction ")[0];
 assert.match(bindOps, /data-main-view"\) === "discovery"/);
@@ -147,4 +154,36 @@ function test_per_bucket_isolation() {
 test_round_trip_selection_scroll_groups();
 test_stale_selection_cleared_when_job_left_bucket();
 test_per_bucket_isolation();
+
+function test_last_good_jobs_by_queue() {
+  const memCtx = vm.createContext({
+    jobsByQueue: Object.create(null),
+    jobs: [{ id: "open-1", status: "discovered" }],
+    lastJobsEtag: '"etag-open"',
+    lastJobsRevision: 9,
+    jobsListTotal: 450,
+    _queueHasMore: true,
+    _jobsPagesComplete: false,
+    lastJobsJSON: "[open]",
+    fillHoldActive: false,
+    jobsListCounts: { open: 450 },
+    Object,
+    Array,
+    Number,
+  });
+  vm.runInContext(
+    [extractFunction("rememberQueueJobs"), extractFunction("restoreQueueJobs")].join("\n"),
+    memCtx,
+  );
+  memCtx.rememberQueueJobs("open");
+  memCtx.jobs = [{ id: "applied-1", status: "applied" }];
+  memCtx.jobsListTotal = 32;
+  memCtx.lastJobsEtag = '"etag-applied"';
+  memCtx.restoreQueueJobs("open");
+  assert.strictEqual(memCtx.jobs[0].id, "open-1");
+  assert.strictEqual(memCtx.jobsListTotal, 450, "tab switch must keep last-good total");
+  assert.strictEqual(memCtx.lastJobsEtag, '"etag-open"');
+}
+
+test_last_good_jobs_by_queue();
 console.log("OK test_queue_view_state");

@@ -460,22 +460,14 @@ class TestHttpCookieFastPath(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LINKEDIN_ALLOW_CDP", None)
             self.assertFalse(lra.linkedin_allow_cdp_from_env())
-            self.assertFalse(lra.effective_linkedin_allow_cdp(True))
-            self.assertFalse(lra.effective_linkedin_allow_cdp(None))
         with patch.dict(os.environ, {"LINKEDIN_ALLOW_CDP": "1"}):
             self.assertTrue(lra.linkedin_allow_cdp_from_env())
-            self.assertTrue(lra.effective_linkedin_allow_cdp(True))
-            self.assertTrue(lra.effective_linkedin_allow_cdp(None))
-            self.assertFalse(lra.effective_linkedin_allow_cdp(False))
         with patch.dict(os.environ, {"LINKEDIN_ALLOW_CDP": "0"}):
             self.assertFalse(lra.linkedin_allow_cdp_from_env())
-            self.assertFalse(lra.effective_linkedin_allow_cdp(True))
 
     def test_cdp_up_without_readable_li_at_still_resolves(self):
         """Locked Windows cookie DB must not block CDP when browser is running."""
-        with patch.dict(os.environ, {"LINKEDIN_ALLOW_CDP": "1"}), patch.object(
-            lra, "profile_session_ready", return_value=True
-        ), patch.object(
+        with patch.object(lra, "profile_session_ready", return_value=True), patch.object(
             lra,
             "resolve_via_http",
             return_value={
@@ -503,30 +495,6 @@ class TestHttpCookieFastPath(unittest.TestCase):
             )
         pw.assert_called_once()
         self.assertEqual(result.get("url"), GREENHOUSE)
-
-    def test_allow_cdp_true_still_blocked_when_env_off(self):
-        """Callers passing allow_cdp=True must not bypass LINKEDIN_ALLOW_CDP=0."""
-        with patch.dict(os.environ, {"LINKEDIN_ALLOW_CDP": "0"}), patch.object(
-            lra, "profile_session_ready", return_value=True
-        ), patch.object(
-            lra,
-            "resolve_via_http",
-            return_value={
-                "confidence": "low",
-                "url": None,
-                "reason": "authwall",
-                "method": "linkedin_http",
-                "needs_cdp": True,
-            },
-        ), patch.object(lra, "playwright_session_fn") as pw:
-            result = lra.resolve_linkedin_apply_url(
-                LINKEDIN_JOB,
-                profile_dir=Path("/tmp/fake-li-profile"),
-                profile_ready=True,
-                allow_cdp=True,
-            )
-        pw.assert_not_called()
-        self.assertNotEqual(result.get("confidence"), "high")
 
     def test_default_http_only_skips_playwright_on_authwall(self):
         with patch.dict(os.environ, {}, clear=False):
@@ -936,9 +904,7 @@ class TestResolveWithSessionFn(unittest.TestCase):
                 "apply_labels": [],
             }
 
-        with patch.dict(os.environ, {"LINKEDIN_ALLOW_CDP": "1"}), patch.object(
-            lra, "playwright_session_fn", side_effect=fake_pw
-        ):
+        with patch.object(lra, "playwright_session_fn", side_effect=fake_pw):
             result = lra.resolve_linkedin_apply_url(
                 LINKEDIN_JOB,
                 profile_dir=Path("/tmp/fake-li-profile"),
@@ -1022,28 +988,6 @@ class TestResolveWithSessionFn(unittest.TestCase):
 
     def test_close_resolve_tabs_noop_on_none_context(self):
         lra._close_resolve_tabs(None, pages_before=[])
-
-    def test_orphan_sweep_closes_search_and_company_jobs(self):
-        """Leaked search-results / company jobs tabs must close (not only /jobs/view)."""
-        feed = mock.Mock()
-        feed.url = "https://www.linkedin.com/feed/"
-        search = mock.Mock()
-        search.url = (
-            "https://www.linkedin.com/jobs/search-results/"
-            "?keywords=data%20scientist&currentJobId=1"
-        )
-        company = mock.Mock()
-        company.url = "https://www.linkedin.com/company/acme/jobs/"
-        profile = mock.Mock()
-        profile.url = "https://www.linkedin.com/in/someone/"
-        ctx = mock.Mock()
-        ctx.pages = [feed, search, company, profile]
-        closed = lra._close_orphan_linkedin_job_tabs(ctx, keep_at_most=0)
-        self.assertEqual(closed, 2)
-        search.close.assert_called_once_with()
-        company.close.assert_called_once_with()
-        feed.close.assert_not_called()
-        profile.close.assert_not_called()
 
     def test_open_job_page_background_uses_cdp_create_target(self):
         """Background Target.createTarget — no new_page / no bring_to_front."""

@@ -20,11 +20,11 @@ QUOTA_FILE = LOGS / "poll_quota.jsonl"
 
 SCHEMA_VERSION = 1
 MAX_BYTES = 10 * 1024 * 1024  # 10 MB
-KEEP_ROTATED = 5
+KEEP_ROTATED = 20
 DAILY_SUMMARY_JSONL = LOGS / "poll_daily_summary.jsonl"
 DAILY_ROLLUP_STATE = LOGS / "poll_daily_rollup_state.json"
 PROBE_OUTCOMES = frozenset({
-    "changed", "unchanged", "failed", "skipped_304", "hash_skip",
+    "changed", "unchanged", "failed", "skipped_304", "hash_skip", "http_404",
 })
 
 _SECRET_QUERY_KEYS = frozenset({
@@ -354,7 +354,7 @@ def maybe_write_daily_rollup(
         day = last if last and last != today else today
         if last and last != today:
             day = last
-        rows = read_tail(metrics_path or METRICS_FILE, max_lines=50_000)
+        rows = read_rotated_metrics(metrics_path or METRICS_FILE)
         written = write_daily_rollup(
             day, rows, logs_dir=logs_dir, jsonl_path=jsonl_path,
         )
@@ -368,8 +368,8 @@ def maybe_write_daily_rollup(
         return None
 
 
-def read_tail(path: Path, *, max_lines: int = 500) -> list[dict[str, Any]]:
-    """Read last N JSONL lines (for --status / analyze)."""
+def read_jsonl_file(path: Path, *, max_lines: int | None = None) -> list[dict[str, Any]]:
+    """Read JSONL rows from one file (oldest first). ``max_lines`` keeps the tail."""
     if not path.is_file():
         return []
     try:
@@ -377,8 +377,10 @@ def read_tail(path: Path, *, max_lines: int = 500) -> list[dict[str, Any]]:
     except OSError:
         return []
     lines = [ln for ln in text.splitlines() if ln.strip()]
+    if max_lines is not None:
+        lines = lines[-max(0, int(max_lines)):]
     out: list[dict[str, Any]] = []
-    for ln in lines[-max_lines:]:
+    for ln in lines:
         try:
             row = json.loads(ln)
             if isinstance(row, dict):
@@ -388,9 +390,55 @@ def read_tail(path: Path, *, max_lines: int = 500) -> list[dict[str, Any]]:
     return out
 
 
+def rotated_metrics_paths(metrics_path: Path | None = None) -> list[Path]:
+    """Oldest→newest: ``poll_metrics.jsonl.N`` … ``.1`` then the live file."""
+    path = metrics_path or METRICS_FILE
+    out: list[Path] = []
+    for i in range(KEEP_ROTATED, 0, -1):
+        rotated = path.with_suffix(path.suffix + f".{i}")
+        if rotated.is_file():
+            out.append(rotated)
+    if path.is_file():
+        out.append(path)
+    return out
+
+
+_rotated_metrics_cache: dict[str, Any] = {"key": None, "rows": None}
+
+
+def read_rotated_metrics(metrics_path: Path | None = None) -> list[dict[str, Any]]:
+    """Load live ``poll_metrics.jsonl`` plus rotated ``.1``/``.2``/… siblings.
+
+    Concatenated oldest-first so reversed day-window scans still stop at
+    yesterday. Cached while file mtimes are unchanged.
+    """
+    paths = rotated_metrics_paths(metrics_path)
+    key_parts: list[str] = []
+    for p in paths:
+        try:
+            st = p.stat()
+            key_parts.append(f"{p}:{st.st_mtime_ns}:{st.st_size}")
+        except OSError:
+            key_parts.append(f"{p}:missing")
+    cache_key = "|".join(key_parts)
+    if _rotated_metrics_cache.get("key") == cache_key and _rotated_metrics_cache.get("rows") is not None:
+        return list(_rotated_metrics_cache["rows"])
+    rows: list[dict[str, Any]] = []
+    for p in paths:
+        rows.extend(read_jsonl_file(p))
+    _rotated_metrics_cache["key"] = cache_key
+    _rotated_metrics_cache["rows"] = rows
+    return list(rows)
+
+
+def read_tail(path: Path, *, max_lines: int = 500) -> list[dict[str, Any]]:
+    """Read last N JSONL lines (for --status / analyze)."""
+    return read_jsonl_file(path, max_lines=max_lines)
+
+
 def classify_http_error(exc: BaseException, *, status: int | None = None) -> str:
     """Map exception/status to poll log error_type enum."""
-    if status == 404:
+    if status == 404 or status == 410:
         return "http_404"
     if status == 429:
         return "http_429"
@@ -403,7 +451,7 @@ def classify_http_error(exc: BaseException, *, status: int | None = None) -> str
 
     if isinstance(exc, HTTPError):
         code = exc.code
-        if code == 404:
+        if code == 404 or code == 410:
             return "http_404"
         if code == 429:
             return "http_429"

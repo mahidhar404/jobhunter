@@ -981,10 +981,10 @@ def continuous_poll_activity(*, limit: int = 80) -> dict:
     # Large tail so request totals / 10m window stay accurate (file rotates ~10MB).
     metrics_scan_rows: list[dict] = []
     try:
-        from poll_log import read_tail
+        from poll_log import read_rotated_metrics
 
-        metrics_scan_rows = read_tail(POLL_METRICS_FILE, max_lines=50_000)
-        metrics_rows = metrics_scan_rows[-max(limit * 4, 200):]
+        metrics_scan_rows = read_rotated_metrics(POLL_METRICS_FILE)
+        metrics_rows = metrics_scan_rows[-max(limit * 4, 200):] if metrics_scan_rows else []
     except Exception:
         metrics_rows = []
         metrics_scan_rows = []
@@ -1794,6 +1794,9 @@ def _start_continuous_poll_supervised(
         CONTINUOUS_POLL_LOG.parent.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
         env["JOBHUNTER_CONTINUOUS_POLL"] = "1"
+        from jobhunter.supervisor import apply_poll_child_env
+
+        apply_poll_child_env(env)
         # Modest ATS drain budget (overridable); keeps --status/unit batches moving.
         env.setdefault("JOBHUNTER_UNITS_PER_TICK", "64")
         log_f = None

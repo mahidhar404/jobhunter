@@ -37,7 +37,8 @@ def load_partyrock_urls() -> dict[str, str]:
     return out
 
 
-def partyrock_url(*, test_mode: bool = True) -> str:
+def partyrock_url(*, test_mode: bool = False) -> str:
+    """Production default is Ultron Resume v3 (real). Testing app only when asked."""
     urls = load_partyrock_urls()
     return urls["test"] if test_mode else urls["real"]
 
@@ -66,23 +67,30 @@ def build_partyrock_input(
     )
 
 
-def test_mode_from_env(default: bool = True) -> bool:
-    """Resolve PartyRock test/real from PARTYROCK_TEST_MODE only (PR-004).
-
-    Do **not** read ``TEST_MODE`` here — that flag is for dashboard/fill
-    dummy-vs-real profile data and must not flip the PartyRock app URL.
-    Use ``--test-mode`` / ``--real`` CLI flags, or ``PARTYROCK_TEST_MODE``.
-
-    Explicit 0/false/off/no/real → real. Explicit 1/true/on/yes/test → test.
-    Unset → default (True = safe Testing app).
-    """
-    raw = (os.environ.get("PARTYROCK_TEST_MODE") or "").strip().lower()
-    if not raw:
-        return default
-    if raw in ("0", "false", "no", "off", "real"):
+def _parse_mode_flag(raw: str) -> bool | None:
+    """Parse an explicit test/real flag. None = unset / unknown."""
+    value = (raw or "").strip().lower()
+    if not value:
+        return None
+    if value in ("0", "false", "no", "off", "real"):
         return False
-    if raw in ("1", "true", "yes", "on", "test"):
+    if value in ("1", "true", "yes", "on", "test"):
         return True
+    return None
+
+
+def test_mode_from_env(default: bool = False) -> bool:
+    """Resolve PartyRock test/real from env, then *default*.
+
+    Order: ``PARTYROCK_TEST_MODE`` (explicit override), then ``TEST_MODE``
+    (dashboard / fill Test Mode). Explicit 0/false/off/no/real → real.
+    Explicit 1/true/on/yes/test → testing app. Unset → production v3
+    (``default=False``). Testing URL is never the implicit production default.
+    """
+    for key in ("PARTYROCK_TEST_MODE", "TEST_MODE"):
+        parsed = _parse_mode_flag(os.environ.get(key) or "")
+        if parsed is not None:
+            return parsed
     return default
 
 
@@ -114,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.test_mode:
         test_mode = True
     else:
-        test_mode = test_mode_from_env(default=True)
+        test_mode = test_mode_from_env(default=False)
 
     urls = load_partyrock_urls()
     url = urls["test"] if test_mode else urls["real"]

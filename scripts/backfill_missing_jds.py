@@ -61,6 +61,8 @@ from discovery_filters import (  # noqa: E402
     extract_min_required_yoe_fallback,
     extract_salary,
     extract_salary_fallback,
+    job_stamp_requires_excessive_yoe,
+    not_relevant_prune_reason,
     stamp_clearance_us_person_tags,
 )
 from blocked_urls import block_deleted_job  # noqa: E402
@@ -88,6 +90,7 @@ from extract_job_posting import (  # noqa: E402
     jd_fetch_urls,
     try_greenhouse,
     try_ashby,
+    is_json_board_job_url,
 )
 from block_page import (  # noqa: E402
     DEFAULT_BLOCK_RETRY_DELAY_S,
@@ -154,6 +157,11 @@ def candidate_urls(job: dict) -> list[str]:
         if u and u not in urls:
             urls.append(u)
     return urls
+
+
+def json_board_urls(job: dict) -> list[str]:
+    """Greenhouse / Lever / Ashby posting URLs already on the job record."""
+    return [u for u in candidate_urls(job) if is_json_board_job_url(u)]
 
 
 def fetch_via_source_api(url: str) -> str:
@@ -272,6 +280,9 @@ def http_status(url: str) -> int | None:
 
 def jd_fetch_urls_for_job(job: dict, *, unwrap_aggregators: bool = False) -> list[str]:
     base = jd_fetch_urls(*candidate_urls(job))
+    # Board JSON is enough; don't HTTP-unwrap Adzuna/Indeed first (Scrapling can hang).
+    if unwrap_aggregators and json_board_urls(job):
+        unwrap_aggregators = False
     if not unwrap_aggregators:
         return base
     from apply_urls import is_aggregator_url
@@ -474,8 +485,36 @@ def fetch_description_for_job(
     if reason:
         return "", f"skip:{reason}"
     old = stored_jd_text(job)
+    template_hit = False
+    board_urls = json_board_urls(job)
+
+    def _try_source_api(url: str) -> tuple[str, str] | None:
+        nonlocal template_hit
+        text = fetch_via_source_api(url)
+        if not text:
+            return None
+        blocked = _reject_block_text(text.strip())
+        if blocked:
+            return ("", blocked)
+        kind = classify_jd_text(text.strip())
+        if kind == "template":
+            template_hit = True
+            return None
+        if kind == "blocked":
+            return ("", "skip:blocked")
+        if is_upgrade(old, text.strip()):
+            return (text.strip(), "api")
+        return None
+
+    # Public Greenhouse/Lever/Ashby JSON first — never LinkedIn snippet or
+    # aggregator unwrap/browser when a board posting URL is already in hand.
+    for url in jd_fetch_urls(*board_urls):
+        got = _try_source_api(url)
+        if got:
+            return got
+
     linkedin_tried = False
-    if _job_has_linkedin_listing_url(job):
+    if (not board_urls) and _job_has_linkedin_listing_url(job):
         linkedin_tried = True
         li_first = _try_linkedin_jd_fallback(job, old=old)
         if li_first:
@@ -485,21 +524,10 @@ def fetch_description_for_job(
             if method.endswith("challenge") or method.endswith("captcha"):
                 return "", method
     urls = jd_fetch_urls_for_job(job, unwrap_aggregators=unwrap_aggregators)
-    template_hit = False
     for url in urls:
-        text = fetch_via_source_api(url)
-        if text:
-            blocked = _reject_block_text(text.strip())
-            if blocked:
-                return "", blocked
-            kind = classify_jd_text(text.strip())
-            if kind == "template":
-                template_hit = True
-                continue
-            if kind == "blocked":
-                return "", "skip:blocked"
-            if is_upgrade(old, text.strip()):
-                return text.strip(), "api"
+        got = _try_source_api(url)
+        if got:
+            return got
     if any(PINPOINT_RE.search(u or "") for u in urls):
         return "", "skip:closed"
     if any(LEVER_RE.search(u or "") for u in urls):
@@ -669,6 +697,9 @@ def maybe_prune_discovered_job(job: dict, full_text: str) -> str | None:
     releasing the jobs write lock — same pattern as write_discovered_jobs.
     Only touches ``status == discovered``; never resurrects or re-prunes
     jobs already in progress / deleted.
+
+    JD-event path: clearance / citizenship / excessive_yoe / not_relevant
+    (and contract). Title/location/stale are ingest or daily-stale triggers.
     """
     status = str(job.get("status") or "").strip().lower()
     if status != "discovered":
@@ -679,7 +710,19 @@ def maybe_prune_discovered_job(job: dict, full_text: str) -> str | None:
         company=job.get("company"),
         description=full_text,
         url=job.get("apply_url") or job.get("job_url"),
+        job_type=job.get("job_type"),
     )
+    # Skip ingest-static / daily-stale reasons on the JD event path — those
+    # triggers already ran (or will run at midnight ET).
+    if reason in ("management_track", "non_us_location", "stale_listing"):
+        reason = None
+    if not reason and job_stamp_requires_excessive_yoe(job):
+        reason = "excessive_yoe"
+    if not reason:
+        reason = not_relevant_prune_reason(
+            title=job.get("title"),
+            description=full_text,
+        )
     if not reason:
         return None
     now = datetime.now(timezone.utc).isoformat()

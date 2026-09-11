@@ -265,19 +265,28 @@ def prune_jobs_for_ids(job_ids: list[str]) -> dict[str, Any]:
     try:
         from discovery_filters import (
             auto_delete_reason,
+            job_stamp_requires_excessive_yoe,
             not_relevant_prune_reason,
             stamp_clearance_us_person_tags,
         )
-        from discovery_complete import AUTO_PRUNE_REASONS
+        from discovery_complete import (
+            ALWAYS_ON_PRUNE_REASONS,
+            POST_INGEST_EVENT_PRUNE_REASONS,
+        )
         from jobs_lock import locked_jobs_for_write
         from datetime import datetime, timezone
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
-    enabled = set(AUTO_PRUNE_REASONS)
+    # ID-scoped post-JD prune: JD-dependent + contract; title/location/stale
+    # already applied at ingest / daily ET.
+    enabled = set(POST_INGEST_EVENT_PRUNE_REASONS) | {"contract"}
+    # Keep always-on excessive_yoe in the enabled set (it's JD-dependent).
+    enabled |= {"excessive_yoe"} & set(ALWAYS_ON_PRUNE_REASONS)
     moved = 0
     by_reason: dict[str, int] = {}
     now = datetime.now(timezone.utc).isoformat()
+    to_block: list[dict] = []
 
     def _desc(job: dict) -> str:
         d = (job.get("job_description") or "").strip()
@@ -323,11 +332,26 @@ def prune_jobs_for_ids(job_ids: list[str]) -> dict[str, Any]:
                 )
                 if regions is not None:
                     kwargs["regions"] = regions
+                kwargs["date_posted"] = job.get("date_posted")
                 try:
                     reason = auto_delete_reason(**kwargs)
                 except TypeError:
                     kwargs.pop("regions", None)
+                    kwargs.pop("date_posted", None)
                     reason = auto_delete_reason(**kwargs)
+                # Ingest-static / daily-stale: not re-applied on post-JD id prune.
+                if reason in (
+                    "management_track",
+                    "non_us_location",
+                    "stale_listing",
+                ):
+                    reason = None
+                if (
+                    not reason
+                    and "excessive_yoe" in enabled
+                    and job_stamp_requires_excessive_yoe(job)
+                ):
+                    reason = "excessive_yoe"
                 if (
                     not reason
                     and "not_relevant" in enabled
@@ -343,8 +367,32 @@ def prune_jobs_for_ids(job_ids: list[str]) -> dict[str, Any]:
                     job["status_detail"] = f"Pruned at poll ingest ({reason})."
                     moved += 1
                     by_reason[reason] = by_reason.get(reason, 0) + 1
+                    to_block.append({
+                        "id": job.get("id"),
+                        "company": job.get("company"),
+                        "title": job.get("title"),
+                        "apply_url": job.get("apply_url"),
+                        "job_url": job.get("job_url"),
+                        "alternate_urls": list(job.get("alternate_urls") or []),
+                    })
     except Exception as e:
         return {"ok": False, "error": str(e), "moved": moved, "by_reason": by_reason}
+    if to_block:
+        try:
+            from blocked_urls import block_deleted_job
+        except Exception:
+            block_deleted_job = None
+        if block_deleted_job is not None:
+            for snap in to_block:
+                try:
+                    block_deleted_job(snap, keep_tombstone=True)
+                except TypeError:
+                    try:
+                        block_deleted_job(snap)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
     return {"ok": True, "moved": moved, "by_reason": by_reason}
 
 

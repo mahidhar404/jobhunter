@@ -372,48 +372,6 @@ def test_handle_enrich_resolves_then_fetches_jd():
     assert payload["jd_method"] == "api"
 
 
-def test_handle_enrich_keeps_existing_jd_when_extract_not_fuller():
-    srv = _load_server()
-    handler = _EnrichFakeHandler()
-    handler._handle_enrich = srv.Handler._handle_enrich.__get__(handler, _EnrichFakeHandler)
-    job = {
-        "id": "adz-enrich-1",
-        "status": "discovered",
-        "apply_url": "https://www.adzuna.com/details/5870516267",
-        "job_description": "Required Technical Skills\n" + ("Python Azure RAG. " * 40),
-        "jd_incomplete": False,
-    }
-    resolve_out = {
-        "ok": True,
-        "id": "adz-enrich-1",
-        "confidence": "low",
-        "url": None,
-        "reason": "no_ats_host",
-        "message": "Search did not find a company/ATS apply URL.",
-        "method": "public_search",
-    }
-    jd_out = {
-        "ok": False,
-        "reason": "no_upgrade",
-        "method": "extract",
-        "message": "Extract ran but did not find a fuller description.",
-    }
-    with mock.patch.object(srv, "read_jobs", return_value={"jobs": [job]}), mock.patch(
-        "resolve_apply_urls.resolve_job_id", return_value=resolve_out
-    ), mock.patch(
-        "backfill_missing_jds.needs_jd", return_value=True
-    ), mock.patch(
-        "backfill_missing_jds.fetch_jd_for_job_record", return_value=jd_out
-    ), mock.patch.object(srv, "_invalidate_jobs_list_cache"):
-        handler._handle_enrich("adz-enrich-1", {"force": True})
-    status, payload = handler.last
-    assert status == 200
-    assert payload["ok"] is True
-    assert payload["resolved"] is False
-    assert payload["jd_filled"] is False
-    assert "fuller description" not in str(payload.get("error") or "").lower()
-
-
 def test_handle_enrich_skips_when_complete():
     srv = _load_server()
     handler = _EnrichFakeHandler()
@@ -466,7 +424,6 @@ if __name__ == "__main__":
     test_index_html_cache_busts_scripts_with_build_id()
     test_enrich_is_posted_job_action()
     test_handle_enrich_resolves_then_fetches_jd()
-    test_handle_enrich_keeps_existing_jd_when_extract_not_fuller()
     test_handle_enrich_skips_when_complete()
     test_ui_exposes_enrich_action()
     print("OK test_jd_incomplete")

@@ -44,7 +44,7 @@ class CollectJobUrlsEarlyStopTests(unittest.TestCase):
 
         with (
             mock.patch.object(sb, "SEARCH_TERMS", ["data scientist"]),
-            mock.patch.object(sb, "fetch_html", side_effect=fake_fetch),
+            mock.patch.object(sb, "fetch_search_html", side_effect=fake_fetch),
             mock.patch.object(sb, "SEARCH_PAGE_DELAY_S", 0),
             mock.patch.object(sb, "log"),
         ):
@@ -74,7 +74,7 @@ class CollectJobUrlsEarlyStopTests(unittest.TestCase):
 
         with (
             mock.patch.object(sb, "SEARCH_TERMS", ["data scientist"]),
-            mock.patch.object(sb, "fetch_html", side_effect=fake_fetch),
+            mock.patch.object(sb, "fetch_search_html", side_effect=fake_fetch),
             mock.patch.object(sb, "SEARCH_PAGE_DELAY_S", 0),
             mock.patch.object(sb, "log"),
         ):
@@ -103,7 +103,7 @@ class CollectJobUrlsEarlyStopTests(unittest.TestCase):
 
         with (
             mock.patch.object(sb, "SEARCH_TERMS", ["data scientist"]),
-            mock.patch.object(sb, "fetch_html", side_effect=fake_fetch),
+            mock.patch.object(sb, "fetch_search_html", side_effect=fake_fetch),
             mock.patch.object(sb, "SEARCH_PAGE_DELAY_S", 0),
             mock.patch.object(sb, "log"),
         ):
@@ -133,7 +133,7 @@ class CollectJobUrlsEarlyStopTests(unittest.TestCase):
 
         with (
             mock.patch.object(sb, "SEARCH_TERMS", ["ai engineer"]),
-            mock.patch.object(sb, "fetch_html", side_effect=fake_fetch),
+            mock.patch.object(sb, "fetch_search_html", side_effect=fake_fetch),
             mock.patch.object(sb, "SEARCH_PAGE_DELAY_S", 0),
             mock.patch.object(sb, "log"),
         ):
@@ -156,7 +156,7 @@ class CollectJobUrlsEarlyStopTests(unittest.TestCase):
 
         with (
             mock.patch.object(sb, "SEARCH_TERMS", ["data engineer"]),
-            mock.patch.object(sb, "fetch_html", side_effect=fake_fetch),
+            mock.patch.object(sb, "fetch_search_html", side_effect=fake_fetch),
             mock.patch.object(sb, "SEARCH_PAGE_DELAY_S", 0),
             mock.patch.object(sb, "log"),
         ):
@@ -252,6 +252,37 @@ class ExtractDatePostedTests(unittest.TestCase):
 
     def test_no_date_anywhere(self):
         self.assertEqual(sb.extract_date_posted("<html>nothing</html>"), (None, None))
+
+
+class SearchCollectStatusTests(unittest.TestCase):
+    def test_empty_urls_are_failed_not_hash_skip(self):
+        self.assertEqual(sb.search_collect_status({}, None), "failed")
+        self.assertEqual(sb.search_collect_status({}, "abc"), "failed")
+
+    def test_new_urls_are_ok(self):
+        urls = {f"{sb.BASE}/job/a/1": "data scientist"}
+        self.assertEqual(sb.search_collect_status(urls, None), "ok")
+        self.assertEqual(sb.search_collect_status(urls, "not-the-fp"), "ok")
+
+
+class EmptySearchMainTests(unittest.TestCase):
+    def test_main_empty_search_exits_2_skips_detail_crawl(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "builtin.json"
+            argv = ["scrape_builtin.py", "--out", str(out), "--terms", "data scientist"]
+            with (
+                mock.patch.object(sb, "collect_job_urls", return_value={}),
+                mock.patch.object(sb, "parse_job_page") as parse,
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(sb, "log"),
+            ):
+                with self.assertRaises(SystemExit) as ctx:
+                    sb.main()
+            self.assertEqual(ctx.exception.code, 2)
+            parse.assert_not_called()
+            self.assertEqual(out.read_text(encoding="utf-8").strip(), "[]")
 
 
 if __name__ == "__main__":

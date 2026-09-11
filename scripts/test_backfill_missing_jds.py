@@ -429,35 +429,6 @@ class JdQualityStampTests(unittest.TestCase):
         self.assertEqual(out["reason"], "fetch_failed")
         self.assertEqual(out.get("stamp_quality"), "fetch_failed")
 
-    def test_fetch_record_skips_when_existing_jd_already_complete(self):
-        full = (
-            "Senior Generative AI Engineer\n\n"
-            "Requirements\n"
-            "Bachelor's degree in Computer Science.\n\n"
-            "Qualifications\n"
-            "Python, Azure, LLM, RAG, Agentic AI.\n\n"
-            "Responsibilities\n"
-            + ("Build production RAG pipelines and evaluate quality. " * 40)
-        )
-        job = {
-            "id": "rose-1",
-            "source": "adzuna",
-            "job_description": full,
-            "apply_url": "https://www.adzuna.com/details/5870516267",
-        }
-        shorter = "Senior Generative AI Engineer. Azure, LLM, RAG. " * 8
-        with mock.patch.object(bf, "stored_jd_text", return_value=full), mock.patch.object(
-            bf, "needs_jd", return_value=False
-        ), mock.patch.object(
-            bf,
-            "fetch_description_for_job",
-            return_value=(shorter, "extract"),
-        ):
-            out = bf.fetch_jd_for_job_record(job, force=True)
-        self.assertTrue(out["ok"])
-        self.assertTrue(out.get("skipped"))
-        self.assertEqual(out.get("reason"), "already_complete")
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,7 @@
 # CLAUDE.md — job-hunter workspace guide
 
+**Start here: [`PROJECT_STATE.md`](PROJECT_STATE.md)** — canonical onboarding + live state hub (prod map, agent roles, poll soak, PartyRock, deploy/SSH, doc index).
+
 Claude Code reads this file automatically in this repo.
 
 ## Who you are
