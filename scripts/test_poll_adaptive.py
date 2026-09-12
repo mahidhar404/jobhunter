@@ -59,6 +59,7 @@ class EwmaTests(unittest.TestCase):
         self.assertEqual(got, 1200)
 
     def test_builtin_hot_floor_and_sla(self):
+        """Built In is a 1-term drip — empty may stretch to 2h, not the 30m VIP SLA."""
         ewma = pa.empty_ewma()
         ewma["empty_streak"] = 10
         ewma["relevant_new"] = 0.0
@@ -71,7 +72,8 @@ class EwmaTests(unittest.TestCase):
             storm=False,
         )
         self.assertGreaterEqual(got, pa.FLOOR_TIER0_S)
-        self.assertLessEqual(got, pa.HOT_SLA_MAX_S)
+        self.assertGreater(got, pa.HOT_SLA_MAX_S)
+        self.assertLessEqual(got, pa.DRIP_CEILING_S)
 
     def test_builtin_never_faster_than_15m(self):
         ewma = pa.empty_ewma()
@@ -87,6 +89,7 @@ class EwmaTests(unittest.TestCase):
         self.assertGreaterEqual(got, pa.FLOOR_TIER0_S)
 
     def test_storm_allows_stretch_past_sla(self):
+        """LinkedIn stays on the 30m hot SLA unless a 429 storm."""
         ewma = pa.empty_ewma()
         ewma["empty_streak"] = 4
         ewma["relevant_new"] = 0.0
@@ -96,7 +99,7 @@ class EwmaTests(unittest.TestCase):
             floor_s=pa.FLOOR_TIER0_S,
             ceiling_s=pa.TIER0_BACKOFF_MAX_S,
             base_s=30 * 60,
-            source_id="builtin",
+            source_id="linkedin",
             storm=True,
         )
         calm = pa.learned_interval_s(
@@ -104,7 +107,7 @@ class EwmaTests(unittest.TestCase):
             floor_s=pa.FLOOR_TIER0_S,
             ceiling_s=pa.TIER0_BACKOFF_MAX_S,
             base_s=30 * 60,
-            source_id="builtin",
+            source_id="linkedin",
             storm=False,
         )
         self.assertGreater(storm, pa.HOT_SLA_MAX_S)
