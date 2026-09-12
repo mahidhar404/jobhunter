@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import socket
@@ -47,6 +48,25 @@ class PlatformLockTests(unittest.TestCase):
     def test_nonblocking_second_lock_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "x.lock"
+            path.write_text("")
+            fh1 = open(path, "r+")
+            fh2 = open(path, "r+")
+            try:
+                flock(fh1, LOCK_EX)
+                self.assertFalse(try_flock(fh2, exclusive=True))
+                flock(fh1, LOCK_UN)
+                self.assertTrue(try_flock(fh2, exclusive=True))
+                flock(fh2, LOCK_UN)
+            finally:
+                fh1.close()
+                fh2.close()
+
+    def test_windows_empty_lock_file_serializes(self) -> None:
+        """msvcrt needs a byte to lock; empty files must still serialize."""
+        if os.name != "nt":
+            self.skipTest("Windows lock-byte path")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "empty.lock"
             path.write_text("")
             fh1 = open(path, "r+")
             fh2 = open(path, "r+")
@@ -145,7 +165,7 @@ class SpawnAdapterTests(unittest.TestCase):
         proc.pid = 4242
         proc.wait.return_value = None
         with mock.patch.object(spawn_mod.os, "name", "posix"), mock.patch.object(
-            spawn_mod.os, "killpg", side_effect=AttributeError("killpg")
+            spawn_mod.os, "killpg", side_effect=AttributeError("killpg"), create=True
         ):
             spawn_mod.kill_process_tree(proc, wait_s=1.0)
         proc.terminate.assert_called()
@@ -256,14 +276,48 @@ class HealthProbeTests(unittest.TestCase):
         self.assertIn("uptime_s", payload)
         self.assertIn("web_port_bound", payload)
         self.assertNotIn("cdp", payload)
+        self.assertIsInstance(payload["uptime_s"], (int, float))
+        self.assertGreaterEqual(payload["uptime_s"], 0.0)
 
-    def test_health_queue_busy_keeps_ok(self) -> None:
+    def test_health_uptime_survives_late_import(self) -> None:
+        """uptime_s must be OS process age, not 0.0 from a late health import."""
+        import time
+
+        from jobhunter import health as health_mod
+
+        os_up = health_mod._os_process_uptime_s()
+        if os_up is None:
+            self.skipTest("OS process uptime unavailable")
+        # Fake a health.py import that happened just now (the 0.0 lie).
+        health_mod._STARTED_MONO = time.monotonic()
+        health_mod._STARTED_AT = time.time()
+        up = health_mod.uptime_s()
+        self.assertGreaterEqual(up, max(0.0, os_up - 1.0))
+        if os_up >= 1.0:
+            self.assertGreater(up, 0.0)
+
+    def test_health_queue_busy_is_not_ok(self) -> None:
         from jobhunter import health as health_mod
 
         with mock.patch.object(work_queue, "queue_stats_probe", return_value="busy"):
             payload = health_mod.health_payload(role="web")
-        self.assertTrue(payload.get("ok"))
+        self.assertFalse(payload.get("ok"))
         self.assertEqual(payload.get("queue"), "busy")
+        self.assertEqual(payload.get("status"), "degraded")
+        self.assertIn("queue_busy", payload.get("degraded_reasons") or [])
+
+    def test_health_missing_db_is_degraded(self) -> None:
+        from jobhunter import health as health_mod
+
+        missing = Path(tempfile.mkdtemp()) / "no-such-jobs.db"
+        with mock.patch.object(health_mod, "jobs_db_path", return_value=missing), mock.patch.object(
+            work_queue, "queue_stats_probe", return_value={"pending": 0}
+        ):
+            payload = health_mod.health_payload(role="web")
+        self.assertFalse(payload.get("ok"))
+        self.assertEqual(payload.get("status"), "degraded")
+        self.assertIn("jobs_db_missing", payload.get("degraded_reasons") or [])
+        self.assertFalse(payload.get("jobs_db_exists"))
 
     def test_queue_stats_probe_busy_on_locked_db(self) -> None:
         with mock.patch.object(
@@ -316,6 +370,38 @@ class DoctorTests(unittest.TestCase):
             [lambda: doctor_mod.Check("venv", True, "ok")]
         )
         self.assertTrue(report.ok)
+
+    def test_cmd_start_skips_when_build_ours(self) -> None:
+        from jobhunter import cli
+        from jobhunter import health as health_mod
+
+        ns = argparse.Namespace(roles="web,poll,worker", no_doctor=False)
+        with mock.patch.object(
+            health_mod, "dashboard_build_is_ours", return_value=True
+        ), mock.patch.object(cli, "run_doctor") as doctor, mock.patch(
+            "jobhunter.supervisor.main", side_effect=AssertionError("must not start")
+        ):
+            rc = cli.cmd_start(ns)
+        self.assertEqual(rc, 0)
+        doctor.assert_not_called()
+
+    def test_dashboard_build_is_ours_parses_jobhunter_json(self) -> None:
+        from jobhunter.health import dashboard_build_is_ours
+
+        class _Resp:
+            def read(self):
+                return b'{"build_id":"abc","port":8787}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with mock.patch("urllib.request.urlopen", return_value=_Resp()):
+            self.assertTrue(dashboard_build_is_ours(port=8787))
+        with mock.patch("urllib.request.urlopen", return_value=_Resp()):
+            self.assertFalse(dashboard_build_is_ours(port=9999))
 
 
 class SingletonLockTests(unittest.TestCase):
@@ -670,6 +756,11 @@ class ServerImportHygieneTests(unittest.TestCase):
             "scripts/ats_board_activity.py",
             "scripts/ats_hot_allowlist_promote.py",
             "scripts/fastfill/field_map.py",
+            "scripts/fastfill/address_resolver.py",
+            "scripts/fastfill/web_keys.py",
+            "scripts/fastfill/fast_fill.py",
+            "scripts/fastfill/fill_pause.py",
+            "scripts/fastfill/fill_pause_hud.py",
             "dashboard/run_guard.py",
             "dashboard/http_health.py",
             "dashboard/http_jobs.py",
@@ -715,6 +806,7 @@ class ServerImportHygieneTests(unittest.TestCase):
         self.assertIn("fill_worker_token", start_src)
         self.assertIn("stop then start", start_src)
         self.assertIn("Test-BuildOurs", start_src)
+        self.assertIn("skip: :8787 already ours", start_src)
         self.assertNotIn("skip: supervisor lock held", start_src)
         self.assertNotRegex(start_src, r"New-TimeSpan -Minutes 5")
         self.assertIn("JobHunterNativeRecover", start_src)

@@ -237,6 +237,8 @@ call "$batEsc" "$urlEsc"
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-sync",
+        "--disable-gpu",
+        "--disable-gpu-compositing",
         $Url
     )
     Start-Process -FilePath $Chrome -ArgumentList $argsList

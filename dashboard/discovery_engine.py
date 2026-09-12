@@ -91,9 +91,26 @@ def _discovery_maintenance_interval_s() -> int:
         return 0
     raw = (os.environ.get("JOBHUNTER_DISCOVERY_MAINTENANCE_INTERVAL_SEC") or "1800").strip()
     try:
-        return max(0, int(raw))
+        interval = max(0, int(raw))
     except ValueError:
-        return 1800
+        interval = 1800
+    if interval <= 0:
+        return 0
+    # Single completion owner: when continuous poll is actually running,
+    # stretch overlapping Discover auto-maintenance to 2–4h (default 3h).
+    poll_alive = False
+    try:
+        from jobhunter import roles as _jh_roles
+
+        poll_alive = bool((_jh_roles.snapshot().get("poll") or {}).get("alive"))
+    except Exception:
+        poll_alive = False
+    if not poll_alive:
+        env_poll = (os.environ.get("JOBHUNTER_CONTINUOUS_POLL") or "").strip().lower()
+        poll_alive = env_poll in ("1", "true", "yes", "on")
+    if poll_alive:
+        return max(interval, 3 * 3600)
+    return interval
 
 
 def _discovery_source_track_key(source_id: str) -> str:
@@ -4610,13 +4627,30 @@ def run_scout_scrape_then_dedup() -> None:
                 (sid, listing, cmd, SCOUT_TIMEOUT_S, f"scout_{sid}.log", "scout"))
         if "builtin" in enabled and "builtin" not in skip_ids:
             listing = _source_listing_path(today, "builtin")
-            cmd = _builtin_scrape_cmd(
-                listing,
-                skip_urls_file=skip_urls_file,
-                days_since_updated=recency["source_days"]["builtin"],
-            )
-            pre_ats_jobs.append(
-                ("builtin", listing, cmd, 5400, "scrape_builtin.log", "builtin"))
+            # Poll (or a prior Discover) already left a clean nonempty listing
+            # for today — skip the multi-minute Built In re-crawl; merge path
+            # still picks it up via resume_completed.
+            if _listing_file_nonempty(listing):
+                skip_ids.add("builtin")
+                n = _listing_total_count(listing)
+                _set_source_fields(
+                    "builtin",
+                    status="completed",
+                    count=n,
+                    detail=(
+                        f"{n} listings (skipped — clean listing on disk)"
+                        if n
+                        else "Skipped — clean listing on disk"
+                    ),
+                )
+            else:
+                cmd = _builtin_scrape_cmd(
+                    listing,
+                    skip_urls_file=skip_urls_file,
+                    days_since_updated=recency["source_days"]["builtin"],
+                )
+                pre_ats_jobs.append(
+                    ("builtin", listing, cmd, 5400, "scrape_builtin.log", "builtin"))
         if "expresskaam" in enabled and "expresskaam" not in skip_ids:
             listing = _source_listing_path(today, "expresskaam")
             cmd = _expresskaam_scrape_cmd(

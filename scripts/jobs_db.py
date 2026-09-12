@@ -588,6 +588,7 @@ def list_stamps(
     statuses: Iterable[str] | None = None,
     exclude_statuses: Iterable[str] | None = None,
     exclude_open_stubs: bool = False,
+    exclude_deleted_reasons: Iterable[str] | None = None,
     limit: int | None = None,
     offset: int = 0,
     readonly: bool = True,
@@ -597,7 +598,12 @@ def list_stamps(
 
     Optional status / statuses / exclude_statuses for queue-scoped lists.
     Open uses ``exclude_statuses`` (unknown statuses map to Open) plus
-    ``exclude_open_stubs``. Order: created_at DESC then id.
+    ``exclude_open_stubs``. ``exclude_deleted_reasons`` filters
+    ``payload_json.deleted_reason`` (primary string / aliases) for Deleted
+    queue pages that hide permanent always-on noise. Order: when excluding
+    deleted reasons (Deleted tab), reason-group priority then created_at DESC
+    so category headers fill densely on scroll; otherwise created_at DESC
+    then id.
 
     Hot path: ``readonly=True`` + ``fast=True`` → ~150ms busy timeout.
     """
@@ -610,6 +616,11 @@ def list_stamps(
     status_list = [str(s) for s in (statuses or ()) if s is not None and str(s) != ""]
     exclude_list = [
         str(s) for s in (exclude_statuses or ()) if s is not None and str(s) != ""
+    ]
+    hide_reasons = [
+        str(s).strip().lower()
+        for s in (exclude_deleted_reasons or ())
+        if s is not None and str(s).strip()
     ]
     if status_list:
         placeholders = ",".join("?" * len(status_list))
@@ -624,9 +635,43 @@ def list_stamps(
         params.extend(exclude_list)
     if exclude_open_stubs:
         clauses.append(f"NOT {_OPEN_STUB_SQL}")
+    if hide_reasons:
+        placeholders = ",".join("?" * len(hide_reasons))
+        clauses.append(
+            "lower(COALESCE(json_extract(payload_json, '$.deleted_reason'), '')) "
+            f"NOT IN ({placeholders})"
+        )
+        params.extend(hide_reasons)
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
-    sql += " ORDER BY created_at DESC, id ASC"
+    # Deleted queue (exclude_deleted_reasons set): order by OmniDex reason-group
+    # priority so category headers fill densely on scroll (Excessive YOE first),
+    # not sparse created_at interleave (~1 EY per page of mixed deletes).
+    if hide_reasons:
+        dr = "lower(COALESCE(json_extract(payload_json, '$.deleted_reason'), ''))"
+        sql += (
+            " ORDER BY CASE"
+            f" WHEN {dr} = 'excessive_yoe' THEN 0"
+            f" WHEN {dr} = 'citizenship_or_greencard' THEN 1"
+            f" WHEN {dr} IN ('clearance_or_intel', 'clearance') THEN 2"
+            f" WHEN {dr} IN ('management_track', 'seniority') THEN 3"
+            f" WHEN {dr} = 'not_relevant' THEN 4"
+            f" WHEN {dr} = 'irrelevant_title' THEN 5"
+            f" WHEN {dr} IN ('non_us_location', 'non_us') THEN 6"
+            f" WHEN {dr} = 'staffing' THEN 7"
+            f" WHEN {dr} = 'stale_listing' THEN 8"
+            f" WHEN {dr} = 'contract' THEN 9"
+            f" WHEN {dr} = 'easy_apply' THEN 10"
+            f" WHEN {dr} IN ('unresolved_apply_url', 'apply_resolve_failed') THEN 11"
+            f" WHEN {dr} = 'duplicate' THEN 12"
+            f" WHEN {dr} IN ('closed_posting', 'dead_apply_url', 'dead_link')"
+            f"   OR {dr} LIKE 'dead/%' OR {dr} LIKE 'closed/%' THEN 13"
+            f" WHEN {dr} IN ('skipped_manual', 'user', 'manual') THEN 14"
+            f" WHEN {dr} = '' THEN 100"
+            " ELSE 50 END, created_at DESC, id ASC"
+        )
+    else:
+        sql += " ORDER BY created_at DESC, id ASC"
     off = max(0, int(offset or 0))
     if limit is not None:
         sql += " LIMIT ?"
@@ -685,6 +730,58 @@ def count_by_status(
         key = row["status"] if isinstance(row, sqlite3.Row) else row[0]
         n = row["n"] if isinstance(row, sqlite3.Row) else row[1]
         out[str(key or "")] = int(n or 0)
+    return out
+
+
+def count_deleted_reason_raw(
+    path: Path | None = None,
+    *,
+    readonly: bool = True,
+    fast: bool = True,
+) -> list[tuple[str, bool, int]]:
+    """Aggregate deleted rows by ``deleted_reason`` + closed_posting flag.
+
+    Returns ``(deleted_reason, closed_posting, n)`` tuples for callers to
+    roll up into sidebar group keys (closed/* → closed_posting, etc.).
+    """
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return []
+    opener = connect_readonly_hot if (readonly and fast) else (
+        connect_readonly if readonly else connect
+    )
+    sql = (
+        "SELECT COALESCE(json_extract(payload_json, '$.deleted_reason'), '') AS dr, "
+        "CASE WHEN json_extract(payload_json, '$.closed_posting') IN (1, '1', 'true', 'True') "
+        "THEN 1 ELSE 0 END AS cp, "
+        "COUNT(*) AS n "
+        "FROM jobs "
+        "WHERE status = 'deleted' OR status LIKE 'skipped_%' "
+        "GROUP BY 1, 2"
+    )
+    conn = None
+    try:
+        conn = opener(p)
+        rows = conn.execute(sql).fetchall()
+    except sqlite3.OperationalError as e:
+        if fast and is_sqlite_busy(e):
+            raise JobsDbBusy("count_deleted_reason_raw busy") from e
+        raise
+    finally:
+        if conn is not None:
+            conn.close()
+    out: list[tuple[str, bool, int]] = []
+    for row in rows:
+        if isinstance(row, sqlite3.Row):
+            dr = str(row["dr"] or "")
+            cp = bool(int(row["cp"] or 0))
+            n = int(row["n"] or 0)
+        else:
+            dr = str(row[0] or "")
+            cp = bool(int(row[1] or 0))
+            n = int(row[2] or 0)
+        if n:
+            out.append((dr, cp, n))
     return out
 
 

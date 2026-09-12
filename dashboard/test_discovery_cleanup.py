@@ -204,8 +204,10 @@ def test_auto_maintenance_enabled_by_default() -> None:
     """Open self-clean requires maintenance on unless explicitly opted out."""
     with mock.patch.dict(os.environ, {}, clear=True):
         os.environ.pop("JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE", None)
-        assert srv._discovery_auto_maintenance_enabled()
-        assert srv._discovery_maintenance_interval_s() == 1800
+        os.environ.pop("JOBHUNTER_CONTINUOUS_POLL", None)
+        with mock.patch("jobhunter.roles.snapshot", return_value={"poll": {"alive": False}}):
+            assert srv._discovery_auto_maintenance_enabled()
+            assert srv._discovery_maintenance_interval_s() == 1800
 
 
 def test_auto_maintenance_opt_out_via_env() -> None:
@@ -216,8 +218,20 @@ def test_auto_maintenance_opt_out_via_env() -> None:
 
 def test_auto_maintenance_enabled_via_env() -> None:
     with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE": "1"}):
-        assert srv._discovery_auto_maintenance_enabled()
-        assert srv._discovery_maintenance_interval_s() == 1800
+        with mock.patch("jobhunter.roles.snapshot", return_value={"poll": {"alive": False}}):
+            assert srv._discovery_auto_maintenance_enabled()
+            assert srv._discovery_maintenance_interval_s() == 1800
+
+
+def test_auto_maintenance_stretches_when_poll_alive() -> None:
+    with mock.patch.dict(os.environ, {"JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE": "1"}):
+        with mock.patch(
+            "jobhunter.roles.snapshot",
+            return_value={"poll": {"alive": True, "updated_at": "2026-09-11T00:00:00Z"}},
+        ):
+            got = srv._discovery_maintenance_interval_s()
+            assert got >= 2 * 3600
+            assert got <= 4 * 3600
 
 
 def test_startup_recovery_skipped_when_auto_disabled() -> None:
@@ -394,6 +408,7 @@ if __name__ == "__main__":
     test_auto_maintenance_enabled_by_default()
     test_auto_maintenance_opt_out_via_env()
     test_auto_maintenance_enabled_via_env()
+    test_auto_maintenance_stretches_when_poll_alive()
     test_startup_recovery_skipped_when_auto_disabled()
     test_begin_cleanup_sets_cleanup_only()
     test_cleanup_blocks_when_discovery_running()

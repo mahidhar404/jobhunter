@@ -42,6 +42,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "fastfill"))
 from jobhunter.platform.lock import LOCK_EX, LOCK_SH, LOCK_UN, flock  # noqa: E402
 from jobhunter.platform.paths import python_bin as _python_bin  # noqa: E402
+from jobhunter.health import mark_started as _mark_web_started  # noqa: E402
+
+_mark_web_started()
 from partyrock_config import (  # noqa: E402
     load_partyrock_urls,
     partyrock_mode_label,
@@ -204,6 +207,7 @@ import dashboard_auth as _dashboard_auth_mod  # noqa: E402
 from discovery_complete import (  # noqa: E402
     cleanup_needs_work,
     ALWAYS_ON_PRUNE_REASONS,
+    HIDDEN_FROM_DELETED_UI_REASONS,
     AUTO_PRUNE_REASONS,
     INGEST_TITLE_LOCATION_PRUNE_REASONS,
     JD_DEPENDENT_PRUNE_REASONS,
@@ -353,17 +357,16 @@ def dashboard_build_info(*, port: int | None = None) -> dict:
 
 
 def _resolve_bin(env_var: str, name: str, default: str) -> str:
-    """Resolve an external binary: explicit env override â†’ PATH lookup â†’
-    the macOS Homebrew default. Keeps the existing macOS behavior as the
-    final fallback while letting Linux/containers point at their own path
-    (or find it on PATH). A missing binary is not fatal here â€” the value is
-    only invoked on demand, so the dashboard still starts if it's absent."""
+    """Resolve an external binary: explicit env override → PATH lookup →
+    platform default. On Windows, skip macOS Homebrew paths as fallback."""
     override = (os.environ.get(env_var) or "").strip()
     if override:
         return override
     found = shutil.which(name)
     if found:
         return found
+    if os.name == "nt":
+        return name
     return default
 
 
@@ -541,9 +544,10 @@ _jobs_list_cache = {
     "etag": None,
     "fill_hold": None,
 }
-# Set after first list prewarm (or failure) so heavy backfills do not race
-# cold-open /api/jobs for the GIL / disk.
+# Set after first /api/jobs (deferred prewarm) so heavy backfills do not race
+# cold-open /api/jobs for the GIL / disk. Boot does not prewarm.
 _jobs_list_boot_ready = threading.Event()
+_jobs_list_prewarm_kicked = False
 _prune_settings_lock = threading.Lock()
 _discovery_settings_lock = threading.Lock()
 _prune_schedule_wakeup = threading.Event()
@@ -895,8 +899,20 @@ def _pgrep_f_pids(pattern: str) -> list[int]:
 
 
 def _signal_pids(pids: list[int], sig: int) -> list[int]:
-    """Send *sig* to each pid; return those we signaled without ProcessLookupError."""
-    signaled: list[int] = []
+    """Send *sig* to each pid; return those we signaled without ProcessLookupError.
+
+    On Windows, ``os.kill`` cannot deliver POSIX signals to process trees —
+    use ``taskkill /T`` via ``terminate_pid`` instead.
+    """
+    if os.name == "nt":
+        from jobhunter.platform.spawn import terminate_pid
+
+        signaled: list[int] = []
+        for pid in pids:
+            if terminate_pid(int(pid), graceful_s=0.5 if sig == signal.SIGKILL else 5.0):
+                signaled.append(int(pid))
+        return signaled
+    signaled = []
     for pid in pids:
         try:
             os.kill(pid, sig)
@@ -911,6 +927,21 @@ def _kill_pids_term_then_kill(pids: list[int], *, wait_s: float = 5.0) -> list[i
     uniq = sorted({int(p) for p in pids if p})
     if not uniq:
         return []
+    if os.name == "nt":
+        from jobhunter.platform.process import pid_alive
+        from jobhunter.platform.spawn import terminate_pid
+
+        for pid in uniq:
+            terminate_pid(pid, graceful_s=wait_s)
+        deadline = time.time() + wait_s
+        alive = list(uniq)
+        while alive and time.time() < deadline:
+            alive = [pid for pid in alive if pid_alive(pid)]
+            if alive:
+                time.sleep(0.15)
+        for pid in alive:
+            terminate_pid(pid, graceful_s=0.5)
+        return uniq
     _signal_pids(uniq, signal.SIGTERM)
     deadline = time.time() + wait_s
     alive = list(uniq)
@@ -963,8 +994,11 @@ def _should_stop_partyrock_on_exit(reason: str | None = None) -> bool:
 
 
 _FILL_HOLD_MEMO_S = 15.0
+_FILL_HOLD_MEMO_BURST_S = 45.0
+_FILL_HOLD_BURST_WINDOW_S = 10.0
 _fill_hold_memo_verdict = False
 _fill_hold_memo_at: float | None = None
+_fill_hold_last_request_at: float | None = None
 
 
 def _kill_jh_associated_browsers(
@@ -2618,6 +2652,7 @@ class Handler(BaseHTTPRequestHandler):
             read_jobs=read_jobs,
             ensure_resume_pdf=_ensure_conventional_resume_pdf,
             resume_filename=conventional_resume_filename,
+            resolve_resume_file=resolve_job_resume_file,
         ):
             return
         self._send_json({"error": "not found"}, 404)
@@ -3013,11 +3048,8 @@ def main():
             "Cmd+Q) or POST /api/restart (Refresh). Idle heartbeat stall "
             "does not shut down the stack."
         )
-    threading.Thread(
-        target=_prewarm_jobs_list_cache,
-        daemon=True,
-        name="jobs-list-prewarm",
-    ).start()
+    # Jobs-list cache + jd_incomplete stamp: deferred to first /api/jobs
+    # (or queue page). Boot stays snappy; first Open click still fills page 0.
     try:
         server.serve_forever()
     finally:

@@ -164,7 +164,8 @@ _HEALTH_CONNECT_TIMEOUT_S = 0.05
 def queue_stats_probe() -> dict[str, int] | str:
     """Health-path queue depth. Memoized; never ensure_schema or 60s sqlite.
 
-    On SQLite busy (~50ms): return ``\"busy\"`` so GET /api/health stays ok:true.
+    On SQLite busy (~50ms): return ``\"busy\"`` so GET /api/health can mark
+    degraded without a 60s sqlite wait.
     """
     now = time.monotonic()
     memo = _QUEUE_PROBE_MEMO

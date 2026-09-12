@@ -1420,6 +1420,8 @@ def test_deleted_toolbar_filters_and_empty_deleted_side_by_side():
     )[0]
     assert 'confirm("are u sure")' in empty_fn
     assert '"/api/jobs/empty-deleted"' in empty_fn
+    assert "remaining_deleted" in empty_fn
+    assert "emptied" in empty_fn
     assert 'classList.toggle("visible", queue === "deleted")' in src
     assert "async function emptyDeletedReason(" in src
     assert '"/api/jobs/empty-deleted-reason"' in src

@@ -135,6 +135,12 @@ def main() -> None:
                     )
                 except Exception as e:
                     print(f"warn: by_company publish failed: {e}", file=sys.stderr)
+                try:
+                    from sync_resumes_to_mac_desktop import enqueue_background
+
+                    enqueue_background(args.job_id)
+                except Exception as e:
+                    print(f"warn: mac desktop resume sync enqueue failed: {e}", file=sys.stderr)
         if args.date_posted is not None:
             job["date_posted"] = args.date_posted
         if args.company is not None:

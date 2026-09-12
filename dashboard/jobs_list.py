@@ -7,6 +7,7 @@ backfill stamp jobs.json; detail and /api/jobs/search may read jd_full.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 from collections import OrderedDict
@@ -28,6 +29,21 @@ from stats_aggregate import (  # noqa: E402
     STUCK_STATUSES,
     _is_needs_url_stub,
     queue_bucket,
+)
+from discovery_complete import HIDDEN_FROM_DELETED_UI_REASONS  # noqa: E402
+
+# Aliases that roll into HIDDEN_FROM_DELETED_UI_REASONS (match server /
+# app.js normalizeDeletedReasonCode for these three codes only).
+_HIDDEN_DELETED_REASON_ALIASES = {
+    "seniority": "management_track",
+    "non_us": "non_us_location",
+}
+# Primary strings excluded from Deleted SQL pages (aliases + canonical).
+_HIDDEN_DELETED_REASON_SQL = tuple(
+    sorted(
+        set(HIDDEN_FROM_DELETED_UI_REASONS)
+        | set(_HIDDEN_DELETED_REASON_ALIASES.keys())
+    )
 )
 
 # Fields that bloat GET /api/jobs without helping the sidebar/list UI.
@@ -201,6 +217,112 @@ def counts_from_status_histogram(
     return counts
 
 
+def _normalize_list_deleted_reason(code: str) -> str:
+    key = str(code or "").strip().lower()
+    if not key:
+        return ""
+    if key in ("closed_posting", "dead_apply_url", "dead_link"):
+        return "closed_posting"
+    if key.startswith("dead/") or key.startswith("closed/"):
+        return "closed_posting"
+    return _HIDDEN_DELETED_REASON_ALIASES.get(key, key)
+
+
+def deleted_reason_group_key_from_raw(
+    deleted_reason: str = "",
+    *,
+    closed_posting: bool = False,
+) -> str:
+    """Sidebar group key from a raw ``deleted_reason`` string (+ closed flag)."""
+    raw = str(deleted_reason or "").strip()
+    if raw:
+        # First code only when comma/pipe joined (mirrors app.js).
+        first = re.split(r"[,|;]+", raw)[0].strip() if raw else ""
+        key = _normalize_list_deleted_reason(first)
+        if key:
+            return key
+    if closed_posting:
+        return "closed_posting"
+    return ""
+
+
+def job_hidden_from_deleted_ui(job: dict | None) -> bool:
+    """True when a deleted row must stay for rematch but not appear in Deleted UI."""
+    if not isinstance(job, dict):
+        return False
+    status = str(job.get("status") or "").strip().lower()
+    if status != "deleted" and not status.startswith("skipped_"):
+        return False
+    key = deleted_reason_group_key_from_raw(
+        str(job.get("deleted_reason") or ""),
+        closed_posting=bool(job.get("closed_posting")),
+    )
+    if not key:
+        # deleted_reasons list: use first code
+        raw = job.get("deleted_reasons")
+        if isinstance(raw, (list, tuple)) and raw:
+            key = _normalize_list_deleted_reason(str(raw[0]))
+    return key in HIDDEN_FROM_DELETED_UI_REASONS
+
+
+def rollup_deleted_reason_counts(
+    raw_rows: list[tuple[str, bool, int]] | None,
+) -> dict[str, int]:
+    """Roll SQL ``(deleted_reason, closed_posting, n)`` into visible UI groups.
+
+    Hidden always-on reasons (management_track / non_us_location /
+    stale_listing) are omitted entirely.
+    """
+    out: dict[str, int] = {}
+    for dr, cp, n in raw_rows or ():
+        n_i = int(n or 0)
+        if n_i <= 0:
+            continue
+        key = deleted_reason_group_key_from_raw(str(dr or ""), closed_posting=bool(cp))
+        if key in HIDDEN_FROM_DELETED_UI_REASONS:
+            continue
+        out[key] = out.get(key, 0) + n_i
+    return out
+
+
+def deleted_reason_counts_from_jobs(jobs: list) -> dict[str, int]:
+    """In-memory rollup for JSON-store / tests (same visibility rules as SQL)."""
+    rows: list[tuple[str, bool, int]] = []
+    for job in jobs or []:
+        if not isinstance(job, dict):
+            continue
+        status = str(job.get("status") or "").strip().lower()
+        if status != "deleted" and not status.startswith("skipped_"):
+            continue
+        rows.append(
+            (
+                str(job.get("deleted_reason") or ""),
+                bool(job.get("closed_posting")),
+                1,
+            )
+        )
+    return rollup_deleted_reason_counts(rows)
+
+
+def apply_deleted_ui_visibility_to_counts(
+    counts: dict[str, int],
+    *,
+    deleted_reason_counts: dict[str, int] | None = None,
+    hidden_deleted_n: int | None = None,
+) -> dict[str, int]:
+    """Shrink ``counts['deleted']`` so the trash badge excludes hidden reasons."""
+    out = dict(counts or {})
+    deleted_n = int(out.get("deleted") or 0)
+    if hidden_deleted_n is not None:
+        out["deleted"] = max(0, deleted_n - max(0, int(hidden_deleted_n)))
+        return out
+    if deleted_reason_counts is not None:
+        out["deleted"] = max(
+            0, sum(int(v or 0) for v in deleted_reason_counts.values())
+        )
+    return out
+
+
 def sqlite_jobs_list_data(
     *,
     queue: str | None,
@@ -211,11 +333,14 @@ def sqlite_jobs_list_data(
     count_by_status: Callable[..., dict[str, int]],
     count_open_stubs: Callable[..., int],
     get_revision: Callable[[], int],
+    count_deleted_reason_raw: Callable[..., list] | None = None,
 ) -> dict:
     """SQLite-backed stamp page. Open does not load deleted payloads.
 
     Default tab (no extra filters): SQL LIMIT ~80 via idx_jobs_status.
     Extra filters: all stamps for that queue only, then Python match.
+    Deleted queue excludes permanent always-on noise reasons from pages +
+    badge counts; ``deleted_reason_counts`` carries full DB group totals.
     """
     revision = int(get_revision() or 0)
     hist = count_by_status()
@@ -225,6 +350,14 @@ def sqlite_jobs_list_data(
     except TypeError:
         stub_n = int(count_open_stubs() or 0)
     counts = counts_from_status_histogram(hist, open_stub_n=stub_n)
+
+    reason_counts: dict[str, int] | None = None
+    if count_deleted_reason_raw is not None:
+        reason_counts = rollup_deleted_reason_counts(count_deleted_reason_raw())
+        counts = apply_deleted_ui_visibility_to_counts(
+            counts, deleted_reason_counts=reason_counts
+        )
+
     off = max(0, int(offset or 0))
     page_limit = None if limit is None else max(1, int(limit))
     active_filters = {k: v for k, v in (filters or {}).items() if v} or None
@@ -237,25 +370,37 @@ def sqlite_jobs_list_data(
             stamp_kw["exclude_open_stubs"] = True
         else:
             stamp_kw["statuses"] = _QUEUE_IN_STATUSES.get(queue) or (queue,)
+            if queue == "deleted":
+                stamp_kw["exclude_deleted_reasons"] = _HIDDEN_DELETED_REASON_SQL
 
+    out: dict[str, Any]
     if not queue or queue == "all":
         jobs = list_stamps(**stamp_kw)
-        return {"revision": revision, "jobs": jobs, "counts": counts}
-
-    if need_scan or page_limit is None:
+        if queue == "all":
+            jobs = [j for j in jobs if not job_hidden_from_deleted_ui(j)]
+        out = {"revision": revision, "jobs": jobs, "counts": counts}
+    elif need_scan or page_limit is None:
         jobs = list_stamps(**stamp_kw)
-        return {"revision": revision, "jobs": jobs, "counts": counts}
+        if queue == "deleted":
+            jobs = [j for j in jobs if not job_hidden_from_deleted_ui(j)]
+        out = {"revision": revision, "jobs": jobs, "counts": counts}
+    else:
+        page = list_stamps(limit=page_limit, offset=off, **stamp_kw)
+        if queue == "deleted":
+            page = [j for j in page if not job_hidden_from_deleted_ui(j)]
+        total = int(counts.get(queue) or 0)
+        out = {
+            "revision": revision,
+            "jobs": page,
+            "counts": counts,
+            "total": total,
+            "list_scoped": True,
+            "has_more": off + len(page) < total,
+        }
 
-    page = list_stamps(limit=page_limit, offset=off, **stamp_kw)
-    total = int(counts.get(queue) or 0)
-    return {
-        "revision": revision,
-        "jobs": page,
-        "counts": counts,
-        "total": total,
-        "list_scoped": True,
-        "has_more": off + len(page) < total,
-    }
+    if reason_counts is not None:
+        out["deleted_reason_counts"] = dict(reason_counts)
+    return out
 
 
 def _is_db_busy(exc: BaseException) -> bool:
@@ -527,7 +672,11 @@ def _jobs_for_page(jobs: list) -> list:
 
 
 def jobs_list_counts(jobs: list) -> dict[str, int]:
-    """Full-store sidebar counts. Open excludes needs_url stubs (match /api/stats)."""
+    """Full-store sidebar counts. Open excludes needs_url stubs (match /api/stats).
+
+    Deleted badge excludes permanent always-on noise reasons that stay in the
+    store for rematch but are hidden from the Deleted UI.
+    """
     counts = {key: 0 for key in COUNT_KEYS}
     for job in jobs:
         if not isinstance(job, dict):
@@ -536,6 +685,8 @@ def jobs_list_counts(jobs: list) -> dict[str, int]:
         if bucket not in counts:
             continue
         if bucket == "open" and _is_needs_url_stub(job):
+            continue
+        if bucket == "deleted" and job_hidden_from_deleted_ui(job):
             continue
         counts[bucket] += 1
     return counts
@@ -546,8 +697,11 @@ def jobs_for_queue(jobs: list, queue: str | None) -> list:
 
     Open matches the Open badge / ``counts.open``: exclude needs_url stubs so
     paged ``total`` is the URL-bearing Open universe, not open+stubs.
+    Deleted omits hidden always-on permanent reasons (still in DB for rematch).
     """
     if not queue or queue == "all":
+        if queue == "all":
+            return [j for j in jobs if isinstance(j, dict) and not job_hidden_from_deleted_ui(j)]
         return list(jobs)
     out: list = []
     for job in jobs:
@@ -556,6 +710,8 @@ def jobs_for_queue(jobs: list, queue: str | None) -> list:
         if queue_bucket(job.get("status")) != queue:
             continue
         if queue == "open" and _is_needs_url_stub(job):
+            continue
+        if queue == "deleted" and job_hidden_from_deleted_ui(job):
             continue
         out.append(job)
     return out
@@ -633,8 +789,20 @@ def jobs_list_response(
         for job in jobs:
             remember_runtime(job)
     counts = data.get("counts") if isinstance(data.get("counts"), dict) else None
+    reason_counts = data.get("deleted_reason_counts")
+    if not isinstance(reason_counts, dict):
+        reason_counts = None
     if not counts:
         counts = jobs_list_counts(jobs)
+        reason_counts = deleted_reason_counts_from_jobs(
+            data.get("jobs_full") or jobs
+        ) if reason_counts is None else reason_counts
+    elif reason_counts is None and not scoped:
+        # Full dump path: derive category totals from the same job list.
+        reason_counts = deleted_reason_counts_from_jobs(jobs)
+        counts = apply_deleted_ui_visibility_to_counts(
+            counts, deleted_reason_counts=reason_counts
+        )
     off = max(0, int(offset or 0))
     active_filters = {k: v for k, v in (filters or {}).items() if v}
     if scoped:
@@ -670,6 +838,10 @@ def jobs_list_response(
         "revision": int(data.get("revision") or 0),
         "counts": counts,
     }
+    if reason_counts is not None:
+        payload["deleted_reason_counts"] = {
+            str(k): int(v or 0) for k, v in reason_counts.items()
+        }
     if queue:
         payload["queue"] = queue
     if active_filters:

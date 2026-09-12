@@ -141,7 +141,10 @@ class Supervisor:
         try:
             from jobhunter.poll_singleton import live_poll_holder
 
-            return live_poll_holder()
+            holder = live_poll_holder()
+            if isinstance(holder, int) and holder > 0:
+                return holder
+            return None
         except Exception as e:
             print(f"jobhunter: warn poll singleton probe failed: {e}", flush=True)
             return None

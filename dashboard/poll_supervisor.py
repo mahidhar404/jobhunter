@@ -177,12 +177,21 @@ def _cleanup_continuous_poll_stale_files() -> None:
 
 
 def _poll_pid_uptime_s(pid: int | None) -> float | None:
-    """Elapsed seconds for a live poll PID (best-effort via ``ps -o etimes``)."""
-    if not pid:
+    """Elapsed seconds for a live poll PID (POSIX ``ps`` or Windows GetProcessTimes)."""
+    import os
+    import time
+
+    try:
+        pid_i = int(pid) if pid is not None else 0
+    except (TypeError, ValueError):
         return None
+    if pid_i <= 0:
+        return None
+    if os.name == "nt":
+        return _windows_pid_uptime_s(pid_i)
     try:
         out = subprocess.check_output(
-            ["ps", "-p", str(int(pid)), "-o", "etimes="],
+            ["ps", "-p", str(pid_i), "-o", "etimes="],
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
@@ -191,6 +200,56 @@ def _poll_pid_uptime_s(pid: int | None) -> float | None:
         return float(out.split()[0])
     except (OSError, subprocess.SubprocessError, ValueError, TypeError):
         return None
+
+
+def _windows_pid_uptime_s(pid: int) -> float | None:
+    """Best-effort process age via ``GetProcessTimes`` (no psutil)."""
+    import time
+
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except ImportError:
+        return None
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return None
+
+    class FILETIME(ctypes.Structure):
+        _fields_ = [
+            ("dwLowDateTime", wintypes.DWORD),
+            ("dwHighDateTime", wintypes.DWORD),
+        ]
+
+    creation = FILETIME()
+    exit_t = FILETIME()
+    kernel_t = FILETIME()
+    user_t = FILETIME()
+    try:
+        ok = kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(creation),
+            ctypes.byref(exit_t),
+            ctypes.byref(kernel_t),
+            ctypes.byref(user_t),
+        )
+        if not ok:
+            return None
+        created_100ns = (int(creation.dwHighDateTime) << 32) | int(
+            creation.dwLowDateTime
+        )
+        # FILETIME epoch 1601-01-01 → Unix epoch offset in 100ns ticks.
+        unix_s = (created_100ns - 116444736000000000) / 10_000_000.0
+        return max(0.0, float(time.time()) - float(unix_s))
+    except (OSError, ValueError, TypeError, OverflowError):
+        return None
+    finally:
+        try:
+            kernel32.CloseHandle(handle)
+        except Exception:
+            pass
 
 
 def _continuous_poll_health_snapshot() -> dict:

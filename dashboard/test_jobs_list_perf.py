@@ -185,7 +185,9 @@ def test_jobs_list_cache_hit_skips_read_jobs_when_revision_unchanged():
 
 def test_app_js_poll_inflight_and_sync_state():
     """Poll must not pile up or falsely show stale/error during slow responses."""
-    source = (Path(__file__).resolve().parent / "static" / "app.js").read_text()
+    source = (Path(__file__).resolve().parent / "static" / "app.js").read_text(
+        encoding="utf-8"
+    )
     poll_fn = source.split("async function poll()", 1)[1].split(
         "\n// ------------------------------------------------------------ Utility pane", 1
     )[0]
@@ -325,7 +327,9 @@ def test_write_jobs_refuses_empty_collapse(tmp_path=None):
 
 
 def test_app_js_start_failure_forces_poll_resync():
-    source = (Path(__file__).resolve().parent / "static" / "app.js").read_text()
+    source = (Path(__file__).resolve().parent / "static" / "app.js").read_text(
+        encoding="utf-8"
+    )
     assert "function invalidateJobsListCache()" in source
     assert "lastJobsJSON = null" in source
     assert "lastJobsRevision = null" in source
@@ -962,10 +966,17 @@ def test_jobs_list_prewarm_is_first_page_only():
     fn = src.split("def _prewarm_jobs_list_cache", 1)[1].split("\ndef main(", 1)[0]
     assert "limit=" in fn
     assert "DEFAULT_PAGE_SIZE" in src or "limit=" in fn
+    # Boot must not start the prewarm thread — first /api/jobs kicks it.
+    server_src = (HERE / "server.py").read_text(encoding="utf-8")
+    main_src = server_src.split("def main(", 1)[-1]
+    assert 'name="jobs-list-prewarm"' not in main_src
+    assert "_kick_deferred_jobs_list_prewarm" in src
 
 
 def test_app_js_poll_consumes_paged_jobs_api():
-    source = (Path(__file__).resolve().parent / "static" / "app.js").read_text()
+    source = (Path(__file__).resolve().parent / "static" / "app.js").read_text(
+        encoding="utf-8"
+    )
     poll_fn = source.split("async function poll()", 1)[1].split(
         "\n// ------------------------------------------------------------ Main views", 1
     )[0]

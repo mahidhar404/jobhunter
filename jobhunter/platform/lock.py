@@ -49,6 +49,7 @@ def _win_flock(fileobj: IO, flags: int) -> None:
         except OSError:
             pass
         return
+    _ensure_lock_byte(fileobj)
     mode = msvcrt.LK_NBLCK if (flags & LOCK_NB) else msvcrt.LK_LOCK
     try:
         msvcrt.locking(fd, mode, 1)

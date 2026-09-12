@@ -24,6 +24,13 @@ def _parse_roles(raw: str | None) -> tuple[str, ...]:
 
 
 def cmd_start(args: argparse.Namespace) -> int:
+    from jobhunter.health import dashboard_build_is_ours
+
+    # Prefer skip-if-ours over killing a second python. NativeStart PS1 also
+    # gates this; keep the same contract for `python -m jobhunter start`.
+    if dashboard_build_is_ours():
+        print("jobhunter: skip start — :8787 already ours")
+        return 0
     roles_t = _parse_roles(getattr(args, "roles", None))
     if not getattr(args, "no_doctor", False):
         report = run_doctor()

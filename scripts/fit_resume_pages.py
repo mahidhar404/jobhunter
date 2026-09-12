@@ -45,13 +45,18 @@ from pathlib import Path
 
 from pypdf import PdfReader
 
-# Resolve tectonic: explicit env override → PATH → macOS Homebrew default.
-# Keeps the original macOS path as the final fallback.
-TECTONIC_BIN = (
-    (os.environ.get("JOBHUNTER_TECTONIC_BIN") or "").strip()
-    or shutil.which("tectonic")
-    or "/opt/homebrew/bin/tectonic"
-)
+# Resolve tectonic: explicit env override → PATH → macOS Homebrew default
+# (POSIX only). On Windows, never fall back to a Homebrew path.
+_TECTONIC_ENV = (os.environ.get("JOBHUNTER_TECTONIC_BIN") or "").strip()
+_TECTONIC_WHICH = shutil.which("tectonic")
+if _TECTONIC_ENV:
+    TECTONIC_BIN = _TECTONIC_ENV
+elif _TECTONIC_WHICH:
+    TECTONIC_BIN = _TECTONIC_WHICH
+elif os.name == "nt":
+    TECTONIC_BIN = "tectonic"
+else:
+    TECTONIC_BIN = "/opt/homebrew/bin/tectonic"
 
 # A few points of overfull hbox is common in ordinary LaTeX documents and
 # invisible in practice (font metrics rounding, not a real overflow).

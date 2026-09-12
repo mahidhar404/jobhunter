@@ -63,7 +63,9 @@ def _get_resume(srv, job_id: str, *, query: str = "", root: Path):
         "id": job_id,
         "company": "FixtureCo",
         "title": "Dummy Role",
+        "file_id": "99999",
         "resume_path": f"resumes/{job_id}/resume.pdf",
+        "resume_by_company_path": f"resumes/{job_id}/FixtureCo_resume_99999.pdf",
         "resume_on_disk": True,
     }
     pdf_bytes = b"%PDF-1.4 dummy resume for download test\n"

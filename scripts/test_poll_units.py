@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -331,6 +331,63 @@ class ScoutSlowLaneTests(unittest.TestCase):
         ):
             os.environ.pop(key, None)
 
+    def test_builtin_drip_one_term_per_tick(self):
+        state: dict = {}
+        first = pu.next_builtin_terms(state)
+        self.assertEqual(first, [pu.BUILTIN_CONTINUOUS_TERMS[0]])
+        second = pu.next_builtin_terms(state)
+        self.assertEqual(second, [pu.BUILTIN_CONTINUOUS_TERMS[1]])
+        self.assertEqual(state["builtin_term_idx"], 2)
+
+    def test_builtin_failed_streak_opens_circuit(self):
+        from datetime import timezone
+
+        now = datetime(2026, 9, 11, 12, 0, tzinfo=timezone.utc)
+        rec = {
+            "interval_s": 30 * 60,
+            "consecutive_failed": 0,
+            "consecutive_unchanged": 0,
+        }
+        for _ in range(pu.BUILTIN_CIRCUIT_FAILURES - 1):
+            pu.update_source_after_check(
+                rec, source_id="builtin", outcome="failed", now=now,
+                base_interval_s=30 * 60,
+            )
+            self.assertFalse(pu.is_circuit_open(rec, now))
+        pu.update_source_after_check(
+            rec, source_id="builtin", outcome="failed", now=now,
+            base_interval_s=30 * 60,
+        )
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        until = rec.get("circuit_open_until")
+        self.assertIsNotNone(until)
+        self.assertEqual(rec.get("circuit_reason"), "empty_or_failed_search")
+        later = now + timedelta(seconds=pu.BUILTIN_CIRCUIT_OPEN_S + 1)
+        self.assertFalse(pu.is_circuit_open(rec, later))
+        self.assertGreaterEqual(pu.BUILTIN_CIRCUIT_OPEN_S, 2 * 3600)
+        self.assertLessEqual(pu.BUILTIN_CIRCUIT_OPEN_S, 4 * 3600)
+
+    def test_changed_outcome_resets_empty_streak_without_yield(self):
+        """Listing hash changed is a hit — do not empty-stretch even at 0 relevant."""
+        from datetime import timezone
+
+        now = datetime(2026, 9, 11, 16, 0, tzinfo=timezone.utc)
+        rec = {
+            "interval_s": 1200,
+            "consecutive_unchanged": 4,
+            "consecutive_failed": 0,
+        }
+        pu.update_source_after_check(
+            rec,
+            source_id="greenhouse",
+            outcome="changed",
+            now=now,
+            base_interval_s=1200,
+            relevant_new=0,
+        )
+        self.assertEqual(rec["consecutive_unchanged"], 0)
+        self.assertEqual(int(rec["interval_s"]), 1200)
+
     def test_term_rotation_advances_cursor(self):
         state: dict = {}
         first = pu.next_scout_terms(state, "indeed", n=3)
@@ -589,7 +646,9 @@ class DripJitterBoundsTests(unittest.TestCase):
         samples = [pu.drip_next_wait_s("rss_feeds", mean_s=mean, rng=rng) for _ in range(80)]
         self.assertTrue(min(samples) >= pu.FLOOR_TIER0_S)
         self.assertTrue(max(samples) <= pu.DRIP_CEILING_S)
-        self.assertTrue(min(samples) < mean < max(samples) or min(samples) == max(samples))
+        # RSS mean equals the 2h ceiling, so jitter can only go down from mean.
+        self.assertLessEqual(max(samples), mean)
+        self.assertTrue(min(samples) < mean or min(samples) == max(samples) == mean)
 
 
 class AnchorJitterTests(unittest.TestCase):

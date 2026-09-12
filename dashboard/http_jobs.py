@@ -238,6 +238,7 @@ def try_handle_write_get(
     read_jobs: Callable[[], dict],
     ensure_resume_pdf: Callable[[str], Any],
     resume_filename: Callable[[dict], str] | None = None,
+    resolve_resume_file: Callable[[dict], Any] | None = None,
 ) -> bool:
     """GET /resume/<id> — authenticated PDF, never the stamp list."""
     if not (len(parts) == 2 and parts[0] == "resume"):
@@ -251,7 +252,24 @@ def try_handle_write_get(
     if not job:
         _send_resume_empty(handler)
         return True
-    disk = ensure_resume_pdf(job["id"])
+    # Prefer an already-on-disk PDF (no exclusive jobs write). Calling
+    # ensure_resume_pdf first used to load+lock the full store on every
+    # iframe GET and hang OmniDex on a black preview pane.
+    disk = None
+    if resolve_resume_file is not None:
+        try:
+            cand = resolve_resume_file(job)
+        except Exception:
+            cand = None
+        if cand is not None:
+            is_file = getattr(cand, "is_file", None)
+            try:
+                if callable(is_file) and is_file() and str(getattr(cand, "suffix", "")).lower() == ".pdf":
+                    disk = cand
+            except OSError:
+                disk = None
+    if disk is None:
+        disk = ensure_resume_pdf(job["id"])
     if disk is None:
         _send_resume_empty(handler)
         return True
@@ -272,10 +290,16 @@ def try_handle_write_get(
             display = (resume_filename(job) or "").strip()
         except Exception:
             display = ""
+    disk_name = str(getattr(disk, "name", "") or "").strip()
+    # Disk-first may serve resumes/<id>/resume.pdf; the iframe/tab name must
+    # still be the conventional Company_resume_<file_id>.pdf when known.
+    if not display or display.lower() == "resume.pdf":
+        if disk_name and disk_name.lower() != "resume.pdf":
+            display = disk_name
     handler._send_file(
         disk,
         "application/pdf",
-        inline_filename=display or getattr(disk, "name", "resume.pdf"),
+        inline_filename=display or disk_name or "resume.pdf",
         attachment=want_download,
     )
     return True
@@ -1261,6 +1285,21 @@ def _handle_resume_upload(self, job_id: str, content_length: int) -> None:
         published = None
         if dest.suffix.lower() == ".pdf":
             published = _publish_resume_by_company(job, dest, data)
+    try:
+        _enqueue_mac_desktop_resume_sync(job_id)
+    except NameError:
+        try:
+            import sys as _sys
+            from pathlib import Path as _Path
+
+            _scripts = str(_Path(__file__).resolve().parent.parent / "scripts")
+            if _scripts not in _sys.path:
+                _sys.path.insert(0, _scripts)
+            from sync_resumes_to_mac_desktop import enqueue_background
+
+            enqueue_background(job_id)
+        except Exception:
+            pass
     detail = f"Uploaded resume → {rel}"
     if published is not None:
         detail += f"; by_company → {published.name}"
@@ -1338,6 +1377,21 @@ def _handle_resume_latex_save(self, job_id: str, payload: dict) -> None:
         job["updated_at"] = now_iso()
         published = _publish_resume_by_company(job, resume_pdf, data)
         response_job = slim_job_for_list(job)
+    try:
+        _enqueue_mac_desktop_resume_sync(job_id)
+    except NameError:
+        try:
+            import sys as _sys
+            from pathlib import Path as _Path
+
+            _scripts = str(_Path(__file__).resolve().parent.parent / "scripts")
+            if _scripts not in _sys.path:
+                _sys.path.insert(0, _scripts)
+            from sync_resumes_to_mac_desktop import enqueue_background
+
+            enqueue_background(job_id)
+        except Exception:
+            pass
     append_fill_activity(
         job_id,
         event="resume",
@@ -1594,10 +1648,23 @@ def _handle_empty_deleted(self):
             data["jobs"] = [
                 j
                 for j in (data.get("jobs") or [])
-                if j.get("status") != "deleted" or is_permanent_prune_tombstone(j)
+                if j.get("status") != "deleted" or is_kept_on_empty_deleted(j)
             ]
             purged = before - len(data["jobs"])
-    self._send_json({"ok": True, "purged": purged, "blocked_keys": blocked_n})
+            remaining = sum(
+                1
+                for j in (data.get("jobs") or [])
+                if str(j.get("status") or "").strip().lower() == "deleted"
+            )
+    self._send_json(
+        {
+            "ok": True,
+            "purged": purged,
+            "blocked_keys": blocked_n,
+            "remaining_deleted": remaining,
+            "emptied": remaining == 0,
+        }
+    )
 
 def _handle_empty_deleted_reason(self, payload=None):
     """Hard-purge deleted jobs whose sidebar reason-group matches ``reason``."""
@@ -1645,12 +1712,19 @@ def _handle_empty_deleted_reason(self, payload=None):
                 )
             ]
             purged = before - len(data["jobs"])
+            remaining = sum(
+                1
+                for j in (data.get("jobs") or [])
+                if _job_matches_empty_deleted_reason(j, reason)
+            )
     self._send_json(
         {
             "ok": True,
             "purged": purged,
             "reason": reason,
             "blocked_keys": blocked_n,
+            "remaining_deleted": remaining,
+            "emptied": remaining == 0,
         }
     )
 

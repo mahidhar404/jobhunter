@@ -62,6 +62,18 @@ ALWAYS_ON_PRUNE_REASONS: tuple[str, ...] = (
     "excessive_yoe",
 )
 
+# Always-on permanent tombstones that stay in jobs.db / blocked_urls for
+# rematch, but are omitted from OmniDex Deleted queue counts, list pages,
+# and Empty-category UI (noise — not actionable). Yogesh: exactly these
+# three; excessive_yoe stays visible unless he opts in later.
+HIDDEN_FROM_DELETED_UI_REASONS: frozenset[str] = frozenset(
+    {
+        "management_track",
+        "non_us_location",
+        "stale_listing",
+    }
+)
+
 # Title/location known at ingest — do NOT hourly re-scan Open for these.
 INGEST_TITLE_LOCATION_PRUNE_REASONS: tuple[str, ...] = (
     "management_track",

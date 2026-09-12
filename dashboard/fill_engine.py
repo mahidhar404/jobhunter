@@ -95,6 +95,41 @@ def _persist_compiled_resume_after_tectonic(
                     "a real syntax error - can you check it, or should I have the agent fix it?"
                 )
             job["updated_at"] = now_iso()
+    # Mac Desktop resume sync waits for page-fit / final publish — not this
+    # mid-pipeline tectonic handoff (incomplete PDFs must not sync).
+
+
+def _enqueue_mac_desktop_resume_sync(job_id: str) -> None:
+    """Best-effort: copy this job's resume.pdf/.tex to Mac Desktop/Resumes."""
+    try:
+        root = ROOT  # noqa: F821 — server adopt injects ROOT
+    except NameError:
+        from pathlib import Path as _Path
+
+        root = _Path(__file__).resolve().parent.parent
+    script = root / "scripts" / "sync_resumes_to_mac_desktop.py"
+    if not script.is_file():
+        return
+    try:
+        import sys as _sys
+        import subprocess as _sp
+
+        args = [_sys.executable, str(script), "--job-id", str(job_id), "--quiet"]
+        kwargs: dict = {
+            "args": args,
+            "cwd": str(root),
+            "stdout": _sp.DEVNULL,
+            "stderr": _sp.DEVNULL,
+            "stdin": _sp.DEVNULL,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000
+            kwargs["close_fds"] = True
+        else:
+            kwargs["start_new_session"] = True
+        _sp.Popen(**kwargs)
+    except OSError:
+        pass
 
 
 def _claim_fill_job(job_id: str) -> bool:
@@ -325,8 +360,24 @@ def _fill_chrome_pids_for_job(job_id: str | None) -> list[int]:
         from browser_launch import FILL_PROFILES_ROOT, _sanitize_profile_token
 
         bit = _sanitize_profile_token(job_id)
-        marker = f"--user-data-dir={FILL_PROFILES_ROOT}/{bit}_"
-        return _pgrep_f_pids(marker)
+        root = FILL_PROFILES_ROOT
+        markers = [
+            f"--user-data-dir={root}/{bit}_",
+            f"--user-data-dir={root}\\{bit}_",
+            f"--user-data-dir={str(root).replace(chr(92), '/')}/{bit}_",
+        ]
+        from jobhunter.platform.process import cmdlines_matching
+
+        pids: list[int] = []
+        seen: set[int] = set()
+        for needle in ("chrome.exe", "Google Chrome", "Google Chrome for Testing"):
+            for pid, line in cmdlines_matching(needle):
+                if not any(m in line for m in markers):
+                    continue
+                if pid not in seen:
+                    seen.add(pid)
+                    pids.append(pid)
+        return pids or _chrome_for_testing_main_pids()
     except Exception:
         return _chrome_for_testing_main_pids()
 
@@ -338,10 +389,13 @@ def _graceful_stop_fill_session(
 ) -> None:
     """Stop fill/agent without macOS Chrome-for-Testing crash dialogs.
 
-    Order matters: SIGTERM fill Chrome (job-scoped when possible) *before*
-    hard-killing the Playwright/python process group. Killing the parent first
+    Order matters: soft-stop fill Chrome (job-scoped when possible) *before*
+    hard-killing the Playwright/python process tree. Killing the parent first
     breaks ``--remote-debugging-pipe`` and CfT aborts → ReportCrash dialog.
     """
+    from jobhunter.platform.process import pid_alive
+    from jobhunter.platform.spawn import kill_process_tree, terminate_pid
+
     proc: subprocess.Popen | None = None
     if session_key:
         with _running_procs_lock:
@@ -351,50 +405,35 @@ def _graceful_stop_fill_session(
     cft_pids: list[int] = []
     try:
         cft_pids = _fill_chrome_pids_for_job(job_id)
-        _signal_pids(cft_pids, signal.SIGTERM)
+        for pid in cft_pids:
+            terminate_pid(pid, graceful_s=5.0)
     except Exception as e:
         print(f"warn: fill Chrome SIGTERM on session stop: {e}")
 
-    # Phase 2 — soft-stop process group (Playwright + same-pg children).
+    # Phase 2 — soft-stop process tree (Playwright + same-pg children).
     if proc is not None and proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError, AttributeError):
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+        kill_process_tree(proc, wait_s=6.0)
 
     deadline = time.time() + 6.0
     while time.time() < deadline:
         proc_alive = proc is not None and proc.poll() is None
-        cft_alive = [p for p in cft_pids if _pid_is_alive(p)]
+        cft_alive = [p for p in cft_pids if pid_alive(p)]
         if not proc_alive and not cft_alive:
             break
         time.sleep(0.15)
 
     # Phase 3 — hard kill leftovers (last resort; quiet-quit flags mitigate dialog).
     if proc is not None and proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError, AttributeError):
-            try:
-                proc.kill()
-            except Exception:
-                pass
-        try:
-            proc.wait(timeout=3)
-        except Exception:
-            pass
+        kill_process_tree(proc, wait_s=3.0)
 
-    leftover = [p for p in cft_pids if _pid_is_alive(p)]
+    leftover = [p for p in cft_pids if pid_alive(p)]
     try:
         leftover = sorted({*leftover, *_fill_chrome_pids_for_job(job_id)})
-        leftover = [p for p in leftover if _pid_is_alive(p)]
+        leftover = [p for p in leftover if pid_alive(p)]
     except Exception:
         pass
-    if leftover:
-        _signal_pids(leftover, signal.SIGKILL)
+    for pid in leftover:
+        terminate_pid(pid, graceful_s=0.5)
 
 
 def _fill_cft_exclude_markers() -> tuple[str, ...]:
@@ -448,17 +487,27 @@ def _chrome_for_testing_main_pids() -> list[int]:
     from jobhunter.platform.process import cmdlines_matching
 
     pids: list[int] = []
-    for pid, line in cmdlines_matching("Google Chrome for Testing"):
-        if "Helper" in line or "crashpad" in line:
-            continue
-        if "MacOS/Google Chrome for Testing" not in line and not re.search(
-            r"/chrome(?:\s|$)", line
-        ):
-            continue
-        if any(marker in line for marker in exclude):
-            continue
-        pids.append(int(pid))
-    return pids
+    for needle in ("Google Chrome for Testing", "chrome.exe"):
+        for pid, line in cmdlines_matching(needle):
+            if "Helper" in line or "crashpad" in line:
+                continue
+            if (
+                "MacOS/Google Chrome for Testing" not in line
+                and "chrome.exe" not in line.lower()
+                and not re.search(r"/chrome(?:\s|$)", line)
+            ):
+                continue
+            if any(marker in line for marker in exclude):
+                continue
+            pids.append(int(pid))
+    # Dedupe
+    seen: set[int] = set()
+    out: list[int] = []
+    for pid in pids:
+        if pid not in seen:
+            seen.add(pid)
+            out.append(pid)
+    return out
 
 
 def _kill_chrome_for_testing() -> list[int]:
@@ -521,6 +570,14 @@ def _ensure_openclaw_managed_browser(
             return {"ok": False, "error": str(e)[:300]}
 
 
+_FILL_HOLD_MEMO_S = 15.0
+_FILL_HOLD_MEMO_BURST_S = 45.0
+_FILL_HOLD_BURST_WINDOW_S = 10.0
+_fill_hold_memo_verdict = False
+_fill_hold_memo_at: float | None = None
+_fill_hold_last_request_at: float | None = None
+
+
 def _fill_hold_browser_active() -> bool:
     """True when a headed fill/CAPTCHA/Ready hold should protect CfT (CHR2-002/003).
 
@@ -529,13 +586,17 @@ def _fill_hold_browser_active() -> bool:
     Chrome-for-Testing main (excludes dashboard UI + OpenClaw PartyRock —
     CHR3-004). PartyRock-alone is never a fill hold.
 
-    Verdict is memoized process-wide for a few seconds: jobs_list.py calls
-    this before its cache-hit check, and each uncached call forks up to five
-    pgrep subprocesses, so bursts of callers must not fork repeatedly.
+    Verdict is memoized process-wide: jobs_list.py calls this before its
+    cache-hit check. Each uncached call can fork a ~1s Windows CIM scan, so
+    poll bursts of /api/jobs reuse one snapshot and stretch TTL.
     """
-    global _fill_hold_memo_verdict, _fill_hold_memo_at
+    global _fill_hold_memo_verdict, _fill_hold_memo_at, _fill_hold_last_request_at
     now = time.monotonic()
-    if _fill_hold_memo_at is not None and (now - _fill_hold_memo_at) < _FILL_HOLD_MEMO_S:
+    last_req = _fill_hold_last_request_at
+    _fill_hold_last_request_at = now
+    burst = last_req is not None and (now - last_req) < _FILL_HOLD_BURST_WINDOW_S
+    ttl = _FILL_HOLD_MEMO_BURST_S if burst else _FILL_HOLD_MEMO_S
+    if _fill_hold_memo_at is not None and (now - _fill_hold_memo_at) < ttl:
         return _fill_hold_memo_verdict
     verdict = _fill_hold_browser_active_uncached()
     _fill_hold_memo_verdict = verdict
@@ -1400,7 +1461,50 @@ def _ensure_conventional_resume_pdf(job_id: str) -> Path | None:
 
     Preview/download must not 404 when the job-dir PDF exists but publishing
     fails (dangling ``resumes/by_company`` symlink to a Mac Desktop path).
+
+    Critical: do **not** take ``locked_jobs_for_write`` when a PDF already
+    exists. Every OmniDex iframe GET used to load the full jobs store under
+    an exclusive write — that wedges the threaded :8787 server and leaves
+    the preview mount as a solid black pane.
     """
+    with _lock:
+        data = read_jobs()
+        job = next(
+            (
+                j
+                for j in data["jobs"]
+                if str(j.get("id")) == str(job_id)
+            ),
+            None,
+        )
+        if job is None:
+            return None
+        source = resolve_job_resume_file(job)
+        if source is None or source.suffix.lower() != ".pdf":
+            return None
+        # Already on disk at the conventional by_company path — serve it.
+        rbc = (job.get("resume_by_company_path") or "").strip()
+        if rbc:
+            for cand in _expand_resume_fs_path(rbc):
+                try:
+                    if cand.is_file() and cand.suffix.lower() == ".pdf":
+                        return cand
+                except OSError:
+                    pass
+        has_file_id = bool(str(job.get("file_id") or "").strip())
+
+    # file_id already allocated: best-effort publish without exclusive write.
+    if has_file_id:
+        published = _publish_resume_by_company(job, source, None)
+        if published is not None:
+            try:
+                if published.is_file():
+                    return published
+            except OSError:
+                pass
+        return source
+
+    # Rare: allocate file_id / stamp by_company under exclusive write.
     with _lock:
         with locked_jobs_for_write() as data:
             job = next(
@@ -1412,8 +1516,8 @@ def _ensure_conventional_resume_pdf(job_id: str) -> Path | None:
                 None,
             )
             if job is None:
-                return None
-            source = resolve_job_resume_file(job)
+                return source
+            source = resolve_job_resume_file(job) or source
             if source is None or source.suffix.lower() != ".pdf":
                 return None
             published = _publish_resume_by_company(job, source, data)
@@ -1633,20 +1737,27 @@ def _copy_kit_for_job(job: dict, *, test_mode: bool) -> dict:
         "location": job.get("location"),
         "resume_by_company_path": job.get("resume_by_company_path"),
     }
+    address_errs: list[str] = []
     if not str(snap.get("applied_address") or "").strip():
-        snap["applied_address"] = resolve_applied_address_for_job(job) or ""
+        snap["applied_address"] = (
+            resolve_applied_address_for_job(job, error_out=address_errs) or ""
+        )
     profile_loader = None
     if not test_mode:
         def profile_loader():
             if PROFILE_FILE.is_file():
                 return json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
             return {}
-    return build_copy_kit(
+    kit = build_copy_kit(
         snap,
         test_mode=bool(test_mode),
         tex=tex,
         profile_loader=profile_loader,
     )
+    # Surface resolve failures so FastCopy is not a blank mystery on Windows.
+    if address_errs and not str(snap.get("applied_address") or "").strip():
+        kit["address_resolve_error"] = "; ".join(address_errs)[:400]
+    return kit
 
 
 def _resume_compile_error(label: str, output: str) -> dict:
@@ -1845,12 +1956,17 @@ def _find_resume_for_address(job: dict) -> Path | None:
     return None
 
 
-def resolve_applied_address_for_job(job: dict) -> str | None:
+def resolve_applied_address_for_job(
+    job: dict,
+    *,
+    error_out: list | None = None,
+) -> str | None:
     """Resolve synthetic mailing address from resume city → fixture bank.
 
     Same path as scripts/backfill_applied_addresses.py / pick_address.py.
     Never reads profile.json. Returns a formatted line or None.
     Deterministic apartment pick seeded by job id (or sorted-first).
+    When *error_out* is provided, append a short reason on failure (FastCopy).
     """
     existing = str(job.get("applied_address") or "").strip()
     if existing:
@@ -1862,9 +1978,13 @@ def resolve_applied_address_for_job(job: dict) -> str | None:
         except Exception:
             is_clearly_non_us_location = None
         if is_clearly_non_us_location and is_clearly_non_us_location(loc):
+            if error_out is not None:
+                error_out.append(f"non-US location: {loc[:80]}")
             return None
     resume = _find_resume_for_address(job)
     if not resume:
+        if error_out is not None:
+            error_out.append("no resume PDF/tex for address resolve")
         return None
     try:
         from address_resolver import resolve_address_for_resume
@@ -1876,9 +1996,14 @@ def resolve_applied_address_for_job(job: dict) -> str | None:
             fallback_location=str(job.get("location") or ""),
             rng=address_rng_for_job(str(job.get("id") or "") or None),
         )
-        return format_address_line(pick) or None
+        line = format_address_line(pick) or None
+        if not line and error_out is not None:
+            error_out.append("address bank returned empty line")
+        return line
     except Exception as e:
         print(f"warn: applied_address resolve failed for {job.get('id')}: {e}")
+        if error_out is not None:
+            error_out.append(str(e)[:240])
         return None
 
 
@@ -1998,6 +2123,10 @@ def _configure_fastfill_child_env(
     if sys.platform == "darwin":
         env.setdefault("FASTFILL_NATIVE_HUD", "1")
         env.pop("FASTFILL_DOM_OVERLAY", None)
+    elif os.name == "nt":
+        # No native tk HUD on Windows prod — DOM overlay is the pause control.
+        env.setdefault("FASTFILL_DOM_OVERLAY", "1")
+        env.setdefault("FASTFILL_NATIVE_HUD", "0")
 
 
 def _playwright_fastfill_argv(
@@ -3298,6 +3427,7 @@ def _run_tailor_then_fill_body(
                 event="resume",
                 detail=f"Published resume → {published_name}",
             )
+        _enqueue_mac_desktop_resume_sync(job_id)
 
     if resume_only:
         if resume_pdf.exists():

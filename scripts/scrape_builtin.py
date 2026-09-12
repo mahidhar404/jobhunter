@@ -718,10 +718,36 @@ def main() -> None:
         )
     if status == "failed":
         log("failed: 0 search URLs collected — not hash_skip")
+        try:
+            from poll_log import emit_metrics
+
+            emit_metrics({
+                "type": "builtin_stage",
+                "source_id": "builtin",
+                "stage": "search",
+                "outcome": "failed",
+                "url_count": 0,
+                "detail_skipped": True,
+            })
+        except Exception:
+            pass
         out_path.write_text("[]\n", encoding="utf-8")
         raise SystemExit(2)
     if status == "hash_skip":
         log("hash_skip: search URL set unchanged — skip detail crawl")
+        try:
+            from poll_log import emit_metrics
+
+            emit_metrics({
+                "type": "builtin_stage",
+                "source_id": "builtin",
+                "stage": "search",
+                "outcome": "hash_skip",
+                "url_count": len(url_to_term),
+                "detail_skipped": True,
+            })
+        except Exception:
+            pass
         log(
             f"left {out_path} unchanged (hash_skip) "
             f"(total {time.monotonic() - run_start:.1f}s)"
@@ -775,6 +801,20 @@ def main() -> None:
     if _pw_fallback_hits:
         log(f"playwright fallback succeeded {_pw_fallback_hits} time(s)")
     log(f"wrote {len(listings)} listings -> {out_path} (total {time.monotonic() - run_start:.1f}s)")
+    try:
+        from poll_log import emit_metrics
+
+        emit_metrics({
+            "type": "builtin_stage",
+            "source_id": "builtin",
+            "stage": "detail",
+            "outcome": "ok",
+            "url_count": len(url_to_term),
+            "listing_count": len(listings),
+            "detail_skipped": False,
+        })
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # Run job-hunter dashboard on Windows native Python (port 8787, no portproxy hop).
 #
-# STATUS (2026-09-03): NOT PRODUCTION-READY - server.py imports fcntl, uses pgrep,
-# Linux venv paths, and os.killpg. Preflight fails until those are ported.
+# Preflight checks portable lock (jobhunter.platform.lock) — bare fcntl is not
+# required (ported to msvcrt on Windows). Poll/Discover may still warn.
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\windows_run_dashboard.ps1 -PreflightOnly
@@ -48,11 +48,12 @@ function Invoke-Preflight {
         $blockers += "Missing dashboard/server.py at $Server"
     }
 
-    # Hard blocker: fcntl is Unix-only; server.py imports it at module load.
+    # Portable lock (msvcrt on Windows) — do NOT require Unix fcntl.
+    $lockProbe = "from jobhunter.platform.lock import flock, _ensure_lock_byte; print('ok')"
     if (Test-Path -LiteralPath $VenvPy) {
-        & $VenvPy -c "import fcntl" 2>$null
+        & $VenvPy -c $lockProbe 2>$null
         if ($LASTEXITCODE -ne 0) {
-            $blockers += "fcntl unavailable on Windows - server.py cannot import (needs porting: msvcrt/portalocker + run_guard)"
+            $blockers += "jobhunter.platform.lock import failed under .venv-win (portable flock required)"
         }
         foreach ($mod in @("playwright", "bs4", "trafilatura", "bm25s")) {
             if (-not (Test-PythonModule $VenvPy $mod)) {
@@ -66,9 +67,9 @@ function Invoke-Preflight {
         if ($LASTEXITCODE -ne 0) {
             $blockers += "No Python 3.11+ found (need py -3.11 or $VenvPy)"
         } else {
-            & $SystemPy -3.11 -c "import fcntl" 2>$null | Out-Null
+            & $SystemPy -3.11 -c $lockProbe 2>$null | Out-Null
             if ($LASTEXITCODE -ne 0) {
-                $blockers += "fcntl unavailable on Windows - server.py cannot import (needs porting: msvcrt/portalocker + run_guard)"
+                $blockers += "jobhunter.platform.lock import failed (portable flock required)"
             }
         }
         $ErrorActionPreference = $prevEap
@@ -93,7 +94,7 @@ function Invoke-Preflight {
         $warnings += "Linux-style .venv\bin present but unusable on Windows - use .venv-win\Scripts\python.exe"
     }
 
-    $warnings += "Discovery subprocesses use pgrep/killpg and .venv/bin/python3 - Discover/poll must stay WSL until ported"
+    $warnings += "Prefer jobhunter.platform.process/spawn for Discover stop (no raw pgrep/killpg)"
     $warnings += "SQLite WAL on /mnt/c from WSL poll + Windows dashboard is fragile - prefer single-host DB"
 
     foreach ($w in $warnings) { Write-Host "WARN: $w" -ForegroundColor Yellow }

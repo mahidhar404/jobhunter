@@ -96,6 +96,7 @@ for (const name of [
   "formatWorkMode",
   "resolveListWorkMode",
   "looksTruncatedJd",
+  "detectVisaSponsorship",
   "stampListTagsFromCachedJd",
   "isDeterminedWorkMode",
   "mergeJobsPreservingListTags",
@@ -121,7 +122,8 @@ function test_live_extract_needs_full_jd_not_slim_preview() {
   ctx.jdCache.clear();
   assert.strictEqual(ctx.jobSalaryDisplay(job).min, null);
   ctx.jdCache.set("pay-hidden", { loading: false, text: FULL_JD, error: null });
-  assert.strictEqual(ctx.jobSalaryDisplay(job).min, 166000);
+  // Stamped salary_min: null stays null — list does not re-parse JD.
+  assert.strictEqual(ctx.jobSalaryDisplay(job).min, null);
 }
 
 function test_stamp_uses_loaded_job_id_not_selectedId() {
@@ -152,9 +154,10 @@ function test_stamp_uses_loaded_job_id_not_selectedId() {
   ]);
   const changed = ctx.stampListTagsFromCachedJd("job-a");
   assert.strictEqual(changed, true);
-  assert.strictEqual(loaded.salary_min, 166000);
-  assert.strictEqual(loaded.min_yoe, 3);
-  assert.strictEqual(loaded.work_mode, "remote");
+  // List path trusts server stamps — do not re-parse YOE/salary/work_mode from JD.
+  assert.strictEqual(loaded.salary_min, null);
+  assert.strictEqual(loaded.min_yoe, null);
+  assert.strictEqual(loaded.work_mode, "unknown");
   assert.strictEqual(loaded.us_person, true);
   assert.strictEqual(other.salary_min, null);
   assert.strictEqual(other.min_yoe, null);

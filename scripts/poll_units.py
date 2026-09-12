@@ -44,6 +44,10 @@ RAMP_FRACTION = 0.10
 RAMP_DURATION_S = 3600
 CIRCUIT_FAILURES = 5
 CIRCUIT_OPEN_S = 3600
+# Built In empty-search circuit: after N consecutive failed/empty ticks,
+# skip the source for 2–4h (HTTP-only; never re-enable Scrapling/Playwright).
+BUILTIN_CIRCUIT_FAILURES = 3
+BUILTIN_CIRCUIT_OPEN_S = 3 * 3600
 # Dead VIP board listing (HTTP 404/410): drop from hot rotation for a day.
 HTTP_404_COOLDOWN_S = 24 * 3600
 # Skip scheduling boards with N+ consecutive zero-relevant fetches (never ACTIVE).
@@ -270,6 +274,8 @@ BUILTIN_CONTINUOUS_TERMS = [
     "analytics engineer",
 ]
 # Discover-only Built In tails: applied scientist, mlops, CV, BI, generative ai.
+# Lean poll drips 1 term/tick (round-robin). Never send the full K=7 × 2 pages
+# while search is returning empty `[]`.
 
 # Drop devops — RemoteOK devops tag floods SRE/infra unrelated to ML/data.
 REMOTEOK_CONTINUOUS_TAGS = ("python", "data", "ml")
@@ -336,6 +342,22 @@ def scout_error_is_challenge(text: str | None) -> bool:
     if not blob:
         return False
     return any(m in blob for m in SCOUT_CHALLENGE_MARKERS)
+
+
+def next_builtin_terms(
+    state: dict[str, Any],
+    *,
+    n: int = 1,
+) -> list[str]:
+    """Round-robin 1 Built In term per poll tick; advance persistent cursor."""
+    terms = BUILTIN_CONTINUOUS_TERMS
+    if not terms:
+        return []
+    n = 1  # hard 1/tick while search is broken
+    idx = int(state.get("builtin_term_idx") or 0) % len(terms)
+    out = [terms[(idx + i) % len(terms)] for i in range(n)]
+    state["builtin_term_idx"] = (idx + n) % len(terms)
+    return out
 
 
 def next_scout_terms(
@@ -474,20 +496,26 @@ def active_slugs_from_db(days: int = 7) -> set[tuple[str, str]]:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     out: set[tuple[str, str]] = set()
     try:
-        conn = sqlite3.connect(str(db))
-        cur = conn.execute(
-            "SELECT job_url, apply_url, created_at FROM jobs WHERE created_at >= ?",
-            (cutoff,),
-        )
-        for job_url, apply_url, _ in cur:
-            url = job_url or apply_url or ""
-            for plat, pat in patterns.items():
-                m = pat.search(url)
-                if m:
-                    slug = m.group(1).lower()
-                    out.add((plat, slug))
-                    break
-        conn.close()
+        try:
+            from jobs_db import connect_readonly
+            conn = connect_readonly(db)
+        except Exception:
+            conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        try:
+            cur = conn.execute(
+                "SELECT job_url, apply_url, created_at FROM jobs WHERE created_at >= ?",
+                (cutoff,),
+            )
+            for job_url, apply_url, _ in cur:
+                url = job_url or apply_url or ""
+                for plat, pat in patterns.items():
+                    m = pat.search(url)
+                    if m:
+                        slug = m.group(1).lower()
+                        out.add((plat, slug))
+                        break
+        finally:
+            conn.close()
     except Exception:
         pass
     return out
@@ -1142,7 +1170,7 @@ def update_unit_after_check(
             outcome=outcome,
         )
         return
-    if relevant_new > 0:
+    if relevant_new > 0 or outcome == "changed":
         rec["consecutive_unchanged"] = 0
         rec["consecutive_failed"] = 0
         rec["http_404_circuits"] = 0
@@ -1150,7 +1178,7 @@ def update_unit_after_check(
         rec["interval_s"] = next_interval(
             prev_interval, "changed", tier, platform=plat or None,
         )
-    elif outcome in ("unchanged", "hash_skip", "changed"):
+    elif outcome in ("unchanged", "hash_skip"):
         rec["consecutive_unchanged"] = int(rec.get("consecutive_unchanged") or 0) + 1
         rec["consecutive_failed"] = 0
         rec["http_404_circuits"] = 0
@@ -1194,6 +1222,7 @@ def update_unit_after_check(
             rec["circuit_open_until"] = (
                 now + timedelta(seconds=CIRCUIT_OPEN_S)
             ).replace(tzinfo=timezone.utc).isoformat()
+    hit = relevant_new > 0 or outcome == "changed"
     try:
         from poll_adaptive import apply_learned_interval, observe_ewma
 
@@ -1202,17 +1231,19 @@ def update_unit_after_check(
             relevant_new=int(relevant_new or 0),
             latency_ms=latency_ms,
             failed=outcome == "failed",
+            empty=not hit and outcome != "failed",
         )
-        apply_learned_interval(
-            rec,
-            floor_s=floor_for_tier(tier, plat) if not plat else min(
-                floor_for_tier(tier, plat), unit_backoff_base_s(tier, plat),
-            ),
-            ceiling_s=ceiling_for_tier(tier, plat),
-            base_s=unit_backoff_base_s(tier, plat),
-            source_id=plat or None,
-            storm=storm,
-        )
+        if not hit:
+            apply_learned_interval(
+                rec,
+                floor_s=floor_for_tier(tier, plat) if not plat else min(
+                    floor_for_tier(tier, plat), unit_backoff_base_s(tier, plat),
+                ),
+                ceiling_s=ceiling_for_tier(tier, plat),
+                base_s=unit_backoff_base_s(tier, plat),
+                source_id=plat or None,
+                storm=storm,
+            )
         floor = unit_backoff_base_s(tier, plat)
         tmax = source_tmax_s(plat, tier=tier)
         if plat and plat not in ATS_VIP_PLATFORMS and _is_ats_platform(plat):
@@ -1243,11 +1274,13 @@ def update_source_after_check(
     floor = max(int(base_interval_s), source_floor_interval_s(source_id))
     ceiling = source_backoff_max_s(source_id, floor)
     prev = int(rec.get("interval_s") or floor)
-    if relevant_new > 0:
+    if relevant_new > 0 or outcome == "changed":
         rec["consecutive_unchanged"] = 0
         rec["consecutive_failed"] = 0
+        rec["circuit_open_until"] = None
+        rec["circuit_reason"] = None
         rec["interval_s"] = floor
-    elif outcome in ("unchanged", "hash_skip", "skipped_304", "changed"):
+    elif outcome in ("unchanged", "hash_skip", "skipped_304"):
         rec["consecutive_unchanged"] = int(rec.get("consecutive_unchanged") or 0) + 1
         rec["consecutive_failed"] = 0
         streak = int(rec["consecutive_unchanged"])
@@ -1276,6 +1309,19 @@ def update_source_after_check(
                 interval_s=int(rec["interval_s"]),
                 outcome=outcome,
             )
+        if source_id == "builtin" and streak >= BUILTIN_CIRCUIT_FAILURES:
+            rec["circuit_open_until"] = (
+                now + timedelta(seconds=BUILTIN_CIRCUIT_OPEN_S)
+            ).replace(tzinfo=timezone.utc).isoformat()
+            rec["circuit_reason"] = "empty_or_failed_search"
+            log_backoff_event(
+                kind="builtin_circuit_open",
+                source_id=source_id,
+                failures=streak,
+                interval_s=int(BUILTIN_CIRCUIT_OPEN_S),
+                outcome=outcome,
+            )
+    hit = relevant_new > 0 or outcome == "changed"
     try:
         from poll_adaptive import apply_learned_interval, observe_ewma
 
@@ -1284,15 +1330,17 @@ def update_source_after_check(
             relevant_new=int(relevant_new or 0),
             latency_ms=latency_ms,
             failed=outcome == "failed",
+            empty=not hit and outcome != "failed",
         )
-        apply_learned_interval(
-            rec,
-            floor_s=floor,
-            ceiling_s=ceiling,
-            base_s=floor,
-            source_id=source_id,
-            storm=storm,
-        )
+        if not hit:
+            apply_learned_interval(
+                rec,
+                floor_s=floor,
+                ceiling_s=ceiling,
+                base_s=floor,
+                source_id=source_id,
+                storm=storm,
+            )
     except Exception:
         pass
     tmax = source_tmax_s(source_id)

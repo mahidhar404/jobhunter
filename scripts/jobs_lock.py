@@ -27,7 +27,13 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
-from jobhunter.platform.lock import LOCK_EX, LOCK_SH, LOCK_UN, flock  # noqa: E402
+from jobhunter.platform.lock import (  # noqa: E402
+    LOCK_EX,
+    LOCK_SH,
+    LOCK_UN,
+    _ensure_lock_byte,
+    flock,
+)
 
 JOBS_FILE = Path(__file__).parent.parent / "jobs.json"
 LOCK_FILE = JOBS_FILE.with_suffix(".json.lock")
@@ -220,6 +226,7 @@ def locked_jobs_for_write(*, allow_purge: bool = False):
 
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
+        _ensure_lock_byte(lockfile)
         flock(lockfile, LOCK_EX)
         try:
             data = _read_jobs_unlocked()
@@ -253,6 +260,7 @@ def locked_jobs_for_read():
 
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
+        _ensure_lock_byte(lockfile)
         flock(lockfile, LOCK_SH)
         try:
             if not JOBS_FILE.exists():

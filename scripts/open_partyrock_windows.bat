@@ -14,5 +14,7 @@ set "URL=https://partyrock.aws/"
 if not "%~1"=="" set "URL=%~1"
 if not exist "%USERDATA%" mkdir "%USERDATA%"
 REM start "" quotes chrome.exe so "Program Files" is not split (schtasks /TR of chrome.exe used to).
-start "" "%CHROME%" --user-data-dir="%USERDATA%" --remote-debugging-port=%CDPPORT% --no-first-run --no-default-browser-check --disable-sync "%URL%"
+REM --disable-gpu / --disable-gpu-compositing: mitigate GPU TDR crashes on spiderman (apply-all 2026-09-11).
+REM Keep software rasterizer so the UI still paints. Profile path unchanged — NEVER wipe ChromePartyRock.
+start "" "%CHROME%" --user-data-dir="%USERDATA%" --remote-debugging-port=%CDPPORT% --no-first-run --no-default-browser-check --disable-sync --disable-gpu --disable-gpu-compositing "%URL%"
 exit /b 0

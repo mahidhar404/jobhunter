@@ -25,7 +25,12 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock  # noqa: E402
+from jobhunter.platform.lock import (  # noqa: E402
+    LOCK_EX,
+    LOCK_UN,
+    _ensure_lock_byte,
+    flock,
+)
 
 from apply_urls import normalize_url
 from posting_identity import posting_identity_for_url
@@ -182,6 +187,7 @@ def purge_poison_indeed_viewjob_keys() -> int:
     """
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
+        _ensure_lock_byte(lockfile)
         flock(lockfile, LOCK_EX)
         try:
             data = _read_unlocked()
@@ -344,6 +350,7 @@ def block_deleted_jobs_batch(
 
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
+        _ensure_lock_byte(lockfile)
         flock(lockfile, LOCK_EX)
         try:
             data = _read_unlocked()
@@ -389,6 +396,7 @@ def unblock_job(job: dict | None) -> dict:
 
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
+        _ensure_lock_byte(lockfile)
         flock(lockfile, LOCK_EX)
         try:
             data = _read_unlocked()

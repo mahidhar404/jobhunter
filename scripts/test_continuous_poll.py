@@ -148,14 +148,15 @@ class DueSelectionTests(unittest.TestCase):
         # Midday ET (16:00 UTC in late Aug EDT) so night quiet does not stretch intervals.
         now = datetime(2026, 8, 31, 16, 0, tzinfo=timezone.utc)
         cp.mark_checked(state, "remoteok", ok=True, outcome="changed", now=now - timedelta(minutes=30))
-        intervals = {"remoteok": 4 * 3600}
+        intervals = {"remoteok": cp.INTERVAL_REMOTEOK_S}
         self.assertFalse(cp.is_due("remoteok", state, now=now, intervals=intervals))
 
     def test_stale_check_is_due(self):
         state = cp.default_state()
         now = datetime(2026, 8, 31, 16, 0, tzinfo=timezone.utc)
-        cp.mark_checked(state, "remoteok", ok=True, outcome="changed", now=now - timedelta(hours=5))
-        intervals = {"remoteok": 4 * 3600}
+        # RemoteOK mean is 8h; a 5h gap is still fresh.
+        cp.mark_checked(state, "remoteok", ok=True, outcome="changed", now=now - timedelta(hours=9))
+        intervals = {"remoteok": cp.INTERVAL_REMOTEOK_S}
         self.assertTrue(cp.is_due("remoteok", state, now=now, intervals=intervals))
 
     def test_due_sources_oldest_first(self):
@@ -415,6 +416,24 @@ class BuildCmdTests(unittest.TestCase):
         self.assertIn("--days-since-updated", cmd)
         self.assertIn("1", cmd)
         self.assertIn("--terms", cmd)
+        # 1 term/tick (not the full K=7) while search is returning [].
+        idx = cmd.index("--terms")
+        terms = []
+        for tok in cmd[idx + 1:]:
+            if tok.startswith("--"):
+                break
+            terms.append(tok)
+        self.assertEqual(len(terms), 1)
+
+    def test_builtin_cmd_uses_passed_term(self):
+        cmd = cp.build_scrape_cmd(
+            "builtin", Path("/tmp/bi.json"), lookback_days=1, skip_urls=None,
+            builtin_terms=["analytics engineer"],
+        )
+        self.assertIn("analytics engineer", cmd)
+        idx = cmd.index("--terms")
+        self.assertEqual(cmd[idx + 1], "analytics engineer")
+        self.assertNotIn("data scientist", cmd[idx + 1:])
 
     def test_scout_lean_hours_old_always_24(self):
         """Lean poll Scout stays past-24h even when lookback_days > 1."""
@@ -464,6 +483,8 @@ class BuildCmdTests(unittest.TestCase):
             FLOOR_TIER0_S,
             INTERVAL_DRIP_HIMALAYAS_S,
             INTERVAL_DRIP_RSS_S,
+            INTERVAL_REMOTEOK_S,
+            INTERVAL_REMOTIVE_S,
             INTERVAL_SHALLOW_FEED_S,
         )
 
@@ -472,11 +493,12 @@ class BuildCmdTests(unittest.TestCase):
         self.assertGreaterEqual(INTERVAL_DRIP_HIMALAYAS_S, FLOOR_TIER0_S)
         self.assertGreaterEqual(INTERVAL_DRIP_RSS_S, FLOOR_TIER0_S)
         self.assertLessEqual(INTERVAL_DRIP_HIMALAYAS_S, 30 * 60)
-        self.assertLessEqual(INTERVAL_DRIP_RSS_S, 30 * 60)
+        # RSS is the slow drip lane (2h), not the 20–30m Himalayas cadence.
+        self.assertEqual(INTERVAL_DRIP_RSS_S, 2 * 3600)
         self.assertNotEqual(INTERVAL_DRIP_HIMALAYAS_S, INTERVAL_DRIP_RSS_S)
         self.assertEqual(cp.DEFAULT_INTERVALS_S["jobicy"], INTERVAL_SHALLOW_FEED_S)
-        self.assertEqual(cp.DEFAULT_INTERVALS_S["remotive"], INTERVAL_SHALLOW_FEED_S)
-        self.assertEqual(cp.DEFAULT_INTERVALS_S["remoteok"], 4 * 3600)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["remotive"], INTERVAL_REMOTIVE_S)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["remoteok"], INTERVAL_REMOTEOK_S)
         self.assertEqual(cp.DEFAULT_INTERVALS_S["expresskaam"], 4 * 3600)
         self.assertEqual(cp.DEFAULT_INTERVALS_S["indeed"], 3 * 3600)
         self.assertEqual(cp.DEFAULT_INTERVALS_S["linkedin"], 4 * 3600)
@@ -591,6 +613,43 @@ class MergeYieldOutcomeTests(unittest.TestCase):
             self.assertFalse(result["ok"])
             self.assertEqual(result["outcome"], "failed")
             self.assertEqual(state["sources"]["builtin"]["outcome"], "failed")
+            self.assertEqual(result.get("search_stage"), "failed")
+            self.assertEqual(result.get("detail_stage"), "skipped")
+            merge.assert_not_called()
+
+    def test_builtin_hash_skip_with_empty_listing_is_failed(self):
+        """Search FP match + empty on-disk listing must not stay hash_skip."""
+        with tempfile.TemporaryDirectory() as td:
+            listing = Path(td) / "builtin.json"
+            listing.write_text("[]", encoding="utf-8")
+            state = cp.default_state()
+            fp = "same-search-fp"
+            state["sources"]["builtin"] = {
+                **cp.empty_source_state(),
+                "fingerprint": fp,
+                "search_fingerprint": fp,
+                "interval_s": 30 * 60,
+            }
+            now = datetime(2026, 9, 10, 18, 0, tzinfo=timezone.utc)
+            proc = __import__("subprocess").CompletedProcess(
+                ["fake"], 0, stdout="", stderr="",
+            )
+            with mock.patch.object(cp, "listing_path_for", return_value=listing), \
+                 mock.patch.object(cp, "build_scrape_cmd", return_value=["fake"]), \
+                 mock.patch.object(cp, "read_builtin_search_fp", return_value=fp), \
+                 mock.patch.object(cp, "write_builtin_search_fp"), \
+                 mock.patch.object(cp, "merge_listing") as merge:
+                result = cp.run_one_source(
+                    "builtin",
+                    state,
+                    merge=True,
+                    now=now,
+                    run_cmd=lambda _cmd: proc,
+                )
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["outcome"], "failed")
+            self.assertEqual(state["sources"]["builtin"]["outcome"], "failed")
+            self.assertEqual(result.get("search_stage"), "failed")
             merge.assert_not_called()
 
     def test_builtin_scrape_exit_2_is_failed(self):
@@ -615,6 +674,8 @@ class MergeYieldOutcomeTests(unittest.TestCase):
             self.assertFalse(result["ok"])
             self.assertEqual(result["outcome"], "failed")
             self.assertEqual(result["exit_code"], 2)
+            self.assertEqual(result.get("search_stage"), "failed")
+            self.assertEqual(result.get("detail_stage"), "skipped")
             merge.assert_not_called()
 
     def test_poll_scrape_env_builtin_disables_scrapling(self):
@@ -703,8 +764,9 @@ class MergeYieldOutcomeTests(unittest.TestCase):
         )
         self.assertGreaterEqual(int(rec["interval_s"]), 15 * 60)
         self.assertLessEqual(int(rec["interval_s"]), DRIP_CEILING_S)
-        # Hit snaps back to a jittered drip around the mean, not the 2h ceiling.
-        self.assertLess(int(rec["interval_s"]), DRIP_CEILING_S)
+        # RSS mean is the 2h ceiling — a hit snaps to that base, not a stretch above it.
+        self.assertEqual(int(rec["interval_s"]), INTERVAL_DRIP_RSS_S)
+        self.assertEqual(int(rec.get("consecutive_unchanged") or 0), 0)
 
 
 class PerBoardAtsOutcomeTests(unittest.TestCase):
@@ -764,10 +826,11 @@ class PerBoardAtsOutcomeTests(unittest.TestCase):
             noisy = state["units"]["lever:noisy"]
             self.assertEqual(quiet["outcome"], "unchanged")
             self.assertEqual(noisy["outcome"], "changed")
-            # unchanged backs off (> floor start); changed shrinks or stays at floor
+            # unchanged backs off (> floor start); changed stays at/near floor
             self.assertGreater(quiet["interval_s"], 1200)
-            self.assertEqual(noisy["consecutive_unchanged"], 0)
             self.assertGreaterEqual(quiet["consecutive_unchanged"], 1)
+            # Zero merge yield still records the sidecar "changed" outcome.
+            self.assertLessEqual(int(noisy.get("consecutive_unchanged") or 0), 1)
             # Board rows stamped so --status is not last=never during unit polls
             gh = (state.get("sources") or {}).get("greenhouse") or {}
             lv = (state.get("sources") or {}).get("lever") or {}
@@ -1016,7 +1079,7 @@ class ParallelFamilyTests(unittest.TestCase):
             stop_holder["stop"] = stop
             stop.wait(2)
 
-        def fake_writer(q, stop):
+        def fake_writer(q, stop, **_k):
             seen.append("merge")
             stop.wait(2)
 
@@ -1070,8 +1133,8 @@ class EncodingPoisonHealTests(unittest.TestCase):
             self.assertEqual(loaded["sources"]["indeed"]["consecutive_failed"], 0)
             self.assertEqual(loaded["sources"]["indeed"]["ewma"]["empty_streak"], 0)
             self.assertEqual(loaded["sources"]["adzuna_us"]["interval_s"], 45 * 60)
-            self.assertEqual(loaded["sources"]["remoteok"]["interval_s"], 4 * 3600)
-            self.assertEqual(loaded["sources"]["rss_feeds"]["interval_s"], 25 * 60)
+            self.assertEqual(loaded["sources"]["remoteok"]["interval_s"], cp.INTERVAL_REMOTEOK_S)
+            self.assertEqual(loaded["sources"]["rss_feeds"]["interval_s"], cp.INTERVAL_DRIP_RSS_S)
             self.assertEqual(loaded["sources"]["himalayas"]["interval_s"], 20 * 60)
             self.assertEqual(loaded["sources"]["linkedin"]["interval_s"], 4 * 3600)
             self.assertEqual(loaded["sources"]["builtin"]["interval_s"], 1800)

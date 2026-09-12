@@ -513,7 +513,9 @@ def _cached_jobs_list_response(
     around cache get/set so JD backfill threads that hold ``_lock`` cannot
     block first paint. Paged callers pass ``limit``/``offset``; unpaged
     full dumps are not retained when they exceed the in-memory cap.
+    First GET kicks deferred jd_incomplete stamp — boot stays snappy.
     """
+    _kick_deferred_jobs_list_prewarm()
     get_revision = None
     read_for_list = read_jobs
     if _jl_use_jobs_db():
@@ -529,6 +531,7 @@ def _cached_jobs_list_response(
                 count_by_status=_jobs_db_mod.count_by_status,
                 count_open_stubs=_jobs_db_mod.count_open_stubs,
                 get_revision=get_revision,
+                count_deleted_reason_raw=_jobs_db_mod.count_deleted_reason_raw,
             )
 
     return _cached_jobs_list_response_impl(
@@ -1345,10 +1348,47 @@ def migrate_triage_holding_pen_once() -> dict:
 
 
 def is_permanent_prune_tombstone(job: dict | None) -> bool:
-    """True when the row must stay in jobs.db as a permanent-prune identity."""
+    """True when the row must stay in jobs.db as a permanent-prune identity.
+
+    Only Deleted-UI-hidden always-on reasons (management / non-US / stale).
+    ``excessive_yoe`` is always-on prune but visible and Empty-able; URL
+    tombstones still persist via blocked_urls.
+    """
+    return is_hidden_from_deleted_ui(job)
+
+
+def is_hidden_from_deleted_ui(job: dict | None) -> bool:
+    """True when a deleted permanent-prune row should not appear in Deleted UI.
+
+    Rematch identity (blocked_urls / org+title tombstone) still applies;
+    Empty Deleted also keeps these rows via ``is_permanent_prune_tombstone``.
+    """
     if not job or str(job.get("status") or "").strip().lower() != "deleted":
         return False
-    return str(job.get("deleted_reason") or "").strip() in ALWAYS_ON_PRUNE_REASONS
+    reason = str(job.get("deleted_reason") or "").strip()
+    reason = _DELETED_REASON_ALIASES.get(reason, reason)
+    # Prefer shared constant when adopted into server; fall back to literal set.
+    hidden = globals().get("HIDDEN_FROM_DELETED_UI_REASONS")
+    if not hidden:
+        hidden = frozenset(
+            {"management_track", "non_us_location", "stale_listing"}
+        )
+    return reason in hidden
+
+
+def is_kept_on_empty_deleted(job: dict | None) -> bool:
+    """Bulk Empty Deleted must not wipe hidden always-on rows or excessive_yoe.
+
+    Excessive YOE stays visible in Deleted; the per-reason Empty still
+    purges those rows (URL tombstones persist via blocked_urls).
+    """
+    if is_permanent_prune_tombstone(job):
+        return True
+    if not job or str(job.get("status") or "").strip().lower() != "deleted":
+        return False
+    reason = str(job.get("deleted_reason") or "").strip()
+    reason = _DELETED_REASON_ALIASES.get(reason, reason)
+    return reason == "excessive_yoe"
 
 
 def _normalize_prune_reasons(raw) -> list[str]:
@@ -1886,8 +1926,42 @@ def _wait_jobs_list_boot(timeout: float = 120.0) -> None:
         print("warn: jobs list boot ready timed out; continuing backfill")
 
 
+_jobs_list_prewarm_kicked = False
+
+
+def _kick_deferred_jobs_list_prewarm() -> None:
+    """First /api/jobs (or queue page) starts background stamp; boot does not."""
+    global _jobs_list_prewarm_kicked
+    if _jobs_list_prewarm_kicked:
+        return
+    _jobs_list_prewarm_kicked = True
+    threading.Thread(
+        target=_deferred_jobs_list_prewarm,
+        daemon=True,
+        name="jobs-list-prewarm",
+    ).start()
+
+
+def _deferred_jobs_list_prewarm() -> None:
+    """Let the in-flight list GET win disk, then stamp jd_incomplete."""
+    try:
+        time.sleep(0.05)
+        try:
+            n = _stamp_jd_incomplete_into_jobs()
+            if n:
+                print(f"jd_incomplete stamp: changed={n}")
+        except Exception as e:
+            print(f"warn: jd_incomplete stamp failed: {e}")
+    finally:
+        _jobs_list_boot_ready.set()
+
+
 def _prewarm_jobs_list_cache() -> None:
-    """Stamp incompleteness then build /api/jobs so first paint stays fast."""
+    """Stamp incompleteness then build /api/jobs so first paint stays fast.
+
+    Kept for tests / explicit callers. Production boot does not start this;
+    ``_kick_deferred_jobs_list_prewarm`` runs on the first list GET instead.
+    """
     try:
         try:
             n = _stamp_jd_incomplete_into_jobs()

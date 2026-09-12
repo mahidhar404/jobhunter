@@ -90,8 +90,8 @@ POLL_SOURCE_LABELS = {sid: label for sid, label in DISCOVERY_SOURCE_DEFS}
 
 # ---------------------------------------------------------------------------
 # Intervals (seconds) — staggered through the day
-# Cheap drips 20–30m (RSS/Himalayas); shallow JSON ~1h; scouts 3–4h;
-# fat HTML aggregators 4–6h. ATS VIP 20m; Built In 30m; Adzuna 45m.
+# Himalayas 20m drip; RSS 2h ceiling; RemoteOK 8h; shallow JSON ~1h;
+# scouts 3–4h. ATS VIP 20m; Built In 30m; Adzuna 45m.
 # ---------------------------------------------------------------------------
 
 # Technique buckets for docs / adaptive flags (not separate schedulers).
@@ -1759,6 +1759,7 @@ def build_scrape_cmd(
     adzuna_term: str | None = None,
     hours_old: int | None = None,
     scout_terms: list[str] | None = None,
+    builtin_terms: list[str] | None = None,
     poll_mode: bool | None = None,
     prev_fingerprint: str | None = None,
     search_fp_out: Path | None = None,
@@ -1820,12 +1821,13 @@ def build_scrape_cmd(
 
     if source_id == "builtin":
         from poll_units import BUILTIN_CONTINUOUS_TERMS
+        terms = list(builtin_terms) if builtin_terms else list(BUILTIN_CONTINUOUS_TERMS[:1])
         cmd = [
             py, "-u", str(SCRIPTS / "scrape_builtin.py"),
             "--out", str(listing),
             "--days-since-updated", "1",
             "--max-pages-per-term", "2",
-            "--terms", *BUILTIN_CONTINUOUS_TERMS,
+            "--terms", *terms,
         ]
         if skip_urls is not None:
             cmd.extend(["--skip-urls", str(skip_urls)])
@@ -1953,6 +1955,7 @@ def run_one_source(
     run_cmd: Callable[..., subprocess.CompletedProcess] | None = None,
     scout_terms: list[str] | None = None,
     adzuna_term: str | None = None,
+    builtin_terms: list[str] | None = None,
     hours_old: int | None = None,
 ) -> RunResult:
     """Scrape one due source; update state. Returns a result dict."""
@@ -2002,9 +2005,13 @@ def run_one_source(
             rec_bi = source_record(state, source_id)
             prev_fp = rec_bi.get("search_fingerprint") or read_builtin_search_fp()
             search_fp_out = BUILTIN_SEARCH_FP_FILE
+            if not builtin_terms:
+                from poll_units import next_builtin_terms
+                builtin_terms = next_builtin_terms(state)
         cmd = build_scrape_cmd(
             source_id, listing, lookback_days=lookback, skip_urls=skip_urls,
             scout_terms=scout_terms, adzuna_term=adzuna_term,
+            builtin_terms=builtin_terms,
             poll_mode=poll_mode,
             hours_old=hours_old,
             prev_fingerprint=str(prev_fp) if prev_fp else None,
@@ -2018,6 +2025,8 @@ def run_one_source(
     result["cmd"] = cmd
     if scout_terms:
         result["scout_terms"] = list(scout_terms)
+    if builtin_terms:
+        result["builtin_terms"] = list(builtin_terms)
     print(
         f"continuous_poll: [{bucket}] {source_id} lookback={lookback}d "
         f"interval={interval // 60}m -> {listing.name}",
@@ -2092,17 +2101,14 @@ def run_one_source(
         else:
             outcome = "changed" if _listing_nonempty(listing) else "unchanged"
         # Built In empty `[]` is a dead crawl (0 search URLs), not a quiet
-        # unchanged. Mark failed so backoff stretches and we skip merge.
-        # Live poll already treats scrape exit 2 as failed; this covers
-        # exit 0 + empty listing after a recycle.
-        if (
-            source_id == "builtin"
-            and not hash_unchanged
-            and not _listing_nonempty(listing)
-        ):
+        # unchanged / hash_skip. Mark failed so backoff stretches and we
+        # skip merge. Covers exit 0 + empty after recycle, and hash_skip
+        # when the on-disk listing is still empty [].
+        if source_id == "builtin" and not _listing_nonempty(listing):
             ok = False
             outcome = "failed"
             err = "empty listing — 0 search URLs"
+            hash_unchanged = False
 
     merge_msg = None
     relevant_new = 0
@@ -2169,9 +2175,31 @@ def run_one_source(
     family = "scouts" if source_id in SCOUT_SOURCE_IDS else (
         "builtin" if source_id == "builtin" else "feeds"
     )
+    search_stage = None
+    detail_stage = None
+    if source_id == "builtin":
+        if not _listing_nonempty(listing):
+            search_stage = "failed"
+            detail_stage = "skipped"
+        elif log_outcome == "hash_skip":
+            search_stage = "hash_skip"
+            detail_stage = "skipped"
+        else:
+            search_stage = "ok"
+            detail_stage = log_outcome
+        rec["search_stage"] = search_stage
+        rec["detail_stage"] = detail_stage
+        result["search_stage"] = search_stage
+        result["detail_stage"] = detail_stage
     try:
         from poll_log import emit_probe
 
+        extra = None
+        if search_stage is not None:
+            extra = {
+                "search_stage": search_stage,
+                "detail_stage": detail_stage,
+            }
         emit_probe(
             family=family,
             source_id=source_id,
@@ -2188,6 +2216,7 @@ def run_one_source(
             night_quiet=bool(due_info.get("night_quiet")),
             merge_queued=bool(ok and merge and not hash_unchanged and relevant_new >= 0 and not result.get("merge_skipped")),
             merge_ok=result.get("merge_ok") if "merge_ok" in result else None,
+            extra=extra,
         )
     except Exception:
         pass
@@ -3511,8 +3540,9 @@ def run_loop(
         singleton = acquire_poll_singleton()
         if singleton is None:
             other = live_poll_holder()
+            pid_s = other if isinstance(other, int) and other > 0 else "?"
             print(
-                f"continuous_poll: already running (pid={other or '?'}) — exiting",
+                f"continuous_poll: already running (pid={pid_s}) — exiting",
                 flush=True,
             )
             return

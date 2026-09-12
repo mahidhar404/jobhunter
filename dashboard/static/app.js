@@ -78,6 +78,13 @@ const DELETED_REASON_ORDER = [
   "user",
   "",
 ];
+/** Permanent always-on prune reasons hidden from Deleted UI (rematch still blocks).
+ *  Keep in sync with discovery_complete.HIDDEN_FROM_DELETED_UI_REASONS — not YOE. */
+const HIDDEN_FROM_DELETED_UI_REASONS = new Set([
+  "management_track",
+  "non_us_location",
+  "stale_listing",
+]);
 const TERMINAL = ["applied"];
 // Most urgent first - used to pick the single indicator dot a collapsed
 // company group shows, and to decide which groups float to the top of
@@ -807,7 +814,8 @@ function jobWorkModeDisplay(job) {
   return { mode: "unknown", approx: false };
 }
 
-/** Stamp list chips from cached full JD onto the matching jobs[] row (by id). */
+/** Display-only: never re-parse YOE/salary/work_mode from JD on the list.
+ *  Trust server stamps. Other chips stay display-only too (no prune). */
 function stampListTagsFromCachedJd(jobId) {
   if (!jobId) return false;
   const job = jobs.find(j => j.id === jobId);
@@ -817,54 +825,6 @@ function stampListTagsFromCachedJd(jobId) {
   if (!text) return false;
   let changed = false;
   const title = job.title;
-  if (job.salary_min == null || job.salary_min === "") {
-    const live = extractSalary(null, title, text);
-    if (live && live.min != null) {
-      job.salary_min = live.min;
-      if (live.max != null) job.salary_max = live.max;
-      changed = true;
-    } else if (job.salary_min_fallback == null || job.salary_min_fallback === "") {
-      const fb = extractSalaryFallback(null, title, text);
-      if (fb && fb.min != null) {
-        job.salary_min_fallback = fb.min;
-        if (fb.max != null) job.salary_max_fallback = fb.max;
-        changed = true;
-      }
-    }
-  }
-  if (job.min_yoe == null || job.min_yoe === "") {
-    const yoe = extractMinRequiredYoe(null, title, text);
-    if (yoe != null) {
-      job.min_yoe = yoe;
-      changed = true;
-    } else if (job.min_yoe_fallback == null || job.min_yoe_fallback === "") {
-      const yoeFb = extractMinRequiredYoeFallback(null, title, text);
-      if (yoeFb != null) {
-        job.min_yoe_fallback = yoeFb;
-        changed = true;
-      }
-    }
-  }
-  if (job.work_mode !== "remote" && job.work_mode !== "hybrid" && job.work_mode !== "onsite") {
-    const wm = resolveListWorkMode({ title, location: job.location, description: text });
-    if (wm === "remote" || wm === "hybrid" || wm === "onsite") {
-      job.work_mode = wm;
-      changed = true;
-    } else if (
-      job.work_mode_fallback !== "remote"
-      && job.work_mode_fallback !== "hybrid"
-      && job.work_mode_fallback !== "onsite"
-    ) {
-      const wmFb = resolveListWorkMode(
-        { title, location: job.location, description: text },
-        { fallback: true },
-      );
-      if (wmFb === "remote" || wmFb === "hybrid" || wmFb === "onsite") {
-        job.work_mode_fallback = wmFb;
-        changed = true;
-      }
-    }
-  }
   if (!job.clearance) {
     if (requiresSecurityClearance({
       title,
@@ -1036,36 +996,39 @@ function refreshJobListRow(jobId) {
   if (typeof syncListSelection === "function") syncListSelection();
 }
 
-/** Display salary: strict stamp/extract first, else fallback. approx → ~. */
+/** Display salary: server stamp only on the list path (including null). */
 function jobSalaryDisplay(job) {
-  const stampedMin = job && job.salary_min;
-  if (stampedMin != null && stampedMin !== "") {
-    const n = Number(stampedMin);
-    if (!Number.isNaN(n)) {
-      const hi = job.salary_max != null && job.salary_max !== ""
-        ? Number(job.salary_max) : null;
-      return {
-        min: n,
-        max: hi != null && !Number.isNaN(hi) ? hi : null,
-        approx: false,
-      };
+  if (job && Object.prototype.hasOwnProperty.call(job, "salary_min")) {
+    const stampedMin = job.salary_min;
+    if (stampedMin != null && stampedMin !== "") {
+      const n = Number(stampedMin);
+      if (!Number.isNaN(n)) {
+        const hi = job.salary_max != null && job.salary_max !== ""
+          ? Number(job.salary_max) : null;
+        return {
+          min: n,
+          max: hi != null && !Number.isNaN(hi) ? hi : null,
+          approx: false,
+        };
+      }
     }
+    const fbMin = job.salary_min_fallback;
+    if (fbMin != null && fbMin !== "") {
+      const n = Number(fbMin);
+      if (!Number.isNaN(n)) {
+        const hi = job.salary_max_fallback != null && job.salary_max_fallback !== ""
+          ? Number(job.salary_max_fallback) : null;
+        return {
+          min: n,
+          max: hi != null && !Number.isNaN(hi) ? hi : null,
+          approx: true,
+        };
+      }
+    }
+    return { min: null, max: null, approx: false };
   }
   const live = extractSalary(null, job && job.title, jobDescriptionText(job));
   if (live) return { min: live.min, max: live.max ?? null, approx: false };
-  const fbMin = job && job.salary_min_fallback;
-  if (fbMin != null && fbMin !== "") {
-    const n = Number(fbMin);
-    if (!Number.isNaN(n)) {
-      const hi = job.salary_max_fallback != null && job.salary_max_fallback !== ""
-        ? Number(job.salary_max_fallback) : null;
-      return {
-        min: n,
-        max: hi != null && !Number.isNaN(hi) ? hi : null,
-        approx: true,
-      };
-    }
-  }
   const fb = extractSalaryFallback(null, job && job.title, jobDescriptionText(job));
   if (fb) return { min: fb.min, max: fb.max ?? null, approx: true };
   return { min: null, max: null, approx: false };
@@ -2543,6 +2506,26 @@ function deletedReasonGroupKey(job) {
   return "";
 }
 
+function isHiddenFromDeletedUi(job) {
+  if (!job) return false;
+  const status = String(job.status || "");
+  if (status !== "deleted" && !LEGACY_SKIPPED_STATUSES.has(status)) return false;
+  return HIDDEN_FROM_DELETED_UI_REASONS.has(deletedReasonGroupKey(job));
+}
+
+function deletedReasonGroupTotal(key) {
+  const k = key == null ? "" : String(key);
+  if (
+    deletedReasonCounts
+    && typeof deletedReasonCounts === "object"
+    && Object.prototype.hasOwnProperty.call(deletedReasonCounts, k)
+  ) {
+    const n = Number(deletedReasonCounts[k]);
+    if (Number.isFinite(n)) return Math.max(0, n);
+  }
+  return null;
+}
+
 function deletedReasonGroupLabel(key) {
   return deletedReasonLabel(key, { short: true }) || "No reason";
 }
@@ -3202,7 +3185,8 @@ function jobMatchesListFiltersForFamily(family, j) {
 function visibleJobs() {
   let list = jobs.filter(j => {
     if (queue === "deleted") {
-      return j.status === "deleted" || LEGACY_SKIPPED_STATUSES.has(j.status);
+      if (!(j.status === "deleted" || LEGACY_SKIPPED_STATUSES.has(j.status))) return false;
+      return !isHiddenFromDeletedUi(j);
     }
     if (j.status === "deleted" || LEGACY_SKIPPED_STATUSES.has(j.status)) return false;
     return !isHiddenUntouchedListing(j);
@@ -3290,10 +3274,19 @@ function populateDeletedReasonFilter() {
   }
   const current = deletedReasonFilter;
   const reasonSet = new Set();
+  if (deletedReasonCounts && typeof deletedReasonCounts === "object") {
+    for (const key of Object.keys(deletedReasonCounts)) {
+      if (HIDDEN_FROM_DELETED_UI_REASONS.has(key)) continue;
+      if (Number(deletedReasonCounts[key]) > 0) reasonSet.add(key);
+    }
+  }
   for (const j of jobs) {
     if (j.status !== "deleted" && !LEGACY_SKIPPED_STATUSES.has(j.status)) continue;
+    if (isHiddenFromDeletedUi(j)) continue;
     for (const code of deletedReasonCodes(j)) {
-      reasonSet.add(isClosedPostingReasonKey(code) ? "closed_posting" : code);
+      const key = isClosedPostingReasonKey(code) ? "closed_posting" : code;
+      if (HIDDEN_FROM_DELETED_UI_REASONS.has(key)) continue;
+      reasonSet.add(key);
     }
     if (j.closed_posting) reasonSet.add("closed_posting");
   }
@@ -3968,6 +3961,7 @@ function rememberQueueJobs(tab) {
     json: lastJobsJSON,
     fillHold: fillHoldActive,
     counts: jobsListCounts,
+    deletedReasonCounts,
   };
 }
 
@@ -3993,6 +3987,7 @@ function restoreQueueJobs(tab) {
   lastJobsJSON = snap.json;
   fillHoldActive = !!snap.fillHold;
   if (snap.counts) jobsListCounts = snap.counts;
+  if (snap.deletedReasonCounts) deletedReasonCounts = snap.deletedReasonCounts;
   return true;
 }
 
@@ -4318,7 +4313,8 @@ function renderStats() {
   const deletedN = (jobsListCounts && typeof jobsListCounts.deleted === "number")
     ? jobsListCounts.deleted
     : jobs.filter(j =>
-      j.status === "deleted" || LEGACY_SKIPPED_STATUSES.has(j.status)
+      (j.status === "deleted" || LEGACY_SKIPPED_STATUSES.has(j.status))
+      && !isHiddenFromDeletedUi(j)
     ).length;
   const set = (id, n, queueKey, label) => {
     const el = document.getElementById(id);
@@ -4699,10 +4695,14 @@ function renderCopyKitPanel(job) {
     body = `<div class="copy-kit-status copy-kit-error">${escapeHtml(cached.error)}</div>`;
   } else {
     const groups = (kit && kit.groups) || [];
+    const addrErr = (kit && kit.address_resolve_error) ? String(kit.address_resolve_error) : "";
+    const addrWarn = addrErr
+      ? `<div class="copy-kit-status copy-kit-error">Address resolve: ${escapeHtml(addrErr)}</div>`
+      : "";
     if (!groups.length) {
-      body = `<div class="copy-kit-status">No copyable values for this job.</div>`;
+      body = `${addrWarn}<div class="copy-kit-status">No copyable values for this job.</div>`;
     } else {
-      body = groups.map(g => {
+      body = addrWarn + groups.map(g => {
         let rows = (g.rows || []).map(r => copyKitRowHtml(job.id, r)).join("");
         const roles = (g.roles || []).map((role, idx) => {
           const head = [role.company, role.title, role.location, role.period].filter(Boolean).join(" · ") || `Role ${idx + 1}`;
@@ -5218,9 +5218,19 @@ function renderJobRow(job, { nested = false, showCompany = true } = {}) {
 function renderDeletedReasonGroups(items) {
   const groups = new Map();
   for (const j of items) {
+    if (isHiddenFromDeletedUi(j)) continue;
     const key = deletedReasonGroupKey(j);
+    if (HIDDEN_FROM_DELETED_UI_REASONS.has(key)) continue;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(j);
+  }
+  // Include server-known categories even before their rows are scrolled in.
+  if (deletedReasonCounts && typeof deletedReasonCounts === "object") {
+    for (const key of Object.keys(deletedReasonCounts)) {
+      if (HIDDEN_FROM_DELETED_UI_REASONS.has(key)) continue;
+      if (Number(deletedReasonCounts[key]) <= 0) continue;
+      if (!groups.has(key)) groups.set(key, []);
+    }
   }
   const entries = Array.from(groups.entries()).map(([key, groupItems]) => {
     sortItems(groupItems, sortBy);
@@ -5235,14 +5245,16 @@ function renderDeletedReasonGroups(items) {
   return entries.map(({ key, items: groupItems, label }) => {
     const reasonAttr = escapeAttr(key);
     const reasonJs = escapeAttr(jsStringEscape(key));
+    const total = deletedReasonGroupTotal(key);
+    const n = total != null ? total : groupItems.length;
     const title = escapeAttr(
-      `Permanently remove ${groupItems.length} deleted job(s) in “${label}”`
+      `Permanently remove ${n} deleted job(s) in “${label}”`
     );
     return `
     <div class="job-row reason-header" data-reason-key="${reasonAttr}">
       <div class="reason-rail"></div>
       <div>
-        <div class="co">${escapeHtml(label)} <span class="count">${groupItems.length}</span></div>
+        <div class="co">${escapeHtml(label)} <span class="count">${n}</span></div>
       </div>
       <div class="age">
         <button type="button" class="empty-reason-btn"
@@ -5359,9 +5371,18 @@ function buildListRowPlan(visible) {
   if (queue === "deleted") {
     const groups = new Map();
     for (const j of visible) {
+      if (isHiddenFromDeletedUi(j)) continue;
       const key = deletedReasonGroupKey(j);
+      if (HIDDEN_FROM_DELETED_UI_REASONS.has(key)) continue;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(j);
+    }
+    if (deletedReasonCounts && typeof deletedReasonCounts === "object") {
+      for (const key of Object.keys(deletedReasonCounts)) {
+        if (HIDDEN_FROM_DELETED_UI_REASONS.has(key)) continue;
+        if (Number(deletedReasonCounts[key]) <= 0) continue;
+        if (!groups.has(key)) groups.set(key, []);
+      }
     }
     const entries = Array.from(groups.entries()).map(([key, groupItems]) => {
       sortItems(groupItems, sortBy);
@@ -5376,8 +5397,10 @@ function buildListRowPlan(visible) {
     for (const { key, items: groupItems, label } of entries) {
       const reasonAttr = escapeAttr(key);
       const reasonJs = escapeAttr(jsStringEscape(key));
+      const total = deletedReasonGroupTotal(key);
+      const n = total != null ? total : groupItems.length;
       const title = escapeAttr(
-        `Permanently remove ${groupItems.length} deleted job(s) in “${label}”`,
+        `Permanently remove ${n} deleted job(s) in “${label}”`,
       );
       rows.push({
         kind: "reason",
@@ -5386,7 +5409,7 @@ function buildListRowPlan(visible) {
     <div class="job-row reason-header" data-reason-key="${reasonAttr}">
       <div class="reason-rail"></div>
       <div>
-        <div class="co">${escapeHtml(label)} <span class="count">${groupItems.length}</span></div>
+        <div class="co">${escapeHtml(label)} <span class="count">${n}</span></div>
       </div>
       <div class="age">
         <button type="button" class="empty-reason-btn"
@@ -5509,6 +5532,27 @@ function bindJobListRows(list) {
     row.addEventListener("click", () => toggleGroup(key));
     row.addEventListener("keydown", e => {
       if (e.key === "Enter") toggleGroup(key);
+    });
+  });
+  // Clicking a Deleted reason header focuses that category (server-filtered
+  // paging) so scroll can exhaust the DB total (e.g. all 712 Excessive YOE).
+  list.querySelectorAll(".job-row.reason-header[data-reason-key]").forEach(row => {
+    const key = row.getAttribute("data-reason-key") || "";
+    row.style.cursor = "pointer";
+    row.title = key
+      ? `Show only ${deletedReasonGroupLabel(key)} — scroll loads the full category`
+      : "Show only jobs with no delete reason";
+    row.addEventListener("click", (e) => {
+      if (e.target.closest(".empty-reason-btn")) return;
+      if (queue !== "deleted") return;
+      const next = key === deletedReasonFilter ? "" : key;
+      deletedReasonFilter = next;
+      const sel = document.getElementById("deleted-reason-filter");
+      if (sel) sel.value = next;
+      saveFilterState();
+      updateFiltersChrome();
+      render();
+      if (typeof refetchJobsForListFilters === "function") refetchJobsForListFilters();
     });
   });
 }
@@ -8471,15 +8515,40 @@ async function exportJobs(format) {
 }
 
 async function emptyDeleted() {
-  const n = jobs.filter(j => j.status === "deleted").length;
+  const n = (jobsListCounts && typeof jobsListCounts.deleted === "number")
+    ? jobsListCounts.deleted
+    : jobs.filter(j =>
+      (j.status === "deleted" || LEGACY_SKIPPED_STATUSES.has(j.status))
+      && !isHiddenFromDeletedUi(j)
+    ).length;
   if (!n) { alert("Deleted is empty."); return; }
   if (!confirm("are u sure")) return;
   const emptyBtn = document.getElementById("empty-deleted-btn");
   if (emptyBtn) emptyBtn.disabled = true;
   try {
-    const { ok } = await apiPost("/api/jobs/empty-deleted", {}, { failLabel: "Empty Deleted" });
+    const { ok, data } = await apiPost("/api/jobs/empty-deleted", {}, { failLabel: "Empty Deleted" });
     if (!ok) return;
-    jobs = jobs.filter(j => j.status !== "deleted");
+    const remaining = (data && typeof data.remaining_deleted === "number")
+      ? data.remaining_deleted : 0;
+    const purged = (data && typeof data.purged === "number") ? data.purged : 0;
+    const emptied = data && data.emptied === true;
+    if (!emptied || remaining > 0) {
+      if (remaining > 0) {
+        alert(
+          `Removed ${purged} deleted row(s); ${remaining} tombstone(s) remain `
+          + `(including Excessive YOE — use Empty on that category).`
+        );
+      }
+      invalidateJobsListCache(); // force poll to drop optimistic empty
+      render();
+      await poll();
+      return;
+    }
+    jobs = jobs.filter(j =>
+      j.status !== "deleted" && !LEGACY_SKIPPED_STATUSES.has(j.status)
+    );
+    deletedReasonCounts = {};
+    if (jobsListCounts) jobsListCounts = { ...jobsListCounts, deleted: 0 };
     if (selectedId && !jobs.some(j => j.id === selectedId)) selectedId = null;
     invalidateJobsListCache(); // force poll to accept server list (not 304)
     render();
@@ -8497,9 +8566,14 @@ function jobMatchesEmptyDeletedReason(job, reason) {
 
 async function emptyDeletedReason(reason) {
   const reasonKey = normalizeDeletedReasonCode(reason) || "";
-  const matched = jobs.filter(j => jobMatchesEmptyDeletedReason(j, reasonKey));
-  const n = matched.length;
+  if (HIDDEN_FROM_DELETED_UI_REASONS.has(reasonKey)) {
+    alert("That category is permanent always-on prune noise and is not shown in Deleted.");
+    return;
+  }
   const label = deletedReasonGroupLabel(reasonKey);
+  const matched = jobs.filter(j => jobMatchesEmptyDeletedReason(j, reasonKey));
+  const total = deletedReasonGroupTotal(reasonKey);
+  const n = total != null ? total : matched.length;
   if (!n) {
     alert(`No deleted jobs in “${label}”.`);
     return;
@@ -8513,14 +8587,29 @@ async function emptyDeletedReason(reason) {
   const emptyBtn = document.getElementById("empty-deleted-btn");
   if (emptyBtn) emptyBtn.disabled = true;
   try {
-    const { ok } = await apiPost(
+    const { ok, data } = await apiPost(
       "/api/jobs/empty-deleted-reason",
       { reason: reasonKey },
       { failLabel: "Empty category" },
     );
     if (!ok) return;
-    const purgedIds = new Set(matched.map(j => j.id));
-    jobs = jobs.filter(j => !purgedIds.has(j.id));
+    const purged = (data && typeof data.purged === "number") ? data.purged : 0;
+    if (n > 0 && purged <= 0) {
+      alert(`Empty “${label}” did not remove any rows (tombstones kept).`);
+      return;
+    }
+    // Server purges the full category (not just loaded page rows).
+    jobs = jobs.filter(j => !jobMatchesEmptyDeletedReason(j, reasonKey));
+    if (deletedReasonCounts && typeof deletedReasonCounts === "object") {
+      deletedReasonCounts = { ...deletedReasonCounts };
+      delete deletedReasonCounts[reasonKey];
+    }
+    if (jobsListCounts && typeof jobsListCounts.deleted === "number") {
+      jobsListCounts = {
+        ...jobsListCounts,
+        deleted: Math.max(0, jobsListCounts.deleted - purged),
+      };
+    }
     if (selectedId && !jobs.some(j => j.id === selectedId)) selectedId = null;
     invalidateJobsListCache();
     render();
@@ -9941,6 +10030,8 @@ let lastJobsRevision = null;
 let _jobsPagesComplete = true;
 /** Full-store sidebar counts from /api/jobs ``counts`` — not page length. */
 let jobsListCounts = null;
+/** DB-wide Deleted category totals (group key → n). Not loaded-page length. */
+let deletedReasonCounts = null;
 /** Current-queue match total from /api/jobs ``total`` — not the loaded page. */
 let jobsListTotal = null;
 let _queueHasMore = false;
@@ -10558,6 +10649,9 @@ function applyJobsListCounts(data) {
   if (counts && typeof counts === "object") {
     jobsListCounts = counts;
   }
+  if (data && data.deleted_reason_counts && typeof data.deleted_reason_counts === "object") {
+    deletedReasonCounts = data.deleted_reason_counts;
+  }
   if (data && typeof data.total === "number" && Number.isFinite(data.total)) {
     jobsListTotal = data.total;
   }
@@ -10615,6 +10709,88 @@ async function fetchMoreQueueJobs() {
   }
 }
 
+/** True when a Deleted reason filter (or other list filter) still has more
+ *  matching rows than ``jobs`` — keep paging until API total is exhausted. */
+function filteredListStillShortOfTotal() {
+  if (!_queueHasMore) return false;
+  if (typeof listFiltersNarrowBeyondTabDefault !== "function"
+    || !listFiltersNarrowBeyondTabDefault()) {
+    return false;
+  }
+  if (typeof jobsListTotal !== "number" || !Number.isFinite(jobsListTotal)) {
+    return false;
+  }
+  return (jobs || []).length < jobsListTotal;
+}
+
+/**
+ * Unfiltered Deleted: category headers show DB totals (e.g. Excessive YOE 712)
+ * but early pages may only contain a handful of that reason. Keep fetching
+ * while the first underfilled ordered category still has room and the
+ * viewport is still in/near that category block (or the list cannot scroll).
+ */
+function deletedCategoryNeedsMoreFetch(list) {
+  if (queue !== "deleted" || deletedReasonFilter || !_queueHasMore) return false;
+  if (!deletedReasonCounts || typeof deletedReasonCounts !== "object") return false;
+  if (!list) return false;
+  const loadedBy = Object.create(null);
+  for (const j of jobs || []) {
+    if (!j || (typeof isHiddenFromDeletedUi === "function" && isHiddenFromDeletedUi(j))) {
+      continue;
+    }
+    const key = typeof deletedReasonGroupKey === "function"
+      ? deletedReasonGroupKey(j)
+      : "";
+    if (typeof HIDDEN_FROM_DELETED_UI_REASONS !== "undefined"
+      && HIDDEN_FROM_DELETED_UI_REASONS.has(key)) {
+      continue;
+    }
+    loadedBy[key] = (loadedBy[key] || 0) + 1;
+  }
+  let focusKey = null;
+  const order = typeof DELETED_REASON_ORDER !== "undefined"
+    ? DELETED_REASON_ORDER
+    : Object.keys(deletedReasonCounts);
+  for (const key of order) {
+    const total = typeof deletedReasonGroupTotal === "function"
+      ? deletedReasonGroupTotal(key)
+      : Number(deletedReasonCounts[key]);
+    if (total == null || !Number.isFinite(total) || total <= 0) continue;
+    const loaded = loadedBy[key] || 0;
+    if (loaded < total) {
+      focusKey = key;
+      break;
+    }
+  }
+  if (focusKey == null) return false;
+  const shortList = list.scrollHeight <= list.clientHeight + 48;
+  if (shortList) return true;
+  // Still in the underfilled category's DOM block (header → next header).
+  const headers = list.querySelectorAll(".reason-header[data-reason-key]");
+  let focusHeader = null;
+  let nextHeader = null;
+  for (let i = 0; i < headers.length; i++) {
+    if ((headers[i].getAttribute("data-reason-key") || "") === focusKey) {
+      focusHeader = headers[i];
+      nextHeader = headers[i + 1] || null;
+      break;
+    }
+  }
+  if (!focusHeader) {
+    // Virtual list may have scrolled the header off-DOM; if near top of list
+    // and first category is underfilled, keep pulling.
+    return list.scrollTop < 240;
+  }
+  const top = focusHeader.offsetTop;
+  const bottom = nextHeader
+    ? nextHeader.offsetTop
+    : (list.scrollTop + list.clientHeight + focusHeader.offsetHeight);
+  const viewBottom = list.scrollTop + list.clientHeight;
+  // Fetch when viewport overlaps the category and is within 320px of its
+  // loaded end (so scrolling inside Excessive YOE keeps paging).
+  return viewBottom >= top - 40 && viewBottom >= bottom - 320;
+}
+
 function maybeFetchMoreQueue() {
   const list = document.getElementById("job-list");
   if (!list || !_queueHasMore || _queueFetchInFlight) return;
@@ -10624,7 +10800,14 @@ function maybeFetchMoreQueue() {
   const shortFiltered = typeof listFiltersNarrowBeyondTabDefault === "function"
     && listFiltersNarrowBeyondTabDefault()
     && list.scrollHeight <= list.clientHeight + 48;
-  if (nearBottom || shortFiltered) {
+  // Filtered Deleted (e.g. Excessive YOE): keep paging until jobs.length hits
+  // API total even when the first page already scrolls (80 of 712).
+  const fillFiltered = filteredListStillShortOfTotal()
+    && (nearBottom || shortFiltered
+      || (queue === "deleted" && !!deletedReasonFilter));
+  const fillDeletedCategory = typeof deletedCategoryNeedsMoreFetch === "function"
+    && deletedCategoryNeedsMoreFetch(list);
+  if (nearBottom || shortFiltered || fillFiltered || fillDeletedCategory) {
     fetchMoreQueueJobs();
   }
 }
