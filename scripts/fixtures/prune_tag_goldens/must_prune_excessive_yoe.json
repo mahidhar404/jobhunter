@@ -2,13 +2,17 @@
   "id": "must_prune_excessive_yoe",
   "title": "Senior Software Engineer",
   "company": "Fixture Corp",
-  "location": "Austin, TX",
+  "location": "Bengaluru, KA, in",
   "description": "Requires 12+ years of professional software engineering experience. Hybrid office.",
   "expect": {
     "keep": false,
     "reason": "excessive_yoe",
-    "tags": { "clearance": false, "us_person": false },
+    "tags": {
+      "clearance": false,
+      "us_person": false
+    },
     "work_mode": "hybrid",
     "min_yoe": 12
-  }
+  },
+  "_comment": "Location moved off a US onsite/hybrid city. This fork's us_onsite_or_hybrid lane rule fires before the content rules and shadowed the reason this fixture exists to pin."
 }

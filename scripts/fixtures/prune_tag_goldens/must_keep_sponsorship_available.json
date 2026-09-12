@@ -2,13 +2,17 @@
   "id": "must_keep_sponsorship_available",
   "title": "Data Scientist",
   "company": "Fixture AI",
-  "location": "San Francisco, CA",
+  "location": "Bengaluru, KA, in",
   "description": "Visa sponsorship is available for this role. Hybrid in SF. 3+ years of experience required.",
   "expect": {
     "keep": true,
     "reason": null,
-    "tags": { "clearance": false, "us_person": false },
+    "tags": {
+      "clearance": false,
+      "us_person": false
+    },
     "work_mode": "hybrid",
     "min_yoe": 3
-  }
+  },
+  "_comment": "Location moved off a US onsite/hybrid city: this fork prunes us_onsite_or_hybrid, which masked what this fixture exists to test."
 }

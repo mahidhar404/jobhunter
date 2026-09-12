@@ -2,12 +2,16 @@
   "id": "must_prune_clearance_required",
   "title": "ML Engineer",
   "company": "Fixture Defense",
-  "location": "Arlington, VA",
+  "location": "Bengaluru, KA, in",
   "description": "Active Top Secret / SCI clearance required. Must maintain clearance. On-site at customer facility.",
   "expect": {
     "keep": false,
     "reason": "clearance_or_intel",
-    "tags": { "clearance": true, "us_person": false },
+    "tags": {
+      "clearance": true,
+      "us_person": false
+    },
     "work_mode": "onsite"
-  }
+  },
+  "_comment": "Location moved off a US onsite/hybrid city. This fork's us_onsite_or_hybrid lane rule fires before the content rules and shadowed the reason this fixture exists to pin."
 }

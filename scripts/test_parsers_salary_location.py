@@ -58,8 +58,11 @@ class LocationParserTests(unittest.TestCase):
         self.assertEqual(parse_location("San Francisco, CA"), "us")
 
     def test_wired_into_region_for_location(self):
-        self.assertEqual(region_for_location("Remote, US"), "us")
-        self.assertEqual(region_for_location("Denver, CO"), "us")
+        # This fork has india + worldwide lanes only; US locations resolve to
+        # worldwide, and US onsite/hybrid is excluded later by lane_for_job's
+        # work_mode gate rather than by the location itself.
+        self.assertEqual(region_for_location("Remote, US"), "worldwide")
+        self.assertEqual(region_for_location("Denver, CO"), "worldwide")
 
 
 if __name__ == "__main__":

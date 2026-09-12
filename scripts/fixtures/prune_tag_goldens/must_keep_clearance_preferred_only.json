@@ -2,12 +2,16 @@
   "id": "must_keep_clearance_preferred_only",
   "title": "Analytics Engineer",
   "company": "Fixture Soft",
-  "location": "Boston, MA",
+  "location": "Bengaluru, KA, in",
   "description": "Security clearance preferred but not required. Build dbt models. On-site 3 days/week hybrid.",
   "expect": {
     "keep": true,
     "reason": null,
-    "tags": { "clearance": false, "us_person": false },
+    "tags": {
+      "clearance": false,
+      "us_person": false
+    },
     "work_mode": "hybrid"
-  }
+  },
+  "_comment": "Location moved off a US onsite/hybrid city: this fork prunes us_onsite_or_hybrid, which masked what this fixture exists to test \u2014 that 'clearance preferred but not required' does NOT trigger the clearance prune."
 }
