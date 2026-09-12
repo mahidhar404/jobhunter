@@ -12,10 +12,11 @@ link):
      overlap, or company-host job URL). LinkedIn is kept on job_url /
      source_url / alternate_urls.
 
-Discovery / prune order for unresolved aggregators:
-  LinkedIn HTTP href (if LinkedIn) → public company+title search → only then
-  stamp failed/no_external and Unresolved URL prune. Company careers pages
-  (e.g. coinbase.com/careers/positions/…?gh_jid=) count as resolved targets.
+Discovery / prune order for unresolved aggregators (reliable-only, no SERP):
+  existing apply_url / sibling → board unwrap → ATS board API → LinkedIn HTTP
+  (if LinkedIn) → only then stamp failed/no_external and Unresolved URL prune.
+  Public SERP (Brave/Bing/DDG/CSE) is not used during Discover; manual CLI
+  ``--all`` / ``--reresolve-deleted`` may still opt into search.
 
 Public search still never scrapes authenticated LinkedIn for discovery.
 Authenticated LinkedIn is only for apply-URL redirect capture via the dedicated
@@ -50,7 +51,8 @@ Usage:
 Dry-run is the default. --write records medium-confidence candidates without
 overwriting apply_url. Easy Apply / CAPTCHA / profile lock skip public search;
 other LinkedIn misses (http_error, no_external, …) always search before prune.
-Dashboard backlog auto-retries pruned Unresolved URL rows via public search.
+Dashboard does not background-reresolve pruned Unresolved URL rows; resolution
+runs inline at Discover time only (reliable methods above).
 """
 from __future__ import annotations
 
@@ -75,6 +77,7 @@ from apply_urls import (  # noqa: E402
     enrich_listing_urls,
     is_aggregator_url,
     is_ats_or_company_apply,
+    is_intermediate_board_url,
     is_known_ats_url,
     normalize_url,
 )
@@ -105,11 +108,17 @@ _REASON_STATUS = {
     "no_external_apply": "no_external",
     "not_needed": "skipped",
     "medium_no_overwrite": "skipped",
+    "not_logged_in": "skipped",
+    "authwall": "skipped",
+    "blocked_captcha": "failed",
+    "challenge": "failed",
+    "site_blocked": "failed",
     "linkedin_apply_href": "ok",
     "linkedin_external_redirect": "ok",
     "upgraded": "ok",
     "ats_board_api": "ok",
     "public_search": "ok",
+    "board_unwrap": "ok",
 }
 
 # Terminal outcomes — discovery auto-resolve skips these unless apply_url is
@@ -118,6 +127,9 @@ TERMINAL_APPLY_RESOLVE_STATUSES = frozenset({"ok", "easy_apply", "no_external"})
 
 # Default HTTP batch size for post-discover LinkedIn resolve (clamped 1–40).
 DISCOVERY_RESOLVE_HTTP_CONCURRENCY = 36
+# Parallel public-search workers for non-LinkedIn + LinkedIn HTTP misses.
+DISCOVERY_SEARCH_DEFAULT_WORKERS = 6
+DISCOVERY_SEARCH_MAX_WORKERS = 24
 
 # Company careers / job-posting path hints (Greenhouse embeds, /positions/N, …).
 _JOB_APPLY_PATH_RE = re.compile(
@@ -156,9 +168,12 @@ _ATS_BOARD_MAX_PROBES = 12
 
 # LinkedIn HTTP/session outcomes that are terminal — do not fall back to search.
 _LINKEDIN_TERMINAL_NO_SEARCH = frozenset(
-    {"easy_apply", "blocked_captcha", "profile_in_use"}
+    {"easy_apply", "blocked_captcha", "profile_in_use", "not_logged_in", "authwall"}
 )
+# Login/authwall: terminal skip — persist message, never prune/tombstone.
+_LINKEDIN_LOGIN_SKIP_REASONS = frozenset({"not_logged_in", "authwall"})
 # May soft-delete without a public-search attempt (search cannot help).
+# Intentionally excludes not_logged_in/authwall (user must login; keep Open).
 _PRUNE_OK_WITHOUT_SEARCH_REASONS = frozenset(
     {"easy_apply", "blocked_captcha", "profile_in_use"}
 )
@@ -186,7 +201,17 @@ _AGGREGATOR_RERESOLVE_PRIORITY = (
 _DEFAULT_RESOLVE_MESSAGES = {
     "not_logged_in": "Open LinkedIn resolve browser first: ./open_linkedin_resolve.sh",
     "authwall": "Open LinkedIn resolve browser first: ./open_linkedin_resolve.sh",
-    "blocked_captcha": "CAPTCHA / bot check on LinkedIn — stopped (never solve).",
+    "blocked_captcha": (
+        "CAPTCHA / bot check — stopped (never solve). "
+        "Try later or open in browser."
+    ),
+    "challenge": (
+        "Bot check / challenge page — stopped (never solve CAPTCHA). "
+        "Try later or open in browser."
+    ),
+    "site_blocked": (
+        "Blocked / suspicious activity — try later or open in browser."
+    ),
     "easy_apply": "Easy Apply only (stays on LinkedIn) — not automating apply.",
     "no_external_apply": "No offsite Apply redirect found on LinkedIn.",
     "no_ats_host": "Search did not find a company/ATS apply URL.",
@@ -298,6 +323,284 @@ def is_fetchable_ats_url(url) -> bool:
     return is_acceptable_resolve_target(url)
 
 
+def is_unwrap_destination_url(url) -> bool:
+    """True for a real final apply destination after intermediate-board unwrap.
+
+    Accepts known ATS including Workday/iCIMS (valid apply_url even though we
+    do not fetch their JD HTML for scoring), plus company career job URLs.
+    Never accepts aggregators or intermediate mirrors.
+    """
+    s = str(url or "").strip()
+    if not s or is_aggregator_url(s) or is_intermediate_board_url(s):
+        return False
+    if is_known_ats_url(s):
+        return True
+    return bool(is_ats_or_company_apply(s) and looks_like_job_apply_url(s))
+
+
+_META_REFRESH_RE = re.compile(
+    r'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]+content=["\']?\d+\s*;\s*url=([^"\'>\s]+)',
+    re.I,
+)
+_APPLY_ANCHOR_RE = re.compile(
+    r"""<a\b[^>]*href=["']([^"']+)["'][^>]*>\s*(?:[^<]*\b)?(?:apply(?:\s+now)?|apply\s+on|external\s+apply|continue\s+to\s+application)(?:\b[^<]*)?\s*</a>""",
+    re.I,
+)
+_HREF_APPLY_ATTR_RE = re.compile(
+    r"""href=["'](https?://[^"']+)["'][^>]*(?:apply|external)|(?:apply|external)[^>]*href=["'](https?://[^"']+)["']""",
+    re.I,
+)
+
+
+def _absolutize_url(base: str, href: str) -> str:
+    href = str(href or "").strip()
+    if not href:
+        return ""
+    if href.startswith("http://") or href.startswith("https://"):
+        return href
+    try:
+        from urllib.parse import urljoin
+
+        return urljoin(base, href)
+    except Exception:
+        return href
+
+
+def _http_get_follow(url: str, timeout: int = 15) -> tuple[str, str]:
+    """GET url following redirects. Returns (final_url, html). Raises on error."""
+    hdrs = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"}
+    req = Request(str(url), headers=hdrs)
+    with urlopen(req, timeout=timeout) as resp:
+        final = str(resp.geturl() or url)
+        body = resp.read(512_000).decode("utf-8", errors="replace")
+        return final, body
+
+
+def extract_apply_destinations_from_board_html(html: str, page_url: str) -> list[str]:
+    """Pull Apply / external destinations from an intermediate job-board page."""
+    blob = html or ""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: str) -> None:
+        u = _absolutize_url(page_url, raw)
+        if not u.startswith("http"):
+            return
+        key = normalize_url(u) or u.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(u)
+
+    # Meta refresh → destination
+    for m in _META_REFRESH_RE.finditer(blob):
+        _add(unquote(m.group(1).strip("'\"")))
+
+    # Anchors whose visible text looks like Apply
+    for m in _APPLY_ANCHOR_RE.finditer(blob):
+        _add(m.group(1))
+
+    # href near apply-ish attributes
+    for m in _HREF_APPLY_ATTR_RE.finditer(blob):
+        _add(m.group(1) or m.group(2) or "")
+
+    # Reuse LinkedIn Apply-href HTML parser when available (data-* / nested).
+    try:
+        from linkedin_resolve_apply import (
+            extract_apply_href_candidates_from_html,
+            extract_embedded_apply_urls,
+            http_urls_in_text,
+        )
+    except ImportError:
+        extract_apply_href_candidates_from_html = None  # type: ignore[assignment]
+        extract_embedded_apply_urls = None  # type: ignore[assignment]
+        http_urls_in_text = None  # type: ignore[assignment]
+
+    if extract_apply_href_candidates_from_html:
+        for c in extract_apply_href_candidates_from_html(blob):
+            href = str((c or {}).get("href") or "").strip()
+            label = str((c or {}).get("label") or "").lower()
+            attrs = str((c or {}).get("attrs_blob") or "")
+            if href:
+                _add(href)
+            if attrs and http_urls_in_text:
+                for mined in http_urls_in_text(attrs):
+                    _add(mined)
+            # Prefer apply-labeled controls; still collect others as fallback.
+            if "apply" in label and href:
+                _add(href)
+        if extract_embedded_apply_urls:
+            for u in extract_embedded_apply_urls(blob):
+                _add(u)
+
+    # Last resort: any known-ATS https URL embedded in the page.
+    for m in _HTTP_RE.finditer(blob):
+        raw = m.group(0).rstrip(".,;:!?)")
+        if is_known_ats_url(raw) or (
+            is_ats_or_company_apply(raw) and looks_like_job_apply_url(raw)
+        ):
+            _add(raw)
+
+    return out
+
+
+def pick_unwrap_destination(
+    candidates: list[str],
+    *,
+    company: str = "",
+    board_url: str = "",
+) -> str | None:
+    """Pick best ATS/company destination from unwrap candidates."""
+    company = str(company or "").strip()
+    preferred: list[str] = []
+    other: list[str] = []
+    for raw in candidates or []:
+        u = str(raw or "").strip()
+        if not u or not is_unwrap_destination_url(u):
+            continue
+        # Skip destinations that are still the same intermediate board.
+        if board_url and normalize_url(u) == normalize_url(board_url):
+            continue
+        if is_intermediate_board_url(u):
+            continue
+        company_ok = (
+            not company
+            or company_matches_url(company, u)
+            or company_matches_url(company, board_url)
+            or companies_match(company, _host(u).split(".")[0] if _host(u) else "")
+        )
+        if company_ok:
+            preferred.append(u)
+        else:
+            other.append(u)
+    # Prefer known ATS in the company-ok bucket.
+    for bucket in (preferred, other if not preferred else []):
+        ats = [u for u in bucket if is_known_ats_url(u)]
+        if ats:
+            return ats[0]
+        if bucket:
+            return bucket[0]
+    return None
+
+
+def unwrap_intermediate_board_url(
+    url: str,
+    *,
+    company: str = "",
+    fetch_follow_fn: Callable[[str], tuple[str, str]] | None = None,
+) -> str | None:
+    """Follow HTTP redirects + Apply hrefs on an intermediate board → ATS/company.
+
+    Free path only (stdlib urlopen). Never submits, never CAPTCHA. Returns None
+    when unwrap fails or lands on another mirror/aggregator.
+    """
+    board = str(url or "").strip()
+    if not board or not is_intermediate_board_url(board):
+        return None
+    fetch = fetch_follow_fn or _http_get_follow
+    try:
+        final_url, html = fetch(board)
+    except (URLError, HTTPError, TimeoutError, OSError, ValueError):
+        return None
+    final_url = str(final_url or board).strip()
+    # Redirect already landed on a real ATS / company careers page.
+    if final_url and is_unwrap_destination_url(final_url):
+        picked = pick_unwrap_destination(
+            [final_url], company=company, board_url=board
+        )
+        if picked:
+            return picked
+    candidates = extract_apply_destinations_from_board_html(html or "", final_url or board)
+    if final_url and final_url not in candidates:
+        candidates.insert(0, final_url)
+    return pick_unwrap_destination(candidates, company=company, board_url=board)
+
+
+def try_intermediate_board_unwrap(
+    job: dict,
+    *,
+    fetch_follow_fn: Callable[[str], tuple[str, str]] | None = None,
+) -> dict | None:
+    """If apply/job URL is an intermediate mirror, unwrap to ATS (high confidence)."""
+    if not isinstance(job, dict):
+        return None
+    company = str(job.get("company") or "").strip()
+    for key in ("apply_url", "job_url", "source_url"):
+        u = str(job.get(key) or "").strip()
+        if not is_intermediate_board_url(u):
+            continue
+        dest = unwrap_intermediate_board_url(
+            u, company=company, fetch_follow_fn=fetch_follow_fn
+        )
+        if dest and is_unwrap_destination_url(dest):
+            # Require company signal when we have a company name — avoid GDIT-for-Sterling.
+            if company and not (
+                company_matches_url(company, dest)
+                or company_matches_url(company, u)
+                or companies_match(company, _host(dest).split(".")[0] if _host(dest) else "")
+            ):
+                return {
+                    "confidence": "medium",
+                    "url": dest,
+                    "reason": "board_unwrap",
+                    "method": "board_unwrap",
+                    "score": 0.5,
+                }
+            return {
+                "confidence": "high",
+                "url": dest,
+                "reason": "board_unwrap",
+                "method": "board_unwrap",
+                "score": 1.0,
+            }
+    return None
+
+
+def expand_hits_with_board_unwrap(
+    hits: list[str],
+    *,
+    company: str = "",
+    fetch_follow_fn: Callable[[str], tuple[str, str]] | None = None,
+) -> tuple[list[str], str | None]:
+    """Replace intermediate-board SERP hits with unwrapped ATS URLs.
+
+    Returns ``(expanded_hits, early_destination)``. ``early_destination`` is set
+    when unwrap yields a known ATS (incl. Workday) that filter_candidate_urls
+    would otherwise drop — caller may accept it as a high-confidence result.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    early: str | None = None
+
+    def _push(u: str) -> None:
+        nonlocal early
+        key = normalize_url(u) or u.lower()
+        if not key or key in seen:
+            return
+        seen.add(key)
+        # Workday/iCIMS: valid apply_url but not fetchable for JD scoring.
+        if is_unfetchable_ats(u) and is_known_ats_url(u):
+            if early is None:
+                early = u
+            return
+        out.append(u)
+
+    for raw in hits or []:
+        u = str(raw or "").strip()
+        if not u:
+            continue
+        if is_intermediate_board_url(u):
+            dest = unwrap_intermediate_board_url(
+                u, company=company, fetch_follow_fn=fetch_follow_fn
+            )
+            if dest:
+                _push(dest)
+            # Never keep the mirror as a candidate.
+            continue
+        _push(u)
+    return out, early
+
+
 def filter_candidate_urls(urls) -> list[str]:
     """Keep unique fetchable ATS/company job URLs; drop aggregators and Workday/iCIMS."""
     out: list[str] = []
@@ -305,6 +608,9 @@ def filter_candidate_urls(urls) -> list[str]:
     for raw in urls or []:
         u = str(raw or "").strip()
         if not u or not is_fetchable_ats_url(u):
+            continue
+        # Intermediate mirrors are never final (even if path looks job-shaped).
+        if is_intermediate_board_url(u):
             continue
         key = normalize_url(u) or u.lower()
         if key in seen:
@@ -490,6 +796,39 @@ def fetch_ats_board_postings(ats: str, slug: str) -> list[dict]:
             _ATS_BOARD_CACHE[cache_key] = []
         return []
 
+    # SmartRecruiters caps at 100 per page — paginate via offset.
+    pages: list[dict | list] = [data]
+    if ats_key == "smartrecruiters" and isinstance(data, dict):
+        offset = 100
+        total = int(data.get("totalFound") or 0)
+        while offset < total and offset < 2000:
+            page_url = (
+                f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
+                f"?limit=100&offset={offset}"
+            )
+            page = _http_get_json(page_url)
+            if not isinstance(page, dict):
+                break
+            content = page.get("content") or []
+            if not content:
+                break
+            pages.append(page)
+            if len(content) < 100:
+                break
+            offset += 100
+
+    for page_data in pages:
+        _append_board_postings(ats_key, slug, page_data, postings)
+
+    with _ATS_BOARD_CACHE_LOCK:
+        _ATS_BOARD_CACHE[cache_key] = list(postings)
+    return list(postings)
+
+
+def _append_board_postings(
+    ats_key: str, slug: str, data: dict | list, postings: list[dict]
+) -> None:
+    """Parse one board JSON payload into ``postings`` (mutates list)."""
     if ats_key == "ashby" and isinstance(data, dict):
         for job in data.get("jobs") or []:
             if not isinstance(job, dict):
@@ -550,10 +889,6 @@ def fetch_ats_board_postings(ats: str, slug: str) -> list[dict]:
                     job_url = slug_url
             if job_url and title:
                 postings.append({"title": title, "url": job_url, "company": slug})
-
-    with _ATS_BOARD_CACHE_LOCK:
-        _ATS_BOARD_CACHE[cache_key] = list(postings)
-    return list(postings)
 
 
 def search_ats_boards(
@@ -809,12 +1144,30 @@ def apply_url_still_linkedin(job: dict) -> bool:
     return bool(is_linkedin_job_url(str((job or {}).get("apply_url") or "").strip()))
 
 
-def should_auto_resolve_job(job: dict) -> bool:
-    """Whether Discover's post-merge HTTP resolve should touch this job.
+def discovery_auto_resolve_linkedin_enabled() -> bool:
+    """Opt-in: include LinkedIn jobs in Discover/Cleanup batch resolve.
+
+    Default is off — LinkedIn apply-URL resolve is manual per-job
+    (``POST /api/jobs/{id}/resolve-apply`` / Resolve ATS). Set
+    ``JOBHUNTER_DISCOVERY_RESOLVE_LINKEDIN=1`` to restore batch LinkedIn HTTP.
+    """
+    v = (os.environ.get("JOBHUNTER_DISCOVERY_RESOLVE_LINKEDIN") or "").strip().lower()
+    return v in ("1", "true", "yes", "on")
+
+
+def should_auto_resolve_job(
+    job: dict,
+    *,
+    include_linkedin: bool | None = None,
+) -> bool:
+    """Whether Discover/Cleanup batch resolve should touch this job.
 
     Skip when apply_url is already a known ATS/company careers page, or when
-    ``apply_resolve_status`` is terminal (ok / easy_apply / no_external)
-    **unless** apply_url is still LinkedIn (stamped ok but never upgraded).
+    ``apply_resolve_status`` is terminal (ok / easy_apply / no_external).
+
+    LinkedIn jobs are skipped by default (manual Resolve ATS). Pass
+    ``include_linkedin=True`` or set ``JOBHUNTER_DISCOVERY_RESOLVE_LINKEDIN=1``
+    to include them in batch HTTP resolve.
     """
     if not isinstance(job, dict):
         return False
@@ -828,6 +1181,10 @@ def should_auto_resolve_job(job: dict) -> bool:
         return False
     resolve_status = str(job.get("apply_resolve_status") or "").strip().lower()
     still_li = apply_url_still_linkedin(job)
+    if include_linkedin is None:
+        include_linkedin = discovery_auto_resolve_linkedin_enabled()
+    if still_li and not include_linkedin:
+        return False
     if resolve_status in TERMINAL_APPLY_RESOLVE_STATUSES and not still_li:
         return False
     if still_li:
@@ -862,12 +1219,16 @@ def select_jobs_for_discovery_resolve(
     since_iso: str | None = None,
     job_ids: set[str] | None = None,
     limit: int | None = None,
+    include_linkedin: bool | None = None,
 ) -> list[dict]:
     """Jobs Discover should HTTP-resolve after merge (this-run filter optional).
 
     ``limit`` caps how many jobs are returned (oldest-first by created_at)
-    so backlog / continuous resolve stays rate-limited.
+    so backlog / continuous resolve stays rate-limited. LinkedIn is excluded
+    unless ``include_linkedin`` / ``JOBHUNTER_DISCOVERY_RESOLVE_LINKEDIN`` is on.
     """
+    if include_linkedin is None:
+        include_linkedin = discovery_auto_resolve_linkedin_enabled()
     id_filter = {str(x) for x in (job_ids or ()) if x}
     out: list[dict] = []
     for job in jobs or []:
@@ -878,7 +1239,7 @@ def select_jobs_for_discovery_resolve(
             continue
         if since_iso and not job_touched_since(job, since_iso):
             continue
-        if should_auto_resolve_job(job):
+        if should_auto_resolve_job(job, include_linkedin=include_linkedin):
             out.append(job)
     if limit is not None and limit > 0 and len(out) > limit:
         out.sort(key=lambda j: str(j.get("created_at") or j.get("updated_at") or ""))
@@ -972,13 +1333,37 @@ def merge_resolved_apply(job: dict, ats_url: str) -> dict:
 
 
 def apply_scored_resolution(job: dict, scored: dict) -> dict:
-    """High → overwrite apply_url. Medium → record candidate only. Low → no-op on URL."""
+    """High → overwrite apply_url. Medium → record candidate only. Low → no-op on URL.
+
+    Never overwrites a good apply_url with a challenge/block interstitial URL.
+    """
     conf = str((scored or {}).get("confidence") or "low")
     if conf == "low":
         return job
     url = str((scored or {}).get("url") or "").strip()
     if conf == "high" and url:
+        if _url_looks_like_block_or_challenge(url, scored):
+            scored["confidence"] = "low"
+            scored["url"] = None
+            scored["reason"] = str(scored.get("reason") or "site_blocked")
+            if scored["reason"] not in (
+                "blocked_captcha",
+                "challenge",
+                "site_blocked",
+                "captcha",
+            ):
+                scored["reason"] = "site_blocked"
+            scored["message"] = _DEFAULT_RESOLVE_MESSAGES.get(
+                scored["reason"],
+                _DEFAULT_RESOLVE_MESSAGES["site_blocked"],
+            )
+            return job
+        before = str(job.get("apply_url") or "").strip()
         merge_resolved_apply(job, url)
+        # Guard: if merge somehow cleared a good URL, restore.
+        after = str(job.get("apply_url") or "").strip()
+        if before and not after:
+            job["apply_url"] = before
         job.pop("apply_url_manual", None)
     new_res = {
         "confidence": conf,
@@ -996,6 +1381,36 @@ def apply_scored_resolution(job: dict, scored: dict) -> dict:
     new_res["resolved_at"] = now_iso()
     job["apply_url_resolution"] = new_res
     return job
+
+
+def _url_looks_like_block_or_challenge(url: str, scored: dict | None = None) -> bool:
+    """True when resolved URL or fetched body is a wall — do not overwrite apply_url."""
+    reason = str((scored or {}).get("reason") or "").strip().lower()
+    if reason in ("blocked_captcha", "challenge", "site_blocked", "captcha"):
+        return True
+    desc = str((scored or {}).get("description") or "")
+    if desc:
+        try:
+            from block_page import looks_like_block_or_challenge_text
+
+            if looks_like_block_or_challenge_text(desc):
+                return True
+        except ImportError:
+            pass
+    low = (url or "").lower()
+    if any(
+        m in low
+        for m in (
+            "cdn-cgi/challenge",
+            "cf-browser-verification",
+            "/challenge?",
+            "captcha",
+            "accessdenied",
+            "access-denied",
+        )
+    ):
+        return True
+    return False
 
 
 def classify_apply_resolve_status(result: dict | None) -> str:
@@ -1139,6 +1554,8 @@ def should_prune_unresolved_apply_url(job: dict) -> bool:
     Never prune LinkedIn/aggregator misses (http_error, no_external, failed, …)
     until public company+title search was attempted — except Easy Apply /
     CAPTCHA / profile lock, where search is intentionally skipped.
+
+    ``not_logged_in`` / ``authwall`` never prune (login required; keep Open).
     """
     if not isinstance(job, dict):
         return False
@@ -1148,6 +1565,8 @@ def should_prune_unresolved_apply_url(job: dict) -> bool:
         return False
     resolve_status = str(job.get("apply_resolve_status") or "").strip().lower()
     reason = str(job.get("apply_resolve_reason") or "").strip().lower()
+    if reason in _LINKEDIN_LOGIN_SKIP_REASONS:
+        return False
     if resolve_status == "easy_apply" or reason in _PRUNE_OK_WITHOUT_SEARCH_REASONS:
         return True
     if resolve_status in UNRESOLVED_APPLY_RESOLVE_STATUSES:
@@ -2242,24 +2661,46 @@ def default_search(query: str) -> list[str]:
 
 
 def default_fetch(url: str) -> dict | None:
-    """Fetch a candidate ATS page. Never Workday/iCIMS/LinkedIn; no Playwright."""
+    """Fetch a candidate ATS page. Never Workday/iCIMS/LinkedIn; no Playwright.
+
+    Rejects bot-wall / suspicious-activity bodies so they cannot score as a
+    real posting. One short retry on soft block, then give up.
+    """
     if not is_fetchable_ats_url(url):
         return None
     try:
         from extract_job_posting import extract
     except ImportError:
         return None
-    try:
-        result = extract(url, allow_playwright=False)
-    except Exception:
-        return None
-    if not isinstance(result, dict):
-        return None
-    return {
-        "title": result.get("title") or "",
-        "company": result.get("company") or "",
-        "description": result.get("description") or "",
-    }
+
+    def _once() -> dict | None:
+        try:
+            result = extract(url, allow_playwright=False)
+        except Exception:
+            return None
+        if not isinstance(result, dict):
+            return None
+        desc = (result.get("description") or "").strip()
+        try:
+            from block_page import classify_page_content, looks_like_block_or_challenge_text
+
+            if looks_like_block_or_challenge_text(desc):
+                return {"_block": classify_page_content(desc)}
+        except ImportError:
+            pass
+        return {
+            "title": result.get("title") or "",
+            "company": result.get("company") or "",
+            "description": desc,
+        }
+
+    out = _once()
+    if isinstance(out, dict) and out.get("_block"):
+        time.sleep(1.5)
+        out = _once()
+        if isinstance(out, dict) and out.get("_block"):
+            return None
+    return out if isinstance(out, dict) and not out.get("_block") else None
 
 
 def _better(a: dict | None, b: dict) -> dict:
@@ -2299,7 +2740,7 @@ def try_linkedin_session_resolve(
         return None
     try:
         # Force headed: headless Playwright hits LinkedIn authwall and can wipe li_at.
-        return resolve_linkedin_apply_url(
+        result = resolve_linkedin_apply_url(
             li_url,
             headless=False,
             allow_cdp=linkedin_allow_cdp_from_env(),
@@ -2314,6 +2755,35 @@ def try_linkedin_session_resolve(
             "method": "linkedin_session",
             "score": 0.0,
         }
+    if not isinstance(result, dict):
+        return result
+    reason = str(result.get("reason") or "").strip().lower()
+    # Soft site block / HTTP flake: one short retry. Never retry CAPTCHA solve.
+    if reason in ("http_error", "site_blocked", "browser_error") and not result.get(
+        "captcha"
+    ):
+        time.sleep(1.5)
+        try:
+            retry = resolve_linkedin_apply_url(
+                li_url,
+                headless=False,
+                allow_cdp=linkedin_allow_cdp_from_env(),
+            )
+            if isinstance(retry, dict) and (
+                retry.get("url")
+                or str(retry.get("reason") or "")
+                not in ("http_error", "site_blocked", "browser_error")
+            ):
+                result = retry
+        except Exception:
+            pass
+    # Ensure CAPTCHA / block messages are clear for the dashboard toast.
+    final_reason = str(result.get("reason") or "").strip().lower()
+    if result.get("captcha") or final_reason == "blocked_captcha":
+        result.setdefault("reason", "blocked_captcha")
+        result["message"] = _DEFAULT_RESOLVE_MESSAGES["blocked_captcha"]
+        result["captcha"] = True
+    return result
 
 
 def resolve_job(
@@ -2322,6 +2792,7 @@ def resolve_job(
     search_fn: Callable[[str], list[str]] | None = None,
     fetch_fn: Callable[[str], dict | None] | None = None,
     board_search_fn: Callable[[str, str], list[str]] | None = None,
+    board_fetch_fn: Callable[[str], tuple[str, str]] | None = None,
     write: bool = False,
     resumes_dir: Path | None = None,
     delay_s: float = 0.0,
@@ -2346,6 +2817,12 @@ def resolve_job(
         return _done({"confidence": "low", "url": None, "reason": "easy_apply", "score": 0.0})
     if not needs_apply_resolution(job):
         return _done({"confidence": "low", "url": None, "reason": "not_needed", "score": 0.0})
+
+    # Intermediate job-board mirrors (pulsjob / nodeflair / …): unwrap Apply /
+    # redirects to real ATS before LinkedIn session or public search.
+    board_result = try_intermediate_board_unwrap(job, fetch_follow_fn=board_fetch_fn)
+    if board_result and str(board_result.get("confidence") or "") == "high" and board_result.get("url"):
+        return _done(board_result)
 
     session_result: dict | None = None
     if linkedin_session:
@@ -2425,11 +2902,38 @@ def resolve_job(
             result["search_attempted"] = True
         return result
 
+    # Unwrap SERP mirrors (pulsjob / gamesjobsdirect / …) → ATS before filtering.
+    early_unwrap: str | None = None
+    if hits:
+        hits, early_unwrap = expand_hits_with_board_unwrap(
+            hits, company=company, fetch_follow_fn=board_fetch_fn
+        )
+        if early_unwrap and is_unwrap_destination_url(early_unwrap):
+            company_ok = (
+                not company
+                or company_matches_url(company, early_unwrap)
+                or companies_match(
+                    company, _host(early_unwrap).split(".")[0] if _host(early_unwrap) else ""
+                )
+            )
+            if company_ok:
+                return _done(
+                    _with_search(
+                        {
+                            "confidence": "high",
+                            "url": early_unwrap,
+                            "reason": "board_unwrap",
+                            "method": "board_unwrap",
+                            "score": 1.0,
+                        }
+                    )
+                )
+
     candidates = prefer_company_relevant_urls(filter_candidate_urls(hits), company)
     if not candidates:
         # Prefer LinkedIn session's not_logged_in / no_external message over bare
-        # no_ats_host when we already tried the profile path — but only after
-        # search was attempted (so prune gate sees search_attempted).
+        # no_ats_host when we already tried the profile path. Login/authwall must
+        # NOT stamp search_attempted (would falsely open the prune gate).
         if session_result and session_result.get("reason") in (
             "not_logged_in",
             "no_external_apply",
@@ -2439,6 +2943,9 @@ def resolve_job(
             "failed",
             "authwall",
         ):
+            reason = str(session_result.get("reason") or "")
+            if reason in _LINKEDIN_LOGIN_SKIP_REASONS:
+                return _done(dict(session_result))
             return _done(_with_search(session_result))
         return _done(
             _with_search(
@@ -2545,12 +3052,10 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
     HTTP HTML parse), merge them with exact-beats-approx rules.
 
     After an unresolved stamp (failed / no_external / easy_apply) on a
-    discovered job still on LinkedIn/aggregator, soft-deletes
-    (``deleted_reason=unresolved_apply_url``), stamps the Unresolved URL chip,
-    and URL-tombstones outside the jobs write lock — same pattern as discovery
-    prune. Successful ATS upgrades clear the chip.
+    discovered job still on LinkedIn/aggregator, stamps the Unresolved URL
+    chip and leaves the job in Open for manual Resolve ATS — does NOT
+    auto-delete. Successful ATS upgrades clear the chip.
     """
-    pruned_snap: dict | None = None
     with locked_jobs_for_write() as data:
         job = next((j for j in data.get("jobs") or [] if j.get("id") == job_id), None)
         if job is None:
@@ -2593,9 +3098,9 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
         # Clear chip when apply_url upgraded to known ATS / company careers.
         if is_resolved_apply_url(str(job.get("apply_url") or "").strip()):
             stamp_unresolved_apply_url_tag(job, on=False)
-        pruned = tombstone_unresolved_apply_url(job)
-        if pruned:
-            pruned_snap = _block_snap_for_job(job)
+        elif should_prune_unresolved_apply_url(job):
+            # Tag only — Yogesh deletes personally if Resolve ATS fails.
+            stamp_unresolved_apply_url_tag(job, on=True)
         status_changed = job.get("status") != before_status
         tag_changed = bool(job.get("unresolved_apply_url")) != before_tag
         if (
@@ -2612,10 +3117,7 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
                 seed_jazzhr_slug(scored["url"])
             except Exception:
                 pass
-        out = dict(job)
-    if pruned_snap:
-        _tombstone_url_block(pruned_snap)
-    return out
+        return dict(job)
 
 
 def resolve_job_id(
@@ -2673,6 +3175,15 @@ def resolve_job_id(
     }
 
 
+def discovery_search_workers_from_env() -> int:
+    raw = (os.environ.get("DISCOVERY_SEARCH_WORKERS") or "").strip()
+    try:
+        n = int(raw) if raw else DISCOVERY_SEARCH_DEFAULT_WORKERS
+    except ValueError:
+        n = DISCOVERY_SEARCH_DEFAULT_WORKERS
+    return max(1, min(DISCOVERY_SEARCH_MAX_WORKERS, n))
+
+
 def resolve_discovery_apply_urls(
     *,
     since_iso: str | None = None,
@@ -2680,21 +3191,32 @@ def resolve_discovery_apply_urls(
     limit: int | None = None,
     write: bool = True,
     concurrency: int | None = None,
+    search_workers: int | None = None,
     progress_cb: Callable[[int, int], None] | None = None,
     abort_cb: Callable[[], bool] | None = None,
     http_many_fn: Callable[..., list[dict]] | None = None,
     resolve_job_fn: Callable[..., dict] | None = None,
+    reliable_only: bool = True,
+    include_linkedin: bool | None = None,
 ) -> dict:
-    """Post-discover apply-URL resolve: LinkedIn HTTP batch, then other aggregators.
+    """Post-discover apply-URL resolve: reliable pipeline only (no public SERP).
 
-    HTTP-only for LinkedIn (``resolve_linkedin_http_many``). No CDP unless the
-    caller later uses Resolve ATS with ``LINKEDIN_ALLOW_CDP=1``. Other
-    aggregators use public search only (``linkedin_session=False``).
+    Order per job: existing apply_url / sibling → board unwrap → ATS board API
+    → LinkedIn HTTP batch (``resolve_linkedin_http_many``) for LinkedIn rows
+    when ``include_linkedin`` is on (default off — use per-job Resolve ATS).
+    LinkedIn HTTP misses fall back to sibling/unwrap/board via ``resolve_job``
+    with ``search_fn`` disabled — never Brave/Bing/DDG/CSE during Discover.
+
+    HTTP-only for LinkedIn. No CDP unless the caller later uses Resolve ATS with
+    ``LINKEDIN_ALLOW_CDP=1``. ``reliable_only=False`` opts into public search
+    (legacy / tests only; Discover always passes ``True``).
 
     Stamps ``apply_resolve_*`` via ``persist_job_resolution`` when write=True.
     ``progress_cb(done, total)`` fires as each job finishes. ``abort_cb`` may
-    stop between batches. ``limit`` caps backlog/continuous batches.
+    stop between batches. ``limit`` caps how many jobs are selected.
     """
+    if include_linkedin is None:
+        include_linkedin = discovery_auto_resolve_linkedin_enabled()
     workers = int(concurrency) if concurrency is not None else DISCOVERY_RESOLVE_HTTP_CONCURRENCY
     try:
         from linkedin_resolve_apply import (
@@ -2712,7 +3234,11 @@ def resolve_discovery_apply_urls(
     # Full jobs list for sibling lookups (not just the resolve batch).
     all_jobs = jobs
     selected = select_jobs_for_discovery_resolve(
-        jobs, since_iso=since_iso, job_ids=job_ids, limit=limit,
+        jobs,
+        since_iso=since_iso,
+        job_ids=job_ids,
+        limit=limit,
+        include_linkedin=include_linkedin,
     )
     summary: dict = {
         "considered": len(selected),
@@ -2725,6 +3251,8 @@ def resolve_discovery_apply_urls(
         "errors": [],
         "aborted": False,
         "dry_run": not write,
+        "reliable_only": bool(reliable_only),
+        "include_linkedin": bool(include_linkedin),
     }
     if not selected:
         if progress_cb:
@@ -2765,9 +3293,8 @@ def resolve_discovery_apply_urls(
         if progress_cb:
             progress_cb(done, total)
 
-    # LinkedIn HTTP hits that did not upgrade — fall back to public search before
-    # stamping failed/no_external (Unresolved URL prune).
-    linkedin_search_fallback: list[dict] = []
+    # LinkedIn HTTP misses — reliable fallback (sibling/unwrap/board) before prune.
+    linkedin_reliable_fallback: list[dict] = []
     jobs_by_id = {
         str(j.get("id") or ""): j
         for j in selected
@@ -2824,10 +3351,10 @@ def resolve_discovery_apply_urls(
                     summary["errors"].append({"id": jid, "error": str(e)[:200]})
                 _bump(result, jid)
                 continue
-            # Miss → public company+title search before fail/prune.
+            # Miss → sibling/unwrap/board (no public SERP when reliable_only).
             job_snap = jobs_by_id.get(jid)
             if job_snap:
-                linkedin_search_fallback.append(dict(job_snap))
+                linkedin_reliable_fallback.append(dict(job_snap))
             else:
                 try:
                     if write:
@@ -2839,7 +3366,7 @@ def resolve_discovery_apply_urls(
         for jid, _u in linkedin_pairs:
             job_snap = jobs_by_id.get(jid)
             if job_snap:
-                linkedin_search_fallback.append(dict(job_snap))
+                linkedin_reliable_fallback.append(dict(job_snap))
             else:
                 summary["errors"].append({"id": jid, "error": "linkedin_resolve_apply unavailable"})
                 _bump({"confidence": "low", "reason": "browser_error"}, jid)
@@ -2848,37 +3375,72 @@ def resolve_discovery_apply_urls(
         return summary
 
     resolve_one = resolve_job_fn or resolve_job
-    search_jobs = list(linkedin_search_fallback) + list(other_jobs)
-    for job in search_jobs:
-        if abort_cb and abort_cb():
-            summary["aborted"] = True
-            break
+    search_jobs = list(linkedin_reliable_fallback) + list(other_jobs)
+    no_public_search: Callable[[str], list[str]] = lambda _q: []
+    if abort_cb and abort_cb():
+        summary["aborted"] = True
+        return summary
+
+    search_workers_n = (
+        int(search_workers)
+        if search_workers is not None
+        else discovery_search_workers_from_env()
+    )
+    search_workers_n = max(1, min(DISCOVERY_SEARCH_MAX_WORKERS, search_workers_n))
+
+    def _resolve_search_job(job: dict) -> tuple[str, dict, str | None]:
         jid = str(job.get("id") or "")
         try:
-            # Prefer existing ATS URL / same company+title sibling before board+search.
+            # Prefer existing ATS URL / same company+title sibling before unwrap/board.
             result = try_existing_or_sibling_apply_url(job, all_jobs)
             if result is None:
-                result = resolve_one(
-                    dict(job),
-                    write=False,
-                    linkedin_session=False,
-                )
-            if write:
-                persist_job_resolution(jid, result)
+                resolve_kwargs: dict = {
+                    "write": False,
+                    "linkedin_session": False,
+                }
+                if reliable_only:
+                    resolve_kwargs["search_fn"] = no_public_search
+                result = resolve_one(dict(job), **resolve_kwargs)
+            return jid, result, None
         except Exception as e:
-            result = {
+            return jid, {
                 "confidence": "low",
                 "url": None,
                 "reason": "failed",
                 "message": str(e)[:300],
                 "score": 0.0,
-            }
-            summary["errors"].append({"id": jid, "error": str(e)[:200]})
-            if write:
-                try:
-                    persist_job_resolution(jid, result)
-                except Exception:
-                    pass
+            }, str(e)[:200]
+
+    resolved: list[tuple[str, dict, str | None]] = []
+    if search_workers_n <= 1 or len(search_jobs) <= 1:
+        for job in search_jobs:
+            resolved.append(_resolve_search_job(job))
+    else:
+        with ThreadPoolExecutor(max_workers=search_workers_n) as pool:
+            futs = [pool.submit(_resolve_search_job, job) for job in search_jobs]
+            for fut in as_completed(futs):
+                resolved.append(fut.result())
+
+    # Preserve selection order for deterministic persist / progress.
+    by_jid = {jid: (result, err) for jid, result, err in resolved}
+    for job in search_jobs:
+        if abort_cb and abort_cb():
+            summary["aborted"] = True
+            break
+        jid = str(job.get("id") or "")
+        result, err = by_jid.get(jid, ({
+            "confidence": "low",
+            "url": None,
+            "reason": "failed",
+            "score": 0.0,
+        }, "missing"))
+        if err:
+            summary["errors"].append({"id": jid, "error": err})
+        if write:
+            try:
+                persist_job_resolution(jid, result)
+            except Exception as e:
+                summary["errors"].append({"id": jid, "error": str(e)[:200]})
         _bump(result, jid)
     return summary
 

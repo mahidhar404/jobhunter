@@ -28,11 +28,15 @@ from india_scrape_common import (
     dedup_by_url,
     fetch_json,
     is_within_days,
+    fetch_json_many,
     log,
-    polite_sleep,
     write_listings,
 )
-from known_job_urls import filter_out_known_listings, load_skip_urls_file  # noqa: E402
+from known_job_urls import (  # noqa: E402
+    filter_out_known_listings,
+    listing_is_known,
+    load_skip_urls_file,
+)
 
 # Reuse shared keyword list — dedup_listings applies the same filter
 # downstream, but filtering here keeps volume sane on a broad remote feed.
@@ -80,8 +84,9 @@ def _parse_date(raw: str | None) -> str | None:
     return m.group(1) if m else None
 
 
-def normalize_jobs(rows: list) -> list[dict]:
+def normalize_jobs(rows: list, *, skip_keys: set[str] | None = None) -> list[dict]:
     out: list[dict] = []
+    known = skip_keys or set()
     for job in rows:
         if not isinstance(job, dict) or not job.get("id"):
             continue
@@ -96,7 +101,7 @@ def normalize_jobs(rows: list) -> list[dict]:
             continue
         company = job.get("company") or ""
         description = clean_html_content(job.get("description") or "")
-        out.append({
+        row = {
             "title": title,
             "company": company,
             "site": SITE,
@@ -107,20 +112,19 @@ def normalize_jobs(rows: list) -> list[dict]:
             "job_type": "fulltime",
             "location": job.get("location"),
             "search_term": f"ww:{SITE}",
-        })
+        }
+        if known and listing_is_known(row, known):
+            continue
+        out.append(row)
     return out
 
 
-def scrape() -> list[dict]:
+def scrape(*, skip_keys: set[str] | None = None) -> list[dict]:
     raw: list = []
-    urls = query_urls()
-    for i, url in enumerate(urls):
-        data = fetch_json(url)
+    for _url, data in fetch_json_many(query_urls()):
         if isinstance(data, list):
             raw.extend(data)
-        if i < len(urls) - 1:
-            polite_sleep(REQUEST_DELAY_S)
-    jobs = dedup_by_url(normalize_jobs(raw))
+    jobs = dedup_by_url(normalize_jobs(raw, skip_keys=skip_keys))
     log(f"  got {len(jobs)} relevant results from {SITE}/api")
     return jobs
 
@@ -148,7 +152,7 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape()
+    listings = scrape(skip_keys=skip_keys)
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

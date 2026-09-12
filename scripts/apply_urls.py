@@ -15,6 +15,12 @@ from urllib.parse import urlparse, urlunparse
 
 # Host substrings — matched against netloc (lowercased, www. stripped).
 AGGREGATOR_HOST_HINTS = (
+    # NOTE: India job boards (naukri / internshala / hirist / cutshort /
+    # freshersworld / foundit / shine) are deliberately NOT listed here. They are
+    # first-class boards in this fork's catalog, so their listing URL *is* the
+    # apply route. Listing them made every India board-native job read as an
+    # unresolved aggregator URL and get pruned + URL-tombstoned, which then made
+    # re-discovery skip it permanently.
     "linkedin.com",
     "indeed.com",
     "glassdoor.com",
@@ -45,16 +51,24 @@ AGGREGATOR_HOST_HINTS = (
     "opentalent.in",
     "opentalent.com",
     "himalayas.app",
-    "shine.com",
-    "naukri.com",
-    "internshala.com",
-    "hirist.tech",
-    "cutshort.io",
-    "freshersworld.com",
-    "foundit.in",
     "jobright.ai",
     "tealhq.com",
     "jobleads.com",
+)
+
+# Intermediate job-board mirrors: look like careers pages but are not final
+# apply destinations. Resolve must unwrap Apply href / HTTP redirects to a real
+# ATS (Workday / Greenhouse / Ashby / Lever / company careers) before treating
+# them as apply_url. Also counted as aggregators for preference / resolved checks.
+INTERMEDIATE_BOARD_HOST_HINTS = (
+    "pulsjob.com",
+    "nodeflair.com",
+    "gamesjobsdirect.com",
+    "agenticcareers.com",
+    "agenticcareers.io",
+    # Sterling-style apply portals / mirrors that front Workday (not final ATS).
+    "sterlingapply.com",
+    "apply.sterling",
 )
 
 # Known ATS / hosted apply platforms (prefer these over bare company career pages).
@@ -102,6 +116,15 @@ RANK_EMPTY = 99
 
 _HTTP_URL_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
 
+# Personio boards have no per-job URL; scrape_ats mints distinct job URLs by
+# appending a "#<positionId>" fragment to the shared careers-page URL. The
+# fragment is the ONLY thing separating sibling roles, so identity/dedup
+# normalization must keep it for these hosts (stripped everywhere else).
+PERSONIO_FRAGMENT_HOST_SUFFIXES = (
+    ".jobs.personio.de",
+    ".jobs.personio.com",
+)
+
 
 def _clean_url(url) -> str:
     if url is None:
@@ -145,7 +168,10 @@ def normalize_url(url) -> str:
         norm_query = "&".join(parts)
     scheme = (p.scheme or "https").lower()
     netloc = host
-    return urlunparse((scheme, netloc, path, "", norm_query, ""))
+    # Personio sibling roles differ only by their "#<positionId>" fragment;
+    # keep it so dedup treats same-company postings as distinct jobs.
+    fragment = p.fragment or "" if host.endswith(PERSONIO_FRAGMENT_HOST_SUFFIXES) else ""
+    return urlunparse((scheme, netloc, path, "", norm_query, fragment))
 
 
 def _host(url: str) -> str:
@@ -161,11 +187,22 @@ def _host(url: str) -> str:
     return host
 
 
+def is_intermediate_board_url(url) -> bool:
+    """True for job-mirror hosts that must be unwrapped to a real ATS."""
+    host = _host(url)
+    if not host:
+        return False
+    return any(h in host for h in INTERMEDIATE_BOARD_HOST_HINTS)
+
+
 def is_aggregator_url(url) -> bool:
     host = _host(url)
     if not host:
         return False
-    return any(h in host for h in AGGREGATOR_HOST_HINTS)
+    if any(h in host for h in AGGREGATOR_HOST_HINTS):
+        return True
+    # Intermediate mirrors are never final apply_url (unwrap first).
+    return is_intermediate_board_url(url)
 
 
 def is_known_ats_url(url) -> bool:

@@ -30,7 +30,9 @@ killall Finder   # only if the Desktop still shows the old icon
 
 **Why not daily Google Chrome (important).** The UI window must never be hosted by `/Applications/Google Chrome.app`. Launching that bundle with a custom `--user-data-dir` registers it as *the* running instance of `com.google.Chrome`, so a later Dock/Spotlight “Google Chrome” only **activates that process** — you get the empty, signed-out dashboard profile instead of your daily one. Chrome for Testing has its own bundle id (`com.google.chrome.for.testing`), so Google Chrome stays free for the default profile. `resolve_ui_browser()` in `launch_dashboard.sh` picks, in order: `$JOB_HUNTER_UI_BROWSER` → newest Chrome for Testing in the Playwright cache (`~/Library/Caches/ms-playwright/chromium-*/chrome-mac-{arm64,x64}/`) → `/Applications/Chromium.app`. **If none exist it fails loud** (CHR2-007) — no Google Chrome.app fallback. Reinstall with `python3 -m playwright install chromium`.
 
-**Triple CfT / one Dock icon (CHR3-005 — mitigated).** Three Chrome-for-Testing processes can be live at once and share **one** Dock “Google Chrome for Testing” icon (`com.google.chrome.for.testing`). Dock click cycles the wrong window unless focus is PID-scoped — **cannot** split Dock icons without a separate bundle ID.
+**Single Dock icon (OmniDex only).** The UI CfT main process is transformed to a UIElement after launch (`scripts/hide_dock_icon.py` via `hide_dashboard_ui_dock_icon` in `launch_dashboard.sh`) so the dashboard window stays visible but **Chrome for Testing does not get its own Dock tile**. Desktop **OmniDex** remains the one launcher icon. Headed fill / PartyRock CfT are not hidden — CfT may reappear in the Dock while those roles are active (CHR3-005).
+
+**Triple CfT / fill Dock (CHR3-005 — mitigated).** Three Chrome-for-Testing processes can be live at once. Dashboard UI is Dock-hidden; fill and PartyRock may still share a CfT tile when running. Focus is PID-scoped — **cannot** split fill vs PartyRock Dock icons without separate bundle IDs.
 
 | Role | How to spot (argv / title) | Focus command |
 |------|----------------------------|---------------|
@@ -49,17 +51,25 @@ Never `tell application "Google Chrome for Testing" to activate` (raises the wro
 --user-data-dir=<repo>/dashboard_ui_profile \
 --no-first-run --no-default-browser-check \
 --disable-infobars \                # kills the yellow "Chrome for Testing … is only for automated testing" banner
---hide-crash-restore-bubble --disable-session-crashed-bubble \  # teardown SIGKILLs the window
+--disable-crash-reporter --disable-breakpad --disable-features=Crashpad \
+--hide-crash-restore-bubble --disable-session-crashed-bubble \
+# ↑ quiet quit: SIGTERM/rare SIGKILL must not pop macOS "quit unexpectedly"
 --app=http://127.0.0.1:8787/
 ```
 
 Measured on CfT 149: `--disable-infobars` reclaims the full 56px banner; **`--test-type` alone does not suppress this particular infobar**, so it is deliberately not used. Flag changes only take effect on a fresh launch — fully quit the dashboard and reopen the Desktop app.
 
+Same quiet-quit flags + `BREAKPAD_DUMP_LOCATION` apply to PartyRock CfT (`scripts/chrome_for_testing.py`), fill Playwright launches (`browser_launch.chromium_launch_hygiene_kwargs`), and LinkedIn resolve. Cancel / Mark applied / Delete stop fill Chrome with SIGTERM **before** hard-killing the agent process group (`_graceful_stop_fill_session`) so a broken debugging pipe does not trigger ReportCrash.
+
 `dashboard_ui_profile/` is a new directory on purpose: the old `dashboard_chrome_profile/` was written by Chrome stable 151, and Chromium refuses to open a profile from a newer build. The legacy path stays in the teardown patterns so any old window still gets closed.
 
 **Quit dialogs:** clean quit (shell exit 0) and Dock Cmd+Q (shell killed by signal) are silent. Only real non-zero launcher failures show an alert — the applet must not pop “exited with status 0”. Launcher is single-instance (`logs/dashboard_launcher.lockdir`); double-click / `--restart` while already running exits 0 without tearing down Chrome — it **focuses** the existing UI via System Events (PID). Dock click while the applet is running hits AppleScript `on reopen` → `launch_dashboard.sh --focus-ui`. Never use `tell application "Google Chrome for Testing" to activate` for focus (Launch Services blank windows); see `ats_notes/DASHBOARD_DOCK_ICON.md`.
 
-**Quit / header X / last window close → stack stops:** `/api/shutdown` kills tracked discovery/fill/agent process groups, then JH-associated browsers (Chrome-for-Testing form-fill, `partyrock_chrome_profile`, OpenClaw PartyRock CDP at `~/.openclaw/browser/openclaw/user-data` / `:18800`). Server exits; launcher also kills those plus the dashboard UI window (`dashboard_ui_profile` / legacy `dashboard_chrome_profile` / `--app=:8787`), then the Dock applet exits. Daily Chrome is never touched. **Idle heartbeat stall does not quit** — heartbeats only track connected tabs; explicit Quit / window close / Cmd+Q / `/api/shutdown` still stop the stack.
+**Quit / Cmd+Q / header X / last window close:** Desktop OmniDex defaults to `JOB_HUNTER_UI_LIFECYCLE=1` — `/api/shutdown` stops the server and the launcher tears down JH browsers (Cmd+Q sets `force=true` in `app.js`; launcher also POSTs shutdown if CfT `--app=` exits first). Always-on phone/Tailscale uses `run_dashboard_supervised.sh` / LaunchAgent (`JOB_HUNTER_UI_LIFECYCLE=0`), not closing the Desktop window.
+
+**Auth readiness:** with password auth ON, unauthenticated `GET /` is `login.html` (no `ops-shell`). The launcher treats login **or** ops-shell as “server up” so it does not kill a healthy `:8787` and hang with a Dock icon and no window.
+
+**AppleScript detach:** HxH/`do shell script` (and some IDE shells) SIGTERM the launcher process group when the script exits. `nohup` is not enough (only ignores SIGHUP). `launch_dashboard.sh` therefore spawns `server.py` with `subprocess.Popen(..., start_new_session=True)` so the server survives that parent exit; with lifecycle=1 the launcher **stays alive** and waits on Quit/Cmd+Q/close before tearing down.
 
 **Refresh (↻) → `/api/restart`:** server relaunch; **keeps the dashboard UI window**, the OpenClaw PartyRock CDP browser (never counted/killed as fill CfT — CHR3-003), and (CHR2-003 / CHR3-001/002) any live fill CfT CAPTCHA/Ready hold **plus** the fill/agent process groups waiting on that hold. `serve_forever` finally honors `preserve_fill_cft`. Legacy `partyrock_chrome_profile` leftovers are still cleared. UI reloads in place (does not `window.close()` / does not spawn a second app window).
 
@@ -67,9 +77,11 @@ Measured on CfT 149: `--disable-infobars` reclaims the full 56px banner; **`--te
 
 **PID files** (all under `logs/`, gitignored): `dashboard_server.pid`, `dashboard_launcher.pid`, `dashboard_chrome.pid`. KeepAlive LaunchAgent (`com.jobhunter.dashboard-server`) stays unloaded / `KeepAlive=false`.
 
-**Latest-code guarantee (click icon → this tree).** The applet baked-in ROOT is `/Users/job/.openclaw/workspace/job-hunter` (`osadecompile ~/Desktop/'Job Hunter Dashboard.app'/Contents/Resources/Scripts/main.scpt`), `launch_dashboard.sh` resolves ROOT script-relative, and `server.py` uses `ROOT=__file__.parent.parent` — so a click always runs *this* workspace. Fills spawn a **fresh subprocess** `ROOT/.venv` or `skyvern_runtime/venv` python running `ROOT/scripts/fastfill/fast_fill.py` with `cwd=ROOT`, so **uncommitted `scripts/fastfill/` edits are picked up on the very next fill** (no rebuild/restart needed). Only `dashboard/server.py` + `dashboard/static/` changes need a server restart — the long-lived server does not hot-reload, and clicking the icon while it's already running only **focuses** the UI (`on reopen` → `--focus-ui`). To load new server/static code use the header **Refresh (↻)** (`/api/restart`) or fully Quit then reopen the icon. Launched via Finder the applet inherits your login PATH (Homebrew `python3` 3.14); the server is stdlib-only so the restricted-PATH `/usr/bin/python3` (3.9) also works — either way fills use the absolute venv paths.
+**Latest-code guarantee (click icon → this tree).** The applet baked-in ROOT is `/Users/job/Projects/job-hunter` (`osadecompile ~/Desktop/'Job Hunter Dashboard.app'/Contents/Resources/Scripts/main.scpt`), `launch_dashboard.sh` resolves ROOT script-relative, and `server.py` uses `ROOT=__file__.parent.parent` — so a click always runs *this* workspace. Fills spawn a **fresh subprocess** `ROOT/.venv` or `skyvern_runtime/venv` python running `ROOT/scripts/fastfill/fast_fill.py` with `cwd=ROOT`, so **uncommitted `scripts/fastfill/` edits are picked up on the very next fill** (no rebuild/restart needed). Only `dashboard/server.py` + `dashboard/static/` changes need a server restart — the long-lived server does not hot-reload, and clicking the icon while it's already running only **focuses** the UI (`on reopen` → `--focus-ui`). To load new server/static code use the header **Refresh (↻)** (`/api/restart`) or fully Quit then reopen the icon. Launched via Finder the applet inherits your login PATH (Homebrew `python3` 3.14); the server is stdlib-only so the restricted-PATH `/usr/bin/python3` (3.9) also works — either way fills use the absolute venv paths.
 
 **Stale-lock recovery.** If a launcher is killed uncleanly (e.g. reaped mid-launch) it can leave `logs/dashboard_launcher.lockdir`; the next click then thinks another instance is live and just focuses/exits without starting. Fix: `rm -rf logs/dashboard_launcher.lockdir` then click again. Also note Cursor/VS Code may auto-forward `:8787` on IPv6 `[::1]` — harmless (the server binds IPv4 `127.0.0.1:8787` and the UI opens the IPv4 URL).
+
+**Cancel → Open (2026-08-24).** Dossier **Cancel** on In Progress / Stuck / CAPTCHA (`POST /api/jobs/{id}/cancel`) kills fill/agent, bumps `fill_gen`, and sets status `discovered` (Open queue; resume kept). Ready-for-review Cancel keeps the job in Ready.
 
 **Process inventory (quit kills these):**
 
@@ -80,6 +92,7 @@ Measured on CfT 149: `--disable-infobars` reclaims the full 56px banner; **`--te
 | LinkedIn apply-URL resolve | Chrome for Testing + `--user-data-dir=<repo>/linkedin_resolve_profile` + CDP `:18801` (`./open_linkedin_resolve.sh` / Resolve attaches via CDP — PartyRock mechanism, separate profile; never Easy Apply submit) |
 | Legacy PartyRock profile | `--user-data-dir=…/partyrock_chrome_profile` (torn down on quit if still open; opener no longer launches it) |
 | Form-fill headed browser | `Google Chrome for Testing` main (Playwright / fast_fill), excluding dashboard UI **and** OpenClaw PartyRock |
+| Apply / application link clicks | **Brave Browser** via `POST /api/open-url` → `open -a "Brave Browser" <url>` (macOS). Not CfT, not the dashboard UI window. Override app name: `JOB_HUNTER_APPLY_BROWSER`. CAPTCHA dialog “Open Application” uses the same helper. |
 | Discovery / fill / agent children | `_running_procs` process groups (`start_new_session=True`) |
 
 Colors: the UI is dark-only (`color-scheme: dark` + explicit backgrounds). If an old Chrome app window still looks washed out, fully quit that window (and Chrome app windows for 127.0.0.1), reopen via the Desktop icon, or hard-reload (`Cmd+Shift+R`).
@@ -331,6 +344,11 @@ resolution fails. Helpers: `scripts/apply_urls.py`. Listing merge:
 `scripts/dedup_jobs.py` (winner keeps best ATS `apply_url` + folded `alternate_urls`;
 loser → `deleted` / `deleted_reason=duplicate`, not a Skipped holding pen).
 
+**Open in Brave (macOS):** dossier apply host, source-chip apply URLs, Applied-table
+“Apply”, and CAPTCHA “Open Application” all call `POST /api/open-url` →
+`open -a "Brave Browser" <url>` (assumes `/Applications/Brave Browser.app`). Hard-refresh
+the dashboard UI after server/static changes (`Cmd+Shift+R` or header ↻).
+
 **Resolve ATS / LinkedIn session profile:** same *mechanism* as PartyRock
 (CfT + long-lived user-data-dir + CDP attach), **separate** profile so cookies
 never mix. Profile: `linkedin_resolve_profile/` (gitignored; override
@@ -369,8 +387,9 @@ sign in. Cold ensure without a URL uses `--no-startup-window`. Batch resolve use
 `LINKEDIN_HTTP_CONCURRENCY=36` default, clamp 1–40; no Chrome tabs on HTTP path —
 never 10-wide CDP). CDP fallback ≤2 only on authwall/miss (`--http-only` skips it).
 Unresolved terminals (`failed` / `no_external` / `easy_apply` with apply_url still
-LinkedIn/aggregator) auto-prune Open jobs to Deleted (`deleted_reason=unresolved_apply_url`)
-and stamp the **Unresolved URL** chip — on resolve write, startup sweep, and scheduled prune.
+LinkedIn/aggregator) get the **Unresolved URL** chip; move them to Deleted only via
+the dashboard **Prune** button when ``unresolved_apply_url`` is checked (not on
+resolve write, startup, or background sweep).
 **Gate:** prune only after public company+title search was attempted (or Easy Apply /
 CAPTCHA / profile lock, which skip search). LinkedIn `http_error` / `browser_error` /
 `no_external` always fall through to search before stamp/prune.
@@ -382,26 +401,264 @@ restores siblings (same company+title already on ATS) and existing good apply_ur
 without search. Prefer `--limit 5..10` smokes — never unbounded `--limit 0` drains
 while debugging. **Reliable-only:** `--reresolve-deleted --reliable-only --write`
 (sibling + board; ignores search checkpoint; no CSE/HTML).
-**Auto recovery:** dashboard apply-resolve backlog + startup run a **reliable-only**
-pass first, then checkpointed `reresolve_unresolved_deleted` (LinkedIn included) so
-pruned Unresolved URL rows keep getting retries without a manual CLI. Manual:
+**Auto recovery (2026-08-24, updated):** post-Discover completion still runs
+automatically when a scrape finishes (merge → dedup_jobs → missing-JD backfill →
+apply resolve → tag sweep → rule-based prune). **Startup recovery** and
+**periodic maintenance** are **off by default** — use the Discover popover
+**Cleanup** button to run the same idempotent pipeline on demand. Power users:
+`JOBHUNTER_DISCOVERY_AUTO_MAINTENANCE=1` re-enables startup auto-resume +
+completion and the periodic loop (`JOBHUNTER_DISCOVERY_MAINTENANCE_INTERVAL_SEC`,
+default 1800; set `0` to disable interval while keeping startup). Checkpoint
+clears only when scrape **and** all completion phases finish. Headless (dashboard
+closed): `.venv/bin/python3 scripts/discovery_complete.py --quiet` — optional cron:
+`*/30 * * * * cd /path/to/job-hunter && .venv/bin/python3 scripts/discovery_complete.py --quiet`.
+Headless with scrape resume:
+`.venv/bin/python3 scripts/discovery_complete.py` (`--resume-scrape` or
+`--from-phase dedup_jobs`). Manual **Prune** still runs full HTTP closed-posting;
+auto prune is rule-based only. Apply-resolve backlog + startup deleted reresolve
+remain off; Discover completion does **not** auto-resolve apply URLs (manual
+**Resolve ATS/URL** / Discover → **Resolve**, or
+`JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1`). Manual CLI still available:
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --write --limit 10 --workers 2`.
 `python3 scripts/resolve_apply_urls.py --reresolve-deleted --reliable-only --write --limit 75 --workers 6`.
+Dashboard **Discover popover → Resolve links** runs reliable-only resolve on open
+jobs (`POST /api/discover/resolve-links`); disabled while Discover scrape or
+Cleanup is running. **Discover popover → Cleanup** runs the full completion
+pipeline on demand (`POST /api/discover/cleanup`); skips when already clean.
+
+### Batch SERP reresolve (manual only)
+
+Re-resolve **deleted / unresolved_apply_url** jobs via rotating public SERP
+(sequential, one job at a time). Default path: Brave HTML → Bing → DDG only
+(no Google browser HTML). **Not wired into Discover** — run manually when you want.
+
+- State: `logs/batch_reresolve_serp_state.json`
+- Per-batch reports: `logs/batch_reresolve_serp_batch{N}.json`
+- **Never** solves CAPTCHA; **never** uses LinkedIn session/CDP
+
+```bash
+# Dry run (no jobs.json writes) — HTML backends only
+.venv/bin/python3 scripts/batch_reresolve_serp.py --batch-size 10
+
+# Persist restores — allow Google CSE / Brave API / JSearch when keys exist
+.venv/bin/python3 scripts/batch_reresolve_serp.py --write --allow-cse --batch-size 20
+
+# Reset session state and start fresh
+.venv/bin/python3 scripts/batch_reresolve_serp.py --write --reset-state --batch-size 20
+```
+
 Separate path: known ATS + company careers apply/listing URLs that 404/410 or
-show closed-page HTML prune with concrete reasons (`dead/404`, `closed/lever`,
+show closed-page HTML — concrete ``deleted_reason`` (`dead/404`, `closed/lever`,
 `closed/greenhouse`, `closed/ashby`, `closed/smartrecruiters`, …) via
-`scripts/link_liveness.py` (scheduled prune + startup bounded batch, oldest Open
-first; soft failures / LinkedIn authwalls never prune). Manual:
-`python3 scripts/link_liveness.py --write --limit 40 --concurrency 6`.
+``scripts/link_liveness.py``. **Manual only:** dashboard **Prune** button (checkbox
+**Closed / dead apply URL**) or CLI
+`python3 scripts/link_liveness.py --write --recheck --limit 40 --concurrency 6`.
+No scheduled prune / startup dead-link sweep by default (interval **Off**); soft
+403/429/timeout never prune.
+
+### Coverage doctrine (HOT / COLD)
+
+**Not literal every US job.** Target = approach “no *relevant* USA AI/ML/DS/DE
+full-time direct-apply role left behind” (PLAYBOOK scope). 100% of all USA
+postings is impossible (Workday/iCIMS CAPTCHA, private boards, unpublished
+reqs). For **Greenhouse / Lever / Ashby public boards**, public slug
+directories are the primary web-scout path — not optional curation.
+
+**P0 coverage lever — public ATS slug directories** (ingest + probe, then
+board-fetch). Free defaults:
+
+| Source | What | Script |
+|--------|------|--------|
+| **Slugscout (desktop P0)** | Pre-verified live boards (`ats_slugs_AI_ML_DS_USA.csv`, `ats_slugs_all_live_boards.csv`) | `--sources slugscout_ai` / `slugscout_live` |
+| **LastRound DataHub** | ~9,935 GH/Lever/Ashby (`ats_vendor`, `board_slug`, …) CC BY 4.0 | `scripts/import_public_ats_slugs.py --sources lastround` |
+| **open-jobs contributed-slugs** | Community `ats,slug` lines (CC0) | `--sources openjobs_contributed` |
+| **open-jobs slugs.json** | ~64k multi-ATS map (opt-in; probe required) CC0 | `--sources openjobs_slugs_json` |
+| **kalil ats-scrapers CSVs** | MIT `ats-companies/*.csv` (many ATS) | `--sources kalil` |
+| **Feashliaa company JSON** | MIT Common-Crawl-derived slug arrays | `--sources feashliaa` |
+
+Scout cache + exact overlap: `data/ats_slug_imports/` (`INVENTORY.md`,
+`OVERLAP_SUMMARY.json`; slugscout CSVs under `slugscout/`). Prefer
+`--cache-dir data/ats_slug_imports` for offline dry-runs. Paid Fantastic.jobs
+/ RapidAPI is **out of scope** (`--allow-paid` only after Yogesh approves spend).
+Always `--probe` before trusting new rows (slugscout pre-verified → probe skipped);
+429 → retry queue, never `tried_and_failed`. Ghost 404s are dropped, not
+blacklisted from directories.
+
+**Coverage metric:** boards **fetched** + **Open jobs** — not registry size alone.
+
+**Speed implication:** importing ~10k slugs must **not** make daily Discover
+fetch every board. Split:
+
+| Track | Cadence | ATS fetch set |
+|-------|---------|----------------|
+| **HOT** | Daily Discover | `logs/ats_hot_allowlist.json` (~1552 baseline; **never re-snapshot** after expand) ∪ URL seeds ∪ catch-up; `--no-guess`; stamp-first merge |
+| **COLD** | Nightly / continuous | Full `ats_companies.json` board fetch + relevance filter; drain probe queue; resolve backlog |
+
+Shared state: SQLite WAL (`data/jobs.db`); rebuild skip-urls after HOT merges;
+atomic registry writes; never use `JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE` for
+“speed.” Integration: import expands registry → HOT stays delta-fast → COLD
+realizes directory coverage → speed-ceiling work (parallel completion,
+PRE∥ATS, write chunking) applies to both tracks without blocking import.
+
+### Speed ceiling (Discover + Cleanup)
+
+Full plan: `docs/superpowers/plans/2026-08-25-discover-cleanup-speed-ceiling.md`.
+
+**Do not hang the box:** ThreadingHTTPServer + GIL (keep `/api/jobs` stamp+ETag
+only), short SQLite write windows, JobSpy `PER_CALL_TIMEOUT_S=90`, Built In
+**sequential** detail (`FETCH_DELAY_S≥1.2`, never parallel), Personio probe
+delay + HOT `--no-guess`, ATS JSON workers ≤16–20 (HTML/Personio lower), write
+Playwright semaphore ≤2, one cleanup flight idle-gated vs Discover.
+
+**HOT daily env (safe ceiling):**
+
+```bash
+# HOT daily (via launcher — defaults below when unset)
+./dashboard/launch_dashboard.sh
+
+export JOBHUNTER_ATS_FETCH_MODE=hot
+export JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1
+export SCRAPE_ATS_FETCH_WORKERS=16
+export WRITE_DISCOVERED_WORKERS=16
+export WRITE_DISCOVERED_STAMP_FIRST=1
+# never for speed: JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1
+```
+
+`launch_dashboard.sh` sets the above when unset (`FETCH_MODE=hot`, PRE∥ATS,
+workers=16, stamp-first=1, `JOBS_STORE=sqlite`). Override per shell for COLD
+(`JOBHUNTER_ATS_FETCH_MODE=full`). Dashboard Discover passes `--no-guess` when
+HOT (or when `JOBHUNTER_ATS_NO_GUESS=1`). Snapshot allowlist **once** before
+expanding registry (Discover auto-snapshots if HOT and file missing; never
+re-snapshot after expand):
+
+```bash
+.venv/bin/python3 scripts/import_public_ats_slugs.py --snapshot-only
+```
+
+**Slugscout dry-run** (P0 corpus, no registry write):
+
+```bash
+.venv/bin/python3 scripts/import_public_ats_slugs.py --dry-run \
+  --sources slugscout_ai --cache-dir data/ats_slug_imports
+```
+
+**Refresh tier1** after copying updated slugscout CSVs (5226 AI boards → ~3973 supported tier1 slugs as of 2026-08-25; gaps: Workday sampling, Workable IP block, JS platforms, UKG not in scrape_ats yet):
+
+```bash
+.venv/bin/python3 scripts/import_public_ats_slugs.py --refresh-tier1 \
+  --cache-dir data/ats_slug_imports
+```
+
+**COLD tier1 shard** (`logs/ats_cold_tier1.json` ~3973 slugs; `ats_cold_shard_fetch.py`):
+
+```bash
+JOBHUNTER_ATS_FETCH_MODE=full JOBHUNTER_ATS_COLD_TIER1_ONLY=1 JOBHUNTER_ATS_COLD_SHARD=0/5 \
+  .venv/bin/python3 scripts/ats_cold_shard_fetch.py --shard 0/5 --tier1-only
+```
+
+**Community adaptations — validation & tuning** (phases A/B/C; spec:
+`docs/superpowers/specs/2026-08-26-community-adaptations-design.md`):
+
+```bash
+# Capture baseline once before registry/HOT changes
+./scripts/validate_adaptations.sh --capture-baseline
+
+# Fast unit + integration checks (~30s, no network)
+./scripts/validate_adaptations.sh --phase all --skip-soak
+
+# After a phase soak run — fail on Open/staffing regression
+./scripts/validate_adaptations.sh --phase A --compare-baseline
+
+# Tier-1 → HOT promotion (append-only; default cap 500)
+.venv/bin/python3 scripts/promote_tier1_to_hot.py --dry-run
+.venv/bin/python3 scripts/promote_tier1_to_hot.py --max-slugs 500
+
+# Probe yield + board miss reports (Phase C observability)
+.venv/bin/python3 scripts/report_probe_yield.py
+.venv/bin/python3 scripts/report_board_misses.py --json-out logs/board_miss_report.json
+
+# Parser/salary backfill on existing jobs (dry-run first)
+.venv/bin/python3 scripts/backfill_salary_location_stamps.py --dry-run --limit 500
+```
+
+Gate checklist: `docs/superpowers/specs/2026-08-26-adaptation-gates.md`.
+
+Master plan: `docs/superpowers/plans/2026-08-25-coverage-speed-master.md`.
+Cleanup: queue-when-busy partial (`cleanup_pending`); full idle gate pending;
+auto-maintenance stays off unless explicitly enabled.
 
 ### Discovery — Remote and India Scrapers
 
 Dashboard **Discover** continues from `logs/discovery_checkpoint.json` by default
 (completed sources skipped; **Fresh run** in the popover clears the checkpoint).
+**Reopen dashboard:** incomplete same-day checkpoint auto-resumes in the background
+(scrape or completion-only — status bar shows *Resuming…* / *Completing…*; if the
+prior run stopped mid-write, *Resuming after interrupted write…* with
+`last_interruption` in `/api/status`). During completion-only recovery, Discover
+popover sources show **merged** / **done** (not pending). `write_discovered_jobs`
+ingest uses phase **Writing jobs…** (`write`); tag/prune are separate completion
+steps. `started_at` in status falls back to checkpoint `run_id` when missing.
+Checkpoint v2 tracks completion phases (`merge`, `dedup_jobs`, `backfill_jd`,
+`resolve`, `tag`, `prune`); cleared only when all are done.
 Last outcome (`success`/`failed`/`interrupted`/`partial`) lives in
 `dashboard/discovery_last_run.json` and shows in the Discover popover.
 Scrapers get `logs/discovery_skip_urls.json` so known jobs.json/blocked URLs
-(and posting_keys) are not re-fetched; scout/feeds drop known rows after the bulk list.
+(and posting_keys) are not re-fetched; Built In / ATS detail platforms skip
+per-URL detail GETs, scout/feeds drop known rows after the bulk list.
+`run_scout_scrape_then_dedup` runs `scripts/scrape_ats.py`
+after scout. **Listing relevance** (`scripts/listing_relevance.py`): a row
+passes dedup when a data/AI/ML keyword hits the **title OR the first ~500
+chars of the description** (conservative; avoids generic "Software Engineer"
+FPs). Offline replay + recall: `scripts/eval_discovery_filters.py`
+(`--compare-title-only`, `--scout-cap N`, `--listings-glob`). **Scout cap:**
+default `--results-per-term` is **60** (was 40); override with env
+`JOBHUNTER_SCOUT_RESULTS_PER_TERM` (dashboard passes it to scout). Tradeoff:
+higher cap → more LinkedIn/Indeed rows per term (better recall on long-tail
+titles, more scrape time + dedup noise); lower cap → faster runs but
+`scout_not_fetched` drops on eval. Two extra US search terms:
+`staff machine learning engineer`, `applied machine learning`. Dedup skip
+counts surface live in discovery status `progress.by_reason`.
+**Merge (phase-batch, default):** after PRE_ATS scrapes finish
+(and again after ATS), each source listing is `dedup_listings`'d in parallel,
+then **one** `write_discovered_jobs` call ingests all qualified files (single
+`jobs.json` / SQLite lock). **Streaming (default):** each source dedup+writes
+as soon as its scrape finishes and enqueues per-job completion workers
+(`JOBHUNTER_DISCOVERY_STREAMING=0` restores phase-batch). Mid-scrape per-source
+merge without completion workers is opt-in via
+`JOBHUNTER_DISCOVERY_INCREMENTAL_MERGE=1` (jobs show up sooner in the UI; more
+lock contention). **Source scrape parallelism:** within PRE_ATS (and within
+ATS) every enabled source runs in a `ThreadPoolExecutor` sized to the batch
+(`workers=len(batch)` — not artificially capped). ATS waits for PRE_ATS by
+default so `scrape_ats` can seed board slugs from today's aggregator listing
+URLs (same-run sibling roles). Opt-in overlap:
+`JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE=1` starts ATS alongside PRE_ATS,
+then runs a seed catch-up that extracts new slugs from today's PRE listings
+and fetches only those boards. **`write_discovered_jobs` workers:** default
+**12** (`WRITE_DISCOVERED_WORKERS`, max 16). Post-scrape **completion
+pipeline** (also on startup when scrape already finished): `dedup_jobs` →
+**`backfill_jd`** → tag sweep (yoe/wm/clearance/salary from JD) →
+rule-based prune (no HTTP closed-posting). **Apply-URL resolve is manual
+only** — per-job **Resolve ATS/URL** or Discover → **Resolve**
+(`POST /api/discover/resolve-links`). Opt in to auto-resolve during Discover
+with `JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1` (then **`backfill_jd` ‖ `resolve`**
+parallel by default; force serial with `JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1`).
+**JD backfill is on by default** during Discover/Cleanup + background drip;
+opt out with `JOBHUNTER_DISCOVERY_BACKFILL_JD=0` (per-job **Fetch JD** still
+works). **Block / challenge pages** (`scripts/block_page.py`): suspicious
+activity, access denied, Cloudflare interstitials, empty shells are classified
+as `blocked` / `challenge` — never stored as a complete JD, stamped
+`jd_fetch_blocked` / `jd_fetch_challenge` with a clear message, one short
+retry then give up (never CAPTCHA solve, no proxies). Manual **Resolve ATS**
+surfaces the same “try later or open in browser” message and will not
+overwrite a good apply URL with a wall URL. LinkedIn batch resolve in the resolver stays off unless
+`JOBHUNTER_DISCOVERY_RESOLVE_LINKEDIN=1`.
+**Streaming env:** `JOBHUNTER_DISCOVERY_STREAMING=1` (default) per-source flush
++ completion worker pool; `JOBHUNTER_DISCOVERY_COMPLETION_WORKERS=4` (max 16).
+Orphan `listings/*.json` files are merged on startup if found.
+**Per-platform timeout is 1800s** (300s was killing Greenhouse/
+Ashby mid-fetch). Known slugs are fetched first; `--max-guesses` (default 80)
+runs afterward with `--guess-budget-s` (default 180) so guessing cannot steal
+the whole budget. **Still excluded:** Workday/iCIMS (never scrape / never CAPTCHA).
 
 **Adaptive recency** (`scripts/adaptive_recency.py`): last successful Discover
 N days ago → lookback **N+1**, floor **7**, cap **10**. Discover popover lets
@@ -421,7 +678,24 @@ keyword feeds, Jobspresso), and multi-board scrapers in `scrape_ww_boards.py`.
 param** — they dump the current public feed; we do not drop older items
 client-side. All still title-filter via `RELEVANT_KEYWORDS`.
 
-### Discovery — India region
+**Expresskaam** (`scrape_expresskaam.py`, PRE_ATS with scout/builtin/feeds):
+public JSON API at `api.expresskaam.com`. Default filters: **USA**
+(`--country United States`), **Technology** (`--job-category`), **last 7 days**
+(`--days`, adaptive/pinnable like Built In). Paginates ~100/page with 1s delay;
+urllib only. Relevance via `listing_relevance.py`. Listing path:
+`listings/<date>-expresskaam.json`. Apply URL is the external ATS link.
+
+| Platform | Endpoint pattern |
+|----------|------------------|
+| Greenhouse / Lever / Ashby / Recruitee / Personio | existing |
+| SmartRecruiters | `api.smartrecruiters.com/v1/companies/{slug}/postings` |
+| Workable | `apply.workable.com/api/v1/widget/accounts/{slug}` (+ v2 detail for JD) |
+| Rippling | `ats.rippling.com/api/v1/board/{slug}/jobs` |
+| Breezy HR | `{slug}.breezy.hr/json` |
+| BambooHR | `{slug}.bamboohr.com/careers/list` (+ `/detail` for JD) |
+| Teamtailor | `{hostname}.teamtailor.com/jobs.json` |
+| JazzHR | `{slug}.applytojob.com/apply` (SSR board + ld+json detail) |
+| Pinpoint | `{slug}.pinpointhq.com/postings.json` |
 
 India is supported via the Discover popover
 (`discover_worldwide`/`discover_india` in `logs/discovery_settings.json`;
@@ -430,17 +704,47 @@ lives in `scripts/discovery_filters.py` (mirrored in `app.js` — keep in sync).
 When India is on: `scout.py` adds an India pass (`location=India`,
 `country_indeed=india`, same `--out` file), and the India-only sources
 run — `scripts/scrape_internshala.py`, `scripts/scrape_hirist.py`,
-`scripts/scrape_cutshort.py`, `scripts/scrape_shine.py`, `scripts/scrape_freshersworld.py`,
-`scripts/scrape_naukri.py`, `scripts/scrape_adzuna.py` (shared helpers in
-`scripts/india_scrape_common.py`). Adzuna needs `ADZUNA_APP_ID`/`ADZUNA_APP_KEY`
+`scripts/scrape_cutshort.py`, `scripts/scrape_adzuna.py` (shared helpers in
+`scripts/india_scrape_common.py`). **Hirist / Cutshort are soft-disabled
+(2026-08):** Hirist's public search JSON returns 404 (auth API only) and
+Cutshort's jobs API returns 401 without a key — Discover marks them `failed`
+with a broken reason in `source_health` instead of silent 0 forever; scrapers
+accept `--force` to re-probe. Adzuna needs `ADZUNA_APP_ID`/`ADZUNA_APP_KEY`
 (env wins) or the same values as `adzuna_app_id`/`adzuna_app_key` in git-ignored
 repo-root `web_keys.json`; with no keys it skips loud (UI shows skipped / missing
 keys, no crash — do not invent credentials). Ops
 **Region** filter = `All`/`Worldwide`/`India`; jobs carry a `region` stamp; INR/LPA
 parsed display-only (never prunes).
 
-### Job Description Extraction
-`scripts/extract_job_posting.py` (manual-add / missing-JD backfill) uses HTTP fetching with JSON-LD / HTML extraction, falling back to **headless Playwright** (`scripts/pw_fetch_html.py`) when HTTP HTML is missing or too thin. Never used for Workday/iCIMS/LinkedIn; never solves CAPTCHA.
+### Discovery — Indeed tombstones
+Indeed job identity is the ``jk=`` query param (path is always `/viewjob`).
+`scripts/blocked_urls.py` keeps ``jk`` in path-only block keys so deleting one
+Indeed listing cannot tombstone every Indeed URL. Legacy bare
+`https://indeed.com/viewjob` poison keys are purged via
+`purge_poison_indeed_viewjob_keys()`.
+
+### Discovery — Built In + JD extract + ATS HTML
+`scripts/scrape_builtin.py` uses adaptive HTTP pacing (delay grows on 429, cools on success). HTML fetch order: optional **Scrapling** chrome-TLS (`scripts/scrapling_fetch.py`) → urllib → on 429 / challenge wall / thin SPA shell, Scrapling Dynamic then Stealthy → headless Playwright (`scripts/pw_fetch_html.py`). `scripts/extract_job_posting.py` and `scripts/scrape_ats.py` HTML GETs use the same Scrapling cascade when installed. Board scrape never uses Scrapling for Workday/iCIMS; LinkedIn **apply-URL resolve** (`linkedin_resolve_apply.http_fetch_linkedin_job`) optionally tries Scrapling chrome-TLS with `li_at` cookies first, then soft-falls back to `requests` (disable with `JOBHUNTER_SCRAPLING_LINKEDIN=0`). Never solves CAPTCHA (`JOBHUNTER_SCRAPLING_SOLVE_CF` defaults OFF).
+
+Challenge detection ignores cosmetic `.grecaptcha-badge` / recaptcha script noise so Ashby/Workable boards are not false-positived.
+
+Optional install (fail soft if missing)::
+
+```bash
+.venv/bin/python3 -m pip install "scrapling[fetchers]"
+.venv/bin/scrapling install          # browsers for Stealthy/Dynamic
+.venv/bin/playwright install chromium  # if Dynamic complains after a playwright bump
+```
+
+Disable Scrapling with `JOBHUNTER_SCRAPLING=0`.
+
+Side-by-side fetch bench (same ~8 boards)::
+
+```bash
+unset PLAYWRIGHT_BROWSERS_PATH   # or point at ~/Library/Caches/ms-playwright
+.venv/bin/python3 scripts/bench_scrapling_fetch.py
+# writes scripts/scrapling_bench_results.json
+```
 
 ## Manager bridge (Claude Manager ↔ Cursor Executor)
 
@@ -459,7 +763,7 @@ File-based task queue for fastfill improvement — no APIs.
 | Heartbeat | `scripts/manager_bridge/heartbeat.py` |
 
 ```bash
-cd /Users/job/.openclaw/workspace/job-hunter
+# from repo root
 PY=skyvern_runtime/venv/bin/python
 $PY scripts/manager_bridge/list_inbox.py
 $PY scripts/manager_bridge/heartbeat.py --check-gates --check-chrome
@@ -473,13 +777,74 @@ Yogesh: paste `CLAUDE_MANAGER_PROMPT.md` into Claude Code as Manager; tell Curso
 must not hop to `:8788` while the UI window stays on `:8787`. Opt-in hop only
 via `JOBHUNTER_ALLOW_PORT_HOP=1` or an explicit `JOBHUNTER_DASHBOARD_PORT`.
 
+### Tailscale phone access (Phase 1)
+
+Reach the Mac dashboard from an Android phone on the same Tailscale account
+without exposing port 8787 to the public internet.
+
+**Password (required for any non-loopback bind):**
+
+```bash
+# Option A — env (session / launchd / shell before starting dashboard)
+export JOBHUNTER_DASHBOARD_PASSWORD='pick-a-strong-password'
+
+# Option B — local file (gitignored; never commit)
+umask 077
+printf '%s\n' 'pick-a-strong-password' > logs/dashboard_password
+```
+
+When a password is set:
+- **Localhost** (`http://127.0.0.1:8787` / `http://localhost:8787` from a
+  loopback client): no login — full **owner** access.
+- **Tailscale / LAN / phone**: login required. Owner password → full access;
+  guest password (`logs/dashboard_guest_password` or
+  `JOBHUNTER_DASHBOARD_GUEST_PASSWORD`) → **view-only** (Open jobs, filters,
+  JD, apply links). Mutating APIs return 403 for guests.
+
+```bash
+# Guest password (gitignored; chmod 600)
+umask 077
+printf '%s\n' 'pick-a-guest-password' > logs/dashboard_guest_password
+chmod 600 logs/dashboard_guest_password
+```
+
+Machine clients: `Authorization: Bearer <owner-or-guest-password>` (no idle
+cookie). Session cookie carries role `owner` | `guest`, `SameSite=Lax`,
+`Path=/`, `Secure` only on HTTPS. **Idle timeout:** 30 minutes without an
+authenticated page/API hit → next request gets login again (sliding window;
+polls/clicks refresh). Localhost bypass is unchanged (no login, no idle).
+
+**Bind options (pick one):**
+
+1. **Preferred:** keep `JOBHUNTER_DASHBOARD_HOST=127.0.0.1` and use
+   [Tailscale Serve](https://tailscale.com/kb/1242/tailscale-serve) to publish
+   `:8787` onto the tailnet (HTTPS + MagicDNS if configured).
+2. **Direct:** set password first, then bind the Tailscale IP or all interfaces:
+   `JOBHUNTER_DASHBOARD_HOST=100.x.y.z` or `0.0.0.0`. The server **refuses**
+   open bind without a password.
+
+Origin allowlist includes Tailscale CGNAT `100.64.0.0/10` so POSTs from
+`http://100.x.y.z:8787` on the phone are not CSRF-blocked.
+
+**Mac + Android checklist:**
+
+1. Install Tailscale on Mac and Android; sign in with the **same** account.
+2. Both devices show **Connected**.
+3. On Mac: `tailscale ip -4` (or Tailscale menu → IP) → note `100.x.y.z`.
+4. Set dashboard password (above); restart dashboard.
+5. If not using Serve: `export JOBHUNTER_DASHBOARD_HOST=0.0.0.0` (or the
+   Tailscale IP) and restart — only after password is set.
+6. On phone browser: open `http://100.x.y.z:8787/` → sign in with the password.
+
 ```bash
 curl -sS http://127.0.0.1:8787/api/build | python3 -m json.tool
 # expect build_id + port 8787
 curl -sS -D- -o /dev/null http://127.0.0.1:8787/ | head -20
 # expect X-JH-Build and Cache-Control on HTML
+# With password set, unauthenticated /api/jobs is 401; after login cookie or:
+# curl -sS -H "Authorization: Bearer $JOBHUNTER_DASHBOARD_PASSWORD" http://127.0.0.1:8787/api/jobs
 time curl -sS -o /dev/null -w '%{http_code} %{time_total}\n' http://127.0.0.1:8787/api/jobs
-# expect 200 and well under ~1s after warm cache
+# expect 200 and well under ~1s after warm cache (or 401 if auth on and no cookie)
 # API search takes bare tokens (UI fielded search uses `jd: python` and strips
 # prefixes client-side before calling this endpoint).
 curl -sS 'http://127.0.0.1:8787/api/jobs/search?q=python' | head -c 200
@@ -491,11 +856,43 @@ curl -sS http://127.0.0.1:8787/api/discover | python3 -c \
 Heavy JD grep is `/api/jobs/search` only (bare tokens). Incomplete-JD / tag
 backfill runs in background threads after boot — never blocks first paint.
 
+**Export PDF:** Ops sidebar **Export PDF** (filters toolbar) POSTs current queue +
+list filters to `POST /api/jobs/export/pdf` (origin-checked). Page 1 is a
+landscape summary table (company, title, location, mode, posted, source, pay,
+YOE, clickable apply link, status) — no JDs. Page 2+ is one portrait detail
+page per job (full fields + description, truncated at 6k chars).
+
 **Hard-refresh UI:** Cmd+Shift+R on the OmniDex window after server restart;
 `index.html` injects `?v=<build_id>` on `/app.js` and `/job_sort.js`.
 Posted age / Today filter read only `date_posted` or `date_posted_fallback`
-(never `created_at`); undated rows show `—`. After pulling posted-date UI
-fixes, hard-refresh so `job_sort.js` reloads.
+(never `created_at`); undated rows show `—`. Approximate fallbacks (including
+`date_posted_source=discovered_at` from discovery-day backfill) render as
+`~Nd` in the sidebar / Age column; exact source `date_posted` has no tilde.
+After pulling posted-date UI fixes, hard-refresh so `job_sort.js` reloads.
+
+**Posted-date honesty:** a one-shot `backfill_missing_posted_dates.py` filled
+~3924 rows from `discovered_at`/`created_at` → `date_posted_fallback` (not a
+live site scrape). To upgrade Built In / Lever from the real page or API:
+
+```bash
+.venv/bin/python scripts/recover_posted_dates_from_sources.py --dry-run --limit 20
+.venv/bin/python scripts/recover_posted_dates_from_sources.py --sources lever
+.venv/bin/python scripts/recover_posted_dates_from_sources.py --sources builtin --limit 200
+```
+
+**Dashboard regression gate (UI + server):** after any OmniDex bug fix, add or
+adjust `dashboard/test_*.js` / `dashboard/test_*.py`, then run:
+
+```bash
+./dashboard/regression_gates.sh
+# or: .venv/bin/python3 dashboard/regression_gates.py
+```
+
+Default lane: all `dashboard/test_*.js` + curated fast Python (lifecycle,
+discovery abort/particles/phase map, dashboard bugs, prune, applied address,
+job delete, resume-only, triage). Exits non-zero on failure. See
+`dashboard/INVARIANTS.md`. Opt-in slow/network tests are listed in
+`dashboard/regression_gates.py` (`OPT_IN_PY`).
 
 **Focused tests:**
 
@@ -510,6 +907,89 @@ node dashboard/test_job_sort.js
 node dashboard/test_posted_date_filter.js
 node dashboard/test_list_search.js
 ```
+
+## Jobs SQLite store (`data/jobs.db`)
+
+Source of truth for job records when enabled — WAL SQLite instead of rewriting
+monolithic `jobs.json` on every merge/status update. `jobs.json` stays as an
+export/backup (never delete it until exports are verified).
+
+| Path | Role |
+|------|------|
+| `data/jobs.db` | Primary store (WAL: `data/jobs.db-wal`, `data/jobs.db-shm`) |
+| `jobs.json` | Legacy / backup export |
+| `scripts/jobs_db.py` | init / import / export / status + library API |
+| `scripts/jobs_lock.py` | Dual-mode RMW: SQLite transactions or JSON flock |
+
+**Enable (auto after import):**
+
+```bash
+# One-time import (stamp count should match jobs.json)
+.venv/bin/python3 scripts/jobs_db.py import
+.venv/bin/python3 scripts/jobs_db.py status
+
+# Force modes (default JOBS_STORE=auto)
+export JOBS_STORE=sqlite   # always use DB
+export JOBS_STORE=json     # force legacy JSON
+export JOBS_STORE=auto     # use DB only if populated (default)
+
+# Optional: rewrite jobs.json after every DB write (usually leave off)
+export JOBS_JSON_EXPORT=1
+
+# On-demand backup export
+.venv/bin/python3 scripts/jobs_db.py export
+# or: .venv/bin/python3 scripts/jobs_db.py export --out /tmp/jobs-backup.json
+```
+
+Wired callers: `write_discovered_jobs` ingest (via `locked_jobs_for_write`),
+dashboard `read_jobs` / `/api/jobs` cache stamp, `update_job.py` / `get_job.py`.
+Discovery skip-URL sets (`known_job_urls.load_jobs_url_keys`) and
+`dedup_listings` existing-URL checks also read via `locked_jobs_for_read()`
+when the DB is active — no export required for accurate skip sets.
+Tests: `.venv/bin/python3 scripts/test_jobs_db.py`.
+
+**Locking (2026-08-24):** SQLite RMW reads the full snapshot without
+`BEGIN IMMEDIATE`, mutates in memory, then applies a short diff transaction
+(`apply_rmw_diff`) so GET `/api/jobs`, delete, and skip are not blocked for
+the whole ingest window. In-process writers still serialize via `write_serial()`.
+`/api/jobs` list responses include top-level `revision`; the UI poll skips a
+full 7k-job merge/render when `revision` and `fill_hold_active` are unchanged
+(304 ETag still preferred).
+
+**Expected speedup:** single-field / posted-date backfills update one row (ms)
+instead of parse+rewrite of a ~12MB JSON under flock; discovery phase-2 merges
+upsert only changed/new ids in one transaction instead of serializing the full
+file. Concurrent readers use WAL and no longer block on a full-file rewrite.
+
+### Discovery soft-fail vs clean empty
+
+Scout/Indeed (and finalize logic in `dashboard/server.py`): **0 listings** plus
+timeout/error signals (`ReadTimeout`, `soft-fail:` log line, non-zero exit)
+marks the source **`failed`** (not `completed`) so Discover resume re-runs it.
+**Partial listings** with the same soft-fail signals also mark **`failed`**
+(incomplete scrape — resume re-runs instead of treating the source as done).
+Clean empty (e.g. RemoteOK all-known, no soft-fail) stays **`completed`**.
+
+### Discovery merge / LinkedIn resolve / startup completion (2026-08-24)
+
+- **Startup recovery:** dashboard `main()` starts `discovery-startup-recovery` thread.
+  Leftover scrape → auto-resume Discover; scrape done → completion pipeline only;
+  unmerged `listings/` JSON → merge then complete. Idempotent — safe across reopens.
+- **Merge incomplete ≠ success:** if nonempty listing files never ingested
+  (`write_discovered_jobs` failed or qualified never written), Discover finishes
+  **failed/partial**, keeps `logs/discovery_checkpoint.json`, and does **not**
+  clear the resume banner. Click Discover again to retry merge.
+- **LinkedIn `not_logged_in` / authwall:** under reliable-only resolve these are
+  terminal skips (persist login message) — they do **not** set
+  `search_attempted` or prune/tombstone the Open job. Open the LinkedIn resolve
+  browser (`./open_linkedin_resolve.sh`) and re-run resolve.
+- **Skip-URLs:** rebuilt after the pre-ATS phase merge so ATS scrapers see newly
+  ingested scout/feed URLs in the same Discover run.
+- **Prune tombstones at ingest:** written as `status=deleted` rows; `added` counts
+  new tombstones; `skipped_filtered` tracks the prune reason (UI/log).
+- **Region stamp:** `region_for_job()` uses location first, then conservative
+  JD-only geo cues (`India only`, `must be located in the United States`, etc.).
+  Open auto-hide uses the stamped `region` when present (matches Ops filter).
 
 ## Related
 

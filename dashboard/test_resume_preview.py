@@ -63,9 +63,20 @@ def test_resume_preview_source_keeps_iframe_across_rerender():
     assert "${Date.now()}" not in paint
 
     assert "Open in new tab" in panel
+    assert "Edit LaTeX</button>" in panel
+    assert "viewResumeFromLatex" in src
+    assert "mountResumePreviewMobileCanvas" in src
+    assert "Download" in panel
+    assert "resumeDownloadUrl" in panel or "?download=1" in panel
     assert "collapseResumePanel()" in panel
     assert 'onclick="collapseResumePanel()"' in panel
     assert "previewJobResume(jobId)" in src
+
+    assert "function resumeDownloadUrl(" in src
+    assert "?download=1" in _fn_body(src, "resumeDownloadUrl")
+    popover = _fn_body(src, "renderResumePopover")
+    assert "resumeDownloadUrl(" in popover
+    assert "Download" in popover
 
     frame_css = _css_rules(html, ".resume-preview-frame")
     mount_css = _css_rules(html, ".resume-preview-mount")

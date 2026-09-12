@@ -59,10 +59,106 @@ CDP_URL = "http://127.0.0.1:18800"
 POLL_INTERVAL_S = 4
 STABLE_POLLS_REQUIRED = 3
 EARLY_CHECK_DELAY_S = 15
+DESKTOP_VIEWPORT = {"width": 1280, "height": 900}
 
 
 def log(msg: str) -> None:
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def ensure_desktop_viewport(page) -> None:
+    """PartyRock collapses the JD widget on narrow/mobile viewports."""
+    try:
+        vp = page.viewport_size
+        width = int((vp or {}).get("width") or 0)
+        if width < 900:
+            page.set_viewport_size(DESKTOP_VIEWPORT)
+            page.wait_for_timeout(400)
+    except Exception:
+        pass
+
+
+def dismiss_partyrock_overlays(page) -> None:
+    """Clear AWS cookie/error banners and Whiskers/Catbot so Play App is reachable.
+
+    Observed live: Play App uses ``aria-label`` with empty visible text; a
+    hidden ``Dismiss`` error-modal button is NOT the cookie control; Whiskers
+    ("Hello. I'm Whiskers.") covers the app and makes Pause never appear.
+    """
+    try:
+        page.evaluate(
+            """() => {
+              const clicked = [];
+              for (const b of document.querySelectorAll('button')) {
+                const id = b.getAttribute('data-id') || '';
+                const aria = (b.getAttribute('aria-label') || '').trim();
+                const text = (b.innerText || '').trim();
+                if (
+                  id === 'awsccc-cb-btn-accept'
+                  || aria === 'Accept all cookies'
+                  || text === 'Accept all'
+                ) {
+                  try { b.click(); clicked.push('cookie-accept'); } catch (e) {}
+                }
+                if (
+                  id === 'awsccc-em-btn-dismiss'
+                  || aria === 'Dismiss error message modal'
+                ) {
+                  try { b.click(); clicked.push('error-dismiss'); } catch (e) {}
+                }
+                if (/^Close (chat|Catbot|Whiskers)/i.test(aria)) {
+                  try { b.click(); clicked.push(aria); } catch (e) {}
+                }
+              }
+              return clicked;
+            }"""
+        )
+    except Exception:
+        pass
+    try:
+        if page.locator("text=Hello. I'm Whiskers").count() > 0:
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(300)
+            close_chat = page.locator(
+                "button[aria-label='Close chat'], "
+                "button[aria-label='Close Catbot'], "
+                "button[aria-label='Close Whiskers']"
+            )
+            if close_chat.count() > 0:
+                close_chat.first.click(timeout=2000)
+            page.wait_for_timeout(300)
+    except Exception:
+        pass
+
+
+def play_app_control(page):
+    """Play App control — prefer accessible name (aria-label), not visible text."""
+    by_role = page.get_by_role("button", name="Play App")
+    if by_role.count() > 0:
+        return by_role.first
+    return page.locator("button[aria-label='Play App']").first
+
+
+def pause_app_started(page) -> bool:
+    """True when PartyRock has flipped Play → Pause (run in progress)."""
+    if page.get_by_role("button", name="Pause").count() > 0:
+        return True
+    return page.locator("button[aria-label='Pause']").count() > 0
+
+
+def find_jd_box(page):
+    """Locate the JD textarea; expand collapsed mobile widget cards if needed."""
+    box = page.get_by_placeholder(JD_PLACEHOLDER)
+    if box.count() > 0:
+        return box
+    try:
+        card = page.locator('[data-testid="widget-card"]').first
+        if card.count() > 0:
+            card.click(timeout=3000)
+            page.wait_for_timeout(500)
+    except Exception:
+        pass
+    return page.get_by_placeholder(JD_PLACEHOLDER)
 
 
 def strip_line_numbers(text: str) -> str:
@@ -277,23 +373,21 @@ def main() -> None:
                     # /json/new may already be navigating; wait for app UI.
                     page.wait_for_load_state("domcontentloaded", timeout=30000)
                 page.wait_for_timeout(2000)
+                ensure_desktop_viewport(page)
+                dismiss_partyrock_overlays(page)
 
-                try:
-                    page.locator("button:has-text('Dismiss')").first.click(timeout=3000)
-                except Exception:
-                    pass  # cookie banner not present or already dismissed
-
-                jd_box = page.get_by_placeholder(JD_PLACEHOLDER)
+                jd_box = find_jd_box(page)
                 if jd_box.count() == 0:
                     log("error: could not find the job description textbox on the page")
                     sys.exit(1)
                 jd_box.fill(partyrock_input)
 
-                play_button = page.locator("button:has-text('Play App')").first
+                dismiss_partyrock_overlays(page)
+                play_button = play_app_control(page)
                 if play_button.count() == 0:
                     log("error: could not find the 'Play App' button")
                     sys.exit(1)
-                play_button.click()
+                play_button.click(timeout=5000)
                 log(
                     "submitted role title + company + location + JD, waiting "
                     "for PartyRock to generate the resume..."
@@ -307,22 +401,48 @@ def main() -> None:
                 # observed live: this state is indistinguishable from a normal
                 # in-progress run by find_latex_code() alone, since both show
                 # zero LaTeX output early on, so it has to be checked separately.
-                page.wait_for_timeout(EARLY_CHECK_DELAY_S * 1000)
-                signin_wall = page.locator("text=Sign in to join the party").count() > 0
-                if signin_wall:
-                    log(
-                        "error: PartyRock showed a sign-in wall — OpenClaw CfT "
-                        "session expired/logged out. Re-auth with "
-                        "./open_partyrock.sh (Chrome-for-Testing + "
-                        "~/.openclaw/browser/openclaw/user-data :18800), then retry. "
-                        "Do not use a generic IDE/browser tool — cookies won't match."
+                # Retry once after clearing Whiskers/cookie overlays — Play App
+                # often has empty visible text (aria-label only) and overlays
+                # swallow the first click.
+                started = False
+                for attempt in range(2):
+                    page.wait_for_timeout(EARLY_CHECK_DELAY_S * 1000)
+                    signin_wall = (
+                        page.locator("text=Sign in to join the party").count() > 0
                     )
-                    page.screenshot(path=str(out_path.with_suffix(".signin_wall.png")))
-                    sys.exit(1)
-                started = page.locator("button:has-text('Pause')").count() > 0
+                    if signin_wall:
+                        log(
+                            "error: PartyRock showed a sign-in wall — OpenClaw CfT "
+                            "session expired/logged out. Re-auth with "
+                            "./open_partyrock.sh (Chrome-for-Testing + "
+                            "~/.openclaw/browser/openclaw/user-data :18800), then retry. "
+                            "Do not use a generic IDE/browser tool — cookies won't match."
+                        )
+                        page.screenshot(
+                            path=str(out_path.with_suffix(".signin_wall.png"))
+                        )
+                        sys.exit(1)
+                    if pause_app_started(page):
+                        started = True
+                        break
+                    if attempt == 0:
+                        log(
+                            "Play App did not start — dismissing overlays and "
+                            "retrying click once…"
+                        )
+                        dismiss_partyrock_overlays(page)
+                        ensure_desktop_viewport(page)
+                        play_button = play_app_control(page)
+                        if play_button.count() == 0:
+                            break
+                        play_button.click(timeout=5000)
                 if not started:
-                    log(f"error: clicked 'Play App' but it never started running (still shows 'Play App' after {EARLY_CHECK_DELAY_S}s) - "
-                        "not a normal wait, something rejected the run silently")
+                    log(
+                        f"error: clicked 'Play App' but it never started running "
+                        f"(no Pause control after {EARLY_CHECK_DELAY_S}s×2) - "
+                        "not a normal wait, something rejected the run silently "
+                        "(Whiskers overlay / cookie banner / UI change)"
+                    )
                     page.screenshot(path=str(out_path.with_suffix(".not_started.png")))
                     sys.exit(1)
 

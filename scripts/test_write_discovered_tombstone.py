@@ -145,20 +145,98 @@ class TombstoneOnWriteTests(unittest.TestCase):
         self.assertEqual(len(to_block), 1)
         self.assertEqual(to_block[0]["id"], data["jobs"][0]["id"])
 
-
-class StaffingAutoDeleteTests(unittest.TestCase):
-    def test_staffing_company_tombstones(self):
-        from discovery_filters import auto_delete_reason
-
-        self.assertEqual(
-            auto_delete_reason(
-                title="Data Scientist",
-                location="Remote, US",
-                company="Insight Global",
-                description="Contract data science role.",
+    def test_dead_ats_apply_url_not_pruned_at_ingest(self):
+        """Dead ATS links are manual-only — Prune button / link_liveness sweep."""
+        data = {"jobs": []}
+        to_block: list = []
+        listing = _listing(
+            company="Sonatype",
+            title="Data Scientist",
+            job_url=(
+                "https://jobs.lever.co/sonatype/"
+                "f88d2bf6-9fe9-4159-a13d-af21b2331c86"
             ),
-            "staffing",
+            apply_url=(
+                "https://jobs.lever.co/sonatype/"
+                "f88d2bf6-9fe9-4159-a13d-af21b2331c86/apply"
+            ),
         )
+        with mock.patch("link_liveness.maybe_prune_dead_posting") as liveness:
+            stats = wdj.ingest_qualified_listings(
+                [listing],
+                data,
+                skip_companies=set(),
+                blocked_urls=set(),
+                blocked_ids=set(),
+                to_block=to_block,
+            )
+        liveness.assert_not_called()
+        self.assertEqual(stats["added"], 1)
+        job = data["jobs"][0]
+        self.assertEqual(job["status"], "discovered")
+        self.assertNotIn("deleted_reason", job)
+        self.assertEqual(len(to_block), 0)
+
+
+class StaffingAgencyTagTests(unittest.TestCase):
+    def test_staffing_company_kept_with_tag(self):
+        data = {"jobs": []}
+        listing = _listing(company="Insight Global")
+        stats = wdj.ingest_qualified_listings(
+            [listing],
+            data,
+            skip_companies=set(),
+            blocked_urls=set(),
+            blocked_ids=set(),
+            to_block=[],
+        )
+        self.assertEqual(stats["added"], 1)
+        job = data["jobs"][0]
+        self.assertEqual(job["status"], "discovered")
+        self.assertNotIn("deleted_reason", job)
+        self.assertTrue(job.get("staffing_agency"))
+
+    def test_new_listing_stamps_jd_incomplete_when_truncated(self):
+        data = {"jobs": []}
+        listing = _listing(
+            description="Short company blurb without requirements sections."
+        )
+        with mock.patch.object(wdj, "extract_posting", return_value={}):
+            with mock.patch.dict(
+                __import__("os").environ, {"WRITE_DISCOVERED_STAMP_FIRST": "1"}
+            ):
+                stats = wdj.ingest_qualified_listings(
+                    [listing],
+                    data,
+                    skip_companies=set(),
+                    blocked_urls=set(),
+                    blocked_ids=set(),
+                    to_block=[],
+                )
+        self.assertEqual(stats["added"], 1)
+        job = data["jobs"][0]
+        self.assertTrue(job.get("jd_incomplete"))
+        self.assertTrue((job.get("job_description") or "").strip())
+
+
+class C2cTagTests(unittest.TestCase):
+    def test_c2c_job_type_kept_with_tag(self):
+        data = {"jobs": []}
+        listing = _listing()
+        listing["job_type"] = "c2c"
+        stats = wdj.ingest_qualified_listings(
+            [listing],
+            data,
+            skip_companies=set(),
+            blocked_urls=set(),
+            blocked_ids=set(),
+            to_block=[],
+        )
+        self.assertEqual(stats["added"], 1)
+        job = data["jobs"][0]
+        self.assertEqual(job["status"], "discovered")
+        self.assertNotIn("deleted_reason", job)
+        self.assertTrue(job.get("c2c"))
 
 
 if __name__ == "__main__":

@@ -41,11 +41,12 @@ fan out more than that.
   "..."`) is the single source of truth - it's already checked for you
   during discovery, but if you're ever unsure, check it yourself before
   proceeding.
-- **Skip contract/C2C/temp roles.** Only pursue full-time (`fulltime`) roles.
+- **Prefer full-time roles.** Temp/intern/part-time/etc. still prune.
+  Contract/C2C stays in Open with a **C2C** tag (filterable; not auto-deleted).
 - **Only pursue direct applications.** The apply link must resolve to the
   company's own site, or a Greenhouse / iCIMS / Workday instance for that
-  company. Skip listings that route through a staffing agency or a
-  third-party recruiter.
+  company. Staffing-agency employers stay in Open with a **Staffing agency**
+  tag (filterable; not auto-deleted) — they are not pruned.
 
 ## What's automatic vs still-manual
 
@@ -53,25 +54,19 @@ fan out more than that.
 - Discover: scrape → `dedup_listings` → `write_discovered` (tags + prune
   tombstones) → `dedup_jobs` → HTTP apply-URL resolve (this-run jobs)
 - Continuous missing-JD backfill (small batches): fetch JD → re-stamp
-  work_mode / YOE / salary / clearance / us_person → prune+tombstone if
-  newly disqualifying
-- Scheduled prune sweep (persisted reasons + interval), including
-  ``unresolved_apply_url`` (LinkedIn/aggregator apply URL after resolve
-  failed / no_external / easy_apply) with an **Unresolved URL** chip, and
-  ``closed_posting`` (HTTP liveness on known ATS + company careers apply
-  URLs — 404/410 / closed HTML; skips pure LinkedIn/aggregators) with
-  concrete deleted reasons like **dead/404**, **closed/lever**,
-  **closed/greenhouse**, **closed/ashby** (never prune on timeout/429/403)
-- Rate-limited apply-resolve backlog (older unresolved LinkedIn/aggregators;
-  HTTP-only, skips while Discover runs); persist path auto-prunes+tags
-  unresolved outcomes on Open jobs **only after** public company+title
-  search (except Easy Apply / CAPTCHA / profile lock)
-- Same backlog loop + dashboard startup also **re-search pruned**
-  ``unresolved_apply_url`` Deleted rows (LinkedIn included; checkpointed
-  ``logs/reresolve_unresolved_deleted_progress.json``) until exhausted.
-  Each cycle prefers **reliable** sibling + ATS board API restores first
-  (no CSE), then the checkpointed public-search pass (CSE skipped when
-  process-level quota is exhausted)
+  work_mode / YOE / salary / clearance / us_person (no auto-prune afterward)
+- **Manual prune only** (dashboard **Prune** button / ``POST /api/prune``):
+  persisted rule checkboxes (management track, non-US, stale listing,
+  ``unresolved_apply_url``, …) plus optional **Closed / dead apply URL**
+  (HTTP liveness on all known ATS + company careers — concrete
+  ``deleted_reason`` like **dead/404**, **closed/lever**,
+  **closed/greenhouse**, **closed/ashby**; soft 403/429/timeout never
+  prunes). Default automatic sweep interval is **Off** — dead links are
+  not removed in the background.
+- Rate-limited apply-resolve backlog is **disabled**; Discover resolves
+  inline (HTTP-only). Unresolved outcomes get the **Unresolved URL** chip and
+  stay in Open for manual **Resolve ATS** — not auto-pruned. Opt-in soft-delete
+  via the Prune button when ``unresolved_apply_url`` is checked.
 - Background stamp backfills from `jd_full` (YOE / work_mode / salary /
   clearance chips)
 - Posted dates on LinkedIn HTTP resolve via shared `posted_date` helper
@@ -115,12 +110,13 @@ fan out more than that.
      Jobspresso), Adzuna US (`scrape_adzuna.py --country us`; **0 without
      API keys**, never invent keys). Title filter stays on.
    - `scripts/dedup_listings.py` merges all listings files, drops
-     test/mock entries, staffing-agency postings, indirect apply links,
-     obviously irrelevant titles, clearance/intel, >6 YOE, US-citizen / green-
-     card-only (including USC/GC slang), not mere “unable to sponsor” /
-     “authorized to work” / E-Verify, and fuzzy-merges the same role seen via
-     two different boards (keeping the direct-ATS copy over the aggregator
-     copy) - into `listings/<date>-qualified.json`.
+     test/mock entries, indirect apply links, obviously irrelevant titles,
+     clearance/intel, >6 YOE, US-citizen / green-card-only (including USC/GC
+     slang), not mere “unable to sponsor” / “authorized to work” / E-Verify;
+     staffing-agency and C2C/contract listings are kept and tagged at write
+     (``staffing_agency`` / ``c2c``), not pruned; fuzzy-merges the same role
+     seen via two different boards (keeping the direct-ATS copy over the
+     aggregator copy) - into `listings/<date>-qualified.json`.
    Don't re-implement any of this filtering ad-hoc in a turn - if one of
    these scripts has a bug, fix the script itself so the fix persists.
 
@@ -469,7 +465,7 @@ Rules:
 You have unrestricted shell exec - no allowlist, nothing to approve. Prefer
 your two standard tools by full path for consistency:
 
-- Python (your venv): `/Users/job/.openclaw/workspace/job-hunter/.venv/bin/python3 <script> <args>`
+- Python (your venv): `/Users/job/Projects/job-hunter/.venv/bin/python3 <script> <args>`
 - LaTeX compiler: `/opt/homebrew/bin/tectonic <file>.tex`
 
 But any command you need is available - use your judgment. This is a trust

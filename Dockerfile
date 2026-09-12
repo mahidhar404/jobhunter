@@ -24,15 +24,25 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# Tectonic (LaTeX -> PDF for tailored resumes). The official installer script
-# auto-detects the CPU arch and drops a `tectonic` binary in the CWD; we move it
-# onto PATH. fontconfig is needed at runtime for font resolution. If this layer
-# fails in a restricted network, resume->PDF simply won't work — the rest of the
-# dashboard is unaffected (see docs/DOCKER.md for an offline/apt fallback).
+# Tectonic (LaTeX -> PDF for tailored resumes), pinned to the exact release
+# matching the host dev version (tectonic --version -> 0.16.9) so image builds
+# are reproducible instead of floating on whatever the installer script ships
+# that day. Release assets are per-target tarballs (no published checksums for
+# this release layout), so we select by TARGETPLATFORM arch over HTTPS and keep
+# the same auto-detect behavior the old curl|sh installer provided. fontconfig
+# is needed at runtime for font resolution. If this layer fails in a restricted
+# network, resume->PDF simply won't work — the rest of the dashboard is
+# unaffected (see docs/DOCKER.md for an offline/apt fallback).
+ARG TECTONIC_VERSION=0.16.9
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl fontconfig \
-    && curl --proto '=https' --tlsv1.2 -fsSL https://drop-sh.fullyjustified.net | sh \
-    && mv tectonic /usr/local/bin/tectonic \
+    && case "$TARGETPLATFORM" in \
+         linux/arm64) TECTONIC_TARGET=aarch64-unknown-linux-musl ;; \
+         *)           TECTONIC_TARGET=x86_64-unknown-linux-musl ;; \
+       esac \
+    && curl -fsSL \
+         "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%40${TECTONIC_VERSION}/tectonic-${TECTONIC_VERSION}-${TECTONIC_TARGET}.tar.gz" \
+         | tar -xz -C /usr/local/bin \
     && chmod +x /usr/local/bin/tectonic \
     && tectonic --version \
     && apt-get purge -y curl \

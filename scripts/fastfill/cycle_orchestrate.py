@@ -444,7 +444,11 @@ def run_live_attempt(
         refuse_headed_if_chrome_busy,
         run_fast_fill,
     )
+    from live_gate import require_live_allowed
     from vision_judge import HONEST_COMPLETE_SOURCES, judge_screenshot, write_vision_judge
+
+    # Same refusal semantics as eval_suite: clean nonzero exit, not exception spam.
+    require_live_allowed()
 
     captcha_timeout_s = resolve_captcha_timeout_s(captcha_timeout_s)
 

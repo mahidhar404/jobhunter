@@ -20,6 +20,7 @@ so the frontend and ``_cron_job_public`` keep working unchanged.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import urllib.request
@@ -116,8 +117,22 @@ class DiscoveryScheduler:
     def _post_discover(self) -> None:
         url = f"http://{self.host}:{self.port}/api/discover"
         try:
-            req = urllib.request.Request(url, data=b"{}", method="POST",
-                                         headers={"Content-Type": "application/json"})
+            headers = {"Content-Type": "application/json"}
+            # Mirror dashboard password auth for machine clients (Bearer).
+            pw = (os.environ.get("JOBHUNTER_DASHBOARD_PASSWORD") or "").strip()
+            if not pw:
+                pw_file = (os.environ.get("JOBHUNTER_DASHBOARD_PASSWORD_FILE") or "").strip()
+                path = Path(pw_file) if pw_file else ROOT / "logs" / "dashboard_password"
+                try:
+                    if path.is_file():
+                        pw = path.read_text(encoding="utf-8").strip()
+                except OSError:
+                    pw = ""
+            if pw:
+                headers["Authorization"] = f"Bearer {pw}"
+            req = urllib.request.Request(
+                url, data=b"{}", method="POST", headers=headers
+            )
             urllib.request.urlopen(req, timeout=15).read()
             print(f"scheduler: fired daily discovery POST {url}")
         except Exception as e:

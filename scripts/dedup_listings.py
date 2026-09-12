@@ -3,8 +3,9 @@
 
 Merges one or more listings files (from scout.py and/or scrape_ats.py),
 drops test/mock entries and obviously irrelevant titles. Prune matches
-(staffing, seniority, non-US, clearance, YOE, citizenship) stay in the
+(seniority, non-US, clearance, YOE, citizenship, …) stay in the
 qualified file so write_discovered_jobs can tombstone them into Deleted.
+Staffing-agency and C2C/contract listings are kept (tagged at write).
 key, gated full-JD fingerprint, or a same-ATS-org exact-title repost. The same
 role seen via two different boards (e.g. Indeed AND the company's own
 Greenhouse page) collapses only with one of those identity signals. When a duplicate is found, the
@@ -47,6 +48,7 @@ from discovery_filters import (  # noqa: E402
 from jd_fingerprint import item_jd_fingerprint  # noqa: E402
 from dedup_jobs import exact_url_overlap, is_fresher  # noqa: E402
 from posting_identity import ats_org_key, posting_key, same_ats_org  # noqa: E402
+from listing_relevance import is_relevant_listing  # noqa: E402
 from text_normalize import normalize_company, normalize_title  # noqa: E402
 
 
@@ -66,53 +68,128 @@ IRRELEVANT_TITLE_HINTS = [
 # Seniority + US-location + clearance/intel filters live in
 # discovery_filters.py (shared with the dashboard hide rules for
 # already-stored discovered jobs).
-# Kept in sync with scrape_ats.py's own copy (same duplication pattern as
-# normalize_company below) - scrape_ats.py only ever applied this to its
-# own ATS-sourced listings, so scout.py's Indeed/LinkedIn results (the
-# majority of volume) had zero title-relevance filtering at all, only
-# ever passing through IRRELEVANT_TITLE_HINTS' blocklist of specific bad
-# phrases. Observed live: generic "Software Engineer"/"Electrical
-# Engineer"/"Product Manager"/sales roles were sailing straight through
-# since none is an explicitly blocked phrase - a positive
-# require-a-relevant-keyword check is what was actually missing. Scope is
-# deliberately broad across the whole data/AI/ML circle - data analysis,
-# data cleaning, and data engineering are all in-scope alongside ML/AI,
-# not just the narrower "engineer"/"scientist" titles.
-RELEVANT_KEYWORDS = [
-    # Machine learning / AI - engineering & research
-    "machine learning", "ml engineer", "mle", "ml ops", "mlops",
-    "ml platform", "ml infrastructure", "ml research", "ai engineer",
-    "ai infrastructure", "artificial intelligence", "ai researcher",
-    "ai/ml", "applied scientist", "research scientist", "research engineer",
-    "deep learning", "reinforcement learning", "computer vision",
-    "nlp", "natural language processing", "llm", "generative ai", "genai",
-    "prompt engineer", "conversational ai", "foundation model",
-    "recommender system", "recommendation system", "ranking engineer",
-    "search relevance", "speech recognition", "speech scientist",
-    "ai safety", "responsible ai", "feature engineering",
-    "perception engineer", "model training", "model deployment",
-    "predictive analytics", "predictive model", "time series",
-    "anomaly detection", "data annotation", "data labeling",
-
-    # Data science / analysis
-    "data scientist", "data science", "data analyst", "data analysis",
-    "data analytics", "analytics engineer", "statistician",
-    "business intelligence",
-
-    # Data engineering / infrastructure
-    "data engineer", "data engineering", "data platform",
-    "data infrastructure", "data pipeline", "data architect",
-    "data warehouse", "data lake", "data modeling", "database engineer",
-    "etl", "elt", "dataops", "big data", "data cleaning", "data quality",
-    "data wrangling",
-]
+# Title/JD relevance lives in listing_relevance.py (also used by eval).
 # Fuzzy-merge winner selection uses apply_urls.listing_preference_rank /
 # merge_listing_pair (URL quality + site), not a local ATS_SOURCE_RANK table.
 
 
-def is_relevant(title) -> bool:
-    t = str(title or "").lower()
-    return any(kw in t for kw in RELEVANT_KEYWORDS)
+def load_existing_job_urls(*, jobs_path: Path | None = None) -> set[str]:
+    """Normalized URL set from the active jobs store (SQLite or JSON).
+
+    Prefer ``locked_jobs_for_read()`` when SQLite is SoT so discovery dedup
+    does not rely on a stale ``jobs.json`` export.
+    """
+    jobs: list = []
+    if jobs_path is not None:
+        if jobs_path.exists():
+            try:
+                jobs = json.loads(jobs_path.read_text()).get("jobs") or []
+            except (json.JSONDecodeError, OSError):
+                jobs = []
+    else:
+        try:
+            from jobs_lock import locked_jobs_for_read, use_jobs_db
+            if use_jobs_db():
+                with locked_jobs_for_read() as data:
+                    raw = data.get("jobs") if isinstance(data, dict) else None
+                    jobs = list(raw) if isinstance(raw, list) else []
+            elif JOBS_FILE.exists():
+                jobs = json.loads(JOBS_FILE.read_text()).get("jobs") or []
+        except Exception:
+            if JOBS_FILE.exists():
+                try:
+                    jobs = json.loads(JOBS_FILE.read_text()).get("jobs") or []
+                except (json.JSONDecodeError, OSError):
+                    jobs = []
+    existing: set[str] = set()
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        for f in ("job_url", "apply_url", "source_url"):
+            if job.get(f):
+                existing.add(normalize_url(job[f]) or job[f])
+        for u in job.get("alternate_urls") or []:
+            if u:
+                existing.add(normalize_url(u) or u)
+    return existing
+
+
+def is_relevant(title, description: str | None = "", *, title_only: bool = False) -> bool:
+    """Backward-compatible wrapper; prefer is_relevant_listing()."""
+    return is_relevant_listing(title, description, title_only=title_only)
+
+
+def evaluate_listing(
+    item: dict,
+    *,
+    existing_urls: set[str],
+    blocked_urls: set[str],
+    regions: tuple[str, ...],
+    title_only_relevance: bool = False,
+) -> tuple[str | None, dict | None]:
+    """Return (drop_reason, enriched_item).
+
+    ``drop_reason`` is None when the listing enters the qualified candidate set
+    (including prune-tagged rows write_discovered_jobs tombstones). Hard drops
+    return a reason string and ``None`` for the item.
+    """
+    if not isinstance(item, dict):
+        return ("invalid", None)
+    company = item.get("company")
+    title = item.get("title") or ""
+    description = item.get("description") or ""
+    location = item.get("location") or ""
+    enriched_fields = enrich_listing_urls(item)
+    enriched = dict(item)
+    enriched["apply_url"] = enriched_fields["apply_url"] or item.get("apply_url")
+    if enriched_fields.get("source_url"):
+        enriched["source_url"] = enriched_fields["source_url"]
+    if enriched_fields.get("alternate_urls"):
+        enriched["alternate_urls"] = enriched_fields["alternate_urls"]
+    if enriched_fields.get("job_url") and not enriched.get("job_url"):
+        enriched["job_url"] = enriched_fields["job_url"]
+    if enriched_fields["apply_url"] and enriched.get("job_url_direct") != enriched_fields["apply_url"]:
+        if enriched_fields["apply_url"] and not is_aggregator_url(enriched_fields["apply_url"]):
+            enriched["job_url_direct"] = enriched_fields["apply_url"]
+
+    url = enriched.get("job_url") or ""
+    direct_url = enriched.get("job_url_direct") or ""
+    apply_url = enriched.get("apply_url") or ""
+
+    if not company or str(company).lower() == "nan":
+        return ("no_company", None)
+    text_blob = f"{title} {description}".lower()
+    if any(h in text_blob for h in TEST_HINTS) or any(h in str(company).lower() for h in TEST_HINTS):
+        return ("test", None)
+    url_keys = {normalize_url(u) or u for u in (url, direct_url, apply_url) if u}
+    blocked_keys: set[str] = set()
+    for u in (url, direct_url, apply_url):
+        if u:
+            blocked_keys.update(block_keys_for_url(u))
+    if blocked_keys & blocked_urls:
+        return ("blocked_url", None)
+    if url_keys & existing_urls:
+        return ("existing_url", None)
+    if any(h in normalize_title(title) for h in IRRELEVANT_TITLE_HINTS):
+        return ("irrelevant_title", None)
+    prune_reason = auto_delete_reason(
+        title=title,
+        location=location,
+        company=company,
+        description=description,
+        url=apply_url or direct_url or url,
+        job_type=item.get("job_type"),
+        regions=regions,
+    )
+    if prune_reason:
+        return (f"prune:{prune_reason}", enriched)
+    if not is_relevant_listing(
+        title,
+        description,
+        title_only=title_only_relevance,
+    ):
+        return ("not_relevant", None)
+    return (None, enriched)
 
 
 def deduplicate_candidates(candidates: list[dict]) -> tuple[list[dict], int]:
@@ -212,15 +289,7 @@ def main() -> None:
         if p.exists():
             all_listings.extend(json.loads(p.read_text()))
 
-    existing_urls = set()
-    if JOBS_FILE.exists():
-        for job in json.loads(JOBS_FILE.read_text()).get("jobs", []):
-            for f in ("job_url", "apply_url", "source_url"):
-                if job.get(f):
-                    existing_urls.add(normalize_url(job[f]) or job[f])
-            for u in job.get("alternate_urls") or []:
-                if u:
-                    existing_urls.add(normalize_url(u) or u)
+    existing_urls = load_existing_job_urls()
     # User-deleted apply links must never re-enter the qualified set.
     blocked_urls = load_blocked_url_set()
 
@@ -229,78 +298,28 @@ def main() -> None:
     regions = enabled_regions_from_env()
     log(f"discovery regions: {', '.join(regions)}")
 
-    skipped = {"test": 0, "existing_url": 0, "blocked_url": 0, "staffing": 0,
+    skipped = {"test": 0, "existing_url": 0, "blocked_url": 0,
                "irrelevant_title": 0, "not_relevant": 0, "no_company": 0,
                "management_track": 0, "contract": 0, "non_us_location": 0,
                "clearance_or_intel": 0, "excessive_yoe": 0,
                "citizenship_or_greencard": 0}
     candidates = []
     for item in all_listings:
-        if not isinstance(item, dict):
-            continue  # this dir should only ever hold job-listing arrays, but be defensive
-        company = item.get("company")
-        title = item.get("title") or ""
-        description = item.get("description") or ""
-        location = item.get("location") or ""
-        # Enrich aggregator listings with job_url_direct / ATS links in description
-        # before URL-already-seen checks — never drop the listing if enrichment fails.
-        enriched_fields = enrich_listing_urls(item)
-        item = dict(item)
-        item["apply_url"] = enriched_fields["apply_url"] or item.get("apply_url")
-        if enriched_fields.get("source_url"):
-            item["source_url"] = enriched_fields["source_url"]
-        if enriched_fields.get("alternate_urls"):
-            item["alternate_urls"] = enriched_fields["alternate_urls"]
-        if enriched_fields.get("job_url") and not item.get("job_url"):
-            item["job_url"] = enriched_fields["job_url"]
-        # Prefer direct ATS as job_url_direct when we found one
-        if enriched_fields["apply_url"] and item.get("job_url_direct") != enriched_fields["apply_url"]:
-            if enriched_fields["apply_url"] and not is_aggregator_url(enriched_fields["apply_url"]):
-                item["job_url_direct"] = enriched_fields["apply_url"]
-
-        url = item.get("job_url") or ""
-        direct_url = item.get("job_url_direct") or ""
-        apply_url = item.get("apply_url") or ""
-
-        if not company or str(company).lower() == "nan":
-            skipped["no_company"] += 1
-            continue
-        text_blob = f"{title} {description}".lower()
-        if any(h in text_blob for h in TEST_HINTS) or any(h in str(company).lower() for h in TEST_HINTS):
-            skipped["test"] += 1
-            continue
-        url_keys = {normalize_url(u) or u for u in (url, direct_url, apply_url) if u}
-        blocked_keys = set()
-        for u in (url, direct_url, apply_url):
-            if u:
-                blocked_keys.update(block_keys_for_url(u))
-        if blocked_keys & blocked_urls:
-            skipped["blocked_url"] += 1
-            continue
-        if url_keys & existing_urls:
-            skipped["existing_url"] += 1
-            continue
-        if any(h in normalize_title(title) for h in IRRELEVANT_TITLE_HINTS):
-            skipped["irrelevant_title"] += 1
-            continue
-        prune_reason = auto_delete_reason(
-            title=title,
-            location=location,
-            company=company,
-            description=description,
-            url=apply_url or direct_url or url,
-            job_type=item.get("job_type"),
+        drop_reason, enriched = evaluate_listing(
+            item,
+            existing_urls=existing_urls,
+            blocked_urls=blocked_urls,
             regions=regions,
         )
-        if prune_reason:
-            skipped[prune_reason] = skipped.get(prune_reason, 0) + 1
-            candidates.append(item)
+        if drop_reason is None:
+            candidates.append(enriched)
             continue
-        if not is_relevant(title):
-            skipped["not_relevant"] += 1
+        if drop_reason.startswith("prune:"):
+            prune_key = drop_reason.split(":", 1)[1]
+            skipped[prune_key] = skipped.get(prune_key, 0) + 1
+            candidates.append(enriched)
             continue
-
-        candidates.append(item)
+        skipped[drop_reason] = skipped.get(drop_reason, 0) + 1
 
     qualified, merged_count = deduplicate_candidates(candidates)
 

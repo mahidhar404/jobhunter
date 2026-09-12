@@ -38,6 +38,7 @@ EXCLUDES=(
   "private/"
   # browser sessions
   "*_chrome_profile/" "*_ui_profile/" "skyvern_runtime/*_profile/"
+  "job_hunter_fill_profiles/" "linkedin_resolve_profile/"
   "skyvern_runtime/venv/" "skyvern_runtime/pgdata/" "skyvern_runtime/postgres_data/"
   "skyvern_runtime/videos/" "skyvern_runtime/downloads/" "skyvern_runtime/trusted_uploads/"
   "skyvern_runtime/har/" "skyvern_runtime/log/" "skyvern_runtime/temp/"
@@ -82,7 +83,7 @@ if [[ -f "$OUT/profile.json" ]] && ! grep -q '"Test Dummy"' "$OUT/profile.json";
   echo "  !! LEAK: export/profile.json is not the dummy fixture"; LEAK=1
 fi
 check_absent "secret backups"      "find . -name 'profile.json.bak*' -o -name 'jobs.json.bak*'"
-check_absent "browser profiles"    "find . -type d -name '*_chrome_profile' -o -type d -name '*_ui_profile'"
+check_absent "browser profiles"    "find . -type d \( -name '*_chrome_profile' -o -name '*_ui_profile' -o -name 'job_hunter_fill_profiles' -o -name 'linkedin_resolve_profile' \)"
 check_absent "private folder"      "find . -type d -name private"
 check_absent "app tracker"         "find . -name 'application_tracker.xlsx'"
 check_absent "env secrets"         "find . -name '.env' -not -name '.env.example' -o -name '.secrets.env'"

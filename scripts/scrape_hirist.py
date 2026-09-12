@@ -250,13 +250,23 @@ def scrape_job_sitemap(*, max_urls: int = 500) -> list[dict]:
     return out
 
 
-def scrape(*, max_pages: int) -> list[dict]:
+def scrape(*, max_pages: int, skip_keys: set[str] | None = None) -> list[dict]:
+    """Collect Hirist listings, dropping already-known URLs as they arrive.
+
+    Filtering here (not only in ``main``) keeps a re-run cheap: a URL already
+    in jobs.json never costs a detail fetch.
+    """
+    known = skip_keys or set()
     listings = scrape_keyword_api(max_pages=max(1, max_pages))
     # Supplement with sitemap job URLs (broad coverage, titles from slug).
     sitemap_rows = scrape_job_sitemap(max_urls=800)
     if sitemap_rows:
         log(f"  got {len(sitemap_rows)} results from {SITE}-sitemap")
         listings.extend(sitemap_rows)
+    if known:
+        listings, dropped = filter_out_known_listings(listings, known)
+        if dropped:
+            log(f"  skipped {dropped} already-known URL(s)")
     if not listings:
         log(
             f"disabled/skipped ({SITE}): keyword API + sitemap returned 0",
@@ -279,7 +289,7 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(max_pages=max(1, args.max_pages))
+    listings = scrape(max_pages=max(1, args.max_pages), skip_keys=skip_keys)
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

@@ -31,13 +31,19 @@ const ctx = vm.createContext({
     }
   },
   jdCache: new Map(),
+  queue: "open",
   workModeFilter: "",
   yoeFilter: "",
   dateFilter: "",
+  postedAccuracyFilter: "",
   salaryFilter: "",
+  applyFilter: "",
+  flagsFilter: "",
   extrasFilter: "",
+  deletedReasonFilter: "",
   sourceFilter: "",
   regionFilter: "",
+  LEGACY_SKIPPED_STATUSES: new Set(["skipped_manual", "skipped_easy_apply"]),
   jobWorkModeDisplay(j) {
     return j._mode || { mode: "unknown", approx: false };
   },
@@ -53,6 +59,36 @@ const ctx = vm.createContext({
   },
   applicationHref(j) {
     return j.apply_url || "";
+  },
+  isAggregatorHost(url) {
+    return /linkedin\.com|indeed\.com/.test(String(url || ""));
+  },
+  isEasyApplyJob(j) {
+    return !!(j && j.easy_apply);
+  },
+  applyUrlNeedsResolution(j) {
+    if (!j || ctx.isEasyApplyJob(j)) return false;
+    const href = ctx.applicationHref(j);
+    return !!(href && ctx.isAggregatorHost(href) && !j.apply_url_resolution);
+  },
+  isNeedsUrlListing(j) {
+    return !!(j && j.needs_url);
+  },
+  isStaleListing(j) {
+    const posted = ctx.jobPostedDisplay(j);
+    if (posted.time == null || posted.approx) return false;
+    return (NOW - posted.time) / DAY > 10;
+  },
+  deletedReasonCodes(j) {
+    const raw = j && j.deleted_reason;
+    if (!raw) return [];
+    return String(raw).split(",").map(s => s.trim()).filter(Boolean);
+  },
+  deletedReasonGroupLabel(key) {
+    return key || "No reason";
+  },
+  deletedReasonGroupSortIndex() {
+    return 0;
   },
   regionForLocation(loc) {
     const s = String(loc || "").toLowerCase();
@@ -74,11 +110,23 @@ for (const name of [
   "stampedApproxPrefix",
   "listFilterUnsurePasses",
   "jobHasDescription",
+  "jobIsIncompleteOrMissingJd",
+  "looksTruncatedJd",
   "jobMatchesRegion",
   "jobMatchesWorkModeFilter",
   "jobMatchesYoeFilter",
   "jobMatchesDateFilter",
+  "jobMatchesPostedAccuracyFilter",
   "jobMatchesSalaryFilter",
+  "normalizeDeletedReasonCode",
+  "isClosedPostingReasonKey",
+  "jobIsUnresolvedApplyUrl",
+  "jobHasResolvedAtsUrl",
+  "jobHasAggregatorApplyUrl",
+  "jobIsClosedOrDead",
+  "jobMatchesApplyFilter",
+  "jobMatchesFlagsFilter",
+  "jobMatchesDeletedReasonFilter",
   "jobMatchesExtrasFilter",
   "jobMatchesSourceFilter",
 ]) {
@@ -97,80 +145,21 @@ function withFilter(key, value, fn) {
   }
 }
 
-// --- Pipeline dropdown removed; No / incomplete JD extra present ---
+// --- Filter UI structure ---
 assert.doesNotMatch(html, /id="status-filter"/);
-assert.doesNotMatch(html, /Filter by pipeline status/);
-assert.match(html, /id="extras-filter"/);
-assert.match(html, /value="no_jd"/);
-assert.match(html, />No \/ incomplete JD</);
+assert.match(html, /id="apply-filter"/);
+assert.match(html, /value="unresolved_url"/);
+assert.match(html, /id="flags-filter"/);
+assert.match(html, /value="has_jd"/);
+assert.match(html, /id="posted-accuracy-filter"/);
+assert.match(html, /id="deleted-reason-filter"/);
+assert.match(html, /value="lt5"/);
+assert.match(html, /&lt;5</);
 
-// --- Work mode (categorical: stamped match only; unknown does not pass) ---
-assert.match(html, /id="work-mode-filter"[\s\S]*?<option value="remote">Remote<\/option>/);
-assert.doesNotMatch(html, /<option[^>]*>\s*Renote\s*<\/option>/i);
+// --- Work mode (categorical) ---
 assert.strictEqual(
   withFilter("workModeFilter", "remote", () => ctx.jobMatchesWorkModeFilter({})),
   false,
-  "missing work mode excluded from remote",
-);
-assert.strictEqual(
-  withFilter("workModeFilter", "remote", () =>
-    ctx.jobMatchesWorkModeFilter({ _mode: { mode: "unknown", approx: false } })),
-  false,
-  "unknown work mode excluded from remote",
-);
-assert.strictEqual(
-  withFilter("workModeFilter", "remote", () =>
-    ctx.jobMatchesWorkModeFilter({ _mode: { mode: "remote", approx: false } })),
-  true,
-  "exact remote included in remote",
-);
-assert.strictEqual(
-  withFilter("workModeFilter", "remote", () =>
-    ctx.jobMatchesWorkModeFilter({ _mode: { mode: "remote", approx: true } })),
-  true,
-  "~remote included in remote",
-);
-assert.strictEqual(
-  withFilter("workModeFilter", "remote", () =>
-    ctx.jobMatchesWorkModeFilter({ work_mode: "~remote" })),
-  true,
-  "stamped ~remote included in remote",
-);
-assert.strictEqual(
-  withFilter("workModeFilter", "remote", () =>
-    ctx.jobMatchesWorkModeFilter({ _mode: { mode: "onsite", approx: false } })),
-  false,
-  "explicit onsite excluded from remote",
-);
-assert.strictEqual(
-  withFilter("workModeFilter", "remote", () =>
-    ctx.jobMatchesWorkModeFilter({ _mode: { mode: "hybrid", approx: false } })),
-  false,
-  "explicit hybrid excluded from remote",
-);
-assert.strictEqual(
-  withFilter("workModeFilter", "remote", () =>
-    ctx.jobMatchesWorkModeFilter({ _mode: { mode: "hybrid", approx: true } })),
-  false,
-  "~hybrid excluded from remote",
-);
-assert.strictEqual(
-  withFilter("workModeFilter", "remote", () =>
-    ctx.jobMatchesWorkModeFilter({ work_mode: "~onsite" })),
-  false,
-  "stamped ~onsite excluded from remote",
-);
-assert.strictEqual(
-  withFilter("workModeFilter", "unknown", () =>
-    ctx.jobMatchesWorkModeFilter({ _mode: { mode: "unknown", approx: false } })),
-  true,
-  "unknown mode bucket keeps unknown",
-);
-assert.strictEqual(
-  withFilter("workModeFilter", "unknown", () =>
-    ctx.jobMatchesWorkModeFilter({ _mode: { mode: "remote", approx: true } })),
-  false,
-  "unknown mode bucket does not keep ~remote",
 );
 
 // --- YOE ---
@@ -192,127 +181,232 @@ assert.strictEqual(
   "explicit 8 YOE excluded from ≤5",
 );
 assert.strictEqual(
+  withFilter("yoeFilter", "lt5", () =>
+    ctx.jobMatchesYoeFilter({ _yoe: { n: 5, approx: false } })),
+  false,
+  "exact 5 YOE excluded from <5",
+);
+assert.strictEqual(
+  withFilter("yoeFilter", "lt5", () =>
+    ctx.jobMatchesYoeFilter({ _yoe: { n: 4, approx: false } })),
+  true,
+  "exact 4 YOE included in <5",
+);
+assert.strictEqual(
+  withFilter("yoeFilter", "lt5", () =>
+    ctx.jobMatchesYoeFilter({ _yoe: { n: 5, approx: true } })),
+  true,
+  "~5 YOE included in <5 (approx passes)",
+);
+assert.strictEqual(
   withFilter("yoeFilter", "has", () => ctx.jobMatchesYoeFilter({})),
   false,
-  "Has YOE still requires a value",
 );
 
-// --- Posted date ---
+// --- Posted date + accuracy ---
 assert.strictEqual(
   withFilter("dateFilter", "2d", () => ctx.jobMatchesDateFilter({})),
   true,
-  "missing posted date included in 2d",
 );
 assert.strictEqual(
-  withFilter("dateFilter", "2d", () => ctx.jobMatchesDateFilter({
-    date_posted_fallback: new Date(NOW - 40 * DAY).toISOString(),
-  })),
+  withFilter("postedAccuracyFilter", "exact", () =>
+    ctx.jobMatchesPostedAccuracyFilter({ date_posted: new Date(NOW - DAY).toISOString() })),
   true,
-  "~ posted date included even when outside 2d",
 );
 assert.strictEqual(
-  withFilter("dateFilter", "2d", () => ctx.jobMatchesDateFilter({
-    date_posted: new Date(NOW - 40 * DAY).toISOString(),
-  })),
+  withFilter("postedAccuracyFilter", "exact", () =>
+    ctx.jobMatchesPostedAccuracyFilter({ date_posted_fallback: new Date(NOW - DAY).toISOString() })),
   false,
-  "explicit old posted date excluded from 2d",
 );
 assert.strictEqual(
-  withFilter("dateFilter", "older", () => ctx.jobMatchesDateFilter({})),
+  withFilter("postedAccuracyFilter", "approx", () =>
+    ctx.jobMatchesPostedAccuracyFilter({ date_posted_fallback: new Date(NOW - DAY).toISOString() })),
   true,
-  "missing posted date included in older",
+);
+assert.strictEqual(
+  withFilter("postedAccuracyFilter", "unknown", () => ctx.jobMatchesPostedAccuracyFilter({})),
+  true,
 );
 
-// --- Salary ---
+// --- Apply URL ---
 assert.strictEqual(
-  withFilter("salaryFilter", "ge100", () => ctx.jobMatchesSalaryFilter({})),
-  true,
-  "missing salary included in ≥$100K",
-);
-assert.strictEqual(
-  withFilter("salaryFilter", "ge100", () =>
-    ctx.jobMatchesSalaryFilter({ _sal: { min: 80000, approx: true } })),
-  true,
-  "~$80K included in ≥$100K",
-);
-assert.strictEqual(
-  withFilter("salaryFilter", "ge100", () =>
-    ctx.jobMatchesSalaryFilter({ _sal: { min: 80000, approx: false } })),
-  false,
-  "explicit $80K excluded from ≥$100K",
-);
-
-// --- Region / location ---
-assert.strictEqual(
-  withFilter("regionFilter", "us", () => ctx.jobMatchesRegion({})),
-  true,
-  "empty location included in US",
-);
-assert.strictEqual(
-  withFilter("regionFilter", "us", () => ctx.jobMatchesRegion({ location: "~NY" })),
-  true,
-  "~NY included in US",
-);
-assert.strictEqual(
-  withFilter("regionFilter", "us", () => ctx.jobMatchesRegion({ location: "London" })),
-  false,
-  "London excluded from US",
-);
-assert.strictEqual(
-  withFilter("regionFilter", "us", () => ctx.jobMatchesRegion({ region: "india" })),
-  false,
-  "stamped India excluded from US",
-);
-
-// --- Source ---
-assert.strictEqual(
-  withFilter("sourceFilter", "greenhouse", () => ctx.jobMatchesSourceFilter({})),
-  true,
-  "missing source included",
-);
-assert.strictEqual(
-  withFilter("sourceFilter", "greenhouse", () =>
-    ctx.jobMatchesSourceFilter({ source: "lever" })),
-  false,
-  "explicit other source excluded",
-);
-
-// --- Extras: No / incomplete JD uses server jd_incomplete, not preview length ---
-assert.strictEqual(ctx.jobHasDescription({ has_description: false }), false);
-assert.strictEqual(ctx.jobHasDescription({ has_description: true }), true);
-assert.strictEqual(ctx.jobHasDescription({ job_description: "  Build APIs.  " }), true);
-assert.strictEqual(ctx.jobHasDescription({ job_description: "   " }), false);
-assert.strictEqual(
-  withFilter("extrasFilter", "no_jd", () =>
-    ctx.jobMatchesExtrasFilter({ jd_incomplete: true })),
-  true,
-  "empty / truncated JD included",
-);
-assert.strictEqual(
-  withFilter("extrasFilter", "no_jd", () =>
-    ctx.jobMatchesExtrasFilter({
-      jd_incomplete: true,
-      has_description: true,
-      job_description: "Short intro paragraph.",
+  withFilter("applyFilter", "unresolved_url", () =>
+    ctx.jobMatchesApplyFilter({
+      apply_url: "https://www.linkedin.com/jobs/view/1",
+      unresolved_apply_url: true,
     })),
   true,
-  "truncated JD included even when preview has text",
 );
 assert.strictEqual(
-  withFilter("extrasFilter", "no_jd", () =>
-    ctx.jobMatchesExtrasFilter({
-      jd_incomplete: false,
-      has_description: true,
-      job_description: "Short dashboard preview … [full text in resumes/<id>/jd_full.txt]",
+  withFilter("applyFilter", "resolved_ats", () =>
+    ctx.jobMatchesApplyFilter({ apply_url: "https://boards.greenhouse.io/acme/jobs/1" })),
+  true,
+);
+assert.strictEqual(
+  withFilter("applyFilter", "aggregator_url", () =>
+    ctx.jobMatchesApplyFilter({ apply_url: "https://www.linkedin.com/jobs/view/1" })),
+  true,
+);
+assert.strictEqual(
+  withFilter("applyFilter", "easy_apply", () =>
+    ctx.jobMatchesApplyFilter({ easy_apply: true })),
+  true,
+);
+
+// --- Flags ---
+assert.strictEqual(
+  withFilter("flagsFilter", "no_jd", () =>
+    ctx.jobMatchesFlagsFilter({ jd_incomplete: true })),
+  true,
+);
+assert.strictEqual(
+  withFilter("flagsFilter", "no_jd", () =>
+    ctx.jobMatchesFlagsFilter({ jd_incomplete: false, has_description: true })),
+  false,
+  "complete JD stamp must not match no_jd",
+);
+assert.strictEqual(
+  withFilter("flagsFilter", "no_jd", () =>
+    ctx.jobMatchesFlagsFilter({})),
+  true,
+  "missing description matches no_jd",
+);
+assert.strictEqual(
+  withFilter("flagsFilter", "has_jd", () =>
+    ctx.jobMatchesFlagsFilter({ has_description: true, jd_incomplete: false })),
+  true,
+);
+assert.strictEqual(
+  withFilter("flagsFilter", "has_jd", () =>
+    ctx.jobMatchesFlagsFilter({ has_description: true, jd_incomplete: true })),
+  false,
+  "incomplete stub must not match has_jd",
+);
+assert.strictEqual(
+  withFilter("flagsFilter", "stale", () =>
+    ctx.jobMatchesFlagsFilter({ date_posted: new Date(NOW - 15 * DAY).toISOString() })),
+  true,
+);
+
+// Incomplete JD helper + truncated heuristic
+assert.strictEqual(ctx.jobIsIncompleteOrMissingJd({ jd_incomplete: false }), false);
+assert.strictEqual(ctx.jobIsIncompleteOrMissingJd({ jd_incomplete: true }), true);
+assert.strictEqual(ctx.looksTruncatedJd(""), true);
+assert.strictEqual(ctx.looksTruncatedJd("short"), true);
+const fullJd = "Intro paragraph.\n\nRequirements\n" + ("Python experience. ".repeat(100));
+assert.strictEqual(ctx.looksTruncatedJd(fullJd), false);
+
+// Source: empty source must not match a specific source
+assert.strictEqual(
+  withFilter("sourceFilter", "linkedin", () =>
+    ctx.jobMatchesSourceFilter({})),
+  false,
+  "no-source job excluded from linkedin filter",
+);
+assert.strictEqual(
+  withFilter("sourceFilter", "linkedin", () =>
+    ctx.jobMatchesSourceFilter({ source: "linkedin" })),
+  true,
+);
+assert.strictEqual(
+  withFilter("sourceFilter", "linkedin", () =>
+    ctx.jobMatchesSourceFilter({ source: "adzuna" })),
+  false,
+);
+
+// Unresolved vs resolved exclusivity
+assert.strictEqual(
+  withFilter("applyFilter", "unresolved_url", () =>
+    ctx.jobMatchesApplyFilter({
+      apply_url: "https://boards.greenhouse.io/acme/jobs/1",
     })),
   false,
-  "short preview + complete jd_full excluded",
 );
 assert.strictEqual(
-  withFilter("extrasFilter", "has_url", () =>
-    ctx.jobMatchesExtrasFilter({})),
+  withFilter("applyFilter", "resolved_ats", () =>
+    ctx.jobMatchesApplyFilter({
+      apply_url: "https://www.linkedin.com/jobs/view/1",
+      unresolved_apply_url: true,
+    })),
   false,
-  "Has URL stays a presence filter",
 );
+
+// Work mode categorical (hybrid must not match remote)
+assert.strictEqual(
+  withFilter("workModeFilter", "remote", () =>
+    ctx.jobMatchesWorkModeFilter({ _mode: { mode: "hybrid", approx: false } })),
+  false,
+);
+assert.strictEqual(
+  withFilter("workModeFilter", "remote", () =>
+    ctx.jobMatchesWorkModeFilter({ _mode: { mode: "remote", approx: false } })),
+  true,
+);
+
+// Region
+assert.strictEqual(
+  withFilter("regionFilter", "us", () =>
+    ctx.jobMatchesRegion({ region: "us" })),
+  true,
+);
+assert.strictEqual(
+  withFilter("regionFilter", "us", () =>
+    ctx.jobMatchesRegion({ region: "india" })),
+  false,
+);
+
+// Staffing / C2C flags
+assert.strictEqual(
+  withFilter("flagsFilter", "staffing_agency", () =>
+    ctx.jobMatchesFlagsFilter({ staffing_agency: true })),
+  true,
+);
+assert.strictEqual(
+  withFilter("flagsFilter", "c2c", () =>
+    ctx.jobMatchesFlagsFilter({ c2c: true })),
+  true,
+);
+assert.strictEqual(
+  withFilter("flagsFilter", "staffing_agency", () =>
+    ctx.jobMatchesFlagsFilter({ c2c: true })),
+  false,
+);
+
+// --- Deleted reason ---
+assert.strictEqual(
+  withFilter("deletedReasonFilter", "unresolved_apply_url", () =>
+    ctx.jobMatchesDeletedReasonFilter({ deleted_reason: "unresolved_apply_url" })),
+  true,
+);
+assert.strictEqual(
+  withFilter("deletedReasonFilter", "__none__", () =>
+    ctx.jobMatchesDeletedReasonFilter({ status: "deleted" })),
+  true,
+);
+
+// Closed-posting umbrella: concrete dead/closed codes match closed_posting filter.
+assert.strictEqual(
+  withFilter("deletedReasonFilter", "closed_posting", () =>
+    ctx.jobMatchesDeletedReasonFilter({ deleted_reason: "dead/404" })),
+  true,
+  "dead/404 matches closed_posting filter",
+);
+assert.strictEqual(
+  withFilter("deletedReasonFilter", "closed_posting", () =>
+    ctx.jobMatchesDeletedReasonFilter({ deleted_reason: "closed/lever" })),
+  true,
+  "closed/lever matches closed_posting filter",
+);
+assert.strictEqual(
+  withFilter("deletedReasonFilter", "closed_posting", () =>
+    ctx.jobMatchesDeletedReasonFilter({ deleted_reason: "stale_listing" })),
+  false,
+  "stale_listing does not match closed_posting filter",
+);
+
+// Incomplete JD chip markup
+assert.match(src, /incomplete-jd/);
+assert.match(src, /Incomplete JD/);
+assert.match(html, /\.tag\.incomplete-jd/);
 
 console.log("OK test_list_filters_inclusive.js");

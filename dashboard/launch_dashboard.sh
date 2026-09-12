@@ -55,8 +55,10 @@
 # tab refresh does not kill :8787. This Dock launcher opts IN for the --app window.
 # Force-disable anytime with JOB_HUNTER_UI_LIFECYCLE=0.
 #
-# Note: KeepAlive LaunchAgent (com.jobhunter.dashboard-server) fights this
-# model — leave it unloaded / KeepAlive=false so a UI quit stays quit.
+# Phone/Tailscale always-on: run_dashboard_supervised.sh or load the LaunchAgent
+# (com.jobhunter.dashboard-server) explicitly. Desktop quit (lifecycle=1) stops
+# ALL dashboard servers — bootouts that LaunchAgent and kills any :8787 listener.
+# After quit, reload supervised mode manually if you want phone access again.
 
 set -euo pipefail
 
@@ -67,6 +69,12 @@ DASHBOARD_PORT="${JOBHUNTER_DASHBOARD_PORT:-8787}"
 URL="http://127.0.0.1:${DASHBOARD_PORT}"
 # Opt-in stack teardown for Desktop --app window (not plain Chrome tabs).
 export JOB_HUNTER_UI_LIFECYCLE="${JOB_HUNTER_UI_LIFECYCLE:-1}"
+
+# ATS board discovery was removed from this fork, so slug promotion (which
+# appends to logs/ats_hot_allowlist.json on every discovery write) has nothing
+# to feed. The code default stays ON — upstream's test asserts that — so it is
+# turned off here, for the server and everything it spawns.
+export JOBHUNTER_ATS_PROMOTE_ON_HIT="${JOBHUNTER_ATS_PROMOTE_ON_HIT:-0}"
 DESKTOP_BOOT_QS="desktop=1&jh_boot=$(date +%s)"
 LOG_FILE="$ROOT/logs/dashboard_server.out"
 PID_FILE="$ROOT/logs/dashboard_server.pid"
@@ -75,6 +83,19 @@ UI_PID_FILE="$ROOT/logs/dashboard_chrome.pid"
 RESTART_FLAG="$ROOT/logs/dashboard_restart.flag"
 DASHBOARD_PORT_FILE="$ROOT/logs/dashboard_port"
 LOCK_DIR="$ROOT/logs/dashboard_launcher.lockdir"
+
+dashboard_auth_configured() {
+  [[ -n "${JOBHUNTER_DASHBOARD_PASSWORD:-}" ]] \
+    || [[ -s "$ROOT/logs/dashboard_password" ]]
+}
+
+ui_lifecycle_detached() {
+  local raw="${JOB_HUNTER_UI_LIFECYCLE:-1}"
+  case "${raw}" in
+    0|false|FALSE|no|NO|off|OFF) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 # Dedicated profile so we can quit this window without touching the user's
 # normal browsing profile (same idea as partyrock_chrome_profile/).
 # Separate dir from the legacy one: that profile was written by Chrome stable,
@@ -95,6 +116,8 @@ KEEP_CHROME=0
 RESTARTING=0
 # Only the lock holder may tear down JH browsers on EXIT.
 WE_OWN_LOCK=0
+# Set after dedicated-profile CfT --app window stays up (lifecycle quit belt).
+DASHBOARD_UI_OPENED=0
 
 mkdir -p "$ROOT/logs" "$UI_PROFILE"
 
@@ -183,9 +206,46 @@ listener_pid() {
   listener_pid_on_port "$DASHBOARD_PORT"
 }
 
-server_up_on_port() {
+dashboard_api_status_ok() {
+  # Lightweight JSON probe — survives heavy discovery merge better than GET / HTML.
   local port="${1:-$DASHBOARD_PORT}"
-  curl -sf "http://127.0.0.1:${port}" 2>/dev/null | grep -q 'class="ops-shell"'
+  curl -sf "http://127.0.0.1:${port}/api/status" >/dev/null 2>&1
+}
+
+server_up_on_port() {
+  # Auth ON: unauthenticated GET / serves login.html (no ops-shell). Treat
+  # login OR the ops shell as "dashboard is serving" so we do not kill a
+  # healthy :8787 listener and hang the Desktop app (no window).
+  # Use grep <<< (not printf|grep) — pipefail + SIGPIPE caused false "not serving"
+  # while discovery merge was running (broken pipe spam in launcher log).
+  local port="${1:-$DASHBOARD_PORT}"
+  if dashboard_api_status_ok "${port}"; then
+    return 0
+  fi
+  local body
+  body="$(curl -sf "http://127.0.0.1:${port}/" 2>/dev/null || true)"
+  [[ -z "${body}" ]] && return 1
+  if grep -qF 'class="ops-shell"' <<< "${body}"; then
+    return 0
+  fi
+  if grep -qE 'id="login-form"|OmniDex · Login|/api/login' <<< "${body}"; then
+    return 0
+  fi
+  return 1
+}
+
+wait_for_dashboard_ready() {
+  # Retry/backoff before opening UI or claiming "already serving".
+  local port="${1:-$DASHBOARD_PORT}"
+  local max="${2:-120}"
+  local i
+  for i in $(seq 1 "${max}"); do
+    if server_up_on_port "${port}"; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
 }
 
 server_up() {
@@ -244,7 +304,7 @@ resolve_dashboard_port() {
   fi
 
   for p in "${ports[@]}"; do
-    if server_up_on_port "$p"; then
+    if wait_for_dashboard_ready "$p" 8; then
       DASHBOARD_PORT="$p"
       URL="http://127.0.0.1:${p}"
       remember_dashboard_port
@@ -420,6 +480,7 @@ focus_dashboard_ui() {
   fi
   echo "$pid" > "$UI_PID_FILE"
   if [[ "$(uname -s)" == "Darwin" ]]; then
+    hide_dashboard_ui_dock_icon "${pid}" || true
     /usr/bin/osascript -e \
       "tell application \"System Events\" to set frontmost of first process whose unix id is ${pid} to true" \
       >/dev/null 2>&1 || true
@@ -427,6 +488,26 @@ focus_dashboard_ui() {
   fi
   echo "focused dashboard UI pid=${pid}"
   return 0
+}
+
+# Hide the dashboard CfT main process from the Dock so Desktop OmniDex is the
+# only launcher icon (CHR3-005 / dock split). Primary path: hide_dock_icon.py
+# TransformProcessType on the dashboard UI main PID after launch. The
+# dashboard/.ui_browser/ LSUIElement CfT copy is opt-in only
+# (JOB_HUNTER_UI_BROWSER_LSUI=1) — editing Info.plist breaks ICU bundle loading
+# (SIGTRAP) on macOS even after re-signing.
+hide_dashboard_ui_dock_icon() {
+  local pid="${1:-}"
+  [[ "$(uname -s)" == "Darwin" ]] || return 0
+  if [[ -z "${pid}" ]]; then
+    pid="$(dashboard_chrome_main_pids | head -1 || true)"
+  fi
+  [[ -n "${pid}" ]] || return 0
+  local py
+  py="$(resolve_dashboard_python || true)"
+  [[ -n "${py}" ]] || return 0
+  "${py}" "$ROOT/scripts/hide_dock_icon.py" --pid "${pid}" --retry \
+    >/dev/null 2>&1 || true
 }
 
 # True fullscreen via scripts/window_geometry.py --role dashboard (AXFullScreen,
@@ -467,7 +548,7 @@ reload_dashboard_ui_window() {
   fi
   if ! server_up; then
     echo "warn: skip dashboard UI reload — server not serving ops HTML" >&2
-    return 1
+    return 0
   fi
   /usr/bin/osascript -e \
     "tell application \"System Events\"
@@ -523,8 +604,8 @@ focus_fill_cft() {
 
 # Operator inventory: which CfT process is which (CHR3-005).
 print_cft_role_inventory() {
-  echo "=== Chrome for Testing roles (one Dock icon; distinguish by argv) ==="
-  echo "  UI:     --user-data-dir=…/dashboard_ui_profile  OR  --app=${URL}"
+  echo "=== Chrome for Testing roles (dashboard UI hidden from Dock; distinguish by argv) ==="
+  echo "  UI:     --user-data-dir=…/dashboard_ui_profile  OR  --app=${URL}  (Dock-hidden; use OmniDex)"
   echo "  PartyRock: --user-data-dir=~/.openclaw/browser/openclaw/user-data  +  :${OPENCLAW_CDP_PORT}"
   echo "  LinkedIn:  --user-data-dir=…/linkedin_resolve_profile  +  :18801"
   echo "  Fill:   Playwright --remote-debugging-pipe  (focus: $0 --focus-fill)"
@@ -631,6 +712,92 @@ request_server_shutdown() {
     --max-time 3 2>/dev/null || true
 }
 
+DASHBOARD_LAUNCHAGENT_LABEL="com.jobhunter.dashboard-server"
+DASHBOARD_LAUNCHAGENT_PLIST="${HOME}/Library/LaunchAgents/${DASHBOARD_LAUNCHAGENT_LABEL}.plist"
+
+dashboard_launchagent_domain() {
+  printf 'gui/%s\n' "$(id -u)"
+}
+
+dashboard_launchagent_loaded() {
+  launchctl print "$(dashboard_launchagent_domain)/${DASHBOARD_LAUNCHAGENT_LABEL}" >/dev/null 2>&1
+}
+
+bootout_dashboard_launchagent() {
+  local domain
+  domain="$(dashboard_launchagent_domain)"
+  if ! dashboard_launchagent_loaded; then
+    return 0
+  fi
+  echo "booting out LaunchAgent ${DASHBOARD_LAUNCHAGENT_LABEL}"
+  launchctl bootout "${domain}/${DASHBOARD_LAUNCHAGENT_LABEL}" 2>/dev/null \
+    || launchctl bootout "${domain}" "${DASHBOARD_LAUNCHAGENT_LABEL}" 2>/dev/null \
+    || launchctl bootout "${domain}" "${DASHBOARD_LAUNCHAGENT_PLIST}" 2>/dev/null \
+    || true
+  sleep 0.5
+  if dashboard_launchagent_loaded; then
+    echo "warn: LaunchAgent ${DASHBOARD_LAUNCHAGENT_LABEL} still loaded after bootout" >&2
+  fi
+}
+
+prepare_desktop_dashboard_session() {
+  # OmniDex desktop (lifecycle=1): take over from supervised KeepAlive — never
+  # attach to a lifecycle=0 server (UI /api/shutdown is ignored there).
+  if ui_lifecycle_detached; then
+    return 0
+  fi
+  export JOB_HUNTER_UI_LIFECYCLE=1
+  if dashboard_launchagent_loaded; then
+    echo "desktop session: releasing supervised LaunchAgent before start"
+    bootout_dashboard_launchagent
+  fi
+  if [[ -n "$(listener_pid_on_port "$DASHBOARD_PORT")" ]]; then
+    local lp
+    lp="$(listener_pid_on_port "$DASHBOARD_PORT")"
+    if is_our_dashboard_server_pid "${lp}"; then
+      echo "desktop session: stopping supervised dashboard pid=${lp} for lifecycle=1 respawn"
+      kill_our_dashboard_listeners
+    fi
+  fi
+}
+
+kill_our_dashboard_listeners() {
+  local port lp
+  for port in $(dashboard_port_candidates); do
+    lp="$(listener_pid_on_port "$port")"
+    if [[ -n "${lp}" ]] && is_our_dashboard_server_pid "${lp}"; then
+      echo "stopping dashboard listener pid=${lp} on :${port}"
+      kill "${lp}" 2>/dev/null || true
+    fi
+  done
+  for port in $(dashboard_port_candidates); do
+    wait_for_port_free "${port}" 20
+  done
+}
+
+stop_all_dashboard_servers() {
+  # Desktop quit (lifecycle=1): UI-tied server, supervised LaunchAgent, leftovers.
+  local port lp i
+  request_server_shutdown
+  sleep 0.5
+  bootout_dashboard_launchagent
+  kill_our_dashboard_listeners
+  # Belt: discovery merge can ignore graceful shutdown — reclaim :8787 for phone-off.
+  for port in $(dashboard_port_candidates); do
+    for i in $(seq 1 24); do
+      lp="$(listener_pid_on_port "$port")"
+      [[ -z "${lp}" ]] && break
+      if [[ "${i}" -ge 12 ]] && is_our_dashboard_server_pid "${lp}"; then
+        echo "stop_all: SIGKILL dashboard listener pid=${lp} on :${port}"
+        kill -9 "${lp}" 2>/dev/null || true
+      fi
+      sleep 0.25
+    done
+    wait_for_port_free "${port}" 20
+  done
+  rm -f "$ROOT/logs/dashboard_supervised.pid" 2>/dev/null || true
+}
+
 # Which browser binary hosts the dashboard --app window.
 #
 # It must NOT be /Applications/Google Chrome.app. Launching that bundle with a
@@ -642,11 +809,54 @@ request_server_shutdown() {
 # Google Chrome stays free for the default profile.
 #
 # Override with JOB_HUNTER_UI_BROWSER=/path/to/binary.
+#
+# Prefer the highest Playwright chromium-* revision (not mtime). An older
+# revision reinstalled later can win under `ls -td`, then CfT opens a profile
+# written by a newer Chrome and dies with SIGTRAP (OmniDex "closes immediately").
+playwright_chromium_revision() {
+  local path="${1:-}"
+  if [[ "${path}" =~ /(chromium-([0-9]+))/ ]]; then
+    printf '%s\n' "${BASH_REMATCH[2]}"
+    return 0
+  fi
+  printf '0\n'
+}
+
+ui_browser_lsui_enabled() {
+  # LSUIElement CfT copy SIGTRAPs on launch (icudtl.dat) after Info.plist edit.
+  case "${JOB_HUNTER_UI_BROWSER_LSUI:-0}" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+patch_ui_browser_lsui() {
+  # Opt-in: copy CfT into dashboard/.ui_browser with LSUIElement (broken on macOS).
+  local src_bin="${1:-}"
+  local py patched=""
+  ui_browser_lsui_enabled || return 1
+  [[ "$(uname -s)" == "Darwin" ]] || return 1
+  [[ -n "${src_bin}" ]] || return 1
+  py="$(resolve_dashboard_python || true)"
+  [[ -n "${py}" ]] || return 1
+  patched="$("${py}" "$ROOT/scripts/ensure_ui_browser_app.py" --source "${src_bin}" 2>/dev/null || true)"
+  if [[ -n "${patched}" ]] && [[ -x "${patched}" ]]; then
+    printf '%s\n' "${patched}"
+    return 0
+  fi
+  return 1
+}
+
 resolve_ui_browser() {
-  local cand root arch
+  local cand root arch best="" best_rev=-1 rev patched=""
 
   cand="${JOB_HUNTER_UI_BROWSER:-}"
   if [[ -n "$cand" ]] && [[ -x "$cand" ]]; then
+    patched="$(patch_ui_browser_lsui "$cand" || true)"
+    if [[ -n "${patched}" ]]; then
+      printf '%s\n' "${patched}"
+      return 0
+    fi
     printf '%s\n' "$cand"
     return 0
   fi
@@ -657,21 +867,36 @@ resolve_ui_browser() {
     "$HOME/.cache/ms-playwright"; do
     [[ -n "$root" ]] && [[ -d "$root" ]] || continue
     for arch in arm64 x64; do
-      while IFS= read -r cand; do
-        if [[ -n "$cand" ]] && [[ -x "$cand" ]]; then
-          printf '%s\n' "$cand"
-          return 0
+      for cand in \
+        "$root"/chromium-*/"chrome-mac-${arch}"/"Google Chrome for Testing.app"/Contents/MacOS/"Google Chrome for Testing"; do
+        [[ -e "$cand" ]] && [[ -x "$cand" ]] || continue
+        rev="$(playwright_chromium_revision "$cand")"
+        if [[ "${rev}" -gt "${best_rev}" ]]; then
+          best_rev="${rev}"
+          best="${cand}"
         fi
-      done < <(/bin/ls -td \
-        "$root"/chromium-*/"chrome-mac-${arch}"/"Google Chrome for Testing.app"/Contents/MacOS/"Google Chrome for Testing" \
-        2>/dev/null || true)
+      done
     done
   done
+  if [[ -n "${best}" ]]; then
+    patched="$(patch_ui_browser_lsui "${best}" || true)"
+    if [[ -n "${patched}" ]]; then
+      printf '%s\n' "${patched}"
+      return 0
+    fi
+    printf '%s\n' "${best}"
+    return 0
+  fi
 
   for cand in \
     "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
     "/Applications/Chromium.app/Contents/MacOS/Chromium"; do
     if [[ -x "$cand" ]]; then
+      patched="$(patch_ui_browser_lsui "$cand" || true)"
+      if [[ -n "${patched}" ]]; then
+        printf '%s\n' "${patched}"
+        return 0
+      fi
       printf '%s\n' "$cand"
       return 0
     fi
@@ -743,37 +968,73 @@ open_dashboard_ui() {
   # 149: it reclaims the full 56px bar, while --test-type alone does not
   # suppress this particular infobar, so we do not pay its side effects.
   # Teardown SIGKILLs this window, so also suppress the "Chrome didn't shut
-  # down correctly" restore bubble. All scoped to $UI_PROFILE.
+  # down correctly" restore bubble AND macOS "quit unexpectedly" ReportCrash
+  # (crash reporter / Crashpad off). All scoped to $UI_PROFILE.
   # Do not use `open -a` / AppleScript activate — those spawn blank CfT windows.
-  # desktop=1 opts the UI into pagehide→shutdown (Dock Quit / last window).
-  "${ui_bin}" \
-    --user-data-dir="$UI_PROFILE" \
-    --no-first-run \
-    --no-default-browser-check \
-    --disable-infobars \
-    --hide-crash-restore-bubble \
-    --disable-session-crashed-bubble \
-    --start-fullscreen \
-    --start-maximized \
-    --app="${URL}/?${DESKTOP_BOOT_QS}" \
-    >/dev/null 2>&1 &
-  # The browser may fork; prefer pgrep over $! for the stable pid file.
-  local existing _
-  for _ in $(seq 1 40); do
-    existing="$(dashboard_chrome_main_pids | head -1 || true)"
-    if [[ -n "${existing}" ]]; then
-      echo "$existing" > "$UI_PID_FILE"
-      echo "opened dashboard UI pid=$existing via ${ui_bin}"
-      focus_dashboard_ui || true
+  export BREAKPAD_DUMP_LOCATION="${BREAKPAD_DUMP_LOCATION:-${TMPDIR:-/tmp}/job-hunter-chrome-crashes}"
+  mkdir -p "$BREAKPAD_DUMP_LOCATION" 2>/dev/null || true
+
+  # Launch CfT --app. On immediate death (SIGTRAP/SIGABRT from a profile written
+  # by a different Chromium revision), quarantine the profile once and retry.
+  # desktop=1 opts the UI into pagehide→shutdown (Dock Quit / last window);
+  # a plain browser tab refresh must never beacon /api/shutdown.
+  local attempt existing _ alive_ok=0
+  for attempt in 1 2; do
+    alive_ok=0
+    "${ui_bin}" \
+      --user-data-dir="$UI_PROFILE" \
+      --no-first-run \
+      --no-default-browser-check \
+      --disable-infobars \
+      --disable-crash-reporter \
+      --disable-breakpad \
+      --disable-features=Crashpad \
+      --hide-crash-restore-bubble \
+      --disable-session-crashed-bubble \
+      --start-fullscreen \
+      --start-maximized \
+      --app="${URL}/?${DESKTOP_BOOT_QS}" \
+      >/dev/null 2>&1 &
+    for _ in $(seq 1 40); do
+      existing="$(dashboard_chrome_main_pids | head -1 || true)"
+      if [[ -n "${existing}" ]]; then
+        if kill -0 "${existing}" 2>/dev/null \
+          && [[ -n "$(dashboard_chrome_main_pids | head -1 || true)" ]]; then
+          echo "$existing" > "$UI_PID_FILE"
+          echo "opened dashboard UI pid=$existing via ${ui_bin}"
+          DASHBOARD_UI_OPENED=1
+          hide_dashboard_ui_dock_icon "${existing}" || true
+          focus_dashboard_ui || true
+          alive_ok=1
+          break
+        fi
+        echo "warn: dashboard UI pid=${existing} exited immediately via ${ui_bin}" >&2
+        clear_stale_ui_profile_locks "$UI_PROFILE"
+        break
+      fi
+      sleep 0.25
+    done
+    if [[ "${alive_ok}" -eq 1 ]]; then
       return 0
     fi
-    sleep 0.25
+    if [[ "${attempt}" -eq 1 ]]; then
+      local quarantine="${UI_PROFILE}.bad.$$"
+      echo "warn: quarantining dashboard UI profile → ${quarantine} and retrying once" >&2
+      # Prefer mv so a partial profile cannot poison the retry; ignore failures.
+      if mv "$UI_PROFILE" "$quarantine" 2>/dev/null; then
+        mkdir -p "$UI_PROFILE"
+        # Keep quarantine only briefly — drop if older copies already exist.
+        ( sleep 2; rm -rf "$quarantine" 2>/dev/null || true ) &
+      else
+        clear_stale_ui_profile_locks "$UI_PROFILE"
+      fi
+      continue
+    fi
   done
-  echo "warn: dashboard UI did not appear with expected profile — opening Chrome tab" >&2
-  /usr/bin/open -a "Google Chrome" "${URL}/?jh_boot=$(date +%s)" >/dev/null 2>&1 \
-    || /usr/bin/open "${URL}/?jh_boot=$(date +%s)" >/dev/null 2>&1 \
-    || true
-  return 0
+  echo "error: dashboard UI did not stay up with dedicated CfT profile" >&2
+  echo "Fix: python3 -m playwright install chromium" >&2
+  echo "Or:  JOB_HUNTER_UI_BROWSER=/path/to/Chrome-for-Testing-or-Chromium" >&2
+  return 1
 }
 
 release_launcher_lock() {
@@ -845,10 +1106,19 @@ start_dashboard_server() {
     return 1
   fi
 
-  if server_up; then
+  if wait_for_dashboard_ready "$DASHBOARD_PORT" 8; then
     SERVER_PID="$(listener_pid)"
     echo "dashboard already running (pid=${SERVER_PID:-unknown}) on :${DASHBOARD_PORT}"
     return 0
+  fi
+  # Stale listener or mid-shutdown server — reclaim port before spawn.
+  if [[ -n "$(listener_pid_on_port "$DASHBOARD_PORT")" ]]; then
+    lp="$(listener_pid_on_port "$DASHBOARD_PORT")"
+    if is_our_dashboard_server_pid "$lp"; then
+      echo "stale dashboard pid=${lp} on :${DASHBOARD_PORT} (health check failed) — stopping"
+      kill "$lp" 2>/dev/null || true
+      wait_for_port_free "$DASHBOARD_PORT"
+    fi
   fi
 
   run_profile_disk_hygiene fill
@@ -860,48 +1130,109 @@ start_dashboard_server() {
     echo "error: no python3 found (.venv, skyvern_runtime/venv, or PATH)" >&2
     return 1
   fi
-  # No nohup: if the desktop applet / this wrapper is force-quit, the
-  # background server should not quietly survive forever. Explicit UI quit
-  # (header × / last window close / Cmd+Q → /api/shutdown) is the primary
-  # stop path; idle heartbeat stall does not shut the server down.
-  /usr/bin/env JOBHUNTER_DASHBOARD_PORT="${DASHBOARD_PORT}" \
-    "${py_bin}" "$DASHBOARD_DIR/server.py" >> "$LOG_FILE" 2>&1 &
-  SERVER_PID=$!
+  # Detach into a new session (setsid via start_new_session=True). AppleScript
+  # `do shell script` and some IDE terminals SIGTERM the launcher's process
+  # group when the script exits — nohup only ignores SIGHUP, so bare/nohup
+  # background servers still die and leave the CfT UI on "can't reach the
+  # server". New session ⇒ server survives detach mode (phone/Tailscale).
+  # COLD shard/tier1 env must not leak into dashboard HOT discovery.
+  unset JOBHUNTER_ATS_COLD_SHARD JOBHUNTER_ATS_COLD_TIER1_ONLY
+  # Tailscale phone access: when password is configured and HOST unset, bind
+  # 0.0.0.0. Server still refuses open bind without auth (_assert_bind_allowed).
+  # Explicit JOBHUNTER_DASHBOARD_HOST always wins.
+  local bind_host="${JOBHUNTER_DASHBOARD_HOST:-}"
+  if [[ -z "${bind_host}" ]]; then
+    if [[ -n "${JOBHUNTER_DASHBOARD_PASSWORD:-}" ]] \
+      || [[ -s "$ROOT/logs/dashboard_password" ]]; then
+      bind_host="0.0.0.0"
+    else
+      bind_host="127.0.0.1"
+    fi
+  fi
+  local life_cycle="${JOB_HUNTER_UI_LIFECYCLE:-1}"
+  SERVER_PID="$(
+    JOBHUNTER_DASHBOARD_PORT="${DASHBOARD_PORT}" \
+    JOBHUNTER_DASHBOARD_HOST="${bind_host}" \
+    JOB_HUNTER_UI_LIFECYCLE="${life_cycle}" \
+    JOBHUNTER_ATS_COLD_SHARD="" \
+    JOBHUNTER_ATS_COLD_TIER1_ONLY="" \
+    JOBS_STORE="${JOBS_STORE:-sqlite}" \
+    JOBHUNTER_ATS_FETCH_MODE="${JOBHUNTER_ATS_FETCH_MODE:-hot}" \
+    JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE="${JOBHUNTER_DISCOVERY_PARALLEL_ATS_WITH_PRE:-1}" \
+    SCRAPE_ATS_FETCH_WORKERS="${SCRAPE_ATS_FETCH_WORKERS:-16}" \
+    WRITE_DISCOVERED_WORKERS="${WRITE_DISCOVERED_WORKERS:-16}" \
+    WRITE_DISCOVERED_STAMP_FIRST="${WRITE_DISCOVERED_STAMP_FIRST:-1}" \
+    JOBHUNTER_MERGE_WRITE_CHUNK="${JOBHUNTER_MERGE_WRITE_CHUNK:-4}" \
+    JH_SPAWN_ROOT="$ROOT" \
+    JH_SPAWN_LOG="$LOG_FILE" \
+    JH_SPAWN_SERVER="$DASHBOARD_DIR/server.py" \
+    JH_SPAWN_PY="$py_bin" \
+    "${py_bin}" - <<'PY'
+import os, subprocess
+root = os.environ["JH_SPAWN_ROOT"]
+log_path = os.environ["JH_SPAWN_LOG"]
+server = os.environ["JH_SPAWN_SERVER"]
+py = os.environ["JH_SPAWN_PY"]
+log_f = open(log_path, "a", buffering=1)
+env = os.environ.copy()
+for k in ("JH_SPAWN_ROOT", "JH_SPAWN_LOG", "JH_SPAWN_SERVER", "JH_SPAWN_PY"):
+    env.pop(k, None)
+proc = subprocess.Popen(
+    [py, "-u", server],
+    cwd=root,
+    env=env,
+    stdin=subprocess.DEVNULL,
+    stdout=log_f,
+    stderr=subprocess.STDOUT,
+    start_new_session=True,
+    close_fds=True,
+)
+print(proc.pid)
+PY
+  )"
   STARTED_BY_US=1
-  disown "$SERVER_PID" 2>/dev/null || true
-  echo "$SERVER_PID" > "$PID_FILE"
-  echo "started dashboard server pid=$SERVER_PID on :${DASHBOARD_PORT}"
-
-  local _
-  for _ in $(seq 1 40); do
-    if server_up; then
-      return 0
-    fi
-    if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-      wait "$SERVER_PID" 2>/dev/null || true
-      echo "dashboard server exited before becoming ready; see $LOG_FILE" >&2
-      # Post-reboot: port race or stale listener — re-resolve and let caller retry.
-      if sync_serving_dashboard_port; then
-        SERVER_PID="$(listener_pid)"
-        echo "recoverable: ops shell up on :${DASHBOARD_PORT} after early exit"
-        return 0
-      fi
-      wait_for_port_free "$DASHBOARD_PORT"
-      resolve_dashboard_port || true
-      return 1
-    fi
-    sleep 0.25
-  done
-  if ! server_up; then
-    echo "dashboard failed to become ready on $URL; see $LOG_FILE" >&2
-    kill "$SERVER_PID" 2>/dev/null || true
+  if [[ -z "${SERVER_PID}" ]] || ! [[ "${SERVER_PID}" =~ ^[0-9]+$ ]]; then
+    echo "error: failed to spawn detached dashboard server" >&2
     return 1
   fi
-  return 0
+  echo "$SERVER_PID" > "$PID_FILE"
+  echo "started dashboard server pid=$SERVER_PID on ${bind_host}:${DASHBOARD_PORT} (ATS_FETCH_MODE=${JOBHUNTER_ATS_FETCH_MODE:-hot}, lifecycle=${life_cycle}, new_session=1)"
+
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    wait "$SERVER_PID" 2>/dev/null || true
+    echo "dashboard server exited before becoming ready; see $LOG_FILE" >&2
+    if sync_serving_dashboard_port && wait_for_dashboard_ready "$DASHBOARD_PORT" 8; then
+      SERVER_PID="$(listener_pid)"
+      echo "recoverable: ops shell up on :${DASHBOARD_PORT} after early exit"
+      return 0
+    fi
+    wait_for_port_free "$DASHBOARD_PORT"
+    resolve_dashboard_port || true
+    return 1
+  fi
+  if wait_for_dashboard_ready "$DASHBOARD_PORT" 120; then
+    return 0
+  fi
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    wait "$SERVER_PID" 2>/dev/null || true
+    echo "dashboard server exited before becoming ready; see $LOG_FILE" >&2
+    if sync_serving_dashboard_port && wait_for_dashboard_ready "$DASHBOARD_PORT" 8; then
+      SERVER_PID="$(listener_pid)"
+      echo "recoverable: ops shell up on :${DASHBOARD_PORT} after early exit"
+      return 0
+    fi
+    wait_for_port_free "$DASHBOARD_PORT"
+    resolve_dashboard_port || true
+    return 1
+  fi
+  echo "dashboard failed to become ready on $URL; see $LOG_FILE" >&2
+  kill "$SERVER_PID" 2>/dev/null || true
+  return 1
 }
 
 wait_for_server_exit() {
   local wait_pid="${SERVER_PID}"
+  local chrome_shutdown_sent=0
   if [[ -z "$wait_pid" ]] && [[ -f "$PID_FILE" ]]; then
     wait_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
   fi
@@ -910,8 +1241,19 @@ wait_for_server_exit() {
   fi
 
   if [[ -n "$wait_pid" ]]; then
-    echo "waiting on dashboard pid=$wait_pid (Quit/close window to stop; Refresh keeps this Chrome window; idle does not quit)"
+    echo "waiting on dashboard pid=$wait_pid (Quit/Cmd+Q/close window to stop; Refresh keeps this Chrome window; idle does not quit)"
     while kill -0 "$wait_pid" 2>/dev/null; do
+      # Belt for Cmd+Q / red-X when sendBeacon is flaky: UI Chrome gone ⇒ shutdown.
+      if [[ "${RESTARTING}" -eq 0 ]] \
+        && [[ "${KEEP_CHROME}" -eq 0 ]] \
+        && [[ "${chrome_shutdown_sent}" -eq 0 ]]; then
+        if [[ "${DASHBOARD_UI_OPENED}" -eq 1 ]] \
+        && [[ -z "$(dashboard_chrome_main_pids | head -1 || true)" ]]; then
+          echo "dashboard UI Chrome exited — requesting server shutdown"
+          request_server_shutdown
+          chrome_shutdown_sent=1
+        fi
+      fi
       sleep 1
     done
     echo "dashboard pid=$wait_pid exited"
@@ -923,11 +1265,14 @@ wait_for_server_exit() {
 
 cleanup_on_exit() {
   rm -f "$LAUNCHER_PID_FILE" 2>/dev/null || true
-  # Final quit (not mid-restart / not a non-owner): tear down JH browsers.
+  # Final quit (not mid-restart / not a non-owner): stop all servers + JH browsers.
   if [[ "${WE_OWN_LOCK}" -eq 1 ]] \
     && [[ "${KEEP_CHROME}" -eq 0 ]] \
     && [[ "${RESTARTING}" -eq 0 ]] \
     && [[ ! -f "$RESTART_FLAG" ]]; then
+    if ! ui_lifecycle_detached; then
+      stop_all_dashboard_servers
+    fi
     kill_jh_associated_browsers 1
   fi
   release_launcher_lock
@@ -938,16 +1283,19 @@ on_signal() {
   KEEP_CHROME=0
   RESTARTING=0
   rm -f "$RESTART_FLAG" 2>/dev/null || true
-  request_server_shutdown
-  sleep 0.5
-  if [[ -n "${SERVER_PID}" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
-    kill "$SERVER_PID" 2>/dev/null || true
-  fi
-  # Also stop whatever is still listening on :8787 if we started it / own wait.
-  local lp
-  lp="$(listener_pid)"
-  if [[ -n "$lp" ]]; then
-    kill "$lp" 2>/dev/null || true
+  if ! ui_lifecycle_detached; then
+    stop_all_dashboard_servers
+  else
+    request_server_shutdown
+    sleep 0.5
+    if [[ -n "${SERVER_PID}" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
+      kill "$SERVER_PID" 2>/dev/null || true
+    fi
+    local lp
+    lp="$(listener_pid)"
+    if [[ -n "$lp" ]]; then
+      kill "$lp" 2>/dev/null || true
+    fi
   fi
   if [[ "${WE_OWN_LOCK}" -eq 1 ]]; then
     kill_jh_associated_browsers 1
@@ -1008,8 +1356,18 @@ if [[ "$MODE" == "--cft-roles" ]]; then
   exit 0
 fi
 
+# Operator / regression: tear down supervised + UI-tied servers (verify port 8787 free).
+if [[ "$MODE" == "--stop-all-dashboard" ]]; then
+  stop_all_dashboard_servers
+  exit 0
+fi
+
 restore_dashboard_port_from_file
 acquire_launcher_lock
+
+if [[ "$MODE" != "--restart" ]]; then
+  prepare_desktop_dashboard_session
+fi
 
 if [[ "$MODE" == "--restart" ]]; then
   # Stick to the UI port (default 8787). A prior hop may have saved 8788+ in
@@ -1043,7 +1401,7 @@ while true; do
     fi
     echo "dashboard server failed to start; giving up" >&2
     # Race / foreign listener: if ops HTML is already served, treat as recoverable.
-    if sync_serving_dashboard_port; then
+    if sync_serving_dashboard_port && wait_for_dashboard_ready "$DASHBOARD_PORT" 8; then
       echo "recoverable: ops shell is up on ${URL} despite start errors — continuing"
       open_dashboard_ui
       exit 0
@@ -1051,7 +1409,42 @@ while true; do
     exit 1
   done
 
-  open_dashboard_ui
+  if ! wait_for_dashboard_ready "$DASHBOARD_PORT" 120; then
+    echo "warn: dashboard not ready before UI open — retrying server start" >&2
+    wait_for_port_free "$DASHBOARD_PORT" 40
+    if ! start_dashboard_server; then
+      echo "error: dashboard not serving on ${URL} (pre-UI health check failed)" >&2
+      exit 1
+    fi
+  fi
+
+  if ! open_dashboard_ui; then
+    echo "error: could not open dashboard UI window" >&2
+    exit 1
+  fi
+
+  # Detached mode (phone/Tailscale / JOB_HUNTER_UI_LIFECYCLE=0): open the UI
+  # window and leave. Server keeps running; EXIT must not tear down Chrome or
+  # POST /api/shutdown. Re-click HxH → --focus-ui / lock path just focuses.
+  if ui_lifecycle_detached; then
+    if ! wait_for_dashboard_ready "$DASHBOARD_PORT" 120; then
+      echo "warn: post-UI health check failed — one server restart before giving up" >&2
+      KEEP_CHROME=1
+      wait_for_port_free "$DASHBOARD_PORT" 40
+      if ! start_dashboard_server || ! wait_for_dashboard_ready "$DASHBOARD_PORT" 120; then
+        echo "error: UI opened but dashboard not serving on ${URL}" >&2
+        exit 1
+      fi
+      KEEP_CHROME=0
+    fi
+    echo "UI lifecycle off — server stays up for phone/Tailscale; launcher exiting after open"
+    echo "$SERVER_PID" > "$ROOT/logs/dashboard_supervised.pid" 2>/dev/null || true
+    KEEP_CHROME=1
+    release_launcher_lock
+    WE_OWN_LOCK=0
+    exit 0
+  fi
+
   wait_for_server_exit
 
   if [[ -f "$RESTART_FLAG" ]]; then

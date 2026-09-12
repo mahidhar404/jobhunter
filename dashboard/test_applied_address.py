@@ -40,11 +40,13 @@ def test_applied_edit_payload_is_allowlisted_and_normalized():
             "company": " Example Co ",
             "location": "",
             "applied_address": " 10 Main St, Austin, TX 78701 ",
+            "applied_notes": "  Recruiter: Alex — phone screen Fri  ",
             "applied_date": "2026-08-04",
             "status_detail": " Followed up ",
             "apply_url": "https://example.com/apply",
             "source": "manual",
             "status": "deleted",
+            "applied_email": "should-not-pass@example.com",
         }
     )
     assert fields == {
@@ -52,11 +54,14 @@ def test_applied_edit_payload_is_allowlisted_and_normalized():
         "company": "Example Co",
         "location": "",
         "applied_address": "10 Main St, Austin, TX 78701",
+        "applied_notes": "Recruiter: Alex — phone screen Fri",
         "applied_at": "2026-08-04",
         "status_detail": "Followed up",
         "apply_url": "https://example.com/apply",
         "source": "manual",
     }
+    assert "applied_email" not in fields
+    assert "status" not in fields
 
 
 def test_applied_edit_rejects_invalid_date():
@@ -175,66 +180,40 @@ def test_apply_url_edit_ui_controls():
     assert "Set apply link" in source
     assert ">Edit apply link</button>" not in source
     assert ">Set apply link</button>" not in source
-    assert "DISCOVER_RADAR_SVG" in source
-    assert "DISCOVER_RADAR_IDLE_SVG" in source
+    # Header Discover radar retired — controls live on Discovery tab / mission-stats chip.
+    assert "DISCOVER_RADAR_SVG" not in source
+    assert "DISCOVER_RADAR_IDLE_SVG" not in source
     assert "DISCOVER_ICON_SVG" not in source
     assert "DISCOVER_PICKAXE_SVG" not in source
     assert "DISCOVER_PICKAXE_IDLE_SVG" not in source
-    assert "radar-idle" in source
-    assert "radar-sweeping" in source
     assert "DISCOVER_ABORT_ICON_SVG" not in source
-    idle_svg = source.split("const DISCOVER_RADAR_IDLE_SVG", 1)[1].split("const DISCOVER_RADAR_SVG", 1)[0]
-    running_svg = source.split("const DISCOVER_RADAR_SVG", 1)[1].split("`;", 1)[0]
-    assert "radar-idle" in idle_svg
-    assert "radar-sweeping" not in idle_svg
-    assert "radar-sweeping" in running_svg
-    assert "radar-sweep-arm" not in idle_svg
-    assert "radar-sweep-arm" in running_svg
+    assert "stat-discovery" in source or "stat-discovery" in (STATIC / "index.html").read_text()
+    assert "abortDiscoverSource" in source
+    assert "toggleDiscoverySettings" in source
+    assert "toggleDiscoveryPrune" in source
     assert "M8 1a.75.75 0 0 1 .75.75V9.4l2.1-2.1" not in source
-    assert 'M2 9.2c.5-4 4.2-6.4 8-5.6' not in source
-    assert 'viewBox="0 0 24 24"' in idle_svg
-    assert 'viewBox="0 0 24 24"' in running_svg
-    assert 'cx="12" cy="12" r="9"' in idle_svg
-    assert 'cx="12" cy="12" r="5.5"' in idle_svg
-    assert 'cx="12" cy="12" r="1.35"' in idle_svg
-    assert 'cx="12" cy="12" r="9"' in running_svg
-    assert "radar-sweep-arm" in running_svg
-    assert 'y2="3"' in running_svg
-    assert "m14 13-8.381 8.38" not in source
-    assert "M18.352 3.352" not in source
     assert "pickaxe-swing-arm" not in source
-    assert "M19.5 4.3" not in source
-    assert "M2.2 21h9.6" not in source
-    assert "btn.innerHTML = DISCOVER_RADAR_IDLE_SVG" in source
-    assert "btn.innerHTML = DISCOVER_RADAR_SVG" in source
 
 
 def test_discover_radar_animation_css():
     html = (STATIC / "index.html").read_text()
-    assert "radar-sweep" in html
-    assert ".radar-sweeping" in html
-    assert ".radar-idle" in html
-    assert "radar-idle" in html
+    # Old header radar button removed.
+    assert 'id="discover-btn"' not in html
+    assert 'id="discover-wrap"' not in html
+    assert 'id="view-chip-cases"' not in html
+    assert 'id="stat-discovery"' in html
+    assert 'id="stat-discovery-chip"' in html
+    assert 'data-main-view="discovery"' in html
+    assert 'id="mission-stats"' in html
     assert "pickaxe-swing" not in html
     assert "pickaxe-mining" not in html
-    assert "#discover-btn .btn-spinner" not in html
-    btn_block = html.split('id="discover-btn"', 1)[1].split("</button>", 1)[0]
-    assert "radar-idle" in btn_block
-    assert "radar-sweeping" not in btn_block
-    assert "radar-sweep-arm" not in btn_block
-    assert 'viewBox="0 0 24 24"' in btn_block
-    assert 'cx="12" cy="12" r="9"' in btn_block
-    assert 'cx="12" cy="12" r="5.5"' in btn_block
-    assert "m14 13-8.381 8.38" not in btn_block
-    assert "M18.352 3.352" not in btn_block
-    assert ".radar-sweeping .radar-sweep-arm" in html
-    assert "animation: radar-sweep" in html
-    assert "M19.5 4.3" not in btn_block
-    assert "M2.2 21h9.6" not in btn_block
-    assert "M8 1a.75.75 0 0 1 .75.75V9.4l2.1-2.1" not in btn_block
-    assert "M2 9.2c.5-4 4.2-6.4 8-5.6" not in btn_block
     assert ".header-icon-btn" in html
     assert "border: none" in html.split(".header-icon-btn", 1)[1].split("}", 1)[0]
+    pipeline = (STATIC / "discovery-pipeline.js").read_text()
+    assert "dp-src-abort" in pipeline
+    assert "data-abort-src" in pipeline
+    assert "data-lane-srcs" in pipeline
+    assert "data-dp=\"run-slot\"" in pipeline or "data-dp='run-slot'" in pipeline
 
 def test_applied_rows_have_leftmost_edit_control_and_editor_actions():
     for filename in ("app.js",):
@@ -317,7 +296,7 @@ def test_mark_submitted_resolves_missing_applied_address():
             "resolve_applied_address_for_job",
             return_value="10 Main St, Austin, TX 78701",
         ) as resolve,
-        mock.patch.object(srv, "_kill_process_tree"),
+        mock.patch.object(srv, "_graceful_stop_fill_session"),
         mock.patch.object(srv, "abort_gateway_session"),
         mock.patch.object(srv, "_release_fill_job"),
         mock.patch.object(srv, "clear_fill_activity"),
@@ -363,7 +342,7 @@ def test_mark_submitted_keeps_existing_applied_address():
             "resolve_applied_address_for_job",
             side_effect=AssertionError("should not resolve when present"),
         ),
-        mock.patch.object(srv, "_kill_process_tree"),
+        mock.patch.object(srv, "_graceful_stop_fill_session"),
         mock.patch.object(srv, "abort_gateway_session"),
         mock.patch.object(srv, "_release_fill_job"),
         mock.patch.object(srv, "clear_fill_activity"),
@@ -412,6 +391,120 @@ def test_resolve_applied_address_skips_non_us_job_location(tmp_path=None):
         with mock.patch.object(srv, "_find_resume_for_address", return_value=tex):
             assert srv.resolve_applied_address_for_job(job) is None
 
+
+def test_applied_notes_and_email_columns_in_table_ui():
+    source = (STATIC / "app.js").read_text()
+    assert "openAppliedNotes(" in source
+    assert "appliedNotesButtonHtml(" in source
+    assert 'class="notes-btn has-notes"' in source or "notes-btn has-notes" in source
+    assert "notes-empty" in source
+    assert 'trackingSortHeader("email", "Email applied using")' in source
+    assert "appliedEmailText(job)" in source
+    assert "applied_notes" in source
+    assert 'colspan="11"' in source
+    css = (STATIC / "index.html").read_text()
+    assert ".notes-btn.has-notes" in css
+    assert ".notes-btn.notes-empty" in css
+
+
+def test_resolve_applied_email_from_tex_and_keeps_existing(tmp_path=None):
+    import tempfile
+    from pathlib import Path as P
+
+    with tempfile.TemporaryDirectory() as td:
+        tex = P(td) / "resume.tex"
+        tex.write_text(
+            "Fixture Name\nfixture.apply@example.test | 555-0100\n"
+            r"\begin{document}" + "\n",
+            encoding="utf-8",
+        )
+        job = {"id": "email-from-tex", "resume_path": str(tex)}
+        with (
+            mock.patch.object(srv, "resolve_job_resume_file", return_value=None),
+            mock.patch.object(srv, "_find_resume_for_address", return_value=tex),
+        ):
+            assert srv.resolve_applied_email_for_job(job) == "fixture.apply@example.test"
+
+        stamped = {"id": "keep", "applied_email": "keep@example.test"}
+        assert srv.resolve_applied_email_for_job(stamped) == "keep@example.test"
+        assert srv.stamp_applied_email_if_missing(stamped) == "keep@example.test"
+
+
+def test_mark_submitted_stamps_applied_email_from_resume():
+    data = {
+        "jobs": [
+            {
+                "id": "needs-email",
+                "status": "ready_for_review",
+                "title": "Engineer",
+                "company": "Example",
+                "session_key": "agent:job-hunter:job-needs-email",
+                "timeline": [],
+            }
+        ]
+    }
+    responses = []
+    handler = object.__new__(srv.Handler)
+    handler._send_json = lambda body, status=200: responses.append((body, status))
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _fake_locked(*, allow_purge=False):
+        yield data
+
+    with (
+        mock.patch.object(srv, "locked_jobs_for_write", _fake_locked),
+        mock.patch.object(srv, "resolve_applied_address_for_job", return_value=None),
+        mock.patch.object(
+            srv,
+            "resolve_applied_email_for_job",
+            return_value="from.resume@example.test",
+        ),
+        mock.patch.object(srv, "_graceful_stop_fill_session"),
+        mock.patch.object(srv, "abort_gateway_session"),
+        mock.patch.object(srv, "_release_fill_job"),
+        mock.patch.object(srv, "clear_fill_activity"),
+        mock.patch.object(srv, "close_job_partyrock_tab", return_value={}),
+        mock.patch.object(srv.subprocess, "run"),
+    ):
+        handler._handle_mark_submitted("needs-email")
+
+    assert data["jobs"][0]["applied_email"] == "from.resume@example.test"
+    assert responses[0][0]["ok"] is True
+
+
+def test_applied_notes_edit_persists():
+    data = {
+        "jobs": [
+            {
+                "id": "notes-role",
+                "status": "applied",
+                "title": "Engineer",
+                "company": "Example",
+                "timeline": [],
+            }
+        ]
+    }
+    responses = []
+    handler = object.__new__(srv.Handler)
+    handler._send_json = lambda body, status=200: responses.append((body, status))
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _fake_locked(*, allow_purge=False):
+        yield data
+
+    with mock.patch.object(srv, "locked_jobs_for_write", _fake_locked):
+        handler._handle_edit_applied(
+            "notes-role",
+            {"applied_notes": "  Phone screen Tuesday  "},
+        )
+
+    assert data["jobs"][0]["applied_notes"] == "Phone screen Tuesday"
+    assert responses[0][1] == 200
+    assert responses[0][0]["job"]["applied_notes"] == "Phone screen Tuesday"
 
 
 if __name__ == "__main__":

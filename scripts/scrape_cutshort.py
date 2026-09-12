@@ -318,13 +318,29 @@ def scrape_job_sitemap(*, max_urls: int = 800) -> list[dict]:
     return out
 
 
-def scrape(*, max_pages: int) -> list[dict]:
+def scrape(*, max_pages: int, skip_keys: set[str] | None = None) -> list[dict]:
+    """Collect Cutshort listings, dropping already-known URLs as they arrive.
+
+    Filtering here (not only in ``main``) is what keeps a re-run cheap: a URL
+    already in jobs.json never costs a detail fetch. ``main`` still applies
+    ``filter_out_known_listings`` as a safety net for rows this misses.
+    """
+    known = skip_keys or set()
+
+    def _drop_known(rows: list[dict]) -> list[dict]:
+        if not known:
+            return rows
+        rows, dropped = filter_out_known_listings(rows, known)
+        if dropped:
+            log(f"  skipped {dropped} already-known URL(s)")
+        return rows
+
     api_key = _api_key()
     if api_key:
         log(f"{SITE}: using API key from env/web_keys.json")
         rows = scrape_api(max_pages=max_pages, api_key=api_key)
         if rows:
-            return rows
+            return _drop_known(rows)
         log(f"warn: {SITE} API returned 0 — falling back to public HTML", err=True)
     else:
         log(f"{SITE}: no API key — scraping public HTML (set CUTSHORT_API_KEY to use JSON)")
@@ -333,7 +349,7 @@ def scrape(*, max_pages: int) -> list[dict]:
     if sitemap_rows:
         log(f"  got {len(sitemap_rows)} results from {SITE}-sitemap")
         listings.extend(sitemap_rows)
-    return dedup_by_url(listings)
+    return _drop_known(dedup_by_url(listings))
 
 
 def main() -> None:
@@ -353,7 +369,7 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(max_pages=max(1, args.max_pages))
+    listings = scrape(max_pages=max(1, args.max_pages), skip_keys=skip_keys)
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

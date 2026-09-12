@@ -69,20 +69,7 @@ const DELETED_REASON_ORDER = [
   "easy_apply",
   "unresolved_apply_url",
   "duplicate",
-  "dead/404",
-  "dead/410",
-  "closed/lever",
-  "closed/greenhouse",
-  "closed/workday",
-  "closed/ashby",
-  "closed/smartrecruiters",
-  "closed/workable",
-  "closed/bamboo",
-  "closed/jazzhr",
-  "closed/pinpoint",
-  "closed/ats",
   "closed_posting",
-  "dead_link",
   "skipped_manual",
   "user",
   "",
@@ -112,7 +99,7 @@ const IN_PROGRESS_OR_NEEDS_ATTENTION = [
 // but had real completed work behind it).
 // Keep in sync with scripts/discovery_filters.py (single source of policy).
 const SENIORITY_EXCLUDE_RE = /\b(principal|(?<!technical\s)staff|lead|manager|mgr|director|vp|svp|evp|vice[\s-]+president|head\s+of|chief|founder|partner|fellow|distinguished|supervisor|architect|cto|ceo|cpo|cfo|coo|cio)\b/i;
-const NON_US_LOCATION_RE = /\b(india|japan|china|singapore|philippines|germany|france|poland|mexico|brazil|australia|vietnam|indonesia|malaysia|thailand|canada|united\s+kingdom|\buk\b|england|scotland|ireland|wales|netherlands|spain|italy|sweden|norway|denmark|switzerland|belgium|portugal|austria|finland|israel|south\s+korea|\bkorea\b|taiwan|hong\s+kong|dubai|u\.?a\.?e\.?|united\s+arab\s+emirates|new\s+zealand|argentina|colombia|chile|peru|ecuador|bolivia|uruguay|paraguay|venezuela|guatemala|honduras|nicaragua|costa\s+rica|panama|dominican\s+republic|saudi\s+arabia|\bksa\b|qatar|kuwait|bahrain|oman|jordan|lebanon|egypt|morocco|tunisia|nigeria|kenya|ghana|ethiopia|south\s+africa|ukraine|romania|serbia|slovakia|slovenia|croatia|hungary|czech(\s+republic)?|\bczechia\b|bulgaria|lithuania|latvia|estonia|greece|turkey|turkiye|pakistan|bangladesh|sri\s+lanka|nepal|cambodia|myanmar|armenia|azerbaijan|kazakhstan|uzbekistan|tajikistan|north\s+macedonia|macedonia|belarus|moldova|europe|european(\s+union)?|emea|apac|latam|\basia\b|africa|middle\s+east|worldwide|\bglobal\b|ontario|quebec|alberta|manitoba|saskatchewan|british\s+columbia|nova\s+scotia|new\s+brunswick|newfoundland|prince\s+edward|karnataka|telangana|maharashtra|tamil\s+nadu|kerala|gujarat|haryana|uttar\s+pradesh|west\s+bengal|andhra\s+pradesh|rajasthan|madhya\s+pradesh|odisha|assam|jharkhand|bangalore|bengaluru|mumbai|delhi|hyderabad|pune|chennai|kolkata|gurgaon|gurugram|noida|ahmedabad|jaipur|coimbatore|kochi|thiruvananthapuram|trivandrum|indore|bhubaneswar|vadodara|nagpur|mysuru|visakhapatnam|lucknow|chandigarh|kuala\s+lumpur|penang|bangkok|hanoi|ho\s+chi\s+minh|istanbul|athens|zagreb|gdansk|wroclaw|tokyo|osaka|shanghai|beijing|shenzhen|manila|jakarta|toronto|vancouver|montreal|ottawa|calgary|edmonton|kitchener|kitchener-waterloo|mississauga|winnipeg|halifax|london|paris|munich|berlin|amsterdam|dublin|zurich|geneva|stockholm|copenhagen|oslo|helsinki|lisbon|madrid|barcelona|rome|milan|prague|budapest|vienna|brussels|warsaw|krakow|bucharest|sofia|belgrade|bratislava|vilnius|tallinn|riga|edinburgh|glasgow|melbourne|sydney|brisbane|perth|adelaide|auckland|wellington|seoul|taipei|tel\s+aviv|jerusalem|haifa|sao\s+paulo|rio\s+de\s+janeiro|bogota|medellin|santiago|buenos\s+aires|lima|quito|montevideo|mexico\s+city|ciudad\s+de\s+mexico|guadalajara|monterrey|dubai|abu\s+dhabi|doha|riyadh|jeddah|cape\s+town|johannesburg|lagos|nairobi|almaty|astana|nur-sultan|san\s+salvador|stuttgart|frankfurt|hamburg|cologne|dusseldorf|lyon|marseille|toulouse|lille|\bgbr\b|\bcan\b|\bind\b|\baus\b|\bdeu\b|\bfra\b|\bnld\b|\bsgp\b|\birl\b|\bnzl\b|\bpol\b|\bmex\b|\bbra\b|\besp\b|\bita\b|\bswe\b|\bnor\b|\bdnk\b|\bche\b|\bbel\b|\bprt\b|\baut\b|\bfin\b|\bisr\b|\bkor\b|\btwn\b|\bphl\b|\bare\b|\brou\b|\buae\b|\bsau\b|\bqat\b)\b/i;
+const NON_US_LOCATION_RE = /\b(india|japan|china|singapore|philippines|germany|france|poland|mexico|brazil|australia|vietnam|indonesia|malaysia|thailand|canada|united\s+kingdom|\buk\b|england|scotland|ireland|wales|netherlands|nederland|holland|zuid[\s\-]?holland|noord[\s\-]?holland|noord[\s\-]?brabant|spain|italy|sweden|norway|denmark|switzerland|belgium|portugal|austria|finland|israel|south\s+korea|\bkorea\b|taiwan|hong\s+kong|dubai|u\.?a\.?e\.?|united\s+arab\s+emirates|new\s+zealand|argentina|colombia|chile|peru|ecuador|bolivia|uruguay|paraguay|venezuela|guatemala|honduras|nicaragua|costa\s+rica|panama|dominican\s+republic|saudi\s+arabia|\bksa\b|qatar|kuwait|bahrain|oman|jordan|lebanon|egypt|morocco|tunisia|nigeria|kenya|ghana|ethiopia|south\s+africa|ukraine|romania|serbia|slovakia|slovenia|croatia|hungary|czech(\s+republic)?|\bczechia\b|bulgaria|lithuania|latvia|estonia|greece|turkey|turkiye|pakistan|bangladesh|sri\s+lanka|nepal|cambodia|myanmar|armenia|azerbaijan|kazakhstan|uzbekistan|tajikistan|north\s+macedonia|macedonia|belarus|moldova|europe|european(\s+union)?|emea|apac|latam|\basia\b|africa|middle\s+east|worldwide|\bglobal\b|ontario|quebec|alberta|manitoba|saskatchewan|british\s+columbia|nova\s+scotia|new\s+brunswick|newfoundland|prince\s+edward|karnataka|telangana|maharashtra|tamil\s+nadu|kerala|gujarat|haryana|uttar\s+pradesh|west\s+bengal|andhra\s+pradesh|rajasthan|madhya\s+pradesh|odisha|assam|jharkhand|bangalore|bengaluru|mumbai|delhi|hyderabad|pune|chennai|kolkata|gurgaon|gurugram|noida|ahmedabad|jaipur|coimbatore|kochi|thiruvananthapuram|trivandrum|indore|bhubaneswar|vadodara|nagpur|mysuru|visakhapatnam|lucknow|chandigarh|kuala\s+lumpur|penang|bangkok|hanoi|ho\s+chi\s+minh|istanbul|athens|zagreb|gdansk|wroclaw|tokyo|osaka|shanghai|beijing|shenzhen|manila|jakarta|toronto|vancouver|montreal|ottawa|calgary|edmonton|kitchener|kitchener-waterloo|mississauga|winnipeg|halifax|london|paris|munich|berlin|amsterdam|dublin|zurich|geneva|stockholm|copenhagen|oslo|helsinki|lisbon|madrid|barcelona|rotterdam|eindhoven|utrecht|den\s+haag|the\s+hague|groningen|tilburg|breda|nijmegen|enschede|haarlem|arnhem|maastricht|leiden|dordrecht|zwolle|gouda|delft|hilversum|rome|milan|prague|budapest|vienna|brussels|warsaw|krakow|bucharest|sofia|belgrade|bratislava|vilnius|tallinn|riga|edinburgh|glasgow|melbourne|sydney|brisbane|perth|adelaide|auckland|wellington|seoul|taipei|tel\s+aviv|jerusalem|haifa|sao\s+paulo|rio\s+de\s+janeiro|bogota|medellin|santiago|buenos\s+aires|lima|quito|montevideo|mexico\s+city|ciudad\s+de\s+mexico|guadalajara|monterrey|dubai|abu\s+dhabi|doha|riyadh|jeddah|cape\s+town|johannesburg|lagos|nairobi|almaty|astana|nur-sultan|san\s+salvador|stuttgart|frankfurt|hamburg|cologne|dusseldorf|lyon|marseille|toulouse|lille|\bgbr\b|\bcan\b|\bind\b|\baus\b|\bdeu\b|\bfra\b|\bnld\b|\bsgp\b|\birl\b|\bnzl\b|\bpol\b|\bmex\b|\bbra\b|\besp\b|\bita\b|\bswe\b|\bnor\b|\bdnk\b|\bche\b|\bbel\b|\bprt\b|\baut\b|\bfin\b|\bisr\b|\bkor\b|\btwn\b|\bphl\b|\bare\b|\brou\b|\buae\b|\bsau\b|\bqat\b)\b/i;
 // u.s(?!\w) — not u.s. + \b; trailing "." is non-word so \b after u.s. never matches.
 const US_LOCATION_STRONG_RE = /\b(united\s+states|u\.s\.a\.?|u\.s(?!\w)|\busa\b|\bus\b|remote[,\s\/-]*us|us[,\s\/-]*remote|us[-\s]?based|us[-\s]?only|alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new\s+hampshire|new\s+jersey|new\s+mexico|new\s+york|north\s+carolina|north\s+dakota|ohio|oklahoma|oregon|pennsylvania|rhode\s+island|south\s+carolina|south\s+dakota|tennessee|texas|utah|vermont|virginia|washington|west\s+virginia|wisconsin|wyoming|district\s+of\s+columbia|san\s+francisco|seattle|austin|boston|chicago|denver|atlanta|dallas|houston|miami|phoenix|portland|salt\s+lake|los\s+angeles|san\s+diego|san\s+jose|palo\s+alto|mountain\s+view|sunnyvale|redmond|bellevue|cupertino|menlo\s+park|foster\s+city|oakland|irvine|raleigh|durham|charlotte|nashville|minneapolis|pittsburgh|philadelphia|washington,\s*dc|new\s+york\s+city|\bnyc\b|bay\s+area|silicon\s+valley)\b/i;
 // Bare ", XX" state abbreviations are a weaker US signal: ATS region codes
@@ -239,7 +226,7 @@ const YOE_FALLBACK_YEARS_IN_FIELD_RE = new RegExp(
   String.raw`\b(\d{1,2})\s*${YOE_PLUS}\s*(?:years?|yrs?\.?)\s+in\s+(?:${YOE_FB_WORD}\s+){0,6}(?:engineering|science|analytics|development|software|data|ml|ai)\b`,
   "gi"
 );
-const CITIZENSHIP_OR_GC_REQUIREMENT_RE = /(\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+only\b|\bonly\s+(?:u\.?s\.?|us|united\s+states)\s+citizens?\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizenship\s+required\b|\bmust\s+be\s+(?:a\s+)?(?:u\.?s\.?|us|united\s+states)\s+citizen\b|\brequire[sd]?\s+(?:u\.?s\.?|us|united\s+states)\s+citizenship\b|\bcitizenship\s*(?:requirement|:)\s*(?:u\.?s\.?|us|united\s+states)\b|\bgreen\s*card\s+required\b|\bmust\s+(?:have|hold|possess)\s+(?:a\s+)?green\s*card\b|\brequire[sd]?\s+(?:a\s+)?green\s*card\b|\bmust\s+be\s+(?:a\s+)?(?:permanent\s+resident|lawful\s+permanent\s+resident)\b|\b(?:permanent\s+resident|lawful\s+permanent\s+resident)\s+(?:status\s+)?required\b|\bonly\s+(?:u\.?s\.?|us)\s+(?:citizens?|permanent\s+residents?)\b|\bgreen\s*card\s+holders?\s+only\b|\bonly\s+green\s*card\s+holders?\b|\bgreen\s*cards?\s+only\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+(?:and|or)\s+(?:green\s*card(?:\s+holders?)?|permanent\s+residents?|gc)\s+only\b|\busc\s*(?:and|&|\/)\s*gc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|\bgc\s*(?:and|&|\/)\s*usc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|\busc\s*\/\s*gc\b(?!\s+(?:is\s+)?preferred)|\bgc\s*\/\s*usc\b(?!\s+(?:is\s+)?preferred)|\bvisa\s*:\s*usc\b(?!\s+(?:and\s+gc\s+)?(?:is\s+)?preferred))/i;
+const CITIZENSHIP_OR_GC_REQUIREMENT_RE = /(\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+only\b|\bonly\s+(?:u\.?s\.?|us|united\s+states)\s+citizens?\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizenship\s+required\b|\bmust\s+be\s+(?:a\s+)?(?:u\.?s\.?|us|united\s+states)\s+citizen\b|\brequire[sd]?\s+(?:u\.?s\.?|us|united\s+states)\s+citizenship\b|\bcitizenship\s*(?:requirement|:)\s*(?:u\.?s\.?|us|united\s+states)\b|\bgreen\s*card\s+required\b|\bmust\s+(?:have|hold|possess)\s+(?:a\s+)?green\s*card\b|\brequire[sd]?\s+(?:a\s+)?green\s*card\b|\bmust\s+be\s+(?:a\s+)?(?:permanent\s+resident|lawful\s+permanent\s+resident)\b|\b(?:permanent\s+resident|lawful\s+permanent\s+resident)\s+(?:status\s+)?required\b|\bonly\s+(?:u\.?s\.?|us)\s+(?:citizens?|permanent\s+residents?)\b|\bgreen\s*card\s+holders?\s+only\b|\bonly\s+green\s*card\s+holders?\b|\bgreen\s*cards?\s+only\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+(?:and|or)\s+(?:green\s*card(?:\s+holders?)?|permanent\s+residents?|gc)\s+only\b|\busc\s*(?:and|&|\/)\s*gc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|\bgc\s*(?:and|&|\/)\s*usc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|\busc\s*\/\s*gc\b(?!\s+(?:is\s+)?preferred)|\bgc\s*\/\s*usc\b(?!\s+(?:is\s+)?preferred)|\bvisa\s*:\s*usc(?:\s*(?:and|&|\/)\s*gc(?:\s+only)?)\b(?!\s+(?:is\s+)?preferred)|\bvisa\s*:\s*usc\b(?!\s+(?:and\s+gc\s+)?(?:is\s+)?preferred))/i;
 const NO_VISA_SPONSORSHIP_RE = /(\bno\s+(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|\bwithout\s+(?:(?:the\s+)?(?:need\s+for\s+)?)?(?:employer\s+|company\s+)?(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|\b(?:does|do|will|can)\s+not\s+sponsor\b|\bunable\s+to\s+sponsor\b|\bcannot\s+sponsor\b|\bnot\s+(?:able|willing)\s+to\s+sponsor\b|\bno\s+(?:visa\s+)?sponsor(?:ship)?\s+(?:available|provided|offered)\b|\bsponsorship\s+(?:is\s+)?(?:not\s+available|unavailable)\b)/i;
 const SPONSORS_VISA_RE = /(\bwe\s+(?:do\s+)?sponsor(?:s)?\s+(?:h-?1b|visas?|work\s+visas?)\b|\b(?:company|employer)\s+sponsors?\s+(?:h-?1b|visas?)\b|\b(?:visa|h-?1b|immigration)\s+sponsorship\s+(?:is\s+)?(?:available|provided|offered|ok|okay)\b|\b(?:will|can|may)\s+sponsor\s+(?:h-?1b|visas?|work\s+visas?)\b|\bsponsorship\s+(?:is\s+)?(?:available|provided|offered)\b|\bopen\s+to\s+(?:visa|h-?1b|immigration)\s+sponsorship\b|\bprovides?\s+(?:visa|h-?1b)\s+sponsorship\b)/i;
 const US_PERSON_PREFERRED_ONLY_RE = /(\b(?:u\.?s\.?|us)\s+persons?(?:\s+status)?\s+(?:is\s+)?preferred\b|\bpreferred[\s:]+(?:a\s+)?(?:u\.?s\.?|us)\s+person(?:\s+status)?\b)/gi;
@@ -660,6 +647,33 @@ function requiresUsPerson({ title, description, text } = {}) {
   return US_PERSON_REQUIRED_RE.test(cleaned);
 }
 
+// Keep in sync with scripts/discovery_filters.py (looks_like_staffing / looks_like_c2c).
+const STAFFING_COMPANY_TOKEN_RE = /\b(staffing|recruiters|recruiter|randstad|adecco|manpower|kforce)\b/i;
+const STAFFING_COMPANY_PHRASE_RE = /(beacon hill|tek systems|teksystems|apex systems|motion recruitment|collabera|aerotek|kelly services|robert half|insight global|staffing solutions|staffing group|staffing services|recruiting agency)/i;
+const STAFFING_JD_RE = /\b(for our client(?:s)?|for one of our clients|on behalf of our client|staffing (?:agency|firm|company)|recruiting (?:agency|firm|company))\b/i;
+const STAFFING_JD_DENY_RE = /do not accept (?:submissions from )?staffing|not accept (?:submissions from )?(?:third.?party )?staffing|no (?:third.?party|staffing agency)/i;
+const C2C_TEXT_RE = /\b(c2c|corp[\s-]?to[\s-]?corp|corp2corp|corpcorp)\b/i;
+const C2C_JOB_TYPES = new Set(["contract", "contractor", "c2c", "corpcorp", "corp2corp"]);
+
+function looksLikeStaffing(company, description, title) {
+  const blob = String(company || "").toLowerCase();
+  if (blob) {
+    if (STAFFING_COMPANY_TOKEN_RE.test(blob)) return true;
+    if (STAFFING_COMPANY_PHRASE_RE.test(blob)) return true;
+  }
+  const jd = [description, title].filter(Boolean).join(" ");
+  if (!jd.trim()) return false;
+  if (STAFFING_JD_DENY_RE.test(jd)) return false;
+  return STAFFING_JD_RE.test(jd);
+}
+
+function looksLikeC2c(jobType, title, description) {
+  const jt = String(jobType || "").toLowerCase().replace(/[\s_\-]+/g, "");
+  if (C2C_JOB_TYPES.has(jt)) return true;
+  const blob = [title, description].filter(Boolean).join(" ");
+  return blob.trim() ? C2C_TEXT_RE.test(blob) : false;
+}
+
 function requiresUsCitizenOrGreencard({ title, description, text } = {}) {
   const blob = [text, title, description].filter(Boolean).map(x => String(x || "")).join(" ");
   if (!blob.trim()) return false;
@@ -853,6 +867,30 @@ function stampListTagsFromCachedJd(jobId) {
       changed = true;
     }
   }
+  if (!job.staffing_agency) {
+    if (looksLikeStaffing(job.company, text, title)) {
+      job.staffing_agency = true;
+      changed = true;
+    }
+  }
+  if (!job.c2c) {
+    if (looksLikeC2c(job.job_type, title, text)) {
+      job.c2c = true;
+      changed = true;
+    }
+  }
+  // Reconcile incompleteness from cached full JD (not the list preview).
+  if (typeof looksTruncatedJd === "function") {
+    const incomplete = looksTruncatedJd(text);
+    if (job.jd_incomplete !== incomplete) {
+      job.jd_incomplete = incomplete;
+      changed = true;
+    }
+    if (!incomplete && job.has_description !== true) {
+      job.has_description = true;
+      changed = true;
+    }
+  }
   return changed;
 }
 
@@ -934,6 +972,16 @@ function mergeJobsPreservingListTags(incoming) {
     }
     if (!out.clearance && prev.clearance) out.clearance = true;
     if (!out.us_person && prev.us_person) out.us_person = true;
+    if (!out.staffing_agency && prev.staffing_agency) out.staffing_agency = true;
+    if (!out.c2c && prev.c2c) out.c2c = true;
+    const prevRegion = prev.region != null ? String(prev.region).trim() : "";
+    const outRegion = out.region != null ? String(out.region).trim() : "";
+    if (
+      (outRegion === "" || outRegion === "unknown")
+      && (prevRegion === "us" || prevRegion === "india")
+    ) {
+      out.region = prev.region;
+    }
     return out;
   });
 }
@@ -1138,10 +1186,12 @@ function resolveListWorkMode({ title, location, description } = {}, { fallback =
 
 function isStaleListing(job) {
   // Exact date_posted only (via jobPostedDisplay). Never ~ fallback, never created_at.
+  // Calendar-day age matches the Posted column (postedAgeDays) and PDF export.
   const { time, approx } = jobPostedDisplay(job);
   if (time == null || approx) return false;
-  const ageDays = (Date.now() - time) / 86400000;
-  return ageDays > STALE_LISTING_MAX_AGE_DAYS;
+  const days = typeof postedAgeDays === "function" ? postedAgeDays(job) : null;
+  if (days == null) return false;
+  return days > STALE_LISTING_MAX_AGE_DAYS;
 }
 
 function isNeedsUrlListing(job) {
@@ -1151,6 +1201,22 @@ function isNeedsUrlListing(job) {
   if (job.needs_url === true) return true;
   const src = String(job.source || "").toLowerCase();
   return src === "recovered" && !applicationHref(job);
+}
+
+function jobMatchesEnabledRegions(job) {
+  // Legacy rows stamped "us" belong to the worldwide lane in this fork.
+  const regs = getEnabledRegions().map((r) => (r === "us" ? "worldwide" : r));
+  if (!regs.length) return false;
+  // Prefer the lane stamped at write time — write_discovered_jobs stamps both
+  // `lane` and `region` — and only derive from the location when it is absent.
+  let stamped = job && job.lane != null && String(job.lane).trim()
+    ? String(job.lane).trim()
+    : (job && job.region != null ? String(job.region).trim() : "");
+  if (stampedApproxPrefix(stamped)) return true;
+  if (stamped === "us") stamped = "worldwide";
+  if (stamped === "india" || stamped === "worldwide") return regs.includes(stamped);
+  // work_mode matters: a US onsite/hybrid role is in neither lane.
+  return locationMatchesRegions(job && job.location, regs, job && job.work_mode);
 }
 
 function isHiddenUntouchedListing(job) {
@@ -1163,7 +1229,7 @@ function isHiddenUntouchedListing(job) {
   return job.status === "discovered" && (
     isExcludedTitle(job.title)
     || isStaleListing(job)
-    || !locationMatchesRegions(job.location, getEnabledRegions(), job.work_mode)
+    || !jobMatchesEnabledRegions(job)
     || jobRequiresClearance(job)
     || jobRequiresExcessiveYoe(job)
     || jobRequiresCitizenOrGc(job)
@@ -1179,8 +1245,26 @@ function statusPriorityIndex(status) {
 let jobs = [];
 let selectedId = null;
 let activityEvents = [];
+/** Map capped at max entries; inserting past the cap evicts the oldest entry. */
+function createLruMap(max) {
+  const limit = Math.max(1, Number(max) || 100);
+  const map = new Map();
+  const evict = () => {
+    while (map.size > limit) map.delete(map.keys().next().value);
+  };
+  return {
+    get: (k) => map.get(k),
+    set(k, v) { map.set(k, v); evict(); return map; },
+    has: (k) => map.has(k),
+    delete: (k) => map.delete(k),
+    clear: () => map.clear(),
+    get size() { return map.size; },
+    keys: () => map.keys(),
+  };
+}
+
 /** Lazy-loaded cleaned JDs: jobId -> { loading, text, error, source } */
-const jdCache = new Map();
+const jdCache = createLruMap(200);
 /** In-flight GET /description promises — dedupe click + prefetch. */
 const jdInflight = new Map();
 /** Cap idle prefetch so we never pull ~6k full JDs. */
@@ -1198,6 +1282,12 @@ let jdEditJobId = null;
 let jdEditDraft = "";
 let jdEditSaving = false;
 let queue = "open"; // stuck | ready | progress | open | applied | deleted | all
+/** Session role from GET /api/session: owner | guest. Localhost → owner. */
+let dashboardRole = "owner";
+function isGuestRole() {
+  return dashboardRole === "guest"
+    || document.body?.classList?.contains("role-guest");
+}
 /** Company key when "Same company" siblings panel is open in the dossier. */
 let siblingsPanelCompany = null;
 /** Job id when the Resume expand-below preview panel is open. */
@@ -1207,11 +1297,11 @@ let resumeLatexPanelJobId = null;
 /** Job id when the Fast copy panel below the action row is open. */
 let copyKitPanelJobId = null;
 /** jobId -> { loading, error, kit, testMode } */
-const copyKitCache = new Map();
+const copyKitCache = createLruMap(100);
 let copyKitCopiedKey = null;
 let copyKitCopiedTimer = null;
 /** Unsaved editor state survives normal dashboard poll re-renders. */
-const resumeLatexDrafts = new Map();
+const resumeLatexDrafts = createLruMap(100);
 /** Session + localStorage: treat job as having a resume (skip tailor UX only). */
 const TREAT_RESUME_STORAGE_KEY = "jobHunterTreatResumeOnFile";
 function loadTreatResumeOnFile() {
@@ -1230,6 +1320,32 @@ function saveTreatResumeOnFile() {
   } catch (_) { /* ignore */ }
 }
 const treatResumeOnFile = loadTreatResumeOnFile();
+/** Session + localStorage: jobs whose dossier was opened (sidebar "seen" label). */
+const SEEN_JOBS_STORAGE_KEY = "jobHunterSeenJobs";
+function loadSeenJobs() {
+  try {
+    const raw = localStorage.getItem(SEEN_JOBS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === "string") : []);
+  } catch (_) {
+    return new Set();
+  }
+}
+function saveSeenJobs() {
+  try {
+    localStorage.setItem(SEEN_JOBS_STORAGE_KEY, JSON.stringify([...seenJobs]));
+  } catch (_) { /* ignore */ }
+}
+const seenJobs = loadSeenJobs();
+function isJobSeen(jobId) {
+  return !!(jobId && seenJobs.has(jobId));
+}
+function markJobSeen(jobId) {
+  if (!jobId || seenJobs.has(jobId)) return;
+  seenJobs.add(jobId);
+  saveSeenJobs();
+}
 /** Per-job Fill popover selection: "with-resume" | "tailor". */
 const selectedFillModeByJob = new Map();
 /** Server: headed fill/CAPTCHA/Ready hold still live (UI-008). */
@@ -1242,12 +1358,26 @@ let sourceFilter = "";
 let groupBy = "none"; // none | company | source
 let sortBy = "date"; // date | company | status | yoe | salary | salary_asc | multi_opening
 let workModeFilter = ""; // "" | remote | hybrid | onsite | unknown
-let yoeFilter = ""; // "" | le3 | le5 | le6 | has | unknown
+let yoeFilter = ""; // "" | lt5 | le3 | le5 | le6 | has | unknown
 let dateFilter = ""; // "" | 1d | 2d | 3d | 7d | 14d | 30d | older
 let salaryFilter = ""; // "" | has | unknown | ge100 | ge150 | ge200 | le120
-/** Merged apply-URL + multi flags + missing JD. */
-let extrasFilter = ""; // "" | has_url | missing_url | multi_opening | multi_source | no_jd
+/** Legacy extras key; migrated to applyFilter / flagsFilter. */
+let extrasFilter = "";
+/** Apply URL / resolve state. */
+let applyFilter = ""; // unresolved_url | resolved_ats | aggregator_url | easy_apply | needs_url | has_url | missing_url
+/** Posted date stamp quality (pairs with date window). */
+let postedAccuracyFilter = ""; // exact | approx | unknown
+/** Listing health / content flags. */
+let flagsFilter = ""; // stale | closed_dead | clearance | us_person | staffing_agency | c2c | has_jd | no_jd | multi_opening | multi_source
+/** Deleted queue prune/skip reason (normalized code). */
+let deletedReasonFilter = "";
 let expandedGroups = new Set();
+/**
+ * Per-queue sidebar/dossier view (session-only): selected job, job-list scrollTop,
+ * and expanded company/source group keys. Restored when switching Open / Applied /
+ * In Progress / Stuck (etc.) so the list does not jump to the top or drop selection.
+ */
+const queueViewStateByQueue = Object.create(null);
 let appliedSortKey = "date";
 let appliedSortDir = "desc";
 let editingAppliedId = null;
@@ -1279,12 +1409,178 @@ try {
   localStorage.setItem(TL_KEY, "1");
 } catch (_) { /* private mode / storage blocked */ }
 
+/** Phone layout breakpoint — must match CSS `@media (max-width: 900px)`. */
+const MOBILE_LAYOUT_MQ = "(max-width: 900px)";
+const MOBILE_LIST_SS_KEY = "omnidex-mobile-list-open";
+const MOBILE_ACTIONS_SS_KEY = "omnidex-mobile-actions-open";
+
+function isMobileLayout() {
+  try {
+    return window.matchMedia(MOBILE_LAYOUT_MQ).matches;
+  } catch (_) {
+    return false;
+  }
+}
+
+function setMobileListOpen(open) {
+  // Desktop: never leave phone drawer classes / aria on the classic layout.
+  if (!isMobileLayout()) {
+    document.body.classList.remove("mobile-list-open");
+    const btn = document.getElementById("mobile-list-toggle");
+    if (btn) {
+      btn.setAttribute("aria-expanded", "false");
+      btn.title = "Job list";
+      btn.setAttribute("aria-label", "Job list");
+    }
+    return;
+  }
+  const on = !!open;
+  document.body.classList.toggle("mobile-list-open", on);
+  const btn = document.getElementById("mobile-list-toggle");
+  if (btn) {
+    btn.setAttribute("aria-expanded", on ? "true" : "false");
+    btn.title = on ? "Close job list" : "Job list";
+    btn.setAttribute("aria-label", on ? "Close job list" : "Job list");
+  }
+  if (!on && typeof setFiltersPopoverOpen === "function") {
+    try { setFiltersPopoverOpen(false); } catch (_) {}
+  }
+  try {
+    sessionStorage.setItem(MOBILE_LIST_SS_KEY, on ? "1" : "0");
+  } catch (_) {}
+}
+
+function setMobileActionsOpen(open) {
+  // Desktop: classic header icons stay in-flow; never pin the phone action sheet.
+  if (!isMobileLayout()) {
+    document.getElementById("header-actions")?.classList.remove("mobile-actions-open");
+    const btn = document.getElementById("mobile-actions-toggle");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  const on = !!open && !isGuestRole();
+  document.getElementById("header-actions")?.classList.toggle("mobile-actions-open", on);
+  const btn = document.getElementById("mobile-actions-toggle");
+  if (btn) btn.setAttribute("aria-expanded", on ? "true" : "false");
+  if (!on) {
+    document.getElementById("add-job-wrap")?.classList.remove("open");
+    document.getElementById("test-mode-wrap")?.classList.remove("open");
+  }
+  try {
+    sessionStorage.setItem(MOBILE_ACTIONS_SS_KEY, on ? "1" : "0");
+  } catch (_) {}
+}
+
+function bindMobileChrome() {
+  document.getElementById("mobile-list-toggle")?.addEventListener("click", e => {
+    e.stopPropagation();
+    if (!isMobileLayout()) return;
+    const next = !document.body.classList.contains("mobile-list-open");
+    setMobileListOpen(next);
+    if (next) setMobileActionsOpen(false);
+  });
+  document.getElementById("mobile-actions-toggle")?.addEventListener("click", e => {
+    e.stopPropagation();
+    if (!isMobileLayout() || isGuestRole()) return;
+    const wrap = document.getElementById("header-actions");
+    const next = !wrap?.classList.contains("mobile-actions-open");
+    setMobileActionsOpen(next);
+    if (next) setMobileListOpen(false);
+  });
+  document.getElementById("mobile-list-backdrop")?.addEventListener("click", e => {
+    e.preventDefault();
+    setMobileListOpen(false);
+  });
+  document.getElementById("mobile-actions-backdrop")?.addEventListener("click", e => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMobileActionsOpen(false);
+  });
+
+  // Soft keyboard: keep focused fields visible above the keyboard on phones.
+  document.addEventListener("focusin", e => {
+    if (!isMobileLayout()) return;
+    const t = e.target;
+    if (!(t instanceof HTMLElement)) return;
+    if (!t.matches("input, textarea, select")) return;
+    const scroll = () => {
+      try {
+        t.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
+      } catch (_) {
+        try { t.scrollIntoView(true); } catch (__) {}
+      }
+    };
+    requestAnimationFrame(() => setTimeout(scroll, 120));
+  });
+
+  let listOpen = false;
+  let actionsOpen = false;
+  try {
+    const savedList = sessionStorage.getItem(MOBILE_LIST_SS_KEY);
+    const savedActions = sessionStorage.getItem(MOBILE_ACTIONS_SS_KEY);
+    if (savedList === "1") listOpen = true;
+    else if (savedList === "0") listOpen = false;
+    else listOpen = !selectedId;
+    actionsOpen = savedActions === "1" && !isGuestRole();
+  } catch (_) {
+    listOpen = !selectedId;
+  }
+  if (isMobileLayout()) {
+    setMobileListOpen(listOpen);
+    setMobileActionsOpen(actionsOpen);
+  } else {
+    document.body.classList.remove("mobile-list-open");
+    document.getElementById("header-actions")?.classList.remove("mobile-actions-open");
+  }
+
+  const SEARCH_PLACEHOLDER_DESKTOP = "Search… or company: x jd: y";
+  const SEARCH_PLACEHOLDER_PHONE = "Search…";
+  function syncSearchPlaceholder() {
+    const el = document.getElementById("search");
+    if (!el) return;
+    el.placeholder = isMobileLayout() ? SEARCH_PLACEHOLDER_PHONE : SEARCH_PLACEHOLDER_DESKTOP;
+  }
+  syncSearchPlaceholder();
+
+  let mq;
+  try { mq = window.matchMedia(MOBILE_LAYOUT_MQ); } catch (_) { mq = null; }
+  const onMq = () => {
+    syncSearchPlaceholder();
+    if (!isMobileLayout()) {
+      document.body.classList.remove("mobile-list-open");
+      document.getElementById("header-actions")?.classList.remove("mobile-actions-open");
+      document.getElementById("add-job-wrap")?.classList.remove("open");
+      document.getElementById("test-mode-wrap")?.classList.remove("open");
+      if (typeof closeDiscoveryPrunePanel === "function") closeDiscoveryPrunePanel();
+      document.getElementById("mobile-list-toggle")?.setAttribute("aria-expanded", "false");
+      document.getElementById("mobile-actions-toggle")?.setAttribute("aria-expanded", "false");
+      if (typeof setFiltersPopoverOpen === "function") {
+        try { setFiltersPopoverOpen(false); } catch (_) {}
+      }
+    }
+  };
+  if (mq?.addEventListener) mq.addEventListener("change", onMq);
+  else if (mq?.addListener) mq.addListener(onMq);
+}
+
 function migrateExtrasFromLegacy(s) {
-  if (typeof s.extras === "string" && s.extras) return s.extras;
-  if (s.applyUrl === "has") return "has_url";
-  if (s.applyUrl === "missing") return "missing_url";
-  if (s.multi === "multi_opening" || s.multi === "multi_source") return s.multi;
-  return "";
+  if (typeof s.apply === "string" && s.apply) return { apply: s.apply, flags: s.flags || "" };
+  if (typeof s.flags === "string" && s.flags) return { apply: s.apply || "", flags: s.flags };
+  if (typeof s.extras === "string" && s.extras) {
+    const v = s.extras;
+    if (v === "has_url" || v === "missing_url" || v === "unresolved_url"
+      || v === "resolved_ats" || v === "aggregator_url" || v === "easy_apply"
+      || v === "needs_url") {
+      return { apply: v, flags: "" };
+    }
+    return { apply: "", flags: v };
+  }
+  if (s.applyUrl === "has") return { apply: "has_url", flags: "" };
+  if (s.applyUrl === "missing") return { apply: "missing_url", flags: "" };
+  if (s.multi === "multi_opening" || s.multi === "multi_source") {
+    return { apply: "", flags: s.multi };
+  }
+  return { apply: "", flags: "" };
 }
 
 /** Every filter global as one plain object (the stored / snapshot shape). */
@@ -1299,14 +1595,28 @@ function captureFilterState() {
     date: dateFilter,
     salary: salaryFilter,
     extras: extrasFilter,
+    apply: applyFilter,
+    postedAccuracy: postedAccuracyFilter,
+    flags: flagsFilter,
+    deletedReason: deletedReasonFilter,
     region: regionFilter,
   };
 }
 
+/** Family-specific defaults when a stored blob omits a key (Open → Region US). */
+function defaultFilterStateForFamily(family) {
+  if (family === "open") return { region: "us" };
+  return {};
+}
+
 /** Inverse of captureFilterState(); a missing/partial object means defaults. */
-function applyFilterState(state) {
-  const s = state && typeof state === "object" ? state : {};
+function applyFilterState(state, family = null) {
+  const fam = family != null ? family : filterFamilyForQueue(queue);
+  const defaults = defaultFilterStateForFamily(fam);
+  const s = { ...defaults, ...(state && typeof state === "object" ? state : {}) };
   const str = (v) => (typeof v === "string" ? v : "");
+  // Distinguish omitted region (use family default) from explicit All ("").
+  const regionExplicit = state && typeof state === "object" && "region" in state;
   searchText = str(s.search);
   sourceFilter = str(s.source);
   groupBy = str(s.group) || "none";
@@ -1315,8 +1625,18 @@ function applyFilterState(state) {
   yoeFilter = str(s.yoe);
   dateFilter = str(s.date);
   salaryFilter = str(s.salary);
-  extrasFilter = migrateExtrasFromLegacy(s);
-  regionFilter = str(s.region);
+  const migrated = migrateExtrasFromLegacy(s);
+  applyFilter = str(s.apply) || migrated.apply || "";
+  flagsFilter = str(s.flags) || migrated.flags || "";
+  extrasFilter = str(s.extras);
+  postedAccuracyFilter = str(s.postedAccuracy);
+  deletedReasonFilter = str(s.deletedReason);
+  if (typeof isClosedPostingReasonKey === "function"
+      && isClosedPostingReasonKey(deletedReasonFilter)) {
+    deletedReasonFilter = "closed_posting";
+  }
+  if (regionExplicit) regionFilter = str(state.region);
+  else regionFilter = str(s.region);
 }
 
 /** Today preset: India + ≤5 YOE + posted last 2 days. */
@@ -1329,6 +1649,10 @@ const TODAY_FILTER_PRESET = {
   date: "2d",
   salary: "",
   extras: "",
+  apply: "",
+  postedAccuracy: "",
+  flags: "",
+  deletedReason: "",
   region: "india",
 };
 
@@ -1368,6 +1692,7 @@ function isFlatFilterBlob(s) {
   return (
     "search" in s || "source" in s || "sort" in s || "mode" in s
     || "yoe" in s || "date" in s || "salary" in s || "region" in s
+    || "apply" in s || "postedAccuracy" in s || "flags" in s || "deletedReason" in s
   );
 }
 
@@ -1406,7 +1731,10 @@ function filterStateActivity(s) {
   if (s.yoe) n++;
   if (s.date) n++;
   if (s.salary) n++;
-  if (s.extras) n++;
+  if (s.extras || s.apply) n++;
+  if (s.flags) n++;
+  if (s.postedAccuracy) n++;
+  if (s.deletedReason) n++;
   if (s.region) n++;
   return n;
 }
@@ -1446,7 +1774,8 @@ function persistFilterMap() {
 function loadFilterState() {
   const { map, persist } = readStoredFilterMap();
   filterStateByFamily = map;
-  applyFilterState(filterStateByFamily[filterFamilyForQueue(queue)] || {});
+  const fam = filterFamilyForQueue(queue);
+  applyFilterState(filterStateByFamily[fam] || {}, fam);
   if (persist) persistFilterMap();
 }
 
@@ -1461,15 +1790,15 @@ function swapQueueFilterState(nextQueue) {
   const nextFamily = filterFamilyForQueue(nextQueue);
   filterStateByFamily[curFamily] = captureFilterState();
   if (curFamily !== nextFamily) {
-    applyFilterState(filterStateByFamily[nextFamily] || {});
+    applyFilterState(filterStateByFamily[nextFamily] || {}, nextFamily);
     syncFilterControlsFromState();
     scheduleJdSearch();
   }
 }
 
-/** Clears every list filter; the empty set is what persists. */
+/** Clears list filters back to the family default (Open keeps Region=US). */
 function clearListFilters() {
-  applyFilterState(null);
+  applyFilterState(defaultFilterStateForFamily(filterFamilyForQueue(queue)));
   const searchEl = document.getElementById("search");
   if (searchEl) searchEl.value = "";
   jdSearchTokenHits = null;
@@ -1502,7 +1831,10 @@ function syncFilterControlsFromState() {
   set("yoe-filter", yoeFilter);
   set("date-filter", dateFilter);
   set("salary-filter", salaryFilter);
-  set("extras-filter", extrasFilter);
+  set("apply-filter", applyFilter);
+  set("posted-accuracy-filter", postedAccuracyFilter);
+  set("flags-filter", flagsFilter);
+  set("deleted-reason-filter", deletedReasonFilter);
   set("region-filter", regionFilter);
 }
 
@@ -1520,7 +1852,10 @@ function activeFilterCount() {
   if (yoeFilter) n++;
   if (dateFilter) n++;
   if (salaryFilter) n++;
-  if (extrasFilter) n++;
+  if (applyFilter || extrasFilter) n++;
+  if (postedAccuracyFilter) n++;
+  if (flagsFilter) n++;
+  if (deletedReasonFilter) n++;
   if (regionFilter) n++;
   return n;
 }
@@ -1601,6 +1936,26 @@ function addJobPopoverIsVisible() {
     return wrap.matches(":hover") || wrap.matches(":focus-within");
   } catch (_) {
     return false;
+  }
+}
+
+const DOSSIER_ACTION_POPOVER_IDS = ["fill-wrap", "resume-wrap"];
+
+function setDossierActionPopoverOpen(wrapId, open) {
+  const wrap = document.getElementById(wrapId);
+  if (!wrap) return;
+  wrap.classList.toggle("open", !!open);
+  const menuBtn = wrap.querySelector(".fill-menu-btn, .resume-menu-btn");
+  if (menuBtn) menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  if (!open) {
+    const ae = document.activeElement;
+    if (ae && wrap.contains(ae) && typeof ae.blur === "function") ae.blur();
+  }
+}
+
+function closeDossierActionPopovers() {
+  for (const id of DOSSIER_ACTION_POPOVER_IDS) {
+    setDossierActionPopoverOpen(id, false);
   }
 }
 
@@ -1718,7 +2073,24 @@ function defaultDiscoverySourceMap() {
   return m;
 }
 
-function loadDiscoverySourceSettings() {
+/** In-memory source map; server is source of truth after first sync. */
+let _discoverySourceMap = null;
+let _discoverySourcesServerSynced = false;
+let _discoverySourcesSeedInFlight = false;
+
+function sourceMapFromServer(disc) {
+  const raw = disc && disc.discover_sources;
+  if (!raw || typeof raw !== "object") return null;
+  const defaults = defaultDiscoverySourceMap();
+  for (const s of DISCOVERY_SOURCE_CATALOG) {
+    if (Object.prototype.hasOwnProperty.call(raw, s.id)) {
+      defaults[s.id] = !!raw[s.id];
+    }
+  }
+  return defaults;
+}
+
+function loadDiscoverySourceSettingsLocal() {
   const defaults = defaultDiscoverySourceMap();
   try {
     const raw = localStorage.getItem(DISCOVERY_SOURCES_STORAGE_KEY);
@@ -1736,6 +2108,33 @@ function loadDiscoverySourceSettings() {
   }
 }
 
+function loadDiscoverySourceSettings() {
+  if (_discoverySourceMap) return { ..._discoverySourceMap };
+  // Prefer last server payload already on discoveryState.
+  const fromServer = sourceMapFromServer(discoveryState);
+  if (fromServer) {
+    _discoverySourceMap = fromServer;
+    _discoverySourcesServerSynced = true;
+    return { ...fromServer };
+  }
+  const local = loadDiscoverySourceSettingsLocal();
+  _discoverySourceMap = local;
+  return { ...local };
+}
+
+function saveDiscoverySourceSettingsLocal(map) {
+  const out = defaultDiscoverySourceMap();
+  if (map && typeof map === "object") {
+    for (const s of DISCOVERY_SOURCE_CATALOG) {
+      if (Object.prototype.hasOwnProperty.call(map, s.id)) out[s.id] = !!map[s.id];
+    }
+  }
+  try {
+    localStorage.setItem(DISCOVERY_SOURCES_STORAGE_KEY, JSON.stringify(out));
+  } catch (_) { /* ignore quota */ }
+  return out;
+}
+
 function saveDiscoverySourceSettings(map) {
   const out = defaultDiscoverySourceMap();
   if (map && typeof map === "object") {
@@ -1743,8 +2142,51 @@ function saveDiscoverySourceSettings(map) {
       if (Object.prototype.hasOwnProperty.call(map, s.id)) out[s.id] = !!map[s.id];
     }
   }
-  localStorage.setItem(DISCOVERY_SOURCES_STORAGE_KEY, JSON.stringify(out));
+  _discoverySourceMap = out;
+  saveDiscoverySourceSettingsLocal(out);
   return out;
+}
+
+/**
+ * Apply server discover_sources when present; once-seed from localStorage if
+ * the server has never saved source toggles.
+ */
+async function syncDiscoverySourcesFromStatus(disc) {
+  if (!disc) return;
+  if (isGuestRole()) return;
+  const fromServer = sourceMapFromServer(disc);
+  if (fromServer) {
+    _discoverySourceMap = fromServer;
+    _discoverySourcesServerSynced = true;
+    saveDiscoverySourceSettingsLocal(fromServer);
+    return;
+  }
+  if (_discoverySourcesServerSynced || _discoverySourcesSeedInFlight) return;
+  if (disc.discover_sources_set) return;
+  // Server empty — seed once from localStorage (or defaults).
+  const seed = loadDiscoverySourceSettingsLocal();
+  _discoverySourcesSeedInFlight = true;
+  try {
+    const { ok, data } = await apiPost("/api/discover/settings", {
+      discover_sources: seed,
+    }, { alertOnError: false });
+    if (ok && data && data.discover_sources) {
+      const mapped = sourceMapFromServer(data) || seed;
+      _discoverySourceMap = mapped;
+      _discoverySourcesServerSynced = true;
+      saveDiscoverySourceSettingsLocal(mapped);
+      if (discoveryState) {
+        discoveryState = {
+          ...discoveryState,
+          discover_sources: data.discover_sources,
+          discover_sources_set: true,
+        };
+      }
+    }
+  } catch (_) { /* ignore */ }
+  finally {
+    _discoverySourcesSeedInFlight = false;
+  }
 }
 
 function enabledDiscoverySourceIds() {
@@ -1764,17 +2206,44 @@ function clampSourceDays(value, fallback = 7) {
   return Math.max(SOURCE_DAYS_MIN, Math.min(SOURCE_DAYS_MAX, Math.round(n)));
 }
 
+function lastDaysOptionLabel(d) {
+  return d === 1 ? "last 1 day" : `last ${d} days`;
+}
+
+function sourceDaysSelectOptions(selectedVal, { includeAuto = false, autoLabel = "Auto" } = {}) {
+  const parts = [];
+  if (includeAuto) {
+    parts.push(`<option value="auto" ${selectedVal === "auto" ? "selected" : ""}>${escapeHtml(autoLabel)}</option>`);
+  }
+  for (let d = SOURCE_DAYS_MIN; d <= SOURCE_DAYS_MAX; d++) {
+    const sel = selectedVal === d ? "selected" : "";
+    parts.push(`<option value="${d}" ${sel}>${escapeHtml(lastDaysOptionLabel(d))}</option>`);
+  }
+  return parts.join("");
+}
+
 function effectiveSourceDays(sourceId, disc) {
   const pinned = disc?.source_days?.[sourceId];
   if (pinned != null && pinned !== "") return clampSourceDays(pinned);
+  const blanket = disc?.default_days;
+  if (blanket != null && blanket !== "") return clampSourceDays(blanket);
   const adaptive = Number(disc?.adaptive_recency_days || disc?.builtin_days_since_updated || 7);
   return clampSourceDays(adaptive, 7);
 }
 
-async function saveSourceDaysSetting(sourceId, value) {
-  const days = Number(value);
-  if (days < SOURCE_DAYS_MIN || days > SOURCE_DAYS_MAX) return;
-  const { ok, data } = await apiPost("/api/discover/settings", { source_days: { [sourceId]: days } }, {
+function isSourceDaysPinned(sourceId, disc) {
+  const pinned = disc?.source_days?.[sourceId];
+  return pinned != null && pinned !== "";
+}
+
+async function saveDefaultDaysSetting(value, { clearOverrides = true } = {}) {
+  const payload = value === "auto" || value === "" || value == null
+    ? { default_days: null, clear_source_day_overrides: !!clearOverrides }
+    : { default_days: Number(value), clear_source_day_overrides: !!clearOverrides };
+  if (payload.default_days != null) {
+    if (payload.default_days < SOURCE_DAYS_MIN || payload.default_days > SOURCE_DAYS_MAX) return;
+  }
+  const { ok, data } = await apiPost("/api/discover/settings", payload, {
     onError: (err) => {
       alert(err.error || "Could not save lookback period.");
       renderDiscoverPopover(discoveryState);
@@ -1783,11 +2252,35 @@ async function saveSourceDaysSetting(sourceId, value) {
   if (!ok) return;
   discoveryState = {
     ...(discoveryState || {}),
+    default_days: data.default_days ?? null,
     source_days: data.source_days || { ...((discoveryState || {}).source_days || {}), [sourceId]: days },
   };
+  renderDiscoverPopover(discoveryState);
 }
 
-function toggleDiscoverySource(sourceId, checked) {
+async function saveSourceDaysSetting(sourceId, value) {
+  const clear = value === "auto" || value === "" || value == null;
+  const days = clear ? null : Number(value);
+  if (!clear && (days < SOURCE_DAYS_MIN || days > SOURCE_DAYS_MAX)) return;
+  const { ok, data } = await apiPost("/api/discover/settings", {
+    source_days: { [sourceId]: clear ? null : days },
+  }, {
+    onError: (err) => {
+      alert(err.error || "Could not save lookback period.");
+      renderDiscoverPopover(discoveryState);
+    },
+  });
+  if (!ok) return;
+  discoveryState = {
+    ...(discoveryState || {}),
+    source_days: data.source_days || {},
+    default_days: data.default_days ?? ((discoveryState || {}).default_days ?? null),
+    builtin_days_since_updated: data.builtin_days_since_updated,
+  };
+  renderDiscoverPopover(discoveryState);
+}
+
+async function toggleDiscoverySource(sourceId, checked) {
   const map = loadDiscoverySourceSettings();
   map[sourceId] = !!checked;
   // Keep at least one source on — re-check if user turned the last one off.
@@ -1796,6 +2289,44 @@ function toggleDiscoverySource(sourceId, checked) {
     alert("Enable at least one discovery source.");
   }
   saveDiscoverySourceSettings(map);
+  const { ok, data } = await apiPost("/api/discover/settings", {
+    discover_sources: map,
+  }, {
+    onError: (err) => {
+      alert(err.error || "Could not save discovery sources.");
+      renderDiscoverPopover(discoveryState);
+    },
+  });
+  if (!ok) return;
+  _discoverySourcesServerSynced = true;
+  if (data && data.discover_sources) {
+    const mapped = sourceMapFromServer(data) || map;
+    _discoverySourceMap = mapped;
+    discoveryState = {
+      ...(discoveryState || {}),
+      discover_sources: data.discover_sources,
+      discover_sources_set: true,
+    };
+  }
+  renderDiscoverPopover(discoveryState);
+}
+
+async function saveAtsFetchMode(mode) {
+  const normalized = mode === "full" ? "full" : "hot";
+  const { ok, data } = await apiPost("/api/discover/settings", {
+    ats_fetch_mode: normalized,
+  }, {
+    onError: (err) => {
+      alert(err.error || "Could not save ATS mode.");
+      renderDiscoverPopover(discoveryState);
+    },
+  });
+  if (!ok) return;
+  discoveryState = {
+    ...(discoveryState || {}),
+    ats_fetch_mode: data.ats_fetch_mode || normalized,
+    ats_hot_mode: (data.ats_fetch_mode || normalized) === "hot",
+  };
   renderDiscoverPopover(discoveryState);
 }
 
@@ -1879,6 +2410,14 @@ function normalizeDeletedReasonCode(code) {
   return key;
 }
 
+/** True for prune/empty umbrella codes and concrete link_liveness stamps. */
+function isClosedPostingReasonKey(key) {
+  const k = String(key || "").trim().toLowerCase();
+  if (!k) return false;
+  if (k === "closed_posting" || k === "dead_apply_url" || k === "dead_link") return true;
+  return /^(dead|closed)\//i.test(k);
+}
+
 function deletedReasonCodes(job) {
   const raw = job?.deleted_reason ?? job?.deleted_reasons;
   if (raw == null || raw === "") return [];
@@ -1920,7 +2459,13 @@ function formatDeletedReasons(job, { short = false } = {}) {
 
 function deletedReasonGroupKey(job) {
   const codes = deletedReasonCodes(job);
-  return codes.length ? codes[0] : "";
+  if (codes.length) {
+    const first = codes[0];
+    if (isClosedPostingReasonKey(first)) return "closed_posting";
+    return first;
+  }
+  if (job && job.closed_posting) return "closed_posting";
+  return "";
 }
 
 function deletedReasonGroupLabel(key) {
@@ -2082,9 +2627,88 @@ function jobMatchesYoeFilter(j) {
   if (yoeFilter === "unknown") return ymin == null;
   if (listFilterUnsurePasses(ymin == null, approx)) return true;
   if (yoeFilter === "le3") return ymin <= 3;
+  if (yoeFilter === "lt5") return ymin < 5;
   if (yoeFilter === "le5") return ymin <= 5;
   if (yoeFilter === "le6") return ymin <= 6;
   return true;
+}
+
+function jobMatchesPostedAccuracyFilter(j) {
+  if (!postedAccuracyFilter) return true;
+  const posted = typeof jobPostedDisplay === "function"
+    ? jobPostedDisplay(j)
+    : { time: null, approx: false };
+  if (postedAccuracyFilter === "exact") return posted.time != null && !posted.approx;
+  if (postedAccuracyFilter === "approx") return posted.time != null && !!posted.approx;
+  if (postedAccuracyFilter === "unknown") return posted.time == null;
+  return true;
+}
+
+function jobIsUnresolvedApplyUrl(job) {
+  return !!(job && (job.unresolved_apply_url || applyUrlNeedsResolution(job)));
+}
+
+function jobHasResolvedAtsUrl(job) {
+  if (!job || isEasyApplyJob(job)) return false;
+  const href = applicationHref(job);
+  return !!href && !isAggregatorHost(href);
+}
+
+function jobHasAggregatorApplyUrl(job) {
+  if (!job || isEasyApplyJob(job)) return false;
+  const href = applicationHref(job);
+  return !!href && isAggregatorHost(href);
+}
+
+function jobIsClosedOrDead(job) {
+  if (!job) return false;
+  if (job.closed_posting) return true;
+  for (const code of deletedReasonCodes(job)) {
+    if (code === "closed_posting" || /^(dead|closed)\//i.test(code)) return true;
+  }
+  return /^(dead|closed)\//i.test(String(job.deleted_reason || ""));
+}
+
+function jobMatchesApplyFilter(j) {
+  const key = applyFilter || extrasFilter;
+  if (!key) return true;
+  if (key === "has_url") return !!applicationHref(j);
+  if (key === "missing_url") return !applicationHref(j);
+  if (key === "unresolved_url") return jobIsUnresolvedApplyUrl(j);
+  if (key === "resolved_ats") return jobHasResolvedAtsUrl(j);
+  if (key === "aggregator_url") return jobHasAggregatorApplyUrl(j);
+  if (key === "easy_apply") return isEasyApplyJob(j);
+  if (key === "needs_url") return isNeedsUrlListing(j);
+  return true;
+}
+
+function jobMatchesFlagsFilter(j) {
+  const key = flagsFilter || extrasFilter;
+  if (!key) return true;
+  if (key === "multi_opening") return !!j.multi_opening;
+  if (key === "multi_source") return jobSourceNames(j).length > 1;
+  if (key === "no_jd") return jobIsIncompleteOrMissingJd(j);
+  if (key === "has_jd") return jobHasDescription(j) && !jobIsIncompleteOrMissingJd(j);
+  if (key === "stale") return isStaleListing(j);
+  if (key === "closed_dead") return jobIsClosedOrDead(j);
+  if (key === "clearance") return !!j.clearance;
+  if (key === "us_person") return !!j.us_person;
+  if (key === "staffing_agency") return !!j.staffing_agency;
+  if (key === "c2c") return !!j.c2c;
+  return true;
+}
+
+function jobMatchesDeletedReasonFilter(j) {
+  if (!deletedReasonFilter) return true;
+  const codes = deletedReasonCodes(j);
+  if (deletedReasonFilter === "__none__") return codes.length === 0;
+  const want = normalizeDeletedReasonCode(deletedReasonFilter);
+  // Umbrella: closed_posting (and concrete dead/404, closed/lever, …) match
+  // the same Deleted sidebar group — never zero results for one ATS code.
+  if (isClosedPostingReasonKey(want) || isClosedPostingReasonKey(deletedReasonFilter)) {
+    return jobIsClosedOrDead(j);
+  }
+  return codes.includes(want);
 }
 
 function jobMatchesDateFilter(j) {
@@ -2096,7 +2720,11 @@ function jobMatchesDateFilter(j) {
   const unknown = t == null;
   const approx = !!posted.approx;
   if (listFilterUnsurePasses(unknown, approx)) return true;
-  const ageDays = (Date.now() - t) / 86400000;
+  // Same calendar-day age as the Posted column / export Nd filters.
+  const ageDays = typeof postedAgeDays === "function"
+    ? postedAgeDays(j)
+    : (Date.now() - t) / 86400000;
+  if (ageDays == null) return true;
   if (dateFilter === "older") return ageDays > 30;
   const windowMatch = /^(\d+)d$/.exec(dateFilter);
   if (windowMatch) return ageDays <= Number(windowMatch[1]);
@@ -2138,23 +2766,47 @@ function jobHasDescription(job) {
   return String(job.job_description || "").trim().length > 0;
 }
 
+/**
+ * Match Flags → "No / incomplete JD". Same predicate as the Incomplete JD
+ * sidebar chip. Prefer server ``jd_incomplete`` (from jd_full); fall back to
+ * missing description. Never infer incompleteness from the trimmed list preview.
+ */
+function jobIsIncompleteOrMissingJd(job) {
+  if (!job) return true;
+  if (job.jd_incomplete === true) return true;
+  if (job.jd_incomplete === false) return false;
+  return !jobHasDescription(job);
+}
+
+/** Keep in sync with scripts/jd_quality.looks_truncated_jd (full body only). */
+function looksTruncatedJd(text) {
+  let t = String(text || "").replace(
+    /\s*… \[full text in resumes\/<id>\/jd_full\.txt\]\s*$/,
+    "",
+  ).trim();
+  if (!t) return true;
+  if (t.length < 200) return true;
+  if (t.length >= 1800) return false;
+  const hasSection = /(?:^|\n)[ \t>#*\-]{0,4}(?:\d+[.)]\s*)?(responsibilit\w*|requirements?|qualifications?|what you.?ll do|what we.?re looking|about the role|duties|must have|preferred|desired skills?|position requirements?|minimum qualifications?|how to apply|benefits)\b/im.test(t);
+  if (!hasSection) return true;
+  const endsMid = !/[.!?\"')\]]$/.test(t);
+  if (t.length < 1200 && endsMid) return true;
+  return false;
+}
+
 function jobMatchesExtrasFilter(j) {
-  if (!extrasFilter) return true;
-  if (extrasFilter === "has_url") return !!applicationHref(j);
-  if (extrasFilter === "missing_url") return !applicationHref(j);
-  if (extrasFilter === "multi_opening") return !!j.multi_opening;
-  if (extrasFilter === "multi_source") return jobSourceNames(j).length > 1;
-  if (extrasFilter === "no_jd") return j.jd_incomplete === true;
-  return true;
+  return jobMatchesApplyFilter(j) && jobMatchesFlagsFilter(j);
 }
 
 function jobMatchesSourceFilter(j) {
   if (!sourceFilter) return true;
   const names = jobSourceNames(j);
-  if (!names.length) return true;
+  // No source → cannot match a specific source (was: pass-all, false positives).
+  if (!names.length) return false;
   if (names.some(n => stampedApproxPrefix(n))) return true;
   const want = sourceFilter.toLowerCase();
-  return names.some(n => String(n).toLowerCase() === want) || (j.source || "") === sourceFilter;
+  return names.some(n => String(n).toLowerCase() === want)
+    || String(j.source || "").toLowerCase() === want;
 }
 
 /** Placeholder hint for fielded search (kept in sync with index.html). */
@@ -2309,12 +2961,19 @@ function jobSearchSlimHaystack(job) {
   } catch (_) { /* ignore */ }
   if (job.clearance) parts.push("clearance");
   if (job.us_person) parts.push("us person", "us_person");
+  if (job.staffing_agency) parts.push("staffing agency", "staffing_agency");
+  if (job.c2c) parts.push("c2c", "contract");
   if (job.unresolved_apply_url) parts.push("unresolved url", "unresolved_apply_url");
   if (job.closed_posting || job.closed_posting_label) {
     parts.push("closed posting", "closed_posting", String(job.closed_posting_label || job.deleted_reason || ""));
   }
   if (job.multi_opening) parts.push("multi");
-  if (job.jd_incomplete) parts.push("incomplete");
+  const incompleteJd = typeof jobIsIncompleteOrMissingJd === "function"
+    ? jobIsIncompleteOrMissingJd(job)
+    : !!(job && job.jd_incomplete);
+  if (incompleteJd) {
+    parts.push("incomplete", "incomplete jd", "no jd");
+  }
   return parts.filter(Boolean).join(" ").toLowerCase();
 }
 
@@ -2436,8 +3095,11 @@ function jobMatchesListFilters(j) {
   return jobMatchesWorkModeFilter(j)
     && jobMatchesYoeFilter(j)
     && jobMatchesDateFilter(j)
+    && jobMatchesPostedAccuracyFilter(j)
     && jobMatchesSalaryFilter(j)
-    && jobMatchesExtrasFilter(j)
+    && jobMatchesApplyFilter(j)
+    && jobMatchesFlagsFilter(j)
+    && jobMatchesDeletedReasonFilter(j)
     && jobMatchesRegion(j)
     && jobMatchesSourceFilter(j)
     && jobMatchesSearch(j);
@@ -2457,16 +3119,17 @@ function filterStateForFamily(family) {
 }
 
 /** Evaluate list filters from a snapshot without mutating globals. */
-function jobMatchesListFiltersForState(state, j) {
+function jobMatchesListFiltersForState(state, j, family = null) {
   const saved = captureFilterState();
-  applyFilterState(state);
+  const savedFam = filterFamilyForQueue(queue);
+  applyFilterState(state, family != null ? family : savedFam);
   const ok = jobMatchesListFilters(j);
-  applyFilterState(saved);
+  applyFilterState(saved, savedFam);
   return ok;
 }
 
 function jobMatchesListFiltersForFamily(family, j) {
-  return jobMatchesListFiltersForState(filterStateForFamily(family), j);
+  return jobMatchesListFiltersForState(filterStateForFamily(family), j, family);
 }
 
 function visibleJobs() {
@@ -2548,6 +3211,45 @@ function populateSourceFilter() {
   sel.value = current || "";
 }
 
+function populateDeletedReasonFilter() {
+  const sel = document.getElementById("deleted-reason-filter");
+  if (!sel) return;
+  // Collapse concrete dead/closed/* stamps into the unified closed_posting group.
+  if (isClosedPostingReasonKey(deletedReasonFilter)) {
+    deletedReasonFilter = "closed_posting";
+  }
+  const current = deletedReasonFilter;
+  const reasonSet = new Set();
+  for (const j of jobs) {
+    if (j.status !== "deleted" && !LEGACY_SKIPPED_STATUSES.has(j.status)) continue;
+    for (const code of deletedReasonCodes(j)) {
+      reasonSet.add(isClosedPostingReasonKey(code) ? "closed_posting" : code);
+    }
+    if (j.closed_posting) reasonSet.add("closed_posting");
+  }
+  const reasons = Array.from(reasonSet);
+  reasons.sort((a, b) => {
+    const ai = deletedReasonGroupSortIndex(a);
+    const bi = deletedReasonGroupSortIndex(b);
+    if (ai !== bi) return ai - bi;
+    return deletedReasonGroupLabel(a).localeCompare(deletedReasonGroupLabel(b));
+  });
+  sel.innerHTML = '<option value="">All reasons</option>'
+    + '<option value="__none__">No reason</option>'
+    + reasons.map(r =>
+      `<option value="${escapeHtml(r)}">${escapeHtml(deletedReasonGroupLabel(r))}</option>`
+    ).join("");
+  if (current && current !== "__none__" && !reasons.includes(current)) {
+    sel.insertAdjacentHTML(
+      "beforeend",
+      `<option value="${escapeHtml(current)}">${escapeHtml(deletedReasonGroupLabel(current))}</option>`
+    );
+  }
+  sel.value = current || "";
+  const group = sel.closest(".list-filter-group");
+  if (group) group.classList.toggle("visible", queue === "deleted");
+}
+
 function toggleGroup(key) {
   if (expandedGroups.has(key)) expandedGroups.delete(key);
   else expandedGroups.add(key);
@@ -2595,9 +3297,14 @@ function escapeAttr(s) {
 }
 
 function escapeHtml(s) {
-  const d = document.createElement("div");
-  d.textContent = s == null ? "" : String(s);
-  return d.innerHTML;
+  // Quotes are escaped too: output is interpolated into double-quoted
+  // attributes (href=/value=/title=/data-*) fed with scraped data.
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 /** Private-use sentinels so prune wraps survive escapeHtml + markdown. */
@@ -2877,16 +3584,28 @@ function collectRegexMatchRanges(text, regexes, opts) {
   const yoePruneOnly = !!(opts && opts.yoePruneOnly);
   if (!s || !regexes || !regexes.length) return [];
   const ranges = [];
+  const n = s.length;
   for (const rx of regexes) {
     if (!rx || !rx.source) continue;
     const sticky = new RegExp(rx.source, `${String(rx.flags || "").replace(/[gy]/g, "")}y`);
-    for (let i = 0; i < s.length; i++) {
-      sticky.lastIndex = i;
+    const tagSoft = isYoeTagHighlightRegex(rx);
+    const pruneGate = yoePruneOnly && isYoePruneHighlightRegex(rx);
+    // One left-to-right pass per regex. Rejected matches advance one char so
+    // gate context is re-tested inside them, as the old per-char scan did.
+    let pos = 0;
+    while (pos < n) {
+      sticky.lastIndex = pos;
       const match = sticky.exec(s);
-      if (!match || !match[0]) continue;
-      if (isYoeTagHighlightRegex(rx) && yoeMatchIsSoft(s, i, i + match[0].length)) continue;
-      if (yoePruneOnly && isYoePruneHighlightRegex(rx) && !yoePruneMatchOk(match)) continue;
-      ranges.push([i, i + match[0].length]);
+      if (!match || !match[0]) { pos += 1; continue; }
+      const start = match.index;
+      const end = start + match[0].length;
+      if ((tagSoft && yoeMatchIsSoft(s, start, end))
+        || (pruneGate && !yoePruneMatchOk(match))) {
+        pos += 1;
+        continue;
+      }
+      ranges.push([start, end]);
+      pos = end;
     }
   }
   return mergePruneMatchRanges(ranges);
@@ -3087,20 +3806,106 @@ function formatJobDescriptionHtml(text, pruneRegexes) {
   return out.join("");
 }
 
-function setQueue(next) {
-  if (next !== queue) swapQueueFilterState(next);
-  queue = next;
-  if (next === "applied") appliedTableHidden = false;
-  if (selectedId) {
-    const job = jobs.find(j => j.id === selectedId);
-    if (!job || !jobMatchesQueue(job)) selectedId = null;
+/** Snapshot current queue's selection, sidebar scroll, and expanded groups. */
+function saveQueueViewState(q) {
+  if (!q) return;
+  const list = document.getElementById("job-list");
+  queueViewStateByQueue[q] = {
+    selectedId: selectedId || null,
+    scrollTop: list ? list.scrollTop : 0,
+    expandedGroups: [...expandedGroups],
+  };
+}
+
+/**
+ * Restore view for `q` (must already be the active `queue`).
+ * Returns scrollTop to apply after render, or null when there was no saved state.
+ */
+function applyQueueViewState(q) {
+  const st = queueViewStateByQueue[q];
+  if (!st) {
+    // First visit to this bucket: keep selection only if it still belongs here.
+    if (selectedId) {
+      const job = jobs.find(j => j.id === selectedId);
+      if (!job || !jobMatchesQueue(job)) {
+        selectedId = null;
+        activityEvents = [];
+      }
+    }
+    // Leave expandedGroups alone — do not force-collapse on first visit.
+    return null;
   }
+  expandedGroups = new Set(
+    Array.isArray(st.expandedGroups)
+      ? st.expandedGroups.filter((k) => typeof k === "string")
+      : [],
+  );
+  let nextId = null;
+  if (st.selectedId) {
+    const job = jobs.find(j => j.id === st.selectedId);
+    if (job && jobMatchesQueue(job)) nextId = st.selectedId;
+  }
+  selectedId = nextId;
+  const job = nextId ? jobs.find(j => j.id === nextId) : null;
+  activityEvents = job && typeof synthesizeTimelineFromJob === "function"
+    ? synthesizeTimelineFromJob(job)
+    : [];
+  return typeof st.scrollTop === "number" ? st.scrollTop : 0;
+}
+
+/** Re-apply sidebar scroll after list re-render (innerHTML resets scrollTop). */
+function restoreJobListScrollTop(scrollTop) {
+  if (scrollTop == null || !Number.isFinite(scrollTop)) return;
+  const apply = () => {
+    const list = document.getElementById("job-list");
+    if (list) list.scrollTop = scrollTop;
+  };
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      apply();
+      setTimeout(apply, 0);
+    });
+  } else {
+    setTimeout(apply, 0);
+  }
+}
+
+function setQueue(next) {
+  if (isGuestRole() && next !== "open") {
+    next = "open";
+  }
+  let pendingScrollTop = null;
+  let restoredFromSaved = false;
+  if (next !== queue) {
+    saveQueueViewState(queue);
+    swapQueueFilterState(next);
+    queue = next;
+    restoredFromSaved = Object.prototype.hasOwnProperty.call(queueViewStateByQueue, next);
+    pendingScrollTop = applyQueueViewState(next);
+  } else {
+    queue = next;
+  }
+  if (next === "applied") appliedTableHidden = false;
   document.getElementById("queue-pane")?.classList.toggle("deleted-theme", queue === "deleted");
   const emptyBtn = document.getElementById("empty-deleted-btn");
   if (emptyBtn) emptyBtn.classList.toggle("visible", queue === "deleted");
   const trashBtn = document.getElementById("trash-btn");
   if (trashBtn) trashBtn.classList.toggle("active", queue === "deleted");
+  // Phone: queue chips live above the dossier — always reveal the list drawer
+  // so switching Open → In Progress does not look like a blank screen when
+  // the prior selection is not in the destination bucket.
+  if (isMobileLayout()) {
+    setMobileListOpen(true);
+    setMobileActionsOpen(false);
+  }
   render();
+  if (pendingScrollTop != null) restoreJobListScrollTop(pendingScrollTop);
+  // Refresh dossier extras for a restored selection without re-running selectJob
+  // (avoids re-marking seen / flipping applied-table focus).
+  if (restoredFromSaved && selectedId) {
+    try { loadActivity(); } catch (_) { /* boot order */ }
+    try { loadJobDescription(selectedId); } catch (_) { /* boot order */ }
+  }
 }
 
 function toggleDeletedView() {
@@ -3121,6 +3926,21 @@ function collapseCompanySiblings() {
 
 function collapseResumePanel() {
   resumePanelJobId = null;
+  revokeResumePreviewBlob();
+  document.body.classList.remove("resume-sheet-open");
+  renderDossier();
+}
+
+function viewResumeFromLatex(jobId) {
+  const job = jobs.find(j => j.id === jobId);
+  if (!job || !jobHasDiskResume(job)) {
+    alert("No resume PDF on disk yet — compile LaTeX first.");
+    return;
+  }
+  snapshotResumeLatexDraft();
+  resumeLatexPanelJobId = null;
+  copyKitPanelJobId = null;
+  resumePanelJobId = jobId;
   renderDossier();
 }
 
@@ -3150,9 +3970,11 @@ async function openResumeLatexEditor(jobId) {
     return;
   }
   resumePanelJobId = null;
+  revokeResumePreviewBlob();
+  document.body.classList.remove("resume-sheet-open");
   copyKitPanelJobId = null;
   resumeLatexPanelJobId = jobId;
-  document.getElementById("resume-wrap")?.classList.remove("open");
+  setDossierActionPopoverOpen("resume-wrap", false);
   resumeLatexDrafts.set(jobId, {
     source: "",
     isSample: false,
@@ -3375,9 +4197,18 @@ function renderStats() {
   set("stat-progress", progress, "progress", "In progress");
   set("stat-open", open, "open", "Open / discovered");
   set("stat-applied", applied, "applied", "Applied tracking");
+  updateDiscoveryChip();
+
+  try { pushDiscoveryPipelineStatus(); } catch (_) { /* defined later; ignore on early boot */ }
 
   document.querySelectorAll("#mission-stats .mstat").forEach(el => {
-    el.classList.toggle("active", el.getAttribute("data-queue") === queue);
+    const isDiscovery = el.getAttribute("data-main-view") === "discovery";
+    const on = isDiscovery
+      ? (typeof mainView !== "undefined" && mainView === "discovery")
+      : (typeof mainView === "undefined" || mainView === "cases")
+        && el.getAttribute("data-queue") === queue;
+    el.classList.toggle("active", on);
+    if (isDiscovery) el.setAttribute("aria-pressed", on ? "true" : "false");
   });
 
   const trashBadge = document.getElementById("trash-badge");
@@ -3392,18 +4223,46 @@ function renderStats() {
   if (emptyBtn) emptyBtn.classList.toggle("visible", queue === "deleted");
 
   if (lastPollAt) {
-    const ago = Math.max(0, Math.floor((Date.now() - lastPollAt) / 1000));
-    setSyncState(ago < 10 ? "live" : "stale");
+    updateSyncAgeIndicator();
   }
+}
+
+let _syncState = "live";
+let _pollInFlight = false;
+let _pollFailCount = 0;
+const STALE_SYNC_SEC_IDLE = 15;
+const STALE_SYNC_SEC_ACTIVE = 30;
+/** Brief Tailscale / Mac-sleep blips must not flash the red unreachable banner. */
+const POLL_FAILS_BEFORE_BANNER = 2;
+
+/** Recompute amber stale from last successful poll; never downgrade error or in-flight polls. */
+function updateSyncAgeIndicator() {
+  if (_syncState === "error" || _pollInFlight) return;
+  if (!lastPollAt) return;
+  const ago = Math.max(0, Math.floor((Date.now() - lastPollAt) / 1000));
+  const active = hasActivePipelineJobs(jobs) || !!(discoveryState && discoveryState.running);
+  const threshold = active ? STALE_SYNC_SEC_ACTIVE : STALE_SYNC_SEC_IDLE;
+  applySyncDotUI(ago < threshold ? "live" : "stale");
 }
 
 /** Header sync dot: green when polling is healthy, amber when stale, red on failure. */
 function setSyncState(state) {
+  _syncState = state;
+  applySyncDotUI(state);
+}
+
+function applySyncDotUI(state) {
   const dot = document.getElementById("sync-dot");
   if (!dot) return;
   dot.classList.toggle("warn", state === "stale");
   dot.classList.toggle("err", state === "error");
-  dot.title = state === "error" ? "Sync error" : state === "stale" ? "Sync stale" : "Sync live";
+  dot.title = state === "error"
+    ? "Sync error"
+    : state === "stale"
+      ? "Sync stale"
+      : _pollInFlight
+        ? "Syncing…"
+        : "Sync live";
   showConnectionBanner(state === "error");
 }
 
@@ -3512,13 +4371,26 @@ function renderSiblingPanel(job) {
 
 function renderResumePanel(job) {
   if (!jobHasDiskResume(job) || resumePanelJobId !== job.id) return "";
-  const href = `/resume/${encodeURIComponent(job.id)}`;
+  const href = resumePreviewUrl(job.id);
+  const downloadHref = resumeDownloadUrl(job.id);
   const name = resumeDisplayName(job) || "Resume";
-  return `<div class="resume-panel">
+  const jid = jsStringEscape(job.id);
+  // Phone: in-dashboard sheet (not target=_blank-only). Desktop keeps inline panel.
+  const phoneSheet = typeof isMobileLayout === "function" && isMobileLayout();
+  const openTabLink = phoneSheet
+    ? ""
+    : `<a class="resume-open-tab resume-open-tab-secondary" href="${escapeHtml(href)}" target="_blank" rel="noopener">Open in new tab</a>`;
+  const editLatexBtn = ACTIVE_PROGRESS_STATUSES.has(job.status)
+    ? ""
+    : `<button type="button" class="resume-hide resume-edit-latex"
+        onclick="${escapeAttr(`openResumeLatexEditor('${jid}')`)}">Edit LaTeX</button>`;
+  return `<div class="resume-panel${phoneSheet ? " resume-sheet" : ""}" role="dialog" aria-label="Resume preview">
     <div class="resume-head">
       <span class="micro">${escapeHtml(name)} · full preview</span>
       <span class="resume-head-actions">
-        <a class="resume-open-tab" href="${escapeHtml(href)}" target="_blank" rel="noopener">Open in new tab</a>
+        ${openTabLink}
+        <a class="resume-open-tab" href="${escapeHtml(downloadHref)}" download title="Download PDF">Download</a>
+        ${editLatexBtn}
         <button type="button" class="resume-hide" onclick="collapseResumePanel()">Hide</button>
       </span>
     </div>
@@ -3540,6 +4412,10 @@ function renderResumeLatexPanel(job) {
   };
   const jid = jsStringEscape(job.id);
   const busy = !!(draft.loading || draft.saving || ACTIVE_PROGRESS_STATUSES.has(job.status));
+  const viewResumeBtn = jobHasDiskResume(job)
+    ? `<button type="button" class="resume-hide resume-view-pdf"
+        onclick="${escapeAttr(`viewResumeFromLatex('${jid}')`)}">View resume</button>`
+    : "";
   const badge = draft.isSample
     ? `<span class="resume-latex-badge">Sample · dummy details</span>`
     : draft.isWorkspaceMaster
@@ -3552,6 +4428,7 @@ function renderResumeLatexPanel(job) {
         ${badge}
       </div>
       <div class="resume-latex-actions">
+        ${viewResumeBtn}
         <button type="button" class="resume-latex-save"
           ${busy ? "disabled" : ""}
           onclick="${escapeAttr(`saveResumeLatex('${jid}')`)}">${
@@ -3817,6 +4694,20 @@ function resumePreviewUrl(jobId) {
   return `/resume/${encodeURIComponent(jobId)}`;
 }
 
+/** Force Save As via Content-Disposition: attachment (preview stays inline). */
+function resumeDownloadUrl(jobId) {
+  return `/resume/${encodeURIComponent(jobId)}?download=1`;
+}
+
+/** Blob URL for phone iframe/object preview (revoked on collapse / identity change). */
+let resumePreviewBlobUrl = null;
+
+function revokeResumePreviewBlob() {
+  if (!resumePreviewBlobUrl) return;
+  try { URL.revokeObjectURL(resumePreviewBlobUrl); } catch (_) {}
+  resumePreviewBlobUrl = null;
+}
+
 function resumePreviewIdentity(job) {
   if (!job || !job.id) return "";
   return `${job.id}::${job.resume_path || ""}`;
@@ -3826,8 +4717,103 @@ function canReuseResumePreviewFrame(frame, job) {
   if (!frame || !job || !job.id) return false;
   if (frame.getAttribute("data-job") !== String(job.id)) return false;
   if (frame.getAttribute("data-resume-identity") !== resumePreviewIdentity(job)) return false;
-  const have = String(frame.getAttribute("src") || frame.src || "").split("?")[0];
-  return have === resumePreviewUrl(job.id);
+  const have = String(
+    frame.getAttribute("src") || frame.src
+    || frame.getAttribute("data") || frame.data
+    || "",
+  );
+  if (!have) return false;
+  // Phone may use a blob: URL for the same resume identity.
+  if (have.startsWith("blob:")) return true;
+  return have.split("?")[0] === resumePreviewUrl(job.id);
+}
+
+function canReuseResumePreviewCanvas(wrap, job) {
+  if (!wrap || !job || !job.id) return false;
+  if (wrap.getAttribute("data-job") !== String(job.id)) return false;
+  return wrap.getAttribute("data-resume-identity") === resumePreviewIdentity(job);
+}
+
+function canReuseResumePreviewMount(mount, job) {
+  if (!mount || !job) return false;
+  const canvasWrap = mount.querySelector("#resume-pdf-canvas-wrap");
+  if (canvasWrap && canReuseResumePreviewCanvas(canvasWrap, job)) return true;
+  const frame = mount.querySelector("#resume-preview-frame");
+  return !!(frame && canReuseResumePreviewFrame(frame, job));
+}
+
+let _pdfJsLoadPromise = null;
+
+function ensurePdfJsLib() {
+  if (typeof window !== "undefined" && window.pdfjsLib) {
+    return Promise.resolve(window.pdfjsLib);
+  }
+  if (_pdfJsLoadPromise) return _pdfJsLoadPromise;
+  _pdfJsLoadPromise = new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
+    s.async = true;
+    s.onload = () => {
+      const lib = window.pdfjsLib;
+      if (!lib) {
+        reject(new Error("pdf.js failed to load"));
+        return;
+      }
+      lib.GlobalWorkerOptions.workerSrc =
+        "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+      resolve(lib);
+    };
+    s.onerror = () => reject(new Error("pdf.js script failed"));
+    document.head.appendChild(s);
+  });
+  return _pdfJsLoadPromise;
+}
+
+/** Mobile: canvas pages (object/iframe often show “Open” fallback on phone browsers). */
+async function mountResumePreviewMobileCanvas(job, mount) {
+  if (!mount || !jobHasDiskResume(job) || resumePanelJobId !== job.id) return;
+  const src = resumePreviewUrl(job.id);
+  const identity = resumePreviewIdentity(job);
+  const jobId = job.id;
+  let wrap = mount.querySelector("#resume-pdf-canvas-wrap");
+  if (wrap && canReuseResumePreviewCanvas(wrap, job)) return;
+  revokeResumePreviewBlob();
+  mount.innerHTML = "";
+  wrap = document.createElement("div");
+  wrap.id = "resume-pdf-canvas-wrap";
+  wrap.className = "resume-pdf-canvas-wrap";
+  wrap.setAttribute("data-job", jobId);
+  wrap.setAttribute("data-resume-identity", identity);
+  wrap.innerHTML = `<div class="resume-pdf-loading">Loading PDF…</div>`;
+  mount.appendChild(wrap);
+  try {
+    const pdfjsLib = await ensurePdfJsLib();
+    if (resumePanelJobId !== jobId) return;
+    const res = await fetch(src, { credentials: "same-origin", cache: "no-store" });
+    if (!res.ok) throw new Error(`resume ${res.status}`);
+    const buf = await res.arrayBuffer();
+    if (resumePanelJobId !== jobId) return;
+    if (wrap.getAttribute("data-resume-identity") !== identity) return;
+    const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+    if (resumePanelJobId !== jobId) return;
+    wrap.innerHTML = "";
+    const scale = Math.min(2, Math.max(1.2, (window.innerWidth || 390) / 420));
+    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum += 1) {
+      if (resumePanelJobId !== jobId) return;
+      const page = await pdf.getPage(pageNum);
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement("canvas");
+      canvas.className = "resume-pdf-page";
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      wrap.appendChild(canvas);
+      await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+    }
+  } catch (e) {
+    if (resumePanelJobId !== jobId) return;
+    wrap.innerHTML = `<div class="resume-pdf-error">Could not render PDF inline. Use Download.</div>`;
+    console.warn("resume mobile canvas preview failed", e);
+  }
 }
 
 /** Stable slots so poll innerHTML cannot destroy/move the PDF iframe. */
@@ -3860,26 +4846,42 @@ function paintResumePreview(job, resumeHtml, resumeOpen) {
   const host = document.getElementById("resume-preview-host");
   if (!host) return;
   if (!resumeOpen || !job) {
+    revokeResumePreviewBlob();
+    document.body.classList.remove("resume-sheet-open");
     if (host.firstChild) host.innerHTML = "";
     return;
   }
   const frame = document.getElementById("resume-preview-frame");
   const mount = document.getElementById("resume-preview-mount");
   if (
-    frame && mount
-    && host.contains(mount) && mount.contains(frame)
-    && canReuseResumePreviewFrame(frame, job)
+    mount
+    && host.contains(mount)
+    && canReuseResumePreviewMount(mount, job)
   ) {
+    document.body.classList.toggle(
+      "resume-sheet-open",
+      !!(typeof isMobileLayout === "function" && isMobileLayout()),
+    );
     return;
   }
+  revokeResumePreviewBlob();
   host.innerHTML = resumeHtml || "";
+  document.body.classList.toggle(
+    "resume-sheet-open",
+    !!(typeof isMobileLayout === "function" && isMobileLayout()),
+  );
   mountResumePreview(job);
 }
 
-/** Keep the PDF iframe across dossier re-renders (poll) so Chrome does not flash white. */
+/** Keep the PDF viewer across dossier re-renders (poll) so Chrome does not flash white. */
 function mountResumePreview(job) {
   const mount = document.getElementById("resume-preview-mount");
   if (!mount || !jobHasDiskResume(job) || resumePanelJobId !== job.id) return;
+  const phone = typeof isMobileLayout === "function" && isMobileLayout();
+  if (phone) {
+    mountResumePreviewMobileCanvas(job, mount);
+    return;
+  }
   const src = resumePreviewUrl(job.id);
   const identity = resumePreviewIdentity(job);
   let frame = mount.querySelector("#resume-preview-frame");
@@ -3889,16 +4891,26 @@ function mountResumePreview(job) {
     frame.id = "resume-preview-frame";
     frame.className = "resume-preview-frame";
     frame.title = `${resumeDisplayName(job) || "Resume"} preview`;
+    frame.setAttribute("allow", "fullscreen");
     frame.setAttribute("data-job", job.id);
     frame.setAttribute("data-resume-identity", identity);
-    frame.src = src;
+    mount.innerHTML = "";
     mount.appendChild(frame);
-    return;
+  } else {
+    frame.setAttribute("data-job", job.id);
+    frame.setAttribute("data-resume-identity", identity);
   }
-  frame.setAttribute("data-job", job.id);
-  frame.setAttribute("data-resume-identity", identity);
-  const have = String(frame.getAttribute("src") || frame.src || "").split("?")[0];
-  if (have !== src) frame.src = src;
+  assignResumePreviewSrc(frame, job, src, identity, false);
+}
+
+/** Desktop iframe src; phone uses canvas renderer instead. */
+function assignResumePreviewSrc(frame, job, src, identity, phone) {
+  if (!frame || !job || phone) return;
+  if (resumePanelJobId !== job.id) return;
+  if (frame.getAttribute("data-resume-identity") !== identity) return;
+  const have = String(frame.getAttribute("src") || frame.src || "");
+  if (have.split("?")[0] === src.split("?")[0]) return;
+  frame.src = src;
 }
 
 /** Push one list-row chip per visible label (case-insensitive). */
@@ -3957,7 +4969,25 @@ function renderJobRow(job, { nested = false, showCompany = true } = {}) {
     pushUniqueListTag(tags, seenTagLabels, "US Person",
       `<span class="tag us-person" title="U.S. Person / ITAR / export-controlled">${highlightSearchInText("US Person", "tag")}</span>`);
   }
-  if (job.unresolved_apply_url) {
+  if (job.staffing_agency) {
+    pushUniqueListTag(tags, seenTagLabels, "Staffing agency",
+      `<span class="tag staffing-agency" title="Staffing / recruiting agency">${highlightSearchInText("Staffing agency", "tag")}</span>`);
+  }
+  if (job.c2c) {
+    pushUniqueListTag(tags, seenTagLabels, "C2C",
+      `<span class="tag c2c" title="Contract / C2C employment">${highlightSearchInText("C2C", "tag")}</span>`);
+  }
+  if (
+    (typeof jobIsIncompleteOrMissingJd === "function" && jobIsIncompleteOrMissingJd(job))
+    || (typeof jobIsIncompleteOrMissingJd !== "function" && job.jd_incomplete)
+  ) {
+    pushUniqueListTag(tags, seenTagLabels, "Incomplete JD",
+      `<span class="tag incomplete-jd" title="Empty or truncated job description">${highlightSearchInText("Incomplete JD", "tag")}</span>`);
+  }
+  if (
+    job.unresolved_apply_url
+    || (typeof jobIsUnresolvedApplyUrl === "function" && jobIsUnresolvedApplyUrl(job))
+  ) {
     pushUniqueListTag(tags, seenTagLabels, "Unresolved URL",
       `<span class="tag unresolved-url" title="Apply URL still LinkedIn / aggregator after resolve">${highlightSearchInText("Unresolved URL", "tag")}</span>`);
   }
@@ -3998,7 +5028,15 @@ function renderJobRow(job, { nested = false, showCompany = true } = {}) {
       ${outcome && (bucket === "stuck" || bucket === "ready")
         ? `<div class="outcome">${escapeHtml(outcome)}</div>` : ""}
     </div>
-    <div class="age">${postedAgeLabel(job)}</div>
+    <div class="row-trailing">
+      ${isJobSeen(job.id) ? `<span class="seen-label">seen</span>` : ""}
+      <div class="age" title="${escapeHtml((() => {
+        const { iso, approx } = jobPostedDisplay(job);
+        if (!iso) return "Posted date unknown";
+        const day = formatDate(iso) || iso;
+        return approx ? `Approximate posted date (~${day})` : `Posted ${day}`;
+      })())}">${escapeHtml(postedAgeLabel(job))}</div>
+    </div>
   </div>`;
 }
 
@@ -4019,16 +5057,86 @@ function renderDeletedReasonGroups(items) {
     if (ai !== bi) return ai - bi;
     return a.label.localeCompare(b.label);
   });
-  return entries.map(({ key, items: groupItems, label }) => `
-    <div class="job-row reason-header" aria-hidden="true">
+  return entries.map(({ key, items: groupItems, label }) => {
+    const reasonAttr = escapeAttr(key);
+    const reasonJs = escapeAttr(jsStringEscape(key));
+    const title = escapeAttr(
+      `Permanently remove ${groupItems.length} deleted job(s) in “${label}”`
+    );
+    return `
+    <div class="job-row reason-header" data-reason-key="${reasonAttr}">
       <div class="reason-rail"></div>
       <div>
         <div class="co">${escapeHtml(label)} <span class="count">${groupItems.length}</span></div>
       </div>
-      <div class="age"></div>
+      <div class="age">
+        <button type="button" class="empty-reason-btn"
+          title="${title}"
+          aria-label="${title}"
+          onclick="event.stopPropagation(); emptyDeletedReason('${reasonJs}')">Empty</button>
+      </div>
     </div>
     ${groupItems.map(job => renderJobRow(job, { nested: true })).join("")}
-  `).join("");
+  `;
+  }).join("");
+}
+
+/**
+ * Group visible jobs by company/source, sort within each group, then order
+ * groups. Date ordering uses compareByPosted on each group's newest row so
+ * single-job companies (e.g. Fieldguide) keep the same recency tie-breaks as
+ * ungrouped sort — bare day-epoch subtract buried ~0d singles among peers.
+ */
+function buildSortedGroupEntries(visible, { groupKeyFn, sortBy: sortKey } = {}) {
+  const groups = new Map();
+  for (const j of visible) {
+    const key = groupKeyFn(j);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(j);
+  }
+  const groupEntries = Array.from(groups.entries()).map(([key, items]) => {
+    sortItems(items, sortKey);
+    const priorityStatus = groupPriorityStatus(items);
+    return {
+      key,
+      items,
+      priorityStatus,
+      hasMultiOpening: items.some(j => j.multi_opening),
+      inProgress: IN_PROGRESS_OR_NEEDS_ATTENTION.includes(priorityStatus),
+    };
+  });
+  groupEntries.sort((a, b) => {
+    if (a.inProgress !== b.inProgress) return a.inProgress ? -1 : 1;
+    if (sortKey === "multi_opening") {
+      if (a.hasMultiOpening !== b.hasMultiOpening) return a.hasMultiOpening ? -1 : 1;
+      return compareByPosted(a.items[0], b.items[0]);
+    }
+    if (sortKey === "company") return a.key.localeCompare(b.key);
+    if (sortKey === "status") {
+      return statusPriorityIndex(a.items[0].status) - statusPriorityIndex(b.items[0].status);
+    }
+    if (sortKey === "yoe") {
+      const ay = jobMinYoeDisplay(a.items[0]).n;
+      const by = jobMinYoeDisplay(b.items[0]).n;
+      const aUnk = ay == null;
+      const bUnk = by == null;
+      if (aUnk !== bUnk) return aUnk ? 1 : -1;
+      if (ay !== by) return ay - by;
+      return compareByPosted(a.items[0], b.items[0]);
+    }
+    if (sortKey === "salary" || sortKey === "salary_asc") {
+      const asc = sortKey === "salary_asc";
+      const am = jobSalaryDisplay(a.items[0]).min;
+      const bm = jobSalaryDisplay(b.items[0]).min;
+      const aUnk = am == null;
+      const bUnk = bm == null;
+      if (aUnk !== bUnk) return aUnk ? 1 : -1;
+      if (am !== bm) return asc ? am - bm : bm - am;
+      return compareByPosted(a.items[0], b.items[0]);
+    }
+    return compareByPosted(a.items[0], b.items[0]);
+  });
+  return groupEntries;
 }
 
 function renderList() {
@@ -4036,6 +5144,7 @@ function renderList() {
   if (!list) return;
   document.getElementById("list-boot-msg")?.remove();
   populateSourceFilter();
+  populateDeletedReasonFilter();
   const visible = visibleJobs();
   updateFiltersChrome(visible.length);
   const emptyEl = document.getElementById("filter-empty");
@@ -4075,53 +5184,7 @@ function renderList() {
     const groupKeyFn = groupBy === "source"
       ? (j => j.source || "(unknown source)")
       : (j => companyKey(j));
-    const groups = new Map();
-    for (const j of visible) {
-      const key = groupKeyFn(j);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(j);
-    }
-    const groupEntries = Array.from(groups.entries()).map(([key, items]) => {
-      sortItems(items, sortBy);
-      const priorityStatus = groupPriorityStatus(items);
-      return {
-        key, items, priorityStatus,
-        sortKey: datePostedSortKey(items[0]),
-        hasMultiOpening: items.some(j => j.multi_opening),
-        inProgress: IN_PROGRESS_OR_NEEDS_ATTENTION.includes(priorityStatus),
-      };
-    });
-    groupEntries.sort((a, b) => {
-      if (a.inProgress !== b.inProgress) return a.inProgress ? -1 : 1;
-      if (sortBy === "multi_opening") {
-        if (a.hasMultiOpening !== b.hasMultiOpening) return a.hasMultiOpening ? -1 : 1;
-        return b.sortKey - a.sortKey;
-      }
-      if (sortBy === "company") return a.key.localeCompare(b.key);
-      if (sortBy === "status") {
-        return statusPriorityIndex(a.items[0].status) - statusPriorityIndex(b.items[0].status);
-      }
-      if (sortBy === "yoe") {
-        const ay = jobMinYoeDisplay(a.items[0]).n;
-        const by = jobMinYoeDisplay(b.items[0]).n;
-        const aUnk = ay == null;
-        const bUnk = by == null;
-        if (aUnk !== bUnk) return aUnk ? 1 : -1;
-        if (ay !== by) return ay - by;
-        return b.sortKey - a.sortKey;
-      }
-      if (sortBy === "salary" || sortBy === "salary_asc") {
-        const asc = sortBy === "salary_asc";
-        const am = jobSalaryDisplay(a.items[0]).min;
-        const bm = jobSalaryDisplay(b.items[0]).min;
-        const aUnk = am == null;
-        const bUnk = bm == null;
-        if (aUnk !== bUnk) return aUnk ? 1 : -1;
-        if (am !== bm) return asc ? am - bm : bm - am;
-        return b.sortKey - a.sortKey;
-      }
-      return b.sortKey - a.sortKey;
-    });
+    const groupEntries = buildSortedGroupEntries(visible, { groupKeyFn, sortBy });
 
     html = groupEntries.map(({ key, items, priorityStatus, hasMultiOpening }) => {
       if (items.length === 1) {
@@ -4193,23 +5256,91 @@ function selectJob(id, opts = {}) {
       scrollToAppliedDetail = true;
     }
   }
+  // Phone: picking a job closes the list drawer so the dossier is full-width.
+  if (typeof isMobileLayout === "function" && isMobileLayout()) {
+    setMobileListOpen(false);
+  }
   activityEvents = synthesizeTimelineFromJob(job);
   rememberJdViewed(id);
+  markJobSeen(id);
   render();
   loadActivity();
   loadJobDescription(id);
   prefetchJdNeighbors(id);
 }
 
+// Keep in sync with scripts/apply_urls.py AGGREGATOR_HOST_HINTS (+ intermediate boards).
+const AGGREGATOR_HOST_HINTS = [
+  "linkedin.com", "indeed.com", "glassdoor.com", "ziprecruiter.com", "simplyhired.com",
+  "monster.com", "dice.com", "careerbuilder.com", "builtin.com", "wellfound.com", "angel.co",
+  "jooble.org", "snagajob.com", "talent.com", "remoteok.com", "remotive.com", "jobicy.com",
+  "adzuna.com", "adzuna.in", "weworkremotely.com", "authenticjobs.com", "jobspresso.co",
+  "workingnomads.com", "workingnomads.co", "tryjeremy.com", "theladders.com", "opentalent.in",
+  "opentalent.com", "himalayas.app", "shine.com", "jobright.ai", "tealhq.com", "jobleads.com",
+  "pulsjob.com", "nodeflair.com", "gamesjobsdirect.com", "agenticcareers.com", "agenticcareers.io",
+  "sterlingapply.com", "apply.sterling",
+];
+
 function isAggregatorHost(url) {
   if (!url) return false;
   try {
     const h = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
-    return /(linkedin\.com|indeed\.com|glassdoor\.com|ziprecruiter\.com|builtin\.com|monster\.com|dice\.com)/.test(h);
+    return AGGREGATOR_HOST_HINTS.some((hint) => h.includes(hint));
   } catch (_) {
     return false;
   }
 }
+
+/** Only http(s) URLs may become anchors — scraped data can carry javascript:/data:. */
+function isSafeHref(u) {
+  try {
+    return /^https?:$/.test(new URL(String(u), "https://blank.invalid").protocol);
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * Open apply/application URLs in Brave via local dashboard API.
+ * Avoids CfT / default-browser tabs from target=_blank inside the UI app window.
+ */
+async function openApplyUrlInBrave(url) {
+  const href = String(url || "");
+  if (!isSafeHref(href)) return;
+  try {
+    const res = await fetch("/api/open-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: href }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body.ok === false) {
+      console.warn("open-url failed", body.error || res.status);
+      window.open(href, "_blank", "noopener");
+    }
+  } catch (err) {
+    console.warn("open-url error", err);
+    window.open(href, "_blank", "noopener");
+  }
+}
+
+/** Anchor for a scraped apply URL; unsafe schemes render as plain text. Opens in Brave. */
+function safeExternalAnchor(url, labelHtml, attrs) {
+  const href = String(url || "");
+  if (!isSafeHref(href)) {
+    return `<span class="cell-muted">${labelHtml}</span>`;
+  }
+  return `<a href="${escapeHtml(href)}"${attrs ? ` ${attrs}` : ""} data-open-brave="1" target="_blank" rel="noopener">${labelHtml}</a>`;
+}
+
+// Apply links → Brave (capture so row/list click handlers do not steal the event).
+document.addEventListener("click", (e) => {
+  const a = e.target && e.target.closest && e.target.closest("a[data-open-brave]");
+  if (!a) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openApplyUrlInBrave(a.getAttribute("href") || a.href);
+}, true);
 
 function isEasyApplyJob(job) {
   if (!job) return false;
@@ -4345,21 +5476,6 @@ function secondaryApplyLinks(job) {
   for (const u of [job.job_url, job.source_url, ...(job.alternate_urls || [])]) add(u);
   return links;
 }
-
-const DISCOVER_RADAR_IDLE_SVG = `<svg class="radar-idle" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-  <circle cx="12" cy="12" r="9"/>
-  <circle cx="12" cy="12" r="5.5"/>
-  <circle cx="12" cy="12" r="1.35" fill="currentColor" stroke="none"/>
-</svg>`;
-const DISCOVER_RADAR_SVG = `<svg class="radar-sweeping" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-  <circle cx="12" cy="12" r="9"/>
-  <circle cx="12" cy="12" r="5.5"/>
-  <g class="radar-sweep-arm">
-    <path d="M12 12 L12 3 A9 9 0 0 1 18.36 6.36 Z" fill="currentColor" fill-opacity="0.22" stroke="none"/>
-    <line x1="12" y1="12" x2="12" y2="3"/>
-  </g>
-  <circle cx="12" cy="12" r="1.35" fill="currentColor" stroke="none"/>
-</svg>`;
 
 async function loadJobDescription(jobId, { background = false } = {}) {
   if (!jobId) return;
@@ -4598,7 +5714,7 @@ function jdCopyButtonHtml(job) {
   return `<button type="button" class="jd-copy-btn${copied ? " copied" : ""}"
     id="jd-copy-btn"
     title="${escapeAttr(label)}" aria-label="${escapeAttr(label)}"
-    onclick="event.stopPropagation(); copyJobDescription('${jsStringEscape(job.id)}')">
+    onclick="event.stopPropagation(); copyJobDescription('${escapeAttr(jsStringEscape(job.id))}')">
     ${copied ? JD_COPIED_ICON_SVG : JD_COPY_ICON_SVG}
   </button>`;
 }
@@ -4609,13 +5725,139 @@ function jdEditButtonHtml(job) {
   return `<button type="button" class="jd-edit-btn${open ? " open" : ""}"
     id="jd-edit-btn"
     title="Edit job description" aria-label="Edit job description"
-    onclick="event.stopPropagation(); openJdEditor('${jsStringEscape(job.id)}')">
+    onclick="event.stopPropagation(); openJdEditor('${escapeAttr(jsStringEscape(job.id))}')">
     ${APPLY_URL_EDIT_ICON_SVG}
   </button>`;
 }
 
 function jdToolbarHtml(job) {
-  return `<div class="jd-toolbar">${jdCopyButtonHtml(job)}${jdEditButtonHtml(job)}</div>`;
+  if (isGuestRole()) {
+    // Guests: copy JD only (no Fetch JD / edit).
+    return `<div class="jd-toolbar">${jdCopyButtonHtml(job)}</div>`;
+  }
+  return `<div class="jd-toolbar">${jdFetchButtonHtml(job)}${jdCopyButtonHtml(job)}${jdEditButtonHtml(job)}</div>`;
+}
+
+const fetchJdInflight = new Set();
+const resolveApplyInflight = new Set();
+
+/** Non-guest jobs with an apply/listing URL can run on-demand Fetch JD. */
+function jobCanFetchJd(job) {
+  if (isGuestRole()) return false;
+  if (!job || !job.id) return false;
+  return !!(job.apply_url || job.job_url || job.source_url);
+}
+
+/** True when Incomplete JD chip would show — attention styling for Fetch JD. */
+function jobFetchJdNeedsAttention(job) {
+  if (!job) return false;
+  if (typeof jobIsIncompleteOrMissingJd === "function") {
+    return jobIsIncompleteOrMissingJd(job);
+  }
+  if (job.jd_incomplete === true) return true;
+  if (job.jd_incomplete === false) return false;
+  return !jobHasDescription(job);
+}
+
+/** True when JD is missing/truncated and we have a URL to try (toolbar). */
+function jobNeedsJdFetch(job) {
+  if (!jobCanFetchJd(job)) return false;
+  const cached = jdCache.get(job.id);
+  const cachedLen = cached && !cached.loading ? String(cached.text || "").trim().length : 0;
+  // Full body already on dossier — no need to fetch again from Evidence toolbar.
+  if (cachedLen >= 1200) return false;
+  return jobFetchJdNeedsAttention(job);
+}
+
+/** Local pipeline orphan (server restart / crashed worker) — not agent-blocked. */
+function isOrphanStuckJob(job) {
+  if (!job || job.status !== "stuck") return false;
+  return String(job.status_detail || "").includes("in-progress status was orphaned");
+}
+
+function jdFetchButtonHtml(job, { placement = "toolbar" } = {}) {
+  if (!jobCanFetchJd(job)) return "";
+  const attention = jobFetchJdNeedsAttention(job);
+  // Evidence toolbar: only when incomplete (action row owns quiet retry).
+  if (placement === "toolbar" && !attention) return "";
+  if (placement === "toolbar" && !jobNeedsJdFetch(job)) return "";
+  const busy = fetchJdInflight.has(job.id);
+  const jid = jsStringEscape(job.id);
+  const title = busy
+    ? "Fetching full job description…"
+    : attention
+      ? "Fetch full job description from apply URL — empty or truncated JD"
+      : "Re-fetch job description from apply URL (API/HTML extract; never submits, never CAPTCHA)";
+  const label = busy ? "Fetching…" : "Fetch JD";
+  if (placement === "action") {
+    const cls = `act fetch-jd-act${attention ? " attention" : " quiet"}${busy ? " busy" : ""}`;
+    return `<button type="button" class="${cls}"${busy ? " disabled" : ""}
+      title="${escapeAttr(title)}"
+      onclick="${escapeAttr(`event.stopPropagation(); fetchJobJd('${jid}')`)}">${label}</button>`;
+  }
+  return `<button type="button" class="linkish fetch-jd-btn"${busy ? " disabled" : ""}
+    title="${escapeAttr(title)}"
+    onclick="${escapeAttr(`event.stopPropagation(); fetchJobJd('${jid}')`)}">${label}</button>`;
+}
+
+const FETCH_JD_TIMEOUT_MS = 90_000;
+
+async function fetchJobJd(jobId) {
+  if (fetchJdInflight.has(jobId)) return;
+  fetchJdInflight.add(jobId);
+  if (selectedId === jobId) renderDossier();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), FETCH_JD_TIMEOUT_MS);
+  try {
+    const localJob = (typeof jobs !== "undefined" && Array.isArray(jobs))
+      ? jobs.find(j => j && j.id === jobId)
+      : null;
+    // Quiet retry when JD already looks complete — force re-extract.
+    const force = !!(localJob && !jobFetchJdNeedsAttention(localJob));
+    const res = await fetch(
+      `/api/jobs/${encodeURIComponent(jobId)}/fetch-jd`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ write: true, force }),
+        signal: controller.signal,
+      },
+    );
+    if (redirectToLoginIfUnauthorized(res)) return;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = (data && (data.message || data.error)) || `Fetch JD failed (${res.status}).`;
+      showToast(msg, { title: "Fetch JD failed" });
+      return;
+    }
+    if (data.skipped) {
+      showToast(data.message || "JD already looks complete.", { kind: "ok", title: "Fetch JD", ms: 4200 });
+      await poll();
+      return;
+    }
+    const local = (typeof jobs !== "undefined" && Array.isArray(jobs))
+      ? jobs.find(j => j && j.id === jobId)
+      : null;
+    if (local && data.job) Object.assign(local, data.job);
+    if (data.job_description) {
+      jdCache.set(jobId, { text: data.job_description, source: data.source || "jd_full.txt" });
+    }
+    showToast(
+      `Fetched JD (${data.chars || data.job_description.length} chars via ${data.method || "extract"}).`,
+      { kind: "ok", title: "Fetch JD", ms: 4200 },
+    );
+    await poll();
+  } catch (e) {
+    if (e && e.name === "AbortError") {
+      showToast("Fetch JD timed out — try again or paste the JD manually.", { title: "Fetch JD timed out" });
+    } else {
+      showToast((e && e.message) || "Fetch JD failed.", { title: "Fetch JD failed" });
+    }
+  } finally {
+    clearTimeout(timeoutId);
+    fetchJdInflight.delete(jobId);
+    if (selectedId === jobId) renderDossier();
+  }
 }
 
 function snapshotJdEditDraft() {
@@ -4650,6 +5892,20 @@ function cancelJdEdit() {
   renderDossier();
 }
 
+function jdSaveErrorMessage(error, response) {
+  const msg = (error && error.message) || "Could not save job description";
+  const offline = !navigator.onLine
+    || (error && error.name === "TypeError" && /failed to fetch|network|load failed/i.test(msg));
+  if (offline || (response && response.status === 0)) {
+    return {
+      title: "Server unreachable",
+      message:
+        "Dashboard can't reach the server — JD not saved. Wait for the connection banner to clear, then click Save again (or paste manually).",
+    };
+  }
+  return { title: "Save JD failed", message: msg };
+}
+
 async function saveJdEdit(jobId) {
   snapshotJdEditDraft();
   if (jdEditSaving) return;
@@ -4658,12 +5914,14 @@ async function saveJdEdit(jobId) {
   const saveBtn = document.getElementById("jd-edit-save");
   jdEditSaving = true;
   if (saveBtn) saveBtn.disabled = true;
+  let response = null;
   try {
-    const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/jd`, {
+    response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/jd`, {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({ job_description: text }),
     });
+    if (redirectToLoginIfUnauthorized(response)) return;
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "Could not save job description");
     const updated = result.job;
@@ -4684,8 +5942,10 @@ async function saveJdEdit(jobId) {
     stampListTagsFromCachedJd(jobId);
     refreshJobListRow(jobId);
     renderDossier();
+    showToast("Job description saved.", { kind: "ok", title: "Saved", ms: 3200 });
   } catch (error) {
-    alert(error.message || "Could not save job description");
+    const { title, message } = jdSaveErrorMessage(error, response);
+    showToast(message, { title });
   } finally {
     jdEditSaving = false;
     const btn = document.getElementById("jd-edit-save");
@@ -4849,7 +6109,7 @@ function setSelectedFillMode(jobId, mode) {
 }
 
 function fillModeLabel(mode) {
-  if (mode === "tailor") return "Tailor + fill";
+  if (mode === "tailor") return "Tailor + Fill";
   return "Fill";
 }
 
@@ -4974,12 +6234,7 @@ function idMetaHtml(job, appHref) {
       ? `${appHref} — company ATS apply link not resolved yet (LinkedIn/aggregator)`
       : appHref;
     const hostCls = unresolved ? "meta-host unresolved" : "meta-host";
-    hostHtml = `<span class="apply-url-host"><a class="${hostCls}" href="${escapeHtml(appHref)}" target="_blank" rel="noopener" title="${escapeHtml(hostTitle)}">${escapeHtml(host)}</a>${applyUrlEditBtnHtml(job.id, "Edit apply link")}</span>`;
-    if (unresolved && job.id) {
-      hostHtml += ` <button type="button" class="linkish resolve-apply-btn"
-        title="Resolve company ATS apply URL (LinkedIn profile redirect when signed in; never submits, never CAPTCHA)"
-        onclick="${escapeAttr(`event.stopPropagation(); resolveApplyUrl('${jsStringEscape(job.id)}')`)}">Resolve ATS</button>`;
-    }
+    hostHtml = `<span class="apply-url-host">${safeExternalAnchor(appHref, `${escapeHtml(host)}`, `class="${hostCls}" title="${escapeHtml(hostTitle)}"`)}${applyUrlEditBtnHtml(job.id, "Edit apply link")}</span>`;
   } else if (job.id) {
     hostHtml = `<span class="apply-url-host"><span class="apply-url-placeholder">set apply link</span>${applyUrlEditBtnHtml(job.id, "Set apply link")}</span>`;
   }
@@ -4991,6 +6246,7 @@ function idMetaHtml(job, appHref) {
 }
 
 function applyUrlEditBtnHtml(jobId, label) {
+  if (isGuestRole()) return "";
   const title = label || "Edit apply link";
   return `<button type="button" class="apply-url-edit-btn" title="${escapeAttr(title)}" aria-label="${escapeAttr(title)}"
     onclick="${escapeAttr(`event.stopPropagation(); openApplyUrlEditor('${jsStringEscape(jobId)}')`)}">${APPLY_URL_EDIT_ICON_SVG}</button>`;
@@ -5021,7 +6277,7 @@ function dossierSourceChipsHtml(job) {
   return `<div class="source-chips">
     <span class="chip-label">Sources</span>
     ${chips.map(c => c.url
-      ? `<a class="source-chip" href="${escapeHtml(c.url)}" target="_blank" rel="noopener" title="${escapeHtml(c.url)}">${escapeHtml(c.label)}</a>`
+      ? safeExternalAnchor(c.url, `${escapeHtml(c.label)}`, `class="source-chip" title="${escapeHtml(c.url)}"`)
       : `<span class="source-chip dead">${escapeHtml(c.label)}</span>`
     ).join("")}
   </div>`;
@@ -5030,38 +6286,38 @@ function dossierSourceChipsHtml(job) {
 function renderFillPopover(job) {
   const mode = getSelectedFillMode(job);
   const hasDisk = jobHasDiskResume(job);
-  // UI-006: Real Mode without PDF cannot honestly "Fill with resume".
+  // UI-006: Real Mode without PDF cannot honestly "Fill" (with-resume).
   const withResumeDisabled = !hasDisk && !testModeEnabled;
-  const withResumeDesc = withResumeDisabled
-    ? "Needs a resume on disk — upload first, or use Tailor + fill"
+  const withResumeTitle = withResumeDisabled
+    ? "Needs a resume on disk — upload first, or use Tailor + Fill"
     : testModeEnabled
       ? "Skip PartyRock — dummy fill only (never attaches tailored PDF in Test Mode)"
       : "Use on-disk resume; skip PartyRock";
-  const tailorDesc = testModeEnabled
+  const tailorTitle = testModeEnabled
     ? (partyRockEnabled
       ? "Force PartyRock Testing, then dummy fill (overrides PartyRock off only for this run)"
       : "Forces PartyRock for this run even though header toggle is off")
     : "Regenerate tailored resume, then fill";
-  const resumeOnlyBlocked = ACTIVE_PROGRESS_STATUSES.has(job.status)
+  const fillBlocked = ACTIVE_PROGRESS_STATUSES.has(job.status)
     || HOLD_BUSY_STATUSES.has(job.status)
     || queueBucket(job.status) === "applied"
     || queueBucket(job.status) === "deleted";
+  const resumeOnlyBlocked = fillBlocked;
   const jid = jsStringEscape(job.id);
-  return `<div class="dossier-popover" id="fill-pop" role="menu">
-    <div class="pop-title" data-pin-toggle title="Click to pin/unpin this menu">Fill options · pin</div>
-    <label class="opt${withResumeDisabled ? " disabled" : ""}">
-      <input type="radio" name="fill-mode" value="with-resume"${mode === "with-resume" && !withResumeDisabled ? " checked" : ""}${withResumeDisabled ? " disabled" : ""}>
-      <span>Fill with resume<span class="opt-desc">${withResumeDesc}</span></span>
-    </label>
-    <label class="opt">
-      <input type="radio" name="fill-mode" value="tailor"${mode === "tailor" || withResumeDisabled ? " checked" : ""}>
-      <span>Tailor + fill<span class="opt-desc">${tailorDesc}</span></span>
-    </label>
-    <div class="divider"></div>
-    <button type="button" class="pop-btn" ${resumeOnlyBlocked ? "disabled" : ""}
+  // Exactly three menu actions — no pin title, radios, or long desc clutter.
+  return `<div class="dossier-popover fill-pop-actions" id="fill-pop" role="menu">
+    <button type="button" class="pop-btn${mode === "tailor" ? " selected" : ""}" role="menuitem"
+      ${fillBlocked ? "disabled" : ""}
+      title="${escapeAttr(tailorTitle)}"
+      onclick="${escapeAttr(`event.stopPropagation(); executeFillMenuOption('${jid}', 'tailor')`)}">Tailor + Fill</button>
+    <button type="button" class="pop-btn${mode === "with-resume" && !withResumeDisabled ? " selected" : ""}" role="menuitem"
+      ${fillBlocked || withResumeDisabled ? "disabled" : ""}
+      title="${escapeAttr(withResumeTitle)}"
+      onclick="${escapeAttr(`event.stopPropagation(); executeFillMenuOption('${jid}', 'with-resume')`)}">Fill</button>
+    <button type="button" class="pop-btn" role="menuitem"
+      ${resumeOnlyBlocked ? "disabled" : ""}
       title="PartyRock + compile PDF, then stop — no form fill"
-      onclick="${escapeAttr(`event.stopPropagation(); executeResumeOnly('${jid}')`)}">Generate resume only</button>
-    <div class="opt-desc" style="padding:4px 2px 0">PartyRock + compile PDF, then stop — no form fill</div>
+      onclick="${escapeAttr(`event.stopPropagation(); executeFillMenuOption('${jid}', 'resume-only')`)}">Generate resume only</button>
   </div>`;
 }
 
@@ -5093,6 +6349,9 @@ function renderResumePopover(job) {
           ${midFill ? "disabled" : ""}
           onchange="uploadJobResume('${jid}', this)" />
       </label>
+      ${onDisk
+        ? `<a class="pop-btn" href="${escapeHtml(resumeDownloadUrl(job.id))}" download title="Download generated PDF">Download</a>`
+        : `<button type="button" class="pop-btn" disabled title="No resume on disk">Download</button>`}
       <button type="button" class="pop-btn" ${midFill ? "disabled" : ""}
         onclick="${escapeAttr(`openResumeLatexEditor('${jid}')`)}">Edit LaTeX</button>
       <button type="button" class="pop-btn danger" id="resume-clear-btn"
@@ -5192,7 +6451,10 @@ function renderDossier() {
       <h2>${escapeHtml(job.title) || ""}</h2>
       <span class="status-pill ${bucket}">${escapeHtml(statusPillText)}</span>
       ${job.multi_opening ? `<span class="tag multi" title="JD advertises multiple openings — informational tag only; fill/apply path is unchanged">Multi-opening</span>` : ""}
-      ${job.unresolved_apply_url ? `<span class="tag unresolved-url" title="Apply URL still LinkedIn / aggregator after resolve">Unresolved URL</span>` : ""}
+      ${(typeof jobIsIncompleteOrMissingJd === "function" ? jobIsIncompleteOrMissingJd(job) : job.jd_incomplete) ? `<span class="tag incomplete-jd" title="Empty or truncated job description">Incomplete JD</span>` : ""}
+      ${(job.unresolved_apply_url || (typeof jobIsUnresolvedApplyUrl === "function" && jobIsUnresolvedApplyUrl(job))) ? `<span class="tag unresolved-url" title="Apply URL still LinkedIn / aggregator after resolve">Unresolved URL</span>` : ""}
+      ${job.staffing_agency ? `<span class="tag staffing-agency" title="Staffing / recruiting agency">Staffing agency</span>` : ""}
+      ${job.c2c ? `<span class="tag c2c" title="Contract / C2C employment">C2C</span>` : ""}
       ${job.closed_posting || (bucket === "deleted" && /^(dead|closed)\//i.test(String(job.deleted_reason || "")))
         ? `<span class="tag closed-posting" title="Apply/listing URL dead or closed posting">${escapeHtml(String(job.closed_posting_label || job.deleted_reason || "dead/404"))}</span>`
         : ""}
@@ -5223,10 +6485,18 @@ function renderDossier() {
       </div>
     </div>`;
   } else if (STUCK_STATUSES.has(job.status) && job.question) {
+    const orphanStuck = isOrphanStuckJob(job);
     html += `<div class="section command-box">
-      <div class="sec-head"><span class="micro">Agent needs help</span></div>
-      <div style="margin-bottom:8px">${escapeHtml(job.question)}</div>
-      <textarea id="answer" rows="3" placeholder="Type your answer..."></textarea>
+      <div class="sec-head"><span class="micro">${orphanStuck ? "Pipeline stalled" : "Agent needs help"}</span></div>
+      <div style="margin-bottom:8px">${escapeHtml(job.question)}</div>`;
+    if (orphanStuck) {
+      html += `<div class="btn-row" style="margin-bottom:8px">
+        <button class="act primary" type="button" onclick="${escapeAttr(`submitOrphanAnswer('${jid}', 'retry')`)}">Retry pipeline</button>
+        <button class="act" type="button" onclick="${escapeAttr(`submitOrphanAnswer('${jid}', 'skip')`)}">Skip to Open</button>
+      </div>
+      <div class="micro muted" style="margin-bottom:6px">Or type a custom reply below (agent turn).</div>`;
+    }
+    html += `<textarea id="answer" rows="3" placeholder="${orphanStuck ? "Optional — e.g. guidance for the agent…" : "Type your answer..."}"></textarea>
       <div class="btn-row"><button class="act primary" type="button" onclick="${escapeAttr(`submitAnswer('${jid}')`)}">Send answer</button></div>
     </div>`;
   }
@@ -5234,6 +6504,13 @@ function renderDossier() {
   const fillLabel = fillFaceLabel(job);
   const resumeOn = jobHasResumeOnFile(job);
   const resumeColorCls = resumeOn ? "resume-on" : "resume-off";
+  if (isGuestRole()) {
+    // View-only: apply links + JD evidence; no fill/resume/delete/mutate.
+    html += `<section class="path-band">
+      <div class="path-mode-tag">guest · view only</div>
+      <div class="path-hint" id="path-hint">Browse Open jobs — use apply links to open listings.</div>
+    </section>`;
+  } else {
   html += `<section class="path-band">
     <div class="path-mode-tag">${testModeEnabled ? "test · dummy" : "real profile"}</div>
     <div class="path-hint" id="path-hint">${pathHintHtml(job)}</div>
@@ -5250,7 +6527,7 @@ function renderDossier() {
             <button type="button" class="act fill-menu-btn" id="fill-menu-btn"
               ${canFill ? "" : "disabled"}
               aria-label="Fill options" aria-haspopup="menu"
-              title="Fill options — including generate resume only"
+              title="Fill options — Tailor + Fill, Fill, or generate resume only"
               onclick="toggleFillMenu(event)"><span aria-hidden="true">▾</span></button>
             ${renderFillPopover(job)}
           </div>`}
@@ -5300,6 +6577,8 @@ function renderDossier() {
         onclick: `deleteJob('${jid}')`,
         icon: DELETE_ICON_SVG,
       })}
+      ${jdFetchButtonHtml(job, { placement: "action" })}
+      ${resolveApplyButtonHtml(job, { placement: "action" })}
     </div>
     ${renderCopyKitPanel(job)}
     ${renderResumeLatexPanel(job)}
@@ -5314,6 +6593,7 @@ function renderDossier() {
       : `<div class="same-co-link muted">No other roles at ${escapeHtml(job.company || "this company")}.</div>`}
     ${renderSiblingPanel(job)}
   </section>`;
+  }
 
   let afterHtml = `<div class="section" style="border-bottom:0">
     <div class="sec-head">
@@ -5336,7 +6616,11 @@ function renderDossier() {
   const { main, tail } = ensureDossierPreviewShell(root);
   main.innerHTML = html;
   tail.innerHTML = afterHtml;
-  paintResumePreview(job, renderResumePanel(job), resumeOpen);
+  if (!isGuestRole()) {
+    paintResumePreview(job, renderResumePanel(job), resumeOpen);
+  } else {
+    paintResumePreview(job, "", false);
+  }
 
   const latexEditor = document.getElementById("resume-latex-editor");
   if (latexEditor) {
@@ -5380,32 +6664,35 @@ function renderDossier() {
 }
 
 function bindDossierPopoverHandlers(job) {
-  const fillPop = document.getElementById("fill-pop");
-  if (fillPop) {
-    fillPop.querySelectorAll("label.opt").forEach(label => {
-      label.addEventListener("click", e => {
-        e.preventDefault();
-        e.stopPropagation();
-        const input = label.querySelector('input[name="fill-mode"]');
-        if (!input) return;
-        input.checked = true;
-        setSelectedFillMode(job.id, input.value);
-        const face = document.getElementById("fill-label");
-        if (face) face.textContent = fillModeLabel(input.value);
-      });
-    });
-  }
   // UI-032: click-pin Fill/Resume menus (like Filters .open).
-  for (const wrapId of ["fill-wrap", "resume-wrap"]) {
+  // Fill pop is action-only (no pin title); Resume still pins via pop-title.
+  for (const wrapId of DOSSIER_ACTION_POPOVER_IDS) {
     const wrap = document.getElementById(wrapId);
     if (!wrap) continue;
     wrap.querySelector("[data-pin-toggle]")?.addEventListener("click", e => {
       e.preventDefault();
       e.stopPropagation();
-      wrap.classList.toggle("open");
+      setDossierActionPopoverOpen(wrapId, !wrap.classList.contains("open"));
     });
     wrap.querySelector(".dossier-popover")?.addEventListener("mousedown", e => {
       e.stopPropagation();
+    });
+    wrap.addEventListener("mouseleave", () => {
+      // Click-pinned (.open): dismiss via outside mousedown / Escape / menu action only.
+      if (wrap.classList.contains("open")) return;
+      const ae = document.activeElement;
+      if (ae && wrap.contains(ae) && typeof ae.blur === "function") ae.blur();
+    });
+    wrap.addEventListener("focusout", (e) => {
+      if (!wrap.classList.contains("open")) return;
+      // Focus moves between menu btn and popover items — not an outside dismiss.
+      if (e.relatedTarget && wrap.contains(e.relatedTarget)) return;
+      // Defer so mousedown/click on menu items registers before we hide the popover.
+      requestAnimationFrame(() => {
+        if (!wrap.classList.contains("open")) return;
+        if (wrap.contains(document.activeElement)) return;
+        setDossierActionPopoverOpen(wrapId, false);
+      });
     });
   }
 }
@@ -5446,24 +6733,49 @@ function executeResumeFace(jobId) {
 function toggleFillMenu(event) {
   event?.preventDefault?.();
   event?.stopPropagation?.();
-  document.getElementById("fill-wrap")?.classList.toggle("open");
+  const wrap = document.getElementById("fill-wrap");
+  if (!wrap) return;
+  const open = !wrap.classList.contains("open");
+  if (open) setDossierActionPopoverOpen("resume-wrap", false);
+  setDossierActionPopoverOpen("fill-wrap", open);
 }
 
 function toggleResumeMenu(event) {
   event?.preventDefault?.();
   event?.stopPropagation?.();
-  document.getElementById("resume-wrap")?.classList.toggle("open");
+  const wrap = document.getElementById("resume-wrap");
+  if (!wrap) return;
+  const open = !wrap.classList.contains("open");
+  if (open) setDossierActionPopoverOpen("fill-wrap", false);
+  setDossierActionPopoverOpen("resume-wrap", open);
+}
+
+/** Menu actions: Tailor + Fill | Fill | Generate resume only. */
+function executeFillMenuOption(jobId, mode) {
+  setDossierActionPopoverOpen("fill-wrap", false);
+  if (mode === "resume-only") {
+    executeResumeOnly(jobId);
+    return;
+  }
+  if (mode !== "tailor" && mode !== "with-resume") return;
+  setSelectedFillMode(jobId, mode);
+  const face = document.getElementById("fill-label");
+  if (face) face.textContent = fillModeLabel(mode);
+  executeFillFace(jobId);
 }
 
 function executeResumeOnly(jobId) {
-  if (_fillFaceBusyJobs.has(jobId)) return;
+  if (_fillFaceBusyJobs.has(jobId)) {
+    showToast("Generate resume already starting for this job.", { kind: "ok", ms: 3200 });
+    return;
+  }
   const job = jobs.find(j => j.id === jobId);
   if (!job) return;
   if (ACTIVE_PROGRESS_STATUSES.has(job.status) || HOLD_BUSY_STATUSES.has(job.status)) {
     alert("Generate resume blocked — this job is already running or held Ready/CAPTCHA.");
     return;
   }
-  document.getElementById("fill-wrap")?.classList.remove("open");
+  closeDossierActionPopovers();
   _fillFaceBusyJobs.add(jobId);
   Promise.resolve(startJobFillMode(jobId, "resume-only")).finally(() => {
     _fillFaceBusyJobs.delete(jobId);
@@ -5534,7 +6846,7 @@ async function startJobFillMode(jobId, mode) {
     return;
   }
   if (normalized === "with-resume" && !jobHasDiskResume(job) && !testModeEnabled) {
-    alert("No resume on disk — upload a PDF or choose Tailor + fill.");
+    alert("No resume on disk — upload a PDF or choose Tailor + Fill.");
     return;
   }
   setSelectedFillMode(jobId, normalized);
@@ -5655,9 +6967,31 @@ function bindOpsChrome() {
   document.getElementById("mission-stats")?.addEventListener("click", e => {
     const m = e.target.closest(".mstat");
     if (!m) return;
+    if (m.getAttribute("data-main-view") === "discovery") {
+      // Toggle: Discovery chip opens architecture view; click again returns to jobs.
+      if (typeof mainView !== "undefined" && mainView === "discovery") {
+        setMainView("cases");
+      } else {
+        setMainView("discovery");
+      }
+      return;
+    }
     const q = m.getAttribute("data-queue");
-    if (q) setQueue(q);
+    if (!q) return;
+    if (typeof mainView !== "undefined" && mainView === "discovery") {
+      setMainView("cases");
+    }
+    setQueue(q);
   });
+  document.getElementById("mission-stats")?.addEventListener("keydown", e => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const m = e.target.closest(".mstat[data-main-view='discovery']");
+    if (!m) return;
+    e.preventDefault();
+    m.click();
+  });
+
+  bindMobileChrome();
 
   let searchTimer;
   const searchEl = document.getElementById("search");
@@ -5706,7 +7040,25 @@ function bindOpsChrome() {
   onFilterChange("yoe-filter", v => { yoeFilter = v; });
   onFilterChange("date-filter", v => { dateFilter = v; });
   onFilterChange("salary-filter", v => { salaryFilter = v; });
-  onFilterChange("extras-filter", v => { extrasFilter = v; });
+  onFilterChange("apply-filter", v => { applyFilter = v; extrasFilter = ""; });
+  onFilterChange("posted-accuracy-filter", v => { postedAccuracyFilter = v; });
+  onFilterChange("flags-filter", v => { flagsFilter = v; extrasFilter = ""; });
+  onFilterChange("deleted-reason-filter", v => { deletedReasonFilter = v; });
+  onFilterChange("extras-filter", v => {
+    extrasFilter = v;
+    if (v === "has_url" || v === "missing_url" || v === "unresolved_url"
+      || v === "resolved_ats" || v === "aggregator_url" || v === "easy_apply"
+      || v === "needs_url") {
+      applyFilter = v;
+      flagsFilter = "";
+    } else if (v) {
+      flagsFilter = v;
+      applyFilter = "";
+    } else {
+      applyFilter = "";
+      flagsFilter = "";
+    }
+  });
   onFilterChange("region-filter", v => { regionFilter = v; });
 
   syncFilterControlsFromState();
@@ -5715,11 +7067,15 @@ function bindOpsChrome() {
 
   // Filters: click toggles; optional ~2/3s hover opens (not instant CSS :hover).
   // Always closes on mouseleave of #list-filters (toggle + panel + hit bridge),
-  // plus outside click / Escape.
+  // plus outside click / Escape. Phone: backdrop tap also dismisses.
   document.getElementById("filters-toggle")?.addEventListener("click", e => {
     e.stopPropagation();
     const wrap = document.getElementById("list-filters");
     setFiltersPopoverOpen(!wrap?.classList.contains("open"));
+  });
+  document.getElementById("filters-mobile-backdrop")?.addEventListener("click", e => {
+    e.stopPropagation();
+    setFiltersPopoverOpen(false);
   });
   const filtersWrap = document.getElementById("list-filters");
   filtersWrap?.addEventListener("mouseenter", () => {
@@ -5746,6 +7102,7 @@ function bindOpsChrome() {
   document.getElementById("clear-filters-btn")?.addEventListener("click", clearFilters);
   document.getElementById("filters-popover-clear")?.addEventListener("click", clearFilters);
   document.getElementById("filters-today")?.addEventListener("click", applyTodayFilterPreset);
+  bindExportPopover();
 
   // Hover/focus-within shows add-URL panel; click pins for touch/keyboard.
   document.getElementById("add-job-btn")?.addEventListener("click", e => {
@@ -5781,22 +7138,70 @@ function bindOpsChrome() {
     if (addJob?.classList.contains("open") && !addJob.contains(e.target)) {
       setAddJobPopoverOpen(false);
     }
-    // UI-032: dismiss pinned Fill/Resume menus on outside click.
-    for (const id of ["fill-wrap", "resume-wrap"]) {
+    // UI-032: dismiss Fill/Resume menus on outside click (+ blur :focus-within).
+    for (const id of DOSSIER_ACTION_POPOVER_IDS) {
       const wrap = document.getElementById(id);
-      if (wrap?.classList.contains("open") && !wrap.contains(e.target)) {
-        wrap.classList.remove("open");
+      if (!wrap || wrap.contains(e.target)) continue;
+      if (wrap.classList.contains("open")) {
+        setDossierActionPopoverOpen(id, false);
+        continue;
+      }
+      const ae = document.activeElement;
+      if (ae && wrap.contains(ae) && typeof ae.blur === "function") ae.blur();
+    }
+    // Phone ⋯ menu: close when clicking outside (but not when using popovers inside).
+    if (isMobileLayout()) {
+      const actions = document.getElementById("header-actions");
+      if (actions?.classList.contains("mobile-actions-open") && !actions.contains(e.target)) {
+        setMobileActionsOpen(false);
       }
     }
   });
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape") return;
-    // Blur so :focus-within hover-pops dismiss; also close pinned Filters/Add/Fill/Resume.
+    // Phone: dismiss overlays innermost-first (filters → nested sheet → ⋯ → list).
+    if (filtersPopoverIsVisible()) {
+      e.preventDefault();
+      setFiltersPopoverOpen(false);
+      return;
+    }
+    if (isMobileLayout()) {
+      const prunePanel = document.getElementById("dp-prune-wrap");
+      if (prunePanel?.classList.contains("open")) {
+        e.preventDefault();
+        closeDiscoveryPrunePanel();
+        return;
+      }
+      const nestedOpen = ["add-job-wrap", "test-mode-wrap"]
+        .map(id => document.getElementById(id))
+        .find(el => el?.classList.contains("open"));
+      if (nestedOpen && document.getElementById("header-actions")?.classList.contains("mobile-actions-open")) {
+        e.preventDefault();
+        nestedOpen.classList.remove("open");
+        return;
+      }
+      const actionsOpen = document.getElementById("header-actions")?.classList.contains("mobile-actions-open");
+      if (actionsOpen) {
+        e.preventDefault();
+        setMobileActionsOpen(false);
+        return;
+      }
+      if (document.body.classList.contains("mobile-list-open")) {
+        e.preventDefault();
+        setMobileListOpen(false);
+        return;
+      }
+    }
     const brand = document.getElementById("brand-wrap");
     if (brand?.classList.contains("open") || brand?.contains(document.activeElement)) {
       e.preventDefault();
       setBrandPopoverOpen(false);
       (document.activeElement)?.blur?.();
+      return;
+    }
+    if (DOSSIER_ACTION_POPOVER_IDS.some(id => document.getElementById(id)?.classList.contains("open"))) {
+      e.preventDefault();
+      closeDossierActionPopovers();
       return;
     }
     const pinnedHover = document.querySelector(".hover-pop.open");
@@ -5815,6 +7220,12 @@ function bindOpsChrome() {
     if (addJobPopoverIsVisible()) {
       e.preventDefault();
       setAddJobPopoverOpen(false);
+      return;
+    }
+    const exportWrap = document.getElementById("export-wrap");
+    if (exportWrap?.classList.contains("open")) {
+      e.preventDefault();
+      setExportPopoverOpen(false);
       return;
     }
     if (document.activeElement?.id === "search") return;
@@ -5853,6 +7264,19 @@ function bindOpsChrome() {
   });
 }
 
+/** Session expired / auth gate — leave the stuck loading UI for /login. */
+function redirectToLoginIfUnauthorized(res) {
+  if (!res || res.status !== 401) return false;
+  try {
+    const path = String(window.location?.pathname || "");
+    if (path === "/login" || path.endsWith("/login")) return true;
+    window.location.replace("/login");
+  } catch (_) {
+    window.location.href = "/login";
+  }
+  return true;
+}
+
 /**
  * Shared fetch helper for the action handlers. Encapsulates the repeated
  *   fetch(...) → res.json().catch(() => ({})) → if (!res.ok) alert(...)
@@ -5885,6 +7309,9 @@ async function apiPost(url, body, opts = {}) {
     init.headers = headers;
   }
   const res = await fetch(url, init);
+  if (redirectToLoginIfUnauthorized(res)) {
+    return { res, data: {}, ok: false, status: 401 };
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (typeof onError === "function") {
@@ -5900,67 +7327,159 @@ async function apiPost(url, body, opts = {}) {
   return { res, data, ok: res.ok, status: res.status };
 }
 
-async function resolveApplyUrl(jobId) {
-  const { ok, data } = await apiPost(
-    `/api/jobs/${encodeURIComponent(jobId)}/resolve-apply`,
-    { write: true },
-    { failLabel: "Resolve apply" },
-  );
-  if (!ok) return;
-  // Stamp resolve fields immediately so detail refreshes before poll lands.
-  const local = (typeof jobs !== "undefined" && Array.isArray(jobs))
-    ? jobs.find(j => j && j.id === jobId)
-    : null;
-  if (local && data) {
-    if (data.apply_url) local.apply_url = data.apply_url;
-    if (data.apply_resolve_status != null) local.apply_resolve_status = data.apply_resolve_status;
-    if (data.apply_resolve_reason != null) local.apply_resolve_reason = data.apply_resolve_reason;
-    if (data.apply_resolve_at != null) local.apply_resolve_at = data.apply_resolve_at;
-    if (data.apply_resolve_message != null) {
-      local.apply_resolve_message = data.apply_resolve_message;
-    } else if (data.apply_resolve_status === "ok") {
-      delete local.apply_resolve_message;
-    }
-    if (typeof render === "function") render();
+function jobCanResolveApplyUrl(job) {
+  if (isGuestRole()) return false;
+  if (!job || !job.id) return false;
+  if (isEasyApplyJob(job)) return false;
+  return true;
+}
+
+function jobResolveNeedsAttention(job) {
+  if (!job) return false;
+  if (job.unresolved_apply_url || applyUrlNeedsResolution(job)) return true;
+  const status = String(job.apply_resolve_status || "").trim();
+  return status === "failed";
+}
+
+function resolveApplyButtonHtml(job, { placement = "inline" } = {}) {
+  if (!jobCanResolveApplyUrl(job)) return "";
+  const busy = resolveApplyInflight.has(job.id);
+  // Hide once apply URL is already a direct ATS / resolve succeeded — only show
+  // when unresolved aggregator, unresolved_apply_url, failed resolve, or in-flight.
+  if (!jobResolveNeedsAttention(job) && !busy) return "";
+  const jid = jsStringEscape(job.id);
+  const title = busy
+    ? "Resolving company ATS apply URL…"
+    : "Resolve company ATS apply URL — still LinkedIn/aggregator or last resolve failed";
+  const label = busy ? "Resolving…" : "Resolve ATS/URL";
+  if (placement === "action") {
+    const cls = `act resolve-apply-act attention${busy ? " busy" : ""}`;
+    return `<button type="button" class="${cls}"${busy ? " disabled" : ""}
+      title="${escapeAttr(title)}"
+      onclick="${escapeAttr(`event.stopPropagation(); resolveApplyUrl('${jid}')`)}">${label}</button>`;
+  }
+  return ` <button type="button" class="linkish resolve-apply-btn attention"${busy ? " disabled" : ""}
+    title="${escapeAttr(title)}"
+    onclick="${escapeAttr(`event.stopPropagation(); resolveApplyUrl('${jid}')`)}">${label}</button>`;
+}
+
+function resolveApplyResultFeedback(data) {
+  if (!data || typeof data !== "object") {
+    return { kind: "err", title: "Resolve failed", message: "Resolve ATS failed.", useAlert: false };
   }
   const conf = data.confidence || "low";
   const url = data.url || "";
-  if (conf === "medium") {
-    alert(
-      "Found a possible ATS link but confidence is medium — not overwriting apply URL.\n"
-      + (url || "")
-    );
-  } else if (conf !== "high") {
-    const reason = data.reason || "";
-    let msg = "Could not resolve a company ATS apply URL.";
-    if (reason === "easy_apply") {
-      msg = "Easy Apply only (stays on LinkedIn) — not automating apply. Leave as Easy Apply.";
-    } else if (reason === "not_logged_in" || reason === "authwall") {
-      msg = data.message
-        || "Open LinkedIn resolve browser first: ./open_linkedin_resolve.sh";
-    } else if (reason === "blocked_captcha") {
-      msg = data.message
-        || "CAPTCHA / bot check on LinkedIn — stopped (never solve). Try again later or resolve manually.";
-    } else if (reason === "no_ats_host") {
-      msg = "Search did not find a known ATS apply URL.";
-    } else if (reason === "not_needed") {
-      msg = "This job already has a company/ATS apply URL.";
-    } else if (reason === "no_external_apply") {
-      msg = data.message || "No offsite Apply redirect found on LinkedIn.";
-    } else if (reason === "unfetchable_ats") {
-      msg = data.message || "Landed on Workday/iCIMS — left unresolved.";
-    } else if (data.message) {
-      msg = data.message;
-    }
-    alert(msg);
+  if (conf === "high" && url) {
+    let host = url;
+    try { host = new URL(url).hostname.replace(/^www\./, ""); } catch (_) { /* keep */ }
+    return { kind: "ok", title: "ATS resolved", message: `Upgraded apply URL to ${host}`, useAlert: false };
   }
-  await poll();
+  if (conf === "medium") {
+    return {
+      kind: "err",
+      title: "Medium confidence",
+      message: "Found a possible ATS link but confidence is medium — not overwriting apply URL.\n"
+        + (url || ""),
+      useAlert: true,
+    };
+  }
+  const reason = data.reason || "";
+  let msg = "Could not resolve a company ATS apply URL.";
+  if (reason === "easy_apply") {
+    msg = "Easy Apply only (stays on LinkedIn) — not automating apply. Leave as Easy Apply.";
+  } else if (reason === "not_logged_in" || reason === "authwall") {
+    msg = data.message
+      || "Open LinkedIn resolve browser first: ./open_linkedin_resolve.sh";
+  } else if (reason === "blocked_captcha") {
+    msg = data.message
+      || "CAPTCHA / bot check — stopped (never solve). Try later or open in browser.";
+  } else if (reason === "challenge" || reason === "site_blocked") {
+    msg = data.message
+      || (reason === "challenge"
+        ? "Bot check / challenge page — try later or open in browser."
+        : "Blocked / suspicious activity — try later or open in browser.");
+  } else if (reason === "no_ats_host") {
+    msg = "Search did not find a known ATS apply URL.";
+  } else if (reason === "not_needed") {
+    msg = "This job already has a company/ATS apply URL.";
+  } else if (reason === "no_external_apply") {
+    msg = data.message || "No offsite Apply redirect found on LinkedIn.";
+  } else if (reason === "unfetchable_ats") {
+    msg = data.message || "Landed on Workday/iCIMS — left unresolved.";
+  } else if (reason === "profile_in_use") {
+    msg = data.message || "LinkedIn resolve profile is locked — quit the login window and re-run ./open_linkedin_resolve.sh";
+  } else if (reason === "browser_error") {
+    msg = data.message || "LinkedIn resolve browser error — open ./open_linkedin_resolve.sh and leave it running.";
+  } else if (data.message) {
+    msg = data.message;
+  }
+  return { kind: "err", title: "Resolve ATS", message: msg, useAlert: false };
+}
+
+function stampResolveApplyFields(jobId, data) {
+  const local = (typeof jobs !== "undefined" && Array.isArray(jobs))
+    ? jobs.find(j => j && j.id === jobId)
+    : null;
+  if (!local || !data) return;
+  if (data.apply_url) local.apply_url = data.apply_url;
+  if (data.apply_resolve_status != null) local.apply_resolve_status = data.apply_resolve_status;
+  if (data.apply_resolve_reason != null) local.apply_resolve_reason = data.apply_resolve_reason;
+  if (data.apply_resolve_at != null) local.apply_resolve_at = data.apply_resolve_at;
+  if (data.apply_resolve_message != null) {
+    local.apply_resolve_message = data.apply_resolve_message;
+  } else if (data.apply_resolve_status === "ok") {
+    delete local.apply_resolve_message;
+  }
+  if (data.unresolved_apply_url != null) {
+    if (data.unresolved_apply_url) local.unresolved_apply_url = true;
+    else delete local.unresolved_apply_url;
+  }
+}
+
+async function resolveApplyUrl(jobId) {
+  if (resolveApplyInflight.has(jobId)) return;
+  resolveApplyInflight.add(jobId);
+  if (selectedId === jobId) renderDossier();
+  try {
+    const { ok, data } = await apiPost(
+      `/api/jobs/${encodeURIComponent(jobId)}/resolve-apply`,
+      { write: true },
+      { failLabel: "Resolve ATS", alertOnError: false },
+    );
+    if (!ok) {
+      const msg = (data && (data.message || data.error)) || "Resolve ATS failed.";
+      showToast(msg, { title: "Resolve failed" });
+      return;
+    }
+    stampResolveApplyFields(jobId, data);
+    if (selectedId === jobId) renderDossier();
+    const fb = resolveApplyResultFeedback(data);
+    if (fb.useAlert) {
+      alert(fb.message);
+    } else if (fb.message) {
+      showToast(fb.message, { kind: fb.kind, title: fb.title, ms: fb.kind === "ok" ? 4200 : 6400 });
+    }
+    await poll();
+  } finally {
+    resolveApplyInflight.delete(jobId);
+    if (selectedId === jobId) renderDossier();
+  }
 }
 
 async function submitAnswer(jobId) {
   const answer = document.getElementById("answer").value.trim();
   if (!answer) return;
   await apiPost(`/api/jobs/${encodeURIComponent(jobId)}/answer`, { answer }, { alertOnError: false });
+  await poll();
+}
+
+/** Orphan stuck jobs: Retry/Skip re-queue the local pipeline (not the agent). */
+async function submitOrphanAnswer(jobId, answer) {
+  await apiPost(
+    `/api/jobs/${encodeURIComponent(jobId)}/answer`,
+    { answer },
+    { alertOnError: false },
+  );
   await poll();
 }
 
@@ -6039,7 +7558,22 @@ function applyFillStartLocally(jobId, { skipPartyrock, testMode }) {
 /** Drop list ETag + JSON cache so the next poll must fetch a body (not 304). */
 function invalidateJobsListCache() {
   lastJobsJSON = null;
+  lastJobsRevision = null;
   lastJobsEtag = null;
+}
+
+/** Non-blocking toast in #toast-host (errors, quick confirmations). */
+function showToast(message, { kind = "err", title = null, ms = 5200 } = {}) {
+  const host = document.getElementById("toast-host");
+  if (!host || !message) return;
+  const el = document.createElement("div");
+  el.className = `toast ${kind === "ok" ? "ok" : "err"}`;
+  const body = escapeHtml(String(message));
+  el.innerHTML = title
+    ? `<div class="toast-title">${escapeHtml(title)}</div><div class="toast-body">${body}</div>`
+    : `<div class="toast-body">${body}</div>`;
+  host.appendChild(el);
+  window.setTimeout(() => el.remove(), ms);
 }
 
 async function startJob(jobId, opts = {}) {
@@ -6059,6 +7593,14 @@ async function startJob(jobId, opts = {}) {
     skipPartyrock = testMode && !partyRockEnabled;
   }
   applyFillStartLocally(jobId, { skipPartyrock, testMode });
+  if (resumeOnly) {
+    showToast(
+      testMode
+        ? "Opening PartyRock Testing to generate resume (no fill)."
+        : "Opening PartyRock to generate resume (no fill).",
+      { kind: "ok", title: "Generate resume", ms: 4500 },
+    );
+  }
   const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/start`, {
     method: "POST",
     headers: {"Content-Type":"application/json"},
@@ -6076,7 +7618,9 @@ async function startJob(jobId, opts = {}) {
     invalidateJobsListCache(); // force poll to drop optimistic status (not 304)
   } else if (!res.ok) {
     const d = await res.json().catch(() => ({}));
-    alert(d.error || `Fill failed (${res.status})`);
+    const errMsg = d.error || `Fill failed (${res.status})`;
+    alert(errMsg);
+    showToast(errMsg, { title: resumeOnly ? "Generate resume failed" : "Fill failed" });
     invalidateJobsListCache(); // force poll to drop optimistic status (not 304)
   } else {
     try {
@@ -6198,8 +7742,15 @@ function applyMarkedAppliedLocally(jobId) {
 }
 
 async function cancelJob(jobId) {
-  await apiPost(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {}, { failLabel: "Cancel" });
+  const { ok, data } = await apiPost(
+    `/api/jobs/${encodeURIComponent(jobId)}/cancel`,
+    {},
+    { failLabel: "Cancel" },
+  );
   await poll();
+  if (ok && data && data.status === "discovered") {
+    surfaceOpenJob(jobId);
+  }
 }
 
 async function skipJob(jobId, reason) {
@@ -6308,8 +7859,21 @@ async function deleteJob(jobId) {
     ? "Delete this applied job from tracking?\n\nIt moves to Deleted (soft). URL tombstones still block rediscovery."
     : "Move to Deleted?";
   if (!confirm(msg)) return;
-  const { ok } = await apiPost(`/api/jobs/${encodeURIComponent(jobId)}`, undefined, { method: "DELETE", failLabel: "Delete" });
-  if (!ok) return;
+  const { ok, data } = await apiPost(
+    `/api/jobs/${encodeURIComponent(jobId)}`,
+    undefined,
+    { method: "DELETE", failLabel: "Delete", alertOnError: false },
+  );
+  if (!ok) {
+    showToast(
+      data?.error || "Delete failed — job was not moved to Deleted.",
+      { title: "Delete failed" },
+    );
+    invalidateJobsListCache();
+    await poll();
+    return;
+  }
+  invalidateJobsListCache();
   const j = jobs.find(x => x.id === jobId);
   if (j) {
     j.status = "deleted";
@@ -6318,15 +7882,117 @@ async function deleteJob(jobId) {
     j.updated_at = j.deleted_at;
   }
   if (selectedId === jobId && queue !== "deleted") selectedId = null;
-  lastJobsJSON = JSON.stringify(jobs);
   render();
   await poll();
+  surfaceDeletedJob(jobId);
+}
+
+function parseContentDispositionFilename(header) {
+  if (!header) return null;
+  const utf8 = /filename\*=UTF-8''([^;\s]+)/i.exec(header);
+  if (utf8) {
+    try { return decodeURIComponent(utf8[1]); } catch (_) { return utf8[1]; }
+  }
+  const quoted = /filename="([^"]+)"/i.exec(header);
+  if (quoted) return quoted[1];
+  const plain = /filename=([^;\s]+)/i.exec(header);
+  if (plain) return plain[1];
+  return null;
+}
+
+function exportFallbackFilename(ext) {
+  const d = new Date();
+  const pad = n => String(n).padStart(2, "0");
+  return `job-hunter-export-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.${ext}`;
+}
+
+function setExportPopoverOpen(open) {
+  const wrap = document.getElementById("export-wrap");
+  if (!wrap) return;
+  wrap.classList.toggle("open", !!open);
+  const btn = document.getElementById("export-btn");
+  if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function bindExportPopover() {
+  const wrap = document.getElementById("export-wrap");
+  const btn = document.getElementById("export-btn");
+  const popover = document.getElementById("export-popover");
+  if (!wrap || !btn || !popover) return;
+
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (isMobileLayout()) {
+      setExportPopoverOpen(!wrap.classList.contains("open"));
+      return;
+    }
+    setExportPopoverOpen(true);
+  });
+  popover.addEventListener("click", (e) => { e.stopPropagation(); });
+  wrap.addEventListener("mouseleave", () => {
+    if (wrap.classList.contains("open")) return;
+    const ae = document.activeElement;
+    if (ae && wrap.contains(ae) && typeof ae.blur === "function") ae.blur();
+  });
+  document.getElementById("export-excel-btn")?.addEventListener("click", () => {
+    setExportPopoverOpen(false);
+    exportJobs("xlsx");
+  });
+  document.getElementById("export-pdf-btn")?.addEventListener("click", () => {
+    setExportPopoverOpen(false);
+    exportJobs("pdf");
+  });
+  document.addEventListener("click", (e) => {
+    if (!wrap.contains(e.target)) setExportPopoverOpen(false);
+  });
+}
+
+async function exportJobs(format) {
+  const ext = format === "xlsx" ? "xlsx" : "pdf";
+  const path = `/api/jobs/export/${ext}`;
+  const btns = [
+    document.getElementById("export-btn"),
+    document.getElementById("export-excel-btn"),
+    document.getElementById("export-pdf-btn"),
+  ].filter(Boolean);
+  btns.forEach(b => { b.disabled = true; });
+  try {
+    const payload = {
+      queue,
+      ...captureFilterState(),
+    };
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      alert(data.error || `Export failed (${res.status})`);
+      return;
+    }
+    const blob = await res.blob();
+    const filename = parseContentDispositionFilename(res.headers.get("Content-Disposition"))
+      || exportFallbackFilename(ext);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    alert(`Export failed: ${e && e.message ? e.message : e}`);
+  } finally {
+    btns.forEach(b => { b.disabled = false; });
+  }
 }
 
 async function emptyDeleted() {
   const n = jobs.filter(j => j.status === "deleted").length;
   if (!n) { alert("Deleted is empty."); return; }
-  if (!confirm(`Permanently remove ${n} deleted job(s)? URL tombstones stay so discovery will not re-add them.`)) return;
+  if (!confirm("are u sure")) return;
   const emptyBtn = document.getElementById("empty-deleted-btn");
   if (emptyBtn) emptyBtn.disabled = true;
   try {
@@ -6342,6 +8008,125 @@ async function emptyDeleted() {
   }
 }
 
+function jobMatchesEmptyDeletedReason(job, reason) {
+  if (!job || job.status !== "deleted") return false;
+  const want = normalizeDeletedReasonCode(reason) || "";
+  return deletedReasonGroupKey(job) === want;
+}
+
+async function emptyDeletedReason(reason) {
+  const reasonKey = normalizeDeletedReasonCode(reason) || "";
+  const matched = jobs.filter(j => jobMatchesEmptyDeletedReason(j, reasonKey));
+  const n = matched.length;
+  const label = deletedReasonGroupLabel(reasonKey);
+  if (!n) {
+    alert(`No deleted jobs in “${label}”.`);
+    return;
+  }
+  if (!confirm(
+    `Permanently remove ${n} deleted job(s) in “${label}”? `
+    + `URL tombstones stay so discovery will not re-add them.`
+  )) return;
+  const reasonBtns = Array.from(document.querySelectorAll(".empty-reason-btn"));
+  reasonBtns.forEach(btn => { btn.disabled = true; });
+  const emptyBtn = document.getElementById("empty-deleted-btn");
+  if (emptyBtn) emptyBtn.disabled = true;
+  try {
+    const { ok } = await apiPost(
+      "/api/jobs/empty-deleted-reason",
+      { reason: reasonKey },
+      { failLabel: "Empty category" },
+    );
+    if (!ok) return;
+    const purgedIds = new Set(matched.map(j => j.id));
+    jobs = jobs.filter(j => !purgedIds.has(j.id));
+    if (selectedId && !jobs.some(j => j.id === selectedId)) selectedId = null;
+    invalidateJobsListCache();
+    render();
+    await poll();
+  } finally {
+    reasonBtns.forEach(btn => { btn.disabled = false; });
+    if (emptyBtn) emptyBtn.disabled = false;
+  }
+}
+
+/** Cached prune settings so Discovery re-renders keep checkbox state. */
+const DEFAULT_PRUNE_REASONS = [
+  "management_track",
+  "non_us_location",
+  "clearance_or_intel",
+  "excessive_yoe",
+  "citizenship_or_greencard",
+  "stale_listing",
+  "closed_posting",
+];
+let pruneSettingsCache = {
+  reasons: DEFAULT_PRUNE_REASONS.slice(),
+  interval_s: 0,
+};
+let pruneFeedbackCache = "";
+
+function pruneReasonChecked(code) {
+  return (pruneSettingsCache.reasons || []).includes(code);
+}
+
+function buildDiscoveryPrunePanelHtml(wasOpen) {
+  const interval = String(pruneSettingsCache.interval_s ?? 0);
+  const opt = (code, label, title) => {
+    const checked = pruneReasonChecked(code) ? " checked" : "";
+    const titleAttr = title ? ` title="${escapeAttr(title)}"` : "";
+    return `<label class="prune-opt"${titleAttr}><input type="checkbox" data-prune-reason="${code}"${checked} onchange="savePruneSettings()"><span>${escapeHtml(label)}</span></label>`;
+  };
+  const intervalOpts = [
+    [0, "Off"],
+    [300, "5 min"],
+    [900, "15 min"],
+    [3600, "1 hour"],
+    [86400, "Daily"],
+  ].map(([v, lab]) =>
+    `<option value="${v}"${String(v) === interval ? " selected" : ""}>${lab}</option>`
+  ).join("");
+  return `
+      <div class="dp-prune-wrap${wasOpen ? " open" : ""}" id="dp-prune-wrap">
+        <button type="button" class="dp-btn" id="dp-prune-toggle"
+          aria-expanded="${wasOpen ? "true" : "false"}"
+          aria-controls="dp-prune-panel"
+          onclick="toggleDiscoveryPrune(event)">Prune</button>
+        <div class="dp-prune-panel" id="dp-prune-panel" role="dialog" aria-label="Prune jobs">
+          <div class="prune-head">
+            <div class="pop-title">Prune discovered jobs</div>
+            <p class="prune-desc">Move matching Open jobs to Deleted. Staffing and Contract/C2C stay tagged.</p>
+          </div>
+          <div class="prune-rules">
+            <div class="prune-group" role="group" aria-label="Eligibility">
+              <div class="prune-group-label">Eligibility</div>
+              ${opt("management_track", "Management track")}
+              ${opt("non_us_location", "Non-US location")}
+              ${opt("clearance_or_intel", "Requires clearance")}
+              ${opt("excessive_yoe", "Excessive YOE")}
+              ${opt("citizenship_or_greencard", "Citizenship / green card")}
+            </div>
+            <div class="prune-group" role="group" aria-label="Listing health">
+              <div class="prune-group-label">Listing health</div>
+              ${opt("stale_listing", "Posted over 10 days", "Exact date_posted older than 10 days — stops hidden listings from accumulating forever")}
+              ${opt("unresolved_apply_url", "Unresolved apply URL", "LinkedIn / aggregator still unresolved after apply-URL resolve — leave in Open by default; check only to soft-delete")}
+              ${opt("closed_posting", "Closed / dead apply URL", "HTTP-dead ATS / company careers — dead/404, closed/lever, closed/greenhouse, …")}
+            </div>
+          </div>
+          <div class="prune-footer">
+            <label class="prune-schedule">
+              <span>Automatic sweep</span>
+              <select id="prune-interval" onchange="savePruneSettings()" aria-label="Automatic prune interval">
+                ${intervalOpts}
+              </select>
+            </label>
+            <button type="button" class="prune-action" id="prune-now-btn" onclick="runPrune()">Prune</button>
+            <div class="prune-feedback" id="prune-feedback" aria-live="polite">${escapeHtml(pruneFeedbackCache || "")}</div>
+          </div>
+        </div>
+      </div>`;
+}
+
 function selectedPruneReasons() {
   return Array.from(document.querySelectorAll("[data-prune-reason]:checked"))
     .map(el => el.dataset.pruneReason);
@@ -6352,42 +8137,213 @@ async function loadPruneSettings() {
     const res = await fetch("/api/prune/settings");
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    const enabled = new Set(data.reasons || []);
+    pruneSettingsCache = {
+      reasons: Array.isArray(data.reasons) ? data.reasons.slice() : DEFAULT_PRUNE_REASONS.slice(),
+      interval_s: Number(data.interval_s ?? 0) || 0,
+    };
+    const enabled = new Set(pruneSettingsCache.reasons);
     document.querySelectorAll("[data-prune-reason]").forEach(el => {
       el.checked = enabled.has(el.dataset.pruneReason);
     });
     const interval = document.getElementById("prune-interval");
-    if (interval) interval.value = String(data.interval_s ?? 300);
+    if (interval) interval.value = String(pruneSettingsCache.interval_s);
   } catch (e) {
     const feedback = document.getElementById("prune-feedback");
     if (feedback) {
       feedback.style.color = "var(--red)";
       feedback.textContent = `Settings unavailable: ${e}`;
     }
+    pruneFeedbackCache = `Settings unavailable: ${e}`;
   }
 }
 
 async function savePruneSettings() {
-  const interval = Number(document.getElementById("prune-interval")?.value ?? 300);
+  const interval = Number(document.getElementById("prune-interval")?.value ?? 0);
+  const reasons = selectedPruneReasons();
   const feedback = document.getElementById("prune-feedback");
   try {
     const res = await fetch("/api/prune/settings", {
       method: "POST",
       headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({ reasons: selectedPruneReasons(), interval_s: interval }),
+      body: JSON.stringify({ reasons, interval_s: interval }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    pruneSettingsCache = {
+      reasons: Array.isArray(data.reasons) ? data.reasons.slice() : reasons.slice(),
+      interval_s: Number(data.interval_s ?? interval) || 0,
+    };
     if (feedback) {
       feedback.style.color = "var(--text-dim)";
       feedback.textContent = "Schedule saved";
     }
+    pruneFeedbackCache = "Schedule saved";
   } catch (e) {
     if (feedback) {
       feedback.style.color = "var(--red)";
       feedback.textContent = `Save failed: ${e}`;
     }
+    pruneFeedbackCache = `Save failed: ${e}`;
   }
+}
+
+function formatPruneFeedback(data) {
+  const moved = Number(data && data.moved) || 0;
+  const byReason = (data && data.by_reason) || {};
+  const parts = [];
+  if (moved > 0) parts.push(`${moved} pruned`);
+  const entries = Object.entries(byReason)
+    .filter(([, n]) => Number(n) > 0)
+    .sort((a, b) => (b[1] || 0) - (a[1] || 0));
+  for (const [reason, n] of entries.slice(0, 8)) {
+    const label = (DELETED_REASON_LABELS[reason] || {}).short || reason;
+    parts.push(`${n} ${label}`);
+  }
+  const closed = data && data.closed_posting;
+  if (closed && Number(closed.checked) > 0 && !entries.length) {
+    parts.push(`${closed.checked} URLs checked`);
+  }
+  return parts.length ? parts.join(" · ") : "0 pruned";
+}
+
+function setPruneStatusBar(active, detail) {
+  const bar = document.getElementById("status-bar");
+  const text = document.getElementById("status-bar-text");
+  const meta = document.getElementById("status-bar-meta");
+  if (!bar || !text) return;
+  if (active) {
+    bar.classList.add("visible", "discovery");
+    bar.classList.remove("activity-ready", "activity-active");
+    text.textContent = "Pruning…";
+    if (meta) meta.textContent = detail || "checking filters and dead links…";
+    return;
+  }
+  if (!(discoveryState && discoveryState.running)) {
+    bar.classList.remove("visible", "discovery");
+  }
+}
+
+async function runResolveLinks() {
+  const btn = document.getElementById("resolve-links-btn");
+  const feedback = document.getElementById("resolve-links-feedback");
+  if (discoveryState && discoveryState.running) {
+    if (discoveryState.resolve_only || discoveryState.cleanup_only) return;
+    alert("Can't resolve links while discovery is running.");
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (feedback) {
+    feedback.style.color = "var(--text-dim)";
+    feedback.textContent = "Starting resolve…";
+  }
+  try {
+    const { ok, data } = await apiPost("/api/discover/resolve-links", {}, {
+      failLabel: "Resolve links",
+      alertOnError: true,
+    });
+    if (!ok) {
+      if (feedback) {
+        feedback.style.color = "var(--red)";
+        feedback.textContent = (data && data.error) || "Resolve failed";
+      }
+      return;
+    }
+    if (data.discovery) discoveryState = data.discovery;
+    syncDiscoverUI();
+    await pollStatus();
+    await poll();
+  } catch (e) {
+    if (feedback) {
+      feedback.style.color = "var(--red)";
+      feedback.textContent = `Resolve failed: ${e}`;
+    }
+  } finally {
+    syncDiscoverUI();
+  }
+}
+
+function formatResolveLinksFeedback(disc) {
+  if (!disc) return "";
+  const p = disc.progress || {};
+  const considered = Number(p.resolve_considered ?? disc.resolve_total ?? 0);
+  const upgraded = Number(p.resolve_upgraded ?? 0);
+  const failed = Number(p.resolve_failed ?? 0);
+  if (disc.running && disc.resolve_only) {
+    const done = Number(p.resolve_done ?? disc.resolve_done ?? 0);
+    const total = Number(p.resolve_total ?? disc.resolve_total ?? 0);
+    if (total > 0) {
+      return `Resolving… ${done}/${total}${upgraded ? ` · ${upgraded} upgraded` : ""}`;
+    }
+    return "Resolving LinkedIn/aggregator apply URLs…";
+  }
+  const summary = String(disc.last_summary || "");
+  if (summary && /upgraded|unresolved apply|Resolve aborted/i.test(summary)) {
+    return summary;
+  }
+  if (considered > 0 || upgraded > 0) {
+    const parts = [`${upgraded} upgraded / ${considered} considered`];
+    if (failed > 0) parts.push(`${failed} errors`);
+    return parts.join(" · ");
+  }
+  return "";
+}
+
+async function runCleanup() {
+  const btn = document.getElementById("cleanup-btn");
+  const feedback = document.getElementById("resolve-links-feedback");
+  if (discoveryState && discoveryState.running && discoveryState.cleanup_only) {
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (feedback) {
+    feedback.style.color = "var(--text-dim)";
+    const willQueue = !!(discoveryState && discoveryState.running && !discoveryState.cleanup_only);
+    feedback.textContent = willQueue
+      ? "Queuing cleanup until Discover finishes…"
+      : "Starting cleanup…";
+  }
+  try {
+    const { ok, data } = await apiPost("/api/discover/cleanup", {}, {
+      failLabel: "Cleanup",
+      alertOnError: true,
+    });
+    if (!ok) {
+      if (feedback) {
+        feedback.style.color = "var(--red)";
+        feedback.textContent = (data && data.error) || "Cleanup failed";
+      }
+      return;
+    }
+    if (data.discovery) discoveryState = data.discovery;
+    if (feedback && data.queued) {
+      feedback.style.color = "var(--text-dim)";
+      feedback.textContent = "Cleanup queued — starts after Discover finishes";
+    }
+    syncDiscoverUI();
+    await pollStatus();
+    await poll();
+  } catch (e) {
+    if (feedback) {
+      feedback.style.color = "var(--red)";
+      feedback.textContent = `Cleanup failed: ${e}`;
+    }
+  } finally {
+    syncDiscoverUI();
+  }
+}
+
+function formatCleanupFeedback(disc) {
+  if (!disc) return "";
+  if (disc.cleanup_pending && !(disc.running && disc.cleanup_only)) {
+    return "Cleanup queued — waiting for Discover…";
+  }
+  if (disc.running && disc.cleanup_only) {
+    const label = disc.phase_label || "Cleaning up…";
+    return label.endsWith("…") ? label : `${label}…`;
+  }
+  const summary = String(disc.last_summary || "");
+  if (/already clean|cleanup finished/i.test(summary)) return summary;
+  return "";
 }
 
 async function runPrune() {
@@ -6398,6 +8354,7 @@ async function runPrune() {
     feedback.style.color = "var(--text-dim)";
     feedback.textContent = "Pruning…";
   }
+  setPruneStatusBar(true, "filters + dead/404 link checks…");
   try {
     const reasons = selectedPruneReasons();
     const res = await fetch("/api/prune", {
@@ -6409,15 +8366,18 @@ async function runPrune() {
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     if (feedback) {
       feedback.style.color = "var(--green)";
-      feedback.textContent = `${data.moved || 0} pruned`;
+      feedback.textContent = formatPruneFeedback(data);
     }
+    pruneFeedbackCache = formatPruneFeedback(data);
     await poll();
   } catch (e) {
     if (feedback) {
       feedback.style.color = "var(--red)";
       feedback.textContent = `Prune failed: ${e}`;
     }
+    pruneFeedbackCache = `Prune failed: ${e}`;
   } finally {
+    setPruneStatusBar(false);
     if (button) button.disabled = false;
   }
 }
@@ -6450,24 +8410,26 @@ async function addJobByUrl() {
 }
 
 async function runDiscover(fresh = false) {
-  const btn = document.getElementById("discover-btn");
-  if (discoveryState && discoveryState.running) return;
+  if (discoveryState && discoveryState.running) {
+    // Cleanup yields to Discover (server preempts + requeues). Resolve blocks.
+    if (discoveryState.resolve_only) {
+      alert("Can't start discovery while resolve is running.");
+      return;
+    }
+    if (!discoveryState.cleanup_only) return;
+  }
+  // Prefer server-persisted toggles; avoid localStorage overwriting after seed.
+  await syncDiscoverySourcesFromStatus(discoveryState || {});
   const sources = enabledDiscoverySourceIds();
   if (!sources.length) {
-    alert("Enable at least one discovery source (hover Discover).");
+    alert("Enable at least one discovery source in Settings.");
     return;
   }
   if (fresh && !confirm("Start a fresh discovery pass? Clears the incomplete checkpoint; still skips URLs already in jobs.json.")) {
     return;
   }
-  btn.disabled = true;
-  btn.classList.add("running");
-  if (!btn.querySelector(".radar-sweeping")) btn.innerHTML = DISCOVER_RADAR_SVG;
-  const startLabel = fresh
-    ? "Starting fresh…"
-    : ((discoveryState && discoveryState.resume_available) ? "Continuing previous run…" : "Discovering…");
-  btn.dataset.tooltip = startLabel;
-  btn.setAttribute("aria-label", startLabel);
+  const atsMode = (discoveryState && discoveryState.ats_fetch_mode)
+    || (discoveryState && discoveryState.ats_hot_mode === false ? "full" : "hot");
   const res = await fetch("/api/discover", {
     method: "POST",
     headers: {"Content-Type":"application/json"},
@@ -6475,10 +8437,14 @@ async function runDiscover(fresh = false) {
       sources,
       fresh: !!fresh,
       source_days: (discoveryState && discoveryState.source_days) || {},
+      default_days: (discoveryState && discoveryState.default_days) ?? null,
       discover_worldwide: getEnabledRegions().includes("worldwide") || getEnabledRegions().includes("us"),
       discover_india: getEnabledRegions().includes("india"),
+      discover_sources: loadDiscoverySourceSettings(),
+      ats_fetch_mode: atsMode === "full" ? "full" : "hot",
     }),
   });
+  if (redirectToLoginIfUnauthorized(res)) return;
   const d = await res.json().catch(() => ({}));
   if (res.status === 409) {
     alert(d.error || "Can't run discovery - it's already running.");
@@ -6488,13 +8454,25 @@ async function runDiscover(fresh = false) {
   if (d.discovery) discoveryState = d.discovery;
   updateEnabledRegionsFromDiscovery(discoveryState);
   syncDiscoverUI();
+  updateDiscoveryChip();
+  syncPollTimers(true);
+  if (mainView === "discovery") ensureDiscoveryPipeline();
   await pollStatus();
   await poll();
 }
 
 function toggleDiscoveryRun() {
-  // UI-031: explicit start vs abort (same handler; distinct glyph/labels in syncDiscoverUI).
+  // UI-031: explicit start vs abort (same handler; distinct labels in syncDiscoverUI).
+  // Cleanup yields to Discover — click starts (server preempts), does not abort cleanup
+  // via this button (use Abort cleanup for that).
   if (discoveryState && discoveryState.running) {
+    if (discoveryState.cleanup_only) {
+      runDiscover();
+      return;
+    }
+    if (discoveryState.resolve_only) {
+      return;
+    }
     abortDiscover();
   } else {
     runDiscover();
@@ -6502,7 +8480,13 @@ function toggleDiscoveryRun() {
 }
 
 async function abortDiscover() {
-  const { data: d } = await apiPost("/api/discover/abort", { all: true }, { alertOnError: false });
+  // Second Abort while already aborting: force-clear stuck abort (e.g. mid-prune).
+  const force = !!(discoveryState && discoveryState.abort_requested);
+  const { data: d } = await apiPost(
+    "/api/discover/abort",
+    { all: true, force },
+    { alertOnError: false },
+  );
   if (d.discovery) discoveryState = d.discovery;
   syncDiscoverUI();
   await pollStatus();
@@ -6511,10 +8495,11 @@ async function abortDiscover() {
 let discoveryState = null;
 let cronState = null;
 let lastRuntimeJSON = null;
+let lastDiscoveryRunning = null;
 
 function sourceStatusLabel(s) {
   return ({ pending: "pending", collecting: "collecting", completed: "done",
-    stopped: "stopped", failed: "failed", skipped: "off" })[s] || s || "pending";
+    merged: "merged", stopped: "stopped", failed: "failed", skipped: "off" })[s] || s || "pending";
 }
 
 function formatDiscoverAge(iso) {
@@ -6566,9 +8551,106 @@ function lastDiscoverRunLabel(disc) {
   return parts.join(" · ");
 }
 
+/** Jobs added to Open from discovery: live while running, last run total when idle. */
+function discoveryLastOutcome(disc) {
+  if (!disc) return null;
+  return disc.last_outcome
+    || (disc.resume_available ? "interrupted"
+      : (disc.ok === true ? "success" : (disc.ok === false ? "failed" : null)));
+}
+
+function discoveryRunIncomplete(disc) {
+  if (!disc || disc.running) return false;
+  const outcome = discoveryLastOutcome(disc);
+  if (outcome === "success") return false;
+  if (outcome) return true;
+  if (disc.resume_available) return true;
+  return disc.ok === false;
+}
+
+function discoveryJobsAddedCount(disc) {
+  if (!disc || typeof disc !== "object") return null;
+  const prog = disc.progress || {};
+  if (disc.running) {
+    const live = Number(prog.added);
+    return Number.isNaN(live) || live < 0 ? 0 : live;
+  }
+  const outcome = discoveryLastOutcome(disc);
+  const incomplete = discoveryRunIncomplete(disc);
+  if (incomplete) {
+    const raw = disc.last_successful_jobs_added;
+    if (raw != null && raw !== "") {
+      const n = Number(raw);
+      if (!Number.isNaN(n) && n >= 0) return n;
+    }
+    return null;
+  }
+  if (outcome === "success" || disc.ok === true) {
+    const raw = disc.last_jobs_added ?? disc.last_successful_jobs_added;
+    if (raw != null && raw !== "") {
+      const n = Number(raw);
+      if (!Number.isNaN(n) && n >= 0) return n;
+    }
+    return null;
+  }
+  return null;
+}
+
+function updateDiscoveryChip() {
+  const disc = discoveryState;
+  const discEl = document.getElementById("stat-discovery");
+  const discChip = document.getElementById("stat-discovery-chip");
+  if (!discEl || !discChip) return;
+
+  const running = !!(disc && disc.running);
+  const incomplete = !running && discoveryRunIncomplete(disc);
+  const count = discoveryJobsAddedCount(disc);
+  const prog = (disc && disc.progress) || {};
+  const activeSources = Number(prog.sources_active) || 0;
+  // While running: show live added count; pulse green even at 0.
+  if (running) {
+    discEl.textContent = count != null ? String(count) : "0";
+  } else {
+    discEl.textContent = count != null ? String(count) : "—";
+  }
+  discChip.classList.toggle("running", running);
+  discChip.classList.toggle("incomplete", incomplete);
+  discChip.setAttribute("aria-busy", running ? "true" : "false");
+
+  let title;
+  if (running) {
+    title = `Discovery running — ${count != null ? count : 0} added to Open so far`;
+    if (activeSources > 0) title += ` · ${activeSources} source${activeSources === 1 ? "" : "s"} collecting`;
+    if (disc && disc.phase_label) title += ` · ${disc.phase_label}`;
+    else if (prog.detail) title += ` · ${prog.detail}`;
+  } else if (incomplete && count != null) {
+    title = `Last successful run added ${count} job${count === 1 ? "" : "s"} to Open · current run incomplete — continue Discover`;
+    const when = formatDiscoverWhen(disc.last_finished_at || disc.finished_at)
+      || formatDiscoverAge(disc.last_finished_at || disc.finished_at);
+    if (when) title += ` · ${when}`;
+  } else if (incomplete) {
+    title = "Current discovery run incomplete — click Discover to continue";
+  } else if (count != null) {
+    title = count > 0
+      ? `Last discovery run added ${count} job${count === 1 ? "" : "s"} to Open`
+      : "Last discovery run finished — no new jobs added to Open";
+    const when = formatDiscoverWhen(disc.last_finished_at || disc.finished_at)
+      || formatDiscoverAge(disc.last_finished_at || disc.finished_at);
+    if (when) title += ` · ${when}`;
+  } else {
+    title = "Discovery — jobs added to Open on last successful run";
+  }
+  discChip.title = title;
+}
+
+function discoveryRunSlotEl() {
+  return document.querySelector("#discovery-pipeline-root [data-dp='run-slot']");
+}
+
 function renderDiscoverPopover(disc) {
-  const el = document.getElementById("discover-popover");
-  if (!el) return;
+  const runSlot = discoveryRunSlotEl();
+  if (!runSlot) return;
+
   const enabledMap = loadDiscoverySourceSettings();
   const runSources = (disc && disc.sources) || [];
   const byId = Object.fromEntries(runSources.map(s => [s.id, s]));
@@ -6576,16 +8658,46 @@ function renderDiscoverPopover(disc) {
     ? disc.source_catalog
     : DISCOVERY_SOURCE_CATALOG;
   const running = !!(disc && disc.running);
+  const resolveOnly = !!(disc && disc.resolve_only);
+  const cleanupOnly = !!(disc && disc.cleanup_only);
+  const discoverRunning = running && !resolveOnly && !cleanupOnly;
   const hasRun = runSources.length > 0;
+  const settingsWasOpen = !!runSlot.querySelector(".dp-settings-wrap.open");
+  const pruneWasOpen = !!runSlot.querySelector(".dp-prune-wrap.open");
   const phase = running
-    ? (disc.phase_label || (disc.resumed ? "Continuing previous run…" : "Discovering…"))
+    ? (disc.phase_label || (cleanupOnly
+      ? "Cleaning up…"
+      : (resolveOnly
+        ? "Resolving apply links…"
+        : (disc.resumed ? "Continuing previous run…" : "Discovering…"))))
     : (disc && disc.resume_available
-      ? (disc.error || "Incomplete — click Discover to continue")
+      ? (disc.error || "Incomplete — continue")
       : (hasRun
-        ? (disc.ok === true ? "Completed" : (disc.error || "Finished"))
-        : "Toggle sources, then Discover"));
+        ? (disc.ok === true
+          ? (discoveryJobsAddedCount(disc) === 0
+            ? "Completed — no new jobs"
+            : "Completed")
+          : (disc.error || "Finished"))
+        : "Ready"));
   const lastRun = lastDiscoverRunLabel(disc);
-  const total = runSources.reduce((n, s) => n + (s.count || 0), 0);
+  const atsMode = (disc && disc.ats_fetch_mode)
+    || (disc && disc.ats_hot_mode === false ? "full" : "hot");
+  const atsIsHot = atsMode !== "full";
+  const atsModeBlock = `<div class="discover-ats-mode">
+    <div class="pop-title" style="margin-bottom:6px">ATS fetch mode</div>
+    <div class="ats-mode-toggle" role="group" aria-label="ATS fetch mode">
+      <button type="button" class="ats-mode-btn${atsIsHot ? " active" : ""}"
+        onclick="saveAtsFetchMode('hot')" ${running ? "disabled" : ""}
+        title="Allowlist ∪ URL seeds only — fast daily delta">HOT</button>
+      <button type="button" class="ats-mode-btn${!atsIsHot ? " active" : ""}"
+        onclick="saveAtsFetchMode('full')" ${running ? "disabled" : ""}
+        title="Full ATS registry crawl (COLD / slower)">Full</button>
+    </div>
+    <div class="pop-hint">${atsIsHot
+      ? "HOT: allowlist + URL seeds only."
+      : "Full: whole ATS registry (slower)."}</div>
+  </div>
+  <div class="pop-sep" style="border-top:1px solid var(--border);margin:10px 0"></div>`;
   const cronOn = !!(cronState && cronState.enabled);
   const cronHm = (cronState && cronState.hm) || "09:00";
   const cronHint = (cronState && cronState.hint) || "Enables job-hunter-daily OpenClaw cron.";
@@ -6621,6 +8733,30 @@ function renderDiscoverPopover(disc) {
     <div class="pop-hint">India = India roles (₹). Worldwide = non-India + US remote (native currencies). US onsite/hybrid are dropped.</div>
   </div>
   <div class="pop-sep" style="border-top:1px solid var(--border);margin:10px 0"></div>`;
+  const adaptiveDays = clampSourceDays(
+    Number(disc?.adaptive_recency_days || disc?.builtin_days_since_updated || 7), 7
+  );
+  const blanketRaw = disc?.default_days;
+  const blanketPinned = blanketRaw != null && blanketRaw !== "";
+  const blanketVal = blanketPinned ? clampSourceDays(blanketRaw) : "auto";
+  const blanketHint = blanketPinned
+    ? `Indeed, LinkedIn, Built In, Expresskaam, Adzuna (scout hours = days×24).`
+    : `Adaptive ~${adaptiveDays}d (floor 7, cap 10).`;
+  const recencyBlock = `<div class="discover-recency-block">
+    <div class="pop-title" style="margin-bottom:6px">Look back</div>
+    <label class="recency-blanket-row" style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+      <select id="discover-default-days" class="src-days src-days-blanket"
+        title="Blanket lookback for date-filterable sources"
+        onchange="saveDefaultDaysSetting(this.value)"
+        ${running ? "disabled" : ""}>${sourceDaysSelectOptions(blanketVal, {
+          includeAuto: true,
+          autoLabel: `Adaptive (~${adaptiveDays}d)`,
+        })}</select>
+    </label>
+    <div class="pop-hint">${escapeHtml(blanketHint)}</div>
+  </div>
+  <div class="pop-sep" style="border-top:1px solid var(--border);margin:10px 0"></div>`;
+  // Settings: enable/disable only — live counts live on the diagram.
   const rows = catalog.map(c => {
     const indiaOnly = !!c.india_only || isIndiaOnlySource(c.id);
     const wwOnly = !!c.worldwide_only || c.lane === "worldwide";
@@ -6659,56 +8795,306 @@ function renderDiscoverPopover(disc) {
         <span class="src-label ${on ? "src-on" : "src-off"}">${escapeHtml(c.label || c.id)}${laneTag}</span>
         ${detail ? `<span class="src-detail">${escapeHtml(detail)}</span>` : ""}
       </label>
-      ${daysControl}
-      <span class="src-count">${count}</span>
-      <span class="src-status">${escapeHtml(sourceStatusLabel(st === "idle" ? "pending" : st))}</span>
-      ${canAbortSrc ? `<button type="button" class="src-abort" onclick="abortDiscoverSource('${jsStringEscape(c.id)}')" title="Stop ${escapeAttr(c.label || c.id)}">Abort</button>` : ""}
     </div>`;
   }).join("");
-  el.innerHTML = `
-    ${cronBlock}
-    ${regionBlock}
-    <div class="pop-head">
-      <div class="pop-title">Discovery sources</div>
-      <div class="pop-phase">${escapeHtml(phase)}</div>
-    </div>
-    ${lastRun ? `<div class="pop-hint discover-last-run" style="margin:0 0 8px">${escapeHtml(lastRun)}</div>` : ""}
-    ${rows}
-    <div class="pop-actions">
-      <span style="flex:1;color:var(--text-dim);font-size:11px">${
-        hasRun || running ? `${total} collected` : "Choices saved locally"
-      }</span>
-      ${!running
-        ? `<button type="button" onclick="runDiscover(true)" title="Clear checkpoint and start a new pass (still skips known URLs)">Fresh run</button>`
+
+  const abortLabel = resolveOnly
+    ? "Abort resolve"
+    : (cleanupOnly ? "Abort cleanup" : "Abort all");
+  const runActions = `
+    <div class="dp-run-actions">
+      <span class="dp-run-phase" title="${escapeAttr(phase)}">${escapeHtml(phase)}</span>
+      ${!discoverRunning
+        ? `<button type="button" class="dp-btn discover-start-btn" onclick="runDiscover()"
+            title="Start discovery with the selected sources">Discover</button>`
+        : ""}
+      ${!discoverRunning
+        ? `<button type="button" class="dp-btn" onclick="runDiscover(true)" title="Clear checkpoint and start a new pass">Fresh</button>`
         : ""}
       ${running && disc.can_abort !== false
-        ? `<button type="button" onclick="abortDiscover()" style="color:var(--red);border-color:#e0555555">Abort all</button>`
+        ? `<button type="button" class="dp-btn" onclick="abortDiscover()" style="color:#ff8a8a;border-color:#e0555555">${escapeHtml(abortLabel)}</button>`
         : ""}
+      <button type="button" class="dp-btn cleanup-btn${cleanupOnly ? " running" : ""}${disc && disc.cleanup_pending && !cleanupOnly ? " queued" : ""}"
+        id="cleanup-btn" onclick="runCleanup()"
+        title="Merge leftovers, dedupe, JD backfill/tags, prune (Resolve is a separate button)"
+        ${cleanupOnly || resolveOnly ? "disabled" : ""}>${
+          cleanupOnly ? "Cleaning…" : (disc && disc.cleanup_pending ? "Queued" : "Cleanup")
+        }</button>
+      <button type="button" class="dp-btn resolve-links-btn${resolveOnly ? " running" : ""}"
+        id="resolve-links-btn" onclick="runResolveLinks()"
+        title="Resolve LinkedIn/aggregator apply URLs to ATS"
+        ${running && !resolveOnly ? "disabled" : ""}>${
+          resolveOnly ? "Resolving…" : "Resolve"
+        }</button>
+      <div class="dp-settings-wrap${settingsWasOpen ? " open" : ""}" id="dp-settings-wrap">
+        <button type="button" class="dp-btn" id="dp-settings-toggle"
+          aria-expanded="${settingsWasOpen ? "true" : "false"}"
+          aria-controls="dp-settings-panel"
+          onclick="toggleDiscoverySettings(event)">Settings</button>
+        <div class="dp-settings-panel discover-controls-panel" id="dp-settings-panel" role="dialog" aria-label="Discovery settings">
+          ${cronBlock}
+          ${regionBlock}
+          ${recencyBlock}
+          ${atsModeBlock}
+          <div class="pop-title" style="margin-bottom:6px">Sources</div>
+          ${lastRun ? `<div class="pop-hint discover-last-run" style="margin:0 0 8px">${escapeHtml(lastRun)}</div>` : ""}
+          <div class="pop-hint" style="margin:0 0 8px">Counts + Abort live on the diagram. Enable sources here.</div>
+          ${rows}
+          <div class="resolve-links-feedback" id="resolve-links-feedback" aria-live="polite" style="margin-top:8px">${
+            escapeHtml(formatCleanupFeedback(disc) || formatResolveLinksFeedback(disc) || "")
+          }</div>
+        </div>
+      </div>
+      ${isGuestRole() ? "" : buildDiscoveryPrunePanelHtml(pruneWasOpen)}
     </div>`;
+
+  runSlot.innerHTML = runActions;
 }
 
-function syncDiscoverUI() {
-  const btn = document.getElementById("discover-btn");
-  const wrap = document.getElementById("discover-wrap");
-  const disc = discoveryState;
-  const running = !!(disc && disc.running);
-  if (btn) {
-    const wasRunning = btn.classList.contains("running");
-    btn.disabled = false;
-    if (running) {
-      btn.classList.add("running");
-      if (!wasRunning) btn.innerHTML = DISCOVER_RADAR_SVG;
-      btn.dataset.tooltip = "Abort discovery (stop)";
-      btn.setAttribute("aria-label", "Abort discovery");
-    } else {
-      btn.classList.remove("running");
-      if (wasRunning || !btn.querySelector(".radar-idle")) btn.innerHTML = DISCOVER_RADAR_IDLE_SVG;
-      btn.setAttribute("aria-label", "Start discovery");
-      btn.dataset.tooltip = "Start discovery";
-    }
+function closeDiscoverySettingsPanel() {
+  const wrap = document.getElementById("dp-settings-wrap");
+  if (!wrap) return;
+  wrap.classList.remove("open");
+  document.getElementById("dp-settings-toggle")?.setAttribute("aria-expanded", "false");
+}
+
+function closeDiscoveryPrunePanel() {
+  const wrap = document.getElementById("dp-prune-wrap");
+  if (!wrap) return;
+  wrap.classList.remove("open");
+  document.getElementById("dp-prune-toggle")?.setAttribute("aria-expanded", "false");
+}
+
+function toggleDiscoverySettings(e) {
+  if (e) {
+    e.preventDefault();
+    e.stopPropagation();
   }
-  if (wrap) wrap.classList.toggle("discovering", running);
-  renderDiscoverPopover(disc);
+  const wrap = document.getElementById("dp-settings-wrap");
+  if (!wrap) return;
+  const open = !wrap.classList.contains("open");
+  if (open) closeDiscoveryPrunePanel();
+  wrap.classList.toggle("open", open);
+  const btn = document.getElementById("dp-settings-toggle");
+  if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+window.toggleDiscoverySettings = toggleDiscoverySettings;
+
+function toggleDiscoveryPrune(e) {
+  if (e) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  const wrap = document.getElementById("dp-prune-wrap");
+  if (!wrap) return;
+  const open = !wrap.classList.contains("open");
+  if (open) closeDiscoverySettingsPanel();
+  wrap.classList.toggle("open", open);
+  const btn = document.getElementById("dp-prune-toggle");
+  if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+window.toggleDiscoveryPrune = toggleDiscoveryPrune;
+
+document.addEventListener("click", (e) => {
+  const settings = document.getElementById("dp-settings-wrap");
+  if (settings?.classList.contains("open") && !settings.contains(e.target)) {
+    closeDiscoverySettingsPanel();
+  }
+  const prune = document.getElementById("dp-prune-wrap");
+  if (prune?.classList.contains("open") && !prune.contains(e.target)) {
+    closeDiscoveryPrunePanel();
+  }
+});
+
+function syncDiscoverUI() {
+  renderDiscoverPopover(discoveryState);
+  updateDiscoveryChip();
+}
+
+/** Compact status-bar meta for discovery phases (yellow bar). */
+function formatDiscoveryStatusMeta(disc) {
+  const p = (disc && disc.progress) || {};
+  const phase = (disc && disc.phase) || "";
+  const sources = (disc && disc.sources) || [];
+  const parts = [];
+
+  const num = (v) => (v == null || v === "" ? null : Number(v));
+  const joinOrFallback = (fallback) => (parts.length ? parts.join(" · ") : fallback);
+  const etaHint = (done, total) => {
+    const d = num(done);
+    const t = num(total);
+    if (d == null || t == null || t <= 0 || d <= 0 || d >= t) return null;
+    const left = t - d;
+    if (left <= 3) return `${left} left`;
+    return `~${left} left`;
+  };
+  const pushResolveBits = () => {
+    const total = num(p.resolve_total ?? disc.resolve_total);
+    const done = num(p.resolve_done ?? disc.resolve_done);
+    if (total != null && total > 0) parts.push(`${done || 0}/${total} resolved`);
+    else if (num(p.resolve_considered)) parts.push(`${p.resolve_considered} queued`);
+    if (num(p.resolve_upgraded)) parts.push(`${p.resolve_upgraded} upgraded`);
+    const failed = num(p.resolve_failed);
+    if (failed != null && failed > 0) parts.push(`${failed} failed`);
+    const eta = etaHint(done, total);
+    if (eta) parts.push(eta);
+  };
+
+  if (phase === "resolving") {
+    pushResolveBits();
+    return joinOrFallback("resolving apply links…");
+  }
+
+  if (phase === "write") {
+    const total = num(p.step_total);
+    const done = num(p.step_done);
+    if (total != null && total >= 0) {
+      parts.push(`${done || 0}/${total} written`);
+      const eta = etaHint(done, total);
+      if (eta) parts.push(eta);
+    } else if (p.detail) {
+      parts.push(String(p.detail));
+    }
+    if (num(p.added)) parts.push(`+${p.added} added`);
+    if (num(p.pruned)) parts.push(`${p.pruned} pruned`);
+    if (num(p.skipped)) parts.push(`${p.skipped} skipped`);
+    const reasons = p.by_reason && typeof p.by_reason === "object" ? p.by_reason : {};
+    const top = Object.entries(reasons).sort((a, b) => (b[1] || 0) - (a[1] || 0))[0];
+    if (top && top[1]) parts.push(`${top[1]} ${top[0]}`);
+    return joinOrFallback("writing jobs…");
+  }
+
+  if (phase === "tagging" || phase === "tag") {
+    const total = num(p.step_total);
+    const done = num(p.step_done);
+    if (total != null && total >= 0) {
+      parts.push(`${done || 0}/${total} tagged`);
+      const eta = etaHint(done, total);
+      if (eta) parts.push(eta);
+    } else if (p.detail) {
+      parts.push(String(p.detail));
+    }
+    if (num(p.added)) parts.push(`+${p.added} added`);
+    if (num(p.pruned)) parts.push(`${p.pruned} pruned`);
+    if (num(p.skipped)) parts.push(`${p.skipped} skipped`);
+    const reasons = p.by_reason && typeof p.by_reason === "object" ? p.by_reason : {};
+    const top = Object.entries(reasons).sort((a, b) => (b[1] || 0) - (a[1] || 0))[0];
+    if (top && top[1]) parts.push(`${top[1]} ${top[0]}`);
+    return joinOrFallback(phase === "tag" ? "tagging jobs…" : "tagging listings…");
+  }
+
+  if (phase === "backfill_jd") {
+    const total = num(p.step_total);
+    const done = num(p.step_done);
+    const filled = num(p.filled);
+    const failed = num(p.failed);
+    const remaining = num(p.remaining);
+    const filledN = filled != null ? filled : (done != null ? done : null);
+    if (total != null && total > 0 && filledN != null) {
+      parts.push(`${filledN}/${total} filled`);
+    } else if (filledN != null) {
+      parts.push(`${filledN} filled`);
+    } else if (done != null && total != null && total > 0) {
+      parts.push(`${done}/${total} done`);
+    }
+    if (failed != null && failed > 0) parts.push(`${failed} failed`);
+    if (remaining != null) parts.push(`${remaining} left`);
+    else {
+      const eta = etaHint(done, total);
+      if (eta) parts.push(eta);
+    }
+    // Parallel resolve overlaps this phase — surface those counts too.
+    const rt = num(p.resolve_total ?? disc.resolve_total);
+    if (rt != null && rt > 0) {
+      parts.push(`${num(p.resolve_done ?? disc.resolve_done) || 0}/${rt} resolved`);
+    }
+    return joinOrFallback("backfilling missing JDs…");
+  }
+
+  if (phase === "prune") {
+    const pruned = num(p.pruned);
+    if (pruned != null) parts.push(`${pruned} pruned`);
+    if (p.detail) parts.push(String(p.detail));
+    const reasons = p.by_reason && typeof p.by_reason === "object" ? p.by_reason : {};
+    const top = Object.entries(reasons).sort((a, b) => (b[1] || 0) - (a[1] || 0))[0];
+    if (top && top[1]) parts.push(`${top[1]} ${top[0]}`);
+    return joinOrFallback("pruning disqualified jobs…");
+  }
+
+  // Post-scrape completion: never fall through to "N/N sources" (looks finished
+  // while resolve/tag/prune are still pending).
+  if (
+    phase === "completing"
+    || phase === "resuming"
+    || (disc && disc.completion_subphase && disc.completion_subphase !== "completing")
+  ) {
+    if (disc && disc.cleanup_only && (phase === "completing" || !disc.completion_subphase || disc.completion_subphase === "completing")) {
+      return joinOrFallback("cleaning up…");
+    }
+    const sub = (disc && disc.completion_subphase && disc.completion_subphase !== "completing")
+      ? String(disc.completion_subphase).replace(/_/g, " ")
+      : null;
+    if (sub) parts.push(sub);
+    if (num(p.added)) parts.push(`+${p.added} added`);
+    if (num(p.pruned)) parts.push(`${p.pruned} pruned`);
+    if (num(p.filled) != null && (num(p.step_total) || num(p.filled))) {
+      const total = num(p.step_total);
+      const filled = num(p.filled);
+      if (total != null && total > 0) parts.push(`${filled || 0}/${total} filled`);
+      else if (filled != null) parts.push(`${filled} filled`);
+    }
+    pushResolveBits();
+    return joinOrFallback(sub ? `${sub}…` : "completing previous run…");
+  }
+
+  if (phase === "dedup") {
+    if (num(p.input_listings)) parts.push(`${p.input_listings} in`);
+    if (num(p.qualified) != null) parts.push(`${p.qualified} qualified`);
+    if (num(p.merged)) parts.push(`${p.merged} dupes merged`);
+    if (num(p.skipped)) parts.push(`${p.skipped} skipped`);
+    return joinOrFallback("deduplicating listings…");
+  }
+
+  if (phase === "dedup_jobs") {
+    if (num(p.merged)) parts.push(`${p.merged} dupes merged`);
+    if (p.detail) parts.push(String(p.detail));
+    return joinOrFallback("merging duplicate jobs…");
+  }
+
+  if (phase === "tracker") {
+    if (p.detail) parts.push(String(p.detail));
+    return joinOrFallback("checking tracked companies…");
+  }
+
+  // Scraping / resuming / starting / ATS / scout / builtin / write jobs…
+  const listings = num(p.listings);
+  if (listings == null) {
+    const fallback = sources.reduce((n, s) => n + (s.count || 0), 0);
+    if (fallback) parts.push(`${fallback} listings`);
+  } else if (listings > 0) {
+    parts.push(`${listings} listings`);
+  }
+  const srcTotal = num(p.sources_total);
+  const srcActive = num(p.sources_active);
+  const srcDone = num(p.sources_done);
+  const stepTotal = num(p.step_total);
+  const stepDone = num(p.step_done);
+  if (stepTotal != null && stepTotal > 0) {
+    parts.push(`${stepDone || 0}/${stepTotal} boards`);
+  }
+  if (srcTotal != null && srcTotal > 0) {
+    parts.push(`${srcDone || 0}/${srcTotal} sources`);
+    if (srcActive) parts.push(`${srcActive} active`);
+  } else {
+    const collecting = sources.filter(s => s.status === "collecting").length;
+    const enabled = sources.filter(s => s.enabled !== false).length;
+    if (enabled) parts.push(`${collecting}/${enabled} sources active`);
+  }
+  if (num(p.added)) parts.push(`+${p.added} added`);
+  if (p.detail) parts.push(String(p.detail));
+  return joinOrFallback(phase === "scraping" || phase === "ats" || phase === "scout"
+    ? "scraping sources…"
+    : "discovering…");
 }
 
 function updateStatusBar(runtime) {
@@ -6721,17 +9107,30 @@ function updateStatusBar(runtime) {
   bar.classList.remove("activity-ready", "activity-active");
   if (disc && disc.running) {
     bar.classList.add("visible", "discovery");
-    text.textContent = disc.phase_label
-      || (disc.resumed ? "Continuing previous run…" : "Discovering…");
-    if (meta) {
-      if (disc.phase === "resolving" && disc.resolve_total != null) {
-        meta.textContent = `${disc.resolve_done || 0}/${disc.resolve_total} apply links`;
-      } else {
-        const collecting = (disc.sources || []).filter(s => s.status === "collecting").length;
-        const total = (disc.sources || []).reduce((n, s) => n + (s.count || 0), 0);
-        meta.textContent = `${total} listings · ${collecting} source${collecting === 1 ? "" : "s"} active`;
+    let label = disc.phase_label
+      || (disc.resolve_only
+        ? "Resolving apply links…"
+        : (disc.cleanup_only
+          ? "Cleaning up…"
+          : (disc.resumed ? "Continuing previous run…" : "Discovering…")));
+    // Cleanup must never inherit the generic "Completing discovery…" scrape label.
+    if (disc.cleanup_only && (!disc.phase_label || /completing discovery/i.test(String(disc.phase_label)))) {
+      label = "Cleaning up…";
+    }
+    // Prefer short phase titles; counters live in status-meta.
+    if (disc.phase === "backfill_jd" && (!disc.phase_label || /backfill/i.test(String(disc.phase_label)))) {
+      label = disc.phase_label && /resolv/i.test(String(disc.phase_label))
+        ? "Backfilling JDs + resolving"
+        : "Backfilling JDs";
+    }
+    if (disc.resumed && disc.last_interruption && disc.last_interruption.detail) {
+      const kind = disc.last_interruption.kind || "";
+      if (kind === "write_timeout" || kind === "shutdown" || kind === "incomplete") {
+        label = `Resuming after interrupted ${disc.completion_subphase || disc.phase || "run"}…`;
       }
     }
+    text.textContent = label;
+    if (meta) meta.textContent = formatDiscoveryStatusMeta(disc);
     return;
   }
   if (jobs.length) {
@@ -6741,7 +9140,10 @@ function updateStatusBar(runtime) {
     const activity = jobActivityDot(j);
     if (activity) bar.classList.add(`activity-${activity}`);
     text.textContent = `${j.company || "Job"} — ${statusLabel(j.status)}`;
-    if (meta) meta.textContent = jobs.length > 1 ? `+${jobs.length - 1} more` : (j.title || "");
+    if (meta) {
+      if (j.activity_detail) meta.textContent = j.activity_detail;
+      else meta.textContent = jobs.length > 1 ? `+${jobs.length - 1} more` : (j.title || "");
+    }
     return;
   }
   bar.classList.remove("visible", "discovery");
@@ -6749,15 +9151,25 @@ function updateStatusBar(runtime) {
 
 async function pollStatus() {
   try {
-    const res = await fetch("/api/status");
+    const res = await fetch("/api/status", { cache: "no-store" });
+    if (redirectToLoginIfUnauthorized(res)) return;
+    if (!res.ok) return;
     const data = await res.json();
     const json = JSON.stringify(data);
-    if (json === lastRuntimeJSON) return;
+    const disc = data.discovery || null;
+    const runningNow = !!(disc && disc.running);
+    const runningChanged = lastDiscoveryRunning !== runningNow;
+    if (json === lastRuntimeJSON && !runningNow) return;
     lastRuntimeJSON = json;
-    discoveryState = data.discovery || null;
+    lastDiscoveryRunning = runningNow;
+    discoveryState = disc;
+    await syncDiscoverySourcesFromStatus(discoveryState);
     const regionsChanged = updateEnabledRegionsFromDiscovery(discoveryState);
     syncDiscoverUI();
+    updateDiscoveryChip();
     updateStatusBar(data);
+    if (runningChanged) syncPollTimers(true);
+    pushDiscoveryPipelineStatus();
     // Region toggles affect the Open list + mission stats — re-render on change.
     if (regionsChanged) render();
   } catch (e) { /* ignore */ }
@@ -6777,6 +9189,7 @@ async function loadActivity() {
 }
 
 let lastJobsJSON = null;
+let lastJobsRevision = null;
 
 let _pollSeq = 0;
 let lastJobsEtag = null;
@@ -6785,9 +9198,16 @@ const POLL_JOBS_MS_ACTIVE = 3000;
 const POLL_JOBS_MS_IDLE = 10000;
 const POLL_STATUS_MS_ACTIVE = 1500;
 const POLL_STATUS_MS_IDLE = 5000;
+/** Idle timeout must cover ~7MB stamp list over Tailscale cellular. */
+const POLL_JOBS_TIMEOUT_MS_IDLE = 90000;
+const POLL_JOBS_TIMEOUT_MS_ACTIVE = 120000;
+/** Cap backoff so phone recovers within seconds after the server is back. */
+const POLL_BACKOFF_MAX_MS = 8000;
+const POLL_RECOVERY_MS = 2000;
 
 let _jobsPollTimer = null;
 let _statusPollTimer = null;
+let _pollBackoffTimer = null;
 /** null = not yet scheduled; true/false = active vs idle cadence */
 let _pollTimersActive = null;
 
@@ -6801,7 +9221,9 @@ function hasActivePipelineJobs(list) {
 
 /** Slow /api/jobs + /api/status when nothing is in progress/stuck/ready. */
 function syncPollTimers(forceActive) {
-  const active = forceActive != null ? !!forceActive : hasActivePipelineJobs(jobs);
+  const active = forceActive != null
+    ? !!forceActive
+    : hasActivePipelineJobs(jobs) || !!(discoveryState && discoveryState.running);
   if (
     _pollTimersActive === active
     && _jobsPollTimer != null
@@ -6812,6 +9234,10 @@ function syncPollTimers(forceActive) {
   _pollTimersActive = active;
   if (_jobsPollTimer != null) clearInterval(_jobsPollTimer);
   if (_statusPollTimer != null) clearInterval(_statusPollTimer);
+  if (_pollBackoffTimer != null) {
+    clearTimeout(_pollBackoffTimer);
+    _pollBackoffTimer = null;
+  }
   _jobsPollTimer = setInterval(
     poll,
     active ? POLL_JOBS_MS_ACTIVE : POLL_JOBS_MS_IDLE,
@@ -6854,6 +9280,15 @@ function appliedAddressText(job) {
   return "";
 }
 
+/** Contact email stamped from the tailored resume PDF/tex (not profile secrets). */
+function appliedEmailText(job) {
+  return String(job && job.applied_email || "").trim();
+}
+
+function appliedNotesText(job) {
+  return String(job && job.applied_notes || "").trim();
+}
+
 function appliedJobs() {
   const items = jobs.filter(j => j.status === "applied");
   const dir = appliedSortDir === "asc" ? 1 : -1;
@@ -6864,6 +9299,7 @@ function appliedJobs() {
       case "title": return cmpStr(a, b, "title");
       case "location": return cmpStr(a, b, "location");
       case "address": return dir * appliedAddressText(a).localeCompare(appliedAddressText(b), undefined, { sensitivity: "base" });
+      case "email": return dir * appliedEmailText(a).localeCompare(appliedEmailText(b), undefined, { sensitivity: "base" });
       case "source": return cmpStr(a, b, "source");
       case "date":
       default: return dir * (appliedDateKey(a) - appliedDateKey(b));
@@ -6911,7 +9347,11 @@ function trackingSortHeader(key, label) {
 
 function trackingLinkCell(url, label) {
   if (!url) return '<span class="cell-muted">—</span>';
-  return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${escapeHtml(label)}</a>`;
+  return safeExternalAnchor(
+    url,
+    escapeHtml(label),
+    'onclick="event.stopPropagation()"',
+  );
 }
 
 function appliedDateInputValue(job) {
@@ -7015,13 +9455,94 @@ async function saveAppliedJob(jobId) {
   }
 }
 
+function closeAppliedNotesModal() {
+  document.getElementById("applied-notes-modal")?.remove();
+}
+
+function openAppliedNotes(jobId) {
+  const job = jobs.find(j => j.id === jobId);
+  if (!job) return;
+  closeAppliedNotesModal();
+  const company = escapeHtml(job.company || job.title || "Applied job");
+  const notes = appliedNotesText(job);
+  const backdrop = document.createElement("div");
+  backdrop.id = "applied-notes-modal";
+  backdrop.className = "jh-modal-backdrop";
+  backdrop.setAttribute("role", "dialog");
+  backdrop.setAttribute("aria-modal", "true");
+  backdrop.setAttribute("aria-labelledby", "applied-notes-title");
+  backdrop.innerHTML =
+    `<div class="jh-modal applied-notes-modal">`
+    + `<div class="jh-modal-title" id="applied-notes-title">Notes · ${company}</div>`
+    + `<label class="applied-notes-label" for="applied-notes-input">Per-job notes</label>`
+    + `<textarea id="applied-notes-input" class="applied-notes-input" rows="6"`
+    + ` placeholder="Follow-ups, recruiter names, interview times…">${escapeHtml(notes)}</textarea>`
+    + `<div class="jh-modal-actions">`
+    + `<button type="button" class="act" data-action="cancel">Cancel</button>`
+    + `<button type="button" class="act primary" data-action="save">Save</button>`
+    + `</div></div>`;
+  const finish = () => {
+    document.removeEventListener("keydown", onKey, true);
+    closeAppliedNotesModal();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      finish();
+    }
+  };
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) finish();
+  });
+  backdrop.querySelector('[data-action="cancel"]')?.addEventListener("click", finish);
+  backdrop.querySelector('[data-action="save"]')?.addEventListener("click", async () => {
+    const saveBtn = backdrop.querySelector('[data-action="save"]');
+    if (saveBtn) saveBtn.disabled = true;
+    const value = String(document.getElementById("applied-notes-input")?.value || "");
+    try {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(job.id)}/edit`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ applied_notes: value }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not save notes");
+      const updated = result.job;
+      if (updated && updated.id) {
+        const idx = jobs.findIndex(j => j.id === updated.id);
+        if (idx >= 0) jobs[idx] = { ...jobs[idx], ...updated };
+        lastJobsJSON = JSON.stringify(jobs);
+      }
+      finish();
+      invalidateJobsListCache();
+      render();
+    } catch (error) {
+      alert(error.message || "Could not save notes");
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  });
+  document.addEventListener("keydown", onKey, true);
+  document.body.appendChild(backdrop);
+  requestAnimationFrame(() => document.getElementById("applied-notes-input")?.focus());
+}
+
+function appliedNotesButtonHtml(job) {
+  const hasNotes = !!appliedNotesText(job);
+  const cls = hasNotes ? "notes-btn has-notes" : "notes-btn notes-empty";
+  const title = hasNotes ? "View / edit notes" : "Add notes";
+  const label = hasNotes ? "Notes" : "Notes";
+  return `<button type="button" class="${cls}" title="${escapeAttr(title)}"`
+    + ` aria-label="${escapeAttr(title)}"`
+    + ` onclick="${escapeAttr(`event.stopPropagation(); openAppliedNotes('${jsStringEscape(job.id)}')`)}">${label}</button>`;
+}
+
 function renderAppliedEditorHtml(job) {
   const jid = jsStringEscape(job.id);
   const field = (name, label, value, type = "text") => `
     <label>${label}<input type="${type}" name="${name}" value="${escapeHtml(value || "")}"></label>`;
   return `
     <tr class="applied-edit-row">
-      <td colspan="9">
+      <td colspan="11">
         <form id="applied-edit-form" class="applied-edit-form" onsubmit="event.preventDefault(); saveAppliedJob('${jid}')">
           ${field("company", "Company", job.company)}
           ${field("title", "Title", job.title)}
@@ -7030,7 +9551,7 @@ function renderAppliedEditorHtml(job) {
           ${field("applied_date", "Date applied", appliedDateInputValue(job), "date")}
           ${field("source", "Source", job.source)}
           ${field("apply_url", "Apply URL", job.apply_url || job.job_url, "url")}
-          <label class="edit-notes">Notes / status detail
+          <label class="edit-notes">Status detail
             <textarea name="status_detail" rows="2">${escapeHtml(job.status_detail || "")}</textarea>
           </label>
           <div class="applied-edit-actions">
@@ -7053,6 +9574,7 @@ function renderAppliedTableHtml() {
     ["title", "Title"],
     ["location", "Location"],
     ["address", "Address"],
+    ["email", "Email applied using"],
     ["source", "Source"],
   ].map(([value, label]) =>
     `<option value="${value}"${appliedSortKey === value ? " selected" : ""}>${label}</option>`
@@ -7067,6 +9589,7 @@ function renderAppliedTableHtml() {
       const href = applicationHref(job);
       const selected = job.id === selectedId ? " selected" : "";
       const address = appliedAddressText(job);
+      const email = appliedEmailText(job);
       const resumeName = resumeDisplayName(job) || "Resume";
       const resumeCell = job.resume_path
         ? `<a href="/resume/${encodeURIComponent(job.id)}" target="_blank" rel="noopener" title="${escapeHtml(resumeName)}" onclick="event.stopPropagation()">${escapeHtml(resumeName)}</a>`
@@ -7079,6 +9602,8 @@ function renderAppliedTableHtml() {
         <td class="cell-title">${escapeHtml(job.title || "—")}</td>
         <td class="cell-muted">${escapeHtml(job.location || "—")}</td>
         <td class="cell-address cell-muted" title="${escapeHtml(address)}">${escapeHtml(address || "—")}</td>
+        <td class="cell-email cell-muted" title="${escapeHtml(email)}">${escapeHtml(email || "—")}</td>
+        <td class="cell-notes">${appliedNotesButtonHtml(job)}</td>
         <td class="cell-muted">${escapeHtml(job.source || "—")}</td>
         <td class="cell-muted">${formatDateFull(job.applied_at || job.updated_at || job.created_at)}</td>
         <td>${trackingLinkCell(href, "Apply")}</td>
@@ -7095,6 +9620,8 @@ function renderAppliedTableHtml() {
             ${trackingSortHeader("title", "Title")}
             ${trackingSortHeader("location", "Location")}
             ${trackingSortHeader("address", "Address")}
+            ${trackingSortHeader("email", "Email applied using")}
+            <th>Notes</th>
             ${trackingSortHeader("source", "Source")}
             ${trackingSortHeader("date", "Date applied")}
             <th>Apply URL</th>
@@ -7199,21 +9726,31 @@ function checkReadyForReviewAnnouncements(jobList) {
 }
 
 async function poll() {
+  if (_pollInFlight) return;
+  _pollInFlight = true;
+  applySyncDotUI(_syncState === "error" ? "error" : "live");
   const seq = ++_pollSeq;
+  const active = hasActivePipelineJobs(jobs) || !!(discoveryState && discoveryState.running);
+  const timeoutMs = active ? POLL_JOBS_TIMEOUT_MS_ACTIVE : POLL_JOBS_TIMEOUT_MS_IDLE;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const headers = {};
     if (lastJobsEtag) headers["If-None-Match"] = lastJobsEtag;
-    let res = await fetch("/api/jobs", { headers });
+    let res = await fetch("/api/jobs", { headers, signal: controller.signal });
     if (seq !== _pollSeq) return;
+    if (redirectToLoginIfUnauthorized(res)) return;
     if (res.status === 304) {
       // A forced refresh (failed Start, empty-deleted) clears lastJobsJSON so
       // we must not keep optimistic/partial local jobs behind a 304.
       if (lastJobsJSON == null) {
         lastJobsEtag = null;
-        res = await fetch("/api/jobs");
+        res = await fetch("/api/jobs", { signal: controller.signal });
         if (seq !== _pollSeq) return;
+        if (redirectToLoginIfUnauthorized(res)) return;
       } else {
         lastPollAt = Date.now();
+        _pollFailCount = 0;
         setSyncState("live");
         syncPollTimers();
         return;
@@ -7225,15 +9762,29 @@ async function poll() {
     const data = await res.json();
     if (seq !== _pollSeq) return;
     lastPollAt = Date.now();
+    _pollFailCount = 0;
     const hold = !!data.fill_hold_active;
+    const rev = data.revision != null ? Number(data.revision) : null;
+    if (
+      rev != null
+      && rev === lastJobsRevision
+      && hold === fillHoldActive
+      && lastJobsJSON != null
+    ) {
+      setSyncState("live");
+      syncPollTimers();
+      return;
+    }
     const newJobsJSON = JSON.stringify(data.jobs || []);
     if (newJobsJSON === lastJobsJSON && hold === fillHoldActive) {
+      if (rev != null) lastJobsRevision = rev;
       setSyncState("live");
       syncPollTimers();
       return;
     }
     fillHoldActive = hold;
     lastJobsJSON = newJobsJSON;
+    if (rev != null) lastJobsRevision = rev;
     jobs = mergeJobsPreservingListTags(data.jobs || []);
     restampAllFromJdCache();
     checkReadyForReviewAnnouncements(jobs);
@@ -7241,15 +9792,191 @@ async function poll() {
     // Keep unsaved inline edits intact if another job changes during polling.
     if (editingAppliedId || editingApplyUrlId) {
       setSyncState("live");
+      if (typeof syncListSelection === "function") syncListSelection();
       return;
     }
     render();
   } catch (e) {
+    if (seq !== _pollSeq) return;
     console.error("poll failed", e);
-    setSyncState("error");
+    _pollFailCount = Math.min(_pollFailCount + 1, 6);
+    // One blip → amber stale; sustained failure → red unreachable banner.
+    if (_pollFailCount >= POLL_FAILS_BEFORE_BANNER) {
+      setSyncState("error");
+    } else {
+      applySyncDotUI("stale");
+    }
+    // While recovering, retry every 2s (not exponential up to a minute).
+    const backoffMs = (_syncState === "error" || _pollFailCount >= 1)
+      ? POLL_RECOVERY_MS
+      : Math.min(
+          POLL_BACKOFF_MAX_MS,
+          (active ? POLL_JOBS_MS_ACTIVE : POLL_JOBS_MS_IDLE) * (2 ** (_pollFailCount - 1)),
+        );
+    if (_pollBackoffTimer != null) clearTimeout(_pollBackoffTimer);
+    _pollBackoffTimer = setTimeout(() => {
+      _pollBackoffTimer = null;
+      poll();
+    }, backoffMs);
+  } finally {
+    clearTimeout(timeoutId);
+    if (seq === _pollSeq) {
+      _pollInFlight = false;
+      updateSyncAgeIndicator();
+    }
   }
 }
 
+
+// ------------------------------------------------------------ Main views (Cases | Discovery)
+
+let mainView = "cases"; // "cases" | "discovery"
+let _discoveryPipelineHandle = null;
+
+/**
+ * Switch OmniDex between job Cases and Discovery particle pipeline.
+ * Hash: #cases | #discovery
+ */
+function setMainView(view, opts) {
+  const next = view === "discovery" ? "discovery" : "cases";
+  mainView = next;
+  opts = opts || {};
+
+  const opsBody = document.getElementById("ops-body");
+  const discView = document.getElementById("view-discovery");
+  document.body.classList.toggle("view-discovery", next === "discovery");
+  if (opsBody) opsBody.classList.toggle("hidden-view", next !== "cases");
+  if (discView) {
+    discView.classList.toggle("active", next === "discovery");
+    if (next === "discovery") discView.removeAttribute("hidden");
+    else discView.setAttribute("hidden", "");
+  }
+
+  // Mission-stats Discovery chip active state (also refreshed in renderStats).
+  const discChip = document.getElementById("stat-discovery-chip");
+  if (discChip) {
+    discChip.classList.toggle("active", next === "discovery");
+    discChip.setAttribute("aria-pressed", next === "discovery" ? "true" : "false");
+  }
+  if (next === "cases") {
+    document.querySelectorAll("#mission-stats .mstat[data-queue]").forEach((el) => {
+      el.classList.toggle("active", el.getAttribute("data-queue") === queue);
+    });
+  } else {
+    document.querySelectorAll("#mission-stats .mstat[data-queue]").forEach((el) => {
+      el.classList.remove("active");
+    });
+  }
+
+  if (next === "discovery") {
+    ensureDiscoveryPipeline();
+  } else {
+    try { closeDiscoveryPrunePanel(); } catch (_) { /* ignore */ }
+    try { closeDiscoverySettingsPanel(); } catch (_) { /* ignore */ }
+    if (_discoveryPipelineHandle) {
+      // Pause animation while job list is visible (save CPU).
+      try { _discoveryPipelineHandle.pause(); } catch (_) { /* ignore */ }
+    }
+  }
+
+  if (!opts.skipHash) {
+    try {
+      const hash = next === "discovery" ? "#discovery" : "#cases";
+      if (location.hash !== hash) history.replaceState(null, "", hash);
+    } catch (_) { /* ignore */ }
+  }
+
+  // Close brand popover if opened via menu item.
+  try { setBrandPopoverOpen(false); } catch (_) { /* may not be defined yet */ }
+}
+
+function pushDiscoveryPipelineStatus() {
+  if (!_discoveryPipelineHandle || typeof _discoveryPipelineHandle.ingestFromStatus !== "function") {
+    return;
+  }
+  try {
+    let openCount = null;
+    try {
+      openCount = countBucket("open", false);
+    } catch (_) {
+      openCount = null;
+    }
+    const payload = {
+      discovery: discoveryState || {},
+      openCount,
+    };
+    // Force Live before ingest so demo mode never swallows live metrics.
+    if (
+      discoveryState &&
+      discoveryState.running &&
+      typeof _discoveryPipelineHandle.getMode === "function" &&
+      _discoveryPipelineHandle.getMode() === "demo" &&
+      typeof _discoveryPipelineHandle.setMode === "function"
+    ) {
+      try {
+        _discoveryPipelineHandle.setMode("live", payload);
+      } catch (_) { /* ignore */ }
+    }
+    _discoveryPipelineHandle.ingestFromStatus(payload);
+  } catch (_) { /* ignore */ }
+}
+
+function ensureDiscoveryPipeline() {
+  const root = document.getElementById("discovery-pipeline-root");
+  if (!root) return;
+  if (_discoveryPipelineHandle) {
+    try { _discoveryPipelineHandle.resume(); } catch (_) { /* ignore */ }
+    pushDiscoveryPipelineStatus();
+    syncDiscoverUI();
+    return;
+  }
+  if (!window.DiscoveryPipeline || typeof window.DiscoveryPipeline.mount !== "function") {
+    root.innerHTML =
+      '<div style="padding:16px;color:#7a828c;font-size:12px">Discovery pipeline script not loaded.</div>';
+    return;
+  }
+  const running = !!(discoveryState && discoveryState.running);
+  _discoveryPipelineHandle = window.DiscoveryPipeline.mount(root, {
+    autoStart: true,
+    // Live when discovery running; Demo when idle (sessionStorage can override).
+    discoveryRunning: running,
+    tickMs: 900,
+      caption:
+      "Architecture flow — Scout∥Feeds → PRE_ATS · ATS → merge · Backfill JD → Tag · DEMO counts",
+    liveCaption:
+      "Live architecture — colored job particles from /api/status deltas · active phase highlighted",
+    getOpenCount() {
+      try {
+        return countBucket("open", false);
+      } catch (_) {
+        return null;
+      }
+    },
+    onReady() {
+      syncDiscoverUI();
+    },
+  });
+  pushDiscoveryPipelineStatus();
+  syncDiscoverUI();
+}
+
+function initMainViewSwitcher() {
+  // Queue / Discovery chips are bound in bindOpsChrome (mission-stats click).
+  window.addEventListener("hashchange", () => {
+    const h = String(location.hash || "").toLowerCase();
+    if (h === "#discovery") setMainView("discovery", { skipHash: true });
+    else if (h === "#cases" || h === "" || h === "#") setMainView("cases", { skipHash: true });
+  });
+  const h = String(location.hash || "").toLowerCase();
+  if (h === "#discovery") setMainView("discovery", { skipHash: true });
+  else setMainView("cases", { skipHash: true });
+}
+
+// Expose for brand menu onclick / console / diagram hover Abort.
+window.setMainView = setMainView;
+window.abortDiscoverSource = abortDiscoverSource;
+window.abortDiscover = abortDiscover;
+window.runDiscover = runDiscover;
 
 // ------------------------------------------------------------ Utility pane
 
@@ -7419,14 +10146,21 @@ if (typeof datePostedSortKey !== "function") {
 }
 if (typeof jobPostedDisplay !== "function") {
   globalThis.jobPostedDisplay = (job) => {
+    const parse = (raw) => {
+      const s = String(raw == null ? "" : raw).trim();
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+      if (m) return new Date(+m[1], +m[2] - 1, +m[3]).getTime();
+      const t = Date.parse(s);
+      return Number.isNaN(t) ? NaN : t;
+    };
     const exact = job && job.date_posted;
     if (exact != null && exact !== "") {
-      const t = Date.parse(exact);
+      const t = parse(exact);
       if (!Number.isNaN(t)) return { time: t, iso: exact, approx: false };
     }
     const fb = job && job.date_posted_fallback;
     if (fb != null && fb !== "") {
-      const t = Date.parse(fb);
+      const t = parse(fb);
       if (!Number.isNaN(t)) return { time: t, iso: fb, approx: true };
     }
     return { time: null, iso: null, approx: false };
@@ -7436,31 +10170,90 @@ if (typeof postedAgeLabel !== "function") {
   globalThis.postedAgeLabel = (job) => {
     const { time, approx } = jobPostedDisplay(job);
     if (time == null) return "—";
-    const days = Math.max(0, Math.floor((Date.now() - time) / 86400000));
+    const posted = new Date(time);
+    const ref = new Date();
+    const start = Date.UTC(posted.getFullYear(), posted.getMonth(), posted.getDate());
+    const end = Date.UTC(ref.getFullYear(), ref.getMonth(), ref.getDate());
+    const days = Math.max(0, Math.round((end - start) / 86400000));
     return (approx ? "~" : "") + days + "d";
   };
 }
-try {
-  setTimelineCollapsed(timelineCollapsed);
-  render();
-  markDashboardPainted();
-  poll();
-  pollStatus();
-  loadCron();
-  loadPruneSettings();
-  renderDiscoverPopover(null);
-  syncTestModeToggleUI();
-  syncPollTimers();
-  setInterval(loadCron, 15000);
-  window.addEventListener("online", () => {
+async function applyDashboardSessionRole() {
+  try {
+    const res = await fetch("/api/session", {
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    });
+    if (redirectToLoginIfUnauthorized(res)) return;
+    const data = res.ok ? await res.json().catch(() => ({})) : {};
+    const role = data && data.role === "guest" ? "guest" : "owner";
+    dashboardRole = role;
+    document.body?.classList.toggle("role-guest", role === "guest");
+    document.body?.classList.toggle("role-owner", role === "owner");
+    if (document.body) document.body.dataset.role = role;
+    if (role === "guest") {
+      queue = "open";
+      // Role arrives after chrome bind — never leave a guest with an empty ⋯ sheet.
+      if (typeof setMobileActionsOpen === "function") setMobileActionsOpen(false);
+    }
+  } catch (_) {
+    dashboardRole = "owner";
+  }
+}
+
+/** Phone/Safari can keep a stale index.html (inline CSS). Compare meta stamp to /api/build. */
+async function ensureFreshDashboardBuild() {
+  try {
+    const meta = document.querySelector('meta[name="jh-build"]');
+    const stamped = (meta && meta.getAttribute("content") || "").trim();
+    if (!stamped) return;
+    const res = await fetch("/api/build", { cache: "no-store", credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json().catch(() => ({}));
+    const live = String((data && data.build_id) || "").trim();
+    if (!live || live === stamped) return;
+    const key = "jhBuildReload:" + live;
+    if (sessionStorage.getItem(key)) return;
+    sessionStorage.setItem(key, "1");
+    const u = new URL(window.location.href);
+    u.searchParams.set("jh_boot", String(Date.now()));
+    window.location.replace(u.toString());
+  } catch (_) { /* ignore */ }
+}
+
+(async () => {
+  try {
+    await ensureFreshDashboardBuild();
+    await applyDashboardSessionRole();
+    setTimelineCollapsed(timelineCollapsed);
+    render();
+    markDashboardPainted();
     poll();
     pollStatus();
-  });
-} catch (bootErr) {
-  console.error("dashboard boot failed", bootErr);
-  showBootError(`Dashboard failed to start (${bootErr}). Hard-refresh or restart the server.`);
-  setSyncState("error");
-}
+    if (!isGuestRole()) {
+      loadCron();
+      loadPruneSettings();
+      setInterval(loadCron, 15000);
+    }
+    renderDiscoverPopover(null);
+    syncTestModeToggleUI();
+    syncPollTimers();
+    window.addEventListener("online", () => {
+      poll();
+      pollStatus();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") return;
+      poll();
+      pollStatus();
+    });
+  } catch (bootErr) {
+    console.error("dashboard boot failed", bootErr);
+    showBootError(`Dashboard failed to start (${bootErr}). Hard-refresh or restart the server.`);
+    setSyncState("error");
+  }
+})();
 
 
 // ---------------------------------------------------------- UI lifecycle
@@ -7478,9 +10271,14 @@ let _dashboardRestartInFlight = false;
 let _dashboardQuitInFlight = false;
 // launch_dashboard.sh hard-reloads via Cmd+Shift+R; beforeunload must not kill the stack.
 let _dashboardHardReloadInFlight = false;
+// macOS Cmd+Q on CfT --app=; force shutdown so sendBeacon survives hard kill.
+let _dashboardCmdQInFlight = false;
 window.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.shiftKey && String(e.key || "").toLowerCase() === "r") {
     _dashboardHardReloadInFlight = true;
+  }
+  if (e.metaKey && !e.shiftKey && !e.ctrlKey && !e.altKey && String(e.key || "").toLowerCase() === "q") {
+    _dashboardCmdQInFlight = true;
   }
 }, true);
 
@@ -7535,6 +10333,7 @@ function isDesktopDashboardApp() {
 }
 
 function shouldRunUiLifecycle() {
+  if (isGuestRole()) return false;
   if (isEmbeddedDashboardView()) return false;
   return isDesktopDashboardApp();
 }
@@ -7575,7 +10374,10 @@ function beaconUiShutdown() {
   // Refresh owns cleanup via /api/restart; Quit already POSTed /api/shutdown.
   // Hard reload (Desktop focus path) must not tear down the server mid-refresh.
   if (_dashboardRestartInFlight || _dashboardQuitInFlight || _dashboardHardReloadInFlight) return;
-  const body = JSON.stringify({ client_id: dashboardClientId() });
+  const payload = { client_id: dashboardClientId() };
+  // Cmd+Q / header Quit: force=true. Red-X last-tab close keeps force=false (multi-tab safe).
+  if (_dashboardQuitInFlight || _dashboardCmdQInFlight) payload.force = true;
+  const body = JSON.stringify(payload);
   try {
     if (navigator.sendBeacon) {
       navigator.sendBeacon(
@@ -7609,6 +10411,21 @@ async function restartDashboard() {
       body: JSON.stringify({ client_id: dashboardClientId() }),
       keepalive: true,
     });
+    if (redirectToLoginIfUnauthorized(res)) return;
+    if (res.status === 409) {
+      let payload = {};
+      try { payload = await res.json(); } catch (e) { /* ignore */ }
+      if (payload.deferred) {
+        showToast(
+          payload.error || "Discovery is running — refresh deferred until it finishes.",
+          { title: "Refresh deferred" },
+        );
+        _dashboardRestartInFlight = false;
+        if (btn) btn.disabled = false;
+        if (quitBtn) quitBtn.disabled = false;
+        return;
+      }
+    }
     let data = null;
     try { data = await res.json(); } catch (_) { /* dying mid-response */ }
     // Lifecycle-off (start_dashboard.sh): server stays up — soft reload only.
@@ -7626,6 +10443,7 @@ async function restartDashboard() {
     await new Promise((r) => setTimeout(r, 500));
     try {
       const res = await fetch("/api/status", { cache: "no-store" });
+      if (redirectToLoginIfUnauthorized(res)) return;
       if (res.ok) {
         window.location.reload();
         return;
@@ -7668,18 +10486,6 @@ window.addEventListener("beforeunload", beaconUiShutdown);
 // unload as extra belt for Cmd+Q / hard quit when pagehide alone is flaky.
 window.addEventListener("unload", beaconUiShutdown);
 
-// Click/tap toggles the discovery popover (hover still works on desktop).
-document.getElementById("discover-wrap")?.addEventListener("click", (e) => {
-  const wrap = document.getElementById("discover-wrap");
-  if (!wrap) return;
-  // Checkboxes / abort / cron controls in popover handle themselves; don't pin-toggle.
-  if (e.target.closest("input, button, label.cron-toggle, label.cron-time-row, .discover-src-opt, .discover-cron-block")) return;
-  wrap.classList.toggle("open");
-});
-document.addEventListener("click", (e) => {
-  const wrap = document.getElementById("discover-wrap");
-  if (wrap && !wrap.contains(e.target)) wrap.classList.remove("open");
-});
 // Logo hover menu: click/tap pins Refresh / Quit (hover/focus-within still works).
 function setBrandPopoverOpen(open) {
   const wrap = document.getElementById("brand-wrap");
@@ -7697,10 +10503,13 @@ document.addEventListener("click", (e) => {
   const wrap = document.getElementById("brand-wrap");
   if (wrap && !wrap.contains(e.target)) setBrandPopoverOpen(false);
 });
+
+initMainViewSwitcher();
+
 // Checkbox focus keeps :focus-within popovers open after mouseleave — blur on leave
 // unless the wrap is explicitly pinned (.open).
 // list-filters is click / delayed-hover only (no :focus-within open).
-["test-mode-wrap", "discover-wrap", "add-job-wrap", "prune-wrap", "brand-wrap"].forEach((id) => {
+["test-mode-wrap", "add-job-wrap", "brand-wrap"].forEach((id) => {
   const wrap = document.getElementById(id);
   if (!wrap) return;
   wrap.addEventListener("mouseleave", () => {
@@ -7709,6 +10518,15 @@ document.addEventListener("click", (e) => {
     if (ae && wrap.contains(ae) && typeof ae.blur === "function") ae.blur();
   });
 });
+for (const id of DOSSIER_ACTION_POPOVER_IDS) {
+  const wrap = document.getElementById(id);
+  if (!wrap) continue;
+  wrap.addEventListener("mouseleave", () => {
+    if (wrap.classList.contains("open")) return;
+    const ae = document.activeElement;
+    if (ae && wrap.contains(ae) && typeof ae.blur === "function") ae.blur();
+  });
+}
 // Live activity: poll only while a run is in progress.
 setInterval(() => {
   if (!selectedId) return;

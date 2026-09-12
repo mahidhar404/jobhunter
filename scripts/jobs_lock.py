@@ -1,28 +1,24 @@
 #!/usr/bin/env python3
-"""Shared jobs.json file locking, used by every process that reads or
-writes it - the dashboard server, get_job.py, update_job.py, and
-write_discovered_jobs.py.
+"""Shared jobs store locking — JSON flock and/or SQLite transactions.
+
+When ``jobs_db.use_jobs_db()`` is true (JOBS_STORE=sqlite, or auto +
+populated ``data/jobs.db``), read/write helpers go through SQLite WAL
+transactions instead of rewriting monolithic jobs.json.
+
+Legacy JSON path (fcntl.flock on jobs.json.lock) remains the fallback and
+is always available for export/backup.
 
 Why this exists: update_job.py and write_discovered_jobs.py each do a
-plain read-json / mutate / write-json round trip as a separate OS
-process, with zero coordination between them. Two of those overlapping
-(a job's agent turn calling update_job.py while a discovery run's
-write_discovered_jobs.py is also writing) is a real read-modify-write
-race - whichever finishes last wins and silently discards the other's
-change. The dashboard used to sidestep this by only ever allowing one
-job (or discovery) to run at a time, but that also blocked the very
-per-job concurrency the pipeline is designed for. A real file lock
-(fcntl.flock, OS-level, released automatically even if a process
-crashes) lets every writer safely queue on the same file instead of
-needing to serialize the whole pipeline to avoid this.
-
-Uses a sibling `.lock` file rather than locking jobs.json itself, so
-locking never interferes with a plain, un-locked `read_text()` of the
-data file elsewhere (e.g. a quick manual look) - anything that mutates
-the file should go through here.
+read / mutate / write round trip as a separate OS process. Two of those
+overlapping is a real race on a single JSON file. SQLite gives
+row-level-friendly short transactions; the flock path still serializes
+JSON writers safely.
 """
+from __future__ import annotations
+
 import fcntl
 import json
+import os
 import shutil
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -35,6 +31,9 @@ _AUTO_BACKUP_KEEP = 5
 # unless the caller opts into an intentional purge (empty-deleted).
 _COLLAPSE_MIN_ON_DISK = 10
 _COLLAPSE_RATIO = 0.5
+
+# Optional JSON export after DB writes (set JOBS_JSON_EXPORT=1).
+_EXPORT_ENV = "JOBS_JSON_EXPORT"
 
 
 class JobsWriteRefused(RuntimeError):
@@ -120,17 +119,86 @@ def _read_jobs_unlocked() -> dict:
     return data
 
 
+def _write_jobs_atomic(data: dict) -> None:
+    """Write via temp file + os.replace so readers never see a truncated
+    jobs.json (a plain write_text truncates in place; a crash mid-write
+    would leave an unparseable file behind)."""
+    tmp = JOBS_FILE.with_suffix(".json.tmp")
+    try:
+        tmp.write_text(
+            json.dumps(data, separators=(",", ":")), encoding="utf-8"
+        )
+        os.replace(tmp, JOBS_FILE)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _jobs_db():
+    """Lazy import so tests can stub either module independently."""
+    import jobs_db
+
+    return jobs_db
+
+
+def use_jobs_db() -> bool:
+    return _jobs_db().use_jobs_db()
+
+
+def maybe_export_jobs_json() -> None:
+    """Best-effort export DB → jobs.json when JOBS_JSON_EXPORT is truthy."""
+    flag = (os.environ.get(_EXPORT_ENV) or "").strip().lower()
+    if flag not in ("1", "true", "yes", "on"):
+        return
+    try:
+        _jobs_db().export_to_jobs_json(JOBS_FILE)
+    except OSError:
+        pass
+
+
 @contextmanager
 def locked_jobs_for_write(*, allow_purge: bool = False):
-    """Exclusive lock for a read-modify-write. Blocks until any other
-    reader or writer is done. Yields the parsed {"jobs": [...]} dict -
-    mutate it in place; it's written back automatically on a clean exit
-    (not written back if the block raises, so a half-done mutation never
-    gets persisted).
+    """Exclusive lock for a read-modify-write.
 
-    Collapse guard: refuses to persist an empty or dramatically smaller
-    job list versus the count read at lock acquire, unless allow_purge.
+    Yields the parsed {\"jobs\": [...], \"revision\": N} dict — mutate it in
+    place; it's written back automatically on a clean exit (not written
+    back if the block raises).
+
+    SQLite mode: BEGIN IMMEDIATE + diff upsert/delete (no full JSON rewrite).
+    JSON mode: fcntl.flock + atomic jobs.json replace.
     """
+    if use_jobs_db():
+        jdb = _jobs_db()
+        # Ensure schema exists when JOBS_STORE=sqlite with empty file.
+        if not jdb.db_file_exists():
+            jdb.init_db()
+        # Read + mutate outside BEGIN IMMEDIATE; apply_rmw_diff holds the write
+        # lock only for the short upsert/delete window (avoids blocking GET /
+        # delete pollers for the whole caller yield, including subprocess gaps).
+        with jdb.write_serial():
+            data = jdb.load_all_as_dict()
+            on_disk_n = len(data.get("jobs") or [])
+            before = jdb.fingerprint_jobs(data["jobs"])
+            yield data
+            refuse_jobs_collapse(
+                on_disk_n, jobs_list_count(data), allow_purge=allow_purge
+            )
+            after_jobs = (
+                data.get("jobs") if isinstance(data.get("jobs"), list) else []
+            )
+            after_fp = jdb.fingerprint_jobs(after_jobs)
+            if after_fp == before:
+                return
+            result = jdb.apply_rmw_diff(
+                before, after_jobs, allow_purge=allow_purge
+            )
+            data["revision"] = result["revision"]
+        maybe_export_jobs_json()
+        return
+
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
         fcntl.flock(lockfile, fcntl.LOCK_EX)
@@ -147,18 +215,23 @@ def locked_jobs_for_write(*, allow_purge: bool = False):
             )
             backup_jobs_file()
             data["revision"] = int(data.get("revision") or 0) + 1
-            JOBS_FILE.write_text(
-                json.dumps(data, separators=(",", ":")), encoding="utf-8"
-            )
+            _write_jobs_atomic(data)
         finally:
             fcntl.flock(lockfile, fcntl.LOCK_UN)
 
 
 @contextmanager
 def locked_jobs_for_read():
-    """Shared lock for a read-only pass - multiple readers can hold this
-    at once, but it still blocks until any in-progress writer is done, so
-    a reader can never observe a half-written file."""
+    """Shared lock for a read-only pass.
+
+    SQLite mode: snapshot via load_all_as_dict (WAL readers don't block
+    writers for long). JSON mode: shared flock so readers never observe
+    a half-written file.
+    """
+    if use_jobs_db():
+        yield _jobs_db().load_all_as_dict()
+        return
+
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
         fcntl.flock(lockfile, fcntl.LOCK_SH)

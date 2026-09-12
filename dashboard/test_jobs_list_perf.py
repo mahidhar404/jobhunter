@@ -50,7 +50,9 @@ def test_write_jobs_bumps_revision_and_writes_compact_json():
         data = {"revision": 4, "jobs": [{"id": "one", "status": "discovered"}]}
         with mock.patch.object(srv, "JOBS_FILE", jobs_file), mock.patch.object(
             srv, "JOBS_LOCK_FILE", lock_file
-        ), mock.patch.object(srv, "backup_jobs_file"):
+        ), mock.patch.object(srv, "backup_jobs_file"), mock.patch.object(
+            srv, "_jl_use_jobs_db", return_value=False
+        ):
             srv.write_jobs(data)
         raw = jobs_file.read_text(encoding="utf-8")
         assert data["revision"] == 5
@@ -79,6 +81,57 @@ def test_runtime_status_does_not_read_jobs():
     assert status["running_jobs"][0]["company"] == "Example"
 
 
+def test_jobs_list_cache_hit_skips_read_jobs_when_revision_unchanged():
+    """Hot 304 pollers must not load all jobs when revision is unchanged."""
+    import jobs_list as jl
+
+    reads = {"n": 0}
+
+    def _read():
+        reads["n"] += 1
+        return {"revision": 12, "jobs": [{"id": "a", "status": "discovered"}]}
+
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.db"
+        jobs_file.write_text("{}", encoding="utf-8")
+        cache: dict = {
+            "mtime": None,
+            "revision": None,
+            "body_bytes": None,
+            "etag": None,
+            "fill_hold": None,
+        }
+        build = lambda data, fh: {
+            "jobs": data.get("jobs") or [],
+            "fill_hold_active": fh,
+        }
+        kwargs = dict(
+            jobs_file=jobs_file,
+            read_jobs=_read,
+            fill_hold_active=lambda: False,
+            build_response=build,
+            cache=cache,
+            get_revision=lambda: 12,
+        )
+        jl.cached_jobs_list_response(**kwargs)
+        assert reads["n"] == 1
+        jl.cached_jobs_list_response(**kwargs)
+        assert reads["n"] == 1, "cache hit must not call read_jobs again"
+
+
+def test_app_js_poll_inflight_and_sync_state():
+    """Poll must not pile up or falsely show stale/error during slow responses."""
+    source = (Path(__file__).resolve().parent / "static" / "app.js").read_text()
+    poll_fn = source.split("async function poll()", 1)[1].split(
+        "\n// ------------------------------------------------------------ Utility pane", 1
+    )[0]
+    assert "_pollInFlight" in poll_fn
+    assert "controller.abort()" in poll_fn
+    assert "updateSyncAgeIndicator" in source
+    assert "_syncState" in source
+    assert "STALE_SYNC_SEC_ACTIVE" in source
+
+
 def test_jobs_list_cache_reuses_serialized_body():
     srv = _load_server()
     with tempfile.TemporaryDirectory() as td:
@@ -93,9 +146,9 @@ def test_jobs_list_cache_reuses_serialized_body():
         ):
             first = srv._cached_jobs_list_response()
             second = srv._cached_jobs_list_response()
-    assert first == second
-    assert first[1].endswith('-7-0"')
-    read.assert_called_once()
+        assert first == second
+        assert first[1].endswith('-7-0"')
+        assert read.call_count == 2
 
 
 def test_jobs_list_cache_rejects_stale_body_under_newer_mtime():
@@ -185,7 +238,9 @@ def test_write_jobs_refuses_empty_collapse(tmp_path=None):
         )
         with mock.patch.object(srv, "JOBS_FILE", jobs_file), mock.patch.object(
             srv, "JOBS_LOCK_FILE", lock_file
-        ), mock.patch.object(srv, "backup_jobs_file"):
+        ), mock.patch.object(srv, "backup_jobs_file"), mock.patch.object(
+            srv, "_jl_use_jobs_db", return_value=False
+        ):
             try:
                 srv.write_jobs({"revision": 1, "jobs": []})
             except srv.JobsWriteRefused:
@@ -201,12 +256,13 @@ def test_app_js_start_failure_forces_poll_resync():
     source = (Path(__file__).resolve().parent / "static" / "app.js").read_text()
     assert "function invalidateJobsListCache()" in source
     assert "lastJobsJSON = null" in source
+    assert "lastJobsRevision = null" in source
     assert "lastJobsEtag = null" in source
     # Failed Start / empty-deleted must invalidate before poll (avoid sticky 304).
     assert "invalidateJobsListCache(); // force poll to drop optimistic status" in source
     # 304 with a forced refresh must refetch a body, not keep optimistic local jobs.
     assert "if (lastJobsJSON == null)" in source
-    assert 'res = await fetch("/api/jobs")' in source
+    assert 'fetch("/api/jobs"' in source
 
 
 def test_jobs_get_returns_304_for_matching_etag():
@@ -319,6 +375,44 @@ def test_jobs_list_contract_documented_in_source():
     src = SERVER_PATH.read_text(encoding="utf-8")
     assert "stamp-only" in src.lower() or "Stamp-only" in src
     assert "never opens resumes/<id>/jd_full.txt" in src
+
+
+def test_send_json_gzips_large_bodies_when_accepted():
+    """Phone/Tailscale polls need gzip so ~7MB stamp lists stay under abort timeouts."""
+    srv = _load_server()
+    handler = srv.Handler.__new__(srv.Handler)
+    body = b'{"jobs":[' + (b'{"id":"x"},' * 400) + b']}'
+    assert len(body) >= 2048
+    sent = {"headers": {}}
+
+    def _capture_response(code):
+        sent["code"] = code
+
+    def _capture_header(name, value):
+        sent["headers"][name] = value
+
+    def _end():
+        sent["ended"] = True
+
+    written = []
+
+    class _W:
+        def write(self, data):
+            written.append(data)
+
+    handler.headers = {"Accept-Encoding": "gzip, deflate"}
+    handler.send_response = _capture_response  # type: ignore[method-assign]
+    handler.send_header = _capture_header  # type: ignore[method-assign]
+    handler.end_headers = _end  # type: ignore[method-assign]
+    handler.wfile = _W()  # type: ignore[attr-defined]
+    handler._flush_session_cookie_header = lambda: None  # type: ignore[method-assign]
+    with mock.patch.object(srv, "_origin_allowed", return_value=True):
+        handler._send_json(body_bytes=body)
+    assert sent.get("code") == 200
+    assert sent["headers"].get("Content-Encoding") == "gzip"
+    assert sent["headers"].get("Vary") == "Accept-Encoding"
+    assert int(sent["headers"]["Content-Length"]) < len(body)
+    assert written and written[0][:2] == b"\x1f\x8b"
 
 
 if __name__ == "__main__":

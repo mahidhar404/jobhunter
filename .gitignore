@@ -17,6 +17,11 @@ blocked_urls.json
 blocked_urls.json.lock
 listings/
 logs/
+# Dashboard password files (Tailscale auth) — never commit
+logs/dashboard_password
+logs/dashboard_guest_password
+.dashboard_password
+.dashboard_guest_password
 application_tracker.xlsx
 application_tracker.xlsx.lock
 scripts/fastfill/alias_state.json.lock
@@ -30,6 +35,7 @@ scripts/fastfill/learning_store/metrics_timeline.jsonl
 partyrock_chrome_profile/
 dashboard_chrome_profile/
 dashboard_ui_profile/
+dashboard/.ui_browser/
 job_hunter_fill_profiles/
 linkedin_resolve_profile/
 resumes/
@@ -122,3 +128,14 @@ india_boards_chrome_profile/
 listings.db
 listings.db-wal
 listings.db-shm
+
+# Jobs SQLite store (regenerable via scripts/jobs_db.py import)
+data/jobs.db
+data/jobs.db-wal
+data/jobs.db-shm
+data/jobs.db-journal
+jobs.sqlite
+jobs.sqlite-*
+
+# Per-run lock for web_keys.json (never commit)
+web_keys.json.lock

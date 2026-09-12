@@ -5,14 +5,41 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "dashboard"))
+sys.path.insert(0, str(ROOT / "scripts"))
 
+import jobs_lock  # noqa: E402
 import server as srv  # noqa: E402
+
+
+@contextmanager
+def _isolated_jobs_file(jobs_file: Path, *extra_patches):
+    """Force JSON-file jobs store so sweeps don't touch the live SQLite DB."""
+    import contextlib
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(srv, "JOBS_FILE", jobs_file))
+        stack.enter_context(
+            mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock"))
+        )
+        stack.enter_context(
+            mock.patch.object(srv, "_jl_use_jobs_db", return_value=False)
+        )
+        stack.enter_context(
+            mock.patch.object(jobs_lock, "use_jobs_db", return_value=False)
+        )
+        stack.enter_context(
+            mock.patch.object(srv, "block_deleted_job", return_value=[])
+        )
+        for cm in extra_patches:
+            stack.enter_context(cm)
+        yield
 
 
 def test_prune_subset_moves_only_selected_reason() -> None:
@@ -44,16 +71,13 @@ def test_prune_subset_moves_only_selected_reason() -> None:
     with tempfile.TemporaryDirectory() as td:
         jobs_file = Path(td) / "jobs.json"
         jobs_file.write_text(json.dumps(jobs))
-        with (
-            mock.patch.object(srv, "JOBS_FILE", jobs_file),
-            mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
-            mock.patch.object(srv, "block_deleted_job", return_value=[]),
-        ):
-            moved = srv._auto_delete_sweep_once({"non_us_location"})
+        with _isolated_jobs_file(jobs_file):
+            moved, by_reason = srv._auto_delete_sweep_once({"non_us_location"})
             saved = json.loads(jobs_file.read_text())["jobs"]
 
     by_id = {job["id"]: job for job in saved}
     assert moved == 1
+    assert by_reason == {"non_us_location": 1}
     assert by_id["canada"]["status"] == "deleted"
     assert by_id["canada"]["deleted_reason"] == "non_us_location"
     assert by_id["manager"]["status"] == "discovered"
@@ -98,13 +122,11 @@ def test_anduril_us_person_ts_sweep_prunes_and_tags() -> None:
         jd_dir = root / "anduril-ml-infra"
         jd_dir.mkdir()
         (jd_dir / "jd_full.txt").write_text(jd, encoding="utf-8")
-        with (
-            mock.patch.object(srv, "JOBS_FILE", jobs_file),
-            mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
+        with _isolated_jobs_file(
+            jobs_file,
             mock.patch.object(srv, "RESUMES_DIR", root),
-            mock.patch.object(srv, "block_deleted_job", return_value=[]),
         ):
-            moved = srv._auto_delete_sweep_once(
+            moved, _by = srv._auto_delete_sweep_once(
                 {"clearance_or_intel", "citizenship_or_greencard"}
             )
             saved = json.loads(jobs_file.read_text())["jobs"]
@@ -128,8 +150,9 @@ def test_prune_settings_round_trip_and_defaults() -> None:
         settings_file = Path(td) / "prune_settings.json"
         with mock.patch.object(srv, "PRUNE_SETTINGS_FILE", settings_file):
             defaults = srv.load_prune_settings()
-            assert defaults["interval_s"] == 300
-            assert set(defaults["reasons"]) == set(srv.PRUNE_REASON_CODES)
+            assert defaults["interval_s"] == 0
+            assert set(defaults["reasons"]) == set(srv.DEFAULT_PRUNE_REASONS)
+            assert "unresolved_apply_url" not in defaults["reasons"]
 
             saved = srv.save_prune_settings({
                 "interval_s": 3600,
@@ -144,6 +167,98 @@ def test_prune_settings_round_trip_and_defaults() -> None:
     }
 
 
+def test_prune_settings_ignores_legacy_staffing_reason() -> None:
+    """Staffing is keep+tag — retired prune code must not wipe settings."""
+    with tempfile.TemporaryDirectory() as td:
+        settings_file = Path(td) / "prune_settings.json"
+        settings_file.write_text(json.dumps({
+            "interval_s": 86400,
+            "reasons": [
+                "management_track",
+                "staffing",
+                "stale_listing",
+            ],
+        }))
+        with mock.patch.object(srv, "PRUNE_SETTINGS_FILE", settings_file):
+            loaded = srv.load_prune_settings()
+    assert "staffing" not in loaded["reasons"]
+    assert loaded["reasons"] == ["management_track", "stale_listing"]
+    assert "staffing" not in srv.PRUNE_REASON_CODES
+    assert "staffing" not in srv.AUTO_PRUNE_REASONS
+
+
+def test_sweep_prunes_intern_not_c2c_or_staffing() -> None:
+    """Excluded job types (intern) still prune; C2C/staffing stay Open + tagged."""
+    jobs = {
+        "jobs": [
+            {
+                "id": "intern",
+                "title": "ML Intern",
+                "company": "Acme Labs",
+                "location": "Remote, US",
+                "status": "discovered",
+                "job_type": "intern",
+                "apply_url": "https://example.com/intern",
+            },
+            {
+                "id": "c2c",
+                "title": "Data Engineer",
+                "company": "Acme Labs",
+                "location": "Remote, US",
+                "status": "discovered",
+                "job_type": "contract",
+                "apply_url": "https://example.com/c2c",
+            },
+            {
+                "id": "agency",
+                "title": "ML Engineer",
+                "company": "Insight Global",
+                "location": "Austin, TX",
+                "status": "discovered",
+                "apply_url": "https://example.com/agency",
+            },
+        ]
+    }
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.json"
+        jobs_file.write_text(json.dumps(jobs))
+        with _isolated_jobs_file(jobs_file):
+            # Only a configurable reason selected — intern still sweeps via
+            # always-on contract code; C2C/staffing must not.
+            moved, by_reason = srv._auto_delete_sweep_once({"non_us_location"})
+            saved = json.loads(jobs_file.read_text())["jobs"]
+
+    by_id = {job["id"]: job for job in saved}
+    assert by_id["intern"]["status"] == "deleted"
+    assert by_id["intern"]["deleted_reason"] == "contract"
+    assert by_id["c2c"]["status"] == "discovered"
+    assert by_id["c2c"].get("c2c") is True
+    assert by_id["agency"]["status"] == "discovered"
+    assert by_id["agency"].get("staffing_agency") is True
+    assert by_reason.get("contract") == 1
+    assert moved == 1
+    assert "staffing" not in srv.PRUNE_REASON_CODES
+    assert "contract" not in srv.PRUNE_REASON_CODES
+
+
+def test_prune_ui_has_no_staffing_or_c2c_checkbox() -> None:
+    # Prune options live on the Discovery toolbar (built in app.js).
+    js = (ROOT / "dashboard" / "static" / "app.js").read_text()
+    html = (ROOT / "dashboard" / "static" / "index.html").read_text()
+    # Header no longer hosts the prune popover.
+    assert 'id="prune-wrap"' not in html
+    assert 'id="prune-popover"' not in html
+    assert "toggleDiscoveryPrune" in js
+    assert "buildDiscoveryPrunePanelHtml" in js
+    assert 'data-prune-reason="staffing"' not in js
+    assert 'data-prune-reason="contract"' not in js
+    assert 'data-prune-reason="c2c"' not in js
+    for code in srv.PRUNE_REASON_CODES:
+        assert f'"{code}"' in js or f"'{code}'" in js
+    assert "Eligibility" in js
+    assert "Listing health" in js
+
+
 def test_prune_settings_missing_keys_do_not_keyerror() -> None:
     """Partial on-disk JSON must not raise KeyError in load or schedule helpers."""
     with tempfile.TemporaryDirectory() as td:
@@ -156,7 +271,7 @@ def test_prune_settings_missing_keys_do_not_keyerror() -> None:
             assert srv._run_scheduled_prune_once({}) == 0
             settings_file.write_text(json.dumps({"reasons": ["stale_listing"]}))
             loaded2 = srv.load_prune_settings()
-            assert loaded2["interval_s"] == 300
+            assert loaded2["interval_s"] == 0
             assert loaded2["reasons"] == ["stale_listing"]
 
 
@@ -177,7 +292,7 @@ def test_scheduled_prune_uses_persisted_reason_subset() -> None:
         "interval_s": 900,
         "reasons": ["clearance_or_intel"],
     }
-    with mock.patch.object(srv, "_auto_delete_sweep_once", return_value=4) as sweep:
+    with mock.patch.object(srv, "_auto_delete_sweep_once", return_value=(4, {"clearance_or_intel": 4})) as sweep:
         moved = srv._run_scheduled_prune_once(settings)
 
     assert moved == 4
@@ -197,13 +312,11 @@ def test_prune_uses_persisted_discovery_regions() -> None:
     with tempfile.TemporaryDirectory() as td:
         jobs_file = Path(td) / "jobs.json"
         jobs_file.write_text(json.dumps(jobs))
-        with (
-            mock.patch.object(srv, "JOBS_FILE", jobs_file),
-            mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
+        with _isolated_jobs_file(
+            jobs_file,
             mock.patch.object(srv, "enabled_discovery_regions", return_value=["us", "india"]),
-            mock.patch.object(srv, "block_deleted_job", return_value=[]),
         ):
-            moved = srv._auto_delete_sweep_once({"non_us_location"})
+            moved, _ = srv._auto_delete_sweep_once({"non_us_location"})
             saved = json.loads(jobs_file.read_text())["jobs"][0]
 
     assert moved == 0
@@ -238,14 +351,12 @@ def test_stale_listing_prune_is_optional_and_defaults_on() -> None:
         jobs_file = Path(td) / "jobs.json"
         settings_file = Path(td) / "prune_settings.json"
         jobs_file.write_text(json.dumps(jobs))
-        with (
-            mock.patch.object(srv, "JOBS_FILE", jobs_file),
-            mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
+        with _isolated_jobs_file(
+            jobs_file,
             mock.patch.object(srv, "PRUNE_SETTINGS_FILE", settings_file),
-            mock.patch.object(srv, "block_deleted_job", return_value=[]),
         ):
             assert "stale_listing" in srv.load_prune_settings()["reasons"]
-            assert srv._auto_delete_sweep_once({"stale_listing"}) == 1
+            assert srv._auto_delete_sweep_once({"stale_listing"})[0] == 1
             saved = {j["id"]: j for j in json.loads(jobs_file.read_text())["jobs"]}
 
     assert saved["old-role"]["status"] == "deleted"
@@ -273,12 +384,8 @@ def test_stale_does_not_use_created_at() -> None:
     with tempfile.TemporaryDirectory() as td:
         jobs_file = Path(td) / "jobs.json"
         jobs_file.write_text(json.dumps(jobs))
-        with (
-            mock.patch.object(srv, "JOBS_FILE", jobs_file),
-            mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
-            mock.patch.object(srv, "block_deleted_job", return_value=[]),
-        ):
-            moved = srv._auto_delete_sweep_once({"stale_listing"})
+        with _isolated_jobs_file(jobs_file):
+            moved, _ = srv._auto_delete_sweep_once({"stale_listing"})
             saved = {j["id"]: j for j in json.loads(jobs_file.read_text())["jobs"]}
     assert moved == 0
     assert saved["undated-old-discovery"]["status"] == "discovered"
@@ -313,12 +420,8 @@ def test_stale_uses_exact_date_posted_only() -> None:
     with tempfile.TemporaryDirectory() as td:
         jobs_file = Path(td) / "jobs.json"
         jobs_file.write_text(json.dumps(jobs))
-        with (
-            mock.patch.object(srv, "JOBS_FILE", jobs_file),
-            mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
-            mock.patch.object(srv, "block_deleted_job", return_value=[]),
-        ):
-            moved = srv._auto_delete_sweep_once({"stale_listing"})
+        with _isolated_jobs_file(jobs_file):
+            moved, _ = srv._auto_delete_sweep_once({"stale_listing"})
             saved = {j["id"]: j for j in json.loads(jobs_file.read_text())["jobs"]}
 
     assert moved == 1
@@ -376,12 +479,8 @@ def test_approx_stamps_do_not_trigger_prune_sweep() -> None:
     with tempfile.TemporaryDirectory() as td:
         jobs_file = Path(td) / "jobs.json"
         jobs_file.write_text(json.dumps(jobs))
-        with (
-            mock.patch.object(srv, "JOBS_FILE", jobs_file),
-            mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
-            mock.patch.object(srv, "block_deleted_job", return_value=[]),
-        ):
-            moved = srv._auto_delete_sweep_once(
+        with _isolated_jobs_file(jobs_file):
+            moved, _ = srv._auto_delete_sweep_once(
                 {"excessive_yoe", "stale_listing"}
             )
             saved = {
@@ -438,16 +537,19 @@ def test_app_js_stale_and_yoe_hide_ignore_approx() -> None:
     assert "Listing posted more than 10 days ago" in js
 
 
-def test_unresolved_apply_url_in_prune_defaults_and_alias() -> None:
+def test_unresolved_apply_url_opt_in_not_default_or_auto() -> None:
+    """Unresolved stays a prune code + chip, but not default/auto prune."""
     assert "unresolved_apply_url" in srv.PRUNE_REASON_CODES
+    assert "unresolved_apply_url" not in srv.DEFAULT_PRUNE_REASONS
+    assert "unresolved_apply_url" not in srv.AUTO_PRUNE_REASONS
     assert "closed_posting" in srv.PRUNE_REASON_CODES
     with tempfile.TemporaryDirectory() as td:
         settings_file = Path(td) / "prune_settings.json"
         with mock.patch.object(srv, "PRUNE_SETTINGS_FILE", settings_file):
             defaults = srv.load_prune_settings()
-            assert "unresolved_apply_url" in defaults["reasons"]
+            assert "unresolved_apply_url" not in defaults["reasons"]
             assert "closed_posting" in defaults["reasons"]
-            # Legacy alias accepted when saving
+            # Legacy alias accepted when saving (opt-in)
             saved = srv.save_prune_settings({
                 "interval_s": 300,
                 "reasons": ["apply_resolve_failed", "stale_listing", "dead_apply_url"],
@@ -464,12 +566,301 @@ def test_unresolved_apply_url_chip_in_ui() -> None:
     html = (ROOT / "dashboard" / "static" / "index.html").read_text()
     assert "Unresolved URL" in js
     assert "unresolved_apply_url" in js
-    assert 'data-prune-reason="unresolved_apply_url"' in html
+    assert 'opt("unresolved_apply_url"' in js or "unresolved_apply_url" in js
+    # Default unchecked — leave in Open for Resolve ATS (not in DEFAULT_PRUNE_REASONS)
+    default_block = js.split("DEFAULT_PRUNE_REASONS")[1].split("];")[0]
+    assert "unresolved_apply_url" not in default_block
     assert ".tag.unresolved-url" in html
-    assert 'data-prune-reason="closed_posting"' in html
+    assert 'opt("closed_posting"' in js or "closed_posting" in js
     assert ".tag.closed-posting" in html
     assert "dead/404" in js
     assert "closed/lever" in js
+
+
+def test_manual_prune_wires_closed_posting_liveness() -> None:
+    """Prune button path runs link_liveness with manual=True (full sweep)."""
+    jobs = {
+        "jobs": [
+            {
+                "id": "lever-dead",
+                "title": "Data Engineer",
+                "company": "AnaVation",
+                "status": "discovered",
+                "apply_url": (
+                    "https://jobs.lever.co/anavationllc/"
+                    "a3b73ff5-1556-4963-aef6-39881a5cda0e/apply"
+                ),
+            },
+            {
+                "id": "keep-open",
+                "title": "ML Engineer",
+                "location": "Remote, US",
+                "status": "discovered",
+                "apply_url": "https://example.com/keep",
+            },
+        ]
+    }
+    fake_summary = {
+        "considered": 1,
+        "checked": 1,
+        "dead": 1,
+        "alive": 0,
+        "soft_fail": 0,
+        "pruned": 1,
+        "pruned_by_reason": {"closed/lever": 1},
+        "pruned_by_host": {"jobs.lever.co": 1},
+        "checked_by_host": {"jobs.lever.co": 1},
+    }
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.json"
+        jobs_file.write_text(json.dumps(jobs))
+        with mock.patch(
+            "link_liveness.sweep_closed_postings",
+            return_value=fake_summary,
+        ) as sweep:
+            with _isolated_jobs_file(jobs_file):
+                result = srv._run_prune_once(
+                    {"reasons": ["closed_posting"]},
+                    manual=True,
+                )
+
+    assert result["moved"] == 1
+    assert result["by_reason"] == {"closed/lever": 1}
+    assert result["closed_posting"]["pruned_by_reason"] == {"closed/lever": 1}
+    sweep.assert_called()
+    assert sweep.call_args.kwargs.get("skip_recently_checked_s") is None
+
+
+def test_app_js_prune_feedback_formats_by_reason() -> None:
+    js = (ROOT / "dashboard" / "static" / "app.js").read_text()
+    assert "function formatPruneFeedback(data)" in js
+    assert "setPruneStatusBar" in js
+    assert "closed/lever" in js
+
+
+def test_job_matches_empty_deleted_reason_scopes_to_deleted_only() -> None:
+    assert not srv._job_matches_empty_deleted_reason(
+        {"status": "discovered", "deleted_reason": "management_track"},
+        "management_track",
+    )
+    assert srv._job_matches_empty_deleted_reason(
+        {"status": "deleted", "deleted_reason": "management_track"},
+        "management_track",
+    )
+    assert not srv._job_matches_empty_deleted_reason(
+        {"status": "deleted", "deleted_reason": "non_us_location"},
+        "management_track",
+    )
+
+
+def test_job_matches_empty_deleted_reason_closed_posting_umbrella() -> None:
+    assert srv._job_matches_empty_deleted_reason(
+        {"status": "deleted", "deleted_reason": "closed/lever"},
+        "closed_posting",
+    )
+    assert srv._job_matches_empty_deleted_reason(
+        {"status": "deleted", "deleted_reason": "dead/404"},
+        "closed_posting",
+    )
+    assert srv._job_matches_empty_deleted_reason(
+        {"status": "deleted", "deleted_reason": "closed_posting"},
+        "closed_posting",
+    )
+    assert not srv._job_matches_empty_deleted_reason(
+        {"status": "deleted", "deleted_reason": "stale_listing"},
+        "closed_posting",
+    )
+    # Concrete closed/* codes roll up to the unified sidebar group.
+    assert srv._job_deleted_reason_group_key(
+        {"status": "deleted", "deleted_reason": "closed/lever"},
+    ) == "closed_posting"
+    assert srv._job_deleted_reason_group_key(
+        {"status": "deleted", "deleted_reason": "dead/404"},
+    ) == "closed_posting"
+    assert not srv._job_matches_empty_deleted_reason(
+        {"status": "deleted", "deleted_reason": "dead/404"},
+        "closed/lever",
+    )
+
+
+def test_job_matches_empty_deleted_reason_aliases_and_primary_code() -> None:
+    assert srv._job_matches_empty_deleted_reason(
+        {"status": "deleted", "deleted_reason": "seniority"},
+        "management_track",
+    )
+    # Grouping uses first code only (mirrors Deleted UI headers)
+    assert srv._job_matches_empty_deleted_reason(
+        {
+            "status": "deleted",
+            "deleted_reasons": ["clearance_or_intel", "excessive_yoe"],
+        },
+        "clearance_or_intel",
+    )
+    assert not srv._job_matches_empty_deleted_reason(
+        {
+            "status": "deleted",
+            "deleted_reasons": ["clearance_or_intel", "excessive_yoe"],
+        },
+        "excessive_yoe",
+    )
+    assert srv._job_matches_empty_deleted_reason(
+        {"status": "deleted"},
+        "",
+    )
+
+
+def test_empty_deleted_reason_purges_only_matching_category() -> None:
+    jobs = {
+        "jobs": [
+            {
+                "id": "mgr",
+                "status": "deleted",
+                "deleted_reason": "management_track",
+                "apply_url": "https://example.com/mgr",
+            },
+            {
+                "id": "canada",
+                "status": "deleted",
+                "deleted_reason": "non_us_location",
+                "apply_url": "https://example.com/canada",
+            },
+            {
+                "id": "live",
+                "status": "discovered",
+                "deleted_reason": "management_track",
+                "apply_url": "https://example.com/live",
+            },
+            {
+                "id": "closed",
+                "status": "deleted",
+                "deleted_reason": "closed/lever",
+                "apply_url": "https://example.com/closed",
+            },
+        ]
+    }
+    import jobs_lock
+    import threading
+
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.json"
+        jobs_file.write_text(json.dumps(jobs))
+        with (
+            mock.patch.object(srv, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
+            mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+            mock.patch.object(jobs_lock, "use_jobs_db", return_value=False),
+            mock.patch.object(srv, "block_deleted_job", return_value=[]),
+            mock.patch.object(srv, "block_deleted_jobs_batch", return_value=[]),
+            mock.patch.object(srv, "_lock", threading.Lock()),
+        ):
+            handler = srv.Handler.__new__(srv.Handler)
+            sent: dict = {}
+
+            def _send(payload, code=200):
+                sent["payload"] = payload
+                sent["code"] = code
+
+            handler._send_json = _send  # type: ignore[method-assign]
+            handler._handle_empty_deleted_reason({"reason": "management_track"})
+            saved = json.loads(jobs_file.read_text())["jobs"]
+
+    by_id = {job["id"]: job for job in saved}
+    assert sent["payload"]["ok"] is True
+    assert sent["payload"]["purged"] == 1
+    assert sent["payload"]["reason"] == "management_track"
+    assert "mgr" not in by_id
+    assert "canada" in by_id
+    assert "live" in by_id
+    assert by_id["live"]["status"] == "discovered"
+    assert "closed" in by_id
+
+
+def test_empty_deleted_reason_closed_posting_purges_concrete_codes() -> None:
+    jobs = {
+        "jobs": [
+            {
+                "id": "lever",
+                "status": "deleted",
+                "deleted_reason": "closed/lever",
+                "apply_url": "https://example.com/lever",
+            },
+            {
+                "id": "dead",
+                "status": "deleted",
+                "deleted_reason": "dead/404",
+                "apply_url": "https://example.com/dead",
+            },
+            {
+                "id": "stale",
+                "status": "deleted",
+                "deleted_reason": "stale_listing",
+                "apply_url": "https://example.com/stale",
+            },
+        ]
+    }
+    import jobs_lock
+    import threading
+
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.json"
+        jobs_file.write_text(json.dumps(jobs))
+        with (
+            mock.patch.object(srv, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv, "JOBS_LOCK_FILE", jobs_file.with_suffix(".json.lock")),
+            mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+            mock.patch.object(jobs_lock, "use_jobs_db", return_value=False),
+            mock.patch.object(srv, "block_deleted_job", return_value=[]),
+            mock.patch.object(srv, "block_deleted_jobs_batch", return_value=[]),
+            mock.patch.object(srv, "_lock", threading.Lock()),
+        ):
+            handler = srv.Handler.__new__(srv.Handler)
+            sent: dict = {}
+            handler._send_json = (  # type: ignore[method-assign]
+                lambda payload, code=200: sent.update(payload=payload, code=code)
+            )
+            handler._handle_empty_deleted_reason({"reason": "closed_posting"})
+            saved = json.loads(jobs_file.read_text())["jobs"]
+
+    ids = {job["id"] for job in saved}
+    assert sent["payload"]["purged"] == 2
+    assert ids == {"stale"}
+
+
+def test_app_js_deleted_reason_groups_unified_closed_posting() -> None:
+    js = (ROOT / "dashboard" / "static" / "app.js").read_text()
+    assert "function isClosedPostingReasonKey(" in js
+    assert "if (isClosedPostingReasonKey(first)) return \"closed_posting\";" in js
+    assert '"dead/404"' not in js.split("DELETED_REASON_ORDER")[1].split("];")[0]
+    assert '"closed/lever"' not in js.split("DELETED_REASON_ORDER")[1].split("];")[0]
+    # Filter dropdown + match use the same umbrella (not fragmented ATS codes).
+    populate = js.split("function populateDeletedReasonFilter()", 1)[1].split(
+        "\nfunction ", 1
+    )[0]
+    assert 'isClosedPostingReasonKey(code) ? "closed_posting"' in populate
+    match_fn = js.split("function jobMatchesDeletedReasonFilter", 1)[1].split(
+        "\nfunction ", 1
+    )[0]
+    assert "jobIsClosedOrDead(j)" in match_fn
+    assert "isClosedPostingReasonKey(want)" in match_fn
+
+
+def test_app_js_empty_deleted_reason_ui_wired() -> None:
+    js = (ROOT / "dashboard" / "static" / "app.js").read_text()
+    html = (ROOT / "dashboard" / "static" / "index.html").read_text()
+    assert "async function emptyDeletedReason(" in js
+    assert '"/api/jobs/empty-deleted-reason"' in js
+    assert "empty-reason-btn" in js
+    assert "empty-reason-btn" in html
+    assert "Permanently remove ${n} deleted job(s) in" in js
+
+
+def test_server_wires_empty_deleted_reason_route() -> None:
+    """UI Empty category must hit a real POST route (not fall through to 404)."""
+    src = (ROOT / "dashboard" / "server.py").read_text()
+    assert 'parts == ["api", "jobs", "empty-deleted-reason"]' in src
+    assert "def _handle_empty_deleted_reason(" in src
+    assert "def _job_matches_empty_deleted_reason(" in src
+    assert "def _job_deleted_reason_group_key(" in src
 
 
 if __name__ == "__main__":

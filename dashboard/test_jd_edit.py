@@ -218,6 +218,16 @@ def test_jd_edit_ui_blue_copy_and_edit_icons():
     assert ">Edit job description</button>" not in app
 
 
+def test_jd_save_uses_toast_not_alert():
+    app = APP_JS.read_text(encoding="utf-8")
+    save_fn = app.split("async function saveJdEdit(", 1)[1].split("\nasync function ", 1)[0]
+    assert "showToast" in save_fn
+    assert "jdSaveErrorMessage" in save_fn
+    assert "alert(" not in save_fn
+    assert 'POST' in save_fn or "method: \"POST\"" in save_fn
+    assert "/jd" in save_fn
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

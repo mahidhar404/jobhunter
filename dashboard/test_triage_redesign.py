@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Triage redesign: Cancel parks in-queue, Skip→Deleted, duplicate merge (no Skipped pen)."""
+"""Triage redesign: Cancel resets In Progress/Stuck to Open, Skip→Deleted, duplicate merge."""
 from __future__ import annotations
 
 import importlib.util
@@ -76,6 +76,9 @@ class TestDedupMergeDeletesLoser(unittest.TestCase):
     def test_merge_active_jobs_deletes_not_skipped(self):
         from dedup_jobs import _merge_active_jobs
 
+        # Conservative merge: shared substantial JD fingerprint + same company
+        # (ATS vs LinkedIn). Title-only pairs soft-link; they do not delete.
+        shared_jd = ("Build ML systems for fixture data. " * 40).strip()
         jobs = [
             {
                 "id": "w",
@@ -84,7 +87,7 @@ class TestDedupMergeDeletesLoser(unittest.TestCase):
                 "status": "discovered",
                 "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
                 "job_url": "https://boards.greenhouse.io/acme/jobs/1",
-                "job_description": "x" * 400,
+                "job_description": shared_jd,
                 "created_at": "2026-01-01T00:00:00+00:00",
             },
             {
@@ -94,7 +97,7 @@ class TestDedupMergeDeletesLoser(unittest.TestCase):
                 "status": "discovered",
                 "apply_url": "https://www.linkedin.com/jobs/view/1",
                 "job_url": "https://www.linkedin.com/jobs/view/1",
-                "job_description": "x" * 400,
+                "job_description": shared_jd,
                 "created_at": "2026-01-02T00:00:00+00:00",
             },
         ]
@@ -108,7 +111,7 @@ class TestDedupMergeDeletesLoser(unittest.TestCase):
 
 
 class TestSanDiskClassFreshnessMerge(unittest.TestCase):
-    """Older winner + newer SmartRecruiters re-post must keep Open-visible freshness."""
+    """Fresher equal-ATS re-post wins identity; older URLs/dates fold onto it."""
 
     def test_merge_promotes_fresher_date_and_ats_url(self):
         from dedup_jobs import (
@@ -151,18 +154,18 @@ class TestSanDiskClassFreshnessMerge(unittest.TestCase):
             "created_at": "2026-08-04T10:00:00+00:00",
         }
         winner, loser = pick_winner(older, newer)
-        # Older/longer-history record still wins identity; freshness is folded on.
-        self.assertEqual(winner["id"], "sandisk-bi-old")
-        self.assertEqual(loser["id"], "sandisk-bi-new")
+        # Fresher posted date wins canonical id; older URLs fold onto it.
+        self.assertEqual(winner["id"], "sandisk-bi-new")
+        self.assertEqual(loser["id"], "sandisk-bi-old")
         fold_urls_into_winner(winner, loser)
         mark_loser_merged(loser, winner, why="identical job description fingerprint")
 
         self.assertEqual(loser["status"], "deleted")
         self.assertEqual(loser["deleted_reason"], "duplicate")
-        self.assertEqual(loser["duplicate_of"], "sandisk-bi-old")
-        self.assertEqual(loser["merged_from"], "sandisk-bi-old")
+        self.assertEqual(loser["duplicate_of"], "sandisk-bi-new")
+        self.assertEqual(loser["merged_from"], "sandisk-bi-new")
 
-        # Winner visible freshness ≥ loser's posted date (stale filter uses date_posted).
+        # Winner keeps its fresher posted date (stale filter uses date_posted).
         self.assertEqual(winner["date_posted"], "2026-08-04")
         self.assertGreaterEqual(
             posted_signal(winner).ts,  # type: ignore[union-attr]
@@ -231,10 +234,23 @@ class TestSanDiskClassFreshnessMerge(unittest.TestCase):
         by_id = {j["id"]: j for j in jobs}
         n = _merge_active_jobs(jobs, by_id, dry_run=False)
         self.assertGreaterEqual(n, 1)
-        self.assertEqual(by_id["l"]["status"], "deleted")
-        self.assertEqual(by_id["l"]["duplicate_of"], "w")
-        self.assertEqual(by_id["w"]["date_posted"], "2026-08-04")
-        self.assertIn("744000141410579", by_id["w"].get("apply_url") or "")
+        # Fresher posting (l) wins; older (w) soft-deleted with URLs folded on.
+        self.assertEqual(by_id["w"]["status"], "deleted")
+        self.assertEqual(by_id["w"]["duplicate_of"], "l")
+        self.assertEqual(by_id["l"]["status"], "discovered")
+        self.assertEqual(by_id["l"]["date_posted"], "2026-08-04")
+        self.assertIn("744000141410579", by_id["l"].get("apply_url") or "")
+        self.assertIn(
+            "744000124195146",
+            " ".join(
+                str(x)
+                for x in [
+                    by_id["l"].get("apply_url"),
+                    by_id["l"].get("job_url"),
+                    *(by_id["l"].get("alternate_urls") or []),
+                ]
+            ),
+        )
 
     def test_ats_still_beats_linkedin_even_if_linkedin_fresher(self):
         from dedup_jobs import fold_urls_into_winner, pick_winner
@@ -284,7 +300,7 @@ def _run_cancel(srv, job: dict):
 
     handler = srv.Handler.__new__(srv.Handler)
     with mock.patch.object(srv, "locked_jobs_for_write", _fake_locked), mock.patch.object(
-        srv, "_kill_process_tree"
+        srv, "_graceful_stop_fill_session"
     ), mock.patch.object(srv, "abort_gateway_session"), mock.patch.object(
         srv, "clear_fill_activity"
     ), mock.patch.object(
@@ -295,6 +311,25 @@ def _run_cancel(srv, job: dict):
     return jobs["jobs"][0], payload, queue_bucket
 
 
+def _run_skip(srv, jobs: dict, job_id: str, payload: dict | None = None):
+    """POST-skip against an in-memory jobs dict (dummy fixture only)."""
+
+    @contextmanager
+    def _fake_locked(*, allow_purge=False):
+        yield jobs
+
+    handler = srv.Handler.__new__(srv.Handler)
+    with mock.patch.object(srv, "locked_jobs_for_write", _fake_locked), mock.patch.object(
+        srv, "_graceful_stop_fill_session"
+    ), mock.patch.object(srv, "abort_gateway_session"), mock.patch.object(
+        srv, "block_deleted_job", return_value=[]
+    ), mock.patch.object(
+        srv, "close_job_partyrock_tab", return_value={}
+    ), mock.patch.object(handler, "_send_json") as send:
+        handler._handle_skip(job_id, payload or {})
+    return send.call_args[0][0] if send.call_args else {}
+
+
 DUMMY_RESUME = str(ROOT / "scripts/fastfill/fixtures/dummy_resume_de.pdf")
 
 
@@ -302,7 +337,7 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
     def setUp(self):
         self.srv = _load_server()
 
-    def test_park_filling_with_resume_stays_progress(self):
+    def test_park_filling_with_resume_returns_open(self):
         job = {
             "id": "c1",
             "status": "filling",
@@ -313,15 +348,14 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
             "timeline": [],
         }
         self.srv._park_job_after_cancel(job, origin_status="filling")
-        self.assertEqual(job["status"], "resume_ready")
-        self.assertNotEqual(job["status"], "discovered")
+        self.assertEqual(job["status"], "discovered")
         self.assertEqual(job["resume_path"], "/tmp/dummy_resume.pdf")
         self.assertIsNone(job["question"])
         self.assertIsNone(job["pending_command"])
         self.assertNotIn("ready_announced", job)
-        self.assertNotIn("Open", job["status_detail"])
+        self.assertIn("Open", job["status_detail"])
 
-    def test_handle_cancel_filling_stays_progress_not_open(self):
+    def test_handle_cancel_filling_returns_open(self):
         job, payload, queue_bucket = _run_cancel(
             self.srv,
             {
@@ -335,14 +369,13 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
             },
         )
         self.assertTrue(payload.get("ok"))
-        self.assertNotEqual(job["status"], "discovered")
-        self.assertEqual(job["status"], "resume_ready")
-        self.assertEqual(queue_bucket(job["status"]), "progress")
+        self.assertEqual(job["status"], "discovered")
+        self.assertEqual(queue_bucket(job["status"]), "open")
         self.assertTrue(job.get("resume_path"))
-        self.assertEqual(payload.get("status"), "resume_ready")
+        self.assertEqual(payload.get("status"), "discovered")
         self.assertTrue(payload.get("resume_kept"))
 
-    def test_handle_cancel_tailoring_without_resume_stays_progress(self):
+    def test_handle_cancel_tailoring_without_resume_returns_open(self):
         job, payload, queue_bucket = _run_cancel(
             self.srv,
             {
@@ -355,11 +388,11 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
             },
         )
         self.assertTrue(payload.get("ok"))
-        self.assertNotEqual(job["status"], "discovered")
-        self.assertEqual(queue_bucket(job["status"]), "progress")
+        self.assertEqual(job["status"], "discovered")
+        self.assertEqual(queue_bucket(job["status"]), "open")
         self.assertNotIn(job["status"], self.srv.IN_PROGRESS_STATUSES)
 
-    def test_handle_cancel_resume_ready_stays_progress(self):
+    def test_handle_cancel_resume_ready_returns_open(self):
         job, payload, queue_bucket = _run_cancel(
             self.srv,
             {
@@ -373,10 +406,10 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
             },
         )
         self.assertTrue(payload.get("ok"))
-        self.assertEqual(job["status"], "resume_ready")
-        self.assertEqual(queue_bucket(job["status"]), "progress")
+        self.assertEqual(job["status"], "discovered")
+        self.assertEqual(queue_bucket(job["status"]), "open")
 
-    def test_handle_cancel_stuck_stays_stuck(self):
+    def test_handle_cancel_stuck_returns_open(self):
         job, payload, queue_bucket = _run_cancel(
             self.srv,
             {
@@ -391,13 +424,12 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
             },
         )
         self.assertTrue(payload.get("ok"))
-        self.assertEqual(job["status"], "stuck")
-        self.assertEqual(queue_bucket(job["status"]), "stuck")
-        self.assertNotEqual(job["status"], "discovered")
+        self.assertEqual(job["status"], "discovered")
+        self.assertEqual(queue_bucket(job["status"]), "open")
         self.assertTrue(job.get("resume_path"))
         self.assertIsNone(job.get("question"))
         self.assertIn("cancel", (job.get("status_detail") or "").lower())
-        self.assertEqual(payload.get("status"), "stuck")
+        self.assertEqual(payload.get("status"), "discovered")
 
     def test_handle_cancel_ready_stays_ready(self):
         job, payload, queue_bucket = _run_cancel(
@@ -418,7 +450,7 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
         self.assertNotEqual(job["status"], "discovered")
         self.assertEqual(payload.get("status"), "ready_for_review")
 
-    def test_handle_cancel_captcha_stays_stuck_bucket(self):
+    def test_handle_cancel_captcha_returns_open(self):
         job, payload, queue_bucket = _run_cancel(
             self.srv,
             {
@@ -432,9 +464,8 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
             },
         )
         self.assertTrue(payload.get("ok"))
-        self.assertEqual(job["status"], "blocked_captcha")
-        self.assertEqual(queue_bucket(job["status"]), "stuck")
-        self.assertNotEqual(job["status"], "discovered")
+        self.assertEqual(job["status"], "discovered")
+        self.assertEqual(queue_bucket(job["status"]), "open")
 
     def test_handle_skip_soft_deletes(self):
         srv = self.srv
@@ -450,22 +481,10 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
                 }
             ]
         }
-
-        @contextmanager
-        def _fake_locked(*, allow_purge=False):
-            yield jobs
-
-        handler = srv.Handler.__new__(srv.Handler)
-        with mock.patch.object(srv, "locked_jobs_for_write", _fake_locked), mock.patch.object(
-            srv, "block_deleted_job", return_value=[]
-        ), mock.patch.object(
-            handler, "_send_json"
-        ) as send:
-            handler._handle_skip("s1", {})
+        payload = _run_skip(srv, jobs, "s1", {})
         self.assertEqual(jobs["jobs"][0]["status"], "deleted")
         self.assertEqual(jobs["jobs"][0]["deleted_reason"], "user")
         self.assertIn("Skipped by user", jobs["jobs"][0]["status_detail"])
-        payload = send.call_args[0][0]
         self.assertEqual(payload.get("status"), "deleted")
 
     def test_handle_skip_contract_reason(self):
@@ -480,18 +499,7 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
                 }
             ]
         }
-
-        @contextmanager
-        def _fake_locked(*, allow_purge=False):
-            yield jobs
-
-        handler = srv.Handler.__new__(srv.Handler)
-        with mock.patch.object(srv, "locked_jobs_for_write", _fake_locked), mock.patch.object(
-            srv, "block_deleted_job", return_value=[]
-        ), mock.patch.object(
-            handler, "_send_json"
-        ) as send:
-            handler._handle_skip("c2c", {"reason": "contract"})
+        _run_skip(srv, jobs, "c2c", {"reason": "contract"})
         self.assertEqual(jobs["jobs"][0]["deleted_reason"], "contract")
         self.assertIn("contract", (jobs["jobs"][0]["status_detail"] or "").lower())
 
@@ -527,16 +535,7 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
                 },
             ]
         }
-
-        @contextmanager
-        def _fake_locked(*, allow_purge=False):
-            yield jobs
-
-        handler = srv.Handler.__new__(srv.Handler)
-        with mock.patch.object(srv, "locked_jobs_for_write", _fake_locked), mock.patch.object(
-            handler, "_send_json"
-        ) as send:
-            handler._handle_skip("dup-li", {"reason": "duplicate"})
+        payload = _run_skip(srv, jobs, "dup-li", {"reason": "duplicate"})
         by_id = {j["id"]: j for j in jobs["jobs"]}
         self.assertEqual(by_id["dup-li"]["status"], "deleted")
         self.assertEqual(by_id["dup-li"]["deleted_reason"], "duplicate")
@@ -551,7 +550,6 @@ class TestCancelResetAndSkipDelete(unittest.TestCase):
         )
         self.assertIn("lever.co", blob)
         self.assertIn("linkedin.com", blob)
-        payload = send.call_args[0][0]
         self.assertEqual(payload.get("merged_into"), "dup-ats")
 
     def test_migrate_skipped_to_deleted_cancelled_to_open(self):

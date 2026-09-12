@@ -1,0 +1,15 @@
+{"text": "Compensation: $120,000 - $150,000 per year", "expect_salary_min": 120000, "expect_salary_max": 150000, "expect_region": null}
+{"text": "Base salary $120k–$150k annually", "expect_salary_min": 120000, "expect_salary_max": 150000, "expect_region": null}
+{"text": "salary: $100k", "expect_salary_min": 100000, "expect_salary_max": null, "expect_region": null}
+{"text": "The role pays $145,000.", "expect_salary_min": 145000, "expect_salary_max": null, "expect_region": null}
+{"text": "Compensation: $96,250.00/Year - $137,500.00/Year", "expect_salary_min": 96250, "expect_salary_max": 137500, "expect_region": null}
+{"text": "Salary Range: $8,488.33- $11,666.66  Pay Frequency: Monthly", "expect_salary_min": 101856, "expect_salary_max": 140004, "expect_region": null}
+{"text": "Competitive compensation around 120k depending on experience", "expect_salary_min": 120000, "expect_salary_max": null, "expect_region": null}
+{"text": "Expect 110k-140k depending on level", "expect_salary_min": 110000, "expect_salary_max": 140000, "expect_region": null}
+{"text": "San Francisco, CA", "as_location": true, "expect_salary_min": null, "expect_salary_max": null, "expect_region": "us"}
+{"text": "Bengaluru, KA, in", "as_location": true, "expect_salary_min": null, "expect_salary_max": null, "expect_region": "india"}
+{"text": "Remote", "as_location": true, "expect_salary_min": null, "expect_salary_max": null, "expect_region": "unknown"}
+{"text": "Must be located in India. Build ML systems.", "expect_salary_min": null, "expect_salary_max": null, "expect_region": "india"}
+{"text": "Candidates must be based in the United States.", "expect_salary_min": null, "expect_salary_max": null, "expect_region": "us"}
+{"text": "Fully remote role.", "expect_salary_min": null, "expect_salary_max": null, "expect_region": "unknown"}
+{"text": "We raised $50M in Series B funding last year.", "expect_salary_min": null, "expect_salary_max": null, "expect_region": null}

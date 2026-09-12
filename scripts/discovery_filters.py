@@ -33,12 +33,15 @@ Policy:
     sponsorship** / “unable to sponsor” stay (those are not USC/GC-only).
     Jobs that clearly **do** sponsor H-1B/visas also stay unless a
     citizen/GC/US-Person hard requirement is present.
-  - Staffing agencies: drop when the *company name* matches known
-    agency/staffing tokens (Insight Global, Randstad, …). JD boilerplate
+  - Staffing agencies: tag (``staffing_agency``) when the company name
+    matches known agency/staffing tokens (Insight Global, Randstad, …)
+    or the JD clearly places candidates for a client (``for our client``,
+    ``on behalf of our client``, …). Do not auto-delete. JD boilerplate
     about not accepting staffing submissions is ignored.
-  - Employment type: drop when ``job_type`` is an explicit non-full-time
-    label (contract, C2C, part-time, temp, intern, volunteer, …). Empty /
-    unknown / fulltime stays.
+  - Employment type: tag C2C/contract (``c2c``) when ``job_type`` or JD
+    text indicates corp-to-corp / contract employment; do not auto-delete.
+    Other explicit non-FT labels (part-time, temp, intern, volunteer, …)
+    still drop with reason ``contract``. Empty / unknown / fulltime stays.
   - Work mode (remote/hybrid/onsite): detection for UI only — never prune.
   - Salary: extract for UI display only — never prune. Strict clear
     ranges/figures; softer fallback stamped separately (UI ``~``).
@@ -99,7 +102,11 @@ NON_US_LOCATION_RE = re.compile(
     r"india|japan|china|singapore|philippines|germany|france|poland|"
     r"mexico|brazil|australia|vietnam|indonesia|malaysia|thailand|"
     r"canada|united\s+kingdom|\buk\b|england|scotland|ireland|wales|"
-    r"netherlands|spain|italy|sweden|norway|denmark|switzerland|belgium|"
+    # "Nederland" / "Holland" = Dutch endonyms (Recruitee ASVZ etc.).
+    # "Holland, MI" still keeps via US state abbreviation veto.
+    r"netherlands|nederland|holland|"
+    r"zuid[\s\-]?holland|noord[\s\-]?holland|noord[\s\-]?brabant|"
+    r"spain|italy|sweden|norway|denmark|switzerland|belgium|"
     r"portugal|austria|finland|israel|south\s+korea|\bkorea\b|taiwan|"
     r"hong\s+kong|dubai|u\.?a\.?e\.?|united\s+arab\s+emirates|"
     r"new\s+zealand|argentina|colombia|chile|peru|ecuador|bolivia|"
@@ -135,6 +142,9 @@ NON_US_LOCATION_RE = re.compile(
     r"kitchener|kitchener-waterloo|mississauga|winnipeg|halifax|"
     r"london|paris|munich|berlin|amsterdam|dublin|zurich|geneva|"
     r"stockholm|copenhagen|oslo|helsinki|lisbon|madrid|barcelona|"
+    r"rotterdam|eindhoven|utrecht|den\s+haag|the\s+hague|groningen|"
+    r"tilburg|breda|nijmegen|enschede|haarlem|arnhem|maastricht|"
+    r"leiden|dordrecht|zwolle|gouda|delft|hilversum|"
     r"rome|milan|prague|budapest|vienna|brussels|warsaw|krakow|"
     r"bucharest|sofia|belgrade|bratislava|vilnius|tallinn|riga|"
     r"edinburgh|glasgow|"
@@ -494,6 +504,55 @@ def region_for_location(location: str | None, regions=None) -> str:
     Prefer ``lane_for_job`` when work_mode / JD text is available.
     """
     return lane_for_job(location)
+
+
+def _location_parser_region(loc: str) -> str | None:
+    try:
+        from parsers.location_parser import parse as parse_location
+    except ImportError:
+        return None
+    hit = parse_location(loc)
+    return hit if hit in ("us", "india") else None
+
+
+# Conservative JD-only geo (explicit country/region requirement language).
+_JD_INDIA_ONLY_RE = re.compile(
+    r"(?:"
+    r"(?:must|required)\s+(?:be\s+)?(?:located|based|residing)\s+(?:in|within)\s+india\b"
+    r"|(?:only|exclusively)\s+(?:for\s+)?(?:candidates\s+)?(?:in|from)\s+india\b"
+    r"|india[\s\-]+only\b"
+    r"|(?:open|available)\s+(?:to|for)\s+(?:candidates\s+)?(?:in|from)\s+india\b"
+    r")",
+    re.I,
+)
+_JD_US_ONLY_RE = re.compile(
+    r"(?:"
+    r"(?:must|required)\s+(?:be\s+)?(?:located|based|residing)\s+(?:in|within)\s+(?:the\s+)?(?:united\s+states|u\.?s\.?(?:\s+a\.?)?)\b"
+    r"|(?:only|exclusively)\s+(?:for\s+)?(?:candidates\s+)?(?:in|from)\s+(?:the\s+)?(?:united\s+states|u\.?s\.?(?:\s+a\.?)?)\b"
+    r"|(?:u\.?s\.?\s+only|united\s+states\s+only)\b"
+    r")",
+    re.I,
+)
+
+
+def region_for_job(
+    *,
+    title: str | None = None,
+    location: str | None = None,
+    description: str | None = None,
+) -> str:
+    """Region stamp from location first, then conservative JD-only geo cues."""
+    loc_region = region_for_location(location)
+    if loc_region in ("india", "us"):
+        return loc_region
+    blob = str(description or "").strip()
+    if not blob:
+        return loc_region
+    if _JD_INDIA_ONLY_RE.search(blob):
+        return "india"
+    if _JD_US_ONLY_RE.search(blob):
+        return "us"
+    return loc_region
 
 
 def _location_tail_country(loc: str) -> tuple[str | None, list[str]]:
@@ -892,7 +951,7 @@ CITIZENSHIP_OR_GC_REQUIREMENT_RE = re.compile(
     r"\bgc\s*(?:and|&|/)\s*usc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|"
     r"\busc\s*/\s*gc\b(?!\s+(?:is\s+)?preferred)|"
     r"\bgc\s*/\s*usc\b(?!\s+(?:is\s+)?preferred)|"
-    r"\bvisa\s*:\s*usc\b(?!\s+(?:and\s+gc\s+)?(?:is\s+)?preferred)"
+    r"\bvisa\s*:\s*usc(?:\s*(?:and|&|/)\s*gc(?:\s+only)?)\b(?!\s+(?:is\s+)?preferred)|\bvisa\s*:\s*usc\b(?!\s+(?:and\s+gc\s+)?(?:is\s+)?preferred)"
     r")",
     re.I,
 )
@@ -1387,8 +1446,9 @@ def stamp_clearance_us_person_tags(
     location: str | None = None,
     description: str | None = None,
     url: str | None = None,
+    job_type: str | None = None,
 ) -> dict[str, bool]:
-    """Card chips: clearance / us_person. Independent of prune timing."""
+    """Card chips: clearance / us_person / staffing_agency / c2c. Not prune gates."""
     return {
         "clearance": requires_security_clearance(
             title=title,
@@ -1398,6 +1458,14 @@ def stamp_clearance_us_person_tags(
             url=url,
         ),
         "us_person": requires_us_person(title=title, description=description),
+        "staffing_agency": looks_like_staffing(
+            company, description=description, title=title
+        ),
+        "c2c": looks_like_c2c(
+            job_type=job_type,
+            title=title,
+            description=description,
+        ),
     }
 
 
@@ -1811,14 +1879,33 @@ def extract_salary_with_source(
     title: str | None = None,
     description: str | None = None,
 ) -> tuple[dict | None, str | None]:
-    """Return (salary_dict | None, 'strict' | 'fallback' | None)."""
+    """Return (salary_dict | None, 'strict' | 'fallback' | 'parser' | None)."""
     strict = extract_salary(text, title=title, description=description)
     if strict is not None:
         return strict, "strict"
     fb = extract_salary_fallback(text, title=title, description=description)
     if fb is not None:
         return fb, "fallback"
+    parsed = _salary_parser_extract(text, title=title, description=description)
+    if parsed is not None:
+        return parsed, "parser"
     return None, None
+
+
+def _salary_parser_extract(
+    text: str | None = None,
+    *,
+    title: str | None = None,
+    description: str | None = None,
+) -> dict | None:
+    try:
+        from parsers.salary_parser import parse as parse_salary
+    except ImportError:
+        return None
+    blob = _salary_blob(text, title=title, description=description)
+    if not blob.strip():
+        return None
+    return parse_salary(blob)
 
 
 # ---------------------------------------------------------------------------
@@ -2104,34 +2191,101 @@ def extract_native_salary(
     return None
 
 
-# Company-name only. JDs often say "we do not accept staffing agencies".
-STAFFING_DENY_HINTS = (
-    "staffing",
+# Company name + JD heuristics. JDs often say "we do not accept staffing agencies".
+# Single-token company hints use word-boundary match so "kforce" does not hit "workforce".
+STAFFING_COMPANY_PHRASES = (
+    "beacon hill",
+    "cynet systems",
+    "eteam",
+    "acunor",
+    "teksystems",
+    "tek systems",
+    "apex systems",
+    "motion recruitment",
+    "cybercoders",
+    "collabera",
+    "modis",
+    "procom",
+    "aerotek",
+    "kelly services",
+    "hays",
+    "tundra technical",
+    "mindlance",
+    "compunnel",
+    "apex group",
     "recruiting agency",
     "talent acquisition partners",
-    "randstad",
+    "workforce solutions",
+    "staffing solutions",
+    "staffing group",
+    "staffing services",
     "robert half",
+    "insight global",
+)
+STAFFING_COMPANY_TOKENS = (
+    "staffing",
+    "recruiters",
+    "recruiter",
+    "randstad",
     "adecco",
     "manpower",
     "kforce",
-    "insight global",
+)
+# Strong client-placement language; avoid bare "on behalf of" (job boards use it).
+STAFFING_JD_RE = re.compile(
+    r"\b("
+    r"for our client(?:s)?(?:\s+in|\s*,|\s*\.)|"
+    r"for one of our clients|"
+    r"on behalf of our client|"
+    r"staffing (?:agency|firm|company|organization)|"
+    r"recruiting (?:agency|firm|company)|"
+    r"consulting firm placing|"
+    r"we are (?:a |an )?(?:leading )?(?:it )?staffing"
+    r")\b",
+    re.I,
+)
+STAFFING_JD_DENY_RE = re.compile(
+    r"do not accept (?:submissions from )?staffing|"
+    r"not accept (?:submissions from )?(?:third.?party )?staffing|"
+    r"no (?:third.?party|staffing agency)",
+    re.I,
 )
 
 
-def looks_like_staffing(company: str | None) -> bool:
-    """True when the employer name is a staffing / recruiting agency."""
+def looks_like_staffing(
+    company: str | None,
+    *,
+    description: str | None = None,
+    title: str | None = None,
+) -> bool:
+    """True when the employer or JD indicates a staffing / recruiting agency."""
     blob = str(company or "").lower()
-    return any(h in blob for h in STAFFING_DENY_HINTS)
+    if blob.strip():
+        for hint in STAFFING_COMPANY_PHRASES:
+            if hint in blob:
+                return True
+        for hint in STAFFING_COMPANY_TOKENS:
+            if re.search(rf"\b{re.escape(hint)}", blob):
+                return True
+    jd = " ".join(str(part or "") for part in (description, title) if part)
+    if not jd.strip():
+        return False
+    if STAFFING_JD_DENY_RE.search(jd):
+        return False
+    return bool(STAFFING_JD_RE.search(jd))
 
 
 # Explicit non-FT employment types from scrapers (JobSpy / Remotive / RSS).
-# Unknown / empty / "fulltime" stay keepable — under-prune when unsure.
-_EXCLUDED_JOB_TYPES = frozenset({
+# C2C/contract types are tagged (``c2c``), not pruned. Other non-FT types
+# still prune with reason ``contract``. Unknown / empty / fulltime stays.
+_C2C_JOB_TYPES = frozenset({
     "contract",
     "contractor",
     "c2c",
     "corpcorp",
     "corp2corp",
+})
+_OTHER_EXCLUDED_JOB_TYPES = frozenset({
     "parttime",
     "temporary",
     "temp",
@@ -2141,14 +2295,42 @@ _EXCLUDED_JOB_TYPES = frozenset({
     "volunteer",
     "seasonal",
 })
+_EXCLUDED_JOB_TYPES = _C2C_JOB_TYPES | _OTHER_EXCLUDED_JOB_TYPES
+
+_C2C_TEXT_RE = re.compile(
+    r"\b(c2c|corp[\s-]?to[\s-]?corp|corp2corp|corpcorp)\b",
+    re.I,
+)
+
+
+def _normalize_job_type_label(job_type: str | None) -> str:
+    return re.sub(r"[\s_\-]+", "", str(job_type or "").lower())
+
+
+def looks_like_c2c(
+    *,
+    job_type: str | None = None,
+    title: str | None = None,
+    description: str | None = None,
+) -> bool:
+    """True when listing is C2C / contract employment (tag only — never prune)."""
+    jt = _normalize_job_type_label(job_type)
+    if jt in _C2C_JOB_TYPES:
+        return True
+    blob = " ".join(str(part or "") for part in (title, description) if part)
+    if not blob.strip():
+        return False
+    return bool(_C2C_TEXT_RE.search(blob))
 
 
 def is_excluded_job_type(job_type: str | None) -> bool:
-    """True when ``job_type`` is an explicit non-full-time employment label."""
-    jt = re.sub(r"[\s_\-]+", "", str(job_type or "").lower())
+    """True when ``job_type`` is a non-FT label that should still prune."""
+    jt = _normalize_job_type_label(job_type)
     if not jt or jt in ("fulltime", "fullt", "permanent", "nan", "none", "null"):
         return False
-    return jt in _EXCLUDED_JOB_TYPES
+    if jt in _C2C_JOB_TYPES:
+        return False
+    return jt in _OTHER_EXCLUDED_JOB_TYPES
 
 
 def should_keep_listing(
@@ -2227,6 +2409,4 @@ def auto_delete_reason(
         return "excessive_yoe"
     if requires_us_citizen_or_greencard(title=title, description=description):
         return "citizenship_or_greencard"
-    if looks_like_staffing(company):
-        return "staffing"
     return None

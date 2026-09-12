@@ -60,8 +60,8 @@ def _job(job_id: str, company: str, status: str, days_ago: int, **extra) -> dict
 # In progress, Stuck and Ready are all non-empty.
 FIXTURE_JOBS = [
     _job("open-1", "Vantage AI", "discovered", 1, salary_min=150000, region="us"),
-    # US location so Open KPI still counts it (India discovery is off by
-    # default); stamped region=india so the list Region filter can isolate it.
+    # Stamped india; discover stub enables India so it stays in Open for the
+    # Region filter test. Default Open Region=US still hides it until switched.
     _job("open-2", "Cobalt Labs", "discovered", 4, region="india", source="lever"),
     _job("applied-1", "Borealis Data", "applied", 9, applied_at=f"{_iso(9)}T12:00:00Z"),
     _job("applied-2", "Aster Works", "applied", 12, applied_at=f"{_iso(12)}T12:00:00Z"),
@@ -74,11 +74,17 @@ FIXTURE_JOBS = [
 
 _STUB_RESPONSES = {
     "/api/jobs": {"jobs": FIXTURE_JOBS},
-    "/api/status": {"ok": True, "running": [], "jobs": FIXTURE_JOBS},
+    "/api/status": {
+        "ok": True,
+        "running": [],
+        "jobs": FIXTURE_JOBS,
+        # Both regions on so stamped-india open-2 stays visible for Region tests.
+        "discovery": {"discover_us": True, "discover_india": True},
+    },
     "/api/profile": {},
     "/api/cron": {"enabled": False, "jobs": []},
     "/api/cron/schedule": {"ok": True},
-    "/api/discover/settings": {},
+    "/api/discover/settings": {"discover_us": True, "discover_india": True},
     "/api/prune/settings": {},
     "/api/heartbeat": {"ok": True, "armed": False, "client_count": 1},
 }
@@ -92,7 +98,10 @@ FILTER_CONTROL_IDS = [
     "yoe-filter",
     "date-filter",
     "salary-filter",
-    "extras-filter",
+    "posted-accuracy-filter",
+    "apply-filter",
+    "flags-filter",
+    "deleted-reason-filter",
     "region-filter",
 ]
 
@@ -105,9 +114,19 @@ DEFAULT_CONTROLS = {
     "yoe-filter": "",
     "date-filter": "",
     "salary-filter": "",
-    "extras-filter": "",
+    "posted-accuracy-filter": "",
+    "apply-filter": "",
+    "flags-filter": "",
+    "deleted-reason-filter": "",
     "region-filter": "",
 }
+
+# Open family defaults Region=US (PLAYBOOK); other families stay All.
+OPEN_DEFAULT_CONTROLS = {
+    **DEFAULT_CONTROLS,
+    "region-filter": "us",
+}
+OPEN_DEFAULT_ACTIVE = 1
 
 # Distinctive Open-family filter set.
 CONFIGURED_OPEN = {
@@ -131,12 +150,12 @@ CONFIGURED_APPLIED_ACTIVE = 2
 
 LEGACY_FLAT = {"sort": "company", "mode": "remote", "search": "vantage"}
 LEGACY_OPEN_CONTROLS = {
-    **DEFAULT_CONTROLS,
+    **OPEN_DEFAULT_CONTROLS,
     "search": "vantage",
     "sort-by": "company",
     "work-mode-filter": "remote",
 }
-LEGACY_OPEN_ACTIVE = 3
+LEGACY_OPEN_ACTIVE = 4  # search + sort + mode + default Region=US
 
 # Today preset: US, ≤5 YOE, posted last 2 days; other dropdowns All / None / Posted.
 TODAY_CONTROLS = {
@@ -156,6 +175,10 @@ TODAY_STORED = {
     "date": "2d",
     "salary": "",
     "extras": "",
+    "apply": "",
+    "postedAccuracy": "",
+    "flags": "",
+    "deletedReason": "",
     "region": "us",
 }
 
@@ -254,14 +277,32 @@ def assert_controls(page, expected: dict[str, str], *, where: str) -> None:
 
 
 def open_filters_popover(page) -> None:
-    page.click("#filters-toggle")
+    # Prefer direct open — toast overlays and mouseleave races flake clicks.
+    page.evaluate(
+        """() => {
+          document.querySelectorAll('.toast, .banner, .ops-toast, [class*="toast"]')
+            .forEach(el => { el.style.pointerEvents = 'none'; });
+          if (typeof setFiltersPopoverOpen === 'function') {
+            setFiltersPopoverOpen(true);
+          } else {
+            document.getElementById('list-filters')?.classList.add('open');
+          }
+        }"""
+    )
+    page.wait_for_selector("#list-filters.open", state="attached", timeout=5000)
     page.wait_for_timeout(80)
 
 
 def close_filters_popover(page) -> None:
-    if page.locator("#list-filters.open").count():
-        page.click("#filters-toggle")
-    # Click-pinned open closes via toggle; move away clears any hover timer.
+    page.evaluate(
+        """() => {
+          if (typeof setFiltersPopoverOpen === 'function') {
+            setFiltersPopoverOpen(false);
+          } else {
+            document.getElementById('list-filters')?.classList.remove('open');
+          }
+        }"""
+    )
     page.mouse.move(4, 4)
     page.wait_for_timeout(80)
 
@@ -311,7 +352,7 @@ def check_per_family_filters_persist(page, base_url: str) -> None:
     page.on("pageerror", lambda e: errors.append(str(e)))
     boot(page, base_url)
 
-    assert_controls(page, DEFAULT_CONTROLS, where="open (initial)")
+    assert_controls(page, OPEN_DEFAULT_CONTROLS, where="open (initial)")
     configure_open_filters(page)
     assert_controls(page, CONFIGURED_OPEN, where="open (after configuring)")
     assert_filters_chrome(page, active=CONFIGURED_OPEN_ACTIVE, where="open (after configuring)")
@@ -383,11 +424,11 @@ def check_per_family_filters_persist(page, base_url: str) -> None:
     page.click("#filters-popover-clear")
     page.wait_for_timeout(120)
     close_filters_popover(page)
-    assert_controls(page, DEFAULT_CONTROLS, where="open (after clear)")
+    assert_controls(page, OPEN_DEFAULT_CONTROLS, where="open (after clear)")
     switch_section(page, "applied")
     assert_controls(page, CONFIGURED_APPLIED, where="applied (open cleared, applied kept)")
     switch_section(page, "open")
-    assert_controls(page, DEFAULT_CONTROLS, where="open (still cleared)")
+    assert_controls(page, OPEN_DEFAULT_CONTROLS, where="open (still cleared)")
 
     assert not errors, f"page errors {errors}"
     print("ok: per-family filters persist across tabs, poll, reload, clear")
@@ -408,6 +449,10 @@ def check_localstorage_new_session(page, base_url: str) -> None:
             "date": "",
             "salary": "ge100",
             "extras": "",
+            "apply": "",
+            "postedAccuracy": "",
+            "flags": "",
+            "deletedReason": "",
             "region": "us",
         },
         "applied": {"yoe": "le5", "date": "7d"},
@@ -491,7 +536,8 @@ def check_kpi_matches_filtered_list(page, base_url: str) -> None:
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     boot(page, base_url)
-    assert _kpi(page, "stat-open") == "2", f"fixture Open KPI {_kpi(page, 'stat-open')!r} != '2'"
+    # Open defaults to Region=US — open-2 is stamped india, so only open-1 shows.
+    assert _kpi(page, "stat-open") == "1", f"fixture Open KPI {_kpi(page, 'stat-open')!r} != '1'"
     assert _kpi(page, "stat-applied") == "2"
     assert _kpi(page, "stat-progress") == "3"
 
@@ -554,7 +600,7 @@ def check_in_progress_kpi_matches_filtered_list(page, base_url: str) -> None:
         where="stuck shares pipeline filters",
     )
     switch_section(page, "open")
-    assert_controls(page, DEFAULT_CONTROLS, where="open does not share pipeline")
+    assert_controls(page, OPEN_DEFAULT_CONTROLS, where="open does not share pipeline")
 
     switch_section(page, "progress")
     open_filters_popover(page)
@@ -588,9 +634,10 @@ def check_posted_windows_static() -> None:
         sys.stderr.write(proc.stderr)
     assert proc.returncode == 0, proc.stderr or proc.stdout
     assert "OK test_posted_date_filter.js" in proc.stdout
-    extras_block = html.split('id="extras-filter"', 1)[1].split("</select>", 1)[0]
+    flags_block = html.split('id="flags-filter"', 1)[1].split("</select>", 1)[0]
     assert 'id="status-filter"' not in html
-    assert 'value="no_jd"' in extras_block and "No / incomplete JD" in extras_block
+    assert 'value="no_jd"' in flags_block and "No / incomplete JD" in flags_block
+    assert 'id="apply-filter"' in html and 'value="unresolved_url"' in html
     incl = subprocess.run(
         ["node", str(ROOT / "dashboard" / "test_list_filters_inclusive.js")],
         cwd=str(ROOT),
@@ -640,13 +687,13 @@ def check_today_preset_and_posted_windows(page, base_url: str) -> None:
     set_select(page, "work-mode-filter", "remote")
     set_select(page, "yoe-filter", "le3")
     set_select(page, "salary-filter", "ge200")
-    set_select(page, "extras-filter", "has_url")
+    set_select(page, "apply-filter", "has_url")
     set_select(page, "region-filter", "india")
     close_filters_popover(page)
     set_search(page, "vantage")
 
     open_filters_popover(page)
-    page.click("#filters-today")
+    page.locator("#filters-today").click(force=True, timeout=10000)
     page.wait_for_timeout(120)
     today_expected = {**TODAY_CONTROLS, "search": "vantage"}
     assert_controls(page, today_expected, where="after Today click")

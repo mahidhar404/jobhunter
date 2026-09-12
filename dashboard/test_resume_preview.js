@@ -38,6 +38,18 @@ function makeDom() {
       childNodes: [],
       attrs: Object.create(null),
       srcAssigned: 0,
+      classList: {
+        _set: new Set(),
+        add(name) { this._set.add(String(name)); },
+        remove(name) { this._set.delete(String(name)); },
+        toggle(name, force) {
+          const n = String(name);
+          const on = force == null ? !this._set.has(n) : !!force;
+          if (on) this._set.add(n); else this._set.delete(n);
+          return on;
+        },
+        contains(name) { return this._set.has(String(name)); },
+      },
       get id() { return this._id; },
       set id(value) { this.setAttribute("id", value); },
       get firstChild() { return this.childNodes[0] || null; },
@@ -141,8 +153,11 @@ const { document } = makeDom();
 const ctx = {
   document,
   resumePanelJobId: dummyJob.id,
+  resumePreviewBlobUrl: null,
   jobHasDiskResume: (job) => !!(job && (job.resume_on_disk || job.resume_path)),
   resumeDisplayName: (job) => (job && job.resume_display_name) || "Resume",
+  // Desktop path in this unit test — phone blob/object path is separate.
+  isMobileLayout: () => false,
 };
 vm.createContext(ctx);
 
@@ -150,7 +165,11 @@ for (const name of [
   "resumePreviewUrl",
   "resumePreviewIdentity",
   "canReuseResumePreviewFrame",
+  "canReuseResumePreviewCanvas",
+  "canReuseResumePreviewMount",
+  "revokeResumePreviewBlob",
   "ensureDossierPreviewShell",
+  "assignResumePreviewSrc",
   "paintResumePreview",
   "mountResumePreview",
 ]) {

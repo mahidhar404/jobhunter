@@ -113,6 +113,34 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(r.label, "closed/lever")
         self.assertIn("lever", (r.detail or "").lower())
 
+    def test_lever_might_have_closed_on_http_200(self):
+        html = """
+        <html><body>
+          <h1>Sorry, we couldn't find anything here</h1>
+          <p>The posting you're looking for might have closed.</p>
+        </body></html>
+        """
+        r = ll.classify_http_response(
+            url="https://jobs.lever.co/sonatype/f88d2bf6-9fe9-4159-a13d-af21b2331c86",
+            status=200,
+            body=html,
+        )
+        self.assertEqual(r.verdict, "dead")
+        self.assertEqual(r.deleted_reason, "closed/lever")
+
+    def test_sonatype_lever_apply_url_classifies_closed_lever(self):
+        url = (
+            "https://jobs.lever.co/sonatype/"
+            "f88d2bf6-9fe9-4159-a13d-af21b2331c86"
+        )
+        r = ll.classify_http_response(
+            url=url,
+            status=404,
+            body='<title>Not found – 404 error</title>',
+        )
+        self.assertEqual(r.verdict, "dead")
+        self.assertEqual(r.deleted_reason, "closed/lever")
+
     def test_http_410_is_dead_410_for_company(self):
         r = ll.classify_http_response(
             url="https://careers.example.com/jobs/1",
@@ -198,6 +226,20 @@ class ClassifyTests(unittest.TestCase):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_unchecked_jobs_sort_before_rechecked(self):
+        unchecked = _ats_job(
+            id="unchecked",
+            created_at="2026-08-20T00:00:00+00:00",
+            link_liveness_at=None,
+        )
+        checked = _ats_job(
+            id="checked",
+            created_at="2026-08-01T00:00:00+00:00",
+            link_liveness_at="2026-08-21T00:00:00+00:00",
+        )
+        ordered = sorted([checked, unchecked], key=ll._liveness_sweep_sort_key)
+        self.assertEqual(ordered[0]["id"], "unchecked")
+
     def test_company_careers_job_url_is_checkable(self):
         job = {
             "id": "acme-ml",
@@ -232,6 +274,28 @@ class SelectionTests(unittest.TestCase):
 
 
 class TombstoneTests(unittest.TestCase):
+    def test_maybe_prune_dead_posting_tombstones_and_stamps_alive(self):
+        job = _ats_job()
+        dead = dict(job)
+        pruned, result = ll.maybe_prune_dead_posting(
+            dead,
+            fetch=lambda url, timeout_s=12.0: ll.classify_http_response(
+                url=url, status=404, body=LEVER_404_HTML
+            ),
+        )
+        self.assertTrue(pruned)
+        self.assertEqual(dead["deleted_reason"], "closed/lever")
+
+        live = _ats_job(id="live-check")
+        pruned2, result2 = ll.maybe_prune_dead_posting(
+            live,
+            fetch=lambda url, timeout_s=12.0: ll.LivenessResult(
+                url=url, verdict="alive", http_status=200, signal="ok"
+            ),
+        )
+        self.assertFalse(pruned2)
+        self.assertTrue(live.get("link_liveness_at"))
+
     def test_tombstone_sets_concrete_reason_and_chip(self):
         job = _ats_job()
         result = ll.classify_http_response(

@@ -2,7 +2,9 @@
 """Headless Chromium HTML fetch for JS-rendered / rate-limited pages.
 
 Used as a fallback after plain HTTP fails (Built In 429s, thin JS career
-pages). Never solves CAPTCHA; never touches Workday/iCIMS bypass.
+pages). Prefer ``scripts/scrapling_fetch.py`` (Stealthy/Dynamic) when Scrapling
+is installed; this module remains the Playwright last resort. Never solves
+CAPTCHA; never touches Workday/iCIMS bypass.
 
 Usage:
   from pw_fetch_html import fetch_html_playwright
@@ -16,10 +18,52 @@ import re
 import sys
 from pathlib import Path
 
-# Challenge / bot interstitial heuristics — return None rather than junk HTML.
-_CHALLENGE_RE = re.compile(
-    r"(cf-browser-verification|challenge-platform|attention\s+required"
-    r"|access\s+denied|captcha|akamai|just\s+a\s+moment\.{0,3}\s*</title>)",
+# Challenge / block heuristics live in block_page.py (shared with JD backfill).
+try:
+    from block_page import (  # noqa: E402
+        classify_page_content,
+        looks_like_challenge_page as _block_page_looks_like_challenge,
+        looks_like_job_content as _block_page_looks_like_job,
+    )
+except ImportError:  # pragma: no cover — same package dir in production
+    classify_page_content = None  # type: ignore[assignment]
+    _block_page_looks_like_challenge = None  # type: ignore[assignment]
+    _block_page_looks_like_job = None  # type: ignore[assignment]
+
+# Fallback regexes if block_page is unavailable (tests / partial checkout).
+_STRONG_CHALLENGE_RE = re.compile(
+    r"(cf-browser-verification"
+    r"|/cdn-cgi/challenge-platform/(?!scripts/jsd/)"
+    r"|cf-turnstile\b"
+    r"|attention\s+required|access\s+denied|suspicious\s+activity"
+    r"|unusual\s+traffic"
+    r"|just\s+a\s+moment\.{0,3}\s*</title>"
+    r"|checking\s+your\s+browser(\s+before\s+accessing)?"
+    r"|enable\s+javascript\s+and\s+cookies\s+to\s+continue"
+    r"|ddos-guard|sucuri\s+website\s+firewall"
+    r"|please\s+verify\s+you\s+are\s+a\s+human"
+    r"|<title[^>]*>\s*robot\s+check)",
+    re.I,
+)
+
+_FALSE_POSITIVE_RE = re.compile(
+    r"\.grecaptcha-badge\s*\{[^}]*\}"
+    r"|grecaptcha-badge"
+    r"|www\.google\.com/recaptcha/api\.js"
+    r"|recaptcha/releases/"
+    r"|/cdn-cgi/challenge-platform/scripts/jsd/"
+    r"|wjb_acp_turnstile_captcha_enabled"
+    r"|\"recaptcha\"\s*:\s*false",
+    re.I,
+)
+
+_JOB_SIGNAL_RE = re.compile(
+    r"(jobposting|job[_-]?listing|job[_-]?post"
+    r"|current\s+openings|view\s+jobs|all\s+jobs"
+    r"|boards\.greenhouse|jobs\.lever\.co|jobs\.ashbyhq"
+    r"|apply\.workable|smartrecruiters|greenhouse\.io"
+    r"|data-job|job-title|opening-title"
+    r"|\"@type\"\s*:\s*\"JobPosting\")",
     re.I,
 )
 
@@ -87,11 +131,100 @@ def resolve_chromium_executable() -> str | None:
     return None
 
 
+def ensure_playwright_browsers_path() -> str | None:
+    """Point PLAYWRIGHT_BROWSERS_PATH at a cache that has Chromium.
+
+    Cursor sandboxes sometimes set a temp cache missing chromium-1234 after a
+    Playwright 1.62 bump. Prefer the user cache when the env path is empty or
+    broken so Scrapling Dynamic/Stealthy and pw_fetch can launch.
+    """
+    candidates: list[Path] = []
+    env = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
+    if env:
+        candidates.append(Path(env).expanduser())
+    for default in (
+        Path.home() / "Library/Caches/ms-playwright",
+        Path.home() / ".cache/ms-playwright",
+    ):
+        if default not in candidates:
+            candidates.append(default)
+
+    def _has_chromium(root: Path) -> bool:
+        if not root.is_dir():
+            return False
+        return any(root.glob("chromium-*/**/Google Chrome for Testing")) or any(
+            root.glob("chromium-*/chrome-linux*/chrome")
+        )
+
+    for root in candidates:
+        if _has_chromium(root):
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(root)
+            return str(root)
+
+    # Fall back to first existing dir so install tips stay coherent.
+    for root in candidates:
+        if root.is_dir():
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(root)
+            return str(root)
+    return None
+
+
+def looks_like_job_content(html: str | None) -> bool:
+    """True when HTML has ATS/job-board signals worth keeping."""
+    if _block_page_looks_like_job is not None:
+        return bool(_block_page_looks_like_job(html))
+    if not html or len(html) < 200:
+        return False
+    return bool(_JOB_SIGNAL_RE.search(html[:50000]))
+
+
 def looks_like_challenge_page(html: str | None) -> bool:
+    """True for bot walls / interstitials — not cosmetic reCAPTCHA badges."""
+    if _block_page_looks_like_challenge is not None:
+        return bool(_block_page_looks_like_challenge(html))
     if not html or len(html) < 50:
         return True
-    head = html[:8000]
-    return bool(_CHALLENGE_RE.search(head))
+    cleaned = _FALSE_POSITIVE_RE.sub(" ", html)
+    head = cleaned[:12000]
+    if not _STRONG_CHALLENGE_RE.search(head):
+        return False
+    # Strong marker + substantial job content → keep (widget on real board).
+    if len(html) >= 12000 and looks_like_job_content(html):
+        return False
+    return True
+
+
+def is_thin_spa_shell(html: str | None) -> bool:
+    """True when HTML looks like an unhydrated SPA shell (needs browser)."""
+    if not html:
+        return True
+    n = len(html)
+    if n >= 40000 and looks_like_job_content(html):
+        return False
+    if n >= 20000 and looks_like_job_content(html):
+        return False
+    # Sub-12k responses are almost always unhydrated ATS shells
+    # (Workable ~7k) even when the title says "Current Openings".
+    if n < 12000:
+        return True
+    low = html[:20000].lower()
+    spa_markers = (
+        'id="root"',
+        "id='root'",
+        'id="app"',
+        "id='app'",
+        'id="__next"',
+        "__next_data__",
+        "window.__",
+        "ng-app",
+        "data-reactroot",
+    )
+    has_spa = any(m in low for m in spa_markers)
+    if has_spa and n < 20000 and not looks_like_job_content(html):
+        return True
+    if has_spa and n < 16000:
+        return True
+    return False
 
 
 def fetch_html_playwright(
@@ -114,6 +247,7 @@ def fetch_html_playwright(
         _log("playwright not installed")
         return None
 
+    ensure_playwright_browsers_path()
     exe = resolve_chromium_executable()
     try:
         with sync_playwright() as p:

@@ -497,6 +497,46 @@ class TestHttpCookieFastPath(unittest.TestCase):
         sig = inspect.signature(lra.http_fetch_linkedin_job)
         self.assertEqual(sig.parameters["timeout_s"].default, lra.DEFAULT_HTTP_TIMEOUT_S)
 
+    def test_scrapling_linkedin_opt_out(self):
+        with patch.dict(os.environ, {"JOBHUNTER_SCRAPLING_LINKEDIN": "0"}):
+            self.assertFalse(lra.scrapling_linkedin_http_enabled())
+
+    def test_http_fetch_prefers_scrapling_then_falls_back(self):
+        """Scrapling success short-circuits requests; empty Scrapling falls through."""
+        html = f'<a href="{GREENHOUSE}">Apply on company website</a>'
+        with patch.object(lra, "scrapling_linkedin_http_enabled", return_value=True), patch.object(
+            lra,
+            "_http_fetch_linkedin_via_scrapling",
+            return_value={
+                "ok": True,
+                "html": html,
+                "final_url": LINKEDIN_JOB,
+                "status_code": 200,
+                "authwall": False,
+                "error": None,
+                "backend": "scrapling_http",
+            },
+        ), patch.object(lra, "load_linkedin_cookies", return_value={"li_at": "x"}):
+            out = lra.http_fetch_linkedin_job(LINKEDIN_JOB, profile_dir=Path("/tmp/fake"))
+        self.assertEqual(out.get("backend"), "scrapling_http")
+        self.assertTrue(out.get("ok"))
+
+        with patch.object(lra, "scrapling_linkedin_http_enabled", return_value=True), patch.object(
+            lra,
+            "_http_fetch_linkedin_via_scrapling",
+            return_value=None,
+        ), patch.object(lra, "load_linkedin_cookies", return_value={"li_at": "x"}), patch(
+            "requests.get"
+        ) as req_get:
+            resp = mock.Mock()
+            resp.status_code = 200
+            resp.text = html
+            resp.url = LINKEDIN_JOB
+            req_get.return_value = resp
+            out2 = lra.http_fetch_linkedin_job(LINKEDIN_JOB, profile_dir=Path("/tmp/fake"))
+        self.assertEqual(out2.get("backend"), "requests")
+        req_get.assert_called_once()
+
 
 class TestProfilePaths(unittest.TestCase):
     def test_default_profile_under_workspace(self):
@@ -1067,6 +1107,7 @@ class TestResolveJobIntegration(unittest.TestCase):
             )
         self.assertEqual(result.get("reason"), "not_logged_in")
         self.assertIn("--login", result.get("message") or "")
+        self.assertFalse(result.get("search_attempted"))
 
     def test_easy_apply_from_session_short_circuits(self):
         import resolve_apply_urls as rau

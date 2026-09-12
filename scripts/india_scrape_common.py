@@ -17,14 +17,19 @@ the region filter (single source of truth).
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
+
+DEFAULT_API_WORKERS = 6
+MAX_API_WORKERS = 12
 
 # Plain, honest UA — we are a personal agent, not pretending to be a browser
 # farm. Kept identical to the ATS scraper's UA for consistency.
@@ -72,6 +77,32 @@ def is_within_days(date_str: str | None, max_days: int = 10) -> bool:
         return (today - dt).days <= max_days
     except (ValueError, TypeError):
         return True
+def api_workers_from_env() -> int:
+    raw = (os.environ.get("SCRAPE_API_WORKERS") or "").strip()
+    try:
+        n = int(raw) if raw else DEFAULT_API_WORKERS
+    except ValueError:
+        n = DEFAULT_API_WORKERS
+    return max(1, min(MAX_API_WORKERS, n))
+
+
+def fetch_json_many(
+    urls: list[str],
+    *,
+    max_workers: int | None = None,
+) -> list[tuple[str, object | None]]:
+    """Fetch independent JSON URLs in parallel (I/O-bound public APIs)."""
+    if not urls:
+        return []
+    workers = max_workers if max_workers is not None else api_workers_from_env()
+    if workers <= 1 or len(urls) <= 1:
+        return [(url, fetch_json(url)) for url in urls]
+    by_url: dict[str, object | None] = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = {pool.submit(fetch_json, url): url for url in urls}
+        for fut in as_completed(futs):
+            by_url[futs[fut]] = fut.result()
+    return [(url, by_url.get(url)) for url in urls]
 
 
 def fetch_json(url: str, *, headers: dict | None = None, timeout: int = 20,

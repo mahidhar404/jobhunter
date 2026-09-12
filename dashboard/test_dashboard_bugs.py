@@ -277,13 +277,14 @@ def test_dashboard_uses_conventional_resume_display_name_everywhere():
     assert "resumeDisplayName(job)" in src.split("function renderResumePanel", 1)[1]
 
 
-def test_app_js_cancel_stays_on_current_tab():
-    """Cancel must not jump the dossier to Open after abort."""
+def test_app_js_cancel_surfaces_open_after_abort():
+    """Cancel on In Progress / Stuck returns job to Open and keeps dossier selected."""
     src = APP_JS.read_text(encoding="utf-8")
     fn = src.split("async function cancelJob(jobId)", 1)[1].split(
         "\nasync function skipJob", 1
     )[0]
-    assert "surfaceOpenJob" not in fn
+    assert "surfaceOpenJob" in fn
+    assert 'data.status === "discovered"' in fn
     assert "await poll()" in fn
 
 
@@ -318,7 +319,7 @@ def test_delete_kills_running_proc_in_source():
     src = SERVER_PATH.read_text(encoding="utf-8")
     # Soft-delete branch must kill before responding
     delete_chunk = src.split("def do_DELETE", 1)[1].split("def _handle_answer", 1)[0]
-    assert "_kill_process_tree" in delete_chunk
+    assert "_graceful_stop_fill_session" in delete_chunk
     assert "abort_gateway_session" in delete_chunk
 
 
@@ -442,6 +443,8 @@ def test_post_tectonic_handoff_completes_under_real_locks():
                     mock.patch.object(srv, "ROOT", td_path),
                     mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
                     mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
+                    mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+                    mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
                 ):
                     tok = srv._fill_run_ctx.set((job_id, 2))
                     try:
@@ -556,6 +559,8 @@ def test_post_tectonic_pipeline_advances_past_tailoring():
                     mock.patch.object(srv, "INBOUND_MEDIA_DIR", td_path / "inbound"),
                     mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
                     mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
+                    mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+                    mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
                     mock.patch.object(srv, "_run_subprocess_step", _fake_subprocess),
                     mock.patch.object(
                         srv, "_ensure_openclaw_managed_browser", return_value={}
@@ -769,6 +774,18 @@ def test_app_js_company_apply_count_badge():
         sys.stderr.write(proc.stderr)
     assert proc.returncode == 0, proc.stderr or proc.stdout
     assert "OK test_company_key.js" in proc.stdout
+    proc = subprocess.run(
+        ["node", str(HERE / "test_company_group_sort.js")],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stdout)
+        sys.stderr.write(proc.stderr)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert "OK test_company_group_sort.js" in proc.stdout
 
 
 def test_app_js_mark_applied_while_in_progress():
@@ -781,10 +798,13 @@ def test_app_js_mark_applied_while_in_progress():
 
 
 def test_force_stuck_orphaned_in_progress_ignores_age_on_startup():
-    """DASH2-002: startup reconcile force-sticks orphans with no live proc."""
+    """DASH2-002: startup reconcile force-sticks orphans past grace window."""
     srv = _load_server()
     srv._running_procs.clear()
-    stale = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+    grace = int(getattr(srv, "STARTUP_ORPHAN_GRACE_S", 120) or 120)
+    stale = (
+        datetime.now(timezone.utc) - timedelta(seconds=grace + 5)
+    ).isoformat()
     jobs = {
         "jobs": [
             {
@@ -812,6 +832,39 @@ def test_force_stuck_orphaned_in_progress_ignores_age_on_startup():
         close_tab.assert_called_once_with(
             "orphan-fill", srv.RESUMES_DIR / "orphan-fill"
         )
+
+
+def test_startup_orphan_grace_skips_fresh_in_progress():
+    """Mid-PartyRock restart must not instantly stuck a just-updated job."""
+    srv = _load_server()
+    srv._running_procs.clear()
+    assert getattr(srv, "STARTUP_ORPHAN_GRACE_S", 0) >= 60
+    fresh = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+    jobs = {
+        "jobs": [
+            {
+                "id": "fresh-tailor",
+                "status": "tailoring",
+                "status_detail": "Waiting on resume from PartyRock…",
+                "session_key": "agent:job-hunter:job-fresh-tailor",
+                "updated_at": fresh,
+            }
+        ]
+    }
+
+    @contextmanager
+    def _fake_locked(*, allow_purge=False):
+        yield jobs
+
+    with mock.patch.object(
+        srv, "locked_jobs_for_write", _fake_locked
+    ), mock.patch.object(
+        srv, "close_job_partyrock_tab", return_value={"closed": True}
+    ) as close_tab:
+        forced = srv._force_stuck_orphaned_in_progress(ignore_age=True)
+        assert forced == []
+        assert jobs["jobs"][0]["status"] == "tailoring"
+        close_tab.assert_not_called()
 
 
 def test_force_stuck_orphaned_respects_stale_age():
@@ -875,7 +928,7 @@ def test_mark_submitted_kills_proc_in_source():
     chunk = src.split("def _handle_mark_submitted", 1)[1].split(
         "def _handle_edit_applied", 1
     )[0]
-    assert "_kill_process_tree" in chunk
+    assert "_graceful_stop_fill_session" in chunk
     assert "abort_gateway_session" in chunk
 
 
@@ -997,7 +1050,19 @@ def test_app_js_surfaces_applied_after_mark_submitted():
 def test_launch_script_reloads_focused_ui_on_reuse():
     """Blank CfT --app= tabs after server downtime must reload on focus."""
     src = (HERE / "launch_dashboard.sh").read_text(encoding="utf-8")
-    assert 'grep -q \'class="ops-shell"\'' in src
+    assert 'class="ops-shell"' in src
+    # Auth serves login.html — readiness must accept login OR ops-shell.
+    assert 'id="login-form"' in src
+    assert "ui_lifecycle_detached" in src
+    # Health: /api/status + grep <<< (no printf|grep pipefail SIGPIPE).
+    assert "dashboard_api_status_ok" in src
+    assert "wait_for_dashboard_ready" in src
+    assert 'grep -qF' in src and '<<< "${body}"' in src
+    assert "printf '%s' \"${body}\" | grep" not in src
+    # AppleScript do shell script / IDE shells SIGTERM the process group —
+    # server must be spawned with start_new_session (see JH_SPAWN_* block).
+    assert "start_new_session=True" in src
+    assert "JH_SPAWN_SERVER" in src
     assert "reload_dashboard_ui_window" in src
     open_chunk = src.split("open_dashboard_ui() {", 1)[1].split("\n}\n", 1)[0]
     assert "focus_dashboard_ui" in open_chunk
@@ -1033,7 +1098,7 @@ def test_read_jobs_recovers_corrupt_json(tmp_path):
     )
     with mock.patch.object(srv, "JOBS_FILE", jobs_file), mock.patch.object(
         srv, "JOBS_LOCK_FILE", tmp_path / "jobs.json.lock"
-    ):
+    ), mock.patch.object(srv, "_jl_use_jobs_db", return_value=False):
         data = srv.read_jobs()
     assert data["jobs"][0]["id"] == "ok"
     assert jobs_file.read_text(encoding="utf-8").startswith("{")
@@ -1046,9 +1111,62 @@ def test_read_jobs_empty_when_corrupt_and_no_backup(tmp_path):
     jobs_file.write_text("{broken", encoding="utf-8")
     with mock.patch.object(srv, "JOBS_FILE", jobs_file), mock.patch.object(
         srv, "JOBS_LOCK_FILE", tmp_path / "jobs.json.lock"
-    ):
+    ), mock.patch.object(srv, "_jl_use_jobs_db", return_value=False):
         data = srv.read_jobs()
     assert data == {"jobs": []}
+
+
+def test_open_url_in_brave_uses_open_a_brave():
+    """Apply URL opens go through open -a 'Brave Browser' on darwin."""
+    srv = _load_server()
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        class R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return R()
+
+    with mock.patch.object(srv.sys, "platform", "darwin"), mock.patch.object(
+        srv.subprocess, "run", side_effect=fake_run
+    ):
+        ok = srv.open_url_in_brave("https://boards.greenhouse.io/acme/jobs/1")
+        bad = srv.open_url_in_brave("javascript:alert(1)")
+        empty = srv.open_url_in_brave("")
+    assert ok == {"ok": True, "browser": "brave"}
+    assert calls == [["open", "-a", "Brave Browser", "https://boards.greenhouse.io/acme/jobs/1"]]
+    assert bad.get("ok") is False
+    assert empty.get("ok") is False
+
+
+def test_open_url_in_brave_rejects_non_http():
+    srv = _load_server()
+    with mock.patch.object(srv.subprocess, "run") as run:
+        out = srv.open_url_in_brave("file:///etc/passwd")
+    assert out["ok"] is False
+    run.assert_not_called()
+
+
+def test_captcha_open_application_uses_brave_helper():
+    """CAPTCHA dialog 'Open Application' must route through open_url_in_brave."""
+    src = SERVER_PATH.read_text(encoding="utf-8")
+    assert "open_url_in_brave(apply_url)" in src
+    assert 'subprocess.run(["open", apply_url]' not in src
+
+
+def test_app_js_apply_links_open_in_brave():
+    """Apply anchors use data-open-brave + POST /api/open-url (not raw target=_blank alone)."""
+    src = APP_JS.read_text(encoding="utf-8")
+    assert "data-open-brave" in src
+    assert 'fetch("/api/open-url"' in src
+    assert "openApplyUrlInBrave" in src
+    fn = src.split("function safeExternalAnchor(", 1)[1].split("\nfunction ", 1)[0]
+    assert 'data-open-brave="1"' in fn
+    assert 'closest("a[data-open-brave]")' in src
+    assert '["api", "open-url"]' in SERVER_PATH.read_text(encoding="utf-8")
+    assert "def open_url_in_brave" in SERVER_PATH.read_text(encoding="utf-8")
 
 
 def test_app_js_connection_error_banner():
@@ -1057,6 +1175,10 @@ def test_app_js_connection_error_banner():
     assert "showConnectionBanner" in src
     assert "connection-error-bar" in src
     assert 'addEventListener("online"' in src
+    # Grace + fast recovery: one Tailscale blip must not flash red for a minute.
+    assert "POLL_FAILS_BEFORE_BANNER" in src
+    assert "POLL_RECOVERY_MS" in src
+    assert 'addEventListener("visibilitychange"' in src
 
 
 def test_app_js_timeline_starts_collapsed_and_auto_collapses():
@@ -1088,7 +1210,7 @@ def test_app_js_start_failure_invalidates_etag_not_just_json():
     assert start_fn.count("invalidateJobsListCache()") >= 2
     poll_fn = src.split("async function poll()", 1)[1].split("\nfunction openUtil(", 1)[0]
     assert "if (lastJobsJSON == null)" in poll_fn
-    assert 'await fetch("/api/jobs")' in poll_fn
+    assert 'fetch("/api/jobs"' in poll_fn
 
 
 def test_app_js_optimistic_fill_restores_fast_poll():
@@ -1142,6 +1264,38 @@ def test_list_filters_persist_per_family_in_localstorage():
     assert "swapQueueFilterState" in setq
 
 
+def test_comprehensive_list_filters_and_lt5_yoe():
+    """Apply/flags/posted/deleted filters + <5 YOE wired in UI and app.js."""
+    src = APP_JS.read_text(encoding="utf-8")
+    html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'value="lt5"' in html
+    assert "jobMatchesApplyFilter" in src
+    assert "jobMatchesFlagsFilter" in src
+    assert "jobMatchesPostedAccuracyFilter" in src
+    assert "jobMatchesDeletedReasonFilter" in src
+    assert 'if (key === "unresolved_url")' in src
+    assert 'id="apply-filter"' in html
+    assert 'value="unresolved_url"' in html
+    assert 'id="flags-filter"' in html
+    assert 'value="staffing_agency"' in html
+    assert 'value="c2c"' in html
+    assert 'id="posted-accuracy-filter"' in html
+    assert 'id="deleted-reason-filter"' in html
+    yoe_fn = src.split("function jobMatchesYoeFilter", 1)[1].split(
+        "function jobMatchesDateFilter", 1
+    )[0]
+    assert 'yoeFilter === "lt5"' in yoe_fn
+    assert "return ymin < 5" in yoe_fn
+    flags_fn = src.split("function jobMatchesFlagsFilter", 1)[1].split(
+        "\nfunction ", 1
+    )[0]
+    assert 'key === "staffing_agency"' in flags_fn
+    assert 'key === "c2c"' in flags_fn
+    assert 'cache: "no-store"' in src.split("async function pollStatus()", 1)[1].split(
+        "\nasync function ", 1
+    )[0]
+
+
 def _setqueue_call_lines(src: str) -> list[str]:
     return [ln.strip() for ln in src.splitlines() if "setQueue(" in ln]
 
@@ -1153,13 +1307,19 @@ def test_app_js_setqueue_only_from_user_tab_clicks():
     assert lines == [
         "function setQueue(next) {",
         'setQueue(queue === "deleted" ? "open" : "deleted");',
-        "if (q) setQueue(q);",
+        "setQueue(q);",
     ]
     bind = src.split("function bindOpsChrome()", 1)[1].split(
         "\nfunction ", 1
     )[0]
-    assert "if (q) setQueue(q);" in bind
+    assert "if (!q) return;" in bind
+    assert "setQueue(q);" in bind
     assert 'e.target.closest(".mstat")' in bind
+    # Queue view restore must not be skipped — selection/scroll survive tab switches.
+    setq = src.split("function setQueue(next)", 1)[1].split("\nfunction ", 1)[0]
+    assert "saveQueueViewState" in setq
+    assert "applyQueueViewState" in setq
+    assert "restoreJobListScrollTop" in setq
 
     for name, splitter in (
         ("applyFillStartLocally", "\nasync function startJob"),
@@ -1210,7 +1370,7 @@ def test_app_js_job_sort_fallbacks():
 
 
 def test_deleted_toolbar_filters_and_empty_deleted_side_by_side():
-    """Deleted queue: Filters and Empty deleted share the toolbar 50/50."""
+    """Deleted queue: Filters grow; Empty deleted is a compact trash icon."""
     html = INDEX_HTML.read_text(encoding="utf-8")
     src = APP_JS.read_text(encoding="utf-8")
     assert 'class="list-filters-toolbar"' in html
@@ -1219,19 +1379,34 @@ def test_deleted_toolbar_filters_and_empty_deleted_side_by_side():
         html,
     )
     assert re.search(
-        r'id="list-filters">[\s\S]*id="filters-toggle"[\s\S]*</div>\s*'
-        r'<button type="button" class="empty-deleted-btn" id="empty-deleted-btn"',
+        r'id="list-filters">[\s\S]*id="filters-toggle"[\s\S]*</div>'
+        r'(?:\s|<!--.*?-->)*'
+        r'<button type="button" class="empty-deleted-btn(?: guest-hide)?" id="empty-deleted-btn"',
         html,
     )
-    assert "Empty deleted" in html
+    assert 'aria-label="Empty deleted"' in html
+    assert "Empty deleted</button>" not in html
     assert html.count('id="empty-deleted-btn"') == 1
-    assert "flex: 1 1 50%" in html
+    assert 'class="filters-popover-export guest-hide"' in html or 'class="filters-popover-export"' in html
+    assert html.count('id="export-pdf-btn"') == 1
+    assert re.search(
+        r'id="filters-popover"[\s\S]*id="export-pdf-btn"[\s\S]*</div>\s*</div>\s*</div>\s*'
+        r'</div>(?:\s|<!--.*?-->)*'
+        r'<button type="button" class="empty-deleted-btn(?: guest-hide)?"',
+        html,
+    )
+    assert "export-pdf-btn" not in html.split('class="list-filters-toolbar"')[1].split('id="filters-popover"')[0]
+    assert "min-width: 420px" in html
+    assert "flex: 0 0 auto" in html
     empty_fn = src.split("async function emptyDeleted()", 1)[1].split(
         "\nasync function ", 1
     )[0]
-    assert 'confirm(`Permanently remove ${n} deleted job(s)?' in empty_fn
+    assert 'confirm("are u sure")' in empty_fn
     assert '"/api/jobs/empty-deleted"' in empty_fn
     assert 'classList.toggle("visible", queue === "deleted")' in src
+    assert "async function emptyDeletedReason(" in src
+    assert '"/api/jobs/empty-deleted-reason"' in src
+    assert "empty-reason-btn" in src
 
 
 def test_description_api_prefers_jd_full_over_preview():
@@ -1321,6 +1496,22 @@ def test_app_js_activity_dot_active_vs_ready():
     bar = src.split("function updateStatusBar(", 1)[1].split("\nasync function ", 1)[0]
     assert "jobActivityDot(" in bar
     assert "activity-ready" in bar or "activity-${" in bar
+    assert "formatDiscoveryStatusMeta" in bar
+    assert "activity_detail" in bar
+
+    fmt_fn = src.split("function formatDiscoveryStatusMeta(", 1)[1].split("\nfunction updateStatusBar", 1)[0]
+    assert 'phase === "tagging"' in fmt_fn
+    assert 'phase === "resolving"' in fmt_fn
+    assert 'phase === "backfill_jd"' in fmt_fn
+    assert "filled" in fmt_fn
+    assert "joinOrFallback" in fmt_fn
+    assert "resolve_failed" in fmt_fn
+    # Must use JD backfill counters — not resolve_done/total (that left the
+    # yellow bar stuck on "backfilling missing JDs…" with no numbers).
+    backfill_block = fmt_fn.split('phase === "backfill_jd"', 1)[1].split("if (phase ===", 1)[0]
+    assert "p.filled" in backfill_block or "filled" in backfill_block
+    assert "remaining" in backfill_block
+    assert "resolve_total" not in backfill_block.split("Parallel")[0]
 
     group_block = src.split("html = groupEntries.map", 1)[1].split("list.innerHTML", 1)[0]
     assert "jobActivityDot(" in group_block
@@ -1440,7 +1631,7 @@ def test_cancel_bumps_fill_gen():
 
     handler = srv.Handler.__new__(srv.Handler)
     with mock.patch.object(srv, "locked_jobs_for_write", _fake_locked), mock.patch.object(
-        srv, "_kill_process_tree"
+        srv, "_graceful_stop_fill_session"
     ), mock.patch.object(srv, "abort_gateway_session"), mock.patch.object(
         srv, "clear_fill_activity"
     ), mock.patch.object(
@@ -1448,8 +1639,7 @@ def test_cancel_bumps_fill_gen():
     ), mock.patch.object(handler, "_send_json"):
         handler._handle_cancel("run-cancel")
     assert jobs["jobs"][0]["fill_gen"] == 4
-    assert jobs["jobs"][0]["status"] != "discovered"
-    assert jobs["jobs"][0]["status"] == "resume_ready"
+    assert jobs["jobs"][0]["status"] == "discovered"
 
 
 def test_stale_fill_gen_blocks_pipeline_patch():
@@ -1774,9 +1964,11 @@ def test_empty_jd_uses_extract_not_open_agent_in_source():
 
 def test_tectonic_fail_agent_does_not_fill_in_source():
     src = SERVER_PATH.read_text(encoding="utf-8")
-    chunk = src.split("if not compile_ok:", 1)[1].split(
-        "Fitting resume within two pages", 1
-    )[0]
+    # Main tailor→fill path (not compile-only orphan retry): agent may fix LaTeX
+    # but must never be told to fill / ready_for_review.
+    marker = 'job_id, "PDF compile failure"'
+    assert marker in src
+    chunk = src.split(marker, 1)[1].split("Fitting resume within two pages", 1)[0]
     assert "Do NOT fill the application" in chunk
     assert "set ready_for_review" in chunk
     assert "continue the pipeline (fill the application" not in chunk
@@ -1833,7 +2025,7 @@ if __name__ == "__main__":
     test_app_js_concurrent_fill_no_global_busy_gate()
     test_app_js_start_fill_mode_no_false_skip_without_pdf()
     test_app_js_escapes_question_and_cancel_gate()
-    test_app_js_cancel_stays_on_current_tab()
+    test_app_js_cancel_surfaces_open_after_abort()
     test_app_js_uses_js_string_escape_on_detail_actions()
     test_restore_handler_accepts_deleted_in_source()
     test_delete_kills_running_proc_in_source()
@@ -1851,6 +2043,7 @@ if __name__ == "__main__":
     test_app_js_company_apply_count_badge()
     test_app_js_mark_applied_while_in_progress()
     test_force_stuck_orphaned_in_progress_ignores_age_on_startup()
+    test_startup_orphan_grace_skips_fresh_in_progress()
     test_force_stuck_orphaned_respects_stale_age()
     test_force_stuck_orphaned_when_past_stale()
     test_mark_submitted_kills_proc_in_source()
@@ -1863,6 +2056,10 @@ if __name__ == "__main__":
     test_app_js_surfaces_deleted_and_skip_without_classic()
     test_classic_routes_redirect_to_ops()
     test_app_js_surfaces_applied_after_mark_submitted()
+    test_open_url_in_brave_uses_open_a_brave()
+    test_open_url_in_brave_rejects_non_http()
+    test_captcha_open_application_uses_brave_helper()
+    test_app_js_apply_links_open_in_brave()
     test_cancel_bumps_fill_gen()
     test_stale_fill_gen_blocks_pipeline_patch()
     test_subprocess_cooperative_abort_ignores_stale_gen()
@@ -1890,6 +2087,7 @@ if __name__ == "__main__":
     test_temp_applied_count_override_is_null()
     test_kpi_counts_use_per_family_filter_state()
     test_list_filters_persist_per_family_in_localstorage()
+    test_comprehensive_list_filters_and_lt5_yoe()
     test_app_js_setqueue_only_from_user_tab_clicks()
     test_app_js_boot_render_without_auto_queue()
     test_header_tooltip_css_covers_nested_buttons_without_click_capture()

@@ -32,6 +32,8 @@ const ctx = vm.createContext({
   jobWorkModeDisplay: () => ({ mode: "unknown", approx: false }),
   jobMinYoeDisplay: () => ({ n: null, approx: false }),
   jobSalaryDisplay: () => ({ min: null, max: null, approx: false }),
+  jobPostedDisplay: () => ({ time: null, iso: null, approx: false }),
+  formatDate: () => "",
   formatWorkMode: (m) => m,
   formatYoeLabel: () => "",
   formatSalaryLabel: () => "",
@@ -42,6 +44,7 @@ const ctx = vm.createContext({
   queueBucket: (status) => (status === "deleted" ? "deleted" : "open"),
   companyApplyCountBadgeHtml: () => "",
   sourceChipsHtml: () => "",
+  isJobSeen: () => false,
   escapeHtml: (s) => String(s == null ? "" : s)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -152,6 +155,20 @@ function usPersonChipCount(html) {
   assert.match(row, /class="tag deleted-reason"/);
 }
 
+// Staffing agency stamp shows sidebar chip after backfill
+{
+  const row = ctx.renderJobRow({
+    id: "fixture-staffing",
+    title: "Dummy ML Engineer",
+    company: "Acme Staffing LLC",
+    status: "discovered",
+    staffing_agency: true,
+  });
+  assert.match(row, /class="tag staffing-agency"/);
+  assert.match(row, />Staffing agency</);
+  assert.strictEqual((row.match(/>Staffing agency</g) || []).length, 1, row);
+}
+
 // Extra deleted reason kept when Clearance already stamped
 {
   const row = ctx.renderJobRow({
@@ -165,6 +182,28 @@ function usPersonChipCount(html) {
   assert.strictEqual(clearanceChipCount(row), 1, row);
   assert.match(row, /Excessive YOE/);
   assert.doesNotMatch(row, /deleted-reason"[^>]*>Clearance/);
+}
+
+// Incomplete JD sidebar chip matches filter stamp
+{
+  const incomplete = ctx.renderJobRow({
+    id: "fixture-incomplete-jd",
+    title: "Dummy Role",
+    company: "Fixture Co",
+    status: "discovered",
+    jd_incomplete: true,
+  });
+  assert.match(incomplete, /class="tag incomplete-jd"/);
+  assert.match(incomplete, />Incomplete JD</);
+  const complete = ctx.renderJobRow({
+    id: "fixture-complete-jd",
+    title: "Dummy Role",
+    company: "Fixture Co",
+    status: "discovered",
+    jd_incomplete: false,
+    has_description: true,
+  });
+  assert.doesNotMatch(complete, /incomplete-jd/);
 }
 
 console.log("OK test_list_tag_dedupe");

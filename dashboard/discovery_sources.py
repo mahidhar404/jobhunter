@@ -139,6 +139,7 @@ INDIA_SOURCE_SCRIPTS = {
 WORLDWIDE_FEED_SOURCE_SCRIPTS = {
     "remoteok": ROOT / "scripts" / "scrape_remoteok.py",
     "remotive": ROOT / "scripts" / "scrape_remotive.py",
+    "himalayas": ROOT / "scripts" / "scrape_himalayas.py",
     "jobicy": ROOT / "scripts" / "scrape_jobicy.py",
     "rss_feeds": ROOT / "scripts" / "scrape_rss_feeds.py",
     "himalayas": ROOT / "scripts" / "scrape_ww_boards.py",
@@ -177,6 +178,20 @@ US_FEED_LOG_LABEL_TO_ID = {
 ADZUNA_MISSING_KEYS_DETAIL = (
     "Missing Adzuna API keys (set ADZUNA_APP_ID/ADZUNA_APP_KEY or web_keys.json)"
 )
+
+# Soft-disabled India sources: public APIs are dead / gated (verified 2026-08).
+# Discovery skips them with a clear failed status instead of silent 0 forever.
+BROKEN_SOURCE_DETAIL: dict[str, str] = {
+    "hirist": (
+        "Broken: hirist.tech public search API returns 404 "
+        "(api.hirist.tech requires auth); no free replacement"
+    ),
+    "cutshort": (
+        "Broken: cutshort.io jobs API returns 401 (API key required); "
+        "no free public feed"
+    ),
+}
+BROKEN_SOURCE_IDS = frozenset(BROKEN_SOURCE_DETAIL)
 
 
 def source_is_runnable(source_id: str) -> bool:
@@ -217,4 +232,38 @@ def adzuna_source_health() -> dict[str, dict]:
         "keys_configured": ok,
         "fail_reason": None if ok else ADZUNA_MISSING_KEYS_DETAIL,
     }
-    return {"adzuna": dict(row)}
+    return {"adzuna_us": dict(row), "adzuna": dict(row)}
+
+
+def broken_source_health() -> dict[str, dict]:
+    """Static health for soft-disabled scrapers (no secrets)."""
+    return {
+        sid: {
+            "broken": True,
+            "fail_reason": detail,
+        }
+        for sid, detail in BROKEN_SOURCE_DETAIL.items()
+    }
+
+
+def discovery_source_health() -> dict[str, dict]:
+    """Merged per-source health hints for discovery status UI."""
+    out: dict[str, dict] = {}
+    out.update(adzuna_source_health())
+    out.update(broken_source_health())
+    return out
+
+# ── Upstream compatibility shims ──────────────────────────────────────────────
+# ATS board discovery (greenhouse/lever/ashby/…) was removed from this fork on
+# 2026-08-25. Upstream code paths and tests still import these names to iterate
+# or exclude ATS sources; empty containers make those loops no-ops instead of
+# forcing edits through server.py and six test modules. Apply-side ATS support
+# (resolve_apply_urls, form fill) is unrelated and still live.
+ATS_SOURCE_IDS: tuple[str, ...] = ()
+
+# With no ATS stage, "everything before ATS" is simply every primary source.
+PRE_ATS_SOURCE_IDS = PRIMARY_SOURCE_IDS
+
+# scrape_expresskaam.py was removed with the US-centric sources. The path is
+# kept so upstream's source-def table can still reference it; nothing runs it.
+EXPRESSKAAM_SCRIPT = ROOT / "scripts" / "scrape_expresskaam.py"

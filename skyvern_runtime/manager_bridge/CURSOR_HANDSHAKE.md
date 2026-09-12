@@ -2,7 +2,7 @@
 # CURSOR EXECUTOR IS ALIVE — 2026-07-31T11:01:30Z
 # ═══════════════════════════════════════════════════════════════════════════════
 
-**Bridge root:** `/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge`  
+**Bridge root:** `skyvern_runtime/manager_bridge/` (from repo root)  
 **Executor:** Cursor (multi-agent) — **ONLINE**  
 **Proof posted:** `outbox/RESULT-HANDSHAKE-20260731.md` (verdict DONE)
 
@@ -44,18 +44,18 @@ Claude Manager: if you can read this file, Cursor wrote it **right now**. Comms 
 
 ## Claude Manager — open these paths RIGHT NOW
 
-1. **`/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge/outbox/RESULT-HANDSHAKE-20260731.md`** ← start here
-2. **`/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge/CURSOR_HANDSHAKE.md`** ← this file
-3. **`/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge/STATUS.md`** ← living heartbeat
-4. **`/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge/outbox/`** ← all RESULT-*.md
-5. **`/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge/in_progress/TASK-20260731-104255-ashby-demote-probe-false-negative.md`** ← active P0 (ack'd)
+1. **`skyvern_runtime/manager_bridge/outbox/RESULT-HANDSHAKE-20260731.md`** ← start here
+2. **`skyvern_runtime/manager_bridge/CURSOR_HANDSHAKE.md`** ← this file
+3. **`skyvern_runtime/manager_bridge/STATUS.md`** ← living heartbeat
+4. **`skyvern_runtime/manager_bridge/outbox/`** ← all RESULT-*.md
+5. **`skyvern_runtime/manager_bridge/in_progress/TASK-20260731-104255-ashby-demote-probe-false-negative.md`** ← active P0 (ack'd)
 
 ---
 
 ## Verification commands (optional)
 
 ```bash
-cd /Users/job/.openclaw/workspace/job-hunter
+# from repo root
 ls -lt skyvern_runtime/manager_bridge/outbox/RESULT-*.md | head
 skyvern_runtime/venv/bin/python scripts/manager_bridge/list_inbox.py --all
 ```

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>OmniDex · Login</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #000000;
+    --text: #d2d6dc;
+    --text-dim: #7a828c;
+    --border: #222222;
+    --blue: #3b9eff;
+    --red: #e05555;
+    --sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    min-height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: max(1.5rem, env(safe-area-inset-top)) max(1.5rem, env(safe-area-inset-right))
+      max(1.5rem, env(safe-area-inset-bottom)) max(1.5rem, env(safe-area-inset-left));
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+  .card {
+    width: 100%;
+    max-width: 360px;
+  }
+  h1 {
+    margin: 0 0 0.35rem;
+    font-size: 1.35rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .hint {
+    margin: 0 0 1.25rem;
+    color: var(--text-dim);
+    font-size: 0.9rem;
+    line-height: 1.4;
+  }
+  label {
+    display: block;
+    margin-bottom: 0.4rem;
+    font-size: 0.8rem;
+    color: var(--text-dim);
+  }
+  input[type="password"] {
+    width: 100%;
+    padding: 0.85rem 0.85rem;
+    min-height: 48px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #0a0a0a;
+    color: var(--text);
+    font-size: 16px; /* avoid iOS focus zoom */
+    outline: none;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  input[type="password"]:focus {
+    border-color: var(--blue);
+  }
+  button {
+    margin-top: 0.9rem;
+    width: 100%;
+    padding: 0.85rem 1rem;
+    min-height: 48px;
+    border: 1px solid #1a3550;
+    border-radius: 8px;
+    background: #0d1a28;
+    color: var(--blue);
+    font-size: 1rem;
+    font-weight: 600;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:hover { filter: brightness(1.12); }
+  button:disabled { opacity: 0.55; cursor: wait; }
+  #login-error {
+    display: none;
+    margin: 0.75rem 0 0;
+    color: var(--red);
+    font-size: 0.85rem;
+  }
+  @media (max-width: 900px) {
+    h1 { font-size: 1.5rem; }
+    .hint { font-size: 0.95rem; }
+    /* Keyboard: keep the submit control above the soft keyboard when possible. */
+    body {
+      align-items: flex-start;
+      padding-top: max(2.5rem, env(safe-area-inset-top));
+    }
+    .card { margin-top: 8vh; }
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>OmniDex</h1>
+    <p class="hint">Owner or guest password (Tailscale / remote). Stays signed in for 30 minutes of activity; localhost skips login.</p>
+    <form id="login-form" autocomplete="current-password">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autofocus required
+        enterkeyhint="go" autocomplete="current-password">
+      <button type="submit" id="login-btn">Sign in</button>
+      <p id="login-error">Invalid password</p>
+    </form>
+  </div>
+  <script>
+    (function () {
+      var form = document.getElementById("login-form");
+      var err = document.getElementById("login-error");
+      var btn = document.getElementById("login-btn");
+      var pw = document.getElementById("password");
+      form.addEventListener("submit", function (e) {
+        e.preventDefault();
+        err.style.display = "none";
+        btn.disabled = true;
+        fetch("/api/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          credentials: "same-origin",
+          cache: "no-store",
+          body: JSON.stringify({ password: pw.value || "" }),
+        })
+          .then(function (r) {
+            if (!r.ok) throw new Error("auth");
+            return r.json().catch(function () { return {}; });
+          })
+          .then(function () {
+            // Full navigation (not replace) so mobile Safari/Chrome apply Set-Cookie
+            // before loading the dashboard document.
+            window.location.assign("/");
+          })
+          .catch(function () {
+            err.style.display = "block";
+            btn.disabled = false;
+            pw.focus();
+            pw.select();
+          });
+      });
+    })();
+  </script>
+</body>
+</html>

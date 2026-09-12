@@ -13,6 +13,8 @@ import os
 import re
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -26,10 +28,16 @@ from apply_urls import is_aggregator_url, is_known_ats_url  # noqa: E402
 from jd_fingerprint import jd_fingerprint, normalize_jd_text  # noqa: E402
 
 # Public-search unit tests stay offline — never launch LinkedIn CfT profile.
-def _disabled_linkedin_session(job: dict, *, headless: bool = False) -> dict | None:
-    return None
+# Restore in tearDownModule so other test modules see the real signature.
+_ORIG_TRY_LINKEDIN_SESSION = rau.try_linkedin_session_resolve
 
-rau.try_linkedin_session_resolve = _disabled_linkedin_session  # type: ignore[assignment]
+
+def setUpModule() -> None:
+    rau.try_linkedin_session_resolve = lambda *a, **k: None  # type: ignore[assignment]
+
+
+def tearDownModule() -> None:
+    rau.try_linkedin_session_resolve = _ORIG_TRY_LINKEDIN_SESSION
 
 
 LINKEDIN_URL = "https://www.linkedin.com/jobs/view/4452248501"
@@ -708,7 +716,7 @@ class TestApplyResolvePersistence(unittest.TestCase):
             rau.classify_apply_resolve_status(
                 {"confidence": "low", "reason": "not_logged_in"}
             ),
-            "failed",
+            "skipped",
         )
         self.assertEqual(
             rau.classify_apply_resolve_status(
@@ -800,13 +808,22 @@ class TestApplyResolvePersistence(unittest.TestCase):
             "apply_url": LINKEDIN_URL,
             "job_url": LINKEDIN_URL,
         }
-        self.assertTrue(rau.should_auto_resolve_job(job))
-        # Terminal easy_apply still on LinkedIn → skip
-        job["apply_resolve_status"] = "easy_apply"
+        # Default: LinkedIn is manual (Resolve ATS), not batch auto-resolve.
         self.assertFalse(rau.should_auto_resolve_job(job))
-        # ok but still LinkedIn → re-resolve
+        self.assertTrue(
+            rau.should_auto_resolve_job(job, include_linkedin=True)
+        )
+        # Terminal easy_apply still on LinkedIn → skip even when LI enabled
+        job["apply_resolve_status"] = "easy_apply"
+        self.assertFalse(
+            rau.should_auto_resolve_job(job, include_linkedin=True)
+        )
+        # ok but still LinkedIn → re-resolve only when include_linkedin
         job["apply_resolve_status"] = "ok"
-        self.assertTrue(rau.should_auto_resolve_job(job))
+        self.assertFalse(rau.should_auto_resolve_job(job))
+        self.assertTrue(
+            rau.should_auto_resolve_job(job, include_linkedin=True)
+        )
 
     def test_resolve_discovery_apply_urls_http_many_mocked(self):
         greenhouse = "https://boards.greenhouse.io/acme/jobs/1"
@@ -846,6 +863,7 @@ class TestApplyResolvePersistence(unittest.TestCase):
                 since_iso="2026-08-20T11:00:00+00:00",
                 write=True,
                 concurrency=20,
+                include_linkedin=True,
                 http_many_fn=fake_http_many,
                 progress_cb=lambda d, t: progress.append((d, t)),
             )
@@ -856,6 +874,32 @@ class TestApplyResolvePersistence(unittest.TestCase):
         persist.assert_called_once()
         self.assertIn((0, 1), progress)
         self.assertIn((1, 1), progress)
+
+    def test_resolve_discovery_skips_linkedin_by_default(self):
+        job = {
+            "id": "li-manual",
+            "status": "discovered",
+            "apply_url": LINKEDIN_URL,
+            "job_url": LINKEDIN_URL,
+            "created_at": "2026-08-20T12:00:00+00:00",
+            "updated_at": "2026-08-20T12:00:00+00:00",
+        }
+
+        def boom_http(*_a, **_k):
+            raise AssertionError("LinkedIn must not batch-resolve by default")
+
+        with patch.object(rau, "locked_jobs_for_read") as lr:
+            @contextlib.contextmanager
+            def _read():
+                yield {"jobs": [job]}
+            lr.return_value = _read()
+            summary = rau.resolve_discovery_apply_urls(
+                since_iso="2026-08-20T11:00:00+00:00",
+                write=True,
+                http_many_fn=boom_http,
+            )
+        self.assertEqual(summary["considered"], 0)
+        self.assertFalse(summary.get("include_linkedin"))
 
     def test_resolve_discovery_skips_already_resolved(self):
         job = {
@@ -896,7 +940,7 @@ class TestApplyResolvePersistence(unittest.TestCase):
             "created_at": "2026-08-20T00:00:00+00:00",
         }
         selected = rau.select_jobs_for_discovery_resolve(
-            [newer, older], since_iso=None, limit=1,
+            [newer, older], since_iso=None, limit=1, include_linkedin=True,
         )
         self.assertEqual(len(selected), 1)
         self.assertEqual(selected[0]["id"], "old")
@@ -959,7 +1003,35 @@ class TestApplyResolvePersistence(unittest.TestCase):
         # Idempotent: already deleted → no re-prune
         self.assertFalse(rau.should_prune_unresolved_apply_url(failed))
 
-    def test_persist_prunes_unresolved_and_tags(self):
+    def test_not_logged_in_and_authwall_never_prune(self):
+        not_logged = _emed_job(
+            id="u-login",
+            status="discovered",
+            apply_resolve_status="skipped",
+            apply_resolve_reason="not_logged_in",
+            apply_resolve_message="Open LinkedIn resolve browser first",
+            apply_resolve_search_attempted=True,  # even if falsely stamped
+        )
+        authwall = _emed_job(
+            id="u-auth",
+            status="discovered",
+            apply_resolve_status="skipped",
+            apply_resolve_reason="authwall",
+        )
+        self.assertFalse(rau.should_prune_unresolved_apply_url(not_logged))
+        self.assertFalse(rau.should_prune_unresolved_apply_url(authwall))
+        self.assertFalse(rau.tombstone_unresolved_apply_url(not_logged))
+        self.assertEqual(not_logged["status"], "discovered")
+        self.assertEqual(
+            rau.classify_apply_resolve_status(
+                {"confidence": "low", "reason": "not_logged_in"}
+            ),
+            "skipped",
+        )
+        self.assertIn("not_logged_in", rau._LINKEDIN_TERMINAL_NO_SEARCH)
+        self.assertIn("authwall", rau._LINKEDIN_TERMINAL_NO_SEARCH)
+
+    def test_persist_tags_unresolved_without_deleting(self):
         job = _emed_job(id="persist-unresolved", status="discovered")
         scored = {
             "confidence": "low",
@@ -978,11 +1050,12 @@ class TestApplyResolvePersistence(unittest.TestCase):
              patch.object(rau, "_tombstone_url_block") as block:
             out = rau.persist_job_resolution("persist-unresolved", scored)
         self.assertIsNotNone(out)
-        self.assertEqual(job["status"], "deleted")
-        self.assertEqual(job["deleted_reason"], "unresolved_apply_url")
+        # Tag only — leave in Open for manual Resolve ATS (no auto-delete).
+        self.assertEqual(job["status"], "discovered")
+        self.assertNotEqual(job.get("deleted_reason"), "unresolved_apply_url")
         self.assertTrue(job.get("unresolved_apply_url"))
         self.assertEqual(job["apply_resolve_status"], "failed")
-        block.assert_called_once()
+        block.assert_not_called()
 
     def test_persist_success_clears_unresolved_tag(self):
         job = _emed_job(
@@ -1107,7 +1180,8 @@ class TestSearchBeforePrune(unittest.TestCase):
         self.assertEqual(job["apply_resolve_status"], "ok")
         block.assert_not_called()
 
-    def test_discovery_linkedin_miss_searches_before_persist_fail(self):
+    def test_discovery_linkedin_miss_uses_reliable_before_persist_fail(self):
+        """LinkedIn HTTP miss → reliable fallback (no public SERP by default)."""
         job = {
             "id": "li-miss-1",
             "status": "discovered",
@@ -1134,10 +1208,12 @@ class TestSearchBeforePrune(unittest.TestCase):
         def fake_resolve(job_arg, **kw):
             search_called["n"] += 1
             self.assertFalse(kw.get("linkedin_session", True))
+            if kw.get("search_fn") is not None:
+                self.assertEqual(kw["search_fn"]("x"), [])
             return {
                 "confidence": "high",
                 "url": greenhouse,
-                "reason": "public_search",
+                "reason": "ats_board_api",
                 "score": 1.0,
             }
 
@@ -1157,6 +1233,7 @@ class TestSearchBeforePrune(unittest.TestCase):
                 since_iso="2026-08-20T11:00:00+00:00",
                 write=True,
                 concurrency=20,
+                include_linkedin=True,
                 http_many_fn=fake_http_many,
                 resolve_job_fn=fake_resolve,
             )
@@ -1283,7 +1360,8 @@ class TestSearchBeforePrune(unittest.TestCase):
         self.assertNotIn("unresolved_apply_url", job)
         block.assert_not_called()
 
-    def test_discovery_http_error_searches_before_persist(self):
+    def test_discovery_http_error_uses_reliable_before_persist(self):
+        """http_error LinkedIn miss → reliable fallback, not public SERP."""
         job = {
             "id": "li-http-err",
             "status": "discovered",
@@ -1311,10 +1389,12 @@ class TestSearchBeforePrune(unittest.TestCase):
         def fake_resolve(job_arg, **kw):
             search_called["n"] += 1
             self.assertFalse(kw.get("linkedin_session", True))
+            if kw.get("search_fn") is not None:
+                self.assertEqual(kw["search_fn"]("x"), [])
             return {
                 "confidence": "high",
                 "url": careers,
-                "reason": "public_search",
+                "reason": "ats_board_api",
                 "score": 1.0,
                 "search_attempted": True,
             }
@@ -1335,6 +1415,7 @@ class TestSearchBeforePrune(unittest.TestCase):
                 since_iso="2026-08-20T11:00:00+00:00",
                 write=True,
                 concurrency=20,
+                include_linkedin=True,
                 http_many_fn=fake_http_many,
                 resolve_job_fn=fake_resolve,
             )
@@ -1536,6 +1617,17 @@ class TestGoogleCseMultiKey(unittest.TestCase):
         self.assertNotIn("google_cse", names)
         self.assertIn("brave_html", names)
 
+    def test_available_search_backends_omits_firecrawl(self):
+        """Firecrawl was removed — backends must not include it even if keyed."""
+        with patch.object(
+            rau,
+            "load_search_keys",
+            return_value={"firecrawl": "fc-dummy", "brave": None, "jsearch": None},
+        ):
+            names = [b["name"] for b in rau.available_search_backends()]
+        self.assertNotIn("firecrawl", names)
+        self.assertIn("brave_html", names)
+
     def test_default_search_skips_cse_http_when_exhausted(self):
         cse_calls: list[str] = []
 
@@ -1664,6 +1756,300 @@ class TestGoogleCseMultiKey(unittest.TestCase):
         self.assertEqual(summary["upgraded"][0]["url"], sibling_url)
         args, _kw = persist.call_args
         self.assertEqual(args[1].get("reason"), "sibling_resolved_apply_url")
+
+    def test_discovery_search_workers_from_env(self):
+        self.assertEqual(rau.discovery_search_workers_from_env(), 6)
+        with patch.dict(os.environ, {"DISCOVERY_SEARCH_WORKERS": "12"}):
+            self.assertEqual(rau.discovery_search_workers_from_env(), 12)
+        with patch.dict(os.environ, {"DISCOVERY_SEARCH_WORKERS": "999"}):
+            self.assertEqual(rau.discovery_search_workers_from_env(), 24)
+        with patch.dict(os.environ, {"DISCOVERY_SEARCH_WORKERS": "0"}):
+            self.assertEqual(rau.discovery_search_workers_from_env(), 1)
+
+    def test_resolve_discovery_parallel_other_jobs(self):
+        jobs = [
+            {
+                "id": f"agg-{i}",
+                "status": "discovered",
+                "company": f"Co{i}",
+                "title": f"ML Engineer {i}",
+                "apply_url": f"https://weworkremotely.com/remote-jobs/{i}",
+                "job_url": f"https://weworkremotely.com/remote-jobs/{i}",
+                "created_at": "2026-08-20T12:00:00+00:00",
+                "updated_at": "2026-08-20T12:00:00+00:00",
+            }
+            for i in range(4)
+        ]
+        concurrent = {"peak": 0, "cur": 0}
+        lock = threading.Lock()
+
+        def fake_resolve(job_arg, **kw):
+            with lock:
+                concurrent["cur"] += 1
+                concurrent["peak"] = max(concurrent["peak"], concurrent["cur"])
+            time.sleep(0.05)
+            with lock:
+                concurrent["cur"] -= 1
+            return {
+                "confidence": "high",
+                "url": f"https://boards.greenhouse.io/co{job_arg['id'][-1]}/jobs/1",
+                "reason": "public_search",
+                "score": 1.0,
+            }
+
+        with patch.object(rau, "locked_jobs_for_read") as lr, \
+             patch.object(rau, "persist_job_resolution") as persist:
+            @contextlib.contextmanager
+            def _read():
+                yield {"jobs": jobs}
+            lr.return_value = _read()
+            persist.side_effect = lambda jid, scored: {**next(j for j in jobs if j["id"] == jid), **scored}
+            summary = rau.resolve_discovery_apply_urls(
+                since_iso="2026-08-20T11:00:00+00:00",
+                write=True,
+                search_workers=4,
+                http_many_fn=lambda *_a, **_k: [],
+                resolve_job_fn=fake_resolve,
+            )
+        self.assertEqual(summary["other"], 4)
+        self.assertEqual(summary["high"], 4)
+        self.assertGreaterEqual(concurrent["peak"], 2)
+        self.assertEqual(persist.call_count, 4)
+
+    def test_resolve_discovery_reliable_only_skips_default_search(self):
+        job = {
+            "id": "li-no-serp",
+            "status": "discovered",
+            "company": "Acme",
+            "title": "ML Engineer",
+            "apply_url": LINKEDIN_URL,
+            "job_url": LINKEDIN_URL,
+            "created_at": "2026-08-20T12:00:00+00:00",
+            "updated_at": "2026-08-20T12:00:00+00:00",
+        }
+
+        def fake_http_many(pairs, concurrency=20, **_kw):
+            return [{
+                "id": "li-no-serp",
+                "confidence": "low",
+                "url": None,
+                "reason": "no_external_apply",
+                "method": "linkedin_http",
+                "score": 0.0,
+            }]
+
+        def boom_search(_q):
+            raise AssertionError("reliable_only discovery must not call public search")
+
+        with patch.object(rau, "locked_jobs_for_read") as lr, \
+             patch.object(rau, "persist_job_resolution") as persist, \
+             patch.object(rau, "default_search", side_effect=boom_search), \
+             patch.object(rau, "search_ats_boards", return_value=[]):
+            @contextlib.contextmanager
+            def _read():
+                yield {"jobs": [job]}
+            lr.return_value = _read()
+            persist.return_value = job
+            summary = rau.resolve_discovery_apply_urls(
+                since_iso="2026-08-20T11:00:00+00:00",
+                write=True,
+                include_linkedin=True,
+                http_many_fn=fake_http_many,
+                reliable_only=True,
+            )
+        self.assertTrue(summary.get("reliable_only"))
+        self.assertEqual(summary["considered"], 1)
+        persist.assert_called_once()
+
+
+class TestIntermediateBoardUnwrap(unittest.TestCase):
+    PULSJOB = (
+        "https://www.pulsjob.com/jobs/machine-learning-engineer-level-5-snap-05446e5a"
+    )
+    NODEFLAIR = (
+        "https://nodeflair.com/jobs/tata-consultancy-services-generative-ai-engineer-544720"
+    )
+    GAMES = (
+        "https://www.gamesjobsdirect.com/job/bytedance/"
+        "machine-learning-engineer-graduate-amlengineorchestration-2027-start/354671"
+    )
+    STERLING_BOARD = "https://www.sterlingapply.com/jobs/data-scientist-rq222918"
+    WORKDAY = (
+        "https://gdit.wd1.myworkdayjobs.com/en-US/External/"
+        "job/Senior-Data-Scientist_RQ222918"
+    )
+    BYTEDANCE_CAREERS = (
+        "https://jobs.bytedance.com/en/position/machine-learning-engineer-graduate/"
+        "7541234567890123456/detail"
+    )
+    SNAP_ASHBY = "https://jobs.ashbyhq.com/snap/05446e5a-aaaa-bbbb-cccc-ddddeeeeffff"
+
+    def test_intermediate_hosts_need_resolution_not_resolved(self):
+        for u in (self.PULSJOB, self.NODEFLAIR, self.GAMES, self.STERLING_BOARD):
+            self.assertTrue(is_aggregator_url(u))
+            self.assertFalse(rau.is_resolved_apply_url(u))
+            self.assertTrue(
+                rau.needs_apply_resolution(
+                    {
+                        "apply_url": u,
+                        "job_url": u,
+                        "company": "Snap",
+                        "title": "ML Engineer",
+                    }
+                )
+            )
+            self.assertFalse(rau.is_acceptable_resolve_target(u))
+            self.assertNotIn(u, rau.filter_candidate_urls([u, JAZZHR_URL]))
+
+    def test_extract_apply_href_from_board_html(self):
+        html = f"""
+        <html><body>
+          <h1>Snap — ML Engineer Level 5</h1>
+          <a class="btn" href="{self.SNAP_ASHBY}">Apply Now</a>
+        </body></html>
+        """
+        dests = rau.extract_apply_destinations_from_board_html(html, self.PULSJOB)
+        self.assertTrue(any(self.SNAP_ASHBY in d for d in dests))
+
+    def test_unwrap_follow_redirect_to_workday(self):
+        def fake_fetch(url: str):
+            self.assertIn("sterlingapply.com", url)
+            return (self.WORKDAY, "<html><title>Workday</title></html>")
+
+        dest = rau.unwrap_intermediate_board_url(
+            self.STERLING_BOARD,
+            company="GDIT",
+            fetch_follow_fn=fake_fetch,
+        )
+        self.assertEqual(dest, self.WORKDAY)
+        self.assertTrue(rau.is_unwrap_destination_url(self.WORKDAY))
+
+    def test_unwrap_apply_href_to_ashby(self):
+        html = f"""
+        <html><body>
+          <a href="{self.SNAP_ASHBY}">Apply on company site</a>
+        </body></html>
+        """
+
+        def fake_fetch(url: str):
+            return (url, html)
+
+        dest = rau.unwrap_intermediate_board_url(
+            self.PULSJOB, company="Snap", fetch_follow_fn=fake_fetch
+        )
+        self.assertEqual(dest, self.SNAP_ASHBY)
+
+    def test_unwrap_bytedance_gamesjobs_to_careers(self):
+        html = f"""
+        <html><body>
+          <a id="apply" href="{self.BYTEDANCE_CAREERS}">Apply</a>
+        </body></html>
+        """
+
+        def fake_fetch(url: str):
+            return (url, html)
+
+        dest = rau.unwrap_intermediate_board_url(
+            self.GAMES, company="ByteDance", fetch_follow_fn=fake_fetch
+        )
+        self.assertEqual(dest, self.BYTEDANCE_CAREERS)
+
+    def test_resolve_job_unwraps_pulsjob_apply_url(self):
+        html = f'<a href="{self.SNAP_ASHBY}">Apply Now</a>'
+
+        def fake_fetch(url: str):
+            return (url, html)
+
+        job = {
+            "id": "snap-ml-pulsjob",
+            "company": "Snap",
+            "title": "Machine Learning Engineer Level 5",
+            "apply_url": self.PULSJOB,
+            "job_url": self.PULSJOB,
+            "status": "discovered",
+        }
+        result = rau.resolve_job(
+            job,
+            write=True,
+            linkedin_session=False,
+            board_fetch_fn=fake_fetch,
+            search_fn=lambda _q: [],
+            board_search_fn=lambda *_a, **_k: [],
+        )
+        self.assertEqual(result.get("confidence"), "high")
+        self.assertEqual(result.get("reason"), "board_unwrap")
+        self.assertEqual(job.get("apply_url"), self.SNAP_ASHBY)
+        self.assertTrue(is_aggregator_url(job.get("job_url") or "") or self.PULSJOB in (
+            job.get("job_url"),
+            job.get("source_url"),
+            *(job.get("alternate_urls") or []),
+        ))
+
+    def test_resolve_job_serp_mirror_unwraps_before_scoring(self):
+        html = f'<a href="{self.BYTEDANCE_CAREERS}">Apply</a>'
+
+        def fake_fetch(url: str):
+            return (url, html)
+
+        job = {
+            "id": "bytedance-grad",
+            "company": "ByteDance",
+            "title": "Machine Learning Engineer Graduate",
+            "apply_url": LINKEDIN_URL,
+            "job_url": LINKEDIN_URL,
+            "status": "discovered",
+            "job_description": "ByteDance AML engine orchestration graduate role. " * 20,
+        }
+        result = rau.resolve_job(
+            job,
+            write=True,
+            linkedin_session=False,
+            board_fetch_fn=fake_fetch,
+            search_fn=lambda _q: [self.GAMES],
+            board_search_fn=lambda *_a, **_k: [],
+            fetch_fn=lambda _u: {
+                "title": "Machine Learning Engineer Graduate",
+                "company": "ByteDance",
+                "description": job["job_description"],
+            },
+        )
+        self.assertEqual(result.get("confidence"), "high")
+        self.assertIn(result.get("reason"), ("board_unwrap", "upgraded", "public_search"))
+        self.assertTrue(
+            "bytedance.com" in (job.get("apply_url") or "")
+            or "ashbyhq" in (job.get("apply_url") or "")
+            or is_known_ats_url(job.get("apply_url") or "")
+            or "bytedance.com" in (result.get("url") or "")
+        )
+        # Never keep gamesjobsdirect as final apply_url
+        self.assertNotIn("gamesjobsdirect", (job.get("apply_url") or ""))
+
+    def test_expand_hits_drops_mirror_keeps_ats(self):
+        html = f'<a href="{self.SNAP_ASHBY}">Apply</a>'
+
+        def fake_fetch(url: str):
+            return (url, html)
+
+        expanded, early = rau.expand_hits_with_board_unwrap(
+            [self.PULSJOB, LINKEDIN_URL],
+            company="Snap",
+            fetch_follow_fn=fake_fetch,
+        )
+        self.assertTrue(any(self.SNAP_ASHBY in u for u in expanded))
+        self.assertFalse(any("pulsjob" in u for u in expanded))
+        self.assertIsNone(early)  # Ashby is fetchable
+
+    def test_expand_hits_workday_as_early(self):
+        def fake_fetch(url: str):
+            return (self.WORKDAY, "<html></html>")
+
+        expanded, early = rau.expand_hits_with_board_unwrap(
+            [self.STERLING_BOARD],
+            company="GDIT",
+            fetch_follow_fn=fake_fetch,
+        )
+        self.assertEqual(early, self.WORKDAY)
+        self.assertEqual(expanded, [])
 
 
 if __name__ == "__main__":

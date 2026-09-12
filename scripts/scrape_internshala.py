@@ -10,8 +10,12 @@ defensive (multiple selector fallbacks) and the fetch never raises. If the
 markup drifts the source yields zero rows rather than crashing discovery —
 re-check selectors against a saved page if counts drop to zero unexpectedly.
 
+Card pages omit JD/date; we optionally enrich from public detail pages
+(JobPosting ld+json / text containers). Challenge/block walls are skipped —
+never solved.
+
 Usage:
-  python3 scrape_internshala.py [--out PATH] [--max-pages N]
+  python3 scrape_internshala.py [--out PATH] [--max-pages N] [--max-detail N]
 
 Writes a JSON array of listings (shared schema) to --out
 (default: ../listings/<date>-internshala.json).
@@ -24,6 +28,7 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 
+from block_page import classify_page_content
 from india_scrape_common import (
     ROOT,
     dedup_by_url,
@@ -33,7 +38,16 @@ from india_scrape_common import (
     polite_sleep,
     write_listings,
 )
-from known_job_urls import filter_out_known_listings, load_skip_urls_file  # noqa: E402
+from known_job_urls import (  # noqa: E402
+    filter_out_known_listings,
+    listing_is_known,
+    load_skip_urls_file,
+)
+from scrape_ats import (  # noqa: E402
+    clean_html_content,
+    description_from_job_html,
+    jobposting_fields_from_html,
+)
 
 SITE = "internshala"
 BASE = "https://internshala.com"
@@ -48,7 +62,9 @@ CATEGORY_SLUGS = [
     "backend-development",
     "artificial-intelligence",
 ]
-REQUEST_DELAY_S = 1.0
+REQUEST_DELAY_S = 1.5
+DETAIL_DELAY_S = 0.8
+DEFAULT_MAX_DETAIL = 80
 
 
 def _first_text(node, selectors: list[str]) -> str:
@@ -118,8 +134,73 @@ def parse_html(html: str, *, search_term: str = "") -> list[dict]:
     return out
 
 
-def scrape(*, max_pages: int = 3) -> list[dict]:
+def _detail_description(html: str) -> str:
+    """Prefer JobPosting / #job-description, then Internshala text containers."""
+    text = (description_from_job_html(html) or "").strip()
+    if len(text) >= 40:
+        return text
+    soup = BeautifulSoup(html, "html.parser")
+    for sel in (".text-container", ".internship_details", ".detail_view"):
+        node = soup.select_one(sel)
+        if not node:
+            continue
+        cleaned = clean_html_content(str(node)).strip()
+        if len(cleaned) > len(text):
+            text = cleaned
+    return text
+
+
+def enrich_listing_from_detail(job: dict) -> dict:
+    """Fill empty description/date from the public detail page (no CAPTCHA solve)."""
+    url = job.get("job_url") or ""
+    if not url:
+        return job
+    if (job.get("description") or "").strip() and job.get("date_posted"):
+        return job
+    html = fetch_html(url)
+    if not html:
+        return job
+    kind = classify_page_content(html)
+    if kind in ("challenge", "blocked"):
+        log(f"  skip detail (block={kind}): {url[:80]}", err=True)
+        return job
+    meta = jobposting_fields_from_html(html)
+    desc = _detail_description(html)
+    if desc and not (job.get("description") or "").strip():
+        job["description"] = desc
+    if meta.get("date_posted") and not job.get("date_posted"):
+        job["date_posted"] = meta["date_posted"]
+    if meta.get("location") and not (job.get("location") or "").strip():
+        job["location"] = meta["location"]
+    return job
+
+
+def enrich_listings(listings: list[dict], *, max_detail: int) -> list[dict]:
+    """Fetch detail pages for stubs missing JD/date (polite cap)."""
+    if max_detail <= 0:
+        return listings
+    enriched = 0
+    for job in listings:
+        if enriched >= max_detail:
+            break
+        need = not (job.get("description") or "").strip() or not job.get("date_posted")
+        if not need:
+            continue
+        enrich_listing_from_detail(job)
+        enriched += 1
+        polite_sleep(DETAIL_DELAY_S)
+    if enriched:
+        log(f"  enriched {enriched} listing(s) from detail pages")
+    return listings
+
+
+def scrape(*, max_pages: int, skip_keys: set[str] | None = None) -> list[dict]:
+    """Paginate Internshala category pages; drop known URLs as pages arrive.
+
+    No early-stop on all-known: category pages are not proven date-sorted.
+    """
     listings: list[dict] = []
+    known = skip_keys or set()
     for slug in CATEGORY_SLUGS:
         for page in range(1, max_pages + 1):
             url = f"{BASE}/jobs/keywords-{slug}/page-{page}/" if page > 1 \
@@ -128,8 +209,17 @@ def scrape(*, max_pages: int = 3) -> list[dict]:
             rows = parse_html(html or "", search_term=slug.replace("-", " "))
             if not rows:
                 break
-            listings.extend(rows)
-            log(f"  got {len(rows)} results from {SITE}/{slug} p{page}")
+            if known:
+                fresh = [r for r in rows if not listing_is_known(r, known)]
+                skipped_here = len(rows) - len(fresh)
+                listings.extend(fresh)
+                log(
+                    f"  got {len(rows)} results from {SITE}/{slug} p{page}"
+                    f" ({len(fresh)} new, {skipped_here} known)"
+                )
+            else:
+                listings.extend(rows)
+                log(f"  got {len(rows)} results from {SITE}/{slug} p{page}")
             polite_sleep(REQUEST_DELAY_S)
     return dedup_by_url(listings)
 
@@ -138,6 +228,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default=None)
     parser.add_argument("--max-pages", type=int, default=3)
+    parser.add_argument(
+        "--max-detail",
+        type=int,
+        default=DEFAULT_MAX_DETAIL,
+        help="Max detail-page fetches for empty JD/date (0=skip).",
+    )
     parser.add_argument(
         "--skip-urls", default=None,
         help="JSON array of URL keys to drop (jobs.json / blocked / prior listing)",
@@ -151,10 +247,11 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(max_pages=max(1, args.max_pages))
+    listings = scrape(max_pages=max(1, args.max_pages), skip_keys=skip_keys)
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")
+    listings = enrich_listings(listings, max_detail=max(0, args.max_detail))
     write_listings(out_path, listings)
     log(f"wrote {len(listings)} listings -> {out_path}")
 

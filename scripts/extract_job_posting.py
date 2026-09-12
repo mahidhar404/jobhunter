@@ -45,6 +45,7 @@ Usage:
     behavior that already existed before this script did.
 """
 import argparse
+import html as html_module
 import json
 import re
 import html
@@ -52,7 +53,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit, urlparse
 from urllib.request import Request, urlopen
 
 from bs4 import BeautifulSoup
@@ -61,6 +62,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from apply_urls import (  # noqa: E402
     extract_ats_urls_from_text,
     is_aggregator_url,
+    normalize_url,
     prefer_apply_url,
 )
 
@@ -391,6 +393,32 @@ BREEZY_RE = re.compile(r"([a-z0-9-]+)\.breezy\.hr/p/([^/?#]+)")
 JAZZHR_RE = re.compile(r"applytojob\.com", re.I)
 _APPLY_PATH_SUFFIXES = ("/apply", "/application", "/applications")
 
+# Aggregator landing pages (Adzuna / Indeed / …) often JS-redirect to a second
+# board (ZipRecruiter /kn/, Indeed viewjob, …) where the full JD lives.
+_AGGREGATOR_JS_REDIRECT_RE = re.compile(
+    r'window\.location(?:\.replace)?\s*\(\s*["\'](https?://[^"\']+)["\']',
+    re.I,
+)
+_META_REFRESH_RE = re.compile(
+    r'http-equiv=["\']refresh["\'][^>]*content=["\'][^"\']*url=(https?://[^"\']+)',
+    re.I,
+)
+ADZUNA_LAND_RE = re.compile(
+    r"https?://(?:www\.)?adzuna\.(?:com|in)/land/ad/(\d+)",
+    re.I,
+)
+
+_LANDING_DEST_PATTERNS = (
+    re.compile(r"https?://(?:www\.)?ziprecruiter\.com/(?:kn/|jobs/v2/)[^\s\"'<>]+", re.I),
+    re.compile(
+        r"https?://(?:www\.)?indeed\.com/(?:viewjob|pagead/clk|rc/clk)[^\s\"'<>]+",
+        re.I,
+    ),
+    re.compile(r"https?://(?:www\.)?glassdoor\.com/job-listing/[^\s\"'<>]+", re.I),
+    re.compile(r"https?://(?:www\.)?simplyhired\.com/[^\s\"'<>]+", re.I),
+    re.compile(r"https?://(?:www\.)?talent\.com/[^\s\"'<>]+", re.I),
+)
+
 
 def posting_url(url: str) -> str:
     """Job posting page for ATS apply URLs (strip trailing /apply, /application).
@@ -413,14 +441,32 @@ def posting_url(url: str) -> str:
     return raw
 
 
+def _adzuna_details_url(url: str) -> str | None:
+    """Adzuna ``/land/ad/{id}`` is a click-tracker shell; ``/details/{id}`` has the JD."""
+    m = ADZUNA_LAND_RE.search(url or "")
+    if not m:
+        return None
+    parts = urlparse(url or "")
+    host = parts.netloc or "www.adzuna.com"
+    return f"https://{host}/details/{m.group(1)}"
+
+
 def jd_fetch_urls(*urls: str) -> list[str]:
     """Posting URL first, then the original (apply) URL."""
     out: list[str] = []
     for url in urls:
         if not (url or "").strip():
             continue
-        for candidate in (posting_url(url), url.strip()):
-            if candidate and candidate not in out:
+        raw = url.strip()
+        candidates: list[str] = []
+        details = _adzuna_details_url(raw)
+        if details:
+            candidates.append(details)
+        for candidate in (posting_url(raw), raw):
+            if candidate and candidate not in candidates:
+                candidates.append(candidate)
+        for candidate in candidates:
+            if candidate not in out:
                 out.append(candidate)
     return out
 
@@ -430,6 +476,24 @@ def _is_lever_apply_url(url: str) -> bool:
 
 
 def fetch_html(url: str) -> str | None:
+    """HTTP fetch: Scrapling chrome-TLS when available, else urllib.
+
+    Returns thin SPA shells so the browser tier can hydrate them. Hard
+    challenge walls / 4xx return None (or fall through to urllib).
+    """
+    try:
+        from scrapling_fetch import fetch_http_scrapling, scrapling_available
+
+        if scrapling_available():
+            result = fetch_http_scrapling(url, timeout=20.0)
+            if result.status in (404, 410):
+                return None
+            if result.usable and result.html:
+                return result.html
+            if result.challenge or (result.status is not None and result.status >= 400):
+                pass  # fall through to urllib
+    except ImportError:
+        pass
     req = Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urlopen(req, timeout=20) as resp:
@@ -797,13 +861,81 @@ def _url_unreachable(url: str) -> str | None:
     return None
 
 
+def aggregator_landing_destinations(html: str, page_url: str) -> list[str]:
+    """Pull offsite apply/redirect targets from aggregator landing HTML."""
+    blob = html_module.unescape(html or "")
+    if not blob.strip():
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+
+    def _add(raw: str) -> None:
+        u = (raw or "").strip().rstrip(".,;:!?)")
+        if not u.startswith("http"):
+            return
+        # Appcast click-tracking links 403 for bots — not a JD source.
+        if "appcast.io" in u.lower():
+            return
+        key = u.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(u)
+
+    for m in _AGGREGATOR_JS_REDIRECT_RE.finditer(blob):
+        _add(m.group(1))
+    for m in _META_REFRESH_RE.finditer(blob):
+        _add(m.group(1))
+    for pattern in _LANDING_DEST_PATTERNS:
+        for m in pattern.finditer(blob):
+            _add(m.group(0))
+    for u in extract_ats_urls_from_text(blob):
+        _add(u)
+    return out
+
+
+def jd_extract_candidates(url: str, *, prefetched_html: str | None = None) -> list[str]:
+    """Primary posting URL(s) plus aggregator redirect unwrap targets."""
+    primary = jd_fetch_urls(url)
+    if not is_aggregator_url(url):
+        return primary
+    html = prefetched_html
+    if html is None:
+        html = fetch_html(url)
+    expanded: list[str] = list(primary)
+    for dest in aggregator_landing_destinations(html or "", url):
+        if _url_unreachable(dest):
+            continue
+        for cand in jd_fetch_urls(dest):
+            if cand not in expanded:
+                expanded.append(cand)
+    return expanded
+
+
+def _browser_candidate_order(candidates: list[str], source_url: str) -> list[str]:
+    """Prefer unwrapped board/ATS URLs before re-fetching the aggregator shell."""
+    if not is_aggregator_url(source_url):
+        return candidates
+    source = (source_url or "").strip()
+    source_key = normalize_url(source) or source.lower()
+    offsite: list[str] = []
+    onsite: list[str] = []
+    for cand in candidates:
+        key = normalize_url(cand) or (cand or "").strip().lower()
+        if key and key != source_key:
+            offsite.append(cand)
+        else:
+            onsite.append(cand)
+    return offsite + onsite
+
+
 def extract(url: str, *, allow_playwright: bool = True) -> dict | None:
     skip = _url_unreachable(url)
     if skip:
         print(f"skipping: {skip} can't be fetched programmatically", file=sys.stderr)
         return None
 
-    candidates = jd_fetch_urls(url)
+    candidates = jd_extract_candidates(url)
     for cand in candidates:
         if _url_unreachable(cand):
             continue
@@ -819,27 +951,46 @@ def extract(url: str, *, allow_playwright: bool = True) -> dict | None:
         if html:
             parsed = _parse_html_tiers(cand, html)
             if parsed:
-                return parsed
+                return _attach_apply_url(parsed, url)
 
-    # Tier 4: headless Chromium. Never Workday/iCIMS/LinkedIn. Never Lever
-    # /apply (JS challenge blob); posting URL is tried instead.
+    # Tier 4: Scrapling browser (optional) then headless Chromium.
+    # Never Workday/iCIMS/LinkedIn. Never Lever /apply (JS challenge blob);
+    # posting URL is tried instead. CAPTCHA solving stays off by default.
     if not allow_playwright:
         return None
+    pw_fetch = None
     try:
-        from pw_fetch_html import fetch_html_playwright
+        from pw_fetch_html import fetch_html_playwright as pw_fetch
     except ImportError:
-        print("pw_fetch_html unavailable", file=sys.stderr)
+        pw_fetch = None
+    scrapling_browser = None
+    try:
+        from scrapling_fetch import fetch_browser_scrapling, scrapling_available
+
+        if scrapling_available():
+            scrapling_browser = fetch_browser_scrapling
+    except ImportError:
+        scrapling_browser = None
+    if pw_fetch is None and scrapling_browser is None:
+        print("browser fetch unavailable", file=sys.stderr)
         return None
-    for cand in candidates:
+    for cand in _browser_candidate_order(candidates, url):
         if _url_unreachable(cand) or _is_lever_apply_url(cand):
             continue
-        print(f"playwright extract fallback: {cand}", file=sys.stderr)
-        pw_html = fetch_html_playwright(cand)
-        if not pw_html:
+        html = None
+        if scrapling_browser is not None:
+            print(f"scrapling extract fallback: {cand}", file=sys.stderr)
+            result = scrapling_browser(cand)
+            if result.usable and result.html:
+                html = result.html
+        if not html and pw_fetch is not None:
+            print(f"playwright extract fallback: {cand}", file=sys.stderr)
+            html = pw_fetch(cand)
+        if not html:
             continue
-        parsed = _parse_html_tiers(cand, pw_html)
+        parsed = _parse_html_tiers(cand, html)
         if parsed:
-            return parsed
+            return _attach_apply_url(parsed, url)
     return None
 
 

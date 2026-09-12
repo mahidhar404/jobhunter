@@ -54,9 +54,48 @@ INACTIVE = frozenset({
     "cancelled",
 })
 
+# Applied workflow fields folded onto the winner when either side is applied.
+APPLIED_MERGE_FIELDS = (
+    "status_detail",
+    "applied_at",
+    "applied_address",
+    "timeline",
+    "resume_path",
+    "resume_by_company_path",
+    "file_id",
+    "qa_log",
+)
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def is_applied(job: dict) -> bool:
+    """True when the job represents a submitted application."""
+    return job.get("status") == "applied" or bool(job.get("applied_at"))
+
+
+def merge_applied_into_winner(winner: dict, loser: dict) -> None:
+    """Promote applied workflow state onto winner before soft-deleting loser."""
+    w_applied = is_applied(winner)
+    l_applied = is_applied(loser)
+    if not w_applied and not l_applied:
+        return
+    if l_applied and not w_applied:
+        winner["status"] = "applied"
+        for key in APPLIED_MERGE_FIELDS:
+            if loser.get(key) is not None:
+                winner[key] = loser[key]
+    elif w_applied and l_applied:
+        winner["status"] = "applied"
+        for key in APPLIED_MERGE_FIELDS:
+            if key == "applied_at":
+                continue
+            if winner.get(key) is None and loser.get(key) is not None:
+                winner[key] = loser[key]
+    else:
+        winner["status"] = "applied"
 
 
 def job_urls(job: dict) -> list[str]:
@@ -162,8 +201,8 @@ def merge_freshness_into_winner(winner: dict, loser: dict) -> None:
     """Raise winner's posted freshness to at least the loser's (SanDisk stale-hide fix).
 
     Open hides discovered jobs with date_posted >30d via isHiddenUntouchedListing.
-    Dedup often keeps the older record as winner (longer JD / earlier created_at) while
-    soft-deleting the newer re-post — without this, the survivor stays stale-hidden.
+    When the older record wins (e.g. better ATS URL vs aggregator), soft-deleting the
+    newer re-post without this would leave the survivor stale-hidden.
     """
     w_sig = posted_signal(winner)
     l_sig = posted_signal(loser)
@@ -203,7 +242,13 @@ def pick_winner(a: dict, b: dict) -> tuple[dict, dict]:
         return b, a
     if b.get("status") in INACTIVE and a.get("status") not in INACTIVE:
         return a, b
-    # Longer description / earlier created
+    # Fresher posted date wins canonical id (stale Open hide / wrong ATS URL).
+    # Dates are also folded onto the winner via merge_freshness_into_winner.
+    if is_fresher(a, b):
+        return a, b
+    if is_fresher(b, a):
+        return b, a
+    # Longer description / earlier created as last resort
     if len(a.get("job_description") or "") != len(b.get("job_description") or ""):
         return (a, b) if len(a.get("job_description") or "") > len(b.get("job_description") or "") else (b, a)
     return (a, b) if str(a.get("created_at") or "") <= str(b.get("created_at") or "") else (b, a)
@@ -283,6 +328,7 @@ def fold_urls_into_winner(winner: dict, loser: dict) -> None:
         winner["sources"] = sources
     # Freshness last so is_fresher() above still sees pre-merge dates.
     merge_freshness_into_winner(winner, loser)
+    merge_applied_into_winner(winner, loser)
 
 
 def mark_loser_merged(
@@ -370,6 +416,7 @@ def _backfill_freshness_from_deleted_dupes(
         # fold_urls also promotes freshness + fresher equal-rank apply; safe to re-run
         # because loser is already deleted and URLs are idempotently folded.
         fold_urls_into_winner(winner, job)
+        merge_applied_into_winner(winner, job)
         if not job.get("merged_from"):
             job["merged_from"] = wid
         if not job.get("duplicate_of"):
@@ -388,11 +435,58 @@ def _merge_active_jobs(jobs: list[dict], by_id: dict, dry_run: bool = False) -> 
     active = [j for j in jobs if not _is_merged_away(j)]
     merged_pairs = 0
 
+    def _apply_merge(
+        kept: list[dict],
+        match_idx: int,
+        item: dict,
+        reason: str,
+        *,
+        reindex=None,
+    ) -> None:
+        """Fold item into kept[match_idx]; optional reindex(winner, loser)."""
+        nonlocal merged_pairs
+        existing = kept[match_idx]
+        if reason == "repost":
+            winner, loser = (
+                (item, existing) if is_fresher(item, existing) else (existing, item)
+            )
+        else:
+            winner, loser = pick_winner(existing, item)
+        if dry_run:
+            print(
+                f"would merge {loser.get('id')} -> {winner.get('id')} "
+                f"({reason})"
+            )
+            kept[match_idx] = winner
+            merged_pairs += 1
+            if reindex is not None:
+                reindex(winner, loser)
+            return
+        if _is_merged_away(winner):
+            kept[match_idx] = item
+            if reindex is not None:
+                reindex(item, winner)
+            return
+        fold_urls_into_winner(winner, loser)
+        merge_applied_into_winner(winner, loser)
+        loser_rec = by_id.get(loser["id"], loser)
+        if not _is_merged_away(loser_rec):
+            mark_loser_merged(
+                loser_rec,
+                winner,
+                why=str(reason).replace("_", " "),
+                deleted_reason="repost" if reason == "repost" else "duplicate",
+            )
+        winner["updated_at"] = now_iso()
+        kept[match_idx] = winner
+        merged_pairs += 1
+        if reindex is not None:
+            reindex(winner, loser)
+
     def merge_phase(
         items: list[dict],
         reason_for_pair,
     ) -> list[dict]:
-        nonlocal merged_pairs
         kept: list[dict] = []
         for item in items:
             match_idx = None
@@ -405,48 +499,65 @@ def _merge_active_jobs(jobs: list[dict], by_id: dict, dry_run: bool = False) -> 
             if match_idx is None:
                 kept.append(item)
                 continue
-            existing = kept[match_idx]
-            if reason == "repost":
-                winner, loser = (
-                    (item, existing) if is_fresher(item, existing) else (existing, item)
-                )
-            else:
-                winner, loser = pick_winner(existing, item)
-            if dry_run:
-                print(
-                    f"would merge {loser.get('id')} -> {winner.get('id')} "
-                    f"({reason})"
-                )
-                kept[match_idx] = winner
-                merged_pairs += 1
-                continue
-            if _is_merged_away(winner):
-                kept[match_idx] = item
-                continue
-            fold_urls_into_winner(winner, loser)
-            loser_rec = by_id.get(loser["id"], loser)
-            if not _is_merged_away(loser_rec):
-                mark_loser_merged(
-                    loser_rec,
-                    winner,
-                    why=str(reason).replace("_", " "),
-                    deleted_reason="repost" if reason == "repost" else "duplicate",
-                )
-            winner["updated_at"] = now_iso()
-            kept[match_idx] = winner
-            merged_pairs += 1
+            _apply_merge(kept, match_idx, item, str(reason))
         return kept
 
-    # Pass 1: URL/posting key, globally (company labels may disagree).
-    def url_or_posting_reason(a: dict, b: dict) -> str | None:
-        if exact_url_overlap(a, b):
-            return "url"
-        a_key, b_key = posting_key(a), posting_key(b)
-        if a_key and a_key == b_key:
-            return "posting_key"
-        return None
+    # Pass 1: URL/posting key via O(n) indexes (not O(n²) pairwise scan).
+    # At ~5k open jobs a nested scan exceeded the old 120s completion timeout.
+    survivors: list[dict] = []
+    by_url: dict[str, int] = {}
+    by_posting: dict[str, int] = {}
 
-    survivors = merge_phase(active, url_or_posting_reason)
+    def _register_url_keys(job: dict, idx: int) -> None:
+        # Always point keys at the current survivor slot (overwrite after merges
+        # so folded URLs from losers still resolve to the winner).
+        pk = posting_key(job)
+        if pk:
+            by_posting[pk] = idx
+        for u in job_urls(job):
+            key = normalize_url(u)
+            if key:
+                by_url[key] = idx
+
+    def _reindex_after_merge(winner: dict, loser: dict) -> None:
+        # Point all of loser's keys at winner's slot; refresh winner keys.
+        widx = None
+        for i, j in enumerate(survivors):
+            if j is winner or (j.get("id") and j.get("id") == winner.get("id")):
+                widx = i
+                break
+        if widx is None:
+            return
+        for u in job_urls(loser):
+            key = normalize_url(u)
+            if key:
+                by_url[key] = widx
+        lpk = posting_key(loser)
+        if lpk:
+            by_posting[lpk] = widx
+        _register_url_keys(winner, widx)
+
+    for item in active:
+        match_idx = None
+        reason = None
+        pk = posting_key(item)
+        if pk and pk in by_posting:
+            match_idx = by_posting[pk]
+            reason = "posting_key"
+        if match_idx is None:
+            for u in job_urls(item):
+                key = normalize_url(u)
+                if key and key in by_url:
+                    match_idx = by_url[key]
+                    reason = "url"
+                    break
+        if match_idx is None:
+            survivors.append(item)
+            _register_url_keys(item, len(survivors) - 1)
+            continue
+        _apply_merge(
+            survivors, match_idx, item, str(reason), reindex=_reindex_after_merge
+        )
 
     # Pass 2: full-JD fingerprint, cross-company only inside the same ATS org.
     fp_groups: dict[str, list[dict]] = {}
@@ -507,10 +618,10 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.dry_run:
-        import json
-        from pathlib import Path as P
-        data = json.loads((P(__file__).parent.parent / "jobs.json").read_text())
-        jobs = data.get("jobs") or []
+        from jobs_lock import locked_jobs_for_read
+
+        with locked_jobs_for_read() as data:
+            jobs = list(data.get("jobs") or [])
         by_id = {j["id"]: j for j in jobs if j.get("id")}
         active = [j for j in jobs if not _is_merged_away(j)]
         merged_pairs = _merge_active_jobs(jobs, by_id, dry_run=True)

@@ -172,6 +172,64 @@ def test_allow_playwright_false() -> None:
     pw.assert_not_called()
 
 
+def test_aggregator_landing_destinations_parses_js_redirect() -> None:
+    html = """
+    <html><body><script>
+    window.location.replace("https://www.ziprecruiter.com/kn/abc123?tsid=1");
+    </script></body></html>
+    """
+    dests = ejp.aggregator_landing_destinations(html, "https://www.adzuna.com/land/ad/1")
+    assert dests == ["https://www.ziprecruiter.com/kn/abc123?tsid=1"]
+
+
+def test_aggregator_landing_skips_appcast_click_tracking() -> None:
+    html = """
+    <html><body><a href="https://click.appcast.io/t/abc123?ppt=token">Apply</a></body></html>
+    """
+    dests = ejp.aggregator_landing_destinations(html, "https://www.adzuna.com/land/ad/1")
+    assert dests == []
+
+
+def test_jd_fetch_urls_rewrites_adzuna_land_to_details() -> None:
+    land = (
+        "https://www.adzuna.com/land/ad/5857140767"
+        "?se=uhe5ZHGh8RG33rXCGBHijQ&utm_medium=api"
+    )
+    urls = ejp.jd_fetch_urls(land)
+    assert urls[0] == "https://www.adzuna.com/details/5857140767"
+    assert land in urls
+
+
+def test_extract_unwraps_aggregator_to_ziprecruiter_http() -> None:
+    adzuna = "https://www.adzuna.com/land/ad/999"
+    zr = "https://www.ziprecruiter.com/jobs/v2/eyJ0ZXN0IjoxfQ==?tsid=1"
+    adzuna_html = f'<html><script>window.location.replace("{zr}");</script></html>'
+    rich = (
+        "<html><head><title>Business Analyst</title></head><body>"
+        "<h2>Job description</h2><h3>Business Analyst I</h3>"
+        "<h4>Key Responsibilities</h4><ul>"
+        + ("<li>Analyze data and build dashboards.</li>" * 30)
+        + "</ul></body></html>"
+    )
+
+    def fake_html(url: str):
+        if url == adzuna:
+            return adzuna_html
+        if url == zr:
+            return rich
+        return None
+
+    with patch.object(ejp, "fetch_html", side_effect=fake_html):
+        with patch.object(ejp, "KNOWN_ATS_TRIERS", []):
+            with patch("pw_fetch_html.fetch_html_playwright") as pw:
+                result = ejp.extract(adzuna, allow_playwright=False)
+    assert result is not None
+    desc = result.get("description") or ""
+    assert "Key Responsibilities" in desc
+    assert len(desc) >= ejp.MIN_DESCRIPTION_CHARS
+    pw.assert_not_called()
+
+
 def test_jazzhr_prefers_longer_html_over_short_ldjson() -> None:
     html = """
     <html><head><title>Senior Data Engineer - Acme</title>
@@ -210,4 +268,6 @@ if __name__ == "__main__":
     test_lever_apply_fetches_posting_html_after_api_miss()
     test_lever_skips_playwright_on_apply_url_after_api_and_html_miss()
     test_allow_playwright_false()
+    test_aggregator_landing_destinations_parses_js_redirect()
+    test_extract_unwraps_aggregator_to_ziprecruiter_http()
     print("ok")

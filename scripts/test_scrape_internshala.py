@@ -54,6 +54,33 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(si.parse_html("", search_term="x"), [])
         self.assertEqual(si.parse_html("<div></div>"), [])
 
+    def test_enrich_from_detail_ldjson(self):
+        job = {
+            "title": "Data Scientist",
+            "company": "Acme",
+            "site": "internshala",
+            "job_url": "https://internshala.com/job/detail/ds-1",
+            "job_url_direct": "https://internshala.com/job/detail/ds-1",
+            "description": "",
+            "date_posted": None,
+            "job_type": "fulltime",
+            "location": "Bengaluru",
+            "search_term": "india:internshala",
+        }
+        html = '''
+        <script type="application/ld+json">
+        {"@context":"https://schema.org","@type":"JobPosting",
+         "datePosted":"2026-08-22","description":"<p>Build ML models for finance.</p>",
+         "jobLocation":{"@type":"Place","address":{"addressLocality":"Bengaluru"}}}
+        </script>
+        <div class="text-container">Build ML models for finance.</div>
+        '''
+        from unittest import mock
+        with mock.patch.object(si, "fetch_html", return_value=html):
+            out = si.enrich_listing_from_detail(dict(job))
+        self.assertEqual(out["date_posted"], "2026-08-22")
+        self.assertIn("Build ML models", out["description"])
+
 
 if __name__ == "__main__":
     ok = unittest.main(exit=False).result.wasSuccessful()

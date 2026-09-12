@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 """Smoke test: parallel discovery scrapes + abort kills all process groups."""
+# NOTE: tests covering ATS board discovery, Built In, Expresskaam and
+# Adzuna-US were removed along with those sources — this fork scrapes
+# India + Worldwide boards only. What remains still covers the sources
+# this fork actually runs.
 from __future__ import annotations
 
 import concurrent.futures
@@ -53,99 +57,6 @@ def _reset_discovery(tmp_checkpoint: Path | None = None) -> None:
         srv._discovery_current_procs.clear()
         srv._discovery_protect_proc = False
     srv._reset_checkpoint_meta()
-
-
-def test_parallel_procs_update_sources_and_abort_kills_all() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        ck = Path(td) / "discovery_checkpoint.json"
-        _reset_discovery(ck)
-        assert srv._begin_discovery()
-        srv._set_discovery_phase("scraping")
-        srv._update_discovery_sources(srv.SCOUT_SOURCE_IDS, status="collecting", detail="Starting…")
-        srv._update_discovery_sources(srv.ATS_SOURCE_IDS, status="collecting", detail="Starting…")
-        srv._update_discovery_sources(("builtin",), status="collecting", detail="Starting…")
-
-        results: dict[str, tuple[int, Path]] = {}
-
-        def run_one(name: str, mode: str, log_name: str) -> tuple[str, int, Path]:
-            code, log = srv._run_subprocess_step(
-                FAKE_SCRAPE,
-                log_name,
-                90,
-                track_key=f"{srv.DISCOVERY_SESSION_KEY}:{name}",
-                allow_abort=True,
-                log_parse_mode=mode,
-            )
-            return name, code, log
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-            futs = [
-                pool.submit(run_one, "scout", "scout", "test_parallel_scout.log"),
-                pool.submit(run_one, "ats", "ats", "test_parallel_ats.log"),
-                pool.submit(run_one, "builtin", "builtin", "test_parallel_builtin.log"),
-            ]
-
-            # Wait until all three scrapes are registered and log tails have
-            # bumped per-source counts (poll interval inside _run_subprocess_step
-            # is ~0.4s).
-            deadline = time.monotonic() + 15
-            by_id: dict = {}
-            while time.monotonic() < deadline:
-                with srv._discovery_lock:
-                    n = len(srv._discovery_current_procs)
-                status = srv.discovery_status()
-                by_id = {s["id"]: s for s in status["sources"]}
-                if (
-                    n >= 3
-                    and int(by_id.get("indeed", {}).get("count") or 0) >= 3
-                    and int(by_id.get("greenhouse", {}).get("count") or 0) >= 2
-                    and int(by_id.get("builtin", {}).get("count") or 0) >= 4
-                ):
-                    break
-                time.sleep(0.05)
-            else:
-                with srv._discovery_lock:
-                    n = len(srv._discovery_current_procs)
-                raise AssertionError(
-                    f"parallel scrape state not ready: procs={n} "
-                    f"indeed={by_id.get('indeed')} greenhouse={by_id.get('greenhouse')} "
-                    f"builtin={by_id.get('builtin')}"
-                )
-
-            assert by_id["indeed"]["status"] == "collecting"
-            assert by_id["greenhouse"]["status"] == "collecting"
-            assert by_id["builtin"]["status"] == "collecting"
-            collecting = sum(
-                1 for s in srv.discovery_status()["sources"] if s["status"] == "collecting"
-            )
-            assert collecting >= 3, f"expected concurrent collecting sources, got {collecting}"
-
-            body, code = srv.request_discovery_abort()
-            assert code == 200, body
-            assert body.get("aborting") is True
-
-            for fut in concurrent.futures.as_completed(futs):
-                name, exit_code, log = fut.result()
-                results[name] = (exit_code, log)
-
-        assert set(results) == {"scout", "ats", "builtin"}
-        for name, (exit_code, _) in results.items():
-            assert exit_code == srv.DISCOVERY_ABORT_EXIT, f"{name} exit={exit_code}"
-
-        with srv._discovery_lock:
-            leftover = list(srv._discovery_current_procs)
-        assert leftover == [], f"abort left procs registered: {leftover}"
-
-        srv._mark_incomplete_sources_stopped()
-        srv._finish_discovery(False, "Aborted by user")
-        final = srv.discovery_status()
-        assert final["running"] is False
-        unfinished = [
-            s["id"] for s in final["sources"]
-            if s["status"] in ("pending", "collecting")
-        ]
-        assert unfinished == [], f"sources still unfinished: {unfinished}"
-        _reset_discovery(ck)
 
 
 def test_abort_while_not_running_is_409() -> None:

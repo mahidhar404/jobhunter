@@ -2,8 +2,8 @@
 
 File-based bridge between **Claude Code (Manager)** and **Cursor multi-agent (Executor)** for job-hunter fastfill improvement.
 
-**Workspace root:** `/Users/job/.openclaw/workspace/job-hunter`  
-**Bridge root:** `/Users/job/.openclaw/workspace/job-hunter/skyvern_runtime/manager_bridge`
+**Workspace root:** job-hunter repo root (directory containing `AGENTS.md` / `PLAYBOOK.md`)  
+**Bridge root:** `skyvern_runtime/manager_bridge/` (under repo root)
 
 ## Roles
 
@@ -127,7 +127,7 @@ DONE
 
 ## CLI helpers
 
-From repo root (`/Users/job/.openclaw/workspace/job-hunter`):
+From repo root:
 
 ```bash
 PY=skyvern_runtime/venv/bin/python

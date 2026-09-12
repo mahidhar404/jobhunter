@@ -1610,7 +1610,7 @@ async def run_inpage_flash_leftovers(
                         continue
                 except Exception:
                     pass
-                await loc.fill(str(val)[:2000])
+                await loc.fill(str(val)[:2000], timeout=3000)
                 readback = await _read_locator_value(loc)
                 ok = bool(readback) and _value_matches_readback(str(val), readback)
                 if ok:
@@ -9126,20 +9126,44 @@ def kill_excess_chrome_mains(*, keep: int = 0) -> list[int]:
 
     Prefer ``kill_orphan_chrome_mains`` before headed launch — this raw killer
     does not know about hold/CAPTCHA review windows.
+
+    Uses SIGTERM + wait, then SIGKILL only for stragglers (avoids macOS
+    "quit unexpectedly" when possible).
     """
     import signal
     import time as _time
 
     mains = count_chrome_for_testing_mains()
+    targets = mains[keep:]
+    if not targets:
+        return []
     killed: list[int] = []
-    for pid in mains[keep:]:
+    for pid in targets:
         try:
             os.kill(pid, signal.SIGTERM)
             killed.append(pid)
         except OSError:
             continue
-    if killed:
-        _time.sleep(0.8)
+    if not killed:
+        return []
+    deadline = _time.time() + 5.0
+    alive = list(killed)
+    while alive and _time.time() < deadline:
+        still: list[int] = []
+        for pid in alive:
+            try:
+                os.kill(pid, 0)
+                still.append(pid)
+            except OSError:
+                continue
+        alive = still
+        if alive:
+            _time.sleep(0.15)
+    for pid in alive:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            continue
     return killed
 
 
@@ -9629,9 +9653,7 @@ async def _resume_fill_after_hold(
                     report.setdefault("errors", []).append(
                         {"hold_resume_ashby": str(e)[:120]}
                     )
-            if report.get("flash_leftovers_requested") or _flash_candidate_leftovers(
-                report
-            ):
+            if report.get("flash_leftovers_requested"):
                 try:
                     inpage = await run_inpage_flash_leftovers(page, report, values)
                     report["flash"] = inpage
@@ -9639,6 +9661,26 @@ async def _resume_fill_after_hold(
                 except Exception as e:
                     report.setdefault("errors", []).append(
                         {"hold_resume_inpage": str(e)[:120]}
+                    )
+            else:
+                # Cost gate: candidates alone must never trigger the LLM path.
+                # Record WHY these fields stay blank so operators can see it.
+                cands = _flash_candidate_leftovers(report)
+                if cands:
+                    report["inpage_flash_skipped"] = {
+                        "reason": "flash_leftovers_not_requested",
+                        "candidates": len(cands),
+                        "labels": [
+                            str(u.get("label") or u.get("type") or "")[:60]
+                            for u in cands[:10]
+                        ],
+                        "hint": "pass --flash-leftovers / flash_leftovers=True to fill",
+                    }
+                    print(
+                        f"[hold] {len(cands)} flash-candidate leftover(s) left blank — "
+                        "flash not requested (--flash-leftovers); see "
+                        "report.inpage_flash_skipped",
+                        flush=True,
                     )
             try:
                 _finalize(report)
@@ -13273,6 +13315,64 @@ _NON_JSON_TYPES = frozenset(
 )
 
 
+def _mask_fill_value(key: Any, value: Any) -> Any:
+    """Masked view of one fill value for logs/reports — filling still uses real values.
+
+    Passwords fully masked; email/phone/SSN shapes partially masked via
+    flight_recorder.redact_intent (reuse, not reinvent). Other strings pass
+    through unchanged.
+    """
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    text = str(value)
+    k = str(key or "").upper()
+    from web_keys import mask_password
+
+    if "PASSWORD" in k:
+        return mask_password(text)
+    from field_map import EMAIL as FM_EMAIL, PHONE as FM_PHONE
+
+    sensitive = (
+        k in (FM_EMAIL, FM_PHONE)
+        or "EMAIL" in k
+        or "PHONE" in k and "EXTENSION" not in k and "COUNTRY" not in k
+        or "SSN" in k
+    )
+    if not sensitive:
+        return value
+    from flight_recorder import redact_intent
+
+    return redact_intent(text)
+
+
+def masked_report_for_output(report: dict | None) -> dict:
+    """Deep copy of a report with ``fill_values`` + filled-row values masked.
+
+    Boundary-only: pass this to json.dumps / prints. The live report's
+    values map stays untouched so filling logic keeps seeing real values.
+    """
+    if not isinstance(report, dict):
+        return {}
+    out = dict(report)
+    fv = report.get("fill_values")
+    if isinstance(fv, dict):
+        out["fill_values"] = {k: _mask_fill_value(k, v) for k, v in fv.items()}
+    filled = report.get("filled")
+    if isinstance(filled, list):
+        out["filled"] = [
+            {
+                **row,
+                "value": _mask_fill_value(
+                    row.get("type") or row.get("label"), row.get("value")
+                ),
+            }
+            if isinstance(row, dict) and "value" in row
+            else row
+            for row in filled
+        ]
+    return out
+
+
 def report_for_json(report: dict | None) -> dict:
     """Return a JSON-serializable copy of a fill report.
 
@@ -13281,6 +13381,7 @@ def report_for_json(report: dict | None) -> dict:
     """
     if not report:
         return {}
+    masked = masked_report_for_output(report)
 
     def _sanitize(obj: Any, seen: set[int]) -> Any:
         if obj is None or isinstance(obj, (bool, int, float, str)):
@@ -13318,7 +13419,7 @@ def report_for_json(report: dict | None) -> dict:
         except (TypeError, ValueError):
             return f"<{cn}>"
 
-    return _sanitize(dict(report), set())
+    return _sanitize(masked, set())
 
 
 def run_fast_fill(
@@ -13623,6 +13724,21 @@ def main() -> int:
             "write coverage matrix JSON (embeds eval SLO gates)"
         ),
     )
+    ap.add_argument(
+        "--force-live",
+        action="store_true",
+        help="Bypass offline→canary live_gate (emergency only).",
+    )
+    ap.add_argument(
+        "--debug-raw-values",
+        action="store_true",
+        default=False,
+        help=(
+            "Print RAW filled values (passwords/emails/phones) in the CLI summary. "
+            "Default masks them at the print boundary; the JSON report is masked "
+            "either way. Debug only — never paste raw output into shared logs."
+        ),
+    )
     ap.add_argument("--max-entry-clicks", type=int, default=3)
     ap.add_argument(
         "--test-mode",
@@ -13795,6 +13911,21 @@ def main() -> int:
     if not args.url:
         ap.error("url required (or pass --matrix)")
 
+    # Offline-first: refuse live ATS fills until canary armed (unless --force-live).
+    # Same refusal semantics as eval_suite: clean nonzero exit, not exception spam.
+    try:
+        from live_gate import require_live_allowed
+
+        require_live_allowed(force=bool(getattr(args, "force_live", False)))
+    except SystemExit:
+        raise
+    except Exception as e:
+        print(f"[fast_fill] live_gate check error: {e}", flush=True)
+        if not getattr(args, "force_live", False):
+            raise SystemExit(
+                f"[fast_fill] live_gate unavailable and not --force-live: {e}"
+            )
+
     hold_disp = (
         hold_seconds
         if hold_seconds is not None
@@ -13861,11 +13992,20 @@ def main() -> int:
             "skipped_reason": report["flash"].get("skipped_reason"),
         }
     print(json.dumps(summary, indent=2))
+    debug_raw = bool(getattr(args, "debug_raw_values", False))
+    if not debug_raw:
+        print(
+            "(values masked — pass --debug-raw-values to print raw fill values)",
+            flush=True,
+        )
     print("\nFilled:")
     for f in report.get("filled") or []:
+        shown = f.get("value")
+        if not debug_raw:
+            shown = _mask_fill_value(f.get("type") or f.get("label"), shown)
         print(
             f"  [{f.get('layer') or f.get('via')}] {f.get('type')}: "
-            f"{f.get('label', f.get('selector'))!r} -> {f.get('value')!r}"
+            f"{f.get('label', f.get('selector'))!r} -> {shown!r}"
         )
     if report.get("leftovers"):
         print("\nLeftovers (Flash/Skyvern handoff):")

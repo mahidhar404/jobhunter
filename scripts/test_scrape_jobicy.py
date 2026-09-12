@@ -58,8 +58,11 @@ class JobicyTests(unittest.TestCase):
                 "pubDate": today_iso,
             }],
         }
-        with mock.patch.object(sj, "fetch_json", return_value=payload), \
-             mock.patch.object(sj, "polite_sleep"):
+        with mock.patch.object(
+            sj,
+            "fetch_json_many",
+            return_value=[("https://jobicy.com/api/v2/remote-jobs?count=100", payload)],
+        ):
             jobs = sj.scrape()
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["title"], "Data Scientist")
@@ -94,12 +97,20 @@ class JobicyTests(unittest.TestCase):
                 "companyName": "B",
             }],
         }
-        # One payload per query URL. Sized from query_urls() rather than a
-        # fixed count, so widening the industry/geo/tag axes does not exhaust
-        # the mock and fail with a bare StopIteration.
-        payloads = [payload_a] + [payload_b] * (len(sj.query_urls()) - 1)
-        with mock.patch.object(sj, "fetch_json", side_effect=payloads), \
-             mock.patch.object(sj, "polite_sleep"):
+        # scrape() batches every query URL through fetch_json_many, which calls
+        # india_scrape_common's OWN module-global fetch_json — so patching
+        # sj.fetch_json intercepts nothing and the test hits jobicy.com for
+        # real (observed: ~30 requests, HTTP 429). Patch fetch_json_many and
+        # return one (url, payload) pair per query URL. The fetch_json guard
+        # below keeps a future edit from silently reintroducing live calls.
+        urls = sj.query_urls()
+        payloads = [payload_a] + [payload_b] * (len(urls) - 1)
+        with mock.patch.object(
+            sj, "fetch_json_many", return_value=list(zip(urls, payloads)),
+        ), mock.patch.object(
+            sj, "fetch_json",
+            side_effect=AssertionError("scrape() must not fetch per-URL"),
+        ):
             jobs = sj.scrape()
         titles = {j["title"] for j in jobs}
         self.assertEqual(titles, {"Data Engineer", "ML Engineer"})

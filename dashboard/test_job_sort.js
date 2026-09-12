@@ -57,6 +57,46 @@ assert.strictEqual(
   ),
   "~3d",
 );
+assert.strictEqual(
+  postedAgeLabel(
+    {
+      date_posted_fallback: "2026-08-15",
+      date_posted_source: "discovered_at",
+    },
+    Date.parse("2026-08-18T12:00:00Z"),
+  ),
+  "~3d",
+);
+assert.strictEqual(
+  postedAgeLabel(
+    { date_posted: "2026-08-15" },
+    Date.parse("2026-08-18T12:00:00Z"),
+  ),
+  "3d",
+);
+
+// Date-only "today" stays 0d through late local evening (not UTC-midnight 1d).
+{
+  const today = new Date();
+  const ymd = [
+    today.getFullYear(),
+    String(today.getMonth() + 1).padStart(2, "0"),
+    String(today.getDate()).padStart(2, "0"),
+  ].join("-");
+  const lateLocal = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate(),
+    23,
+    30,
+    0,
+  ).getTime();
+  assert.strictEqual(
+    postedAgeLabel({ date_posted: ymd }, lateLocal),
+    "0d",
+    "date-only posted today at 23:30 local is still 0d",
+  );
+}
 
 // Equal posted dates fall back to updated_at/created_at, newest first.
 assert.deepStrictEqual(

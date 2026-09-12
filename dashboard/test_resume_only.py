@@ -95,6 +95,8 @@ def test_handle_start_resume_only_forces_tailor_and_skips_fill_handoff():
             mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file),
             mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
             mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
+            mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+            mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
             mock.patch.object(srv, "_session_running_local", return_value=False),
             mock.patch.object(srv, "_prewarm_openclaw_browser_async"),
             mock.patch.object(srv, "clear_fill_activity"),
@@ -135,7 +137,8 @@ def test_handle_start_resume_only_forces_tailor_and_skips_fill_handoff():
         ).lower() or "resume only" in (saved.get("status_detail") or "").lower()
 
 
-def test_skip_path_resume_only_does_not_start_fill():
+def test_resume_only_forces_partyrock_despite_skip_flags():
+    """Generate-only must open PartyRock even when skip_partyrock / on-disk resume."""
     job = _dummy_job("j-skip")
     resume = srv.ROOT / "resumes" / "j-skip" / "resume.pdf"
     rec = {
@@ -146,19 +149,12 @@ def test_skip_path_resume_only_does_not_start_fill():
         "append_fill_activity": mock.MagicMock(),
         "pipeline_milestone": mock.MagicMock(),
         "run_hybrid_fill_dummy": mock.MagicMock(),
-        "_publish_resume_by_company": mock.MagicMock(return_value=None),
-        "_job_fill_aborted": mock.MagicMock(return_value=False),
-        "_pipeline_stop_if_aborted": mock.MagicMock(return_value=False),
+        "_fill_skipping_partyrock": mock.MagicMock(),
+        "_ensure_openclaw_managed_browser": mock.MagicMock(return_value={"ok": True}),
+        "_pipeline_stop_if_aborted": mock.MagicMock(return_value=True),
     }
 
-    @contextmanager
-    def _fake_locked(**_kwargs):
-        yield {"jobs": [job]}
-
-    patches = [mock.patch.object(srv, name, m) for name, m in rec.items()]
-    with patches[0], patches[1], patches[2], patches[3], patches[4], \
-         patches[5], patches[6], patches[7], patches[8], patches[9], \
-         mock.patch.object(srv, "locked_jobs_for_write", _fake_locked):
+    with mock.patch.multiple(srv, **rec):
         srv._run_tailor_then_fill_body(
             "j-skip",
             test_mode=True,
@@ -166,11 +162,8 @@ def test_skip_path_resume_only_does_not_start_fill():
             force_partyrock=False,
             resume_only=True,
         )
+    rec["_fill_skipping_partyrock"].assert_not_called()
     rec["run_hybrid_fill_dummy"].assert_not_called()
-    ms = rec["pipeline_milestone"].call_args
-    assert ms.kwargs.get("status") == "resume_ready"
-    detail = (ms.kwargs.get("status_detail") or ms.kwargs.get("detail") or "").lower()
-    assert "fill" in detail or "ready" in detail
 
 
 def test_pipeline_resume_only_stops_before_fill():
@@ -242,6 +235,8 @@ def test_pipeline_resume_only_stops_before_fill():
                     mock.patch.object(srv, "INBOUND_MEDIA_DIR", td_path / "inbound"),
                     mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
                     mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
+                    mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+                    mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
                     mock.patch.object(srv, "_run_subprocess_step", _fake_subprocess),
                     mock.patch.object(
                         srv, "_ensure_openclaw_managed_browser", return_value={}
@@ -337,6 +332,8 @@ def test_persist_compiled_resume_only_does_not_prepare_fill():
             mock.patch.object(srv, "ROOT", td_path),
             mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
             mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
+            mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+            mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
         ):
             tok = srv._fill_run_ctx.set((job_id, 2))
             try:
@@ -363,9 +360,14 @@ def test_app_js_generate_resume_only_menu_and_payload():
         "function renderResumePopover", 1
     )[0]
     assert "Generate resume only" in popover
+    assert "Tailor + Fill" in popover
+    assert ">Fill</button>" in popover or ">Fill<" in popover
     assert "no form fill" in popover.lower() or "then stop" in popover.lower()
+    assert "Fill with resume" not in popover
+    assert 'name="fill-mode"' not in popover
     assert 'id="fill-menu-btn"' in src
     assert "toggleFillMenu" in src
+    assert "executeFillMenuOption" in src
     start_mode = src.split("async function startJobFillMode", 1)[1].split(
         "\nfunction timelineKind", 1
     )[0]
@@ -375,19 +377,235 @@ def test_app_js_generate_resume_only_menu_and_payload():
         "\nfunction toggleTestMode(", 1
     )[0]
     assert "resume_only:" in start_fn
-    # Face click keeps Fill / Tailor + fill; generate-only is a menu action.
+    exec_only = src.split("function executeResumeOnly", 1)[1].split(
+        "function toggleTreatResumeOnFile", 1
+    )[0]
+    assert "showToast" in exec_only
+    assert "Generate resume" in exec_only
+    pop_handlers = src.split("function bindDossierPopoverHandlers", 1)[1].split(
+        "const _fillFaceBusyJobs", 1
+    )[0]
+    assert "Click-pinned (.open)" in pop_handlers
+    assert "setDossierActionPopoverOpen(wrapId, false)" not in pop_handlers.split("mouseleave")[1].split("focusout")[0]
+    assert "e.relatedTarget" in pop_handlers
+    exec_menu = src.split("function executeFillMenuOption", 1)[1].split(
+        "function executeResumeOnly", 1
+    )[0]
+    assert 'setDossierActionPopoverOpen("fill-wrap", false)' in exec_menu
+    assert "resume-only" in exec_menu
+    # Face click keeps Fill / Tailor + Fill; generate-only is a menu action.
     face = src.split("function fillModeLabel", 1)[1].split("function fillFaceLabel", 1)[0]
     assert "Generate resume only" not in face
     html = INDEX_HTML.read_text(encoding="utf-8")
     assert "fill-menu-btn" in html
     assert "#fill-wrap > #fill-btn" in html
+    assert "fill-pop-actions" in html
+    assert "#fill-wrap.open .dossier-popover" in html
+
+
+def test_orphan_stuck_retry_requeues_pipeline_not_agent():
+    job_id = "orphan-resume-only"
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        jobs_file = td_path / "jobs.json"
+        lock_file = td_path / "jobs.json.lock"
+        jobs_file.write_text(
+            json.dumps(
+                {
+                    "revision": 1,
+                    "jobs": [
+                        _dummy_job(
+                            job_id,
+                            status="stuck",
+                            status_detail=(
+                                "No running fill/tailor process — in-progress status was orphaned "
+                                "(server restart or crashed worker). Use Retry or Skip."
+                            ),
+                            question="Retry?",
+                            last_start_options={
+                                "test_mode": False,
+                                "resume_only": True,
+                                "force_partyrock": True,
+                                "skip_partyrock": False,
+                            },
+                            timeline=[
+                                {
+                                    "event": "start",
+                                    "detail": "Start queued (real) — generate resume only (no fill).",
+                                }
+                            ],
+                        )
+                    ],
+                }
+            )
+        )
+        lock_file.touch()
+        captured = {}
+
+        class _CaptureThread:
+            def __init__(self, target=None, args=(), kwargs=None, daemon=None):
+                captured["target"] = target
+                captured["args"] = args
+                captured["kwargs"] = dict(kwargs or {})
+
+            def start(self):
+                captured["started"] = True
+
+        with (
+            mock.patch.object(srv, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file),
+            mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
+            mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+            mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
+            mock.patch.object(srv, "clear_fill_activity"),
+            mock.patch.object(srv, "append_fill_activity"),
+            mock.patch.object(srv.threading, "Thread", _CaptureThread),
+        ):
+            assert srv.submit_job_answer(job_id, "retry") is True
+
+        assert captured.get("started") is True
+        assert captured["target"] is srv.run_tailor_then_fill
+        assert captured["args"] == (job_id,)
+        assert captured["kwargs"].get("resume_only") is True
+        saved = json.loads(jobs_file.read_text())["jobs"][0]
+        assert saved.get("question") is None
+
+
+def test_orphan_stuck_retry_compile_only_when_tex_exists():
+    """Orphan retry with resume.tex but no PDF should compile-only (skip PartyRock)."""
+    job_id = "orphan-compile-only"
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        jobs_file = td_path / "jobs.json"
+        lock_file = td_path / "jobs.json.lock"
+        resumes = td_path / "resumes" / job_id
+        resumes.mkdir(parents=True)
+        (resumes / "resume.tex").write_text(
+            "\\documentclass{article}\\begin{document}Dummy\\end{document}\n",
+            encoding="utf-8",
+        )
+        jobs_file.write_text(
+            json.dumps(
+                {
+                    "revision": 1,
+                    "jobs": [
+                        _dummy_job(
+                            job_id,
+                            status="stuck",
+                            status_detail=(
+                                "No running fill/tailor process — in-progress status was orphaned "
+                                "(server restart or crashed worker). Use Retry or Skip."
+                            ),
+                            question="Retry?",
+                            last_start_options={
+                                "test_mode": True,
+                                "resume_only": False,
+                                "force_partyrock": True,
+                                "skip_partyrock": False,
+                            },
+                        )
+                    ],
+                }
+            )
+        )
+        lock_file.touch()
+        captured = {}
+
+        class _CaptureThread:
+            def __init__(self, target=None, args=(), kwargs=None, daemon=None):
+                captured["target"] = target
+                captured["args"] = args
+                captured["kwargs"] = dict(kwargs or {})
+
+            def start(self):
+                captured["started"] = True
+
+        with (
+            mock.patch.object(srv, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file),
+            mock.patch.object(srv, "ROOT", td_path),
+            mock.patch.object(srv, "RESUMES_DIR", td_path / "resumes"),
+            mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
+            mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+            mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
+            mock.patch.object(srv, "clear_fill_activity"),
+            mock.patch.object(srv, "append_fill_activity"),
+            mock.patch.object(srv.threading, "Thread", _CaptureThread),
+        ):
+            assert srv.submit_job_answer(job_id, "retry") is True
+
+        assert captured.get("started") is True
+        kw = captured["kwargs"]
+        assert kw.get("force_partyrock") is False
+        assert kw.get("skip_partyrock") is False
+        assert kw.get("fill_options", {}).get("compile_only") is True
+        saved = json.loads(jobs_file.read_text())["jobs"][0]
+        assert saved["status"] == "tailoring"
+        assert "compiling resume.tex" in (saved.get("status_detail") or "").lower()
+
+
+def test_orphan_stuck_skip_returns_to_open():
+    job_id = "orphan-skip-open"
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        jobs_file = td_path / "jobs.json"
+        lock_file = td_path / "jobs.json.lock"
+        jobs_file.write_text(
+            json.dumps(
+                {
+                    "revision": 1,
+                    "jobs": [
+                        _dummy_job(
+                            job_id,
+                            status="stuck",
+                            status_detail=(
+                                "No running fill/tailor process — in-progress status was orphaned "
+                                "(server restart or crashed worker). Use Retry or Skip."
+                            ),
+                            question="Retry?",
+                        )
+                    ],
+                }
+            )
+        )
+        lock_file.touch()
+        with (
+            mock.patch.object(srv, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file),
+            mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
+            mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+            mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
+        ):
+            assert srv.submit_job_answer(job_id, "skip") is True
+        saved = json.loads(jobs_file.read_text())["jobs"][0]
+        assert saved["status"] == "discovered"
+        assert saved.get("question") is None
+
+
+def test_resume_only_partyrock_failure_skips_agent_fallback_in_source() -> None:
+    """Generate-resume-only must stuck+Retry — not thrash via agent PartyRock."""
+    src = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")
+    assert "PartyRock generate-resume failed" in src
+    assert "PartyRock tailor interrupted" in src
+    assert "retrying once" in src
+    # Failure gate must appear before the agent fallback message.
+    gen_pos = src.index("PartyRock generate-resume failed")
+    agent_pos = src.index("Falling back to agent for resume.tex only.")
+    assert gen_pos < agent_pos
 
 
 if __name__ == "__main__":
     test_parse_resume_only_accepts_resume_only_and_skip_fill()
     test_handle_start_resume_only_forces_tailor_and_skips_fill_handoff()
-    test_skip_path_resume_only_does_not_start_fill()
+    test_resume_only_forces_partyrock_despite_skip_flags()
     test_pipeline_resume_only_stops_before_fill()
     test_persist_compiled_resume_only_does_not_prepare_fill()
     test_app_js_generate_resume_only_menu_and_payload()
+    test_orphan_stuck_retry_requeues_pipeline_not_agent()
+    test_orphan_stuck_retry_compile_only_when_tex_exists()
+    test_orphan_stuck_skip_returns_to_open()
+    test_resume_only_partyrock_failure_skips_agent_fallback_in_source()
     print("OK test_resume_only")

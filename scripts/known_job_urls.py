@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Known job URL keys for discovery scrapers — skip re-fetch / re-write.
 
-Collects normalized URL keys (and ``posting:<key>`` tokens) from jobs.json
-(all statuses), blocked_urls tombstones, and optional listing JSON files
-already on disk. Scrapers use these to avoid detail-page fetches and
+Collects normalized URL keys (and ``posting:<key>`` tokens) from the active
+jobs store (SQLite when ``JOBS_STORE=auto|sqlite`` and DB is populated,
+else ``jobs.json``), blocked_urls tombstones, and optional listing JSON
+files already on disk. Scrapers use these to avoid detail-page fetches and
 duplicate listing rows for postings we already have.
 """
 from __future__ import annotations
@@ -42,16 +43,9 @@ def _add_posting_key_token(keys: set[str], posting: str | None) -> None:
         keys.add(f"posting:{pk}")
 
 
-def load_jobs_url_keys(jobs_path: Path | None = None) -> set[str]:
-    path = jobs_path or JOBS_FILE
+def _keys_from_jobs(jobs: list) -> set[str]:
     keys: set[str] = set()
-    if not path.exists():
-        return keys
-    try:
-        data = json.loads(path.read_text())
-    except (json.JSONDecodeError, OSError):
-        return keys
-    for job in data.get("jobs") or []:
+    for job in jobs or []:
         if not isinstance(job, dict):
             continue
         for f in ("job_url", "apply_url", "source_url"):
@@ -60,6 +54,45 @@ def load_jobs_url_keys(jobs_path: Path | None = None) -> set[str]:
             add_url_keys(keys, u)
         _add_posting_key_token(keys, job.get("posting_key"))
     return keys
+
+
+def _load_jobs_via_store() -> list | None:
+    """Return jobs list from SQLite/locked read when that store is active."""
+    try:
+        from jobs_lock import locked_jobs_for_read, use_jobs_db
+    except ImportError:
+        return None
+    if not use_jobs_db():
+        return None
+    try:
+        with locked_jobs_for_read() as data:
+            jobs = data.get("jobs") if isinstance(data, dict) else None
+            return list(jobs) if isinstance(jobs, list) else []
+    except Exception:
+        return None
+
+
+def load_jobs_url_keys(jobs_path: Path | None = None) -> set[str]:
+    """URL/posting keys from the jobs store.
+
+    When ``jobs_path`` is omitted and SQLite is the active store, reads via
+    ``locked_jobs_for_read()`` so skip sets stay current without requiring
+    a ``jobs.json`` export. Explicit ``jobs_path`` always reads that JSON
+    (tests / offline fixtures).
+    """
+    if jobs_path is None:
+        store_jobs = _load_jobs_via_store()
+        if store_jobs is not None:
+            return _keys_from_jobs(store_jobs)
+    path = jobs_path or JOBS_FILE
+    keys: set[str] = set()
+    if not path.exists():
+        return keys
+    try:
+        data = json.loads(path.read_text())
+    except (json.JSONDecodeError, OSError):
+        return keys
+    return _keys_from_jobs(data.get("jobs") or [])
 
 
 def load_listing_url_keys(*listing_paths: Path) -> set[str]:

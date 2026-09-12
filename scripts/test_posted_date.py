@@ -32,6 +32,11 @@ class TestExtractDatePosted(unittest.TestCase):
         self.assertIsNotNone(approx)
         self.assertRegex(approx or "", r"^\d{4}-\d{2}-\d{2}$")
 
+    def test_reposted_relative(self):
+        exact, approx = extract_date_posted("<span>Reposted 5 Days Ago</span>")
+        self.assertIsNone(exact)
+        self.assertIsNotNone(approx)
+
     def test_exact_preferred_when_both(self):
         html = '{"datePosted":"2026-08-04"}<span>Posted 2 Days Ago</span>'
         exact, approx = extract_date_posted(html)
@@ -72,6 +77,64 @@ class TestApplyPostedDates(unittest.TestCase):
         job = {"date_posted_fallback": "2026-08-01"}
         self.assertFalse(apply_posted_dates(job, None, "2026-08-10"))
         self.assertEqual(job["date_posted_fallback"], "2026-08-01")
+
+    def test_approx_upgrades_discovered_fallback(self):
+        job = {
+            "date_posted_fallback": "2026-08-01",
+            "date_posted_source": "discovered_at",
+        }
+        self.assertTrue(apply_posted_dates(job, None, "2026-08-10", source="builtin_page"))
+        self.assertEqual(job["date_posted_fallback"], "2026-08-10")
+        self.assertEqual(job["date_posted_source"], "builtin_page")
+
+    def test_approx_same_day_upgrades_discovered_source(self):
+        job = {
+            "date_posted_fallback": "2026-08-10",
+            "date_posted_source": "discovered_at",
+        }
+        self.assertTrue(apply_posted_dates(job, None, "2026-08-10", source="builtin_page"))
+        self.assertEqual(job["date_posted_fallback"], "2026-08-10")
+        self.assertEqual(job["date_posted_source"], "builtin_page")
+
+
+class TestDiscoveredFallback(unittest.TestCase):
+    def test_fills_from_created_at(self):
+        from posted_date import apply_discovered_posted_fallback
+
+        job = {"created_at": "2026-08-17T09:10:50.444968+00:00"}
+        self.assertTrue(apply_discovered_posted_fallback(job))
+        self.assertEqual(job["date_posted_fallback"], "2026-08-17")
+        self.assertEqual(job["date_posted_source"], "discovered_at")
+        self.assertIsNone(job.get("date_posted"))
+
+    def test_prefers_discovered_at(self):
+        from posted_date import apply_discovered_posted_fallback
+
+        job = {
+            "discovered_at": "2026-08-10T00:00:00+00:00",
+            "created_at": "2026-08-17T00:00:00+00:00",
+        }
+        self.assertTrue(apply_discovered_posted_fallback(job))
+        self.assertEqual(job["date_posted_fallback"], "2026-08-10")
+
+    def test_skips_when_exact_present(self):
+        from posted_date import apply_discovered_posted_fallback
+
+        job = {
+            "date_posted": "2026-08-01",
+            "created_at": "2026-08-17T00:00:00+00:00",
+        }
+        self.assertFalse(apply_discovered_posted_fallback(job))
+        self.assertNotIn("date_posted_fallback", job)
+
+    def test_exact_can_upgrade_discovered_fallback(self):
+        from posted_date import apply_discovered_posted_fallback, apply_posted_dates
+
+        job = {"created_at": "2026-08-17T00:00:00+00:00"}
+        apply_discovered_posted_fallback(job)
+        self.assertTrue(apply_posted_dates(job, "2026-08-19", None, source="builtin"))
+        self.assertEqual(job["date_posted"], "2026-08-19")
+        self.assertIsNone(job["date_posted_fallback"])
 
 
 if __name__ == "__main__":

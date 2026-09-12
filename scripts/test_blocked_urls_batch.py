@@ -90,6 +90,41 @@ class BlockDeletedJobsBatchTests(unittest.TestCase):
             set(bu.block_keys_for_url(boards)) & set(bu.block_keys_for_url(job_boards))
         )
 
+    def test_indeed_viewjob_block_is_jk_scoped(self):
+        """One deleted Indeed job must not tombstone every /viewjob URL."""
+        a = "https://www.indeed.com/viewjob?jk=aaa111"
+        b = "https://www.indeed.com/viewjob?jk=bbb222"
+        bu.block_deleted_job({
+            "id": "indeed-a",
+            "company": "Acme",
+            "title": "ML Eng",
+            "job_url": a,
+        })
+        blocked = bu.load_blocked_url_set()
+        self.assertTrue(bu.is_url_blocked(a, blocked))
+        self.assertFalse(bu.is_url_blocked(b, blocked))
+        keys_a = bu.block_keys_for_url(a)
+        self.assertTrue(any("jk=aaa111" in k for k in keys_a))
+        self.assertFalse(any(k.endswith("/viewjob") and "jk=" not in k for k in keys_a))
+        # Bare path-only keys are poison and must not enter the set.
+        self.assertNotIn("https://indeed.com/viewjob", blocked)
+
+    def test_purge_poison_indeed_viewjob_keys(self):
+        bu.BLOCKED_URLS_FILE.write_text(json.dumps({
+            "urls": [
+                "https://indeed.com/viewjob",
+                "https://in.indeed.com/viewjob",
+                "https://indeed.com/viewjob?jk=keepme",
+            ],
+            "ids": [],
+            "tombstones": [],
+            "updated_at": None,
+        }) + "\n")
+        removed = bu.purge_poison_indeed_viewjob_keys()
+        self.assertEqual(removed, 2)
+        data = json.loads(bu.BLOCKED_URLS_FILE.read_text())
+        self.assertEqual(data["urls"], ["https://indeed.com/viewjob?jk=keepme"])
+
 
 if __name__ == "__main__":
     unittest.main()

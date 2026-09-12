@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/discovery_filters.py."""
+"""Tests for scripts/discovery_filters.py and listing relevance."""
 from discovery_filters import (
     auto_delete_reason,
     detect_work_mode,
@@ -17,6 +17,7 @@ from discovery_filters import (
     location_matches_regions,
     normalize_regions,
     region_for_location,
+    region_for_job,
     requires_excessive_experience,
     requires_security_clearance,
     requires_us_citizen_or_greencard,
@@ -24,6 +25,44 @@ from discovery_filters import (
     should_keep_listing,
     stamp_clearance_us_person_tags,
 )
+from listing_relevance import is_relevant, is_relevant_listing  # noqa: E402
+
+
+def test_listing_relevance_title_only():
+    assert is_relevant("Senior Machine Learning Engineer")
+    assert not is_relevant("Software Engineer")
+    assert is_relevant_listing("Software Engineer", "We build ML platforms.", title_only=True) is False
+    assert is_relevant_listing("Software Engineer", "We build ML platforms.") is True
+
+
+def test_mle_keyword_does_not_match_teamleider():
+    """Short KW 'mle' must not fire inside Dutch 'teamleider' (Recruitee ASVZ)."""
+    assert not is_relevant("Meewerkend teamleider, Rotterdam")
+    assert not is_relevant("Teamleider intensief, Sliedrecht")
+    assert is_relevant("MLE - Machine Learning Engineer")
+    assert is_relevant("Senior MLE")
+
+
+def test_listing_relevance_description_head():
+    jd = "Looking for a strong engineer. " + ("x" * 400) + " machine learning pipeline."
+    assert is_relevant_listing("Software Engineer", jd) is True
+    far_ml = ("x" * 600) + " machine learning"
+    assert is_relevant_listing("Software Engineer", far_ml) is False
+
+
+def test_listing_relevance_synonyms():
+    assert is_relevant_listing("Member of Technical Staff", "")
+    assert is_relevant_listing("Applied ML Engineer", "")
+    assert is_relevant_listing(
+        "Staff Engineer",
+        "Work on our data platform and ML training stack.",
+    )
+    assert is_relevant_listing("Staff Engineer", "Build payment APIs.") is False
+    assert is_relevant_listing(
+        "MTS",
+        "Deep learning model deployment for perception.",
+    )
+    assert is_relevant_listing("MTS", "Enterprise SaaS integrations.") is False
 
 
 def test_senior_engineer_keeps():
@@ -158,13 +197,15 @@ def test_iso2_country_tail_drops_non_us():
 
 def test_sandisk_listing_auto_deletes():
     """Regression: the exact listing that stayed visible in the dashboard."""
+    # Inverted deliberately: this listing is an India-lane role and must now
+    # SURVIVE. It was pruned only because the fork was US-only at the time.
     assert auto_delete_reason(
         title="Senior Engineer, Agentic AI & MLOps Engineering (5-8 years)",
         company="Sandisk",
         location="Bengaluru, KA, in",
         url="https://jobs.smartrecruiters.com/Sandisk/744000000000000",
-    ) == "non_us_location"
-    assert not should_keep_listing(
+    ) is None
+    assert should_keep_listing(
         title="Senior Engineer, Agentic AI & MLOps Engineering (5-8 years)",
         company="Sandisk",
         location="Bengaluru, KA, in",
@@ -179,26 +220,30 @@ def test_sandisk_listing_auto_deletes():
 
 def test_almaty_kz_still_prunes():
     """Kazakhstan city + ISO-2 tail must stay a non-US prune (not re-admitted)."""
+    # Still detected as non-US (the detector is unchanged), but non-US is the
+    # worldwide lane now, so it is kept rather than pruned.
     for loc in ("Almaty, kz", "Almaty, KZ", "Almaty, Almaty Region, kz", "Almaty"):
         assert is_clearly_non_us_location(loc), loc
-        assert not location_matches_regions(loc, ["us"]), loc
+        assert location_matches_regions(loc, ["us"]), loc  # "us" → worldwide
         assert auto_delete_reason(
             title="Data Analyst",
             location=loc,
             regions=["us"],
-        ) == "non_us_location", loc
-        assert not should_keep_listing(
+        ) is None, loc
+        assert should_keep_listing(
             title="Data Analyst",
             location=loc,
             regions=["us"],
         ), loc
     # Bare ISO-2 country tail without a US veto
     assert is_clearly_non_us_location("Remote, kz")
+    # "Remote, kz" is worldwide, and regions=["us"] normalizes to worldwide,
+    # so it is in scope and kept.
     assert auto_delete_reason(
         title="ML Engineer",
         location="Remote, kz",
         regions=["us"],
-    ) == "non_us_location"
+    ) is None
     # US remotes must not be dropped by the same ISO-2 path
     assert not is_clearly_non_us_location("Remote, US")
     assert auto_delete_reason(
@@ -210,20 +255,22 @@ def test_almaty_kz_still_prunes():
 
 def test_delivery_hero_almaty_auto_deletes():
     """Regression: SmartRecruiters Kazakhstan tail stayed in Open as US-undetermined."""
+    # Inverted deliberately: Kazakhstan is in the worldwide lane, so this
+    # listing is kept now. regions=["us"] normalizes to worldwide.
     assert auto_delete_reason(
         title="Sr. Data Analyst (Commercial team)",
         company="Delivery Hero",
         location="Almaty, kz",
         url="https://jobs.smartrecruiters.com/DeliveryHero/744000143867906-sr-data-analyst-commercial-team-",
         regions=["us"],
-    ) == "non_us_location"
-    assert not should_keep_listing(
+    ) is None
+    assert should_keep_listing(
         title="Sr. Data Analyst (Commercial team)",
         company="Delivery Hero",
         location="Almaty, kz",
         regions=["us"],
     )
-    assert not location_matches_regions("Almaty, kz", ["us"])
+    assert location_matches_regions("Almaty, kz", ["us"])
 
 
 def test_non_us_location_drop():
@@ -251,10 +298,43 @@ def test_non_us_location_drop():
     assert is_clearly_non_us_location("Czech Republic - Prague")
     assert is_clearly_non_us_location("Middle East - Doha")
     assert is_clearly_non_us_location("Goiás, BRA")
+    # Dutch endonyms / Recruitee ASVZ-style boards (Nederland, not Netherlands).
+    assert is_clearly_non_us_location("Rotterdam, Zuid-Holland, Nederland")
+    assert is_clearly_non_us_location("Rotterdam, Nederland")
+    assert is_clearly_non_us_location("Nederland")
+    assert is_clearly_non_us_location("Gouda, Zuid-Holland, Nederland")
+    assert is_clearly_non_us_location("Rotterdam")
+    assert is_clearly_non_us_location("The Hague")
+    assert is_clearly_non_us_location("Den Haag")
+    assert is_clearly_non_us_location("Eindhoven")
+    # US city Holland, MI must stay (state abbrev veto).
+    assert not is_clearly_non_us_location("Holland, MI")
+    assert not is_clearly_non_us_location("Holland, MI, USA")
+    # The Netherlands is in the worldwide lane, so a US-only gate no longer
+    # prunes it: regions=["us"] normalizes to worldwide.
+    assert auto_delete_reason(
+        title="Data Engineer",
+        location="Rotterdam, Zuid-Holland, Nederland",
+        regions=["us"],
+    ) is None
+    # India-only really does exclude NL — that lane is genuinely narrower.
+    assert auto_delete_reason(
+        title="Data Engineer",
+        location="Rotterdam, Nederland",
+        regions=["india"],
+    ) == "non_us_location"
+    # Both lanes enabled: NL is inside worldwide → kept.
+    assert auto_delete_reason(
+        title="Data Engineer",
+        location="Rotterdam, Nederland",
+        regions=["us", "india"],
+    ) is None
     # Every clearly-India token must be non-US under a US-only gate, even
     # when it was added to the India-region vocabulary after NON_US.
     assert is_clearly_non_us_location("Bihar")
     assert is_clearly_non_us_location("Surat")
+    # "us" normalizes to the worldwide lane, and an India location is not in
+    # it — these stay excluded under a worldwide-only gate.
     assert not location_matches_regions("Bihar", ["us"])
     assert not location_matches_regions("Surat", ["us"])
     # Georgia country disambiguation: named Georgian cities beat the US state.
@@ -585,8 +665,10 @@ def test_should_keep_listing():
     assert should_keep_listing(title="Senior Data Scientist", location="Remote, US")
     assert should_keep_listing(title="Data Engineer", location="")
     assert not should_keep_listing(title="Staff Data Engineer", location="San Francisco, CA")
-    assert not should_keep_listing(title="Data Scientist", location="India")
-    assert not should_keep_listing(title="Data Scientist", location="London")
+    # India and other non-US locations are KEPT — both are valid lanes here.
+    # Only US onsite/hybrid falls outside every lane.
+    assert should_keep_listing(title="Data Scientist", location="India")
+    assert should_keep_listing(title="Data Scientist", location="London")
 
 
 def test_yoe_extract_and_excessive():
@@ -990,14 +1072,19 @@ def test_salary_fallback_display_only():
 
 def test_extract_inr_salary_display_only():
     # Ranges
+    # This fork also returns currency + annual rupees so write_discovered_jobs
+    # can stamp salary_currency / salary_min / salary_max for the India lane.
     assert extract_inr_salary(description="Compensation: 12-18 LPA") == {
-        "min_lpa": 12.0, "max_lpa": 18.0, "display": "~₹12–18 LPA"
+        "min_lpa": 12.0, "max_lpa": 18.0, "display": "~₹12–18 LPA",
+        "currency": "INR", "min": 1_200_000, "max": 1_800_000,
     }
     assert extract_inr_salary(description="₹8 to 12 lakhs per annum") == {
-        "min_lpa": 8.0, "max_lpa": 12.0, "display": "~₹8–12 LPA"
+        "min_lpa": 8.0, "max_lpa": 12.0, "display": "~₹8–12 LPA",
+        "currency": "INR", "min": 800_000, "max": 1_200_000,
     }
     assert extract_inr_salary(description="INR 10 - 15 lacs") == {
-        "min_lpa": 10.0, "max_lpa": 15.0, "display": "~₹10–15 LPA"
+        "min_lpa": 10.0, "max_lpa": 15.0, "display": "~₹10–15 LPA",
+        "currency": "INR", "min": 1_000_000, "max": 1_500_000,
     }
     # Single values (fractional trimmed / kept)
     assert extract_inr_salary(description="Salary: 12 LPA")["display"] == "~₹12 LPA"
@@ -1048,11 +1135,14 @@ def test_is_india_location():
 def test_normalize_regions():
     import os
     os.environ.pop("JOBHUNTER_DISCOVERY_REGIONS", None)
-    assert normalize_regions(None) == ("us",)  # env unset → default
-    assert normalize_regions(["us"]) == ("us",)
+    # This fork has two lanes — india + worldwide. Legacy "us" maps to
+    # worldwide; there is no US-only lane to normalize to.
+    assert normalize_regions(None) == ("india", "worldwide")  # env unset → both
+    assert normalize_regions(["us"]) == ("worldwide",)
     assert normalize_regions(["india"]) == ("india",)
-    assert normalize_regions(["india", "us"]) == ("us", "india")  # ordered
-    assert normalize_regions("us,india") == ("us", "india")
+    assert normalize_regions(["worldwide"]) == ("worldwide",)
+    assert normalize_regions(["india", "us"]) == ("india", "worldwide")  # ordered
+    assert normalize_regions("us,india") == ("india", "worldwide")
     assert normalize_regions(["bogus"]) == ()
     assert normalize_regions([]) == ()
 
@@ -1084,15 +1174,40 @@ def test_region_for_location():
     assert region_for_location("Bengaluru, KA, in") == "india"
     assert region_for_location("Mumbai") == "india"
     assert region_for_location("Remote - India") == "india"
-    assert region_for_location("San Francisco, CA") == "us"
-    assert region_for_location("New York, NY, USA") == "us"
-    assert region_for_location("Remote") == "unknown"
-    assert region_for_location("") == "unknown"
-    assert region_for_location("London") == "unknown"
+    # Non-India resolves to the worldwide lane. US onsite/hybrid is excluded
+    # later by lane_for_job's work_mode gate, not by the location alone.
+    assert region_for_location("San Francisco, CA") == "worldwide"
+    assert region_for_location("New York, NY, USA") == "worldwide"
+    assert region_for_location("Remote") == "worldwide"
+    assert region_for_location("") == "worldwide"
+    assert region_for_location("London") == "worldwide"
+
+
+def test_region_for_job_jd_only_geo():
+    assert region_for_job(
+        title="Data Scientist",
+        location="Remote",
+        description="Must be located in India. Build ML systems.",
+    ) == "india"
+    assert region_for_job(
+        title="Engineer",
+        location="Remote",
+        description="Candidates must be based in the United States.",
+    ) == "us"
+    # No geo signal → worldwide lane (this fork has no "unknown" bucket for
+    # a plain remote role; work_mode gating happens in lane_for_job).
+    assert region_for_job(
+        title="Engineer",
+        location="Remote",
+        description="Fully remote role.",
+    ) == "worldwide"
 
 
 def test_region_aware_auto_delete():
     # India OFF (US-only default) → India dropped as today
+    # regions=["us"] normalizes to the worldwide lane, and India is a separate
+    # lane — so an India role IS outside the requested scope and still prunes.
+    # (Called without `regions`, both lanes are in scope and it is kept.)
     assert auto_delete_reason(
         title="Data Scientist", location="Bengaluru, KA, in", regions=["us"]
     ) == "non_us_location"
@@ -1201,12 +1316,47 @@ def test_approx_yoe_never_prunes_via_auto_delete_reason():
     )
 
 
-def test_staffing_company_prunes_not_jd_boilerplate():
+def test_staffing_company_tags_not_prunes():
+    from discovery_filters import looks_like_staffing, stamp_clearance_us_person_tags
+
+    assert looks_like_staffing("Insight Global")
+    assert looks_like_staffing("Kforce Technology Staffing")
+    assert looks_like_staffing("Dale Workforce Solutions")
+    assert looks_like_staffing("Beacon Hill Staffing Group")
+    assert looks_like_staffing("Cynet Systems")
+    assert looks_like_staffing("eTeam, Inc.")
+    assert looks_like_staffing("Acunor Infotech")
+    assert looks_like_staffing("Procom Consultants")
+    assert looks_like_staffing(
+        "Acme Labs",
+        description="AI Engineer for our client in Chicago, IL. Contract role.",
+    )
+    assert looks_like_staffing(
+        "Unknown Employer",
+        description="On behalf of our client, we are seeking a Data Engineer.",
+    )
+    # "kforce" must not match inside "workforce"
+    assert not looks_like_staffing("Hallmark: Healthcare's Workforce Operating System")
+    assert not looks_like_staffing("Acme Labs")
+    assert not looks_like_staffing(
+        "Acme Labs",
+        description="We do not accept submissions from staffing agencies.",
+    )
+    assert not looks_like_staffing(
+        "Jobgether",
+        description="On behalf of a partner company, who manages all applications.",
+    )
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
         company="Insight Global",
-    ) == "staffing"
+    ) is None
+    tags = stamp_clearance_us_person_tags(
+        title="Data Scientist",
+        location="Remote, US",
+        company="Insight Global",
+    )
+    assert tags["staffing_agency"] is True
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
@@ -1215,10 +1365,11 @@ def test_staffing_company_prunes_not_jd_boilerplate():
     ) is None
 
 
-def test_contract_job_type_prunes_fulltime_keeps():
-    from discovery_filters import is_excluded_job_type
+def test_contract_job_type_tags_not_prunes_other_types_still_prune():
+    from discovery_filters import is_excluded_job_type, looks_like_c2c
 
-    assert is_excluded_job_type("contract")
+    assert not is_excluded_job_type("contract")
+    assert looks_like_c2c(job_type="contract")
     assert is_excluded_job_type("full_time") is False
     assert is_excluded_job_type("fulltime") is False
     assert is_excluded_job_type(None) is False
@@ -1228,7 +1379,13 @@ def test_contract_job_type_prunes_fulltime_keeps():
         title="Data Scientist",
         location="Remote, US",
         job_type="contract",
-    ) == "contract"
+    ) is None
+    tags = stamp_clearance_us_person_tags(
+        title="Data Scientist",
+        location="Remote, US",
+        job_type="c2c",
+    )
+    assert tags["c2c"] is True
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
@@ -1239,6 +1396,11 @@ def test_contract_job_type_prunes_fulltime_keeps():
         location="Remote, US",
         job_type="full_time",
     ) is None
+    assert auto_delete_reason(
+        title="Data Scientist",
+        location="Remote, US",
+        job_type="intern",
+    ) == "contract"
 
 
 def test_preferred_greencard_and_approx_yoe_do_not_prune():
@@ -1285,11 +1447,15 @@ if __name__ == "__main__":
     test_normalize_regions()
     test_location_matches_regions()
     test_region_for_location()
+    test_region_for_job_jd_only_geo()
     test_region_aware_auto_delete()
     test_yoe_fallback_does_not_prune()
     test_approx_yoe_never_prunes_via_auto_delete_reason()
-    test_staffing_company_prunes_not_jd_boilerplate()
-    test_contract_job_type_prunes_fulltime_keeps()
+    test_staffing_company_tags_not_prunes()
+    test_contract_job_type_tags_not_prunes_other_types_still_prune()
     test_preferred_greencard_and_approx_yoe_do_not_prune()
     test_anduril_us_person_and_ts_eligibility_prunes_and_tags()
+    test_listing_relevance_title_only()
+    test_listing_relevance_description_head()
+    test_listing_relevance_synonyms()
     print("ok")
