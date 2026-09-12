@@ -229,29 +229,84 @@ def _send_resume_empty(handler: Any) -> None:
     handler._send_json({"error": "not found"}, 404)
 
 
+def _stream_resume_pdf(
+    handler: Any,
+    disk: Any,
+    *,
+    display: str,
+    attachment: bool,
+) -> None:
+    """Stream a PDF with Content-Length when the path is a real file."""
+    stat = getattr(disk, "stat", None)
+    opener = getattr(disk, "open", None)
+    if callable(stat) and callable(opener) and callable(getattr(handler, "send_response", None)):
+        try:
+            size = int(stat().st_size)
+        except (OSError, TypeError, AttributeError, ValueError):
+            size = -1
+        if size >= 0:
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/pdf")
+            handler.send_header("Content-Length", str(size))
+            disp = "attachment" if attachment else "inline"
+            name = display or getattr(disk, "name", "resume.pdf")
+            handler.send_header("Content-Disposition", f'{disp}; filename="{name}"')
+            handler.send_header("Cache-Control", "no-store")
+            handler.end_headers()
+            wfile = getattr(handler, "wfile", None)
+            if wfile is not None:
+                with opener("rb") as fh:
+                    while True:
+                        chunk = fh.read(65536)
+                        if not chunk:
+                            break
+                        wfile.write(chunk)
+            return
+    handler._send_file(
+        disk,
+        "application/pdf",
+        inline_filename=display or getattr(disk, "name", "resume.pdf"),
+        attachment=attachment,
+    )
+
+
 def try_handle_write_get(
     handler: Any,
     parts: list[str],
     parsed: Any,
     *,
-    lock: Any,
-    read_jobs: Callable[[], dict],
-    ensure_resume_pdf: Callable[[str], Any],
+    lock: Any = None,
+    read_jobs: Callable[[], dict] | None = None,
+    ensure_resume_pdf: Callable[[str], Any] | None = None,
     resume_filename: Callable[[dict], str] | None = None,
+    load_job: Callable[[str], dict | None] | None = None,
+    resolve_resume: Callable[[dict], Any] | None = None,
 ) -> bool:
-    """GET /resume/<id> — authenticated PDF, never the stamp list."""
+    """GET /resume/<id> — authenticated PDF, never the stamp list.
+
+    Prefer ``load_job`` (``get_job`` / stamp) + disk resolve. Never take an
+    exclusive lock and never ``read_jobs()`` the full store on this path.
+    """
     if not (len(parts) == 2 and parts[0] == "resume"):
         return False
     if handler._reject_if_unauthenticated():
         return True
     job_id = unquote(parts[1])
-    with lock:
-        data = read_jobs()
-    job = handler._job(data, job_id)
+    job = None
+    if load_job is not None:
+        job = load_job(job_id)
+    elif lock is not None and read_jobs is not None:
+        with lock:
+            data = read_jobs()
+        job = handler._job(data, job_id)
     if not job:
         _send_resume_empty(handler)
         return True
-    disk = ensure_resume_pdf(job["id"])
+    disk = None
+    if resolve_resume is not None:
+        disk = resolve_resume(job)
+    elif ensure_resume_pdf is not None:
+        disk = ensure_resume_pdf(job["id"])
     if disk is None:
         _send_resume_empty(handler)
         return True
@@ -272,10 +327,10 @@ def try_handle_write_get(
             display = (resume_filename(job) or "").strip()
         except Exception:
             display = ""
-    handler._send_file(
+    _stream_resume_pdf(
+        handler,
         disk,
-        "application/pdf",
-        inline_filename=display or getattr(disk, "name", "resume.pdf"),
+        display=display or getattr(disk, "name", "resume.pdf"),
         attachment=want_download,
     )
     return True
@@ -478,6 +533,10 @@ def _handle_cancel(self, job_id):
         parked_gen = _bump_job_fill_gen_locked(job)
         _park_job_after_cancel(job, origin_status=origin_status)
         resume_kept = bool(job.get("resume_path"))
+    try:
+        _reset_fill_hold_caches()
+    except Exception:
+        pass
     _graceful_stop_fill_session(session_key, job_id=job_id)
     if session_key:
         abort_gateway_session(session_key)
@@ -1739,6 +1798,10 @@ def _handle_start(self, job_id, payload=None):
         if not _claim_fill_job(job_id):
             self._send_json({"error": "this job is already running"}, 409)
             return
+        try:
+            _reset_fill_hold_caches()
+        except Exception:
+            pass
         # Capture before claiming navigating/tailoring so Test Mode fill
         # can restore stuck / blocked_captcha instead of always discovered.
         prior_restore = _dummy_restore_status(job.get("status") or "discovered")

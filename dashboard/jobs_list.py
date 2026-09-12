@@ -496,10 +496,21 @@ def jobs_list_response(
     if remember_runtime is not None:
         for job in jobs:
             remember_runtime(job)
-    counts = jobs_list_counts(jobs)
+    pre_counts = data.get("counts")
+    counts = (
+        {k: int(pre_counts.get(k) or 0) for k in COUNT_KEYS}
+        if isinstance(pre_counts, dict)
+        else jobs_list_counts(jobs)
+    )
     off = max(0, int(offset or 0))
     active_filters = {k: v for k, v in (filters or {}).items() if v}
-    if queue:
+    if data.get("page_already_sliced"):
+        window = list(jobs)
+        if data.get("page_total") is not None:
+            total = int(data.get("page_total") or 0)
+        else:
+            total = len(window)
+    elif queue:
         scoped = jobs_for_queue(jobs, queue)
         scoped = jobs_matching_list_filters(scoped, active_filters)
         total = len(scoped)
@@ -729,16 +740,23 @@ def cached_jobs_list_response(
 
     Paged responses (``limit`` set) are stored in a capped LRU. Unpaged
     bodies larger than ``MAX_CACHED_BODY_BYTES`` are returned but not kept.
+
+    ``fill_hold_active()`` runs only on a stamp cache miss. ``since_rev``
+    unchanged and revision/mtime hits reuse the memoized fill-hold bit
+    already stored on the cache — list GETs must not fork CIM/PowerShell.
     """
     target = cache if cache is not None else _jobs_list_cache
     cache_lock = lock or _jobs_list_cache_lock
     use_revision_key = get_revision is not None
     last_data: dict | None = None
     last_mtime = -1
-    fill_hold = fill_hold_active()
     page_limit = None if limit is None else int(limit)
     page_offset = max(0, int(offset or 0))
     page_filters = {k: v for k, v in (filters or {}).items() if v} or None
+
+    def _cached_hold() -> bool | None:
+        hold = target.get("fill_hold")
+        return None if hold is None else bool(hold)
 
     if since_rev is not None:
         current = None
@@ -753,16 +771,20 @@ def cached_jobs_list_response(
             if cached_rev is not None:
                 current = int(cached_rev)
         if current is not None and current == int(since_rev):
+            with cache_lock:
+                hold = _cached_hold()
             return _unchanged_list_payload(
                 revision=current,
-                fill_hold=fill_hold,
+                fill_hold=bool(hold) if hold is not None else False,
                 limit=page_limit,
                 offset=page_offset,
                 queue=queue,
                 filters=page_filters,
             )
 
-    def _hit(mtime: int, revision: int | None) -> tuple[bytes, str] | None:
+    def _hit(
+        mtime: int, revision: int | None, fill_hold: bool
+    ) -> tuple[bytes, str] | None:
         return _cache_hit(
             target,
             mtime=mtime,
@@ -775,6 +797,26 @@ def cached_jobs_list_response(
             filters=page_filters,
         )
 
+    try:
+        mtime0 = jobs_file.stat().st_mtime_ns
+    except OSError:
+        mtime0 = -1
+    revision_hint0 = get_revision() if get_revision is not None else None
+    with cache_lock:
+        cached_hold = _cached_hold()
+        if cached_hold is not None and _revision_fresh(
+            target,
+            mtime=mtime0,
+            revision=revision_hint0,
+            use_revision_key=use_revision_key,
+        ):
+            hit = _hit(mtime0, revision_hint0, cached_hold)
+            if hit is not None:
+                return hit
+
+    # Miss only — memoized fill-hold (must not CIM-herd).
+    fill_hold = fill_hold_active()
+
     for _attempt in range(2):
         try:
             mtime = jobs_file.stat().st_mtime_ns
@@ -783,13 +825,13 @@ def cached_jobs_list_response(
 
         revision_hint = get_revision() if get_revision is not None else None
         with cache_lock:
-            hit = _hit(mtime, revision_hint)
+            hit = _hit(mtime, revision_hint, fill_hold)
             if hit is not None:
                 return hit
 
         with _jobs_list_build_lock:
             with cache_lock:
-                hit = _hit(mtime, revision_hint)
+                hit = _hit(mtime, revision_hint, fill_hold)
                 if hit is not None:
                     return hit
 
@@ -818,7 +860,7 @@ def cached_jobs_list_response(
                 page_filters,
             )
             with cache_lock:
-                hit = _hit(mtime, revision)
+                hit = _hit(mtime, revision, fill_hold)
                 if hit is not None:
                     return hit
                 _store_list_cache(

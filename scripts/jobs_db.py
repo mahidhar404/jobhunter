@@ -201,13 +201,38 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def connect(path: Path | None = None) -> sqlite3.Connection:
-    """Open a connection with WAL + sensible defaults."""
+def connect(
+    path: Path | None = None,
+    *,
+    readonly: bool = False,
+    fast: bool = False,
+) -> sqlite3.Connection:
+    """Open a connection with WAL + sensible defaults.
+
+    ``readonly=True`` uses a URI ``mode=ro`` connection and never mkdir.
+    ``fast=True`` shortens busy timeout (dashboard list/resume hot path).
+    """
     p = Path(path) if path is not None else _db_path
+    timeout = 2.0 if fast else 60.0
+    busy_ms = 2000 if fast else 60000
+    if readonly:
+        uri = p.resolve().as_uri()
+        uri += "&mode=ro" if "?" in uri else "?mode=ro"
+        conn = sqlite3.connect(
+            uri,
+            uri=True,
+            timeout=timeout,
+            isolation_level=None,
+            check_same_thread=False,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute(f"PRAGMA busy_timeout={busy_ms}")
+        return conn
     p.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(
         str(p),
-        timeout=60.0,
+        timeout=timeout,
         isolation_level=None,  # autocommit; we BEGIN explicitly
         check_same_thread=False,
     )
@@ -215,7 +240,7 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=60000")
+    conn.execute(f"PRAGMA busy_timeout={busy_ms}")
     return conn
 
 
@@ -254,11 +279,16 @@ def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
     )
 
 
-def get_revision(path: Path | None = None) -> int:
+def get_revision(
+    path: Path | None = None,
+    *,
+    readonly: bool = False,
+    fast: bool = False,
+) -> int:
     p = Path(path) if path is not None else _db_path
     if not db_file_exists(p):
         return 0
-    with connect(p) as conn:
+    with connect(p, readonly=readonly, fast=fast) as conn:
         try:
             return int(get_meta(conn, "revision", "0") or 0)
         except (TypeError, ValueError):
@@ -458,14 +488,66 @@ def delete_jobs_not_in(
         return n
 
 
-def get_job(job_id: str, *, path: Path | None = None) -> dict | None:
+# Sidebar queue buckets — keep in sync with dashboard/stats_aggregate.py.
+_STUCK_STATUSES = frozenset({"stuck", "blocked_captcha"})
+_READY_STATUSES = frozenset({"ready_for_review"})
+_PROGRESS_STATUSES = frozenset(
+    {"tailoring", "navigating", "filling", "resuming", "resume_ready"}
+)
+_OPEN_STATUSES = frozenset({"discovered", "cancelled"})
+_LEGACY_SKIP_STATUSES = frozenset(
+    {"skipped_manual", "skipped_duplicate", "skipped_contract", "skipped_easy_apply"}
+)
+_DELETED_STATUSES = frozenset({"deleted"}) | _LEGACY_SKIP_STATUSES
+_APPLIED_STATUSES = frozenset({"applied"})
+_NON_OPEN_STATUSES = (
+    _DELETED_STATUSES
+    | _STUCK_STATUSES
+    | _READY_STATUSES
+    | _PROGRESS_STATUSES
+    | _APPLIED_STATUSES
+)
+# Recovered / needs_url stubs are excluded from Open counts (match UI).
+_OPEN_STUB_SQL = """(
+    COALESCE(json_extract(payload_json, '$.needs_url'), 0) = 1
+    OR (
+        lower(COALESCE(source, '')) = 'recovered'
+        AND COALESCE(apply_url, '') = ''
+        AND COALESCE(job_url, '') = ''
+    )
+)"""
+
+
+def queue_bucket_status(status: Any) -> str:
+    """Match dashboard ``queue_bucket`` without importing the dashboard."""
+    text = status if isinstance(status, str) else ""
+    if text in _DELETED_STATUSES:
+        return "deleted"
+    if text in _STUCK_STATUSES:
+        return "stuck"
+    if text in _READY_STATUSES:
+        return "ready"
+    if text in _PROGRESS_STATUSES:
+        return "progress"
+    if text in _APPLIED_STATUSES:
+        return "applied"
+    return "open"
+
+
+def get_job(
+    job_id: str,
+    *,
+    path: Path | None = None,
+    readonly: bool = False,
+    fast: bool = False,
+) -> dict | None:
     jid = str(job_id).strip()
     if not jid:
         return None
     p = Path(path) if path is not None else _db_path
     if not db_file_exists(p):
         return None
-    with connect(p) as conn:
+    with connect(p, readonly=readonly, fast=fast) as conn:
         row = conn.execute(
             "SELECT payload_json FROM jobs WHERE id = ?", (jid,)
         ).fetchone()
@@ -474,32 +556,171 @@ def get_job(job_id: str, *, path: Path | None = None) -> dict | None:
         return _payload_from_row(row)
 
 
+def _stamp_where(
+    *,
+    status: str | None,
+    statuses: Iterable[str] | None,
+    queue: str | None,
+    exclude_open_stubs: bool,
+) -> tuple[str, list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status is not None:
+        clauses.append("status = ?")
+        params.append(status)
+    elif statuses:
+        wanted = [str(s) for s in statuses if s is not None]
+        if wanted:
+            placeholders = ",".join("?" * len(wanted))
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(wanted)
+    elif queue and queue != "all":
+        if queue == "open":
+            placeholders = ",".join("?" * len(_NON_OPEN_STATUSES))
+            clauses.append(
+                f"(status IS NULL OR status NOT IN ({placeholders}))"
+            )
+            params.extend(sorted(_NON_OPEN_STATUSES))
+            exclude_open_stubs = True
+        elif queue == "deleted":
+            wanted = sorted(_DELETED_STATUSES)
+            placeholders = ",".join("?" * len(wanted))
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(wanted)
+        elif queue == "stuck":
+            wanted = sorted(_STUCK_STATUSES)
+            placeholders = ",".join("?" * len(wanted))
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(wanted)
+        elif queue == "ready":
+            wanted = sorted(_READY_STATUSES)
+            placeholders = ",".join("?" * len(wanted))
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(wanted)
+        elif queue == "progress":
+            wanted = sorted(_PROGRESS_STATUSES)
+            placeholders = ",".join("?" * len(wanted))
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(wanted)
+        elif queue == "applied":
+            clauses.append("status = ?")
+            params.append("applied")
+    if exclude_open_stubs:
+        clauses.append(f"NOT {_OPEN_STUB_SQL}")
+    if not clauses:
+        return "", params
+    return " WHERE " + " AND ".join(clauses), params
+
+
 def list_stamps(
     *,
     path: Path | None = None,
     status: str | None = None,
+    statuses: Iterable[str] | None = None,
+    queue: str | None = None,
     limit: int | None = None,
+    offset: int = 0,
+    readonly: bool = False,
+    fast: bool = False,
+    exclude_open_stubs: bool = False,
+    live_first: bool = False,
 ) -> list[dict]:
-    """Return full job payloads (stamp list consumers strip JD themselves).
+    """Return job payloads (stamp list consumers strip JD themselves).
 
-    Optional status filter / limit for diagnostics. Order: created_at DESC
-    then id for stability.
+    Optional status / queue / limit / offset. ``readonly`` + ``fast`` is the
+    dashboard list-miss path — never hydrate the full store.
+    Order: created_at DESC then id. ``live_first`` puts nest/deleted last
+    (mixed first-page caseload).
     """
     p = Path(path) if path is not None else _db_path
     if not db_file_exists(p):
         return []
-    sql = "SELECT payload_json FROM jobs"
-    params: list[Any] = []
-    if status is not None:
-        sql += " WHERE status = ?"
-        params.append(status)
-    sql += " ORDER BY created_at DESC, id ASC"
+    where, params = _stamp_where(
+        status=status,
+        statuses=statuses,
+        queue=queue,
+        exclude_open_stubs=exclude_open_stubs,
+    )
+    sql = "SELECT payload_json FROM jobs" + where
+    if live_first:
+        nest = sorted(_DELETED_STATUSES)
+        nest_ph = ",".join("?" * len(nest)) if nest else "NULL"
+        sql += (
+            f" ORDER BY CASE WHEN status IN ({nest_ph}) THEN 1 ELSE 0 END, "
+            "created_at DESC, id ASC"
+        )
+        params.extend(nest)
+    else:
+        sql += " ORDER BY created_at DESC, id ASC"
     if limit is not None:
         sql += " LIMIT ?"
         params.append(int(limit))
-    with connect(p) as conn:
+        off = max(0, int(offset or 0))
+        if off:
+            sql += " OFFSET ?"
+            params.append(off)
+    with connect(p, readonly=readonly, fast=fast) as conn:
         rows = conn.execute(sql, params).fetchall()
     return [_payload_from_row(r) for r in rows]
+
+
+def count_stamps(
+    *,
+    path: Path | None = None,
+    status: str | None = None,
+    statuses: Iterable[str] | None = None,
+    queue: str | None = None,
+    readonly: bool = True,
+    fast: bool = True,
+    exclude_open_stubs: bool = False,
+) -> int:
+    """COUNT(*) for a stamp query — no payload hydration."""
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return 0
+    where, params = _stamp_where(
+        status=status,
+        statuses=statuses,
+        queue=queue,
+        exclude_open_stubs=exclude_open_stubs,
+    )
+    sql = "SELECT COUNT(*) AS n FROM jobs" + where
+    with connect(p, readonly=readonly, fast=fast) as conn:
+        row = conn.execute(sql, params).fetchone()
+    return int(row["n"]) if row else 0
+
+
+def count_jobs_by_queue(
+    *,
+    path: Path | None = None,
+    readonly: bool = True,
+    fast: bool = True,
+) -> dict[str, int]:
+    """Sidebar counts via SQL GROUP BY — never hydrate 19k payloads."""
+    counts = {
+        "open": 0,
+        "ready": 0,
+        "stuck": 0,
+        "progress": 0,
+        "applied": 0,
+        "deleted": 0,
+    }
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return counts
+    with connect(p, readonly=readonly, fast=fast) as conn:
+        for row in conn.execute("SELECT status, COUNT(*) AS n FROM jobs GROUP BY status"):
+            bucket = queue_bucket_status(row["status"])
+            if bucket in counts:
+                counts[bucket] += int(row["n"])
+        stub_rows = conn.execute(
+            "SELECT status, COUNT(*) AS n FROM jobs "
+            f"WHERE {_OPEN_STUB_SQL} GROUP BY status"
+        ).fetchall()
+    for row in stub_rows:
+        if queue_bucket_status(row["status"]) == "open":
+            counts["open"] = max(0, counts["open"] - int(row["n"]))
+    return counts
 
 
 def load_all_as_dict(*, path: Path | None = None) -> dict:

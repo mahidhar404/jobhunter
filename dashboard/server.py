@@ -876,11 +876,11 @@ def _kill_all_tracked_child_procs(*, preserve_fill_procs: bool = False) -> None:
     _kill_all_discovery_procs()
 
 
-def _pgrep_f_pids(pattern: str) -> list[int]:
+def _pgrep_f_pids(pattern: str, *, fresh: bool = False) -> list[int]:
     """PIDs matching a command-line pattern (adapter; no raw pgrep here)."""
     from jobhunter.platform.process import pids_matching
 
-    return pids_matching(pattern)
+    return pids_matching(pattern, fresh=fresh)
 
 
 def _signal_pids(pids: list[int], sig: int) -> list[int]:
@@ -949,11 +949,6 @@ def _should_stop_partyrock_on_exit(reason: str | None = None) -> bool:
     if low.startswith("signal "):
         return False
     return "shutdown" in low
-
-
-_FILL_HOLD_MEMO_S = 3.0
-_fill_hold_memo_verdict = False
-_fill_hold_memo_at: float | None = None
 
 
 def _kill_jh_associated_browsers(
@@ -1546,6 +1541,18 @@ if not isinstance(globals().get("_openclaw_browser_start_lock"), type(threading.
     _openclaw_browser_start_lock = getattr(
         _fill_engine, "_openclaw_browser_start_lock", None
     ) or threading.Lock()
+# Fill-hold memo lives in fill_engine (15s, stamp-after-scan). Adopted
+# LOAD_GLOBAL must see the same objects — do not keep a leftover 3s TTL here.
+_FILL_HOLD_MEMO_S = getattr(_fill_engine, "_FILL_HOLD_MEMO_S", 15.0)
+_FILL_SCRIPT_PATTERNS = getattr(
+    _fill_engine,
+    "_FILL_SCRIPT_PATTERNS",
+    ("fast_fill.py", "run_fill_visible.sh", "hybrid_fill.py", "real_job_test.py"),
+)
+_fill_hold_state = getattr(_fill_engine, "_fill_hold_state", {"verdict": False, "at": None})
+_fill_hold_cache_lock = getattr(
+    _fill_engine, "_fill_hold_cache_lock", threading.RLock()
+)
 
 _load_discovery_last_run()
 _hydrate_discovery_resume_banner()
@@ -2601,9 +2608,8 @@ class Handler(BaseHTTPRequestHandler):
             self,
             parts,
             parsed,
-            lock=_lock,
-            read_jobs=read_jobs,
-            ensure_resume_pdf=_ensure_conventional_resume_pdf,
+            load_job=_http_load_job_stamp,
+            resolve_resume=resolve_job_resume_file,
             resume_filename=conventional_resume_filename,
         ):
             return
