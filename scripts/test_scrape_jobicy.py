@@ -13,6 +13,14 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import scrape_jobicy as sj  # noqa: E402
 
 
+from datetime import date, timedelta
+
+# Fixture dates must stay inside the scraper's recency window
+# (DEFAULT_MAX_DAYS = 21). A hardcoded literal silently expires: these
+# tests passed in August and failed in September with no code change.
+RECENT_ISO = (date.today() - timedelta(days=3)).isoformat()
+
+
 class JobicyTests(unittest.TestCase):
     def test_normalize_relevant_jobs(self):
         rows = [
@@ -22,7 +30,7 @@ class JobicyTests(unittest.TestCase):
                 "companyName": "Acme",
                 "url": "https://jobicy.com/jobs/1-data-engineer",
                 "jobDescription": "<p>Build pipelines</p>",
-                "pubDate": "2026-08-18",
+                "pubDate": RECENT_ISO,
                 "jobType": ["Full-Time"],
                 "jobGeo": "USA",
             },

@@ -14,6 +14,14 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import scrape_remoteok as sr  # noqa: E402
 
 
+from datetime import date, timedelta
+
+# Fixture dates must stay inside the scraper's recency window
+# (DEFAULT_MAX_DAYS = 21). A hardcoded literal silently expires: these
+# tests passed in August and failed in September with no code change.
+RECENT_ISO = (date.today() - timedelta(days=3)).isoformat()
+
+
 class NormalizeTests(unittest.TestCase):
     def test_normalize_relevant_jobs(self):
         rows = [
@@ -24,7 +32,7 @@ class NormalizeTests(unittest.TestCase):
                 "company": "Acme",
                 "url": "https://remoteOK.com/remote-jobs/remote-ml-acme-1",
                 "description": "<p>Build models</p>",
-                "date": "2026-08-18T08:00:07+00:00",
+                "date": RECENT_ISO + "T08:00:07+00:00",
                 "location": "Remote",
             },
             {
@@ -38,7 +46,7 @@ class NormalizeTests(unittest.TestCase):
         j = jobs[0]
         self.assertEqual(j["site"], "remoteok")
         self.assertEqual(j["company"], "Acme")
-        self.assertEqual(j["date_posted"], "2026-08-18")
+        self.assertEqual(j["date_posted"], RECENT_ISO)
         self.assertIn("Build models", j["description"])
         self.assertTrue(j["search_term"].startswith("ww:remoteok"))
 
