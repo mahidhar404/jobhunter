@@ -492,6 +492,83 @@ def _invalidate_jobs_list_cache() -> None:
         _jobs_snapshot["revision"] = None
 
 
+def _stamp_jobs_list_page(
+    *,
+    limit: int | None,
+    offset: int,
+    queue: str | None,
+    filters: dict[str, str] | None,
+) -> dict:
+    """Paged list miss: list_stamps + SQL counts. Never load_all_as_dict."""
+    revision = int(
+        _jobs_db_mod.get_revision(readonly=True, fast=True) or 0
+    )
+    counts = _jobs_db_mod.count_jobs_by_queue(readonly=True, fast=True)
+    active = {k: v for k, v in (filters or {}).items() if v}
+    if active:
+        # Filters need stamp fields in Python — still queue-scoped, not 19k.
+        stamps = _jobs_db_mod.list_stamps(
+            queue=queue,
+            readonly=True,
+            fast=True,
+            live_first=not queue,
+        )
+        return {
+            "jobs": stamps,
+            "revision": revision,
+            "counts": counts,
+        }
+    if limit is None:
+        stamps = _jobs_db_mod.list_stamps(
+            queue=queue,
+            readonly=True,
+            fast=True,
+            live_first=not queue,
+        )
+        return {
+            "jobs": stamps,
+            "revision": revision,
+            "counts": counts,
+        }
+    stamps = _jobs_db_mod.list_stamps(
+        queue=queue,
+        limit=int(limit),
+        offset=max(0, int(offset or 0)),
+        readonly=True,
+        fast=True,
+        live_first=not queue,
+    )
+    total = _jobs_db_mod.count_stamps(
+        queue=queue,
+        readonly=True,
+        fast=True,
+    )
+    return {
+        "jobs": stamps,
+        "revision": revision,
+        "counts": counts,
+        "page_already_sliced": True,
+        "page_total": total,
+    }
+
+
+def _read_jobs_for_list_page(
+    *,
+    limit: int | None,
+    offset: int,
+    queue: str | None,
+    filters: dict[str, str] | None,
+) -> dict:
+    if _jl_use_jobs_db():
+        return _stamp_jobs_list_page(
+            limit=limit,
+            offset=offset,
+            queue=queue,
+            filters=filters,
+        )
+    return read_jobs()
+
+
 def _cached_jobs_list_response(
     *,
     limit: int | None = None,
@@ -506,13 +583,23 @@ def _cached_jobs_list_response(
     around cache get/set so JD backfill threads that hold ``_lock`` cannot
     block first paint. Paged callers pass ``limit``/``offset``; unpaged
     full dumps are not retained when they exceed the in-memory cap.
+
+    SQLite miss path uses ``list_stamps`` + SQL counts (readonly/fast) —
+    never ``load_all_as_dict`` of the full store.
     """
     get_revision = None
     if _jl_use_jobs_db():
-        get_revision = lambda: int(_jobs_db_mod.get_revision() or 0)
+        get_revision = lambda: int(
+            _jobs_db_mod.get_revision(readonly=True, fast=True) or 0
+        )
     return _cached_jobs_list_response_impl(
         jobs_file=jobs_cache_stamp_path(),
-        read_jobs=read_jobs,
+        read_jobs=lambda: _read_jobs_for_list_page(
+            limit=limit,
+            offset=offset,
+            queue=queue,
+            filters=filters,
+        ),
         fill_hold_active=_fill_hold_browser_active,
         build_response=lambda data, hold: jobs_list_response(
             data,
@@ -548,6 +635,30 @@ def _http_load_job_dict(handler, job_id: str) -> dict | None:
         data = read_jobs()
         job = handler._job(data, job_id)
         return dict(job) if job else None
+
+
+def _http_load_job_stamp(job_id: str) -> dict | None:
+    """Single-row / stamp lookup — no exclusive lock, no full-store load."""
+    jid = str(job_id or "").strip()
+    if not jid:
+        return None
+    if _jl_use_jobs_db():
+        try:
+            job = _jobs_db_mod.get_job(jid, readonly=True, fast=True)
+        except Exception:
+            job = None
+        if job:
+            return dict(job)
+        return None
+    try:
+        data = read_jobs_cached()
+    except Exception:
+        return None
+    job = next(
+        (j for j in (data.get("jobs") or []) if str(j.get("id")) == jid),
+        None,
+    )
+    return dict(job) if job else None
 
 
 def write_jobs(data: dict, *, allow_purge: bool = False) -> None:

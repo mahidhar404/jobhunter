@@ -118,6 +118,42 @@ class ProcessAdapterTests(unittest.TestCase):
             process_mod._parse_cim_cmdlines(pipe, "-m jobhunter start"),
             [(140292, "C:\\Python311\\python.exe -m jobhunter start")],
         )
+        self.assertLessEqual(process_mod._WIN_CIM_TIMEOUT_S, 2.0)
+        self.assertGreaterEqual(process_mod._WIN_CIM_TIMEOUT_S, 1.0)
+
+    def test_process_snapshot_single_flight(self) -> None:
+        from jobhunter.platform import process as process_mod
+
+        scans = {"n": 0}
+        started = threading.Event()
+        release = threading.Event()
+
+        def _scan():
+            scans["n"] += 1
+            started.set()
+            release.wait(timeout=2)
+            return [(1, "python.exe fast_fill.py")]
+
+        process_mod.invalidate_process_snapshot()
+        with mock.patch.object(process_mod, "_scan_all_cmdlines", side_effect=_scan):
+            results: list[list] = []
+
+            def _one():
+                results.append(process_mod.process_snapshot())
+
+            a = threading.Thread(target=_one)
+            b = threading.Thread(target=_one)
+            a.start()
+            self.assertTrue(started.wait(timeout=1))
+            b.start()
+            release.set()
+            a.join(timeout=2)
+            b.join(timeout=2)
+        self.assertEqual(scans["n"], 1)
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0], [(1, "python.exe fast_fill.py")])
+        self.assertEqual(results[1], [(1, "python.exe fast_fill.py")])
+        process_mod.invalidate_process_snapshot()
 
     def test_pids_matching_finds_spawned(self) -> None:
         import subprocess

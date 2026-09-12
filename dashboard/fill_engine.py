@@ -13,6 +13,19 @@ import time
 # server adopt, and adopted LOAD_GLOBAL still needs the name if server omitted it.
 _openclaw_browser_start_lock = threading.Lock()
 
+# Fill-hold verdict + shared process snapshot. Stamp TTL *after* the scan so a
+# 4–30s Windows CIM cannot expire the memo before waiters read it.
+# PartyRock / ChromePartyRock / dashboard UI are never a fill hold.
+_FILL_HOLD_MEMO_S = 15.0
+_FILL_SCRIPT_PATTERNS = (
+    "fast_fill.py",
+    "run_fill_visible.sh",
+    "hybrid_fill.py",
+    "real_job_test.py",
+)
+_fill_hold_state: dict = {"verdict": False, "at": None}
+_fill_hold_cache_lock = threading.RLock()
+
 def _job_fill_gen(job_id: str) -> int:
     with _lock:
         data = read_jobs()
@@ -326,7 +339,7 @@ def _fill_chrome_pids_for_job(job_id: str | None) -> list[int]:
 
         bit = _sanitize_profile_token(job_id)
         marker = f"--user-data-dir={FILL_PROFILES_ROOT}/{bit}_"
-        return _pgrep_f_pids(marker)
+        return _pgrep_f_pids(marker, fresh=True)
     except Exception:
         return _chrome_for_testing_main_pids()
 
@@ -436,24 +449,47 @@ def _fill_cft_exclude_markers() -> tuple[str, ...]:
     return tuple(out)
 
 
-def _chrome_for_testing_main_pids() -> list[int]:
+def _pgrep_f_pids(pattern: str, *, fresh: bool = False) -> list[int]:
+    """PIDs matching a command-line pattern (snapshot-backed; no per-call CIM)."""
+    from jobhunter.platform.process import pids_matching
+
+    return pids_matching(pattern, fresh=fresh)
+
+
+def _is_chrome_for_testing_main_cmd(cmd: str) -> bool:
+    """True when *cmd* looks like a Playwright fill Chrome (not Helper)."""
+    import re
+
+    if "Helper" in cmd or "crashpad" in cmd:
+        return False
+    if "Google Chrome for Testing" in cmd:
+        return True
+    if re.search(r"/chrome(?:\s|$)", cmd):
+        return True
+    # Windows Playwright chrome.exe — require a debug pipe/port so daily
+    # Chrome is not counted. PartyRock is excluded via markers.
+    if re.search(r"(?i)(?:^|[\\/])chrome\.exe(?:\s|$)", cmd):
+        if "--remote-debugging-pipe" in cmd or "--remote-debugging-port=" in cmd:
+            return True
+    return False
+
+
+def _chrome_for_testing_main_pids(*, fresh: bool = False) -> list[int]:
     """Main Google Chrome for Testing processes (Playwright / fast_fill headed).
 
     Excludes the dashboard UI window (``dashboard_ui_profile`` / ``--app=:8787``)
     and OpenClaw PartyRock CDP (``~/.openclaw/browser/openclaw/user-data`` /
-    ``:18800``). UI teardown is ``launch_dashboard.sh``; PartyRock stop is
-    ``_stop_openclaw_managed_browser`` only.
+    ``:18800`` / ChromePartyRock). UI teardown is ``launch_dashboard.sh``;
+    PartyRock stop is ``_stop_openclaw_managed_browser`` only.
+
+    Shares the process snapshot with fill-hold pattern scans.
     """
     exclude = _fill_cft_exclude_markers()
-    from jobhunter.platform.process import cmdlines_matching
+    from jobhunter.platform.process import process_snapshot
 
     pids: list[int] = []
-    for pid, line in cmdlines_matching("Google Chrome for Testing"):
-        if "Helper" in line or "crashpad" in line:
-            continue
-        if "MacOS/Google Chrome for Testing" not in line and not re.search(
-            r"/chrome(?:\s|$)", line
-        ):
+    for pid, line in process_snapshot(fresh=fresh):
+        if not _is_chrome_for_testing_main_cmd(line):
             continue
         if any(marker in line for marker in exclude):
             continue
@@ -463,7 +499,7 @@ def _chrome_for_testing_main_pids() -> list[int]:
 
 def _kill_chrome_for_testing() -> list[int]:
     """Tear down Playwright Chrome-for-Testing (form-fill), never daily Chrome."""
-    return _kill_pids_term_then_kill(_chrome_for_testing_main_pids())
+    return _kill_pids_term_then_kill(_chrome_for_testing_main_pids(fresh=True))
 
 
 def _ensure_openclaw_managed_browser(
@@ -521,36 +557,27 @@ def _ensure_openclaw_managed_browser(
             return {"ok": False, "error": str(e)[:300]}
 
 
-def _fill_hold_browser_active() -> bool:
-    """True when a headed fill/CAPTCHA/Ready hold should protect CfT (CHR2-002/003).
+def _reset_fill_hold_caches() -> None:
+    """Drop verdict memo + process snapshot (tests / after fill start-stop)."""
+    with _fill_hold_cache_lock:
+        _fill_hold_state["verdict"] = False
+        _fill_hold_state["at"] = None
+    try:
+        from jobhunter.platform.process import invalidate_process_snapshot
 
-    Signals: fresh captcha wait marker (TTL — CHR2-005), live fast_fill /
-    run_fill_visible / hybrid_fill / real_job_test, or any Playwright fill
-    Chrome-for-Testing main (excludes dashboard UI + OpenClaw PartyRock —
-    CHR3-004). PartyRock-alone is never a fill hold.
-
-    Verdict is memoized process-wide for a few seconds: jobs_list.py calls
-    this before its cache-hit check, and each uncached call forks up to five
-    pgrep subprocesses, so bursts of callers must not fork repeatedly.
-    """
-    global _fill_hold_memo_verdict, _fill_hold_memo_at
-    now = time.monotonic()
-    if _fill_hold_memo_at is not None and (now - _fill_hold_memo_at) < _FILL_HOLD_MEMO_S:
-        return _fill_hold_memo_verdict
-    verdict = _fill_hold_browser_active_uncached()
-    _fill_hold_memo_verdict = verdict
-    _fill_hold_memo_at = now
-    return verdict
+        invalidate_process_snapshot()
+    except Exception:
+        pass
 
 
-def _fill_hold_browser_active_uncached() -> bool:
+def _captcha_hold_marker_active() -> bool:
+    """Cheap file-marker check — never forks CIM/ps."""
     try:
         from captcha_pause import captcha_waiting_marker_active
 
         if captcha_waiting_marker_active():
             return True
     except Exception:
-        # Fallbacks if captcha_pause import fails mid-shutdown.
         for marker in (
             ROOT / "skyvern_runtime" / "real_job_results" / ".captcha_waiting.json",
             ROOT / "logs" / ".captcha_waiting.json",
@@ -560,17 +587,48 @@ def _fill_hold_browser_active_uncached() -> bool:
                     return True
             except OSError:
                 pass
-    from jobhunter.platform.process import pids_matching
+    return False
 
-    for pattern in (
-        "fast_fill.py",
-        "run_fill_visible.sh",
-        "hybrid_fill.py",
-        "real_job_test.py",
-    ):
-        if pids_matching(pattern):
+
+def _fill_hold_browser_active() -> bool:
+    """True when a headed fill/CAPTCHA/Ready hold should protect CfT (CHR2-002/003).
+
+    Signals: fresh captcha wait marker (TTL — CHR2-005), live fast_fill /
+    run_fill_visible / hybrid_fill / real_job_test, or any Playwright fill
+    Chrome-for-Testing main (excludes dashboard UI + OpenClaw PartyRock /
+    ChromePartyRock — CHR3-004). PartyRock-alone is never a fill hold.
+
+    Captcha markers short-circuit even when the memo is False. List GETs
+    must not call this before the stamp cache / since_rev hit.
+    Stamp the 15s memo *after* the shared process snapshot scan.
+    """
+    if _captcha_hold_marker_active():
+        return True
+    now = time.monotonic()
+    at = _fill_hold_state.get("at")
+    if at is not None and (now - at) < _FILL_HOLD_MEMO_S:
+        return bool(_fill_hold_state.get("verdict"))
+    with _fill_hold_cache_lock:
+        now = time.monotonic()
+        at = _fill_hold_state.get("at")
+        if at is not None and (now - at) < _FILL_HOLD_MEMO_S:
+            return bool(_fill_hold_state.get("verdict"))
+        verdict = _fill_hold_browser_active_uncached()
+        _fill_hold_state["verdict"] = verdict
+        _fill_hold_state["at"] = time.monotonic()
+        return verdict
+
+
+def _fill_hold_browser_active_uncached() -> bool:
+    if _captcha_hold_marker_active():
+        return True
+    from jobhunter.platform.process import process_snapshot
+
+    rows = process_snapshot()
+    for _pid, cmd in rows:
+        if any(pat in cmd for pat in _FILL_SCRIPT_PATTERNS):
             return True
-    # Fill CfT only — PartyRock OpenClaw alone must not look like a fill hold.
+    # Same snapshot — PartyRock / ChromePartyRock excluded in CfT filter.
     return bool(_chrome_for_testing_main_pids())
 
 
@@ -590,7 +648,7 @@ def _stop_openclaw_managed_browser() -> dict:
     ]
     leftover: list[int] = []
     for pat in patterns:
-        leftover.extend(_pgrep_f_pids(pat))
+        leftover.extend(_pgrep_f_pids(pat, fresh=True))
     # Drop helpers — killing the main Chrome is enough; helpers die with it.
     # Still include all matched PIDs: Helpers share the same user-data-dir argv
     # and can linger in Dock if the main exits oddly; SIGTERM on helpers is safe.

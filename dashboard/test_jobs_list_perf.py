@@ -177,10 +177,19 @@ def test_jobs_list_cache_hit_skips_read_jobs_when_revision_unchanged():
             cache=cache,
             get_revision=lambda: 12,
         )
+        holds = {"n": 0}
+
+        def _hold():
+            holds["n"] += 1
+            return False
+
+        kwargs["fill_hold_active"] = _hold
         jl.cached_jobs_list_response(**kwargs)
         assert reads["n"] == 1
+        assert holds["n"] == 1
         jl.cached_jobs_list_response(**kwargs)
         assert reads["n"] == 1, "cache hit must not call read_jobs again"
+        assert holds["n"] == 1, "cache hit must not call fill_hold_active / CIM"
 
 
 def test_app_js_poll_inflight_and_sync_state():
@@ -288,8 +297,10 @@ def test_jobs_list_etag_includes_fill_hold():
         data = {"revision": 3, "jobs": []}
         srv._invalidate_jobs_list_cache()
         with mock.patch.object(srv, "JOBS_FILE", jobs_file), mock.patch.object(
-            srv, "read_jobs", return_value=data
-        ), mock.patch.object(srv, "_fill_hold_browser_active", return_value=True):
+            srv, "_jl_use_jobs_db", return_value=False
+        ), mock.patch.object(srv, "read_jobs", return_value=data), mock.patch.object(
+            srv, "_fill_hold_browser_active", return_value=True
+        ):
             _body, etag = srv._cached_jobs_list_response()
     assert etag.endswith('-3-1"')
 
@@ -433,7 +444,9 @@ def test_jobs_list_stamp_only_never_reads_jd_full():
         srv._invalidate_jobs_list_cache()
         with mock.patch.object(srv, "JOBS_FILE", jobs_file), mock.patch.object(
             srv, "RESUMES_DIR", resumes
-        ), mock.patch.object(srv, "read_jobs", return_value=data), mock.patch.object(
+        ), mock.patch.object(srv, "_jl_use_jobs_db", return_value=False), mock.patch.object(
+            srv, "read_jobs", return_value=data
+        ), mock.patch.object(
             srv, "_fill_hold_browser_active", return_value=False
         ), mock.patch.object(
             srv, "load_raw_job_description", side_effect=AssertionError("jd_full")
@@ -894,6 +907,79 @@ def test_jobs_list_cache_pages_are_capped_and_reused():
         assert len(cache.get("pages") or {}) <= jl.MAX_CACHED_PAGES
 
 
+def test_jobs_list_cache_hit_skips_fill_hold():
+    """Warm list GETs must not call fill_hold_active (no CIM herd)."""
+    import jobs_list as jl
+
+    holds = {"n": 0}
+
+    def _hold():
+        holds["n"] += 1
+        raise AssertionError("fill_hold_active must not run on cache hit")
+
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.db"
+        jobs_file.write_text("{}", encoding="utf-8")
+        cache: dict = {
+            "mtime": None,
+            "revision": 12,
+            "body_bytes": b'{"jobs":[],"fill_hold_active":false}',
+            "etag": '"abc-c-0"',
+            "fill_hold": False,
+        }
+        jl.cached_jobs_list_response(
+            jobs_file=jobs_file,
+            read_jobs=lambda: (_ for _ in ()).throw(AssertionError("read")),
+            fill_hold_active=_hold,
+            build_response=lambda data, fh: data,
+            cache=cache,
+            get_revision=lambda: 12,
+        )
+    assert holds["n"] == 0
+
+
+def test_jobs_list_since_rev_skips_fill_hold_and_read():
+    """since_rev unchanged must not pay CIM or hydrate the store."""
+    import jobs_list as jl
+
+    holds = {"n": 0}
+    reads = {"n": 0}
+
+    def _hold():
+        holds["n"] += 1
+        return True
+
+    def _read():
+        reads["n"] += 1
+        return {"revision": 12, "jobs": [{"id": "a"}]}
+
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.db"
+        jobs_file.write_text("{}", encoding="utf-8")
+        body, _etag = jl.cached_jobs_list_response(
+            jobs_file=jobs_file,
+            read_jobs=_read,
+            fill_hold_active=_hold,
+            build_response=lambda data, fh: {"jobs": data["jobs"], "fill_hold_active": fh},
+            cache={
+                "mtime": None,
+                "revision": 12,
+                "body_bytes": None,
+                "etag": None,
+                "fill_hold": False,
+            },
+            get_revision=lambda: 12,
+            limit=5,
+            offset=0,
+            since_rev=12,
+        )
+    payload = json.loads(body.decode())
+    assert payload.get("unchanged") is True
+    assert holds["n"] == 0
+    assert reads["n"] == 0
+    assert payload.get("fill_hold_active") is False
+
+
 def test_jobs_list_since_rev_skips_read_when_unchanged():
     import jobs_list as jl
 
@@ -987,6 +1073,55 @@ def test_app_js_poll_consumes_paged_jobs_api():
     assert "!familyFiltered && jobsListCounts" not in source
     assert 'q.set("queue"' in source or "q.set('queue'" in source
     assert "fetchRemainingJobPages" not in source
+
+
+def test_stamp_list_miss_does_not_load_all_as_dict():
+    """Cache-miss /api/jobs must use list_stamps + SQL counts, not 19k hydrate."""
+    srv = _load_server()
+    stamps = [
+        {"id": "o1", "status": "discovered", "title": "A"},
+        {"id": "o2", "status": "discovered", "title": "B"},
+    ]
+    counts = {
+        "open": 2,
+        "ready": 0,
+        "stuck": 0,
+        "progress": 0,
+        "applied": 0,
+        "deleted": 0,
+    }
+    srv._invalidate_jobs_list_cache()
+    with tempfile.TemporaryDirectory() as td:
+        stamp_path = Path(td) / "jobs.db"
+        stamp_path.write_bytes(b"x")
+        with mock.patch.object(srv, "_jl_use_jobs_db", return_value=True), mock.patch.object(
+            srv._jobs_db_mod, "load_all_as_dict", side_effect=AssertionError("full hydrate")
+        ), mock.patch.object(
+            srv._jobs_db_mod, "get_revision", return_value=9
+        ), mock.patch.object(
+            srv._jobs_db_mod, "count_jobs_by_queue", return_value=counts
+        ), mock.patch.object(
+            srv._jobs_db_mod, "list_stamps", return_value=stamps
+        ) as listed, mock.patch.object(
+            srv._jobs_db_mod, "count_stamps", return_value=2
+        ), mock.patch.object(
+            srv, "_fill_hold_browser_active", return_value=False
+        ), mock.patch.object(
+            srv, "jobs_cache_stamp_path", return_value=stamp_path
+        ):
+            body, _etag = srv._cached_jobs_list_response(
+                limit=50, offset=0, queue="open"
+            )
+    payload = json.loads(body.decode())
+    assert [j["id"] for j in payload["jobs"]] == ["o1", "o2"]
+    assert payload["counts"]["open"] == 2
+    assert payload.get("total") == 2
+    assert listed.called
+    kwargs = listed.call_args.kwargs
+    assert kwargs.get("readonly") is True
+    assert kwargs.get("fast") is True
+    assert kwargs.get("queue") == "open"
+    assert kwargs.get("limit") == 50
 
 
 if __name__ == "__main__":
