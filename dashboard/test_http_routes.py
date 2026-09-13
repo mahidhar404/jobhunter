@@ -1008,8 +1008,9 @@ def test_jobs_write_actions_upload_delete_and_resume_get():
         ["resume", "j1"],
         urlparse("/resume/j1?download=1"),
         lock=_DummyLock(),
-        read_jobs=lambda: {"jobs": [{"id": "j1"}]},
+        read_jobs=lambda: (_ for _ in ()).throw(AssertionError("no read_jobs")),
         ensure_resume_pdf=lambda job_id: _Pdf() if job_id == "j1" else None,
+        load_job=lambda job_id: {"id": job_id} if job_id == "j1" else None,
     )
     assert seen["file"][1] == "application/pdf"
     assert seen["file"][3] is True

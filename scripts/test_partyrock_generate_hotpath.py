@@ -56,7 +56,6 @@ class TitlesecSanitizerTests(unittest.TestCase):
         out = tr.fix_known_latex_bugs(body)
         self.assertIn(tr.TITLESEC_FIXED, out)
 
-
     def test_paren_brace_corruption_variant(self) -> None:
         # Google 2026-09-09 real failure: Missing \begin{document} at titleformat
         bad = r"\titleformat{\section}{\large\bfseries}{}{0pt}{\MakeUppercase}(\vspace{1pt}\titlerule)}"
@@ -69,16 +68,20 @@ class TitlesecSanitizerTests(unittest.TestCase):
         out = tr.sanitize_titlesec_corruption(bad)
         self.assertIn(tr.TITLESEC_FIXED, out)
 
+
 class TailorHotPathTests(unittest.TestCase):
     def test_no_fixed_ready_wait_before_paste(self) -> None:
         src = _src("scripts/tailor_resume.py")
         main = src.split("def main", 1)[1]
         self.assertNotIn("page.wait_for_timeout(2000)", main)
         self.assertNotIn("READY_WAIT_S", src)
-        self.assertIn("wait_for_partyrock_ui", main)
+        self.assertIn("wait_for_partyrock_ui", src)
         self.assertIn("wait_for_cdp_http", main)
         self.assertIn("PASTE_PLAY_MARKER", main)
         self.assertIn("PASTE_PLAY_STARTED", src)
+        self.assertIn("paste_jd_and_resolve_play", main)
+        self.assertIn("opening a fresh PartyRock app tab", src)
+        self.assertIn("force_new=True", src)
 
     def test_wait_for_cdp_returns_immediately_when_ready(self) -> None:
         class _Resp:
@@ -175,6 +178,9 @@ class ChromeEnsureHotPathTests(unittest.TestCase):
         self.assertNotIn("Start-Sleep -Seconds 8", ps1)
         self.assertIn("ChromePartyRock", ps1)
         self.assertIn("NEVER wipe", ps1)
+        self.assertNotIn("\u2014", ps1)
+        self.assertNotIn("\u2013", ps1)
+        self.assertIn("NoWait - Python/tailor_resume", ps1)
 
 
 class DashboardHotPathSourceTests(unittest.TestCase):
@@ -224,6 +230,28 @@ class DashboardHotPathSourceTests(unittest.TestCase):
     def test_http_start_prewarms_with_url(self) -> None:
         src = _src("dashboard/http_jobs.py")
         self.assertIn("_prewarm_openclaw_browser_async(url=pr_url)", src)
+        self.assertIn("_fill_pipeline_live", src)
+        self.assertIn("preclaimed", src)
+
+    def test_force_partyrock_logs_leftover_resume(self) -> None:
+        src = _src("dashboard/fill_engine.py")
+        self.assertIn("Leftover resume on disk — force_partyrock", src)
+
+    def test_fill_engine_defines_start_lock(self) -> None:
+        src = _src("dashboard/fill_engine.py")
+        self.assertIn("import threading", src)
+        self.assertIn("_openclaw_browser_start_lock = threading.Lock()", src)
+        import fill_engine as fe
+
+        self.assertTrue(hasattr(fe, "_openclaw_browser_start_lock"))
+        with fe._openclaw_browser_start_lock:
+            pass
+
+    def test_signal_term_does_not_stop_partyrock(self) -> None:
+        src = _src("dashboard/server.py")
+        self.assertIn("def _should_stop_partyrock_on_exit", src)
+        self.assertIn('low.startswith("signal ")', src)
+        self.assertIn("stop_openclaw_browser=_should_stop_partyrock_on_exit", src)
 
     def test_ensure_accepts_url_kwarg(self) -> None:
         src = _src("dashboard/fill_engine.py")

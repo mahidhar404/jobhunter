@@ -18,6 +18,16 @@ Skills define _how_ tools work. This file is for _your_ specifics — the stuff 
 
 **Trampoline:** `.venv-win\Scripts\python.exe` is a venv stub that stays parent of `Python311\python.exe`. That pair is **one process tree** — never taskkill one as a leftover duplicate. Stop only with `python -m jobhunter stop`.
 
+**continuous_poll singleton:** only one poll instance per install. Lock: `logs\run_locks\continuous_poll.lock` (+ `.pid`). Second `continuous_poll.py` or Recover/supervisor spawn exits/skips (exit 0). Stale lock from a dead PID is reclaimable. Verify on Windows (expect **0 or 1 pair**, never >1; pair = venv stub + Python311):
+
+```powershell
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*scripts*continuous_poll.py*' } | Select-Object ProcessId, CommandLine
+Get-Content C:\Users\yoges\job-hunter\logs\continuous_poll_enabled.json
+Get-Content C:\Users\yoges\job-hunter\logs\run_locks\continuous_poll.pid
+```
+
+Pref Off → 0 pairs. Pref On → 1 pair. Do not flip `JOBHUNTER_CONTINUOUS_POLL` default. Do not kill ChromePartyRock.
+
 **WSL is rollback only — never start it for prod.** Keep Ubuntu installed (and `data\jobs.db.bak-*`) for rollback, but do **not** `wsl` / start Ubuntu, do **not** start `jobhunter-dashboard` / `jobhunter-poll` / `jobhunter-worker`, do **not** run `python -m jobhunter start` inside WSL, and do **not** recreate `JobHunterWSLWatchdog` or `jobhunter_wsl_*.bat` keepalive loops. Prod tasks are `JobHunterNativeStart` + `JobHunterNativeRecover` only. Do **not** run `python -m jobhunter start` on Mac while Windows owns `jobs.db`. `%USERPROFILE%\.wslconfig` `vmIdleTimeout` is `60000` — never `-1` (that pins ~6GB idle). `wsl --manage Ubuntu --set-sparse` is VHD compaction, not autostart; skip it. Windows has no separate “don’t auto-start Ubuntu” knob; Windows Terminal default profile is PowerShell and has no `startOnUserLogin` — leave Terminal alone. If `vmmemWSL` is present while native `:8787` already returns 200, `wsl --shutdown` (do not uninstall the distro or WSL itself).
 
 `JOBS_STORE=sqlite` in prod. Leave `JOBS_JSON_EXPORT` unset (dual-write thrash). Intentional backup: `.venv-win\Scripts\python.exe scripts\jobs_db.py export`. Keep `data\jobs.db.bak-native-*`.

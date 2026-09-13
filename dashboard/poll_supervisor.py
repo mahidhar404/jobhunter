@@ -103,6 +103,14 @@ def _poll_really_alive() -> bool:
         hb_pid, hb_alive = _supervisor_poll_heartbeat()
         if hb_alive and hb_pid:
             return True
+    try:
+        from jobhunter.poll_singleton import live_poll_holder
+
+        # Flock/pidfile only — no extra CIM walk (status is polled often).
+        if live_poll_holder(scan_processes=False) is not None:
+            return True
+    except Exception:
+        pass
     return _find_orphan_continuous_poll_pid() is not None
 
 

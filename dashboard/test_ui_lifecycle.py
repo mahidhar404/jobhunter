@@ -409,6 +409,37 @@ def test_restart_preserves_fill_cft_and_procs_on_hold() -> None:
         srv._fill_hold_browser_active = real_hold  # type: ignore[assignment]
 
 
+def test_signal_term_keeps_partyrock_browser() -> None:
+    """Supervisor hard-kill of web must not stop ChromePartyRock (keep-warm)."""
+    _reset()
+    calls: list[dict] = []
+
+    def _fake_kill(
+        *, stop_openclaw_browser: bool = True, preserve_fill_cft: bool = False
+    ) -> dict:
+        calls.append(
+            {
+                "stop_openclaw": stop_openclaw_browser,
+                "preserve_fill_cft": preserve_fill_cft,
+            }
+        )
+        return {
+            "chrome_for_testing": [],
+            "partyrock_chrome_profile": [],
+            "openclaw_browser": None,
+            "fill_cft_preserved": preserve_fill_cft,
+        }
+
+    srv._kill_jh_associated_browsers = _fake_kill  # type: ignore[assignment]
+    try:
+        assert srv._should_stop_partyrock_on_exit("signal SIGTERM") is False
+        assert srv._should_stop_partyrock_on_exit("signal SIGINT") is False
+        assert srv.shutdown_dashboard_stack("signal SIGTERM") is True
+        assert calls == [{"stop_openclaw": False, "preserve_fill_cft": False}]
+    finally:
+        srv._kill_jh_associated_browsers = _noop_jh_browsers  # type: ignore[assignment]
+
+
 def test_quit_stops_openclaw_browser() -> None:
     """Full quit must request OpenClaw/PartyRock CDP stop."""
     _reset()
@@ -574,6 +605,7 @@ if __name__ == "__main__":
     test_launcher_focuses_existing_ui_not_activate()
     test_restart_skips_openclaw_browser_stop()
     test_restart_preserves_fill_cft_and_procs_on_hold()
+    test_signal_term_keeps_partyrock_browser()
     test_quit_stops_openclaw_browser()
     test_launcher_desktop_defaults_lifecycle_on_with_password()
     test_launcher_watches_chrome_exit_for_cmd_q()

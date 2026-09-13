@@ -17,8 +17,9 @@
 #   - OpenClaw managed browser (PartyRock CDP :18800 / ~/.openclaw/browser/…)
 #   - Playwright "Google Chrome for Testing" (form fill) — only if already open
 # Never kill the user's daily Chrome profile.
-# Launch / Refresh open only the dashboard UI window — never PartyRock CDP or a
-# form-fill browser (those start on Start/fill when needed). The UI window now
+# Launch / Refresh open only the dashboard UI window. The web role keep-warms
+# PartyRock CDP (ChromePartyRock) so Generate resume is not a cold start;
+# Refresh must not kill :18800. Form-fill CfT still starts on fill. The UI window now
 # runs on Chrome-for-Testing too, but under dashboard_ui_profile, which the
 # form-fill teardown paths explicitly exclude.
 #

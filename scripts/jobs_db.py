@@ -293,13 +293,29 @@ def connect_readonly_hot(path: Path | None = None) -> sqlite3.Connection:
     )
 
 
-def connect(path: Path | None = None) -> sqlite3.Connection:
-    """Open a connection with WAL + sensible defaults."""
+def connect(
+    path: Path | None = None,
+    *,
+    readonly: bool = False,
+    fast: bool = False,
+) -> sqlite3.Connection:
+    """Open a connection with WAL + sensible defaults.
+
+    ``readonly=True`` uses URI ``mode=ro`` (no mkdir / no WAL write).
+    ``fast=True`` shortens busy timeout (~150ms) for list/health hot path.
+    Write path keeps ``_AutoCloseConnection`` so ``with connect()`` closes on 3.11.
+    """
+    if readonly:
+        if fast:
+            return connect_readonly_hot(path)
+        return connect_readonly(path)
     p = Path(path) if path is not None else _db_path
     p.parent.mkdir(parents=True, exist_ok=True)
+    busy_ms = HOT_BUSY_TIMEOUT_MS if fast else 60000
+    timeout = HOT_CONNECT_TIMEOUT_S if fast else 60.0
     conn = sqlite3.connect(
         str(p),
-        timeout=60.0,
+        timeout=float(timeout),
         isolation_level=None,  # autocommit; we BEGIN explicitly
         check_same_thread=False,
     )
@@ -307,9 +323,8 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=60000")
+    conn.execute(f"PRAGMA busy_timeout={int(busy_ms)}")
     return _AutoCloseConnection(conn)
-
 
 def init_db(path: Path | None = None) -> Path:
     """Create schema (idempotent). Returns DB path."""
@@ -346,16 +361,25 @@ def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
     )
 
 
-def get_revision(path: Path | None = None, *, fast: bool = True) -> int:
+def get_revision(
+    path: Path | None = None,
+    *,
+    readonly: bool = False,
+    fast: bool = True,
+) -> int:
     """Store revision. Hot path uses ``connect_readonly_hot`` (~150ms busy).
 
-    ``fast=False`` keeps the 60s writer-style handle for diagnostics.
+    ``readonly`` is accepted for wedge callers (paired with ``fast``).
+    ``fast=False`` keeps the writer-style handle for diagnostics.
     On a short-timeout lock, raises ``JobsDbBusy`` when ``fast=True``.
     """
     p = Path(path) if path is not None else _db_path
     if not db_file_exists(p):
         return 0
-    opener = connect_readonly_hot if fast else connect
+    if fast or readonly:
+        opener = connect_readonly_hot if fast else connect_readonly
+    else:
+        opener = connect
     conn = None
     try:
         conn = opener(p)
@@ -370,7 +394,6 @@ def get_revision(path: Path | None = None, *, fast: bool = True) -> int:
     finally:
         if conn is not None:
             conn.close()
-
 
 def bump_revision(conn: sqlite3.Connection) -> int:
     cur = int(get_meta(conn, "revision", "0") or 0) + 1
@@ -565,14 +588,20 @@ def delete_jobs_not_in(
         return n
 
 
-def get_job(job_id: str, *, path: Path | None = None) -> dict | None:
+def get_job(
+    job_id: str,
+    *,
+    path: Path | None = None,
+    readonly: bool = False,
+    fast: bool = False,
+) -> dict | None:
     jid = str(job_id).strip()
     if not jid:
         return None
     p = Path(path) if path is not None else _db_path
     if not db_file_exists(p):
         return None
-    with connect(p) as conn:
+    with connect(p, readonly=readonly, fast=fast) as conn:
         row = conn.execute(
             "SELECT payload_json FROM jobs WHERE id = ?", (jid,)
         ).fetchone()
@@ -581,32 +610,295 @@ def get_job(job_id: str, *, path: Path | None = None) -> dict | None:
         return _payload_from_row(row)
 
 
+# Sidebar queue buckets — keep in sync with dashboard/stats_aggregate.py.
+_STUCK_STATUSES = frozenset({"stuck", "blocked_captcha"})
+_READY_STATUSES = frozenset({"ready_for_review"})
+_PROGRESS_STATUSES = frozenset(
+    {"tailoring", "navigating", "filling", "resuming", "resume_ready"}
+)
+_OPEN_STATUSES = frozenset({"discovered", "cancelled"})
+_LEGACY_SKIP_STATUSES = frozenset(
+    {"skipped_manual", "skipped_duplicate", "skipped_contract", "skipped_easy_apply"}
+)
+_DELETED_STATUSES = frozenset({"deleted"}) | _LEGACY_SKIP_STATUSES
+_APPLIED_STATUSES = frozenset({"applied"})
+_NON_OPEN_STATUSES = (
+    _DELETED_STATUSES
+    | _STUCK_STATUSES
+    | _READY_STATUSES
+    | _PROGRESS_STATUSES
+    | _APPLIED_STATUSES
+)
+# Recovered / needs_url stubs are excluded from Open counts (match UI).
+_OPEN_STUB_SQL = """(
+    COALESCE(json_extract(payload_json, '$.needs_url'), 0) = 1
+    OR (
+        lower(COALESCE(source, '')) = 'recovered'
+        AND COALESCE(apply_url, '') = ''
+        AND COALESCE(job_url, '') = ''
+    )
+)"""
+
+
+def queue_bucket_status(status: Any) -> str:
+    """Match dashboard ``queue_bucket`` without importing the dashboard."""
+    text = status if isinstance(status, str) else ""
+    if text in _DELETED_STATUSES:
+        return "deleted"
+    if text in _STUCK_STATUSES:
+        return "stuck"
+    if text in _READY_STATUSES:
+        return "ready"
+    if text in _PROGRESS_STATUSES:
+        return "progress"
+    if text in _APPLIED_STATUSES:
+        return "applied"
+    return "open"
+
+
+def _stamp_where(
+    *,
+    status: str | None,
+    statuses: Iterable[str] | None,
+    queue: str | None,
+    exclude_open_stubs: bool,
+) -> tuple[str, list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status is not None:
+        clauses.append("status = ?")
+        params.append(status)
+    elif statuses:
+        wanted = [str(s) for s in statuses if s is not None]
+        if wanted:
+            placeholders = ",".join("?" * len(wanted))
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(wanted)
+    elif queue and queue != "all":
+        if queue == "open":
+            placeholders = ",".join("?" * len(_NON_OPEN_STATUSES))
+            clauses.append(
+                f"(status IS NULL OR status NOT IN ({placeholders}))"
+            )
+            params.extend(sorted(_NON_OPEN_STATUSES))
+            exclude_open_stubs = True
+        elif queue == "deleted":
+            wanted = sorted(_DELETED_STATUSES)
+            placeholders = ",".join("?" * len(wanted))
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(wanted)
+        elif queue == "stuck":
+            wanted = sorted(_STUCK_STATUSES)
+            placeholders = ",".join("?" * len(wanted))
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(wanted)
+        elif queue == "ready":
+            wanted = sorted(_READY_STATUSES)
+            placeholders = ",".join("?" * len(wanted))
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(wanted)
+        elif queue == "progress":
+            wanted = sorted(_PROGRESS_STATUSES)
+            placeholders = ",".join("?" * len(wanted))
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(wanted)
+        elif queue == "applied":
+            clauses.append("status = ?")
+            params.append("applied")
+    if exclude_open_stubs:
+        clauses.append(f"NOT {_OPEN_STUB_SQL}")
+    if not clauses:
+        return "", params
+    return " WHERE " + " AND ".join(clauses), params
+
+
+def count_stamps(
+    *,
+    path: Path | None = None,
+    status: str | None = None,
+    statuses: Iterable[str] | None = None,
+    queue: str | None = None,
+    readonly: bool = True,
+    fast: bool = True,
+    exclude_open_stubs: bool = False,
+) -> int:
+    """COUNT(*) for a stamp query — no payload hydration."""
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return 0
+    where, params = _stamp_where(
+        status=status,
+        statuses=statuses,
+        queue=queue,
+        exclude_open_stubs=exclude_open_stubs,
+    )
+    sql = "SELECT COUNT(*) AS n FROM jobs" + where
+    with connect(p, readonly=readonly, fast=fast) as conn:
+        row = conn.execute(sql, params).fetchone()
+    return int(row["n"]) if row else 0
+
+
+def count_jobs_by_queue(
+    *,
+    path: Path | None = None,
+    readonly: bool = True,
+    fast: bool = True,
+) -> dict[str, int]:
+    """Sidebar counts via SQL GROUP BY — never hydrate 19k payloads."""
+    counts = {
+        "open": 0,
+        "ready": 0,
+        "stuck": 0,
+        "progress": 0,
+        "applied": 0,
+        "deleted": 0,
+    }
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return counts
+    with connect(p, readonly=readonly, fast=fast) as conn:
+        for row in conn.execute("SELECT status, COUNT(*) AS n FROM jobs GROUP BY status"):
+            bucket = queue_bucket_status(row["status"])
+            if bucket in counts:
+                counts[bucket] += int(row["n"])
+        stub_rows = conn.execute(
+            "SELECT status, COUNT(*) AS n FROM jobs "
+            f"WHERE {_OPEN_STUB_SQL} GROUP BY status"
+        ).fetchall()
+    for row in stub_rows:
+        if queue_bucket_status(row["status"]) == "open":
+            counts["open"] = max(0, counts["open"] - int(row["n"]))
+    return counts
+
+
 def list_stamps(
     *,
     path: Path | None = None,
     status: str | None = None,
     statuses: Iterable[str] | None = None,
     exclude_statuses: Iterable[str] | None = None,
-    exclude_open_stubs: bool = False,
     exclude_deleted_reasons: Iterable[str] | None = None,
+    queue: str | None = None,
     limit: int | None = None,
     offset: int = 0,
     readonly: bool = True,
     fast: bool = True,
+    exclude_open_stubs: bool = False,
+    live_first: bool = False,
 ) -> list[dict]:
     """Return full job payloads (stamp list consumers strip JD themselves).
 
-    Optional status / statuses / exclude_statuses for queue-scoped lists.
+    Optional status / statuses / exclude_statuses / queue for queue-scoped lists.
     Open uses ``exclude_statuses`` (unknown statuses map to Open) plus
     ``exclude_open_stubs``. ``exclude_deleted_reasons`` filters
-    ``payload_json.deleted_reason`` (primary string / aliases) for Deleted
-    queue pages that hide permanent always-on noise. Order: when excluding
-    deleted reasons (Deleted tab), reason-group priority then created_at DESC
-    so category headers fill densely on scroll; otherwise created_at DESC
-    then id.
-
+    ``payload_json.deleted_reason`` for Deleted queue pages.
+    ``live_first`` puts nest/deleted last (mixed first-page caseload).
     Hot path: ``readonly=True`` + ``fast=True`` → ~150ms busy timeout.
     """
+    if (
+        queue
+        and status is None
+        and statuses is None
+        and exclude_statuses is None
+    ):
+        # Translate OmniDex queue name into SQL via _stamp_where.
+        where, qparams = _stamp_where(
+            status=None,
+            statuses=None,
+            queue=queue,
+            exclude_open_stubs=exclude_open_stubs,
+        )
+        # Re-enter via statuses/exclude by parsing where is awkward; run a
+        # dedicated queue path that still honors exclude_deleted_reasons.
+        p = Path(path) if path is not None else _db_path
+        if not db_file_exists(p):
+            return []
+        sql = "SELECT payload_json FROM jobs" + where
+        params: list[Any] = list(qparams)
+        hide_reasons = [
+            str(s).strip().lower()
+            for s in (exclude_deleted_reasons or ())
+            if s is not None and str(s).strip()
+        ]
+        if hide_reasons:
+            placeholders = ",".join("?" * len(hide_reasons))
+            extra = (
+                "lower(COALESCE(json_extract(payload_json, '$.deleted_reason'), '')) "
+                f"NOT IN ({placeholders})"
+            )
+            if where:
+                sql += " AND " + extra
+            else:
+                sql += " WHERE " + extra
+            params.extend(hide_reasons)
+        if live_first:
+            nest = sorted(_DELETED_STATUSES)
+            nest_ph = ",".join("?" * len(nest)) if nest else "NULL"
+            sql += (
+                f" ORDER BY CASE WHEN status IN ({nest_ph}) THEN 1 ELSE 0 END, "
+                "created_at DESC, id ASC"
+            )
+            params.extend(nest)
+        elif hide_reasons:
+            dr = "lower(COALESCE(json_extract(payload_json, '$.deleted_reason'), ''))"
+            sql += (
+                " ORDER BY CASE"
+                f" WHEN {dr} = 'excessive_yoe' THEN 0"
+                f" WHEN {dr} = 'citizenship_or_greencard' THEN 1"
+                f" WHEN {dr} IN ('clearance_or_intel', 'clearance') THEN 2"
+                f" WHEN {dr} IN ('management_track', 'seniority') THEN 3"
+                f" WHEN {dr} = 'not_relevant' THEN 4"
+                f" WHEN {dr} = 'irrelevant_title' THEN 5"
+                f" WHEN {dr} IN ('non_us_location', 'non_us') THEN 6"
+                f" WHEN {dr} = 'staffing' THEN 7"
+                f" WHEN {dr} = 'stale_listing' THEN 8"
+                f" WHEN {dr} = 'contract' THEN 9"
+                f" WHEN {dr} = 'easy_apply' THEN 10"
+                f" WHEN {dr} IN ('unresolved_apply_url', 'apply_resolve_failed') THEN 11"
+                f" WHEN {dr} = 'duplicate' THEN 12"
+                f" WHEN {dr} IN ('closed_posting', 'dead_apply_url', 'dead_link')"
+                f"   OR {dr} LIKE 'dead/%' OR {dr} LIKE 'closed/%' THEN 13"
+                f" WHEN {dr} IN ('skipped_manual', 'user', 'manual') THEN 14"
+                f" WHEN {dr} = '' THEN 100"
+                " ELSE 50 END, created_at DESC, id ASC"
+            )
+        else:
+            sql += " ORDER BY created_at DESC, id ASC"
+        off = max(0, int(offset or 0))
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+            if off:
+                sql += " OFFSET ?"
+                params.append(off)
+        elif off:
+            sql += " LIMIT -1 OFFSET ?"
+            params.append(off)
+        opener = connect_readonly_hot if (readonly and fast) else (
+            connect_readonly if readonly else connect
+        )
+        conn = None
+        try:
+            conn = opener(p)
+            rows = conn.execute(sql, params).fetchall()
+        except sqlite3.OperationalError as e:
+            if fast and is_sqlite_busy(e):
+                raise JobsDbBusy("list_stamps busy") from e
+            raise
+        finally:
+            if conn is not None:
+                conn.close()
+        out: list[dict] = []
+        for row in rows:
+            raw = row["payload_json"] if isinstance(row, sqlite3.Row) else row[0]
+            try:
+                job = json.loads(raw)
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if isinstance(job, dict):
+                out.append(job)
+        return out
+
     p = Path(path) if path is not None else _db_path
     if not db_file_exists(p):
         return []
@@ -670,6 +962,14 @@ def list_stamps(
             f" WHEN {dr} = '' THEN 100"
             " ELSE 50 END, created_at DESC, id ASC"
         )
+    elif live_first:
+        nest = sorted(_DELETED_STATUSES)
+        nest_ph = ",".join("?" * len(nest)) if nest else "NULL"
+        sql += (
+            f" ORDER BY CASE WHEN status IN ({nest_ph}) THEN 1 ELSE 0 END, "
+            "created_at DESC, id ASC"
+        )
+        params.extend(nest)
     else:
         sql += " ORDER BY created_at DESC, id ASC"
     off = max(0, int(offset or 0))

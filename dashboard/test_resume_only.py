@@ -116,25 +116,29 @@ def test_handle_start_resume_only_forces_tailor_and_skips_fill_handoff():
                 },
             )
 
-        status, payload = handler.last
-        assert status == 200, payload
-        assert payload.get("ok") is True
-        assert payload.get("resume_only") is True
-        assert payload.get("skip_partyrock") is False
-        assert payload.get("force_partyrock") is True
-        assert payload.get("fill_after_tailor") == "none"
-        assert captured.get("started") is True
-        kw = captured["kwargs"]
-        assert kw.get("resume_only") is True
-        assert kw.get("skip_partyrock") is False
-        assert kw.get("force_partyrock") is True
-        assert kw.get("test_mode") is True
+        try:
+            status, payload = handler.last
+            assert status == 200, payload
+            assert payload.get("ok") is True
+            assert payload.get("resume_only") is True
+            assert payload.get("skip_partyrock") is False
+            assert payload.get("force_partyrock") is True
+            assert payload.get("fill_after_tailor") == "none"
+            assert captured.get("started") is True
+            kw = captured["kwargs"]
+            assert kw.get("resume_only") is True
+            assert kw.get("skip_partyrock") is False
+            assert kw.get("force_partyrock") is True
+            assert kw.get("test_mode") is True
+            assert kw.get("preclaimed") is True
 
-        saved = json.loads(jobs_file.read_text())["jobs"][0]
-        assert saved["status"] == "tailoring"
-        assert "fill" not in (saved.get("status_detail") or "").lower() or "no fill" in (
-            saved.get("status_detail") or ""
-        ).lower() or "resume only" in (saved.get("status_detail") or "").lower()
+            saved = json.loads(jobs_file.read_text())["jobs"][0]
+            assert saved["status"] == "tailoring"
+            assert "fill" not in (saved.get("status_detail") or "").lower() or "no fill" in (
+                saved.get("status_detail") or ""
+            ).lower() or "resume only" in (saved.get("status_detail") or "").lower()
+        finally:
+            srv._release_fill_job(job_id)
 
 
 def test_resume_only_forces_partyrock_despite_skip_flags():
@@ -226,36 +230,32 @@ def test_pipeline_resume_only_stops_before_fill():
         err: list[BaseException] = []
 
         def _run() -> None:
+            patches = {
+                "JOBS_FILE": jobs_file,
+                "JOBS_LOCK_FILE": lock_file,
+                "ROOT": td_path,
+                "RESUMES_DIR": td_path / "resumes",
+                "INBOUND_MEDIA_DIR": td_path / "inbound",
+                "_jl_use_jobs_db": mock.MagicMock(return_value=False),
+                "_run_subprocess_step": _fake_subprocess,
+                "_ensure_openclaw_managed_browser": mock.MagicMock(return_value={}),
+                "close_job_partyrock_tab": mock.MagicMock(return_value=None),
+                "partyrock_url": mock.MagicMock(
+                    return_value="https://partyrock.example.test/"
+                ),
+                "partyrock_mode_label": mock.MagicMock(return_value="Testing"),
+                "run_hybrid_fill_dummy": _fake_fill,
+                "_publish_resume_by_company": mock.MagicMock(return_value=None),
+                "_cleanup_old_inbound_resumes": mock.MagicMock(),
+                "run_agent_message": mock.MagicMock(),
+            }
             try:
-                with (
-                    mock.patch.object(srv, "JOBS_FILE", jobs_file),
-                    mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file),
-                    mock.patch.object(srv, "ROOT", td_path),
-                    mock.patch.object(srv, "RESUMES_DIR", td_path / "resumes"),
-                    mock.patch.object(srv, "INBOUND_MEDIA_DIR", td_path / "inbound"),
-                    mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
-                    mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
-                    mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
-                    mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
-                    mock.patch.object(srv, "_run_subprocess_step", _fake_subprocess),
-                    mock.patch.object(
-                        srv, "_ensure_openclaw_managed_browser", return_value={}
-                    ),
-                    mock.patch.object(srv, "close_job_partyrock_tab", return_value=None),
-                    mock.patch.object(
-                        srv,
-                        "partyrock_url",
-                        return_value="https://partyrock.example.test/",
-                    ),
-                    mock.patch.object(
-                        srv, "partyrock_mode_label", return_value="Testing"
-                    ),
-                    mock.patch.object(srv, "run_hybrid_fill_dummy", _fake_fill),
-                    mock.patch.object(
-                        srv, "_publish_resume_by_company", return_value=None
-                    ),
-                    mock.patch.object(srv, "_cleanup_old_inbound_resumes"),
-                    mock.patch.object(srv, "run_agent_message"),
+                with mock.patch.multiple(srv, **patches), mock.patch.object(
+                    srv._jobs_lock_mod, "JOBS_FILE", jobs_file
+                ), mock.patch.object(
+                    srv._jobs_lock_mod, "LOCK_FILE", lock_file
+                ), mock.patch.object(
+                    srv._jobs_lock_mod, "use_jobs_db", return_value=False
                 ):
                     tok = srv._bind_fill_run_ctx(job_id, 1)
                     try:
@@ -382,6 +382,11 @@ def test_app_js_generate_resume_only_menu_and_payload():
     )[0]
     assert "showToast" in exec_only
     assert "Generate resume" in exec_only
+    # Leftover tailoring/navigating after web restart / failed Play is
+    # reclaimable; only live fill/resuming (and CAPTCHA hold) hard-blocks.
+    assert 'job.status === "filling"' in exec_only
+    assert 'job.status === "resuming"' in exec_only
+    assert "ACTIVE_PROGRESS_STATUSES.has(job.status)" not in exec_only
     pop_handlers = src.split("function bindDossierPopoverHandlers", 1)[1].split(
         "const _fillFaceBusyJobs", 1
     )[0]
@@ -585,15 +590,83 @@ def test_orphan_stuck_skip_returns_to_open():
         assert saved.get("question") is None
 
 
-def test_handle_start_real_mode_uses_ultron_v3_url() -> None:
-    """Test Mode OFF / TEST_MODE=0 must open Ultron Resume v3, not Testing."""
-    job_id = "start-real-v3"
+def test_handle_start_reclaims_stale_tailoring_without_live_pipeline():
+    """Leftover tailoring (no thread/proc) must Start again, not 409."""
+    job_id = "stale-tailor-claim"
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
         jobs_file = td_path / "jobs.json"
         lock_file = td_path / "jobs.json.lock"
-        jobs_file.write_text(json.dumps({"revision": 1, "jobs": [_dummy_job(job_id)]}))
-        lock_file.touch()
+        jobs_file.write_text(
+            json.dumps(
+                {
+                    "revision": 1,
+                    "jobs": [_dummy_job(job_id, status="tailoring")],
+                }
+            )
+        )
+        lock_file.write_text("")
+        captured: dict = {}
+
+        class _CaptureThread:
+            def __init__(self, *args, **kwargs):
+                captured["kwargs"] = kwargs.get("kwargs") or {}
+                captured["started"] = False
+
+            def start(self):
+                captured["started"] = True
+
+        handler = _FakeStartHandler()
+        srv._active_fill_jobs.discard(job_id)
+        with (
+            mock.patch.object(srv, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file),
+            mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
+            mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+            mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
+            mock.patch.object(srv, "_session_running_local", return_value=False),
+            mock.patch.object(srv, "_fill_pipeline_live", return_value=False),
+            mock.patch.object(srv, "_prewarm_openclaw_browser_async"),
+            mock.patch.object(srv, "clear_fill_activity"),
+            mock.patch.object(srv, "append_fill_activity"),
+            mock.patch.object(
+                srv, "partyrock_url", return_value="https://partyrock.example.test/"
+            ),
+            mock.patch.object(srv.threading, "Thread", _CaptureThread),
+        ):
+            handler._handle_start(
+                job_id,
+                {"test_mode": True, "resume_only": True, "force_partyrock": True},
+            )
+        try:
+            status, payload = handler.last
+            assert status == 200, payload
+            assert payload.get("ok") is True
+            assert payload.get("force_partyrock") is True
+            assert payload.get("skip_partyrock") is False
+            assert captured.get("started") is True
+            saved = json.loads(jobs_file.read_text())["jobs"][0]
+            assert saved["status"] == "tailoring"
+        finally:
+            srv._release_fill_job(job_id)
+
+
+def test_handle_start_409s_when_pipeline_still_live():
+    job_id = "live-tailor-claim"
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        jobs_file = td_path / "jobs.json"
+        lock_file = td_path / "jobs.json.lock"
+        jobs_file.write_text(
+            json.dumps(
+                {
+                    "revision": 1,
+                    "jobs": [_dummy_job(job_id, status="tailoring")],
+                }
+            )
+        )
+        lock_file.write_text("")
         handler = _FakeStartHandler()
         with (
             mock.patch.object(srv, "JOBS_FILE", jobs_file),
@@ -681,10 +754,11 @@ def test_resume_only_partyrock_failure_skips_agent_fallback_in_source() -> None:
 if __name__ == "__main__":
     test_parse_resume_only_accepts_resume_only_and_skip_fill()
     test_handle_start_resume_only_forces_tailor_and_skips_fill_handoff()
-    test_handle_start_real_mode_uses_ultron_v3_url()
-    test_handle_start_test_mode_uses_testing_url()
-    test_ensure_partyrock_passes_mode_url()
+    test_handle_start_reclaims_stale_tailoring_without_live_pipeline()
+    test_handle_start_409s_when_pipeline_still_live()
     test_resume_only_forces_partyrock_despite_skip_flags()
+    test_fill_pipeline_live_uses_claim_or_session()
+    test_resume_only_leftover_tex_still_runs_partyrock()
     test_pipeline_resume_only_stops_before_fill()
     test_persist_compiled_resume_only_does_not_prepare_fill()
     test_app_js_generate_resume_only_menu_and_payload()

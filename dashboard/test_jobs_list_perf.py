@@ -299,7 +299,7 @@ def test_jobs_list_etag_includes_fill_hold():
         with mock.patch.object(srv, "JOBS_FILE", jobs_file), mock.patch.object(
             srv, "_jl_use_jobs_db", return_value=False
         ), mock.patch.object(srv, "read_jobs", return_value=data), mock.patch.object(
-            srv, "_fill_hold_list_verdict", return_value=True
+            srv, "_fill_hold_browser_active", return_value=True
         ):
             _body, etag = srv._cached_jobs_list_response()
     assert etag.endswith('-3-1"')
@@ -447,7 +447,7 @@ def test_jobs_list_stamp_only_never_reads_jd_full():
         ), mock.patch.object(srv, "_jl_use_jobs_db", return_value=False), mock.patch.object(
             srv, "read_jobs", return_value=data
         ), mock.patch.object(
-            srv, "_fill_hold_list_verdict", return_value=False
+            srv, "_fill_hold_browser_active", return_value=False
         ), mock.patch.object(
             srv, "load_raw_job_description", side_effect=AssertionError("jd_full")
         ):
@@ -1168,7 +1168,7 @@ def test_stamp_list_miss_does_not_load_all_as_dict():
         ) as listed, mock.patch.object(
             srv._jobs_db_mod, "count_stamps", return_value=2
         ), mock.patch.object(
-            srv, "_fill_hold_list_verdict", return_value=False
+            srv, "_fill_hold_browser_active", return_value=False
         ), mock.patch.object(
             srv, "jobs_cache_stamp_path", return_value=stamp_path
         ):

@@ -499,6 +499,103 @@ def _invalidate_jobs_list_cache() -> None:
         _jobs_snapshot["revision"] = None
 
 
+def _stamp_jobs_list_page(
+    *,
+    limit: int | None,
+    offset: int,
+    queue: str | None,
+    filters: dict[str, str] | None,
+) -> dict:
+    """Paged list miss: list_stamps + SQL counts. Never load_all_as_dict."""
+    revision = int(
+        _jobs_db_mod.get_revision(readonly=True, fast=True) or 0
+    )
+    counts = _jobs_db_mod.count_jobs_by_queue(readonly=True, fast=True)
+    reason_counts = None
+    cdr = getattr(_jobs_db_mod, "count_deleted_reason_raw", None)
+    if callable(cdr):
+        try:
+            from discovery_complete import rollup_deleted_reason_counts
+
+            reason_counts = rollup_deleted_reason_counts(
+                cdr(readonly=True, fast=True)
+            )
+        except Exception:
+            reason_counts = None
+    active = {k: v for k, v in (filters or {}).items() if v}
+    if active:
+        # Filters need stamp fields in Python — still queue-scoped, not 19k.
+        stamps = _jobs_db_mod.list_stamps(
+            queue=queue,
+            readonly=True,
+            fast=True,
+            live_first=not queue,
+        )
+        out = {
+            "jobs": stamps,
+            "revision": revision,
+            "counts": counts,
+        }
+        if reason_counts is not None:
+            out["deleted_reason_counts"] = dict(reason_counts)
+        return out
+    if limit is None:
+        stamps = _jobs_db_mod.list_stamps(
+            queue=queue,
+            readonly=True,
+            fast=True,
+            live_first=not queue,
+        )
+        out = {
+            "jobs": stamps,
+            "revision": revision,
+            "counts": counts,
+        }
+        if reason_counts is not None:
+            out["deleted_reason_counts"] = dict(reason_counts)
+        return out
+    stamps = _jobs_db_mod.list_stamps(
+        queue=queue,
+        limit=int(limit),
+        offset=max(0, int(offset or 0)),
+        readonly=True,
+        fast=True,
+        live_first=not queue,
+    )
+    total = _jobs_db_mod.count_stamps(
+        queue=queue,
+        readonly=True,
+        fast=True,
+    )
+    out = {
+        "jobs": stamps,
+        "revision": revision,
+        "counts": counts,
+        "page_already_sliced": True,
+        "page_total": total,
+    }
+    if reason_counts is not None:
+        out["deleted_reason_counts"] = dict(reason_counts)
+    return out
+
+
+def _read_jobs_for_list_page(
+    *,
+    limit: int | None,
+    offset: int,
+    queue: str | None,
+    filters: dict[str, str] | None,
+) -> dict:
+    if _jl_use_jobs_db():
+        return _stamp_jobs_list_page(
+            limit=limit,
+            offset=offset,
+            queue=queue,
+            filters=filters,
+        )
+    return read_jobs()
+
+
 def _cached_jobs_list_response(
     *,
     limit: int | None = None,
@@ -514,29 +611,25 @@ def _cached_jobs_list_response(
     block first paint. Paged callers pass ``limit``/``offset``; unpaged
     full dumps are not retained when they exceed the in-memory cap.
     First GET kicks deferred jd_incomplete stamp — boot stays snappy.
+
+    SQLite miss path uses ``list_stamps`` + SQL counts (readonly/fast) —
+    never ``load_all_as_dict`` of the full store.
     """
     _kick_deferred_jobs_list_prewarm()
     get_revision = None
     read_for_list = read_jobs
     if _jl_use_jobs_db():
-        get_revision = lambda: int(_jobs_db_mod.get_revision() or 0)
-
-        def read_for_list() -> dict:
-            return sqlite_jobs_list_data(
-                queue=queue,
-                limit=limit,
-                offset=offset,
-                filters=filters,
-                list_stamps=_jobs_db_mod.list_stamps,
-                count_by_status=_jobs_db_mod.count_by_status,
-                count_open_stubs=_jobs_db_mod.count_open_stubs,
-                get_revision=get_revision,
-                count_deleted_reason_raw=_jobs_db_mod.count_deleted_reason_raw,
-            )
-
+        get_revision = lambda: int(
+            _jobs_db_mod.get_revision(readonly=True, fast=True) or 0
+        )
     return _cached_jobs_list_response_impl(
         jobs_file=jobs_cache_stamp_path(),
-        read_jobs=read_for_list,
+        read_jobs=lambda: _read_jobs_for_list_page(
+            limit=limit,
+            offset=offset,
+            queue=queue,
+            filters=filters,
+        ),
         fill_hold_active=_fill_hold_browser_active,
         build_response=lambda data, hold: jobs_list_response(
             data,
@@ -572,6 +665,30 @@ def _http_load_job_dict(handler, job_id: str) -> dict | None:
         data = read_jobs()
         job = handler._job(data, job_id)
         return dict(job) if job else None
+
+
+def _http_load_job_stamp(job_id: str) -> dict | None:
+    """Single-row / stamp lookup — no exclusive lock, no full-store load."""
+    jid = str(job_id or "").strip()
+    if not jid:
+        return None
+    if _jl_use_jobs_db():
+        try:
+            job = _jobs_db_mod.get_job(jid, readonly=True, fast=True)
+        except Exception:
+            job = None
+        if job:
+            return dict(job)
+        return None
+    try:
+        data = read_jobs_cached()
+    except Exception:
+        return None
+    job = next(
+        (j for j in (data.get("jobs") or []) if str(j.get("id")) == jid),
+        None,
+    )
+    return dict(job) if job else None
 
 
 def write_jobs(data: dict, *, allow_purge: bool = False) -> None:

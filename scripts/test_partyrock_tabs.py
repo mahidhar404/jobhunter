@@ -155,6 +155,40 @@ def test_create_tab_prefers_background_target() -> None:
     bg.assert_called_once()
 
 
+def test_open_job_partyrock_tab_force_new_creates_instead_of_reuse(tmp_path: Path) -> None:
+    """Stale Play-missing tabs must not reuse the leftover target."""
+    job_dir = tmp_path / "jobA"
+    write_tab_meta(job_dir, job_id="jobA", target_id="STALE", url="https://partyrock.aws/u/me/pr")
+    closed: list[str] = []
+    created: list[str] = []
+
+    def fake_create(url, **kwargs):
+        created.append(url)
+        return {"id": "FRESH", "url": url}
+
+    with mock.patch("partyrock_tabs.list_page_targets", return_value=[
+        {"id": "STALE", "type": "page", "url": "https://partyrock.aws/u/me/pr"},
+    ]), mock.patch(
+        "partyrock_tabs.close_tab",
+        side_effect=lambda tid, **kw: closed.append(tid) or True,
+    ), mock.patch(
+        "partyrock_tabs.wait_tab_gone", return_value=True
+    ), mock.patch(
+        "partyrock_tabs.create_tab",
+        side_effect=fake_create,
+    ):
+        info = open_job_partyrock_tab(
+            job_dir,
+            "jobA",
+            "https://partyrock.aws/u/me/pr",
+            force_new=True,
+        )
+    assert info["id"] == "FRESH"
+    assert info.get("reused") is False
+    assert "STALE" in closed
+    assert created == ["https://partyrock.aws/u/me/pr"]
+
+
 def test_open_job_partyrock_tab_reuses_live_target(tmp_path: Path) -> None:
     job_dir = tmp_path / "jobA"
     write_tab_meta(job_dir, job_id="jobA", target_id="LIVE", url="https://partyrock.aws/u/me/pr")
@@ -436,6 +470,7 @@ if __name__ == "__main__":
         test_close_job_keeps_meta_until_target_is_gone(p / "pending")
         test_create_tab_does_not_double_open_on_bad_put_payload()
         test_create_tab_prefers_background_target()
+        test_open_job_partyrock_tab_force_new_creates_instead_of_reuse(p / "force-new")
         test_open_job_partyrock_tab_reuses_live_target(p / "reuse")
         test_open_job_partyrock_tab_navigates_when_reused_url_differs(p / "nav")
         test_close_idle_partyrock_tabs_preserves_active_and_unrelated()

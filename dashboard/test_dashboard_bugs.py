@@ -648,7 +648,7 @@ def test_browser_cold_start_sweeps_restored_idle_partyrock_tabs():
 
 
 def test_browser_already_running_sweeps_idle_partyrock_tabs():
-    """Leftover PartyRock tabs must be swept when CfT is already up (not cold-start only)."""
+    """Leftover PartyRock tabs still sweep when explicitly requested."""
     srv = _load_server()
     started = {"ok": True, "via": "already_running", "started": True}
     with mock.patch.object(
@@ -664,6 +664,69 @@ def test_browser_already_running_sweeps_idle_partyrock_tabs():
     assert sweep.called
     kwargs = sweep.call_args.kwargs
     assert kwargs.get("resumes_dir") == srv.RESUMES_DIR
+
+
+def test_generate_ensure_skips_idle_tab_sweep():
+    """Generate/keep-warm must not sit on leftover-tab sweeps before paste."""
+    srv = _load_server()
+    started = {"ok": True, "via": "already_running", "started": True}
+    with mock.patch.object(
+        srv, "ensure_partyrock_browser_direct", return_value=started
+    ), mock.patch.object(
+        srv,
+        "close_idle_partyrock_tabs",
+        return_value={"closed": ["OLD"], "failed": [], "protected": []},
+    ) as sweep:
+        result = srv._ensure_openclaw_managed_browser(
+            required=False, url="https://partyrock.example.test/",
+            wait_for_cdp=False, sweep_idle=False,
+        )
+
+    assert result == started
+    assert not sweep.called
+
+
+def test_classify_paste_play_started_updates_status():
+    srv = _load_server()
+    ev, det = srv._classify_pipeline_stdout_line(
+        "[12:00:00] PASTE_PLAY_STARTED pasted JD and clicked Play App "
+        "(click_to_play=1.2s)"
+    )
+    assert ev == "partyrock"
+    assert "Play" in det
+    patches: list[dict] = []
+
+    def _patch(job_id, **kwargs):
+        patches.append({"job_id": job_id, **kwargs})
+
+    with mock.patch.object(srv, "_job_fill_aborted", return_value=False), mock.patch.object(
+        srv, "append_fill_activity"
+    ), mock.patch.object(srv, "_patch_job", _patch):
+        srv.ingest_pipeline_stdout_line("job-1", "[12:00:00] PASTE_PLAY_STARTED pasted JD")
+    assert patches
+    assert "Play" in (patches[0].get("status_detail") or "") or "Pasted" in (
+        patches[0].get("status_detail") or ""
+    )
+
+
+def test_prewarm_accepts_url_kwarg():
+    """Windows hotfix: Start prewarm(url=) must not TypeError."""
+    srv = _load_server()
+    calls = []
+
+    def _fake_ensure(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "via": "already_running"}
+
+    with mock.patch.object(srv, "_ensure_openclaw_managed_browser", _fake_ensure):
+        srv._prewarm_openclaw_browser_async(url="https://partyrock.example.test/")
+        deadline = time.monotonic() + 2.0
+        while not calls and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert calls
+    assert calls[0].get("url") == "https://partyrock.example.test/"
+    assert calls[0].get("wait_for_cdp") is False
+    assert calls[0].get("sweep_idle") is False
 
 
 def test_bare_fill_run_stale_under_lock_would_deadlock():
@@ -2055,6 +2118,11 @@ if __name__ == "__main__":
     test_post_tectonic_stale_check_passes_fill_gen_in_source()
     test_post_tectonic_handoff_completes_under_real_locks()
     test_post_tectonic_pipeline_advances_past_tailoring()
+    test_browser_cold_start_sweeps_restored_idle_partyrock_tabs()
+    test_browser_already_running_sweeps_idle_partyrock_tabs()
+    test_generate_ensure_skips_idle_tab_sweep()
+    test_classify_paste_play_started_updates_status()
+    test_prewarm_accepts_url_kwarg()
     test_bare_fill_run_stale_under_lock_would_deadlock()
     test_bind_fill_run_ctx_uses_explicit_gen()
     test_app_js_optimistic_fill_start()

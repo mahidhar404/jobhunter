@@ -5,6 +5,8 @@
 # Starts the same singleton bat as JobHunterNativeStart if :8787 is down.
 # Does not start WSL. Does not enable JobHunterWSLWatchdog.
 # Does not unlock the Windows session / store a login password.
+# Poll child is process-lifetime singleton (jobhunter.poll_singleton): Recover
+# / supervisor must not spawn a second continuous_poll beside a live one.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows_jobhunter_recover.ps1
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows_jobhunter_recover.ps1 -InstallTask

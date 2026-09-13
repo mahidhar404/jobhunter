@@ -762,7 +762,7 @@ def cached_jobs_list_response(
     ``fill_hold_active()`` runs only on a stamp cache miss (list path uses a
     memo-only verdict — never CIM/process snapshot). ``since_rev``
     unchanged and revision/mtime hits reuse the memoized fill-hold bit
-    already stored on the cache.
+    already stored on the cache — list GETs must not fork CIM/PowerShell.
     """
     target = cache if cache is not None else _jobs_list_cache
     cache_lock = lock or _jobs_list_cache_lock

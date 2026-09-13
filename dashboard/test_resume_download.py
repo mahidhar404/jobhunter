@@ -79,12 +79,10 @@ def _get_resume(srv, job_id: str, *, query: str = "", root: Path):
     with mock.patch.dict(os.environ, _auth_off_env(), clear=False), \
             mock.patch.object(srv, "ROOT", root), \
             mock.patch.object(srv, "RESUMES_DIR", root / "resumes"), \
-            mock.patch.object(srv, "read_jobs", return_value={"jobs": [job]}), \
-            mock.patch.object(srv, "_lock", mock.MagicMock()), \
+            mock.patch.object(srv, "_http_load_job_stamp", return_value=job), \
+            mock.patch.object(srv, "resolve_job_resume_file", return_value=published), \
             mock.patch.object(
-                srv,
-                "_ensure_conventional_resume_pdf",
-                return_value=published,
+                srv, "read_jobs", side_effect=AssertionError("no full read_jobs")
             ):
         os.environ.pop("JOBHUNTER_DASHBOARD_PASSWORD", None)
         handler.do_GET()
@@ -134,8 +132,10 @@ def _get_resume_live_ensure(
     with mock.patch.dict(os.environ, _auth_off_env(), clear=False), \
             mock.patch.object(srv, "ROOT", root), \
             mock.patch.object(srv, "RESUMES_DIR", root / "resumes"), \
-            mock.patch.object(srv, "read_jobs", return_value={"jobs": [job]}), \
-            mock.patch.object(srv, "_lock", mock.MagicMock()), \
+            mock.patch.object(srv, "_http_load_job_stamp", return_value=job), \
+            mock.patch.object(
+                srv, "read_jobs", side_effect=AssertionError("no full read_jobs")
+            ), \
             mock.patch.object(srv, "locked_jobs_for_write", fake_locked), \
             mock.patch.object(
                 srv, "_publish_resume_by_company", return_value=publish_result
@@ -154,6 +154,7 @@ def test_resume_preview_is_inline():
     assert cd.startswith("inline;")
     assert "FixtureCo_resume_99999.pdf" in cd
     assert body.startswith(b"%PDF")
+    assert (captured.get("headers") or {}).get("Content-Length") == str(len(body))
 
 
 def test_resume_download_is_attachment():
@@ -284,8 +285,10 @@ def test_resume_unknown_job_is_html_empty_state_not_json():
         handler = FakeHandler()
         with mock.patch.dict(os.environ, _auth_off_env(), clear=False), \
                 mock.patch.object(srv, "ROOT", root), \
-                mock.patch.object(srv, "read_jobs", return_value={"jobs": []}), \
-                mock.patch.object(srv, "_lock", mock.MagicMock()):
+                mock.patch.object(srv, "_http_load_job_stamp", return_value=None), \
+                mock.patch.object(
+                    srv, "read_jobs", side_effect=AssertionError("no full read_jobs")
+                ):
             os.environ.pop("JOBHUNTER_DASHBOARD_PASSWORD", None)
             handler.do_GET()
         body = handler.wfile.getvalue()

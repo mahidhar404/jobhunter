@@ -18,7 +18,10 @@ from chrome_for_testing import (  # noqa: E402
     WSL_PARTYROCK_USER_DATA,
     _clear_stale_singleton,
     cft_quiet_quit_env,
+    ensure_partyrock_browser_direct,
     is_daily_google_chrome,
+    kick_partyrock_browser,
+    launch_partyrock_interactive_windows,
     partyrock_user_data_dir,
     path_for_chrome_argv,
     playwright_chromium_revision,
@@ -101,6 +104,9 @@ class ChromeMarkerTests(unittest.TestCase):
         )[0]
         self.assertIn("schtasks_it", ensure)
         self.assertIn("is_windows_partyrock_host", ensure)
+        self.assertIn("already_running", ensure)
+        self.assertIn("wait_for_cdp", ensure)
+        self.assertIn("schtasks_it_nowait", ensure)
         bat = ROOT / "scripts" / "open_partyrock_windows.bat"
         self.assertTrue(bat.is_file(), "open_partyrock_windows.bat required for /TR")
         bat_txt = bat.read_text(encoding="utf-8")
@@ -116,6 +122,8 @@ class ChromeMarkerTests(unittest.TestCase):
         self.assertIn("no extra tab", already)
         self.assertNotIn("opening PartyRock tab", already)
         self.assertNotIn('Invoke-Schtasks @("/Run"', already)
+        self.assertIn("NoWait", ps1)
+        self.assertNotIn("Start-Sleep -Seconds 8", ps1)
 
     def test_playwright_chromium_revision_from_path(self):
         self.assertEqual(
@@ -219,6 +227,37 @@ class SingletonLockSafetyTests(unittest.TestCase):
             ):
                 _clear_stale_singleton(profile)
             self.assertFalse(lock.exists())
+
+
+class PartyRockEnsureHotPathTests(unittest.TestCase):
+    def test_ensure_already_running_skips_windows_launch(self) -> None:
+        with mock.patch("chrome_for_testing.resolve_partyrock_browser", return_value=Path("/tmp/chrome")), \
+             mock.patch("chrome_for_testing.partyrock_user_data_dir", return_value=Path("/tmp/ud")), \
+             mock.patch("chrome_for_testing.cdp_port_open", return_value=True), \
+             mock.patch("chrome_for_testing.is_windows_partyrock_host", return_value=True), \
+             mock.patch("chrome_for_testing.launch_partyrock_interactive_windows") as launch:
+            out = ensure_partyrock_browser_direct(url="https://partyrock.example.test/")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["via"], "already_running")
+        launch.assert_not_called()
+
+    def test_kick_is_nowait(self) -> None:
+        with mock.patch(
+            "chrome_for_testing.ensure_partyrock_browser_direct",
+            return_value={"ok": True, "via": "schtasks_it_nowait"},
+        ) as ens:
+            out = kick_partyrock_browser(url="https://partyrock.example.test/")
+        self.assertTrue(out["ok"])
+        self.assertFalse(ens.call_args.kwargs["wait_for_cdp"])
+        self.assertEqual(ens.call_args.kwargs["wait_s"], 0.0)
+
+    def test_launch_returns_already_running_without_powershell(self) -> None:
+        with mock.patch("chrome_for_testing.cdp_port_open", return_value=True), \
+             mock.patch("chrome_for_testing.subprocess") as sp:
+            out = launch_partyrock_interactive_windows(url="https://partyrock.aws/")
+        self.assertEqual(out["via"], "already_running")
+        sp.run.assert_not_called()
+        sp.Popen.assert_not_called()
 
 
 class ResolveCftTests(unittest.TestCase):

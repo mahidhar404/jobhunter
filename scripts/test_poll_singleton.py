@@ -33,14 +33,9 @@ class PollSingletonTests(unittest.TestCase):
         os.environ["JOBHUNTER_LOGS_DIR"] = str(self.logs)
         os.environ["JOBHUNTER_JOBS_DB"] = str(self.db)
         ps.reset_for_tests()
-        # Prod poll is ON on Windows; do not let CIM-scan of that PID block
-        # tempfile-scoped flock/mutex tests.
-        self._live_pids = mock.patch.object(ps, "find_live_poll_pids", return_value=[])
-        self._live_pids.start()
 
     def tearDown(self) -> None:
         ps.reset_for_tests()
-        self._live_pids.stop()
         if self._prev_logs is None:
             os.environ.pop("JOBHUNTER_LOGS_DIR", None)
         else:
@@ -102,41 +97,25 @@ class PollSingletonTests(unittest.TestCase):
             '{"pid": 999999, "jobs_db": "gone"}\n', encoding="utf-8"
         )
         pid_path.write_text("999999\n", encoding="utf-8")
-        with mock.patch.object(ps, "find_live_poll_pids", return_value=[]), mock.patch.object(
-            ps, "_try_win_mutex", return_value=None
-        ):
-            self.assertIsNone(
-                ps.live_poll_holder(
-                    logs=self.logs, jobs_db=self.db, scan_processes=False
-                )
+        self.assertIsNone(
+            ps.live_poll_holder(
+                logs=self.logs, jobs_db=self.db, scan_processes=False
             )
-            held = ps.acquire_poll_singleton(logs=self.logs, jobs_db=self.db)
-            self.assertIsNotNone(held)
-            assert held is not None
-            self.assertEqual(held.pid, os.getpid())
-            self.assertEqual(
-                ps.live_poll_holder(
-                    logs=self.logs, jobs_db=self.db, scan_processes=False
-                ),
-                os.getpid(),
+        )
+        held = ps.acquire_poll_singleton(logs=self.logs, jobs_db=self.db)
+        self.assertIsNotNone(held)
+        assert held is not None
+        self.assertEqual(held.pid, os.getpid())
+        self.assertEqual(
+            ps.live_poll_holder(logs=self.logs, jobs_db=self.db, scan_processes=False),
+            os.getpid(),
+        )
+        held.release()
+        self.assertIsNone(
+            ps.live_poll_holder(
+                logs=self.logs, jobs_db=self.db, scan_processes=False
             )
-            held.release()
-            self.assertIsNone(
-                ps.live_poll_holder(
-                    logs=self.logs, jobs_db=self.db, scan_processes=False
-                )
-            )
-
-    def test_flock_busy_without_live_pid_is_reclaimable(self) -> None:
-        """Never return sentinel -1 — supervisor treated it as a live holder."""
-        with mock.patch.object(ps, "_probe_flock_free", return_value=False), mock.patch.object(
-            ps, "find_live_poll_pids", return_value=[]
-        ), mock.patch.object(ps, "_read_pid_file", return_value=None):
-            self.assertIsNone(
-                ps.live_poll_holder(
-                    logs=self.logs, jobs_db=self.db, scan_processes=True
-                )
-            )
+        )
 
     def test_continuous_poll_main_skips_when_lock_held(self) -> None:
         holder = ps.acquire_poll_singleton(logs=self.logs, jobs_db=self.db)

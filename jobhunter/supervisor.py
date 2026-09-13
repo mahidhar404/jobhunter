@@ -108,6 +108,9 @@ class Supervisor:
         if role == "web":
             env["JOBHUNTER_SEPARATE_WORKER"] = "1"
         if role == "poll":
+            # Child needs the env gate to run. Does not override OmniDex Off:
+            # spawn is skipped entirely when read_poll_enabled() is false.
+            env.setdefault("JOBHUNTER_CONTINUOUS_POLL", "1")
             apply_poll_child_env(env)
         env["PYTHONPATH"] = os.pathsep.join(
             [

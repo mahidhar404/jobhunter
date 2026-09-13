@@ -279,8 +279,10 @@ def live_poll_holder(
             scanned = find_live_poll_pids()
             if scanned:
                 return scanned[0]
-        # Flock probe said busy but no live holder — treat as reclaimable
-        # stale lock (never return sentinel -1; that blocked supervisor spawn).
+        if file_pid and file_pid not in mine:
+            return file_pid
+        # Flock probe said busy but no live holder — reclaimable
+        # stale lock (never return sentinel -1; that blocked spawn).
         return None
     if scan_processes:
         scanned = find_live_poll_pids()
