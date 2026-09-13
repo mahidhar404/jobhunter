@@ -44,14 +44,37 @@ function Write-StartLog([string]$Message) {
     }
 }
 
-function Test-BuildOurs {
+function Test-PortListening {
     try {
-        $resp = & curl.exe -sf --max-time 3 "http://127.0.0.1:${Port}/api/build" 2>$null
-        if (-not $resp) { return $false }
-        return ($resp -match 'build_id' -and $resp -match '"port":\s*8787')
+        $client = New-Object System.Net.Sockets.TcpClient
+        $iar = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
+        $ok = $iar.AsyncWaitHandle.WaitOne(400)
+        if ($ok) {
+            $client.EndConnect($iar) | Out-Null
+            $client.Close()
+            return $true
+        }
+        $client.Close()
+        return $false
     } catch {
         return $false
     }
+}
+
+function Test-BuildOurs {
+    try {
+        $resp = & curl.exe -sf --max-time 3 "http://127.0.0.1:${Port}/api/build" 2>$null
+        if ($resp -and ($resp -match 'build_id') -and ($resp -match '"port":\s*8787')) {
+            return $true
+        }
+    } catch { }
+    if (Test-Path -LiteralPath $Py) {
+        try {
+            & $Py -c "from jobhunter.health import dashboard_build_is_ours; raise SystemExit(0 if dashboard_build_is_ours() else 1)"
+            if ($LASTEXITCODE -eq 0) { return $true }
+        } catch { }
+    }
+    return $false
 }
 
 function Test-SupervisorLockHeld {
@@ -136,6 +159,12 @@ function Invoke-JobHunterStart {
     if (Test-BuildOurs) {
         Write-StartLog 'skip: :8787 already ours'
         exit 0
+    }
+    # Port listening without /api/build = wedged/foreign. Recycle instead of
+    # skipping (skip left Recover/NativeStart unable to heal a stuck :8787).
+    if (Test-PortListening) {
+        Write-StartLog 'warn: :8787 listening but /api/build not ours — stop-then-start'
+        Invoke-JobHunterStopThenStartPrep
     }
     if (Test-StartAlreadyRunning) {
         $waited = $false

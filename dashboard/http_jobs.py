@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, unquote
 
-from jobs_list import JobsListQuery
+from jobs_list import JobsListQuery, QUEUE_PAGE_SIZE
 
 # Shown in the PDF iframe / new-tab viewer instead of raw JSON 404.
 RESUME_EMPTY_HTML = """<!doctype html>
@@ -26,6 +26,18 @@ RESUME_EMPTY_HTML = """<!doctype html>
 <p>No resume PDF is on disk for this job.</p>
 <p>Upload a PDF or generate a resume, then open preview again.</p>
 """
+
+
+def _http_jobs_list_limit(page: JobsListQuery) -> int:
+    """Never hydrate an unbounded stamp dump on HTTP GET/HEAD.
+
+    Tailscale/browser HEAD probes omit ``limit``; the full-store compat path
+    holds ``_jobs_list_build_lock`` for tens of seconds and starves Deleted
+    page-0 (UI poll aborts at 10–45s → empty sidebar).
+    """
+    if page.limit is not None:
+        return int(page.limit)
+    return int(QUEUE_PAGE_SIZE)
 
 
 def handle_head_jobs(
@@ -45,7 +57,7 @@ def handle_head_jobs(
         return
     page = parse_query(parse_qs(parsed.query))
     body, etag = cached_response(
-        limit=page.limit,
+        limit=_http_jobs_list_limit(page),
         offset=page.offset,
         since_rev=page.since_rev,
         queue=page.queue,
@@ -70,7 +82,7 @@ def handle_get_jobs(
         return
     page = parse_query(parse_qs(parsed.query))
     body, etag = cached_response(
-        limit=page.limit,
+        limit=_http_jobs_list_limit(page),
         offset=page.offset,
         since_rev=page.since_rev,
         queue=page.queue,
@@ -229,46 +241,83 @@ def _send_resume_empty(handler: Any) -> None:
     handler._send_json({"error": "not found"}, 404)
 
 
+def _stream_resume_pdf(
+    handler: Any,
+    disk: Any,
+    *,
+    display: str,
+    attachment: bool,
+) -> None:
+    """Stream a PDF with Content-Length when the path is a real file."""
+    stat = getattr(disk, "stat", None)
+    opener = getattr(disk, "open", None)
+    if callable(stat) and callable(opener) and callable(getattr(handler, "send_response", None)):
+        try:
+            size = int(stat().st_size)
+        except (OSError, TypeError, AttributeError, ValueError):
+            size = -1
+        if size >= 0:
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/pdf")
+            handler.send_header("Content-Length", str(size))
+            disp = "attachment" if attachment else "inline"
+            name = display or getattr(disk, "name", "resume.pdf")
+            handler.send_header("Content-Disposition", f'{disp}; filename="{name}"')
+            handler.send_header("Cache-Control", "no-store")
+            handler.end_headers()
+            wfile = getattr(handler, "wfile", None)
+            if wfile is not None:
+                with opener("rb") as fh:
+                    while True:
+                        chunk = fh.read(65536)
+                        if not chunk:
+                            break
+                        wfile.write(chunk)
+            return
+    handler._send_file(
+        disk,
+        "application/pdf",
+        inline_filename=display or getattr(disk, "name", "resume.pdf"),
+        attachment=attachment,
+    )
+
+
 def try_handle_write_get(
     handler: Any,
     parts: list[str],
     parsed: Any,
     *,
-    lock: Any,
-    read_jobs: Callable[[], dict],
-    ensure_resume_pdf: Callable[[str], Any],
+    lock: Any = None,
+    read_jobs: Callable[[], dict] | None = None,
+    ensure_resume_pdf: Callable[[str], Any] | None = None,
     resume_filename: Callable[[dict], str] | None = None,
-    resolve_resume_file: Callable[[dict], Any] | None = None,
+    load_job: Callable[[str], dict | None] | None = None,
+    resolve_resume: Callable[[dict], Any] | None = None,
 ) -> bool:
-    """GET /resume/<id> — authenticated PDF, never the stamp list."""
+    """GET /resume/<id> — authenticated PDF, never the stamp list.
+
+    Prefer ``load_job`` (``get_job`` / stamp) + disk resolve. Never take an
+    exclusive lock and never ``read_jobs()`` the full store on this path.
+    """
     if not (len(parts) == 2 and parts[0] == "resume"):
         return False
     if handler._reject_if_unauthenticated():
         return True
     job_id = unquote(parts[1])
-    with lock:
-        data = read_jobs()
-    job = handler._job(data, job_id)
+    job = None
+    if load_job is not None:
+        job = load_job(job_id)
+    elif lock is not None and read_jobs is not None:
+        with lock:
+            data = read_jobs()
+        job = handler._job(data, job_id)
     if not job:
         _send_resume_empty(handler)
         return True
-    # Prefer an already-on-disk PDF (no exclusive jobs write). Calling
-    # ensure_resume_pdf first used to load+lock the full store on every
-    # iframe GET and hang OmniDex on a black preview pane.
     disk = None
-    if resolve_resume_file is not None:
-        try:
-            cand = resolve_resume_file(job)
-        except Exception:
-            cand = None
-        if cand is not None:
-            is_file = getattr(cand, "is_file", None)
-            try:
-                if callable(is_file) and is_file() and str(getattr(cand, "suffix", "")).lower() == ".pdf":
-                    disk = cand
-            except OSError:
-                disk = None
-    if disk is None:
+    if resolve_resume is not None:
+        disk = resolve_resume(job)
+    elif ensure_resume_pdf is not None:
         disk = ensure_resume_pdf(job["id"])
     if disk is None:
         _send_resume_empty(handler)
@@ -290,16 +339,10 @@ def try_handle_write_get(
             display = (resume_filename(job) or "").strip()
         except Exception:
             display = ""
-    disk_name = str(getattr(disk, "name", "") or "").strip()
-    # Disk-first may serve resumes/<id>/resume.pdf; the iframe/tab name must
-    # still be the conventional Company_resume_<file_id>.pdf when known.
-    if not display or display.lower() == "resume.pdf":
-        if disk_name and disk_name.lower() != "resume.pdf":
-            display = disk_name
-    handler._send_file(
+    _stream_resume_pdf(
+        handler,
         disk,
-        "application/pdf",
-        inline_filename=display or disk_name or "resume.pdf",
+        display=display or getattr(disk, "name", "resume.pdf"),
         attachment=want_download,
     )
     return True
@@ -502,6 +545,10 @@ def _handle_cancel(self, job_id):
         parked_gen = _bump_job_fill_gen_locked(job)
         _park_job_after_cancel(job, origin_status=origin_status)
         resume_kept = bool(job.get("resume_path"))
+    try:
+        _reset_fill_hold_caches()
+    except Exception:
+        pass
     _graceful_stop_fill_session(session_key, job_id=job_id)
     if session_key:
         abort_gateway_session(session_key)
@@ -1285,21 +1332,6 @@ def _handle_resume_upload(self, job_id: str, content_length: int) -> None:
         published = None
         if dest.suffix.lower() == ".pdf":
             published = _publish_resume_by_company(job, dest, data)
-    try:
-        _enqueue_mac_desktop_resume_sync(job_id)
-    except NameError:
-        try:
-            import sys as _sys
-            from pathlib import Path as _Path
-
-            _scripts = str(_Path(__file__).resolve().parent.parent / "scripts")
-            if _scripts not in _sys.path:
-                _sys.path.insert(0, _scripts)
-            from sync_resumes_to_mac_desktop import enqueue_background
-
-            enqueue_background(job_id)
-        except Exception:
-            pass
     detail = f"Uploaded resume → {rel}"
     if published is not None:
         detail += f"; by_company → {published.name}"
@@ -1377,21 +1409,6 @@ def _handle_resume_latex_save(self, job_id: str, payload: dict) -> None:
         job["updated_at"] = now_iso()
         published = _publish_resume_by_company(job, resume_pdf, data)
         response_job = slim_job_for_list(job)
-    try:
-        _enqueue_mac_desktop_resume_sync(job_id)
-    except NameError:
-        try:
-            import sys as _sys
-            from pathlib import Path as _Path
-
-            _scripts = str(_Path(__file__).resolve().parent.parent / "scripts")
-            if _scripts not in _sys.path:
-                _sys.path.insert(0, _scripts)
-            from sync_resumes_to_mac_desktop import enqueue_background
-
-            enqueue_background(job_id)
-        except Exception:
-            pass
     append_fill_activity(
         job_id,
         event="resume",
@@ -1617,23 +1634,28 @@ def _handle_jobs_export_xlsx(self, payload):
     self.wfile.write(xlsx_bytes)
 
 def _handle_empty_deleted(self):
-    """Hard-purge status=deleted jobs; keep URL tombstones for dedup.
+    """Hard-purge visible Deleted rows; keep excessive_yoe until category Empty.
 
-    Soft-delete already wrote tombstones when each job was deleted.
-    Re-calling block_deleted_job once per row rewrote blocked_urls.json
-    thousands of times (~100s+), held _lock the whole time, and made the
-    Empty Deleted request look like a no-op (UI never refreshed).
-    Batch-ensure tombstones once outside the lock, then purge rows.
+    Silent prune leftovers (management/stale/non-US) are also purged here;
+    URL/identity tombstones stay in blocked_urls.
     """
+    keep = KEEP_ON_BULK_EMPTY_DELETED_REASONS
     with _lock:
         data = read_jobs()
-        deleted = [j for j in (data.get("jobs") or []) if j.get("status") == "deleted"]
+        deleted = [
+            j for j in (data.get("jobs") or []) if j.get("status") == "deleted"
+        ]
+        to_purge = [
+            j
+            for j in deleted
+            if _job_deleted_reason_group_key(j) not in keep
+        ]
     blocked_n = 0
     try:
-        keys = block_deleted_jobs_batch(deleted, keep_tombstone=True)
+        keys = block_deleted_jobs_batch(to_purge, keep_tombstone=True)
         blocked_n = len(keys or [])
     except TypeError:
-        for j in deleted:
+        for j in to_purge:
             try:
                 blocked_n += len(block_deleted_job(j, keep_tombstone=True) or [])
             except TypeError:
@@ -1642,27 +1664,31 @@ def _handle_empty_deleted(self):
                 print(f"warn: empty-deleted block failed for {j.get('id')}: {e}")
     except Exception as e:
         print(f"warn: empty-deleted batch block failed: {e}")
+    purge_ids = {j.get("id") for j in to_purge if j.get("id")}
     with _lock:
         with locked_jobs_for_write(allow_purge=True) as data:
-            before = len(data.get("jobs") or [])
-            data["jobs"] = [
-                j
-                for j in (data.get("jobs") or [])
-                if j.get("status") != "deleted" or is_kept_on_empty_deleted(j)
-            ]
-            purged = before - len(data["jobs"])
-            remaining = sum(
-                1
-                for j in (data.get("jobs") or [])
-                if str(j.get("status") or "").strip().lower() == "deleted"
+            remaining_jobs = []
+            purged = 0
+            for j in data.get("jobs") or []:
+                if j.get("status") == "deleted" and (
+                    (j.get("id") in purge_ids)
+                    if purge_ids
+                    else _job_deleted_reason_group_key(j) not in keep
+                ):
+                    purged += 1
+                    continue
+                remaining_jobs.append(j)
+            data["jobs"] = remaining_jobs
+            remaining_deleted = sum(
+                1 for j in remaining_jobs if j.get("status") == "deleted"
             )
     self._send_json(
         {
             "ok": True,
             "purged": purged,
             "blocked_keys": blocked_n,
-            "remaining_deleted": remaining,
-            "emptied": remaining == 0,
+            "remaining_deleted": remaining_deleted,
+            "emptied": remaining_deleted == 0,
         }
     )
 
@@ -1703,7 +1729,6 @@ def _handle_empty_deleted_reason(self, payload=None):
                 for j in (data.get("jobs") or [])
                 if not (
                     j.get("status") == "deleted"
-                    and not is_permanent_prune_tombstone(j)
                     and (
                         (j.get("id") in purge_ids)
                         if purge_ids
@@ -1712,19 +1737,12 @@ def _handle_empty_deleted_reason(self, payload=None):
                 )
             ]
             purged = before - len(data["jobs"])
-            remaining = sum(
-                1
-                for j in (data.get("jobs") or [])
-                if _job_matches_empty_deleted_reason(j, reason)
-            )
     self._send_json(
         {
             "ok": True,
             "purged": purged,
             "reason": reason,
             "blocked_keys": blocked_n,
-            "remaining_deleted": remaining,
-            "emptied": remaining == 0,
         }
     )
 
@@ -1816,6 +1834,10 @@ def _handle_start(self, job_id, payload=None):
         if not _claim_fill_job(job_id):
             self._send_json({"error": "this job is already running"}, 409)
             return
+        try:
+            _reset_fill_hold_caches()
+        except Exception:
+            pass
         # Capture before claiming navigating/tailoring so Test Mode fill
         # can restore stuck / blocked_captcha instead of always discovered.
         prior_restore = _dummy_restore_status(job.get("status") or "discovered")

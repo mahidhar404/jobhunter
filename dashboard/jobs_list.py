@@ -7,7 +7,6 @@ backfill stamp jobs.json; detail and /api/jobs/search may read jd_full.
 from __future__ import annotations
 
 import json
-import re
 import sys
 import threading
 from collections import OrderedDict
@@ -20,31 +19,14 @@ _DASH = Path(__file__).resolve().parent
 for _p in (_DASH, _SCRIPTS):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
+from discovery_complete import (  # noqa: E402
+    deleted_reason_counts_from_jobs,
+    is_silent_deleted_job,
+    rollup_deleted_reason_counts,
+)
 from jd_quality import looks_truncated_jd, preview_points_to_jd_full  # noqa: E402
 from job_list_dates import attach_list_date_displays  # noqa: E402
-from stats_aggregate import (  # noqa: E402
-    LEGACY_SKIPPED_STATUSES,
-    PROGRESS_STATUSES,
-    READY_STATUSES,
-    STUCK_STATUSES,
-    _is_needs_url_stub,
-    queue_bucket,
-)
-from discovery_complete import HIDDEN_FROM_DELETED_UI_REASONS  # noqa: E402
-
-# Aliases that roll into HIDDEN_FROM_DELETED_UI_REASONS (match server /
-# app.js normalizeDeletedReasonCode for these three codes only).
-_HIDDEN_DELETED_REASON_ALIASES = {
-    "seniority": "management_track",
-    "non_us": "non_us_location",
-}
-# Primary strings excluded from Deleted SQL pages (aliases + canonical).
-_HIDDEN_DELETED_REASON_SQL = tuple(
-    sorted(
-        set(HIDDEN_FROM_DELETED_UI_REASONS)
-        | set(_HIDDEN_DELETED_REASON_ALIASES.keys())
-    )
-)
+from stats_aggregate import _is_needs_url_stub, queue_bucket  # noqa: E402
 
 # Fields that bloat GET /api/jobs without helping the sidebar/list UI.
 # Full JD lives on /api/jobs/<id>/description; activity on /activity.
@@ -64,35 +46,12 @@ _MAX_LIST_ALT_URLS = 8
 DEFAULT_PAGE_SIZE = 400
 QUEUE_PAGE_SIZE = 80
 MAX_PAGE_SIZE = 2000
-# 6 queues × page-0 + US region key + a few scroll offsets.
-MAX_CACHED_PAGES = 24
+MAX_CACHED_PAGES = 6
 MAX_CACHED_BODY_BYTES = 400_000
 VALID_QUEUES = frozenset(
     {"open", "applied", "ready", "stuck", "progress", "deleted", "all"}
 )
 COUNT_KEYS = ("open", "ready", "stuck", "progress", "applied", "deleted")
-# Unknown statuses map to Open — SQL uses NOT IN this set.
-NON_OPEN_STATUSES = tuple(
-    sorted(
-        {"deleted", "applied"}
-        | set(LEGACY_SKIPPED_STATUSES)
-        | set(STUCK_STATUSES)
-        | set(READY_STATUSES)
-        | set(PROGRESS_STATUSES)
-    )
-)
-DELETED_STATUSES = tuple(sorted({"deleted"} | set(LEGACY_SKIPPED_STATUSES)))
-STUCK_QUEUE_STATUSES = tuple(sorted(STUCK_STATUSES))
-READY_QUEUE_STATUSES = tuple(sorted(READY_STATUSES))
-PROGRESS_QUEUE_STATUSES = tuple(sorted(PROGRESS_STATUSES))
-APPLIED_QUEUE_STATUSES = ("applied",)
-_QUEUE_IN_STATUSES = {
-    "deleted": DELETED_STATUSES,
-    "stuck": STUCK_QUEUE_STATUSES,
-    "ready": READY_QUEUE_STATUSES,
-    "progress": PROGRESS_QUEUE_STATUSES,
-    "applied": APPLIED_QUEUE_STATUSES,
-}
 
 
 class JobsListQuery(NamedTuple):
@@ -180,239 +139,6 @@ def filters_cache_key(filters: dict[str, str] | None) -> str:
     return "&".join(parts)
 
 
-def default_region_for_queue(queue: str | None) -> str:
-    """Open default Region=US is not an extra list filter."""
-    return "us" if (queue or "open") == "open" else ""
-
-
-def filters_need_full_queue_scan(
-    queue: str | None,
-    filters: dict[str, str] | None,
-) -> bool:
-    """True when list filters need every stamp in the tab (not SQL LIMIT).
-
-    Default Open ``region=us`` does not force a full Open payload walk.
-    """
-    extra = {k: v for k, v in (filters or {}).items() if v}
-    if not extra:
-        return False
-    def_region = default_region_for_queue(queue)
-    if extra.get("region") == def_region:
-        extra.pop("region", None)
-    return bool(extra)
-
-
-def counts_from_status_histogram(
-    hist: dict[str, int],
-    *,
-    open_stub_n: int = 0,
-) -> dict[str, int]:
-    counts = {key: 0 for key in COUNT_KEYS}
-    for status, n in (hist or {}).items():
-        bucket = queue_bucket(status)
-        if bucket not in counts:
-            continue
-        counts[bucket] += int(n or 0)
-    counts["open"] = max(0, counts["open"] - max(0, int(open_stub_n or 0)))
-    return counts
-
-
-def _normalize_list_deleted_reason(code: str) -> str:
-    key = str(code or "").strip().lower()
-    if not key:
-        return ""
-    if key in ("closed_posting", "dead_apply_url", "dead_link"):
-        return "closed_posting"
-    if key.startswith("dead/") or key.startswith("closed/"):
-        return "closed_posting"
-    return _HIDDEN_DELETED_REASON_ALIASES.get(key, key)
-
-
-def deleted_reason_group_key_from_raw(
-    deleted_reason: str = "",
-    *,
-    closed_posting: bool = False,
-) -> str:
-    """Sidebar group key from a raw ``deleted_reason`` string (+ closed flag)."""
-    raw = str(deleted_reason or "").strip()
-    if raw:
-        # First code only when comma/pipe joined (mirrors app.js).
-        first = re.split(r"[,|;]+", raw)[0].strip() if raw else ""
-        key = _normalize_list_deleted_reason(first)
-        if key:
-            return key
-    if closed_posting:
-        return "closed_posting"
-    return ""
-
-
-def job_hidden_from_deleted_ui(job: dict | None) -> bool:
-    """True when a deleted row must stay for rematch but not appear in Deleted UI."""
-    if not isinstance(job, dict):
-        return False
-    status = str(job.get("status") or "").strip().lower()
-    if status != "deleted" and not status.startswith("skipped_"):
-        return False
-    key = deleted_reason_group_key_from_raw(
-        str(job.get("deleted_reason") or ""),
-        closed_posting=bool(job.get("closed_posting")),
-    )
-    if not key:
-        # deleted_reasons list: use first code
-        raw = job.get("deleted_reasons")
-        if isinstance(raw, (list, tuple)) and raw:
-            key = _normalize_list_deleted_reason(str(raw[0]))
-    return key in HIDDEN_FROM_DELETED_UI_REASONS
-
-
-def rollup_deleted_reason_counts(
-    raw_rows: list[tuple[str, bool, int]] | None,
-) -> dict[str, int]:
-    """Roll SQL ``(deleted_reason, closed_posting, n)`` into visible UI groups.
-
-    Hidden always-on reasons (management_track / non_us_location /
-    stale_listing) are omitted entirely.
-    """
-    out: dict[str, int] = {}
-    for dr, cp, n in raw_rows or ():
-        n_i = int(n or 0)
-        if n_i <= 0:
-            continue
-        key = deleted_reason_group_key_from_raw(str(dr or ""), closed_posting=bool(cp))
-        if key in HIDDEN_FROM_DELETED_UI_REASONS:
-            continue
-        out[key] = out.get(key, 0) + n_i
-    return out
-
-
-def deleted_reason_counts_from_jobs(jobs: list) -> dict[str, int]:
-    """In-memory rollup for JSON-store / tests (same visibility rules as SQL)."""
-    rows: list[tuple[str, bool, int]] = []
-    for job in jobs or []:
-        if not isinstance(job, dict):
-            continue
-        status = str(job.get("status") or "").strip().lower()
-        if status != "deleted" and not status.startswith("skipped_"):
-            continue
-        rows.append(
-            (
-                str(job.get("deleted_reason") or ""),
-                bool(job.get("closed_posting")),
-                1,
-            )
-        )
-    return rollup_deleted_reason_counts(rows)
-
-
-def apply_deleted_ui_visibility_to_counts(
-    counts: dict[str, int],
-    *,
-    deleted_reason_counts: dict[str, int] | None = None,
-    hidden_deleted_n: int | None = None,
-) -> dict[str, int]:
-    """Shrink ``counts['deleted']`` so the trash badge excludes hidden reasons."""
-    out = dict(counts or {})
-    deleted_n = int(out.get("deleted") or 0)
-    if hidden_deleted_n is not None:
-        out["deleted"] = max(0, deleted_n - max(0, int(hidden_deleted_n)))
-        return out
-    if deleted_reason_counts is not None:
-        out["deleted"] = max(
-            0, sum(int(v or 0) for v in deleted_reason_counts.values())
-        )
-    return out
-
-
-def sqlite_jobs_list_data(
-    *,
-    queue: str | None,
-    limit: int | None,
-    offset: int,
-    filters: dict[str, str] | None,
-    list_stamps: Callable[..., list],
-    count_by_status: Callable[..., dict[str, int]],
-    count_open_stubs: Callable[..., int],
-    get_revision: Callable[[], int],
-    count_deleted_reason_raw: Callable[..., list] | None = None,
-) -> dict:
-    """SQLite-backed stamp page. Open does not load deleted payloads.
-
-    Default tab (no extra filters): SQL LIMIT ~80 via idx_jobs_status.
-    Extra filters: all stamps for that queue only, then Python match.
-    Deleted queue excludes permanent always-on noise reasons from pages +
-    badge counts; ``deleted_reason_counts`` carries full DB group totals.
-    """
-    revision = int(get_revision() or 0)
-    hist = count_by_status()
-    stub_n = 0
-    try:
-        stub_n = int(count_open_stubs(exclude_statuses=NON_OPEN_STATUSES) or 0)
-    except TypeError:
-        stub_n = int(count_open_stubs() or 0)
-    counts = counts_from_status_histogram(hist, open_stub_n=stub_n)
-
-    reason_counts: dict[str, int] | None = None
-    if count_deleted_reason_raw is not None:
-        reason_counts = rollup_deleted_reason_counts(count_deleted_reason_raw())
-        counts = apply_deleted_ui_visibility_to_counts(
-            counts, deleted_reason_counts=reason_counts
-        )
-
-    off = max(0, int(offset or 0))
-    page_limit = None if limit is None else max(1, int(limit))
-    active_filters = {k: v for k, v in (filters or {}).items() if v} or None
-    need_scan = filters_need_full_queue_scan(queue, active_filters)
-
-    stamp_kw: dict[str, Any] = {"fast": True, "readonly": True}
-    if queue and queue != "all":
-        if queue == "open":
-            stamp_kw["exclude_statuses"] = NON_OPEN_STATUSES
-            stamp_kw["exclude_open_stubs"] = True
-        else:
-            stamp_kw["statuses"] = _QUEUE_IN_STATUSES.get(queue) or (queue,)
-            if queue == "deleted":
-                stamp_kw["exclude_deleted_reasons"] = _HIDDEN_DELETED_REASON_SQL
-
-    out: dict[str, Any]
-    if not queue or queue == "all":
-        jobs = list_stamps(**stamp_kw)
-        if queue == "all":
-            jobs = [j for j in jobs if not job_hidden_from_deleted_ui(j)]
-        out = {"revision": revision, "jobs": jobs, "counts": counts}
-    elif need_scan or page_limit is None:
-        jobs = list_stamps(**stamp_kw)
-        if queue == "deleted":
-            jobs = [j for j in jobs if not job_hidden_from_deleted_ui(j)]
-        out = {"revision": revision, "jobs": jobs, "counts": counts}
-    else:
-        page = list_stamps(limit=page_limit, offset=off, **stamp_kw)
-        if queue == "deleted":
-            page = [j for j in page if not job_hidden_from_deleted_ui(j)]
-        total = int(counts.get(queue) or 0)
-        out = {
-            "revision": revision,
-            "jobs": page,
-            "counts": counts,
-            "total": total,
-            "list_scoped": True,
-            "has_more": off + len(page) < total,
-        }
-
-    if reason_counts is not None:
-        out["deleted_reason_counts"] = dict(reason_counts)
-    return out
-
-
-def _is_db_busy(exc: BaseException) -> bool:
-    name = type(exc).__name__
-    if name == "JobsDbBusy":
-        return True
-    if name == "OperationalError":
-        msg = str(exc).lower()
-        return "locked" in msg or "busy" in msg
-    return False
-
-
 def parse_jobs_list_query(qs: dict | None) -> JobsListQuery:
     """Parse GET /api/jobs paging + optional list filters.
 
@@ -490,7 +216,6 @@ def invalidate_jobs_list_cache(cache: dict | None = None, lock: threading.Lock |
                 "body_bytes": None,
                 "etag": None,
                 "fill_hold": None,
-                "counts": None,
             }
         )
         target["pages"] = OrderedDict()
@@ -674,8 +399,7 @@ def _jobs_for_page(jobs: list) -> list:
 def jobs_list_counts(jobs: list) -> dict[str, int]:
     """Full-store sidebar counts. Open excludes needs_url stubs (match /api/stats).
 
-    Deleted badge excludes permanent always-on noise reasons that stay in the
-    store for rematch but are hidden from the Deleted UI.
+    Deleted badge is visible categories only (silent prune reasons omitted).
     """
     counts = {key: 0 for key in COUNT_KEYS}
     for job in jobs:
@@ -686,7 +410,7 @@ def jobs_list_counts(jobs: list) -> dict[str, int]:
             continue
         if bucket == "open" and _is_needs_url_stub(job):
             continue
-        if bucket == "deleted" and job_hidden_from_deleted_ui(job):
+        if bucket == "deleted" and is_silent_deleted_job(job):
             continue
         counts[bucket] += 1
     return counts
@@ -697,11 +421,8 @@ def jobs_for_queue(jobs: list, queue: str | None) -> list:
 
     Open matches the Open badge / ``counts.open``: exclude needs_url stubs so
     paged ``total`` is the URL-bearing Open universe, not open+stubs.
-    Deleted omits hidden always-on permanent reasons (still in DB for rematch).
     """
     if not queue or queue == "all":
-        if queue == "all":
-            return [j for j in jobs if isinstance(j, dict) and not job_hidden_from_deleted_ui(j)]
         return list(jobs)
     out: list = []
     for job in jobs:
@@ -711,7 +432,7 @@ def jobs_for_queue(jobs: list, queue: str | None) -> list:
             continue
         if queue == "open" and _is_needs_url_stub(job):
             continue
-        if queue == "deleted" and job_hidden_from_deleted_ui(job):
+        if queue == "deleted" and is_silent_deleted_job(job):
             continue
         out.append(job)
     return out
@@ -784,64 +505,53 @@ def jobs_list_response(
 ) -> dict:
     jobs = data.get("jobs") or []
     slim_fn = slim or (lambda j: slim_job_for_list(j))
-    scoped = bool(data.get("list_scoped"))
     if remember_runtime is not None:
         for job in jobs:
             remember_runtime(job)
-    counts = data.get("counts") if isinstance(data.get("counts"), dict) else None
-    reason_counts = data.get("deleted_reason_counts")
-    if not isinstance(reason_counts, dict):
-        reason_counts = None
-    if not counts:
-        counts = jobs_list_counts(jobs)
-        reason_counts = deleted_reason_counts_from_jobs(
-            data.get("jobs_full") or jobs
-        ) if reason_counts is None else reason_counts
-    elif reason_counts is None and not scoped:
-        # Full dump path: derive category totals from the same job list.
-        reason_counts = deleted_reason_counts_from_jobs(jobs)
-        counts = apply_deleted_ui_visibility_to_counts(
-            counts, deleted_reason_counts=reason_counts
-        )
+    pre_counts = data.get("counts")
+    counts = (
+        {k: int(pre_counts.get(k) or 0) for k in COUNT_KEYS}
+        if isinstance(pre_counts, dict)
+        else jobs_list_counts(jobs)
+    )
     off = max(0, int(offset or 0))
     active_filters = {k: v for k, v in (filters or {}).items() if v}
-    if scoped:
-        window = jobs
-        total = int(data["total"]) if data.get("total") is not None else len(window)
-        has_more = data.get("has_more")
-        if has_more is None:
-            has_more = off + len(window) < total if limit is not None else False
-    elif queue:
-        scoped_jobs = jobs_for_queue(jobs, queue)
-        scoped_jobs = jobs_matching_list_filters(scoped_jobs, active_filters)
-        total = len(scoped_jobs)
-        if limit is None:
-            window = scoped_jobs
+    if data.get("page_already_sliced"):
+        window = list(jobs)
+        if data.get("page_total") is not None:
+            total = int(data.get("page_total") or 0)
         else:
-            window = scoped_jobs[off : off + max(1, int(limit))]
-        has_more = off + len(window) < total if limit is not None else False
+            total = len(window)
+    elif queue:
+        scoped = jobs_for_queue(jobs, queue)
+        scoped = jobs_matching_list_filters(scoped, active_filters)
+        total = len(scoped)
+        if limit is None:
+            window = scoped
+        else:
+            window = scoped[off : off + max(1, int(limit))]
     elif limit is None:
-        scoped_jobs = jobs_matching_list_filters(jobs, active_filters)
-        window = scoped_jobs
-        total = len(scoped_jobs)
-        has_more = False
+        scoped = jobs_matching_list_filters(jobs, active_filters)
+        window = scoped
+        total = len(scoped)
     else:
-        scoped_jobs = _jobs_for_page(jobs)
-        scoped_jobs = jobs_matching_list_filters(scoped_jobs, active_filters)
-        total = len(scoped_jobs)
-        window = scoped_jobs[off : off + max(1, int(limit))]
-        has_more = off + len(window) < total
+        scoped = _jobs_for_page(jobs)
+        scoped = jobs_matching_list_filters(scoped, active_filters)
+        total = len(scoped)
+        window = scoped[off : off + max(1, int(limit))]
     out_jobs = [slim_fn(job) for job in window]
+    reason_counts = data.get("deleted_reason_counts")
+    if not isinstance(reason_counts, dict):
+        reason_counts = deleted_reason_counts_from_jobs(jobs)
     payload = {
         "jobs": out_jobs,
         "fill_hold_active": bool(fill_hold),
         "revision": int(data.get("revision") or 0),
         "counts": counts,
+        "deleted_reason_counts": {
+            str(k): int(v) for k, v in reason_counts.items() if int(v or 0) > 0
+        },
     }
-    if reason_counts is not None:
-        payload["deleted_reason_counts"] = {
-            str(k): int(v or 0) for k, v in reason_counts.items()
-        }
     if queue:
         payload["queue"] = queue
     if active_filters:
@@ -850,7 +560,7 @@ def jobs_list_response(
         payload["total"] = total
         payload["limit"] = int(limit)
         payload["offset"] = off
-        payload["has_more"] = bool(has_more)
+        payload["has_more"] = off + len(out_jobs) < total
     return payload
 
 
@@ -957,12 +667,6 @@ def _store_list_cache(
     key = _page_entry_key(fill_hold, limit, offset, queue, filters)
     pages[key] = {"body_bytes": body, "etag": etag}
     pages.move_to_end(key)
-    try:
-        parsed = json.loads(body)
-        if isinstance(parsed, dict) and isinstance(parsed.get("counts"), dict):
-            target["counts"] = parsed["counts"]
-    except (TypeError, ValueError, json.JSONDecodeError):
-        pass
     while len(pages) > MAX_CACHED_PAGES:
         pages.popitem(last=False)
 
@@ -1026,36 +730,6 @@ def _unchanged_list_payload(
     return body, etag
 
 
-def _busy_cached_page(
-    target: dict[str, Any],
-    *,
-    fill_hold: bool,
-    limit: int | None,
-    offset: int,
-    queue: str | None,
-    filters: dict[str, str] | None,
-) -> tuple[bytes, str] | None:
-    """Serve last-good list page when SQLite is busy (ignore revision freshness)."""
-    if limit is not None:
-        pages = target.get("pages")
-        if isinstance(pages, dict):
-            entry = pages.get(_page_entry_key(fill_hold, limit, offset, queue, filters))
-            if isinstance(entry, dict):
-                body = entry.get("body_bytes")
-                etag = entry.get("etag")
-                if body is not None and etag is not None:
-                    return body, str(etag)
-            if pages:
-                last = next(reversed(list(pages.values())))
-                if isinstance(last, dict) and last.get("body_bytes") is not None:
-                    return last["body_bytes"], str(last.get("etag") or '""')
-    cached_body = target.get("body_bytes")
-    etag = target.get("etag")
-    if cached_body is not None and etag is not None:
-        return cached_body, str(etag)
-    return None
-
-
 def cached_jobs_list_response(
     *,
     jobs_file: Path,
@@ -1082,77 +756,54 @@ def cached_jobs_list_response(
     When ``get_revision`` is provided (SQLite), a cache hit avoids
     ``read_jobs()`` entirely — critical for 7k+ job pollers.
 
-    On SQLite busy (~150ms), serve the last cached page or unchanged/304
-    rather than waiting 60s.
-
     Paged responses (``limit`` set) are stored in a capped LRU. Unpaged
     bodies larger than ``MAX_CACHED_BODY_BYTES`` are returned but not kept.
+
+    ``fill_hold_active()`` runs only on a stamp cache miss (list path uses a
+    memo-only verdict — never CIM/process snapshot). ``since_rev``
+    unchanged and revision/mtime hits reuse the memoized fill-hold bit
+    already stored on the cache.
     """
     target = cache if cache is not None else _jobs_list_cache
     cache_lock = lock or _jobs_list_cache_lock
     use_revision_key = get_revision is not None
     last_data: dict | None = None
     last_mtime = -1
-    fill_hold = fill_hold_active()
     page_limit = None if limit is None else int(limit)
     page_offset = max(0, int(offset or 0))
     page_filters = {k: v for k, v in (filters or {}).items() if v} or None
 
-    def _revision_now() -> tuple[int | None, bool]:
-        if get_revision is None:
-            return None, False
-        try:
-            return int(get_revision() or 0), False
-        except (TypeError, ValueError):
-            return None, False
-        except Exception as exc:
-            if _is_db_busy(exc):
-                return None, True
-            raise
-
-    def _busy_fallback() -> tuple[bytes, str]:
-        with cache_lock:
-            hit = _busy_cached_page(
-                target,
-                fill_hold=fill_hold,
-                limit=page_limit,
-                offset=page_offset,
-                queue=queue,
-                filters=page_filters,
-            )
-            cached_rev = target.get("revision")
-        if hit is not None:
-            return hit
-        rev = int(cached_rev or since_rev or 0)
-        return _unchanged_list_payload(
-            revision=rev,
-            fill_hold=fill_hold,
-            limit=page_limit,
-            offset=page_offset,
-            queue=queue,
-            filters=page_filters,
-        )
+    def _cached_hold() -> bool | None:
+        hold = target.get("fill_hold")
+        return None if hold is None else bool(hold)
 
     if since_rev is not None:
-        current, busy = _revision_now()
-        if busy:
-            return _busy_fallback()
+        current = None
+        if get_revision is not None:
+            try:
+                current = int(get_revision() or 0)
+            except (TypeError, ValueError):
+                current = None
         if current is None:
             with cache_lock:
                 cached_rev = target.get("revision")
             if cached_rev is not None:
                 current = int(cached_rev)
         if current is not None and current == int(since_rev):
+            with cache_lock:
+                hold = _cached_hold()
             return _unchanged_list_payload(
                 revision=current,
-                fill_hold=fill_hold,
+                fill_hold=bool(hold) if hold is not None else False,
                 limit=page_limit,
                 offset=page_offset,
                 queue=queue,
                 filters=page_filters,
             )
 
-    def _hit(mtime: int, revision: int | None) -> tuple[bytes, str] | None:
+    def _hit(
+        mtime: int, revision: int | None, fill_hold: bool
+    ) -> tuple[bytes, str] | None:
         return _cache_hit(
             target,
             mtime=mtime,
@@ -1165,32 +816,51 @@ def cached_jobs_list_response(
             filters=page_filters,
         )
 
+    try:
+        mtime0 = jobs_file.stat().st_mtime_ns
+    except OSError:
+        mtime0 = -1
+    revision_hint0 = get_revision() if get_revision is not None else None
+    with cache_lock:
+        cached_hold = _cached_hold()
+        if cached_hold is not None and _revision_fresh(
+            target,
+            mtime=mtime0,
+            revision=revision_hint0,
+            use_revision_key=use_revision_key,
+        ):
+            hit = _hit(mtime0, revision_hint0, cached_hold)
+            if hit is not None:
+                return hit
+
+    # Miss only. Reuse the last fill-hold bit when the store revision moved
+    # (poll writes) so list GETs never CIM-herd. write_jobs clears fill_hold.
+    with cache_lock:
+        cached_hold = _cached_hold()
+    if cached_hold is not None:
+        fill_hold = bool(cached_hold)
+    else:
+        fill_hold = fill_hold_active()
+
     for _attempt in range(2):
         try:
             mtime = jobs_file.stat().st_mtime_ns
         except OSError:
             mtime = -1
 
-        revision_hint, busy = _revision_now()
-        if busy:
-            return _busy_fallback()
+        revision_hint = get_revision() if get_revision is not None else None
         with cache_lock:
-            hit = _hit(mtime, revision_hint)
+            hit = _hit(mtime, revision_hint, fill_hold)
             if hit is not None:
                 return hit
 
         with _jobs_list_build_lock:
             with cache_lock:
-                hit = _hit(mtime, revision_hint)
+                hit = _hit(mtime, revision_hint, fill_hold)
                 if hit is not None:
                     return hit
 
-            try:
-                data = read_jobs()
-            except Exception as exc:
-                if _is_db_busy(exc):
-                    return _busy_fallback()
-                raise
+            data = read_jobs()
             revision = int(data.get("revision") or 0)
             last_data = data
             last_mtime = mtime
@@ -1215,7 +885,7 @@ def cached_jobs_list_response(
                 page_filters,
             )
             with cache_lock:
-                hit = _hit(mtime, revision)
+                hit = _hit(mtime, revision, fill_hold)
                 if hit is not None:
                     return hit
                 _store_list_cache(
@@ -1234,12 +904,7 @@ def cached_jobs_list_response(
 
     # Unstable mtime after retry: return a correct body for this request
     # without poisoning the cache under a mismatched key.
-    try:
-        data = last_data if last_data is not None else read_jobs()
-    except Exception as exc:
-        if _is_db_busy(exc):
-            return _busy_fallback()
-        raise
+    data = last_data if last_data is not None else read_jobs()
     revision = int(data.get("revision") or 0)
     body = json.dumps(
         build_response(data, fill_hold), separators=(",", ":")

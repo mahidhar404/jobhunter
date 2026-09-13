@@ -13,9 +13,14 @@ official docs, since none exist:
   2026-08-05, see build_search_url).
 - Each job page embeds a small JSON blob passed to a JS init call,
   `Builtin.jobPostInit({"job": {...}})`, containing companyName, title,
-  howToApply (the REAL external apply URL - often the company's own ATS,
-  e.g. a Workday/Greenhouse link), and isEasyApply (whether Built In
-  hosts its own in-page application form instead of linking out).
+  applyUrl / howToApply, and isEasyApply. As of 2026-09 Built In stopped
+  embedding absolute external apply URLs in that blob: applyUrl is a
+  relative `?handler=ApplyRedirect` that login-walls to a hosted form.
+  When the embedded apply field is not a real http(s) company URL, this
+  scraper resolves the company's public ATS via GraphQL
+  `companyATSDetails` (Greenhouse / Lever / Ashby / Workday CXS /
+  Aspentech XML feeds) and exact-title-matches the posting. isEasyApply
+  is still skipped unconditionally — never use Built In's hosted apply.
 - The full job description isn't in that JSON - it's the first
   `bg-midnight` section header's next sibling div ("The Role"), which in
   every page checked contains the complete posting text (What you'll do/
@@ -29,9 +34,8 @@ official docs, since none exist:
 isEasyApply is skipped unconditionally, never just deprioritized - the
 user's explicit instruction (matching the same policy already applied to
 LinkedIn) is to never use a platform-hosted Easy Apply flow, only a real
-external application route. A job with isEasyApply=true or a howToApply
-that isn't a real http(s) URL (occasionally plain mail-in instructions)
-is simply not usable and gets dropped here, not passed downstream.
+external application route. A job with isEasyApply=true or no resolvable
+external http(s) apply URL is dropped here, not passed downstream.
 
 Usage:
   python3 scrape_builtin.py [--out PATH] [--max-pages-per-term N]
@@ -455,18 +459,24 @@ def unwrap_tracking_redirect(url: str) -> str:
 
 
 _JOB_INIT_RE = re.compile(r"Builtin\.jobPostInit\(")
+_COMPANY_INIT_RE = re.compile(r"Builtin\.companyProfileInit\(")
+_COMPANY_ALIAS_RE = re.compile(r'href="(/company/([^"/?#]+))"')
 _META_DESC_RE = re.compile(r'<meta name="description" content="([^"]+)"')
 _LOCATION_RE = re.compile(r"^.+? is hiring for an? .+? in (.+?)\.\s*Find more details")
 # Posted dates live in shared posted_date.py (ld+json datePosted + relative
 # Posted/Reposted). Re-exported here so existing callers/tests keep working.
 from posted_date import extract_date_posted  # noqa: E402
 
+# Per-run caches: Built In no longer embeds external howToApply in jobPostInit
+# (2026-09); applyUrl is a login-gated ApplyRedirect. External apply URLs are
+# recovered via companyATSDetails (GraphQL) + title match on the company's
+# public ATS / XML job feed. Cache so one Optum-sized feed is not re-fetched
+# per listing.
+_company_ats_cache: dict[str, dict | None] = {}
+_ats_title_url_cache: dict[str, dict[str, str]] = {}
 
-def _extract_job_init_json(html: str) -> dict | None:
-    m = _JOB_INIT_RE.search(html)
-    if not m:
-        return None
-    start = m.end()
+
+def _extract_balanced_json(html: str, start: int) -> dict | None:
     depth = 0
     end = None
     for i in range(start, len(html)):
@@ -486,6 +496,292 @@ def _extract_job_init_json(html: str) -> dict | None:
         return None
 
 
+def _extract_job_init_json(html: str) -> dict | None:
+    m = _JOB_INIT_RE.search(html)
+    if not m:
+        return None
+    return _extract_balanced_json(html, m.end())
+
+
+def normalize_title_key(title: str) -> str:
+    """Whitespace/case fold for exact title match against ATS feeds."""
+    return re.sub(r"\s+", " ", (title or "").strip().lower())
+
+
+def extract_company_alias(html: str) -> str | None:
+    """First /company/<alias> link on the job page (skip FAQ subpaths)."""
+    for _path, alias in _COMPANY_ALIAS_RE.findall(html or ""):
+        alias = (alias or "").strip()
+        if alias and "/" not in alias:
+            return alias
+    return None
+
+
+def _http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    body: bytes | None = None,
+    accept: str = "application/json",
+    origin: str | None = "https://builtin.com",
+    referer: str | None = "https://builtin.com/",
+) -> dict | list | None:
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": accept,
+    }
+    if origin:
+        headers["Origin"] = origin
+    if referer:
+        headers["Referer"] = referer
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    req = Request(url, data=body, headers=headers, method=method)
+    try:
+        with urlopen(req, timeout=45) as resp:
+            raw = resp.read()
+    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+        log(f"warn: ATS JSON fetch failed for {url}: {exc}", err=True)
+        return None
+    try:
+        return json.loads(raw.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return None
+
+
+def _graphql(query: str, variables: dict | None = None) -> dict | None:
+    payload: dict = {"query": query}
+    if variables is not None:
+        payload["variables"] = variables
+    data = _http_json(
+        "https://api.builtin.com/graphql",
+        method="POST",
+        body=json.dumps(payload).encode("utf-8"),
+    )
+    return data if isinstance(data, dict) else None
+
+
+def fetch_company_ats_details(alias: str) -> dict | None:
+    """Return companyATSDetails for a Built In company alias (cached)."""
+    key = (alias or "").strip().lower()
+    if not key:
+        return None
+    if key in _company_ats_cache:
+        return _company_ats_cache[key]
+    html, _hit = _fetch_html_http(f"{BASE}/company/{key}")
+    ats = None
+    if html:
+        m = _COMPANY_INIT_RE.search(html)
+        init = _extract_balanced_json(html, m.end()) if m else None
+        company_id = (init or {}).get("companyId")
+        if company_id is not None:
+            data = _graphql(
+                "query($id:Int!){ companyByID(id:$id){ companyATSDetails "
+                "{ atsType atsUrl atsTracking atsSourceType } } }",
+                {"id": int(company_id)},
+            )
+            company = ((data or {}).get("data") or {}).get("companyByID") or {}
+            details = company.get("companyATSDetails")
+            if isinstance(details, dict):
+                ats = details
+    _company_ats_cache[key] = ats
+    return ats
+
+
+def _index_title_urls(pairs: list[tuple[str, str]]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for title, apply_url in pairs:
+        k = normalize_title_key(title)
+        url = (apply_url or "").strip()
+        if not k or not url.startswith(("http://", "https://")):
+            continue
+        # First wins — feeds sometimes repeat titles.
+        out.setdefault(k, unwrap_tracking_redirect(url))
+    return out
+
+
+def _load_aspentech_xml_titles(ats_url: str) -> dict[str, str]:
+    """Parse Built In's Aspentech/webspidermount XML job feeds (title→url)."""
+    req = Request(ats_url, headers={
+        "User-Agent": USER_AGENT,
+        "Accept": "application/xml, text/xml, */*",
+    })
+    try:
+        with urlopen(req, timeout=90) as resp:
+            raw = resp.read()
+    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+        log(f"warn: Aspentech feed fetch failed: {exc}", err=True)
+        return {}
+    import xml.etree.ElementTree as ET
+
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as exc:
+        log(f"warn: Aspentech feed XML parse failed: {exc}", err=True)
+        return {}
+    pairs: list[tuple[str, str]] = []
+    for job_el in root.findall("job"):
+        title = (job_el.findtext("title") or "").strip()
+        url = (job_el.findtext("url") or "").strip()
+        if title and url:
+            pairs.append((title, url))
+    return _index_title_urls(pairs)
+
+
+def _load_greenhouse_titles(slug: str) -> dict[str, str]:
+    data = _http_json(
+        f"https://boards-api.greenhouse.io/v1/boards/{quote(slug)}/jobs",
+        origin=None,
+        referer=None,
+    )
+    if not isinstance(data, dict):
+        return {}
+    pairs = [
+        (str(j.get("title") or ""), str(j.get("absolute_url") or ""))
+        for j in (data.get("jobs") or [])
+        if isinstance(j, dict)
+    ]
+    return _index_title_urls(pairs)
+
+
+def _load_lever_titles(slug: str) -> dict[str, str]:
+    data = _http_json(
+        f"https://api.lever.co/v0/postings/{quote(slug)}?mode=json",
+        origin=None,
+        referer=None,
+    )
+    if not isinstance(data, list):
+        return {}
+    pairs = [
+        (str(j.get("text") or j.get("title") or ""), str(j.get("hostedUrl") or j.get("applyUrl") or ""))
+        for j in data
+        if isinstance(j, dict)
+    ]
+    return _index_title_urls(pairs)
+
+
+def _load_ashby_titles(slug: str) -> dict[str, str]:
+    data = _http_json(
+        f"https://api.ashbyhq.com/posting-api/job-board/{quote(slug)}",
+        origin=None,
+        referer=None,
+    )
+    if not isinstance(data, dict):
+        return {}
+    pairs = [
+        (str(j.get("title") or ""), str(j.get("jobUrl") or j.get("applyUrl") or ""))
+        for j in (data.get("jobs") or [])
+        if isinstance(j, dict)
+    ]
+    return _index_title_urls(pairs)
+
+
+def _load_workday_cxs_titles(ats_url: str, search_text: str) -> dict[str, str]:
+    """Workday public CXS jobs endpoint; ats_url ends with /jobs."""
+    from urllib.parse import urlparse
+
+    parsed = urlparse(ats_url)
+    site_origin = f"{parsed.scheme}://{parsed.netloc}"
+    # Site path is usually /<locale>/<site_alias>/...; CXS is /wday/cxs/<tenant>/<site>/jobs
+    site_alias = ""
+    parts = [p for p in parsed.path.split("/") if p]
+    if "cxs" in parts:
+        try:
+            site_alias = parts[parts.index("cxs") + 2]
+        except (ValueError, IndexError):
+            site_alias = ""
+    referer = f"{site_origin}/en-US/{site_alias}" if site_alias else site_origin
+    base = site_origin
+    payload = json.dumps({
+        "appliedFacets": {},
+        "limit": 20,
+        "offset": 0,
+        "searchText": search_text or "",
+    }).encode("utf-8")
+    data = _http_json(
+        ats_url,
+        method="POST",
+        body=payload,
+        origin=None,
+        referer=None,
+    )
+    if not isinstance(data, dict):
+        return {}
+    pairs: list[tuple[str, str]] = []
+    for j in data.get("jobPostings") or []:
+        if not isinstance(j, dict):
+            continue
+        title = str(j.get("title") or "")
+        path = str(j.get("externalPath") or "")
+        if not title or not path:
+            continue
+        if site_alias:
+            pairs.append((title, f"{base}/en-US/{site_alias}{path}"))
+        else:
+            pairs.append((title, base.rstrip("/") + path))
+    return _index_title_urls(pairs)
+
+
+def _ats_title_map(ats: dict, *, title_hint: str = "") -> dict[str, str]:
+    """Build/cached title→apply_url map for one companyATSDetails record."""
+    ats_type = (ats.get("atsType") or "").strip().lower()
+    ats_url = (ats.get("atsUrl") or "").strip()
+    if not ats_url:
+        return {}
+    cache_key = f"{ats_type}|{ats_url}|{normalize_title_key(title_hint) if ats_type == 'workday_public_feed' else ''}"
+    if cache_key in _ats_title_url_cache:
+        return _ats_title_url_cache[cache_key]
+
+    mapping: dict[str, str] = {}
+    if ats_url.startswith("http") and "webspidermount.com" in ats_url:
+        mapping = _load_aspentech_xml_titles(ats_url)
+    elif ats_type in ("greenhouse", "greenhouse_public"):
+        mapping = _load_greenhouse_titles(ats_url)
+    elif ats_type in ("lever", "lever_public"):
+        mapping = _load_lever_titles(ats_url)
+    elif ats_type in ("ashby", "ashby_public"):
+        mapping = _load_ashby_titles(ats_url)
+    elif ats_type == "workday_public_feed" and ats_url.startswith("http"):
+        mapping = _load_workday_cxs_titles(ats_url, title_hint)
+    elif ats_url.startswith("http") and ats_url.rstrip("/").endswith(".xml"):
+        mapping = _load_aspentech_xml_titles(ats_url)
+    # icims_public / rippling / others: no reliable HTTP title index yet.
+
+    _ats_title_url_cache[cache_key] = mapping
+    return mapping
+
+
+def resolve_external_apply_url(
+    *,
+    title: str,
+    html: str,
+    embedded_apply: str,
+) -> str | None:
+    """Return a real http(s) external apply URL, or None if unusable.
+
+    Built In's jobPostInit (as of 2026-09) exposes ``applyUrl`` as a relative
+    ``?handler=ApplyRedirect`` that login-walls to the hosted apply form.
+    Prefer a legacy absolute ``howToApply`` / ``applyUrl`` when present; else
+    resolve via the company's public ATS / XML feed with exact title match.
+    """
+    raw = (embedded_apply or "").strip()
+    if raw.startswith(("http://", "https://")):
+        # Skip Built In-hosted apply destinations.
+        if "builtin.com" in raw.lower():
+            pass
+        else:
+            return unwrap_tracking_redirect(raw)
+
+    alias = extract_company_alias(html)
+    if not alias:
+        return None
+    ats = fetch_company_ats_details(alias)
+    if not ats:
+        return None
+    mapping = _ats_title_map(ats, title_hint=title)
+    return mapping.get(normalize_title_key(title))
+
+
 def parse_job_page(url: str, search_term: str) -> dict | None:
     html = fetch_html(url)
     if not html:
@@ -499,15 +795,20 @@ def parse_job_page(url: str, search_term: str) -> dict | None:
     if job.get("isEasyApply"):
         return None  # never use Built In's own hosted apply form
 
-    how_to_apply = (job.get("howToApply") or "").strip()
-    if not how_to_apply.startswith(("http://", "https://")):
-        return None  # not a real clickable link (e.g. plain mail-in instructions)
-    apply_url = unwrap_tracking_redirect(how_to_apply)
-
     company = job.get("companyName") or ""
     title = job.get("title") or ""
     if not company or not title:
         return None
+
+    embedded = (
+        (job.get("howToApply") or "").strip()
+        or (job.get("applyUrl") or "").strip()
+    )
+    apply_url = resolve_external_apply_url(
+        title=title, html=html, embedded_apply=embedded,
+    )
+    if not apply_url:
+        return None  # no real external apply route (login wall / unmatched ATS)
 
     location = None
     m = _META_DESC_RE.search(html)
@@ -734,25 +1035,32 @@ def main() -> None:
         out_path.write_text("[]\n", encoding="utf-8")
         raise SystemExit(2)
     if status == "hash_skip":
-        log("hash_skip: search URL set unchanged — skip detail crawl")
-        try:
-            from poll_log import emit_metrics
+        # Prior runs could fingerprint a healthy search set then still write
+        # ``[]`` (apply-URL resolve miss). Do not hash_skip over an empty
+        # listing — force the detail/ATS resolve pass.
+        if not listings:
+            log("hash_skip suppressed: on-disk listing empty — run detail crawl")
+            status = "ok"
+        else:
+            log("hash_skip: search URL set unchanged — skip detail crawl")
+            try:
+                from poll_log import emit_metrics
 
-            emit_metrics({
-                "type": "builtin_stage",
-                "source_id": "builtin",
-                "stage": "search",
-                "outcome": "hash_skip",
-                "url_count": len(url_to_term),
-                "detail_skipped": True,
-            })
-        except Exception:
-            pass
-        log(
-            f"left {out_path} unchanged (hash_skip) "
-            f"(total {time.monotonic() - run_start:.1f}s)"
-        )
-        return
+                emit_metrics({
+                    "type": "builtin_stage",
+                    "source_id": "builtin",
+                    "stage": "search",
+                    "outcome": "hash_skip",
+                    "url_count": len(url_to_term),
+                    "detail_skipped": True,
+                })
+            except Exception:
+                pass
+            log(
+                f"left {out_path} unchanged (hash_skip) "
+                f"(total {time.monotonic() - run_start:.1f}s)"
+            )
+            return
 
     skipped_unusable = 0  # Easy Apply, or no real apply link - a genuine "don't want this one"
     fetch_failed = 0  # 404/malformed/exhausted 429 retries - not the same thing, don't conflate in the log

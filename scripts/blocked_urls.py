@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -30,10 +31,12 @@ from jobhunter.platform.lock import (  # noqa: E402
     LOCK_UN,
     _ensure_lock_byte,
     flock,
+    try_flock,
 )
 
 from apply_urls import normalize_url
-from posting_identity import posting_identity_for_url
+from posting_identity import ats_org_key, company_org_key, posting_identity_for_url
+from text_normalize import normalize_title
 from urllib.parse import urlparse, urlunparse
 BLOCKED_URLS_FILE = ROOT / "blocked_urls.json"
 LOCK_FILE = BLOCKED_URLS_FILE.with_suffix(".json.lock")
@@ -208,6 +211,32 @@ def load_blocked_id_set() -> set[str]:
     return set(_read_unlocked()["ids"])
 
 
+def load_blocked_tombstones() -> list[dict]:
+    """Slim {id, company, title, url} identity records for rematch."""
+    tombs = _read_unlocked().get("tombstones") or []
+    return [t for t in tombs if isinstance(t, dict)]
+
+
+def listing_identity_key(rec: dict | None) -> tuple[str, str] | None:
+    """company-org + exact title — same key ingest uses for silent rematch."""
+    if not isinstance(rec, dict):
+        return None
+    org = ats_org_key(rec) or company_org_key(rec)
+    title = normalize_title(rec.get("title"))
+    if org and title:
+        return (str(org), str(title))
+    return None
+
+
+def identity_keys_from_tombstones(tombs: list | None) -> set[tuple[str, str]]:
+    keys: set[tuple[str, str]] = set()
+    for tomb in tombs or []:
+        key = listing_identity_key(tomb if isinstance(tomb, dict) else None)
+        if key:
+            keys.add(key)
+    return keys
+
+
 def urls_from_job(job: dict | None) -> list[str]:
     """Collect every apply/job URL on a jobs.json entry."""
     if not isinstance(job, dict):
@@ -225,13 +254,20 @@ def urls_from_job(job: dict | None) -> list[str]:
 
 def _block_payload_for_job(
     job: dict | None, *, keep_tombstone: bool = True
-) -> tuple[list[str], str | None, dict | None]:
-    """Normalize one job into (url_keys, job_id, optional tombstone)."""
+) -> tuple[list[str], list[str], dict | None]:
+    """Normalize one job into (url_keys, ids_to_block, optional tombstone)."""
     if not isinstance(job, dict):
-        return [], None, None
+        return [], [], None
     raw_urls = urls_from_job(job)
     job_id = job.get("id")
-    job_id_s = str(job_id) if job_id else None
+    job_id_s = str(job_id).strip() if job_id else ""
+    ids: list[str] = []
+    if job_id_s:
+        ids.append(job_id_s)
+    for eid in job.get("also_block_ids") or []:
+        s = str(eid).strip()
+        if s and s not in ids:
+            ids.append(s)
     normed: list[str] = []
     for u in raw_urls:
         normed.extend(block_keys_for_url(u))
@@ -242,8 +278,8 @@ def _block_payload_for_job(
             seen.add(k)
             uniq.append(k)
     normed = uniq
-    if not normed and not job_id_s:
-        return [], None, None
+    if not normed and not ids:
+        return [], [], None
 
     primary_url = str(
         job.get("apply_url") or job.get("job_url") or job.get("source_url") or ""
@@ -251,17 +287,17 @@ def _block_payload_for_job(
     tomb = None
     if keep_tombstone:
         tomb = {
-            "id": job_id_s,
+            "id": job_id_s or (ids[0] if ids else None),
             "company": job.get("company"),
             "title": job.get("title"),
             "url": primary_url or (normed[0] if normed else None),
         }
-    return normed, job_id_s, tomb
+    return normed, ids, tomb
 
 
 def _merge_block_payloads(
     data: dict,
-    payloads: list[tuple[list[str], str | None, dict | None]],
+    payloads: list[tuple[list[str], list[str] | str | None, dict | None]],
 ) -> list[str]:
     """Mutate blocklist `data` with many payloads; return all URL keys added."""
     url_set: set[str] = set()
@@ -272,12 +308,16 @@ def _merge_block_payloads(
     new_tombs: list[dict] = []
     replace_ids: set[str] = set()
     replace_urls: set[str] = set()
-    for normed, job_id, tomb in payloads:
+    for normed, job_ids, tomb in payloads:
         for key in normed:
             url_set.add(key)
             all_keys.append(key)
-        if job_id:
-            id_set.add(job_id)
+        if isinstance(job_ids, str):
+            job_ids = [job_ids] if job_ids else []
+        for job_id in job_ids or []:
+            s = str(job_id).strip()
+            if s:
+                id_set.add(s)
         if tomb:
             tid = tomb.get("id")
             turl = tomb.get("url")
@@ -340,7 +380,7 @@ def block_deleted_jobs_batch(
     per job rewrites blocked_urls.json thousands of times (~minutes) and
     freezes the dashboard. One batch write keeps Empty Deleted snappy.
     """
-    payloads: list[tuple[list[str], str | None, dict | None]] = []
+    payloads: list[tuple[list[str], list[str], dict | None]] = []
     for job in jobs or []:
         payload = _block_payload_for_job(job, keep_tombstone=keep_tombstone)
         if payload[0] or payload[1]:
@@ -373,31 +413,56 @@ def is_url_blocked(url: str, blocked: set[str] | None = None) -> bool:
     return any(k in s for k in block_keys_for_url(url))
 
 
-def unblock_job(job: dict | None) -> dict:
-    """Remove a listing from the durable blocklist (soft-delete restore).
+def _acquire_blocked_lock(lockfile, *, attempts: int = 90, delay: float = 1.0) -> None:
+    """Exclusive lock with retry. Windows LK_LOCK's 10s wait raises EDEADLK."""
+    _ensure_lock_byte(lockfile)
+    for _ in range(max(1, attempts)):
+        if try_flock(lockfile, exclusive=True):
+            return
+        time.sleep(delay)
+    raise OSError("blocked_urls.json.lock busy after retry")
 
-    Clears matching URL keys, job id, and tombstones. Safe no-op if nothing
-    matched. Returns {"urls": [...], "ids": [...], "tombstones_removed": N}.
-    """
+
+def _keys_and_id_for_unblock(job: dict | None) -> tuple[set[str], str | None]:
     raw_urls = urls_from_job(job)
     job_id = (job or {}).get("id") if isinstance(job, dict) else None
     remove_keys: set[str] = set()
     for u in raw_urls:
         remove_keys.update(k for k in block_keys_for_url(u) if k)
-    # Also drop path/normalize variants stored against primary fields alone.
     if isinstance(job, dict):
         for f in ("apply_url", "job_url", "source_url"):
             u = job.get(f)
             if u:
                 remove_keys.update(k for k in block_keys_for_url(str(u)) if k)
+    return remove_keys, str(job_id) if job_id else None
 
-    if not remove_keys and not job_id:
+
+def unblock_jobs_batch(jobs: list | None) -> dict:
+    """Drop URL/id/tombstone identities for many restored listings in one lock."""
+    payloads: list[tuple[set[str], str | None, tuple | None]] = []
+    for job in jobs or []:
+        if not isinstance(job, dict):
+            continue
+        keys, job_id = _keys_and_id_for_unblock(job)
+        if not keys and not job_id:
+            continue
+        payloads.append((keys, job_id, listing_identity_key(job)))
+    if not payloads:
         return {"urls": [], "ids": [], "tombstones_removed": 0}
+
+    remove_keys: set[str] = set()
+    remove_ids: set[str] = set()
+    idents: set[tuple] = set()
+    for keys, job_id, ident in payloads:
+        remove_keys |= keys
+        if job_id:
+            remove_ids.add(job_id)
+        if ident:
+            idents.add(ident)
 
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
-        _ensure_lock_byte(lockfile)
-        flock(lockfile, LOCK_EX)
+        _acquire_blocked_lock(lockfile)
         try:
             data = _read_unlocked()
             url_set: set[str] = set()
@@ -406,10 +471,8 @@ def unblock_job(job: dict | None) -> dict:
             removed_urls = sorted(url_set & remove_keys)
             url_set -= remove_keys
             id_set = set(data["ids"])
-            removed_ids: list[str] = []
-            if job_id and str(job_id) in id_set:
-                id_set.remove(str(job_id))
-                removed_ids.append(str(job_id))
+            removed_ids = sorted(id_set & remove_ids)
+            id_set -= remove_ids
             tombs = list(data.get("tombstones") or [])
             keep_tombs = []
             tombs_removed = 0
@@ -420,8 +483,9 @@ def unblock_job(job: dict | None) -> dict:
                 turl = t.get("url") or ""
                 tkeys = set(block_keys_for_url(turl)) if turl else set()
                 drop = bool(
-                    (job_id and tid == str(job_id))
+                    (tid and str(tid) in remove_ids)
                     or (tkeys & remove_keys)
+                    or (listing_identity_key(t) in idents)
                 )
                 if drop:
                     tombs_removed += 1
@@ -439,3 +503,16 @@ def unblock_job(job: dict | None) -> dict:
             }
         finally:
             flock(lockfile, LOCK_UN)
+
+
+def unblock_job(job: dict | None) -> dict:
+    """Remove a listing from the durable blocklist (soft-delete restore).
+
+    Clears matching URL keys, job id, and tombstones (including same
+    company+title identity so rediscovery cannot remint the restored role).
+    Safe no-op if nothing matched. Returns
+    {"urls": [...], "ids": [...], "tombstones_removed": N}.
+    """
+    if not isinstance(job, dict):
+        return {"urls": [], "ids": [], "tombstones_removed": 0}
+    return unblock_jobs_batch([job])

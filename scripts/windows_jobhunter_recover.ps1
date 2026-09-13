@@ -19,6 +19,8 @@ param(
 $ErrorActionPreference = 'Continue'
 $Repo = 'C:\Users\yoges\job-hunter'
 $Bat = Join-Path $Repo 'scripts\windows_jobhunter_start.bat'
+$RecoverPs1 = Join-Path $Repo 'scripts\windows_jobhunter_recover.ps1'
+$Py = Join-Path $Repo '.venv-win\Scripts\python.exe'
 $RecoverTask = 'JobHunterNativeRecover'
 $WatchdogTask = 'JobHunterWSLWatchdog'
 $Port = 8787
@@ -39,14 +41,37 @@ function Write-RecoverLog([string]$Message) {
     Write-Host $line
 }
 
-function Test-BuildOurs {
+function Test-PortListening {
     try {
-        $resp = & curl.exe -sf --max-time 3 "http://127.0.0.1:${Port}/api/build" 2>$null
-        if (-not $resp) { return $false }
-        return ($resp -match 'build_id' -and $resp -match '"port":\s*8787')
+        $client = New-Object System.Net.Sockets.TcpClient
+        $iar = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
+        $ok = $iar.AsyncWaitHandle.WaitOne(400)
+        if ($ok) {
+            $client.EndConnect($iar) | Out-Null
+            $client.Close()
+            return $true
+        }
+        $client.Close()
+        return $false
     } catch {
         return $false
     }
+}
+
+function Test-BuildOurs {
+    try {
+        $resp = & curl.exe -sf --max-time 3 "http://127.0.0.1:${Port}/api/build" 2>$null
+        if ($resp -and ($resp -match 'build_id') -and ($resp -match '"port":\s*8787')) {
+            return $true
+        }
+    } catch { }
+    if (Test-Path -LiteralPath $Py) {
+        try {
+            & $Py -c "from jobhunter.health import dashboard_build_is_ours; raise SystemExit(0 if dashboard_build_is_ours() else 1)"
+            if ($LASTEXITCODE -eq 0) { return $true }
+        } catch { }
+    }
+    return $false
 }
 
 function Assert-WatchdogDisabled {
@@ -86,16 +111,35 @@ function Invoke-RecoverStart {
         Write-RecoverLog 'skip: :8787 already ours (JH /api/build)'
         exit 0
     }
+    # Port up but /api/build not ours = wedged/foreign. Do NOT skip — start.ps1
+    # stop-then-starts. Skipping here left IgnoreNew stuck after a hung & $Bat.
+    if (Test-PortListening) {
+        Write-RecoverLog 'warn: :8787 listening but /api/build not ours — recycle via start.bat'
+    }
     if (-not (Test-Path -LiteralPath $Bat)) {
         Write-RecoverLog "error: missing $Bat"
         exit 1
     }
-    Write-RecoverLog "exec: $Bat (no WSL; start.ps1 stop-then-start if lock held)"
-    & $Bat
-    $rc = $LASTEXITCODE
-    Write-RecoverLog "start bat exited $rc"
-    if (Test-BuildOurs) { exit 0 }
-    exit $rc
+    # start.bat -> start.ps1 -> `jobhunter start` never exits on success.
+    # Waiting on & $Bat blocks this Recover instance; IgnoreNew then drops
+    # 10-min ticks for hours. Fire-and-forget, then poll health briefly.
+    Write-RecoverLog "exec-async: $Bat (no WSL; poll /api/build up to 90s)"
+    try {
+        Start-Process -FilePath $Bat -WorkingDirectory $Repo -WindowStyle Hidden | Out-Null
+    } catch {
+        Write-RecoverLog "error: Start-Process bat failed: $($_.Exception.Message)"
+        exit 1
+    }
+    $deadline = (Get-Date).AddSeconds(90)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 2
+        if (Test-BuildOurs) {
+            Write-RecoverLog 'ok: :8787 ours after async start'
+            exit 0
+        }
+    }
+    Write-RecoverLog 'error: :8787 not ours within 90s after async start'
+    exit 1
 }
 
 function Install-RecoverTask {
@@ -105,21 +149,25 @@ function Install-RecoverTask {
     }
     Ensure-BootServices
 
-    $action = New-ScheduledTaskAction -Execute $Bat -WorkingDirectory $Repo
+    $action = New-ScheduledTaskAction `
+        -Execute 'powershell.exe' `
+        -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $RecoverPs1) `
+        -WorkingDirectory $Repo
     $principal = New-ScheduledTaskPrincipal -UserId 'yoges' -LogonType S4U -RunLevel Highest
     $startup = New-ScheduledTaskTrigger -AtStartup
     $startup.Delay = 'PT2M'
     $repeat = New-ScheduledTaskTrigger -Once -At ((Get-Date).Date) `
         -RepetitionInterval (New-TimeSpan -Minutes 10) `
         -RepetitionDuration (New-TimeSpan -Days 3650)
+    # Cap runtime so a hung Recover cannot block IgnoreNew ticks forever.
     $settings = New-ScheduledTaskSettingsSet `
         -AllowStartIfOnBatteries `
         -DontStopIfGoingOnBatteries `
         -StartWhenAvailable `
         -MultipleInstances IgnoreNew `
-        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes 3) `
         -Hidden
-    $settings.ExecutionTimeLimit = 'PT0S'
+    $settings.ExecutionTimeLimit = 'PT3M'
     $settings.DisallowStartOnRemoteAppSession = $false
 
     Register-ScheduledTask -TaskName $RecoverTask `

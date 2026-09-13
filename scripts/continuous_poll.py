@@ -2107,7 +2107,13 @@ def run_one_source(
         if source_id == "builtin" and not _listing_nonempty(listing):
             ok = False
             outcome = "failed"
-            err = "empty listing — 0 search URLs"
+            # Search may have found URLs while detail/ATS resolve yielded 0
+            # usable external apply links — don't blame "0 search URLs".
+            search_fp = source_record(state, source_id).get("search_fingerprint") or read_builtin_search_fp()
+            if search_fp or exit_code == 0:
+                err = "empty listing — 0 usable external apply URLs"
+            else:
+                err = "empty listing — 0 search URLs"
             hash_unchanged = False
 
     merge_msg = None
@@ -2990,11 +2996,21 @@ def _apply_scratch_state(dst: dict[str, Any], scratch: dict[str, Any]) -> None:
             _apply_rec_if_newer(dst.setdefault("sources", {}), str(sid), rec)
     if "adzuna_term_idx" in scratch:
         dst["adzuna_term_idx"] = scratch["adzuna_term_idx"]
+    if "builtin_term_idx" in scratch:
+        try:
+            dst["builtin_term_idx"] = int(scratch["builtin_term_idx"] or 0)
+        except (TypeError, ValueError):
+            dst["builtin_term_idx"] = 0
     cursors = scratch.get("scout_term_idx")
     if isinstance(cursors, dict):
         dst.setdefault("scout_term_idx", {}).update(cursors)
     if scratch.get("vip_304_interval_healed"):
         dst["vip_304_interval_healed"] = True
+    # Parallel family mode never hits poll_once's apply_network_throttle —
+    # persist throttle updates from family_tick or they stay frozen forever.
+    nt = scratch.get("network_throttle")
+    if isinstance(nt, dict):
+        dst["network_throttle"] = nt
 
 
 def _scratch_from_state(state: dict[str, Any]) -> dict[str, Any]:
@@ -3003,6 +3019,7 @@ def _scratch_from_state(state: dict[str, Any]) -> dict[str, Any]:
         "sources": {k: dict(v) for k, v in (state.get("sources") or {}).items() if isinstance(v, dict)},
         "_ats_probe_meta": dict(state.get("_ats_probe_meta") or {}),
         "adzuna_term_idx": state.get("adzuna_term_idx") or 0,
+        "builtin_term_idx": int(state.get("builtin_term_idx") or 0),
         "scout_term_idx": dict(state.get("scout_term_idx") or {}),
         "network_throttle": state.get("network_throttle"),
         "started_at": state.get("started_at"),
@@ -3224,6 +3241,33 @@ def family_tick(
         max_sources=8 if family == "feeds" else 2,
     )
     capture_due_memory(scratch)
+
+    # Parallel families skip poll_once — apply throttle here so UNITS_PER_TICK
+    # can step back up. Use scrape latencies (not family wall-clock) so a slow
+    # Built In scrape does not false-trigger tick_overrun forever.
+    if not dry_run and results:
+        try:
+            from poll_adaptive import apply_network_throttle, summarize_tick_errors
+
+            latencies = [
+                float(r["latency_ms"])
+                for r in results
+                if isinstance(r, dict) and r.get("latency_ms") is not None
+            ]
+            errs = summarize_tick_errors(results)
+            sample_ms = int(max(latencies)) if latencies else 0
+            wake_s = float(FAMILY_WAKE_S.get(family, 30.0))
+            apply_network_throttle(
+                scratch,
+                tick_ms=sample_ms,
+                tick_interval_s=wake_s,
+                latency_samples=latencies,
+                http_429=errs["http_429"],
+                http_503=errs["http_503"],
+                connect_errors=errs["connect"],
+            )
+        except Exception:
+            pass
 
     def _persist(state: dict[str, Any]) -> None:
         apply_due_memory(state)

@@ -4,32 +4,32 @@
 
 | Field | Value |
 |-------|--------|
-| **As of** | Thursday Sep 10, 2026 (~05:40 ET — Mac Cursor chat **retired**; soak truth still ~01:25 ET SOAK) |
+| **As of** | Sunday Sep 13, 2026 (~07:10 ET — Windows prod loose ends) |
 | **Mac edit tree** | `/Users/job/Projects/job-hunter` (also `~/.openclaw/workspace/job-hunter` → same path) |
 | **Windows prod tree** | `C:\Users\yoges\job-hunter` |
-| **Mac branch / HEAD** | `cursor/poll-lock-yield-cadence` @ `d8ecc65` |
-| **Windows `git` (prod)** | branch `arch/portable-runtime`, HEAD `26cf0e5` + uncommitted ship-set overlay (see §4) |
-| **Primary ops seat** | **Windows Remote-SSH Cursor chat** (this Mac chat closed) |
+| **Mac branch / HEAD** | (secondary) — primary ops is Windows |
+| **Windows `git` (prod)** | branch `arch/portable-runtime` + pipeline ship-set (Recover hang, Built In, activity cache, throttle persist) |
+| **Primary ops seat** | **Windows Remote-SSH Cursor** |
 | **PartyRock product** | **B1 Grokbot** |
 
 **How to use:** read §1–§4 and **§0 Handoff** first; dive into linked SOAK / CERTAINTY / tools only when your task needs them. Update §4 when soak ends, after deploys, or when agent roles change (§10). Lean pointer: [`HANDOFF.md`](HANDOFF.md).
 
 ---
 
-## 0. Handoff (Mac Cursor retired — Sep 10, 2026)
+## 0. Handoff (Sun Sep 13, 2026)
 
-**Mac Cursor coordination chat is closed.** Windows Remote-SSH Cursor is primary ops; **B1 = PartyRock / OmniDex product**. Poll stays **On** — do not stop or casually recycle.
+Windows Remote-SSH Cursor is primary ops; **B1 = PartyRock / OmniDex product**. Poll stays **On** — do not stop or casually recycle.
 
 ### Must-know for the next agent
 
-- **Start here:** this file (`PROJECT_STATE.md`) on Mac `/Users/job/Projects/job-hunter` **and** Windows `C:\Users\yoges\job-hunter`. Lean arc: [`HANDOFF.md`](HANDOFF.md). Daily note: `memory/2026-09-10.md`.
-- **Poll On** — last SOAK (~Thu 01:25 ET): PID **298940** (spawned Wed 20:33 ET; **not** intended upgrade PID 234408); supervisor pid file **263872**; sticky since Wed **16:27:15Z**; web `started_at` **2026-09-10T00:02:08Z**. Evidence: [`skyvern_runtime/poll_opt_20260910/SOAK.md`](skyvern_runtime/poll_opt_20260910/SOAK.md).
-- **Built In still broken** — empty `[]` listings, 0 yield, multi-minute crawls; empty path still `unchanged` not `failed`. Ranked #1 remaining work.
-- **Branch / SHA:** Mac `cursor/poll-lock-yield-cadence` @ **`d8ecc65`**. Windows `git` may still show `arch/portable-runtime` @ **`26cf0e5`** + uncommitted ship-set overlay `26cf0e5-3b6eb5af-c2d70c5a-7ab0bba6-a9d9afda`.
-- **PartyRock v3:** Real `Ultron-Resume-v3` / Testing `Ultron-Resume-v3-Testing` via [`partyrock.json`](partyrock.json); Dashboard Test Mode ON→Testing, OFF→Real; Windows `ChromePartyRock` CDP `:18800` — **never wipe** profile; Session 1+ only (not Session 0). B1 owns product; see §6.
+- **Start here:** this file on Windows `C:\Users\yoges\job-hunter`. Lean arc: [`HANDOFF.md`](HANDOFF.md).
+- **Poll On** — NativeStart supervisor + continuous_poll; sticky `logs/continuous_poll_enabled.json` enabled=true. Trampoline `.venv-win` stub + Python311 child is **one** tree (not duplicate stacks).
+- **Built In fixed** — ATS apply resolve + search drip; live tick yielded listings (`relevant_new=5`, 10-row poll file). Circuit closed. Do not regress to HTTP-only.
+- **Recover** — `JobHunterNativeRecover` async-starts `start.bat` (90s health poll, PT3M ExecutionTimeLimit); no longer waits forever on long-lived `jobhunter start` (that blocked IgnoreNew 10-min ticks). Wedged `:8787` (port up, `/api/build` not ours) recycles via stop-then-start.
+- **OmniDex** — client loads `/api/jobs` before `/activity`; server activity response cached ~2.5s; Deleted list stamp path. Prefer web recycle over full stop when shipping Python UI fixes; keep poll sticky On.
+- **PartyRock** — `ChromePartyRock` CDP `:18800` with `--disable-gpu`; **never wipe** profile.
 - **Do not dual-own `jobs.db`** — Windows owns prod SQLite; never `python -m jobhunter start` on Mac while Windows owns the DB; never native+WSL both on `:8787`.
-- **Do not stop / recycle poll casually** — docs, analysis, and role handoffs do **not** need a recycle. Prefer wait if Built In is mid-crawl.
-- **Uncommitted on Mac (leave for Windows chat to commit if desired):** `PROJECT_STATE.md`, `HANDOFF.md`, `AGENTS.md`/`CLAUDE.md` pointers, `poll_opt_20260909/SOAK.md` follow-up line, full `poll_opt_20260910/` tree. Yogesh did **not** ask this chat to commit.
+- **Do not start WSL** / `JobHunterWSLWatchdog`.
 
 ---
 

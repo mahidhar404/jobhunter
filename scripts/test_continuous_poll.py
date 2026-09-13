@@ -1266,6 +1266,20 @@ class AtsProbeMetaTests(unittest.TestCase):
         scratch = cp._scratch_from_state(state)
         self.assertTrue(scratch["_ats_probe_meta"]["workable:acme"]["coverage_slot"])
 
+    def test_scratch_preserves_builtin_term_idx(self):
+        state = {
+            "units": {},
+            "sources": {},
+            "builtin_term_idx": 4,
+            "adzuna_term_idx": 2,
+        }
+        scratch = cp._scratch_from_state(state)
+        self.assertEqual(scratch["builtin_term_idx"], 4)
+        dst = {"units": {}, "sources": {}}
+        cp._apply_scratch_state(dst, scratch)
+        self.assertEqual(dst["builtin_term_idx"], 4)
+        self.assertEqual(dst["adzuna_term_idx"], 2)
+
     def test_run_ats_batch_emits_coverage_slot_probe(self):
         emitted: list[dict] = []
 

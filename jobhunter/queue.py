@@ -157,8 +157,8 @@ def queue_stats() -> dict[str, int]:
 
 _QUEUE_PROBE_MEMO: dict[str, Any] = {"t": 0.0, "stats": None}
 _QUEUE_PROBE_TTL_S = 2.0
-_HEALTH_BUSY_TIMEOUT_MS = 50
-_HEALTH_CONNECT_TIMEOUT_S = 0.05
+_HEALTH_BUSY_TIMEOUT_MS = 150
+_HEALTH_CONNECT_TIMEOUT_S = 0.15
 
 
 def queue_stats_probe() -> dict[str, int] | str:
@@ -180,6 +180,11 @@ def queue_stats_probe() -> dict[str, int] | str:
     try:
         stats = _sqlite_queue_stats_hot()
     except Exception:
+        # Transient WAL lock under poll writes — prefer last good memo over
+        # flapping /api/health to degraded queue_busy every probe miss.
+        cached = memo.get("stats")
+        if isinstance(cached, dict):
+            return cached
         return "busy"
     memo["t"] = now
     memo["stats"] = stats

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import json
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -167,10 +168,15 @@ class CollectJobUrlsEarlyStopTests(unittest.TestCase):
 
 
 class ParseJobPageDateTests(unittest.TestCase):
-    def _page(self, *, date_posted_snippet: str) -> str:
+    def _page(self, *, date_posted_snippet: str, apply_field: str | None = None) -> str:
+        if apply_field is None:
+            apply_field = (
+                '"howToApply":"https://boards.greenhouse.io/acme/jobs/1",'
+                '"applyUrl":""'
+            )
         job = (
             '{"job":{"companyName":"Acme","title":"Data Engineer",'
-            '"howToApply":"https://boards.greenhouse.io/acme/jobs/1",'
+            f"{apply_field},"
             '"isEasyApply":false}}'
         )
         return (
@@ -179,6 +185,7 @@ class ParseJobPageDateTests(unittest.TestCase):
             'in Austin, TX. Find more details here.">'
             f"{date_posted_snippet}"
             "</head><body>"
+            '<a href="/company/acme">Acme</a>'
             f"<script>Builtin.jobPostInit({job})</script>"
             '<div class="bg-midnight">The Role</div>'
             "<div>Build pipelines. What you'll do: things.</div>"
@@ -229,6 +236,126 @@ class ParseJobPageDateTests(unittest.TestCase):
             job = sb.parse_job_page("https://builtin.com/job/x/1", "data engineer")
         self.assertEqual(job["date_posted"], "2026-08-04")
         self.assertIsNone(job["date_posted_fallback"])
+
+    def test_apply_url_field_accepted_when_how_to_apply_missing(self):
+        html = self._page(
+            date_posted_snippet="",
+            apply_field='"howToApply":"","applyUrl":"https://jobs.lever.co/acme/abc"',
+        )
+        with mock.patch.object(sb, "fetch_html", return_value=html):
+            job = sb.parse_job_page("https://builtin.com/job/x/1", "data engineer")
+        self.assertIsNotNone(job)
+        self.assertEqual(job["job_url_direct"], "https://jobs.lever.co/acme/abc")
+
+    def test_apply_redirect_resolved_via_company_ats_title_match(self):
+        html = self._page(
+            date_posted_snippet="",
+            apply_field=(
+                '"howToApply":"",'
+                '"applyUrl":"/job/x/1?handler=ApplyRedirect"'
+            ),
+        )
+        with (
+            mock.patch.object(sb, "fetch_html", return_value=html),
+            mock.patch.object(
+                sb,
+                "resolve_external_apply_url",
+                return_value="https://boards.greenhouse.io/acme/jobs/99",
+            ) as resolve,
+        ):
+            job = sb.parse_job_page("https://builtin.com/job/x/1", "data engineer")
+        self.assertIsNotNone(job)
+        self.assertEqual(
+            job["job_url_direct"], "https://boards.greenhouse.io/acme/jobs/99"
+        )
+        resolve.assert_called_once()
+        self.assertEqual(
+            resolve.call_args.kwargs["embedded_apply"],
+            "/job/x/1?handler=ApplyRedirect",
+        )
+
+    def test_unresolved_apply_redirect_drops_job(self):
+        html = self._page(
+            date_posted_snippet="",
+            apply_field='"howToApply":"","applyUrl":"/job/x/1?handler=ApplyRedirect"',
+        )
+        with (
+            mock.patch.object(sb, "fetch_html", return_value=html),
+            mock.patch.object(sb, "resolve_external_apply_url", return_value=None),
+        ):
+            job = sb.parse_job_page("https://builtin.com/job/x/1", "data engineer")
+        self.assertIsNone(job)
+
+
+class ResolveExternalApplyTests(unittest.TestCase):
+    def test_legacy_absolute_how_to_apply(self):
+        url = sb.resolve_external_apply_url(
+            title="X",
+            html='<a href="/company/acme">c</a>',
+            embedded_apply="https://boards.greenhouse.io/acme/jobs/1",
+        )
+        self.assertEqual(url, "https://boards.greenhouse.io/acme/jobs/1")
+
+    def test_greenhouse_title_match(self):
+        html = '<a href="/company/nextdoor">Nextdoor</a>'
+        with (
+            mock.patch.object(
+                sb,
+                "fetch_company_ats_details",
+                return_value={"atsType": "greenhouse", "atsUrl": "nextdoor"},
+            ),
+            mock.patch.object(
+                sb,
+                "_load_greenhouse_titles",
+                return_value={
+                    sb.normalize_title_key("Data Scientist - Ads Marketplace"): (
+                        "https://about.nextdoor.com/careers-list/?gh_jid=1"
+                    ),
+                },
+            ),
+        ):
+            url = sb.resolve_external_apply_url(
+                title="Data Scientist - Ads Marketplace",
+                html=html,
+                embedded_apply="/job/x/1?handler=ApplyRedirect",
+            )
+        self.assertEqual(url, "https://about.nextdoor.com/careers-list/?gh_jid=1")
+
+    def test_aspentech_xml_title_match_unwraps_doubleclick(self):
+        html = '<a href="/company/optum">Optum</a>'
+        feed_map = {
+            sb.normalize_title_key("Data Scientist, Applied Analytics"): (
+                "https://careers.example.com/job/1"
+            ),
+        }
+        with (
+            mock.patch.object(
+                sb,
+                "fetch_company_ats_details",
+                return_value={
+                    "atsType": "aspentech",
+                    "atsUrl": "https://account.webspidermount.com/download/post/abc/",
+                },
+            ),
+            mock.patch.object(sb, "_load_aspentech_xml_titles", return_value=feed_map),
+        ):
+            url = sb.resolve_external_apply_url(
+                title="Data Scientist, Applied Analytics",
+                html=html,
+                embedded_apply="/job/x/1?handler=ApplyRedirect",
+            )
+        self.assertEqual(url, "https://careers.example.com/job/1")
+
+
+class ExtractCompanyAliasTests(unittest.TestCase):
+    def test_skips_faq_subpaths(self):
+        html = (
+            '<a href="/company/nextdoor/faq/culture">faq</a>'
+            '<a href="/company/nextdoor">main</a>'
+        )
+        # First plain alias wins when present; FAQ paths are ignored.
+        self.assertEqual(sb.extract_company_alias(html), "nextdoor")
+
 
 
 class ExtractDatePostedTests(unittest.TestCase):
@@ -283,6 +410,49 @@ class EmptySearchMainTests(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 2)
             parse.assert_not_called()
             self.assertEqual(out.read_text(encoding="utf-8").strip(), "[]")
+
+    def test_hash_skip_suppressed_when_listing_empty(self):
+        import tempfile
+
+        urls = {f"{sb.BASE}/job/a/1": "data scientist"}
+        fp = sb.search_url_fingerprint(urls)
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "builtin.json"
+            out.write_text("[]\n", encoding="utf-8")
+            argv = [
+                "scrape_builtin.py",
+                "--out", str(out),
+                "--terms", "data scientist",
+                "--prev-fingerprint", fp,
+            ]
+            with (
+                mock.patch.object(sb, "collect_job_urls", return_value=urls),
+                mock.patch.object(
+                    sb,
+                    "parse_job_page",
+                    return_value={
+                        "title": "A",
+                        "company": "Acme",
+                        "site": "builtin",
+                        "job_url": f"{sb.BASE}/job/a/1",
+                        "job_url_direct": "https://boards.greenhouse.io/acme/1",
+                        "description": "Role text",
+                        "date_posted": None,
+                        "date_posted_fallback": None,
+                        "job_type": "fulltime",
+                        "location": None,
+                        "search_term": "data scientist",
+                    },
+                ) as parse,
+                mock.patch.object(sb, "adaptive_sleep"),
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(sb, "log"),
+            ):
+                sb.main()
+            parse.assert_called()
+            rows = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["job_url_direct"], "https://boards.greenhouse.io/acme/1")
 
 
 if __name__ == "__main__":

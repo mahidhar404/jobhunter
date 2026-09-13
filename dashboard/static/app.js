@@ -115,7 +115,7 @@ const IN_PROGRESS_OR_NEEDS_ATTENTION = [
 // C-level hit. Member of Technical Staff / MTS prune.
 // Precision: principal ≠ "principal component"; lead ≠ "lead gen(eration)".
 const OFFICE_OF_CXO_RE = /office\s+of\s+the\s+(?:cto|ceo|cpo|cfo|coo|cio)\b/i;
-const SENIORITY_EXCLUDE_RE = /\b(principal(?!\s+component)|staff|lead(?![\s\-]*gen(?:eration|erating)?\b)|mts|fellow|distinguished|manager|mgr|director|vp|svp|evp|vice[\s-]+president|head\s+of|chief|founder|supervisor|architect|cto|ceo|cpo|cfo|coo|cio)\b/i;
+const SENIORITY_EXCLUDE_RE = /\b(principal(?!\s+component)|staff|lead(?![\s\-]*(?:gen(?:eration|erating)?|scoring|magnet|nurture)\b)|mts|fellow|distinguished|manager|mgr|director|vp|svp|evp|vice[\s-]+president|head\s+of|chief|founder|supervisor|architect|cto|ceo|cpo|cfo|coo|cio)\b/i;
 const NON_US_LOCATION_RE = /\b(india|japan|china|singapore|philippines|germany|france|poland|mexico|brazil|australia|vietnam|indonesia|malaysia|thailand|canada|united\s+kingdom|\buk\b|england|scotland|ireland|wales|netherlands|nederland|holland|zuid[\s\-]?holland|noord[\s\-]?holland|noord[\s\-]?brabant|spain|italy|sweden|norway|denmark|switzerland|belgium|portugal|austria|finland|israel|south\s+korea|\bkorea\b|taiwan|hong\s+kong|dubai|u\.?a\.?e\.?|united\s+arab\s+emirates|new\s+zealand|argentina|colombia|chile|peru|ecuador|bolivia|uruguay|paraguay|venezuela|guatemala|honduras|nicaragua|costa\s+rica|panama|dominican\s+republic|saudi\s+arabia|\bksa\b|qatar|kuwait|bahrain|oman|jordan|lebanon|egypt|morocco|tunisia|nigeria|kenya|ghana|ethiopia|south\s+africa|ukraine|romania|serbia|slovakia|slovenia|croatia|hungary|czech(\s+republic)?|\bczechia\b|bulgaria|lithuania|latvia|estonia|greece|turkey|turkiye|pakistan|bangladesh|sri\s+lanka|nepal|cambodia|myanmar|armenia|azerbaijan|kazakhstan|uzbekistan|tajikistan|north\s+macedonia|macedonia|belarus|moldova|europe|european(\s+union)?|emea|apac|latam|\basia\b|africa|middle\s+east|worldwide|\bglobal\b|ontario|quebec|alberta|manitoba|saskatchewan|british\s+columbia|nova\s+scotia|new\s+brunswick|newfoundland|prince\s+edward|karnataka|telangana|maharashtra|tamil\s+nadu|kerala|gujarat|haryana|uttar\s+pradesh|west\s+bengal|andhra\s+pradesh|rajasthan|madhya\s+pradesh|odisha|assam|jharkhand|bangalore|bengaluru|mumbai|delhi|hyderabad|pune|chennai|kolkata|gurgaon|gurugram|noida|ahmedabad|jaipur|coimbatore|kochi|thiruvananthapuram|trivandrum|indore|bhubaneswar|vadodara|nagpur|mysuru|visakhapatnam|lucknow|chandigarh|kuala\s+lumpur|penang|bangkok|hanoi|ho\s+chi\s+minh|istanbul|athens|zagreb|gdansk|wroclaw|tokyo|osaka|shanghai|beijing|shenzhen|manila|jakarta|toronto|vancouver|montreal|ottawa|calgary|edmonton|kitchener|kitchener-waterloo|mississauga|winnipeg|halifax|markham|burnaby|brampton|vaughan|scarborough|etobicoke|kanata|oakville|gatineau|laval|richmond\s+hill|london|paris|munich|berlin|amsterdam|dublin|zurich|geneva|stockholm|copenhagen|oslo|helsinki|lisbon|madrid|barcelona|rotterdam|eindhoven|utrecht|den\s+haag|the\s+hague|groningen|tilburg|breda|nijmegen|enschede|haarlem|arnhem|maastricht|leiden|dordrecht|zwolle|gouda|delft|hilversum|rome|milan|prague|budapest|vienna|brussels|warsaw|krakow|bucharest|sofia|belgrade|bratislava|vilnius|tallinn|riga|edinburgh|glasgow|melbourne|sydney|brisbane|perth|adelaide|auckland|wellington|seoul|taipei|tel\s+aviv|jerusalem|haifa|sao\s+paulo|rio\s+de\s+janeiro|bogota|medellin|santiago|buenos\s+aires|lima|quito|montevideo|mexico\s+city|ciudad\s+de\s+mexico|guadalajara|monterrey|dubai|abu\s+dhabi|doha|riyadh|jeddah|cape\s+town|johannesburg|lagos|nairobi|almaty|astana|nur-sultan|san\s+salvador|stuttgart|frankfurt|hamburg|cologne|dusseldorf|lyon|marseille|toulouse|lille|\bgbr\b|\bcan\b|\bind\b|\baus\b|\bdeu\b|\bfra\b|\bnld\b|\bsgp\b|\birl\b|\bnzl\b|\bpol\b|\bmex\b|\bbra\b|\besp\b|\bita\b|\bswe\b|\bnor\b|\bdnk\b|\bche\b|\bbel\b|\bprt\b|\baut\b|\bfin\b|\bisr\b|\bkor\b|\btwn\b|\bphl\b|\bare\b|\brou\b|\buae\b|\bsau\b|\bqat\b)\b/i;
 // u.s(?!\w) — not u.s. + \b; trailing "." is non-word so \b after u.s. never matches.
 const US_LOCATION_STRONG_RE = /\b(united\s+states|u\.s\.a\.?|u\.s(?!\w)|\busa\b|\bus\b|remote[,\s\/-]*us|us[,\s\/-]*remote|us[-\s]?based|us[-\s]?only|alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new\s+hampshire|new\s+jersey|new\s+mexico|new\s+york|north\s+carolina|north\s+dakota|ohio|oklahoma|oregon|pennsylvania|rhode\s+island|south\s+carolina|south\s+dakota|tennessee|texas|utah|vermont|virginia|washington|west\s+virginia|wisconsin|wyoming|district\s+of\s+columbia|san\s+francisco|seattle|austin|boston|chicago|denver|atlanta|dallas|houston|miami|phoenix|portland|salt\s+lake|los\s+angeles|san\s+diego|san\s+jose|palo\s+alto|mountain\s+view|sunnyvale|redmond|bellevue|cupertino|menlo\s+park|foster\s+city|oakland|irvine|raleigh|durham|charlotte|nashville|minneapolis|pittsburgh|philadelphia|washington,\s*dc|new\s+york\s+city|\bnyc\b|bay\s+area|silicon\s+valley)\b/i;
@@ -158,7 +158,8 @@ const GEORGIA_COUNTRY_CITY_RE = /\b(?:tbilisi|batumi)\b/i;
 const CLEARANCE_REQUIREMENT_RE = /(\bts[\s_\/.\-]*sci\b|\btop[\s\-]*secret\b|(?<!employee\s)\bpolygraph\b|\b(?:ci|full[\s\-]*scope)[\s\-]*poly(?:graph)?\b|\b(?:q|l)[\s\-]*clearance\b|\bdoe[\s\-]*(?:q|l)\b|\bdod[\s\-]*(?:secret|top[\s\-]*secret|ts|clearance)\b|\bsecret[\s\-]*clearance\b|\bsecurity[\s\-]*clearance\b|\bactive[\s\-]*(?:ts|sci|secret|top[\s\-]*secret|security)?[\s\-]*clearance\b|\b(?:ts|secret|top[\s\-]*secret)[\s\-]*cleared\b|\bcleared[\s\-]*(?:candidate|personnel|position|role|engineer|scientist)\b|\bclearance[\s\-]*(?:required|mandatory|needed|necessary|eligibility|level|requirements?)\b|\b(?:must|require[ds]?|required|need(?:s|ed)?|possess(?:es|ing)?|hold(?:s|ing)?|obtain(?:able|ing)?|eligible\s+for|ability\s+to\s+obtain|able\s+to\s+obtain|currently\s+(?:hold|have)|have\s+an?\s+active).{0,48}clearance\b|\bclearance(?![\s:\-|*]*\bnot\b).{0,24}(?:required|mandatory|needed)\b|\bclassified\s+(?:information|environment|program|material|data|systems?|networks?|work|facility|facilities)\b|\b(?:handle|access|process|work\s+(?:with|on))\s+classified\b|\bsci[\s\-]*clearance\b|\bsap(?:\/sar)?\s+clearance\b|\bclearance\s*:\s*(?:secret|top[\s\-]*secret|ts(?:[\s_\/.\-]*sci)?|sci|public\s+trust|(?:doe[\s\-]*)?[ql]|active)\b|\bclearance\s*:.{0,48}(?:obtain|eligible|public\s+trust|secret|ts[\s_\/.\-]*sci|polygraph)\b|\bclearance[\s\-]*(?:type|level)\s*:\s*(?:secret|top[\s\-]*secret|ts(?:[\s_\/.\-]*sci)?|sci|public\s+trust|(?:doe[\s\-]*)?[ql]|active|confidential)\b|\bclearance(?:[\s\-]*(?:required(?:\s+for\s+start)?|type|level))?\s*:?\s*(?:\u2026|\.\.\.)\s*\[\s*full\s+text\b|\(\s*public\s+trust\s*\)|\bpublic\s+trust\s+clearance\b|\b(?:must|require[ds]?|required|need(?:s|ed)?|possess(?:es|ing)?|hold(?:s|ing)?|obtain(?:able|ing)?|eligible\s+for|ability\s+to\s+obtain|able\s+to\s+obtain|currently\s+(?:hold|have)|have\s+an?\s+active|maintain(?:ing)?).{0,48}public\s+trust\b|\bpublic\s+trust(?:\s+clearance)?[\s\-]*(?:required|mandatory|needed)\b)/i;
 // ATS "Clearance required: No/None" / "Clearance Not Required" — stripped first.
 const CLEARANCE_EXPLICITLY_NOT_REQUIRED_RE = /(\bclearance[\s\-]*(?:required|preferred|mandatory|needed)(?:\s+for\s+start)?[\s:\-|*]*(?:no|none|n\/?a)\b|\bno\s+(?:security\s+)?clearance(?:\s+is)?\s+required\b|\bdoes\s+not\s+require\s+(?:an?\s+)?(?:security\s+)?clearance\b|\b(?:an?\s+)?(?:security\s+)?clearance\s+is\s+not\s+required\b|\b(?:(?:an?\s+|the\s+)?(?:security\s+)?)?clearance[\s:\-|*]*not[\s\-]+(?:required|needed|mandatory|necessary)\b)/i;
-const CLEARANCE_PREFERRED_ONLY_RE = /(\b(?:an?\s+)?(?:active\s+)?(?:secret|top[\s\-]*secret|ts(?:[\s_\/.\-]*sci)?|security)?[\s\-]*clearance\s+is\s+preferred\b|\b(?:active\s+)?(?:secret|top[\s\-]*secret|security)[\s\-]*clearance\s+preferred\b|\bclearance[\s\-]*preferred\b|\bpreferred[\s:]+(?:an?\s+)?(?:active\s+)?(?:secret|top[\s\-]*secret|ts|security)?[\s\-]*clearance\b|\bsecurity[\s\-]*clearance\s+verification\b|\bclearance\s+verification\b)/gi;
+const CLEARANCE_PREFERRED_ONLY_RE = /(\b(?:an?\s+)?(?:active\s+)?(?:secret|top[\s\-]*secret|ts(?:[\s_\/.\-]*sci)?|security)?[\s\-]*clearance\s+is\s+preferred\b|\b(?:active\s+)?(?:secret|top[\s\-]*secret|security)[\s\-]*clearance\s+preferred\b|\bclearance[\s\-]*preferred\b|\bpreferred[\s:]+(?:an?\s+)?(?:active\s+)?(?:secret|top[\s\-]*secret|ts|security)?[\s\-]*clearance\b|\b(?:a\s+plus|nice\s+to\s+have|bonus)[\s:]+(?:an?\s+)?(?:active\s+)?(?:secret|top[\s\-]*secret|security)?[\s\-]*clearance\b|\b(?:secret|top[\s\-]*secret|security)?[\s\-]*clearance\s+(?:is\s+)?(?:a\s+plus|nice\s+to\s+have|bonus)\b|\bsecurity[\s\-]*clearance\s+verification\b|\bclearance\s+verification\b)/gi;
+const CLEARANCE_PUBLIC_TRUST_ONLY_RE = /(\bclearance\s*:.{0,80}?public\s+trust\b|\(\s*public\s+trust\s*\)|\bpublic\s+trust(?:\s+clearance)?\b)/gi;
 const INTEL_AGENCY_COMPANY_RE = /(national\s+security\s+agency|\bnsa\b|central\s+intelligence(?:\s+agency)?|\bcia\b|defense\s+intelligence(?:\s+agency)?|\bdia\b|national\s+geospatial(?:[\s\-]+intelligence)?(?:\s+agency)?|\bnga\b|national\s+reconnaissance\s+office|\bnro\b|office\s+of\s+the\s+director\s+of\s+national\s+intelligence|\bodni\b|national\s+counterterrorism\s+center|\bnctc\b|defense\s+counterintelligence\s+and\s+security\s+agency|\bdcsa\b|intelligence\s+community\s+agency|u\.?s\.?\s+intelligence\s+community|\bic\s+agency\b)/i;
 const INTEL_AGENCY_URL_RE = /(intelligencecareers\.gov|(?:^|[\.\/])nsa\.gov|(?:^|[\.\/])cia\.gov|(?:^|[\.\/])dia\.mil|(?:^|[\.\/])nga\.mil|(?:^|[\.\/])nro\.gov|(?:^|[\.\/])dni\.gov|(?:^|[\.\/])dcsa\.mil)/i;
 const STALE_LISTING_MAX_AGE_DAYS = 10;
@@ -246,7 +247,7 @@ const YOE_FALLBACK_YEARS_IN_FIELD_RE = new RegExp(
   String.raw`\b(\d{1,2})\s*${YOE_PLUS}\s*(?:years?|yrs?\.?)\s+in\s+(?:${YOE_FB_WORD}\s+){0,6}(?:engineering|science|analytics|development|software|data|ml|ai)\b`,
   "gi"
 );
-const CITIZENSHIP_OR_GC_REQUIREMENT_RE = /(\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+only\b|\bonly\s+(?:u\.?s\.?|us|united\s+states)\s+citizens?\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizenship\s+required\b|\bmust\s+be\s+(?:a\s+)?(?:u\.?s\.?|us|united\s+states)\s+citizen\b|\brequire[sd]?\s+(?:u\.?s\.?|us|united\s+states)\s+citizenship\b|\bcitizenship\s*(?:requirement|:)\s*(?:u\.?s\.?|us|united\s+states)\b|\bgreen\s*card\s+required\b|\bmust\s+(?:have|hold|possess)\s+(?:a\s+)?green\s*card\b|\brequire[sd]?\s+(?:a\s+)?green\s*card\b|\bmust\s+be\s+(?:a\s+)?(?:permanent\s+resident|lawful\s+permanent\s+resident)\b|\b(?:permanent\s+resident|lawful\s+permanent\s+resident)\s+(?:status\s+)?required\b|\bonly\s+(?:u\.?s\.?|us)\s+(?:citizens?|permanent\s+residents?)\b|\bgreen\s*card\s+holders?\s+only\b|\bonly\s+green\s*card\s+holders?\b|\bgreen\s*cards?\s+only\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+(?:and|or)\s+(?:green\s*card(?:\s+holders?)?|permanent\s+residents?|gc)\s+only\b|\busc\s*(?:and|&|\/)\s*gc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|\bgc\s*(?:and|&|\/)\s*usc(?:\s+only)?\b(?!\s+(?:is\s+)?preferred)|\busc\s*\/\s*gc\b(?!\s+(?:is\s+)?preferred)|\bgc\s*\/\s*usc\b(?!\s+(?:is\s+)?preferred)|\bvisa\s*:\s*usc(?:\s*(?:and|&|\/)\s*gc(?:\s+only)?)\b(?!\s+(?:is\s+)?preferred)|\bvisa\s*:\s*usc\b(?!\s+(?:and\s+gc\s+)?(?:is\s+)?preferred))/i;
+const CITIZENSHIP_OR_GC_REQUIREMENT_RE = /(\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+only\b|\bonly\s+(?:u\.?s\.?|us|united\s+states)\s+citizens?\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizenship\s+required\b|\bmust\s+be\s+(?:a\s+)?(?:u\.?s\.?|us|united\s+states)\s+citizen\b|\brequire[sd]?\s+(?:u\.?s\.?|us|united\s+states)\s+citizenship\b|\bcitizenship\s*(?:requirement|:)\s*(?:u\.?s\.?|us|united\s+states)\b|\bgreen\s*card\s+required\b|\bmust\s+(?:have|hold|possess)\s+(?:a\s+)?green\s*card\b|\brequire[sd]?\s+(?:a\s+)?green\s*card\b|\bmust\s+be\s+(?:a\s+)?(?:permanent\s+resident|lawful\s+permanent\s+resident)\b|\b(?:permanent\s+resident|lawful\s+permanent\s+resident)\s+(?:status\s+)?required\b|\bonly\s+(?:u\.?s\.?|us)\s+(?:citizens?|permanent\s+residents?)\b|\bgreen\s*card\s+holders?\s+only\b|\bonly\s+green\s*card\s+holders?\b|\bgreen\s*cards?\s+only\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\s+(?:and|or)\s+(?:green\s*card(?:\s+holders?)?|permanent\s+residents?|gc)\s+only\b|\busc\s*(?:and|&|\/)\s*gc\s+only\b(?!\s+(?:is\s+)?preferred)|\bgc\s*(?:and|&|\/)\s*usc\s+only\b(?!\s+(?:is\s+)?preferred)|\busc\s*\/\s*gc\s+only\b(?!\s+(?:is\s+)?preferred)|\bgc\s*\/\s*usc\s+only\b(?!\s+(?:is\s+)?preferred)|\busc\s*(?:and|&|\/)\s*gc\b(?!\s+(?:is\s+)?preferred)(?!\s+(?:or|\/)\s*(?:h-?1b|ead|opt|tn|sponsor))|\bgc\s*(?:and|&|\/)\s*usc\b(?!\s+(?:is\s+)?preferred)(?!\s+(?:or|\/)\s*(?:h-?1b|ead|opt|tn|sponsor))|\busc\s*\/\s*gc\b(?!\s+(?:is\s+)?preferred)(?!\s+(?:or|\/)\s*(?:h-?1b|ead|opt|tn|sponsor))|\bgc\s*\/\s*usc\b(?!\s+(?:is\s+)?preferred)(?!\s+(?:or|\/)\s*(?:h-?1b|ead|opt|tn|sponsor))|\bvisa\s*:\s*usc(?:\s*(?:and|&|\/)\s*gc)?\s+only\b(?!\s+(?:is\s+)?preferred))/i;
 const NO_VISA_SPONSORSHIP_RE = /(\bno\s+(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|\bno\s+sponsorship\s+for\s+work\s+auth(?:orization)?\b|\bwithout\s+(?:(?:the\s+)?(?:need\s+for\s+)?)?(?:employer\s+|company\s+)?(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|\b(?:does|do|will|can)\s+not\s+sponsor\b|\b(?:does|do)\s+not\s+provide\s+(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|\b(?:will|does|do)\s+not\s+provide\s+support\s+for\s+or\s+sponsor\b|\b(?:will|does|do)\s+not\s+(?:provide\s+)?(?:support\s+for\s+)?sponsor(?:ing)?\s+work\s+auth(?:orization)?\b|\bunable\s+to\s+sponsor\b|\bcannot\s+sponsor\b|\bnot\s+(?:able|willing)\s+to\s+sponsor\b|\bno\s+(?:visa\s+)?sponsor(?:ship)?\s+(?:available|provided|offered)\b|\bsponsorship\s+(?:is\s+)?(?:not\s+available|unavailable)\b)/i;
 const SPONSORS_VISA_RE = /(\bwe\s+(?:do\s+)?sponsor(?:s)?\s+(?:h-?1b|visas?|work\s+visas?)?\b|\b(?:company|employer)\s+sponsors?\s+(?:h-?1b|visas?)\b|\b(?:visa|h-?1b|immigration)\s+sponsorship\s+(?:is\s+)?(?:available|provided|offered|ok|okay)\b|\bh-?1b\s+sponsorship\b|\b(?:will|can|may)\s+sponsor(?:\s+(?:h-?1b|visas?|work\s+visas?))?\b|\bsponsorship\s+(?:is\s+)?(?:available|provided|offered)\b|\bopen\s+to\s+(?:visa|h-?1b|immigration)\s+sponsorship\b|\bprovides?\s+(?:visa|h-?1b)\s+sponsorship\b)/i;
 const US_PERSON_PREFERRED_ONLY_RE = /(\b(?:u\.?s\.?|us)\s+persons?(?:\s+status)?\s+(?:is\s+)?preferred\b|\bpreferred[\s:]+(?:a\s+)?(?:u\.?s\.?|us)\s+person(?:\s+status)?\b)/gi;
@@ -574,7 +575,8 @@ function requiresSecurityClearance({ title, company, location, description, url 
   if (!blob.trim()) return false;
   const cleaned = blob
     .replace(CLEARANCE_EXPLICITLY_NOT_REQUIRED_RE, " ")
-    .replace(CLEARANCE_PREFERRED_ONLY_RE, " ");
+    .replace(CLEARANCE_PREFERRED_ONLY_RE, " ")
+    .replace(CLEARANCE_PUBLIC_TRUST_ONLY_RE, " ");
   return CLEARANCE_REQUIREMENT_RE.test(cleaned);
 }
 
@@ -630,14 +632,32 @@ function extractMinRequiredYoeWith(text, title, description, rangeRe, singleRes)
 }
 
 function extractMinRequiredYoe(text, title, description) {
-  return extractMinRequiredYoeWith(text, title, description, YOE_RANGE_RE, [
+  const fromDesc = extractMinRequiredYoeWith(text, "", description, YOE_RANGE_RE, [
+    YOE_MIN_PLUS_RE, YOE_YEARS_PLUS_RE, YOE_YEARS_EXPERIENCE_RE, YOE_LABEL_RE, YOE_PLAIN_YEARS_EXP_RE,
+  ]);
+  if (fromDesc != null) return fromDesc;
+  return extractMinRequiredYoeWith("", title, "", YOE_RANGE_RE, [
     YOE_MIN_PLUS_RE, YOE_YEARS_PLUS_RE, YOE_YEARS_EXPERIENCE_RE, YOE_LABEL_RE, YOE_PLAIN_YEARS_EXP_RE,
   ]);
 }
 
 function extractMinRequiredYoeFallback(text, title, description) {
   if (extractMinRequiredYoe(text, title, description) != null) return null;
-  return extractMinRequiredYoeWith(text, title, description, YOE_FALLBACK_RANGE_RE, [
+  const fromDesc = extractMinRequiredYoeWith(text, "", description, YOE_FALLBACK_RANGE_RE, [
+    YOE_FALLBACK_YEARS_OF_WORDS_EXP_RE,
+    YOE_FALLBACK_YEARS_APOS_RE,
+    YOE_FALLBACK_YEARS_NEAR_EXP_RE,
+    YOE_FALLBACK_YEARS_PLUS_CTX_RE,
+    YOE_FALLBACK_AT_LEAST_RE,
+    YOE_FALLBACK_YEARS_MINIMUM_RE,
+    YOE_FALLBACK_EXP_LABEL_RE,
+    YOE_FALLBACK_YOE_ABBREV_RE,
+    YOE_FALLBACK_IN_ROLE_RE,
+    YOE_FALLBACK_WORKING_AS_RE,
+    YOE_FALLBACK_YEARS_IN_FIELD_RE,
+  ]);
+  if (fromDesc != null) return fromDesc;
+  return extractMinRequiredYoeWith("", title, "", YOE_FALLBACK_RANGE_RE, [
     YOE_FALLBACK_YEARS_OF_WORDS_EXP_RE,
     YOE_FALLBACK_YEARS_APOS_RE,
     YOE_FALLBACK_YEARS_NEAR_EXP_RE,
@@ -1035,9 +1055,15 @@ function jobSalaryDisplay(job) {
 }
 
 function jobRequiresExcessiveYoe(job) {
-  // Display YOE (strict/preferred stamp, else fallback ~N+) — Nest prune gate.
-  const { n: ymin } = jobMinYoeDisplay(job);
-  return ymin != null && ymin > MAX_ACCEPTABLE_MIN_YOE;
+  // Re-parse JD; do not hide Open rows on a preferred-raised / title stamp.
+  const desc = jobDescriptionText(job);
+  const title = (job && job.title) || "";
+  const fromDesc = extractMinRequiredYoe(null, "", desc);
+  if (fromDesc != null) return fromDesc > MAX_ACCEPTABLE_MIN_YOE;
+  const fb = extractMinRequiredYoeFallback(null, "", desc);
+  if (fb != null) return fb > MAX_ACCEPTABLE_MIN_YOE;
+  const fromTitle = extractMinRequiredYoe(null, title, "");
+  return fromDesc == null && fromTitle != null && fromTitle > MAX_ACCEPTABLE_MIN_YOE;
 }
 
 function detectVisaSponsorship({ title, description, text } = {}) {
@@ -2515,13 +2541,12 @@ function isHiddenFromDeletedUi(job) {
 
 function deletedReasonGroupTotal(key) {
   const k = key == null ? "" : String(key);
-  if (
-    deletedReasonCounts
-    && typeof deletedReasonCounts === "object"
-    && Object.prototype.hasOwnProperty.call(deletedReasonCounts, k)
-  ) {
+  // Non-null object = server GROUP BY totals. Missing key is 0, never
+  // the virtual-list loaded length (that number grows as you scroll).
+  if (deletedReasonCounts && typeof deletedReasonCounts === "object") {
     const n = Number(deletedReasonCounts[k]);
     if (Number.isFinite(n)) return Math.max(0, n);
+    return 0;
   }
   return null;
 }
@@ -3277,7 +3302,11 @@ function populateDeletedReasonFilter() {
   if (deletedReasonCounts && typeof deletedReasonCounts === "object") {
     for (const key of Object.keys(deletedReasonCounts)) {
       if (HIDDEN_FROM_DELETED_UI_REASONS.has(key)) continue;
-      if (Number(deletedReasonCounts[key]) > 0) reasonSet.add(key);
+      if (Number(deletedReasonCounts[key]) > 0) {
+        // "" is the "No reason" group — never emit value="" (that's All reasons).
+        if (key === "" || key === "__none__") continue;
+        reasonSet.add(key);
+      }
     }
   }
   for (const j of jobs) {
@@ -3974,6 +4003,12 @@ function restoreQueueJobs(tab) {
     lastJobsRevision = null;
     _jobsPagesComplete = false;
     _queueHasMore = false;
+    // Keep FILTERS on the tab badge (e.g. Deleted 2798) instead of Open's total.
+    if (jobsListCounts && typeof jobsListCounts[tab] === "number") {
+      jobsListTotal = jobsListCounts[tab];
+    } else {
+      jobsListTotal = null;
+    }
     return false;
   }
   jobs = Array.isArray(snap.jobs) ? snap.jobs.slice() : [];
@@ -4303,6 +4338,7 @@ function countBucket(bucket, applyFilters = true) {
 }
 
 function renderStats() {
+  if (!_pollEverSucceeded) return;
   const stuck = countBucket("stuck");
   const ready = countBucket("ready");
   const progress = countBucket("progress");
@@ -4368,10 +4404,19 @@ function renderStats() {
 let _syncState = "live";
 let _pollInFlight = false;
 let _pollFailCount = 0;
+/** True after the first successful /api/jobs. First paint must not look like an outage. */
+let _pollEverSucceeded = false;
+/** Date.now() of the first poll() attempt (grace clock). */
+let _pollWatchStartedAt = 0;
+let _bannerGraceTimer = null;
+/** True when the current poll AbortController fired due to timeout (not a supersede). */
+let _jobsPollTimedOut = false;
 const STALE_SYNC_SEC_IDLE = 15;
 const STALE_SYNC_SEC_ACTIVE = 30;
-/** Brief Tailscale / Mac-sleep blips must not flash the red unreachable banner. */
-const POLL_FAILS_BEFORE_BANNER = 2;
+/** After first success: this many real consecutive failures → red banner. */
+const POLL_FAILS_BEFORE_BANNER = 3;
+/** First login / Tailscale: never flash red until this long with zero successes. */
+const POLL_BANNER_GRACE_MS = 5000;
 
 /** Recompute amber stale from last successful poll; never downgrade error or in-flight polls. */
 function updateSyncAgeIndicator() {
@@ -4404,6 +4449,55 @@ function applySyncDotUI(state) {
   showConnectionBanner(state === "error");
 }
 
+function _bannerGraceActive() {
+  if (_pollEverSucceeded) return false;
+  if (!_pollWatchStartedAt) return true;
+  return (Date.now() - _pollWatchStartedAt) < POLL_BANNER_GRACE_MS;
+}
+
+function _clearBannerGraceTimer() {
+  if (_bannerGraceTimer != null) {
+    clearTimeout(_bannerGraceTimer);
+    _bannerGraceTimer = null;
+  }
+}
+
+function _armUnreachableGrace() {
+  if (_pollEverSucceeded || _syncState === "error") return;
+  if (!_pollWatchStartedAt) _pollWatchStartedAt = Date.now();
+  if (_bannerGraceTimer != null) return;
+  const wait = Math.max(0, POLL_BANNER_GRACE_MS - (Date.now() - _pollWatchStartedAt));
+  _bannerGraceTimer = setTimeout(() => {
+    _bannerGraceTimer = null;
+    if (_pollEverSucceeded) return;
+    setSyncState("error");
+  }, wait);
+}
+
+function _notePollSuccess() {
+  const first = !_pollEverSucceeded;
+  _pollEverSucceeded = true;
+  _pollFailCount = 0;
+  _clearBannerGraceTimer();
+  setSyncState("live");
+  if (first) {
+    try { render(); } catch (_) { /* boot */ }
+    // Activity parses poll JSONL on the server GIL — never start it before
+    // the first /api/jobs success (reload used to wait minutes on /activity).
+    try { loadContinuousPollActivity(); } catch (_) { /* boot */ }
+    try {
+      ensureContinuousPollActivityPolling(
+        !!(continuousPollState && continuousPollState.running),
+      );
+    } catch (_) { /* boot */ }
+  }
+}
+
+function _isSupersededPollAbort(err) {
+  if (!err || err.name !== "AbortError") return false;
+  return !_jobsPollTimedOut;
+}
+
 /** Persistent boot/render failure banner (index.html #boot-error-bar). */
 function showBootError(message) {
   const bar = document.getElementById("boot-error-bar");
@@ -4419,6 +4513,11 @@ function showBootError(message) {
 
 /** Visible when /api/jobs is unreachable (server down or stale CfT error tab). */
 function showConnectionBanner(visible) {
+  // First paint / first in-flight / slow first /api/jobs must not flash red.
+  if (visible && _bannerGraceActive()) {
+    _armUnreachableGrace();
+    visible = false;
+  }
   let bar = document.getElementById("connection-error-bar");
   if (!visible) {
     bar?.remove();
@@ -5247,6 +5346,7 @@ function renderDeletedReasonGroups(items) {
     const reasonJs = escapeAttr(jsStringEscape(key));
     const total = deletedReasonGroupTotal(key);
     const n = total != null ? total : groupItems.length;
+    if (n <= 0) return "";
     const title = escapeAttr(
       `Permanently remove ${n} deleted job(s) in “${label}”`
     );
@@ -5399,6 +5499,7 @@ function buildListRowPlan(visible) {
       const reasonJs = escapeAttr(jsStringEscape(key));
       const total = deletedReasonGroupTotal(key);
       const n = total != null ? total : groupItems.length;
+      if (n <= 0) continue;
       const title = escapeAttr(
         `Permanently remove ${n} deleted job(s) in “${label}”`,
       );
@@ -5545,7 +5646,8 @@ function bindJobListRows(list) {
     row.addEventListener("click", (e) => {
       if (e.target.closest(".empty-reason-btn")) return;
       if (queue !== "deleted") return;
-      const next = key === deletedReasonFilter ? "" : key;
+      const filterVal = key === "" ? "__none__" : key;
+      const next = filterVal === deletedReasonFilter ? "" : filterVal;
       deletedReasonFilter = next;
       const sel = document.getElementById("deleted-reason-filter");
       if (sel) sel.value = next;
@@ -5580,9 +5682,33 @@ function bindJobListScroll() {
   }, { passive: true });
 }
 
+/** True when the sidebar is empty only because this tab's page-0 has not arrived.
+ *  Open->Deleted used to flash "No jobs yet" (jobs=[] while chips still show 2798). */
+function queueListStillLoading() {
+  if (jobs.length) return false;
+  if (!_pollEverSucceeded) return true;
+  if (lastJobsJSON != null) return false;
+  const bucket = (typeof queue === "string" && queue && queue !== "all") ? queue : "";
+  if (bucket === "deleted") {
+    const n = jobsListCounts && typeof jobsListCounts.deleted === "number"
+      ? jobsListCounts.deleted
+      : 0;
+    return n > 0;
+  }
+  if (bucket && jobsListCounts && typeof jobsListCounts[bucket] === "number") {
+    return jobsListCounts[bucket] > 0;
+  }
+  return false;
+}
+
 function renderList() {
   const list = document.getElementById("job-list");
   if (!list) return;
+  if (typeof queueListStillLoading === "function" ? queueListStillLoading() : (!_pollEverSucceeded && !jobs.length)) {
+    document.getElementById("filter-empty")?.classList.remove("visible");
+    list.innerHTML = `<div class="list-boot-msg" id="list-boot-msg">Loading jobs…</div>`;
+    return;
+  }
   document.getElementById("list-boot-msg")?.remove();
   populateSourceFilter();
   populateDeletedReasonFilter();
@@ -7461,7 +7587,7 @@ function render() {
   } catch (err) {
     console.error("render failed", err);
     showBootError(`Dashboard render failed (${err}). Hard-refresh or restart the server.`);
-    setSyncState("error");
+    // Render bugs use the boot bar, not the unreachable-server banner.
   }
 }
 
@@ -10047,10 +10173,11 @@ const POLL_JOBS_MS_ACTIVE = 3000;
 const POLL_JOBS_MS_IDLE = 30000;
 const POLL_STATUS_MS_ACTIVE = 1500;
 const POLL_STATUS_MS_IDLE = 15000;
-/** Fail to last-good quickly; retry on POLL_RECOVERY_MS. Do not wait 90s. */
-const POLL_JOBS_TIMEOUT_MS = 10000;
+/** Fail to last-good; retry on POLL_RECOVERY_MS. Do not wait 90s.
+ *  10s aborted Deleted page-0 when /api/jobs waited on the stamp build lock. */
+const POLL_JOBS_TIMEOUT_MS = 45000;
 const POLL_JOBS_TIMEOUT_MS_IDLE = POLL_JOBS_TIMEOUT_MS;
-const POLL_JOBS_TIMEOUT_MS_ACTIVE = 12000;
+const POLL_JOBS_TIMEOUT_MS_ACTIVE = 45000;
 /** Cap backoff so phone recovers within seconds after the server is back. */
 const POLL_BACKOFF_MAX_MS = 8000;
 const POLL_RECOVERY_MS = 2000;
@@ -10649,7 +10776,12 @@ function applyJobsListCounts(data) {
   if (counts && typeof counts === "object") {
     jobsListCounts = counts;
   }
-  if (data && data.deleted_reason_counts && typeof data.deleted_reason_counts === "object") {
+  if (
+    data
+    && Object.prototype.hasOwnProperty.call(data, "deleted_reason_counts")
+    && data.deleted_reason_counts != null
+    && typeof data.deleted_reason_counts === "object"
+  ) {
     deletedReasonCounts = data.deleted_reason_counts;
   }
   if (data && typeof data.total === "number" && Number.isFinite(data.total)) {
@@ -10815,13 +10947,17 @@ function maybeFetchMoreQueue() {
 async function poll() {
   if (_pollInFlight) {
     _pollWanted = true;
-    if (_jobsPollAbort) {
+    // Never abort the first Open page-1 fetch — hash/boot overlap used to
+    // cancel /api/jobs, then 10s retries stacked into a minutes-long hang.
+    if (_jobsPollAbort && _pollEverSucceeded) {
       try { _jobsPollAbort.abort(); } catch (_) { /* ignore */ }
     }
     return;
   }
   _pollInFlight = true;
   _pollWanted = false;
+  if (!_pollWatchStartedAt) _pollWatchStartedAt = Date.now();
+  _armUnreachableGrace();
   const fillGen = _jobsFillGen;
   const tab = queue;
   const stale = () => fillGen !== _jobsFillGen || tab !== queue;
@@ -10831,7 +10967,11 @@ async function poll() {
   const timeoutMs = active ? POLL_JOBS_TIMEOUT_MS_ACTIVE : POLL_JOBS_TIMEOUT_MS_IDLE;
   const controller = new AbortController();
   _jobsPollAbort = controller;
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  _jobsPollTimedOut = false;
+  const timeoutId = setTimeout(() => {
+    _jobsPollTimedOut = true;
+    try { controller.abort(); } catch (_) { /* ignore */ }
+  }, timeoutMs);
   try {
     const headers = {};
     if (lastJobsEtag) headers["If-None-Match"] = lastJobsEtag;
@@ -10852,8 +10992,7 @@ async function poll() {
         if (redirectToLoginIfUnauthorized(res)) return;
       } else {
         lastPollAt = Date.now();
-        _pollFailCount = 0;
-        setSyncState("live");
+        _notePollSuccess();
         rememberQueueJobs(tab);
         syncPollTimers();
         return;
@@ -10865,7 +11004,6 @@ async function poll() {
     const data = await res.json();
     if (stale()) return;
     lastPollAt = Date.now();
-    _pollFailCount = 0;
     const hold = !!data.fill_hold_active;
     const rev = data.revision != null ? Number(data.revision) : null;
     applyJobsListCounts(data);
@@ -10873,7 +11011,7 @@ async function poll() {
       if (rev != null) lastJobsRevision = rev;
       fillHoldActive = hold;
       rememberQueueJobs(tab);
-      setSyncState("live");
+      _notePollSuccess();
       syncPollTimers();
       return;
     }
@@ -10884,7 +11022,7 @@ async function poll() {
       && lastJobsJSON != null
     ) {
       rememberQueueJobs(tab);
-      setSyncState("live");
+      _notePollSuccess();
       syncPollTimers();
       return;
     }
@@ -10895,7 +11033,7 @@ async function poll() {
       _queueHasMore = !!data.has_more;
       _jobsPagesComplete = !_queueHasMore;
       rememberQueueJobs(tab);
-      setSyncState("live");
+      _notePollSuccess();
       syncPollTimers();
       return;
     }
@@ -10910,27 +11048,32 @@ async function poll() {
     syncPollTimers();
     // Keep unsaved inline edits intact if another job changes during polling.
     if (editingAppliedId || editingApplyUrlId) {
-      setSyncState("live");
+      _notePollSuccess();
       if (typeof syncListSelection === "function") syncListSelection();
       return;
     }
+    _notePollSuccess();
     render();
   } catch (e) {
-    if (stale()) return;
-    console.error("poll failed", e);
-    _pollFailCount = Math.min(_pollFailCount + 1, 6);
-    // Last-good rows stay on screen. One blip → amber; sustained → red banner.
-    if (_pollFailCount >= POLL_FAILS_BEFORE_BANNER) {
-      setSyncState("error");
+    if (stale() || _isSupersededPollAbort(e)) {
+      // Queue change / overlapping poll() — not an outage.
     } else {
-      applySyncDotUI("stale");
+      console.error("poll failed", e);
+      _pollFailCount = Math.min(_pollFailCount + 1, 6);
+      // First slow /api/jobs: grace timer only. After a live session, 3 fails → red.
+      if (_pollEverSucceeded && _pollFailCount >= POLL_FAILS_BEFORE_BANNER) {
+        setSyncState("error");
+      } else {
+        applySyncDotUI("stale");
+        _armUnreachableGrace();
+      }
+      const backoffMs = POLL_RECOVERY_MS;
+      if (_pollBackoffTimer != null) clearTimeout(_pollBackoffTimer);
+      _pollBackoffTimer = setTimeout(() => {
+        _pollBackoffTimer = null;
+        poll();
+      }, backoffMs);
     }
-    const backoffMs = POLL_RECOVERY_MS;
-    if (_pollBackoffTimer != null) clearTimeout(_pollBackoffTimer);
-    _pollBackoffTimer = setTimeout(() => {
-      _pollBackoffTimer = null;
-      poll();
-    }, backoffMs);
   } finally {
     clearTimeout(timeoutId);
     if (_jobsPollAbort === controller) _jobsPollAbort = null;
@@ -11573,7 +11716,8 @@ function ensureContinuousPollActivityPolling(running) {
     ? CONTINUOUS_POLL_ACTIVITY_MS
     : CONTINUOUS_POLL_ACTIVITY_MS_IDLE;
   const tick = () => { loadContinuousPollActivity(); };
-  tick();
+  // First paint: /api/jobs must win. Activity starts after _notePollSuccess.
+  if (_pollEverSucceeded) tick();
   _continuousPollActivityTimer = setInterval(tick, ms);
   if (!running) {
     const strip = document.getElementById("continuous-poll-live-strip");
@@ -11585,6 +11729,7 @@ function ensureContinuousPollActivityPolling(running) {
 
 async function loadContinuousPollActivity() {
   if (isGuestRole()) return;
+  if (!_pollEverSucceeded) return;
   try {
     const res = await fetch("/api/continuous-poll/activity?limit=60");
     const data = await res.json();
@@ -11955,7 +12100,6 @@ function startDashboardBuildWatcher() {
   } catch (bootErr) {
     console.error("dashboard boot failed", bootErr);
     showBootError(`Dashboard failed to start (${bootErr}). Hard-refresh or restart the server.`);
-    setSyncState("error");
   }
 })();
 

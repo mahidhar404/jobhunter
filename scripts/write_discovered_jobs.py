@@ -57,7 +57,10 @@ from text_normalize import (  # noqa: E402
 from blocked_urls import (  # noqa: E402
     block_deleted_job,
     block_keys_for_url,
+    identity_keys_from_tombstones,
+    listing_identity_key,
     load_blocked_id_set,
+    load_blocked_tombstones,
     load_blocked_url_set,
 )
 from dedup_jobs import (  # noqa: E402
@@ -65,7 +68,10 @@ from dedup_jobs import (  # noqa: E402
     soft_link_exact_title_peers,
 )
 from posting_identity import ats_org_key, company_org_key, posting_key  # noqa: E402
-from discovery_complete import ALWAYS_ON_PRUNE_REASONS  # noqa: E402
+from discovery_complete import (  # noqa: E402
+    ALWAYS_ON_PRUNE_REASONS,
+    SILENT_PRUNE_REASONS,
+)
 from multi_opening import detect_multi_opening  # noqa: E402
 from discovery_filters import (  # noqa: E402
     auto_delete_reason,
@@ -608,9 +614,13 @@ def write_workers_from_env() -> int:
 
 
 def _item_blocked_by_sets(
-    item: dict, *, blocked_urls: set, blocked_ids: set
+    item: dict,
+    *,
+    blocked_urls: set,
+    blocked_ids: set,
+    blocked_identities: set | None = None,
 ) -> bool:
-    """True when URL keys or base id hit the user-delete blocklist."""
+    """True when URL keys, base id, or org+title identity hit the blocklist."""
     company = item.get("company") or ""
     base_id = job_id_base(company, item.get("title"))
     if base_id in blocked_ids:
@@ -619,7 +629,13 @@ def _item_blocked_by_sets(
     for u in collect_all_urls(item):
         if u:
             blocked_keys.update(block_keys_for_url(u))
-    return bool(blocked_keys & blocked_urls)
+    if blocked_keys & blocked_urls:
+        return True
+    if blocked_identities:
+        ident = listing_identity_key(item)
+        if ident and ident in blocked_identities:
+            return True
+    return False
 
 
 def _prep_listing_for_ingest(
@@ -628,6 +644,7 @@ def _prep_listing_for_ingest(
     skip_companies: set,
     blocked_urls: set,
     blocked_ids: set,
+    blocked_identities: set | None = None,
 ) -> dict:
     """Resolve JD + tag fields for one listing (no jobs.json mutation).
 
@@ -652,14 +669,12 @@ def _prep_listing_for_ingest(
 
     if norm in skip_companies:
         return {"skip": "tracked", "item": item}
-    base_id = job_id_base(company, item.get("title"))
-    if base_id in blocked_ids:
-        return {"skip": "blocked", "item": item}
-    blocked_keys: set[str] = set()
-    for u in collect_all_urls(item):
-        if u:
-            blocked_keys.update(block_keys_for_url(u))
-    if blocked_keys & blocked_urls:
+    if _item_blocked_by_sets(
+        item,
+        blocked_urls=blocked_urls,
+        blocked_ids=blocked_ids,
+        blocked_identities=blocked_identities,
+    ):
         return {"skip": "blocked", "item": item}
 
     if not apply_url:
@@ -738,6 +753,7 @@ def _precompute_listing_preps(
     skip_companies: set,
     blocked_urls: set,
     blocked_ids: set,
+    blocked_identities: set | None = None,
 ) -> list[dict]:
     workers = write_workers_from_env()
     if workers <= 1 or len(listings) <= 1:
@@ -747,6 +763,7 @@ def _precompute_listing_preps(
                 skip_companies=skip_companies,
                 blocked_urls=blocked_urls,
                 blocked_ids=blocked_ids,
+                blocked_identities=blocked_identities,
             )
             for item in listings
         ]
@@ -759,6 +776,7 @@ def _precompute_listing_preps(
                     skip_companies=skip_companies,
                     blocked_urls=blocked_urls,
                     blocked_ids=blocked_ids,
+                    blocked_identities=blocked_identities,
                 ),
                 listings,
             )
@@ -771,6 +789,7 @@ def _prepare_listings_phase(
     skip_companies: set,
     blocked_urls: set,
     blocked_ids: set,
+    blocked_identities: set | None = None,
 ) -> list[dict]:
     """Phase 1: JD fetches (incl. Playwright) + cheap skip checks.
 
@@ -787,7 +806,34 @@ def _prepare_listings_phase(
         skip_companies=skip_companies,
         blocked_urls=blocked_urls,
         blocked_ids=blocked_ids,
+        blocked_identities=blocked_identities,
     )
+
+
+def _silent_block_snap(
+    *,
+    job_id: str | None,
+    company,
+    title,
+    apply_url: str | None,
+    job_url: str | None,
+    alternate_urls=None,
+) -> dict:
+    base = job_id_base(company, title)
+    ids = []
+    if job_id:
+        ids.append(str(job_id))
+    if base and base not in ids:
+        ids.append(base)
+    return {
+        "id": job_id or base,
+        "company": company,
+        "title": title,
+        "apply_url": apply_url,
+        "job_url": job_url,
+        "alternate_urls": list(alternate_urls or []),
+        "also_block_ids": ids,
+    }
 
 
 def _ingest_prepared(
@@ -798,6 +844,7 @@ def _ingest_prepared(
     blocked_urls: set | None = None,
     to_block: list | None = None,
     drop_prune: bool = False,
+    blocked_identities: set | None = None,
 ) -> dict:
     """Phase 2: in-memory ingest of prepared listings onto ``data['jobs']``.
 
@@ -817,6 +864,8 @@ def _ingest_prepared(
         j["id"] for j in data["jobs"] if isinstance(j, dict) and j.get("id")
     }
     identity_index = _JobIdentityIndex(data["jobs"])
+    ident_keys: set[tuple[str, str]] = set(blocked_identities or ())
+    drop_ids: set[str] = set()
     promote_items: list[dict] = []
     total = len(preps)
 
@@ -845,7 +894,10 @@ def _ingest_prepared(
         item = prep["item"]
         # Fresh blocklist under write lock — catch deletes that landed during prep.
         if blocked_urls is not None and _item_blocked_by_sets(
-            item, blocked_urls=blocked_urls, blocked_ids=blocked_ids
+            item,
+            blocked_urls=blocked_urls,
+            blocked_ids=blocked_ids,
+            blocked_identities=ident_keys,
         ):
             skipped_blocked += 1
             _maybe_emit(i)
@@ -886,27 +938,36 @@ def _ingest_prepared(
                 always_reason
                 and existing_match.get("status") == "discovered"
             ):
-                now = now_iso()
-                existing_match["status"] = "deleted"
-                existing_match["deleted_reason"] = always_reason
-                existing_match["deleted_at"] = now
-                existing_match["updated_at"] = now
-                existing_match["status_detail"] = (
-                    f"Pruned at ingest ({always_reason})."
-                )
                 skipped_filtered[always_reason] = skipped_filtered.get(
                     always_reason, 0
                 ) + 1
-                to_block.append({
-                    "id": existing_match.get("id"),
-                    "company": existing_match.get("company"),
-                    "title": existing_match.get("title"),
-                    "apply_url": existing_match.get("apply_url") or apply_url,
-                    "job_url": existing_match.get("job_url") or url or apply_url,
-                    "alternate_urls": list(
-                        existing_match.get("alternate_urls") or []
-                    ),
-                })
+                snap = _silent_block_snap(
+                    job_id=existing_match.get("id"),
+                    company=existing_match.get("company") or company,
+                    title=existing_match.get("title") or title,
+                    apply_url=existing_match.get("apply_url") or apply_url,
+                    job_url=existing_match.get("job_url") or url or apply_url,
+                    alternate_urls=existing_match.get("alternate_urls"),
+                )
+                ident = listing_identity_key(existing_match) or listing_identity_key(
+                    {"company": company, "title": title}
+                )
+                if ident:
+                    ident_keys.add(ident)
+                to_block.append(snap)
+                if always_reason in SILENT_PRUNE_REASONS:
+                    jid = existing_match.get("id")
+                    if jid:
+                        drop_ids.add(str(jid))
+                else:
+                    now = now_iso()
+                    existing_match["status"] = "deleted"
+                    existing_match["deleted_reason"] = always_reason
+                    existing_match["deleted_at"] = now
+                    existing_match["updated_at"] = now
+                    existing_match["status_detail"] = (
+                        f"Pruned at ingest ({always_reason})."
+                    )
             else:
                 skipped_existing += 1
             _maybe_emit(i)
@@ -939,6 +1000,23 @@ def _ingest_prepared(
                 "alternate_urls": list(tomb.get("alternate_urls") or []),
             })
             skipped_existing += 1
+            _maybe_emit(i)
+            continue
+
+        if prune_reason in SILENT_PRUNE_REASONS:
+            skipped_filtered[prune_reason] = skipped_filtered.get(prune_reason, 0) + 1
+            snap = _silent_block_snap(
+                job_id=None,
+                company=company,
+                title=title,
+                apply_url=apply_url,
+                job_url=url or apply_url,
+                alternate_urls=enriched.get("alternate_urls"),
+            )
+            ident = listing_identity_key({"company": company, "title": title, "apply_url": apply_url, "job_url": url})
+            if ident:
+                ident_keys.add(ident)
+            to_block.append(snap)
             _maybe_emit(i)
             continue
 
@@ -1115,6 +1193,10 @@ def _ingest_prepared(
             if entry.get("status") != "deleted":
                 promote_items.append(item)
         _maybe_emit(i)
+    if drop_ids:
+        data["jobs"] = [
+            j for j in (data.get("jobs") or []) if str(j.get("id") or "") not in drop_ids
+        ]
     _batch_promote_listings(promote_items)
     soft_link_exact_title_peers(data["jobs"])
     return {
@@ -1136,6 +1218,7 @@ def ingest_qualified_listings(
     blocked_ids: set,
     to_block: list | None = None,
     drop_prune: bool = False,
+    blocked_identities: set | None = None,
 ) -> dict:
     """Prep + ingest in one call.
 
@@ -1148,6 +1231,7 @@ def ingest_qualified_listings(
         skip_companies=skip_companies,
         blocked_urls=blocked_urls,
         blocked_ids=blocked_ids,
+        blocked_identities=blocked_identities,
     )
     return _ingest_prepared(
         preps,
@@ -1156,6 +1240,7 @@ def ingest_qualified_listings(
         blocked_urls=blocked_urls,
         to_block=to_block,
         drop_prune=drop_prune,
+        blocked_identities=blocked_identities,
     )
 
 
@@ -1202,6 +1287,7 @@ def main() -> None:
 
     blocked_urls = load_blocked_url_set()
     blocked_ids = load_blocked_id_set()
+    blocked_identities = identity_keys_from_tombstones(load_blocked_tombstones())
     to_block: list[dict] = []
     # Phase 1 (no jobs.json lock): JD fetches incl. Playwright can take
     # minutes; holding the write lock through them froze every other
@@ -1211,6 +1297,7 @@ def main() -> None:
         skip_companies=skip_companies,
         blocked_urls=blocked_urls,
         blocked_ids=blocked_ids,
+        blocked_identities=blocked_identities,
     )
     # Phase 2 (lock held): in-memory ingest only - no network, fast.
     # When data/jobs.db is populated (or JOBS_STORE=sqlite), locked_jobs_for_write
@@ -1220,6 +1307,7 @@ def main() -> None:
         # (minutes of JD fetches) are not re-minted.
         blocked_urls = load_blocked_url_set()
         blocked_ids = load_blocked_id_set()
+        blocked_identities = identity_keys_from_tombstones(load_blocked_tombstones())
         stats = _ingest_prepared(
             preps,
             data,
@@ -1227,6 +1315,7 @@ def main() -> None:
             blocked_urls=blocked_urls,
             to_block=to_block,
             drop_prune=bool(args.drop_prune),
+            blocked_identities=blocked_identities,
         )
     for snap in to_block:
         try:

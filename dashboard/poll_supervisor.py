@@ -610,6 +610,10 @@ _last_poll_daily_write_fp: str | None = None
 _last_poll_daily_write_mono: float = 0.0
 _POLL_DAILY_WRITE_MIN_INTERVAL_S = 30.0
 
+# Activity response TTL / cache / lock are defined on server.py (adopted
+# LOAD_GLOBAL). Do not construct threading.Lock here — this module has no
+# import threading and is imported before server binds names.
+
 
 def _source_day_bucket() -> dict[str, int]:
     return {
@@ -901,21 +905,27 @@ def _persist_poll_day_totals(
 
 
 def _open_pulled_today_count(*, now: datetime | None = None) -> int | None:
-    """Best-effort Open-ingest count for today (ET). None if jobs unavailable."""
+    """Best-effort Open-ingest count for today (ET). None if jobs unavailable.
+
+    Never ``load_all_as_dict`` / ``read_jobs()`` — /activity is on the first
+    paint path and must not hydrate 5k payloads on the HTTP thread.
+    """
     try:
         from stats_aggregate import count_open_pulled_today
     except Exception:
         return None
     data = None
     try:
-        data = read_jobs_cached()
+        with _jobs_snapshot_lock:
+            cached = _jobs_snapshot.get("data")
+        if isinstance(cached, dict):
+            data = cached
     except Exception:
-        try:
-            data = read_jobs()
-        except Exception:
-            return None
+        return None
+    if not isinstance(data, dict):
+        return None
     try:
-        jobs = list((data or {}).get("jobs") or [])
+        jobs = list(data.get("jobs") or [])
         return int(count_open_pulled_today(jobs, now=now))
     except Exception:
         return None
@@ -1034,6 +1044,21 @@ def continuous_poll_activity(*, limit: int = 80) -> dict:
     with recent unit/source updates from ``logs/continuous_poll_state.json``.
     """
     limit = max(10, min(int(limit or 80), 200))
+    now_mono = time.monotonic()
+    try:
+        lock = _activity_response_lock
+        cached = _activity_response_cache
+        ttl = float(_ACTIVITY_RESPONSE_TTL_S)
+        with lock:
+            if (
+                cached.get("payload") is not None
+                and cached.get("limit") == limit
+                and (now_mono - float(cached.get("mono") or 0.0)) < ttl
+            ):
+                return cached["payload"]
+    except Exception:
+        pass
+
     status = continuous_poll_status()
 
     metrics_rows: list[dict] = []
@@ -1243,7 +1268,7 @@ def continuous_poll_activity(*, limit: int = 80) -> dict:
     if state_updated_at and not health.get("state_updated_at"):
         health["state_updated_at"] = state_updated_at
 
-    return {
+    out = {
         **status,
         "last_tick_at": last_tick_at,
         "last_source": last_source,
@@ -1271,6 +1296,14 @@ def continuous_poll_activity(*, limit: int = 80) -> dict:
         "adzuna": health.get("adzuna"),
         "adzuna_term_idx": health.get("adzuna_term_idx"),
     }
+    try:
+        with _activity_response_lock:
+            _activity_response_cache["limit"] = limit
+            _activity_response_cache["mono"] = time.monotonic()
+            _activity_response_cache["payload"] = out
+    except Exception:
+        pass
+    return out
 
 
 def _schedule_stale_catchup_heal_if_needed(*, force: bool = False) -> None:

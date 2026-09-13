@@ -498,6 +498,30 @@ def test_continuous_poll_activity_empty_files() -> None:
         assert act["day_totals"]["boards_total"] == 0
 
 
+def test_continuous_poll_activity_does_not_hydrate_jobs() -> None:
+    """/activity must not load_all / read_jobs on the HTTP thread."""
+    td = tempfile.TemporaryDirectory()
+    base = Path(td.name)
+    metrics = base / "poll_metrics.jsonl"
+    metrics.write_text(
+        json.dumps({"type": "tick", "ts": "2026-09-13T10:00:00+00:00"}) + "\n",
+        encoding="utf-8",
+    )
+    with td, \
+            mock.patch.object(srv, "POLL_METRICS_FILE", metrics), \
+            mock.patch.object(srv, "CONTINUOUS_POLL_STATE_FILE", base / "missing_state.json"), \
+            mock.patch.object(srv, "CONTINUOUS_POLL_PID_FILE", base / "missing.pid"), \
+            mock.patch.object(srv, "_find_orphan_continuous_poll_pid", return_value=None), \
+            mock.patch.object(
+                srv, "read_jobs", side_effect=AssertionError("activity hydrated jobs")
+            ), \
+            mock.patch.object(
+                srv, "read_jobs_cached", side_effect=AssertionError("activity hydrated jobs")
+            ):
+        act = srv.continuous_poll_activity(limit=20)
+        assert "lines" in act
+
+
 def test_poll_day_totals_midnight_et_and_daily_log() -> None:
     """Day totals use America/New_York midnight and persist poll_daily_YYYY-MM-DD.json."""
     td = tempfile.TemporaryDirectory()
@@ -681,6 +705,8 @@ def test_ui_wires_continuous_poll_toggle() -> None:
     assert "toggleContinuousPoll" in js
     assert "togglePollSource" in js
     assert "loadContinuousPollActivity" in js
+    assert "if (!_pollEverSucceeded) return;" in js
+    assert "_jobsPollAbort && _pollEverSucceeded" in js
     assert "loadContinuousPollSources" in js
     assert "continuous-poll-live-strip" in js
     assert "continuous-poll-req-counts" in js
@@ -1117,6 +1143,7 @@ if __name__ == "__main__":
     test_restore_defers_when_discovery_still_running()
     test_continuous_poll_activity_from_metrics_and_state()
     test_continuous_poll_activity_empty_files()
+    test_continuous_poll_activity_does_not_hydrate_jobs()
     test_poll_day_totals_midnight_et_and_daily_log()
     test_continuous_poll_activity_request_counts()
     test_ui_wires_continuous_poll_toggle()
