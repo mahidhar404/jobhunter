@@ -12,6 +12,9 @@
 # URL:     https://partyrock.aws/  (or Testing/Real app via --test/--real)
 # CDP:     :18800 (shared with tailor_resume.py)
 #
+# GPU: --disable-gpu/--disable-gpu-compositing mandatory on spiderman (nvlddmkm TDR).
+# Also set HKCU GpuPreference=1 (AMD iGPU) as belt-and-suspenders if GPU path returns.
+#
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\open_partyrock_windows.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\open_partyrock_windows.ps1 -Real
@@ -138,6 +141,24 @@ if (-not (Test-Path -LiteralPath $UserData)) {
     Write-Error "PartyRock profile missing (do not recreate casually): $UserData"
 }
 
+# Prefer AMD iGPU (power saving) for chrome.exe - avoids NVIDIA RTX TDR path.
+# GpuPreference=1 is global per this chrome.exe path (all Chrome instances).
+function Ensure-ChromeIgpuPreference {
+    param([string]$ChromePath)
+    $regPath = "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences"
+    try {
+        if (-not (Test-Path -LiteralPath $regPath)) {
+            New-Item -Path $regPath -Force | Out-Null
+        }
+        New-ItemProperty -Path $regPath -Name $ChromePath -PropertyType String -Value "GpuPreference=1;" -Force | Out-Null
+        $got = (Get-Item -LiteralPath $regPath).GetValue($ChromePath)
+        Write-Host "GPU_PREF: $ChromePath => $got (1=power saving / AMD iGPU)"
+    } catch {
+        Write-Host "GPU_PREF_WARN: could not set UserGpuPreferences: $_"
+    }
+}
+Ensure-ChromeIgpuPreference -ChromePath $Chrome
+
 $sessions = @(Get-PartyRockChromeSessions)
 $cdpUp = Test-Cdp
 $session0Only = $false
@@ -231,6 +252,7 @@ call "$batEsc" "$urlEsc"
     }
     Write-Host "schtasks /Run ok: $($ran.Out.Trim())"
 } else {
+    # Software GL path — do not remove unless crashes are proven gone on 616.56+.
     $argsList = @(
         "--user-data-dir=$UserData",
         "--remote-debugging-port=$CdpPort",
