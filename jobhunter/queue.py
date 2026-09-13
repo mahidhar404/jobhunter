@@ -192,7 +192,7 @@ def queue_stats_probe() -> dict[str, int] | str:
 
 
 def _sqlite_queue_stats_hot() -> dict[str, int]:
-    """GROUP BY work_queue.status with ~50ms busy. No schema create."""
+    """GROUP BY work_queue.status with short busy timeout. No schema create."""
     import sqlite3
 
     import jobs_db
@@ -201,12 +201,10 @@ def _sqlite_queue_stats_hot() -> dict[str, int]:
     empty = {"pending": 0, "running": 0, "done": 0, "error": 0}
     if not jobs_db.db_file_exists(path):
         return empty
-    conn = jobs_db.connect_readonly(
-        path,
-        timeout=_HEALTH_CONNECT_TIMEOUT_S,
-        busy_timeout_ms=_HEALTH_BUSY_TIMEOUT_MS,
-    )
+    # jobs_db has connect(readonly=..., fast=...), not connect_readonly().
+    conn = jobs_db.connect(path, readonly=True, fast=True)
     try:
+        conn.execute(f"PRAGMA busy_timeout={int(_HEALTH_BUSY_TIMEOUT_MS)}")
         try:
             rows = conn.execute(
                 "SELECT status, COUNT(*) AS n FROM work_queue GROUP BY status"
