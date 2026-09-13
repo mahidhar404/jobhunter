@@ -210,7 +210,10 @@ def _sqlite_queue_stats_hot() -> dict[str, int]:
                 "SELECT status, COUNT(*) AS n FROM work_queue GROUP BY status"
             ).fetchall()
         except sqlite3.OperationalError as e:
-            if jobs_db.is_sqlite_busy(e):
+            is_busy = getattr(jobs_db, "is_sqlite_busy", None)
+            if callable(is_busy) and is_busy(e):
+                raise
+            if "locked" in str(e).lower() or "busy" in str(e).lower():
                 raise
             return empty
     finally:
