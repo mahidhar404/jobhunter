@@ -12,8 +12,8 @@
 # URL:     https://partyrock.aws/  (or Testing/Real app via --test/--real)
 # CDP:     :18800 (shared with tailor_resume.py)
 #
-# GPU: --disable-gpu/--disable-gpu-compositing mandatory on spiderman (nvlddmkm TDR).
-# Also set HKCU GpuPreference=1 (AMD iGPU) as belt-and-suspenders if GPU path returns.
+# GPU: HKCU GpuPreference=1 (power saving / AMD iGPU). Do not pass --disable-gpu when
+# routing to AMD — that was a software-GL stopgap during nvlddmkm TDR.
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\open_partyrock_windows.ps1
@@ -252,15 +252,13 @@ call "$batEsc" "$urlEsc"
     }
     Write-Host "schtasks /Run ok: $($ran.Out.Trim())"
 } else {
-    # Software GL path — do not remove unless crashes are proven gone on 616.56+.
+    # AMD iGPU via Ensure-ChromeIgpuPreference (GpuPreference=1). No --disable-gpu.
     $argsList = @(
         "--user-data-dir=$UserData",
         "--remote-debugging-port=$CdpPort",
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-sync",
-        "--disable-gpu",
-        "--disable-gpu-compositing",
         $Url
     )
     Start-Process -FilePath $Chrome -ArgumentList $argsList
