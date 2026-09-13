@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -37,7 +38,7 @@ def _sample_jobs():
             "location": "Remote, US",
             "status": "discovered",
             "work_mode": "remote",
-            "date_posted": "2026-08-20",
+            "date_posted": (date.today() - timedelta(days=2)).isoformat(),
             "source": "greenhouse",
             "salary_min": 150000,
             "salary_max": 180000,
@@ -52,7 +53,7 @@ def _sample_jobs():
             "location": "Austin, TX",
             "status": "discovered",
             "work_mode": "hybrid",
-            "date_posted_fallback": "2026-08-18",
+            "date_posted_fallback": (date.today() - timedelta(days=3)).isoformat(),
             "source": "linkedin",
             "min_yoe": 6,
             "apply_url": "https://www.linkedin.com/jobs/view/123",
@@ -191,8 +192,11 @@ def test_filter_jobs_for_export_date_uses_calendar_days():
     assert exp.is_stale_listing(
         {"date_posted": (today - timedelta(days=11)).isoformat()},
     )
-    assert not exp.is_stale_listing(
+    assert exp.is_stale_listing(
         {"date_posted": (today - timedelta(days=10)).isoformat()},
+    )
+    assert not exp.is_stale_listing(
+        {"date_posted": (today - timedelta(days=9)).isoformat()},
     )
 
 

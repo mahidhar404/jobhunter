@@ -54,8 +54,13 @@ fan out more than that.
 - Continuous missing-JD backfill (small batches): fetch JD → re-stamp
   work_mode / YOE / salary / clearance / us_person (no auto-prune afterward)
 - **Manual prune only** (dashboard **Prune** button / ``POST /api/prune``):
-  persisted rule checkboxes (management track, non-US, stale listing,
-  ``unresolved_apply_url``, …) plus optional **Closed / dead apply URL**
+  persisted rule checkboxes plus optional **Closed / dead apply URL**.
+  **Always-on permanent** (cannot uncheck): management track (people-managers /
+  execs plus Staff / Principal / Lead / Architect IC), non-US location, stale listing,
+  excessive YOE (6+ years; 5 stays).
+  Those keep a ``jobs.db`` tombstone row + ``blocked_urls`` so rediscovery
+  cannot remint Open — including a new apply URL / LinkedIn id for the same
+  company+title. Other reasons stay checkbox-optional.
   (HTTP liveness on all known ATS + company careers — concrete
   ``deleted_reason`` like **dead/404**, **closed/lever**,
   **closed/greenhouse**, **closed/ashby**; soft 403/429/timeout never
@@ -137,7 +142,7 @@ fan out more than that.
      API keys**, never invent keys). Title filter stays on.
    - `scripts/dedup_listings.py` merges all listings files, drops
      test/mock entries, indirect apply links, obviously irrelevant titles,
-     clearance/intel, >6 YOE, US-citizen / green-card-only (including USC/GC
+     clearance/intel, >=6 YOE, US-citizen / green-card-only (including USC/GC
      slang), not mere “unable to sponsor” / “authorized to work” / E-Verify;
      staffing-agency and C2C/contract listings are kept and tagged at write
      (``staffing_agency`` / ``c2c``), not pruned; fuzzy-merges the same role
@@ -359,8 +364,7 @@ fan out more than that.
   iCIMS): `ats_notes/<platform>.md` — append new lessons here, not to a
   job-specific note (fill paths that still inject platform notes read these
   files directly; the old dashboard `ats_notes_for_url` helper was removed)
-- Command-center dashboard: `dashboard/server.py` (start with
-  `python3 dashboard/server.py`, view at http://127.0.0.1:8787 — **Ops `/` only**; Classic is frozen and `/classic` redirects here)
+- Command-center dashboard: production is Windows `JobHunterNativeStart` + Tailscale `https://spiderman.tail393012.ts.net` (not `python3 dashboard/server.py`). **Ops `/` only**; Classic is frozen and `/classic` redirects here.
 - **Dummy autofill (never submit):** `PRODUCTION.md` + `./scripts/fastfill/run_fill_visible.sh`
   for headed fills; `scripts/fastfill/fast_fill.py` for batch/CI. Real applications use
   dashboard **Start** (agent + `profile.json`), not fastfill.

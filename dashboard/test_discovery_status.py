@@ -187,6 +187,11 @@ def test_write_discovered_uses_write_phase() -> None:
         listings = Path(td) / "listings"
         _reset(ck, listings)
         assert srv._begin_discovery()
+        # No scrape sources still pending — write phase must not be refreshed away.
+        with srv._discovery_lock:
+            for src in srv._discovery_state.get("sources") or []:
+                src["status"] = "completed"
+                src["enabled"] = True
         qf = Path(td) / "qualified.json"
         qf.write_text('[{"job_url": "https://example.com/j/1"}]\n')
         skip = Path(td) / "skip.json"

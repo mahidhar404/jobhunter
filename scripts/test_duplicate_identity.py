@@ -99,6 +99,31 @@ class PostingKeyTests(unittest.TestCase):
         self.assertEqual(key, "greenhouse.io:1234567")
         self.assertEqual(org, "greenhouse:acme")
 
+    def test_aggregator_org_key_is_company_not_board(self):
+        from posting_identity import ats_org_key, posting_identity_for_url
+
+        url = "https://www.linkedin.com/jobs/view/1234567890"
+        key, board_org = posting_identity_for_url(url)
+        self.assertEqual(key, "linkedin.com:1234567890")
+        self.assertEqual(board_org, "linkedin:jobs")
+        msft = {
+            "company": "Microsoft",
+            "title": "Data Scientist",
+            "apply_url": url,
+        }
+        wellsky = {
+            "company": "WellSky",
+            "title": "Data Scientist",
+            "apply_url": "https://www.linkedin.com/jobs/view/9876543210",
+        }
+        self.assertEqual(ats_org_key(msft), "company:microsoft")
+        self.assertEqual(ats_org_key(wellsky), "company:wellsky")
+        ashby = {
+            "company": "Acme Holdings",
+            "apply_url": "https://jobs.ashbyhq.com/acme/11111111-1111-1111-1111-111111111111",
+        }
+        self.assertEqual(ats_org_key(ashby), "ashby:acme")
+
 
 class DiscoveryWriteIdentityTests(unittest.TestCase):
     def test_matches_existing_alternate_url_and_folds_new_urls(self):

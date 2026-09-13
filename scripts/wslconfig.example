@@ -1,0 +1,9 @@
+# Copy to %USERPROFILE%\.wslconfig on Windows, then: wsl --shutdown
+# SPIDERMAN defaults (16GB Ryzen laptop) — leave headroom for Windows host.
+[wsl2]
+memory=6GB
+processors=4
+swap=4GB
+# Let an unused WSL2 VM exit after 60s. Do NOT set -1 — that pins ~6GB idle.
+# Prod dashboard is native Windows (JobHunterNativeStart), not WSL.
+vmIdleTimeout=60000

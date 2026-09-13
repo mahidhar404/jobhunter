@@ -815,6 +815,95 @@ def test_soft_fail_detects_fetch_json_and_rate_limit_lines() -> None:
         assert srv.discovery_log_has_soft_fail(p) is True
 
 
+def test_failed_merged_source_not_rescraped_on_resume() -> None:
+    """Soft-fail + merged listing must not re-enter scrape queue on resume."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        listings = Path(td) / "listings"
+        _reset(ck, listings)
+        today = srv._today_local_iso()
+        listing = listings / f"{today}-ats-recruitee.json"
+        listing.parent.mkdir(parents=True, exist_ok=True)
+        listing.write_text('[{"job_url":"https://example.com/r1"}]\n')
+        linkedin = str(listings / f"{today}-linkedin.json")
+        Path(linkedin).write_text("[]\n")
+        from discovery_complete import default_completion as dc
+        payload = {
+            "version": 2,
+            "run_id": "failed-merged",
+            "date": today,
+            "started_at": f"{today}T01:00:00",
+            "updated_at": f"{today}T02:00:00",
+            "status": "incomplete",
+            "enabled_sources": ["recruitee", "linkedin"],
+            "sources": {
+                "recruitee": {
+                    "status": "failed",
+                    "count": 1,
+                    "detail": "Soft-fail (partial, 1 listing(s))",
+                    "enabled": True,
+                    "listing_path": str(listing),
+                    "merged": True,
+                },
+                "linkedin": {
+                    "status": "stopped",
+                    "count": 0,
+                    "detail": "Interrupted",
+                    "enabled": True,
+                    "listing_path": linkedin,
+                    "merged": False,
+                },
+            },
+            "merged_paths": [str(listing)],
+            "merges_ok": 1,
+            "completion": dc(),
+        }
+        ck.write_text(json.dumps(payload, indent=2))
+        assert srv._checkpoint_has_leftover(payload, {"recruitee", "linkedin"}) is True
+        assert srv._begin_discovery({"recruitee", "linkedin"})
+        st = srv.discovery_status()
+        by_id = {s["id"]: s for s in st["sources"]}
+        assert by_id["recruitee"]["status"] == "failed"
+        assert by_id["recruitee"].get("merged") is True
+        assert by_id["linkedin"]["status"] == "collecting"
+        skip_ids = {
+            s["id"] for s in st["sources"]
+            if s.get("enabled") and (
+                s.get("status") in srv._DISCOVERY_SOURCE_DONE
+                or (s.get("status") == "failed" and s.get("merged"))
+            )
+        }
+        assert "recruitee" in skip_ids
+        assert "linkedin" not in skip_ids
+        srv._mark_incomplete_sources_stopped()
+        srv._finish_discovery(False, "test")
+
+
+def test_heal_clears_stale_incomplete_cta_without_checkpoint() -> None:
+    """Orch heal / no-disk-ck must not leave Incomplete — click Discover in memory."""
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "discovery_checkpoint.json"
+        _reset(ck)
+        with srv._discovery_lock:
+            srv._discovery_state["resume_available"] = True
+            srv._discovery_state["ok"] = False
+            srv._discovery_state["error"] = "Incomplete — click Discover to continue"
+            srv._discovery_state["last_outcome"] = "interrupted"
+        heal = srv._heal_stranded_discovery_checkpoint(reason="catchup_partial")
+        assert heal.get("ok") is True
+        assert heal.get("reason") == "no_checkpoint"
+        st = srv.discovery_status()
+        assert st["resume_available"] is False
+        assert st.get("error") in (None, "")
+        # Status reconcile also drops CTA if memory was poisoned again.
+        with srv._discovery_lock:
+            srv._discovery_state["resume_available"] = True
+            srv._discovery_state["error"] = "Incomplete — will auto-resume on reopen"
+        st2 = srv.discovery_status()
+        assert st2["resume_available"] is False
+        assert st2.get("error") in (None, "")
+
+
 if __name__ == "__main__":
     test_begin_discovery_skips_completed_from_checkpoint()
     test_hydrate_resume_banner_and_clear_on_full_finish()
@@ -833,4 +922,6 @@ if __name__ == "__main__":
     test_stale_scout_log_does_not_block_completion_resume()
     test_india_only_scout_not_skipped_when_us_enabled()
     test_soft_fail_detects_fetch_json_and_rate_limit_lines()
+    test_failed_merged_source_not_rescraped_on_resume()
+    test_heal_clears_stale_incomplete_cta_without_checkpoint()
     print("ok: discovery resume tests passed")

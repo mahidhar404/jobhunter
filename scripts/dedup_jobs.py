@@ -5,7 +5,9 @@ Merges only when confidence is high:
   - exact normalized URL or supported ATS posting-key match, OR
   - identical substantial full-JD fingerprints, with a same-ATS-org gate when
     normalized companies differ, OR
-  - exact-title same-ATS-org reposts when one posting is demonstrably fresher.
+  - exact-title same-ATS-org (or same-company aggregator) reposts when one
+    posting is demonstrably fresher. Aggregator boards are company-scoped
+    so LinkedIn/Indeed/Built In do not merge different employers.
 
 Winner keeps the better (ATS) apply_url. Among equal-quality ATS URLs, prefer the
 URL from the fresher posting (e.g. SmartRecruiters re-post). Winner's date_posted

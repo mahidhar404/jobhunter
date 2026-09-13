@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Optional Mac LaunchAgent: keep fill worker up on :8791 (Tailscale-reachable).
+
+  Install (Mac):
+    mkdir -p ~/Library/LaunchAgents
+    cp scripts/com.jobhunter.fill-worker.plist ~/Library/LaunchAgents/
+    # Edit WorkingDirectory / ProgramArguments paths if needed.
+    printf '%s\n' 'YOUR-FILL-TOKEN' > /Users/job/Projects/job-hunter/logs/fill_worker_token
+    chmod 600 /Users/job/Projects/job-hunter/logs/fill_worker_token
+    launchctl load ~/Library/LaunchAgents/com.jobhunter.fill-worker.plist
+
+  Unload:
+    launchctl unload ~/Library/LaunchAgents/com.jobhunter.fill-worker.plist
+
+  WSL dashboard must set:
+    JOBHUNTER_FILL_WORKER_URL=http://100.88.62.64:8791
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.jobhunter.fill-worker</string>
+  <key>WorkingDirectory</key>
+  <string>/Users/job/Projects/job-hunter</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/job/Projects/job-hunter/scripts/run_fill_worker_supervised.sh</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/job/Projects/job-hunter/logs/fill_worker_launchagent.out</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/job/Projects/job-hunter/logs/fill_worker_launchagent.err</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>JOBHUNTER_FILL_WORKER_HOST</key>
+    <string>0.0.0.0</string>
+    <key>JOBHUNTER_FILL_WORKER_PORT</key>
+    <string>8791</string>
+  </dict>
+</dict>
+</plist>

@@ -75,6 +75,9 @@ def test_search_jobs_jd_respects_timeout_and_limit():
 def test_api_jobs_search_route_returns_token_hits():
     srv = _load_server()
     handler = srv.Handler.__new__(srv.Handler)
+    handler.client_address = ("127.0.0.1", 9)
+    handler.headers = {**(getattr(handler, "headers", None) or {}), "Host": "127.0.0.1:8787"}
+    handler.request_version = "HTTP/1.1"
     handler.path = "/api/jobs/search?q=sponsorship,flexible"
     captured = {}
 
@@ -100,12 +103,13 @@ def test_api_jobs_search_route_returns_token_hits():
 def test_api_jobs_list_unchanged_no_jd_scan_on_search_helper_name():
     """Cold list path must stay stamp-only; search is a separate helper."""
     src = SERVER_PATH.read_text(encoding="utf-8")
-    assert "def search_jobs_jd_tokens(" in src
-    assert 'parts == ["api", "jobs", "search"]' in src
+    jobs = (HERE / "http_jobs.py").read_text(encoding="utf-8")
+    store = (HERE / "jobs_store.py").read_text(encoding="utf-8")
+    assert "def search_jobs_jd_tokens(" in store
+    assert 'parts == ["api", "jobs", "search"]' in jobs
+    assert "_http_jobs_detail_get" in src
     # List handler still uses cache, not search_jobs_jd_tokens
     list_idx = src.index('parts == ["api", "jobs"]')
-    search_idx = src.index('parts == ["api", "jobs", "search"]')
-    assert search_idx != list_idx
     snippet = src[list_idx : list_idx + 400]
     assert "search_jobs_jd_tokens" not in snippet
 

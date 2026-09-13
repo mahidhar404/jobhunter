@@ -1,0 +1,13 @@
+{
+  "id": "must_keep_lead_gen_title",
+  "title": "B2B Lead Gen Data Analyst",
+  "company": "Fixture SaaS",
+  "location": "Austin, TX",
+  "description": "Own inbound lead generation analytics. 3+ years of experience with SQL.",
+  "expect": {
+    "keep": true,
+    "reason": null,
+    "tags": { "clearance": false, "us_person": false },
+    "min_yoe": 3
+  }
+}

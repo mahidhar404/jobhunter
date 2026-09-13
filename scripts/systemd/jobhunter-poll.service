@@ -1,0 +1,28 @@
+[Unit]
+Description=Job Hunter continuous discovery poll
+After=network-online.target jobhunter-dashboard.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=yoges
+WorkingDirectory=/home/yoges/job-hunter
+EnvironmentFile=-/home/yoges/job-hunter/logs/dashboard.env
+Environment=JOBHUNTER_CONTINUOUS_POLL=1
+Environment=JOBHUNTER_CONTINUOUS_POLL_SCOUT=1
+Environment=JOBHUNTER_ATS_FETCH_MODE=hot
+Environment=JOBHUNTER_LISTING_CONDITIONAL=1
+Environment=JOBHUNTER_FINGERPRINT_GATE=0
+Environment=JOBHUNTER_UNITS_PER_TICK=64
+Environment=JOBHUNTER_ROLE=poll
+Environment=PYTHONPATH=/home/yoges/job-hunter
+ExecStart=/home/yoges/venvs/job-hunter/bin/python3 -u /home/yoges/job-hunter/scripts/continuous_poll.py
+Restart=always
+RestartSec=15
+MemoryHigh=1024M
+MemoryMax=1536M
+StandardOutput=append:/home/yoges/job-hunter/logs/continuous_poll_supervised.log
+StandardError=append:/home/yoges/job-hunter/logs/continuous_poll_supervised.log
+
+[Install]
+WantedBy=multi-user.target

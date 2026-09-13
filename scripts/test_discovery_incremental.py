@@ -2,7 +2,9 @@
 """Incremental skip / early-stop tests for discovery scrapers (no network)."""
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -234,6 +236,74 @@ class ExpresskaamMidSkipTests(unittest.TestCase):
         self.assertEqual(len(listings), 1)
         self.assertTrue(listings[0]["job_url"].endswith("/2"))
 
+    def test_paginates_all_known_until_total_pages(self):
+        """All-known pages must not early-stop; walk every API totalPages."""
+        known: set[str] = set()
+        add_url_keys(known, "https://boards.greenhouse.io/acme/jobs/1")
+        add_url_keys(known, "https://boards.greenhouse.io/acme/jobs/2")
+        page1 = {
+            "total": 3,
+            "totalPages": 3,
+            "jobs": [{
+                "id": "1",
+                "title": "Machine Learning Engineer",
+                "url": "https://boards.greenhouse.io/acme/jobs/1",
+                "description": "Build ML systems with PyTorch",
+                "source_name": "Acme",
+                "posted_date": "2026-08-30",
+                "locations": ["Remote"],
+                "country": "USA",
+            }],
+        }
+        page2 = {
+            "total": 3,
+            "totalPages": 3,
+            "jobs": [{
+                "id": "2",
+                "title": "Data Scientist",
+                "url": "https://boards.greenhouse.io/acme/jobs/2",
+                "description": "Analyze data with Python",
+                "source_name": "Acme",
+                "posted_date": "2026-08-30",
+                "locations": ["Remote"],
+                "country": "USA",
+            }],
+        }
+        page3 = {
+            "total": 3,
+            "totalPages": 3,
+            "jobs": [{
+                "id": "3",
+                "title": "MLOps Engineer",
+                "url": "https://boards.greenhouse.io/acme/jobs/3",
+                "description": "Ship models with Kubernetes",
+                "source_name": "Acme",
+                "posted_date": "2026-08-30",
+                "locations": ["Remote"],
+                "country": "USA",
+            }],
+        }
+        calls: list[str] = []
+
+        def fake_fetch(url: str, headers=None):
+            calls.append(url)
+            if "page=2" in url:
+                return page2
+            if "page=3" in url:
+                return page3
+            return page1
+
+        with mock.patch.object(se, "fetch_json", side_effect=fake_fetch), \
+             mock.patch.object(se, "polite_sleep"):
+            listings, stats = se.scrape(
+                country="USA", days=7, max_pages=None, skip_keys=known,
+            )
+        self.assertEqual(stats["pages_fetched"], 3)
+        self.assertEqual(stats["api_total_pages"], 3)
+        self.assertEqual(len(listings), 1)
+        self.assertTrue(listings[0]["job_url"].endswith("/3"))
+        self.assertEqual(len(calls), 3)
+
 
 class IndiaMidSkipTests(unittest.TestCase):
     def test_cutshort_skips_known_keeps_new(self):
@@ -344,6 +414,16 @@ class FeedMidSkipTests(unittest.TestCase):
 
 
 class GreenhouseLightFirstTests(unittest.TestCase):
+    def setUp(self):
+        self._env = mock.patch.dict(os.environ, {
+            "JOBHUNTER_LISTING_CONDITIONAL": "0",
+            "JOBHUNTER_FINGERPRINT_GATE": "0",
+        })
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+
     def test_skips_content_fetch_when_all_relevant_known(self):
         known_url = "https://boards.greenhouse.io/acme/jobs/1"
         sa._SKIP_URL_KEYS = set()
@@ -405,6 +485,48 @@ class GreenhouseLightFirstTests(unittest.TestCase):
         self.assertEqual(len(out), 1)
         self.assertEqual(len(calls), 2)
         self.assertTrue(any("content=true" in u for u in calls))
+
+
+class DiscoverSeedAndGzipTests(unittest.TestCase):
+    def test_seed_paths_exclude_poll_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            listings = Path(td)
+            poll = listings / "poll"
+            poll.mkdir()
+            keep = listings / "2026-09-01-builtin.json"
+            keep.write_text("[]")
+            drop = poll / "2026-09-01-greenhouse.json"
+            drop.write_text("[]")
+            out = sa.discover_listing_seed_paths([keep, drop])
+            self.assertEqual(out, [keep])
+            self.assertTrue(sa.is_poll_listing_path(drop))
+            self.assertFalse(sa.is_poll_listing_path(keep))
+
+    def test_fetch_json_sends_accept_encoding_and_decodes_gzip(self):
+        import gzip
+
+        captured: dict[str, str | None] = {}
+
+        class FakeResp:
+            headers = {"Content-Encoding": "gzip"}
+
+            def read(self):
+                return gzip.compress(b'{"jobs":[]}')
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            captured["ae"] = req.get_header("Accept-encoding")
+            return FakeResp()
+
+        with mock.patch.object(sa, "urlopen", side_effect=fake_urlopen):
+            data = sa.fetch_json("https://example.com/jobs")
+        self.assertEqual(data, {"jobs": []})
+        self.assertIn("gzip", (captured.get("ae") or "").lower())
 
 
 if __name__ == "__main__":

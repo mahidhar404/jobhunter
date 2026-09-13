@@ -56,8 +56,10 @@ def tag_url(tag: str) -> str:
     return f"{API_URL}?{urlencode({'tag': tag})}"
 
 
-def query_urls() -> list[str]:
-    """Untagged latest feed plus tagged feeds (dedup later)."""
+def query_urls(*, poll_mode: bool = False) -> list[str]:
+    if poll_mode:
+        from poll_units import REMOTEOK_CONTINUOUS_TAGS
+        return [tag_url(t) for t in REMOTEOK_CONTINUOUS_TAGS]
     return [API_URL, *[tag_url(t) for t in TAGS]]
 
 
@@ -100,9 +102,9 @@ def normalize_jobs(rows: list, *, skip_keys: set[str] | None = None) -> list[dic
     return out
 
 
-def scrape(*, skip_keys: set[str] | None = None) -> list[dict]:
+def scrape(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> list[dict]:
     raw: list = []
-    for _url, data in fetch_json_many(query_urls()):
+    for _url, data in fetch_json_many(query_urls(poll_mode=poll_mode)):
         if isinstance(data, list):
             raw.extend(data)
     jobs = dedup_by_url(normalize_jobs(raw, skip_keys=skip_keys))
@@ -117,6 +119,10 @@ def main() -> None:
         "--skip-urls", default=None,
         help="JSON array of URL keys to drop (jobs.json / blocked / prior listing)",
     )
+    parser.add_argument(
+        "--poll-mode", action="store_true",
+        help="Continuous poll: 4 tags only (python,data,devops,ml)",
+    )
     args = parser.parse_args()
 
     out_path = (
@@ -127,7 +133,7 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(skip_keys=skip_keys)
+    listings = scrape(skip_keys=skip_keys, poll_mode=args.poll_mode)
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

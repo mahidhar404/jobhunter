@@ -1,5 +1,6 @@
 #!/bin/bash
-# Optional launchd wrapper for always-on phone/Tailscale dashboard access.
+# Mac-local always-on wrapper. Not production (Windows JobHunterNativeStart hosts :8787).
+# Never run `python -m jobhunter start` on Mac while Windows owns jobs.db.
 # Desktop OmniDex quit (lifecycle=1) bootouts this LaunchAgent and kills :8787.
 # To restore phone access after quitting OmniDex, reload explicitly, e.g.:
 #   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.jobhunter.dashboard-server.plist

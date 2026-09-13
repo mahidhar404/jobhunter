@@ -4,6 +4,10 @@ Shared by dedup_listings.py and eval_discovery_filters.py. Conservative:
 generic titles pass when a RELEVANT_KEYWORDS hit appears in the title OR the
 first ~500 characters of the description. A few high-value title synonyms are
 gated (e.g. bare ``staff engineer`` / ``mts`` require ML/data context nearby).
+
+Hard non-DS titles (delivery driver, customer service, …) always fail.
+Generic SWE / DevOps / frontend titles without ML/data *in the title* do not
+pass on description alone — that path pulled too many unrelated roles.
 """
 from __future__ import annotations
 
@@ -62,7 +66,6 @@ RELEVANT_KEYWORDS = list(
 
 # Safe as standalone title hits (no extra context gate).
 EXTRA_TITLE_KEYWORDS = [
-    "member of technical staff",
     "applied ml",
     "applied machine learning",
 ]
@@ -73,8 +76,54 @@ _ML_DATA_CONTEXT_RE = re.compile(
     r"\b("
     r"machine learning|\bml\b|artificial intelligence|\bai\b|deep learning|"
     r"data sci(?:ence|entist)?|data eng(?:ineer|ineering)?|"
-    r"nlp|llm|generative ai|computer vision|model training|"
-    r"analytics engineer|data platform|data pipeline"
+    r"nlp|llm|generative ai|genai|computer vision|model training|"
+    r"analytics engineer|data platform|data pipeline|data analyst|"
+    r"data analytics|mlops|ai/ml"
+    r")\b",
+    re.I,
+)
+
+# Clearly outside the AI/ML/DS circle — never rescue via JD keywords.
+_ALWAYS_IRRELEVANT_TITLE_RE = re.compile(
+    r"\b("
+    r"delivery\s+(driver|expert|associate|consultant)|"
+    r"customer\s+service(\s+rep(resentative)?)?|"
+    r"medical\s+assistant|shelter\s+\w+|enrollment\s+(rep|specialist|associate)|"
+    r"fulfillment\s+technician|residential\s+assistant|"
+    r"cashier|barista|warehouse\s+(associate|worker|tech|picker)|"
+    r"truck\s+driver|\bcdl\b|nurse|nursing|teacher|tutor|"
+    r"office\s+manager|legal\s+counsel|paralegal|"
+    r"graphic\s+design(er)?|ux\s+designer|ui\s+designer|"
+    r"mechanical\s+engineer|civil\s+engineer|electrical\s+engineer|"
+    r"account\s+executive|sales\s+associate|inside\s+sales|"
+    r"sales\s+engineer|pre[\s-]?sales|"
+    r"benefits?\s+enrollment|complex\s+care\s+coordinator|"
+    r"help\s+desk|service\s+desk|desktop\s+support|"
+    r"retail\s+(associate|manager)|restaurant\s+manager|"
+    r"dental\s+hygienist|phlebotomist|real\s+estate|"
+    r"property\s+manager|forklift|janitor|custodian|"
+    r"receptionist|hr\s+generalist|talent\s+acquisition|"
+    r"business\s+development(\s+manager|\s+rep)?|"
+    r"customer\s+success\s+manager"
+    r")\b",
+    re.I,
+)
+
+# Generic eng titles: require ML/data signal *in the title* (no desc-only pass).
+_GENERIC_ENG_TITLE_RE = re.compile(
+    r"\b("
+    r"devops(\s+engineer)?|site\s+reliability(\s+engineer)?|\bsre\b|"
+    r"frontend\s+(engineer|developer)|front[\s-]?end\s+(engineer|developer)|"
+    r"backend\s+(engineer|developer)|back[\s-]?end\s+(engineer|developer)|"
+    r"full[\s-]?stack\s+(engineer|developer)|fullstack\s+(engineer|developer)|"
+    r"software\s+(engineer|developer)|software\s+dev\b|"
+    r"ios\s+(engineer|developer)|android\s+(engineer|developer)|"
+    r"security\s+engineer|network\s+engineer|support\s+engineer|"
+    r"cloud\s+support\s+engineer|qa\s+engineer|quality\s+assurance|"
+    r"product\s+manager|project\s+manager|"
+    r"technical\s+recruiter|\brecruiter\b|"
+    r"marketing\s+(engineer|manager|analyst|coordinator)|"
+    r"salesforce\s+\w+"
     r")\b",
     re.I,
 )
@@ -82,6 +131,7 @@ _ML_DATA_CONTEXT_RE = re.compile(
 _CONTEXT_GATED_TITLE_RES: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
     (re.compile(r"\bstaff engineer\b", re.I), _ML_DATA_CONTEXT_RE),
     (re.compile(r"\bmts\b", re.I), _ML_DATA_CONTEXT_RE),
+    (re.compile(r"\bmember of technical staff\b", re.I), _ML_DATA_CONTEXT_RE),
 )
 
 
@@ -140,7 +190,14 @@ def is_relevant_listing(
     desc_head = str(description or "")[:DESCRIPTION_RELEVANCE_CHARS].lower()
     gate_blob = f"{t} {desc_head}"
 
-    if _keyword_hit(t, RELEVANT_KEYWORDS) or _keyword_hit(t, EXTRA_TITLE_KEYWORDS):
+    if _ALWAYS_IRRELEVANT_TITLE_RE.search(t):
+        return False
+
+    title_kw = _keyword_hit(t, RELEVANT_KEYWORDS) or _keyword_hit(t, EXTRA_TITLE_KEYWORDS)
+    if title_kw:
+        return True
+    # Bare AI/ML/data signal in the title (e.g. "Senior AI Developer", "… Ai Ml").
+    if _ML_DATA_CONTEXT_RE.search(t):
         return True
     for title_re, ctx_re in _CONTEXT_GATED_TITLE_RES:
         if title_re.search(t) and ctx_re.search(gate_blob):
@@ -148,6 +205,11 @@ def is_relevant_listing(
 
     if title_only:
         return False
+
+    # Generic SWE/DevOps/… titles: pass only when the *title* itself carries
+    # an AI/ML/data signal (e.g. "AI Full-Stack Engineer"). JD alone is too noisy.
+    if _GENERIC_ENG_TITLE_RE.search(t):
+        return bool(_ML_DATA_CONTEXT_RE.search(t))
 
     if _keyword_hit(desc_head, RELEVANT_KEYWORDS) or _keyword_hit(
         desc_head, EXTRA_TITLE_KEYWORDS

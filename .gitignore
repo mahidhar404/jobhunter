@@ -42,10 +42,14 @@ resumes/
 
 # Python / local envs
 .venv/
+.venv-win/
+venv/
 **/__pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+# Leave on disk; adding it made `python -m unittest scripts.test_*` fail on Windows.
+scripts/__init__.py
 
 # Skyvern runtime noise
 skyvern_runtime/venv/
@@ -71,6 +75,7 @@ dashboard/discovery_last_run.json
 
 # OS / editor
 .DS_Store
+._*
 .idea/
 .vscode/
 
@@ -129,3 +134,71 @@ data/jobs.db-shm
 data/jobs.db-journal
 jobs.sqlite
 jobs.sqlite-*
+
+# Local SQLite / caches (prod DB lives on Windows/WSL; never commit)
+*.db
+*.db-wal
+*.db-shm
+data/http_cache.db
+jobs.db
+
+# Experiment / probe outputs (keep PLAN/SUMMARY if tracked; ignore bulky dumps)
+skyvern_runtime/archive/
+skyvern_runtime/exp_*/
+skyvern_runtime/*_exp_*/
+skyvern_runtime/discovery_scrapling_*/
+skyvern_runtime/*_MERGED_*/
+skyvern_runtime/bugfix_plan_*/
+skyvern_runtime/exp_*/raw/
+skyvern_runtime/exp_*/results.json
+skyvern_runtime/exp_*/run.log
+skyvern_runtime/*_exp_*/results*.json
+skyvern_runtime/*_exp_*/run.log
+data/archive/
+scripts/archive/
+scripts/scrapling_bench_results.json
+ats_companies.json.lock
+web_keys.json.lock
+
+# Dashboard verify screenshots (local)
+dashboard/static/.*-verify.png
+dashboard/static/.*-write.png
+
+# --- Windows prod / local scratch (never track; do not delete .venv-win) ---
+# Root deploy/debug one-shots and overlay folders (_patch, _deploy_*, …)
+/_*
+# Git bundles and rsync/tmp overlays
+*.bundle
+.deployment-archives/
+tmp_sync/
+/tmp_*
+# Duplicate copies of tracked scripts (canonical copies live under scripts/)
+/restart_dashboard_wsl.sh
+/run_dashboard_wsl_supervised.sh
+/sync_to_wsl.sh
+/poll_pref.py
+/restore_aug_unresolved.py
+/migrate_test.txt
+/datetime('now'
+/jh_*.ps1
+/jh_*.sh
+/wsl_*
+# Stray duplicate of dashboard/static/job_sort.js (the tracked source)
+dashboard/job_sort.js
+dashboard/static/test_*.js
+# scripts/ scratch one-shots (does not match scripts/manager_bridge/_common.py)
+scripts/_*.py
+scripts/_*.sh
+scripts/_*.ps1
+scripts/TOOLS.md
+# Editor/deploy backups (keep jobs.db.bak-native-* on disk; just untracked)
+*.bak
+*.bak-*
+*.bak*
+data/*.pre-native-*
+# Runtime lock dir (empty / ephemeral)
+locks/
+# Poll experiment dumps (soak notes stay on disk)
+skyvern_runtime/poll_opt_*/
+skyvern_runtime/poll_grok_*/
+skyvern_runtime/continuous_poll_discovery_merge/

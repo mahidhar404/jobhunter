@@ -132,8 +132,8 @@ def test_slim_does_not_reparse_when_unknown_stamps_exist():
                 }
             )
     assert slim["work_mode"] == "unknown"
-    assert slim["salary_min"] is None
-    assert slim["min_yoe"] is None
+    assert slim.get("salary_min") is None
+    assert slim.get("min_yoe") is None
     assert slim["jd_incomplete"] is False
 
 

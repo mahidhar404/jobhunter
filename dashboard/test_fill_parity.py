@@ -81,7 +81,7 @@ def test_configure_env_sets_parallel_headed_defaults():
 
 
 def test_headed_cap_surfaces_stuck_in_source():
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = (SERVER_PATH.parent / "fill_engine.py").read_text(encoding="utf-8")
     chunk = src.split("def _run_hybrid_fill_dummy_body", 1)[1].split(
         "def _dummy_fill_result_detail", 1
     )[0]

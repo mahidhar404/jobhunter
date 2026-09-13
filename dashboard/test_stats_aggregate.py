@@ -1,11 +1,13 @@
 from datetime import datetime, timezone
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 import server as srv
-from stats_aggregate import aggregate_stats
+from stats_aggregate import aggregate_stats, count_open_pulled_today
 
 
 NOW = datetime(2026, 8, 17, 12, tzinfo=timezone.utc)
+ET = ZoneInfo("America/New_York")
 
 
 def _job(job_id, status, **fields):
@@ -65,6 +67,7 @@ def test_aggregate_stats_covers_dates_funnel_aging_sources_cities_and_followups(
         "applied": 5,
     }
     assert stats["open_aging"] == {"over_14d": 2, "over_30d": 1}
+    assert stats["open_pulled_today"] == 0
     assert stats["by_source"][:5] == [
         {"name": "Indeed", "count": 4},
         {"name": "LinkedIn", "count": 3},
@@ -110,6 +113,7 @@ def test_aggregate_stats_does_not_mutate_jobs_and_handles_empty_input():
         "applied_month": 0,
         "funnel": {"open": 0, "ready": 0, "stuck": 0, "progress": 0, "applied": 0},
         "open_aging": {"over_14d": 0, "over_30d": 0},
+        "open_pulled_today": 0,
         "by_source": [],
         "by_city": [],
         "follow_ups_due": [],
@@ -140,6 +144,9 @@ def test_stats_route_reads_jobs_once_and_returns_aggregate():
     data = {"jobs": [{"id": "one", "status": "discovered"}]}
     expected = {"applied_week": 0}
     handler = object.__new__(srv.Handler)
+    handler.client_address = ("127.0.0.1", 9)
+    handler.headers = {**(getattr(handler, "headers", None) or {}), "Host": "127.0.0.1:8787"}
+    handler.request_version = "HTTP/1.1"
     handler.path = "/api/stats"
     handler._send_json = mock.MagicMock()
 
@@ -168,6 +175,39 @@ def test_open_funnel_excludes_needs_url_stubs():
     ]
     stats = aggregate_stats(jobs, now=NOW)
     assert stats["funnel"]["open"] == 1
+
+
+def test_open_pulled_today_uses_et_calendar_and_open_only():
+    """+N today = Open jobs first-ingested on today's America/New_York date."""
+    # 2026-08-17 02:30 UTC = still 2026-08-16 evening ET — "today" is Aug 16 ET.
+    now = datetime(2026, 8, 17, 2, 30, tzinfo=timezone.utc)
+    assert now.astimezone(ET).date().isoformat() == "2026-08-16"
+
+    jobs = [
+        # Today ET (Aug 16 evening UTC → Aug 16 ET)
+        _job("today-open", "discovered", created_at="2026-08-16T20:00:00Z"),
+        # Still today ET via discovered_at fallback
+        _job(
+            "today-fallback",
+            "cancelled",
+            discovered_at="2026-08-16T10:00:00-04:00",
+        ),
+        # UTC Aug 17 01:00 = Aug 16 21:00 ET → still today
+        _job("today-late-utc", "discovered", created_at="2026-08-17T01:00:00Z"),
+        # Aug 17 06:00 UTC = Aug 17 02:00 ET → next ET day
+        _job("next-et-day", "discovered", created_at="2026-08-17T06:00:00Z"),
+        # Yesterday ET
+        _job("yesterday", "discovered", created_at="2026-08-15T23:00:00-04:00"),
+        # Today but already left Open
+        _job("today-ready", "ready_for_review", created_at="2026-08-16T18:00:00Z"),
+        # Today stub — not Open work
+        _job("today-stub", "discovered", created_at="2026-08-16T18:00:00Z", needs_url=True),
+        # Deleted today — not net
+        _job("today-deleted", "deleted", created_at="2026-08-16T18:00:00Z"),
+    ]
+
+    assert count_open_pulled_today(jobs, now=now) == 3
+    assert aggregate_stats(jobs, now=now)["open_pulled_today"] == 3
 
 
 if __name__ == "__main__":

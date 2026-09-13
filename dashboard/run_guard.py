@@ -17,11 +17,16 @@ releases automatically if the holder crashes (OS-level flock semantics).
 """
 from __future__ import annotations
 
-import fcntl
 import re
+import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from jobhunter.platform.lock import LOCK_EX, LOCK_NB, LOCK_UN, flock  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCK_DIR = ROOT / "logs" / "run_locks"
@@ -49,10 +54,10 @@ def is_locked(session_key: str) -> bool:
     try:
         with open(path, "r+") as fh:
             try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                flock(fh, LOCK_EX | LOCK_NB)
             except OSError:
                 return True  # someone else holds it
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            flock(fh, LOCK_UN)
             return False
     except OSError:
         return False
@@ -72,7 +77,7 @@ def session_lock(session_key: str):
     try:
         fh = open(path, "w")
         try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            flock(fh, LOCK_EX | LOCK_NB)
             got = True
             with _own_lock:
                 _own_keys.add(session_key)
@@ -85,7 +90,7 @@ def session_lock(session_key: str):
         if fh is not None:
             try:
                 if got:
-                    fcntl.flock(fh, fcntl.LOCK_UN)
+                    flock(fh, LOCK_UN)
             except OSError:
                 pass
             fh.close()

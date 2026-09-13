@@ -32,11 +32,15 @@ def test_run_agent_message_no_key_marks_job_stuck(tmp_jobs=None):
             "status": "tailoring", "updated_at": srv.now_iso(),
         }]}))
         lock_file = jobs_file.with_suffix(".json.lock")
-        with mock.patch.object(srv, "JOBS_FILE", jobs_file), \
-             mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file), \
-             mock.patch.object(ar, "ROOT", tmp), \
-             mock.patch.object(ar, "LOGS_DIR", tmp / "logs"), \
-             mock.patch.dict(ar.os.environ, {}, clear=True):
+        with (
+            mock.patch.object(srv, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file),
+            mock.patch("jobs_lock.use_jobs_db", return_value=False),
+            mock.patch.dict("os.environ", {"JOBS_STORE": "json"}, clear=False),
+            mock.patch.object(ar, "ROOT", tmp),
+            mock.patch.object(ar, "LOGS_DIR", tmp / "logs"),
+            mock.patch.dict(ar.os.environ, {"JOBS_STORE": "json"}, clear=True),
+        ):
             # No key configured → runner returns EXIT_NO_KEY → server marks stuck.
             srv.run_agent_message("agent:job-hunter:job-1", "continue", timeout_s=30)
             data = json.loads(jobs_file.read_text())

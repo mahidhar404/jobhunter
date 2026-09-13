@@ -155,7 +155,7 @@ class FixtureScrapeTests(unittest.TestCase):
             "limit": 100,
             "totalFound": 1,
             "content": [{
-                "id": "sr1",
+                "id": "123456",
                 "name": "Senior Machine Learning Engineer",
                 "visibility": "PUBLIC",
                 "location": {"city": "Chicago", "region": "IL", "country": "United States"},
@@ -163,10 +163,10 @@ class FixtureScrapeTests(unittest.TestCase):
             }],
         }
         detail = {
-            "id": "sr1",
+            "id": "123456",
             "name": "Senior Machine Learning Engineer",
             "company": {"name": "AbbVie"},
-            "postingUrl": "https://jobs.smartrecruiters.com/AbbVie/sr1",
+            "postingUrl": "https://jobs.smartrecruiters.com/AbbVie/123456",
             "jobAd": {
                 "sections": {
                     "jobDescription": {
@@ -184,7 +184,7 @@ class FixtureScrapeTests(unittest.TestCase):
         def fake_fetch(url, *args, **kwargs):
             if url.rstrip("/").endswith("/postings") or "offset=" in url:
                 return listing
-            if url.endswith("/postings/sr1"):
+            if url.endswith("/postings/123456"):
                 return detail
             return None
 
@@ -192,7 +192,7 @@ class FixtureScrapeTests(unittest.TestCase):
             jobs = sa.scrape_smartrecruiters("AbbVie")
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["site"], "smartrecruiters")
-        self.assertIn("smartrecruiters.com/AbbVie/sr1", jobs[0]["job_url"])
+        self.assertIn("smartrecruiters.com/AbbVie/123456", jobs[0]["job_url"])
         self.assertIn("Build ML models", jobs[0]["description"])
         self.assertIn("5+ years", jobs[0]["description"])
 
@@ -499,6 +499,38 @@ class FixtureScrapeTests(unittest.TestCase):
         self.assertIn("Build pipelines", jobs[0]["description"])
         self.assertEqual(jobs[0]["location"], "Austin, TX")
         self.assertEqual(jobs[0]["date_posted"], "2026-07-01")
+
+    def test_jazzhr_skips_detail_fetch_for_known_url(self):
+        board_html = '''
+        <html><body>
+        <a href="https://acme.applytojob.com/apply/pIuCcNu1fu/AI-Data-Engineer">
+            AI Data Engineer
+        </a>
+        </body></html>
+        '''
+        from blocked_urls import block_keys_for_url
+
+        calls: list[str] = []
+
+        def fake_html(url: str) -> str | None:
+            calls.append(url)
+            if url.rstrip("/").endswith("/apply"):
+                return board_html
+            raise AssertionError(f"unexpected detail fetch: {url}")
+
+        sa._SKIP_URL_KEYS = set(block_keys_for_url(
+            "https://acme.applytojob.com/apply/pIuCcNu1fu/AI-Data-Engineer"
+        ))
+        sa._SKIPPED_KNOWN = 0
+        try:
+            with mock.patch.object(sa, "fetch_html", side_effect=fake_html):
+                jobs = sa.scrape_jazzhr("acme")
+            self.assertEqual(jobs, [])
+            self.assertEqual(sa._SKIPPED_KNOWN, 1)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0].endswith("/apply"))
+        finally:
+            sa._SKIP_URL_KEYS = set()
 
     def test_jazzhr_html_description_when_no_jobposting_ldjson(self):
         """Zealogics-style boards: Organization ld+json only; JD is #job-description."""

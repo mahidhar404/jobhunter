@@ -28,6 +28,8 @@ skip reason plus the final count.
 """
 import argparse
 import json
+
+from listings_write import write_listing_text
 import sys
 import time
 from datetime import date, datetime
@@ -64,6 +66,18 @@ IRRELEVANT_TITLE_HINTS = [
     "drafter", "cad operator", "engineering technician", "business development manager",
     "customer support consultant", "workforce analytics", "solution architect",
     "infrastructure engineer - data center networking",
+    # Clear non-DS / non-tech roles that still slip past weak JD keyword hits.
+    "delivery driver", "delivery expert", "customer service rep",
+    "customer service", "medical assistant", "shelter driver",
+    "shelter program", "enrollment rep", "enrollment specialist",
+    "enrollment associate", "fulfillment technician", "residential assistant",
+    "account executive", "technical recruiter", "us non it recruiter",
+    "office manager", "legal counsel", "graphic designer", "ux designer",
+    "ui designer", "junior mechanical engineer", "sales associate",
+    "benefits enrollment", "complex care coordinator",
+    "help desk", "desktop support", "retail associate", "warehouse picker",
+    "talent acquisition", "hr generalist", "customer success manager",
+    "inside sales", "receptionist", "forklift operator",
 ]
 # Seniority + US-location + clearance/intel filters live in
 # discovery_filters.py (shared with the dashboard hide rules for
@@ -180,6 +194,7 @@ def evaluate_listing(
         url=apply_url or direct_url or url,
         job_type=item.get("job_type"),
         regions=regions,
+        date_posted=item.get("date_posted"),
     )
     if prune_reason:
         return (f"prune:{prune_reason}", enriched)
@@ -276,6 +291,11 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("listings_files", nargs="*")
     parser.add_argument("--out", default=None)
+    parser.add_argument(
+        "--drop-prune",
+        action="store_true",
+        help="Drop prune:* rows instead of passing them to write_discovered tombstones",
+    )
     args = parser.parse_args()
 
     if args.listings_files:
@@ -317,14 +337,15 @@ def main() -> None:
         if drop_reason.startswith("prune:"):
             prune_key = drop_reason.split(":", 1)[1]
             skipped[prune_key] = skipped.get(prune_key, 0) + 1
-            candidates.append(enriched)
+            if not args.drop_prune:
+                candidates.append(enriched)
             continue
         skipped[drop_reason] = skipped.get(drop_reason, 0) + 1
 
     qualified, merged_count = deduplicate_candidates(candidates)
 
     out_path = Path(args.out) if args.out else ROOT / "listings" / f"{date.today().isoformat()}-qualified.json"
-    out_path.write_text(json.dumps(qualified, indent=2, default=str))
+    write_listing_text(out_path, json.dumps(qualified, indent=2, default=str))
 
     log(f"input: {len(all_listings)} listings across {len(paths)} file(s)")
     for reason, count in skipped.items():

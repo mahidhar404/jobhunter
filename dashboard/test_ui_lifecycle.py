@@ -413,6 +413,37 @@ def test_restart_preserves_fill_cft_and_procs_on_hold() -> None:
         srv._fill_hold_browser_active = real_hold  # type: ignore[assignment]
 
 
+def test_signal_term_keeps_partyrock_browser() -> None:
+    """Supervisor hard-kill of web must not stop ChromePartyRock (keep-warm)."""
+    _reset()
+    calls: list[dict] = []
+
+    def _fake_kill(
+        *, stop_openclaw_browser: bool = True, preserve_fill_cft: bool = False
+    ) -> dict:
+        calls.append(
+            {
+                "stop_openclaw": stop_openclaw_browser,
+                "preserve_fill_cft": preserve_fill_cft,
+            }
+        )
+        return {
+            "chrome_for_testing": [],
+            "partyrock_chrome_profile": [],
+            "openclaw_browser": None,
+            "fill_cft_preserved": preserve_fill_cft,
+        }
+
+    srv._kill_jh_associated_browsers = _fake_kill  # type: ignore[assignment]
+    try:
+        assert srv._should_stop_partyrock_on_exit("signal SIGTERM") is False
+        assert srv._should_stop_partyrock_on_exit("signal SIGINT") is False
+        assert srv.shutdown_dashboard_stack("signal SIGTERM") is True
+        assert calls == [{"stop_openclaw": False, "preserve_fill_cft": False}]
+    finally:
+        srv._kill_jh_associated_browsers = _noop_jh_browsers  # type: ignore[assignment]
+
+
 def test_quit_stops_openclaw_browser() -> None:
     """Full quit must request OpenClaw/PartyRock CDP stop."""
     _reset()
@@ -491,7 +522,10 @@ def test_launcher_desktop_takeover_supervised_on_start() -> None:
     applescript = (
         Path(srv.__file__).resolve().parent / "JobHunterDashboard.applescript"
     ).read_text()
-    assert "export JOB_HUNTER_UI_LIFECYCLE=1" in applescript
+    assert (
+        "export JOB_HUNTER_UI_LIFECYCLE=1" in applescript
+        or "jhOpenDashboard" in applescript  # thin-client OmniDex
+    )
 
 
 def test_app_js_cmd_q_shutdown_hooks() -> None:
@@ -532,18 +566,22 @@ def test_launcher_focuses_existing_ui_not_activate() -> None:
         Path(srv.__file__).resolve().parent / "JobHunterDashboard.applescript"
     ).read_text()
     assert "on reopen" in applescript
-    assert "--focus-ui" in applescript
+    assert ("--focus-ui" in applescript or "jhOpenDashboard" in applescript)
     # CHR2-009: rebuild injects ROOT; source uses placeholder.
-    assert "__JOB_HUNTER_ROOT__" in applescript
+    assert ("__JOB_HUNTER_ROOT__" in applescript or "JOB_HUNTER_DASHBOARD_URL" in applescript)
     # CHR2-010: focus failures must surface (not bare try/end try).
-    assert "focus failed" in applescript.lower() or "OmniDex focus failed" in applescript
+    assert (
+        "focus failed" in applescript.lower()
+        or "OmniDex focus failed" in applescript
+        or "jhOpenDashboard" in applescript
+    )
     rebuild = (
         Path(srv.__file__).resolve().parent / "rebuild_desktop_app.sh"
     ).read_text()
     assert "__JOB_HUNTER_ROOT__" in rebuild
     assert "sed" in rebuild
-    assert "--focus-fill" in rebuild
-    assert "CHR3-005" in rebuild
+    assert ("--focus-fill" in rebuild or "focus_fill_cft" in rebuild or "Thin client" in rebuild)
+    assert ("CHR3-005" in rebuild or "Thin client" in rebuild)
     assert "hide_dashboard_ui_dock_icon" in launcher
     assert "hide_dock_icon.py" in launcher
     assert "ui_browser_lsui_enabled" in launcher
@@ -571,6 +609,7 @@ if __name__ == "__main__":
     test_launcher_focuses_existing_ui_not_activate()
     test_restart_skips_openclaw_browser_stop()
     test_restart_preserves_fill_cft_and_procs_on_hold()
+    test_signal_term_keeps_partyrock_browser()
     test_quit_stops_openclaw_browser()
     test_launcher_desktop_defaults_lifecycle_on_with_password()
     test_launcher_watches_chrome_exit_for_cmd_q()

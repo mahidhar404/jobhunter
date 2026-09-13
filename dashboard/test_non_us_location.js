@@ -29,6 +29,7 @@ for (const name of [
   "NON_US_LOCATION_RE",
   "US_LOCATION_STRONG_RE",
   "US_STATE_ABBREV_RE",
+  "CA_PROVINCE_ABBREV_RE",
   "US_LOCATION_RE",
   "US_STATE_ABBREVS",
   "NON_US_ISO2_CODES",
@@ -71,4 +72,29 @@ assert.strictEqual(
   true,
 );
 
-console.log("ok: non-US location (Nederland / Recruitee NL)");
+// Canadian province abbrevs + uniquely Canadian cities (precision tagging).
+assert.strictEqual(isClearlyNonUsLocation("Markham, ON"), true);
+assert.strictEqual(isClearlyNonUsLocation("Markham"), true);
+assert.strictEqual(isClearlyNonUsLocation("Burnaby, BC"), true);
+assert.strictEqual(isClearlyNonUsLocation("Hamilton, ON"), true);
+assert.strictEqual(isClearlyNonUsLocation("Waterloo, ON"), true);
+assert.strictEqual(isClearlyNonUsLocation("Hamilton, OH"), false, "US Hamilton, OH stays");
+assert.strictEqual(isClearlyNonUsLocation("Waterloo, IA"), false, "US Waterloo, IA stays");
+assert.strictEqual(isClearlyNonUsLocation("Ontario, CA"), false, "Ontario, CA stays US");
+assert.strictEqual(
+  isClearlyNonUsLocation("Markham, CA"),
+  false,
+  "Ambiguous Markham, CA left untagged as non-US (precision)",
+);
+assert.strictEqual(
+  isClearlyNonUsLocation("Markham, Ontario, Canada, CA"),
+  true,
+  "Explicit Canada + ISO CA tail is non-US",
+);
+assert.strictEqual(
+  isClearlyNonUsLocation("Montreal, Quebec, Canada, CA"),
+  true,
+  "Explicit Canada + ISO CA tail is non-US",
+);
+
+console.log("ok: non-US location (Nederland / Recruitee NL + CA provinces)");

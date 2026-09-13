@@ -11,6 +11,10 @@ Fallback: long-lived Chrome-for-Testing + CDP (``:18801``), background tab,
 ``domcontentloaded`` only — concurrency ≤2 (env ``LINKEDIN_RESOLVE_CONCURRENCY``,
 max 3). Never one-shot ``launch_persistent_context`` relaunches.
 
+On-demand Resolve & Fetch (``extract_linkedin_listing``): one LinkedIn visit
+extracts JD + apply/ATS URL from that page and stops. It does not crawl
+amazon.jobs / Greenhouse as a required second hop. CAPTCHA → stop (never solve).
+
 Never: submit an application, click final Submit, solve CAPTCHA, automate
 Easy Apply, or use daily Chrome / dashboard_ui / PartyRock / fill profiles.
 
@@ -20,6 +24,7 @@ path is unavailable or finds no offsite link.
 from __future__ import annotations
 
 import html as html_lib
+import json
 import os
 import re
 import sys
@@ -37,13 +42,21 @@ from apply_urls import (  # noqa: E402
     is_known_ats_url,
     normalize_url,
 )
+from jd_quality import (  # noqa: E402
+    classify_jd_text,
+    looks_like_heading_only_shell,
+    looks_like_unrendered_template,
+)
 from linkedin_resolve_profile import (  # noqa: E402
-    ensure_linkedin_resolve_browser,
+    cdp_http_ready,
+    cdp_port_open,
     linkedin_resolve_cdp_ws_endpoint,
     linkedin_resolve_profile_dir,
     load_linkedin_cookies,
     login_required_message,
     profile_has_li_at,
+    profile_has_live_browser,
+    profile_session_ready,
     profile_in_use_message,
 )
 
@@ -74,6 +87,10 @@ _SIGNIN_URL_HINTS = (
 
 DEFAULT_TIMEOUT_MS = 45_000
 NAV_TIMEOUT_MS = 30_000
+# On-demand Resolve & Fetch: fail in ~8–15s, never hang on connect_over_cdp.
+CDP_CONNECT_TIMEOUT_MS = 3_000
+EXTRACT_NAV_TIMEOUT_MS = 12_000
+CDP_SEMA_WAIT_S = 3.0
 DEFAULT_RESOLVE_CONCURRENCY = 2
 MAX_RESOLVE_CONCURRENCY = 3
 DEFAULT_HTTP_CONCURRENCY = 36
@@ -137,6 +154,21 @@ def linkedin_allow_cdp_from_env() -> bool:
     Set ``LINKEDIN_ALLOW_CDP=1`` to re-enable Playwright/CDP fallback.
     """
     return (os.environ.get("LINKEDIN_ALLOW_CDP") or "").strip() == "1"
+
+
+def effective_linkedin_allow_cdp(allow_cdp: bool | None = None) -> bool:
+    """Hard kill-switch: CDP never runs unless ``LINKEDIN_ALLOW_CDP=1``.
+
+    Callers historically passed ``allow_cdp=True`` (enrich / JD backfill),
+    which bypassed the env gate and kept opening ChromeLinkedInResolve tabs
+    unprompted. Env off always wins; ``allow_cdp=False`` also wins; ``None``
+    or ``True`` both require the env flag.
+    """
+    if not linkedin_allow_cdp_from_env():
+        return False
+    if allow_cdp is None:
+        return True
+    return bool(allow_cdp)
 
 
 def _cdp_semaphore() -> threading.Semaphore:
@@ -1395,6 +1427,11 @@ def _is_keep_tab_url(url: str | None) -> bool:
 
 
 def _linkedin_job_orphan_pages(pages: list) -> list:
+    """LinkedIn tabs that are safe to close after resolve (not feed/login).
+
+    Includes /jobs/view, search-results, company jobs boards — anything that
+    CDP resolve or a leaked navigation may leave behind.
+    """
     orphans: list = []
     for p in pages:
         try:
@@ -1404,13 +1441,27 @@ def _linkedin_job_orphan_pages(pages: list) -> list:
         if _is_keep_tab_url(url):
             continue
         low = url.lower()
-        if "/jobs/view/" in low or "/jobs/collections/" in low or "/job/" in low:
+        if "linkedin.com" not in low:
+            # Offsite apply tabs spawned by a click — close after extract.
+            orphans.append(p)
+            continue
+        if any(
+            x in low
+            for x in (
+                "/jobs/view/",
+                "/jobs/collections/",
+                "/jobs/search",
+                "/jobs/search-results",
+                "/job/",
+                "/company/",
+            )
+        ):
             orphans.append(p)
     return orphans
 
 
-def _close_orphan_linkedin_job_tabs(context: Any, *, keep_at_most: int = 1) -> int:
-    """Close leftover LinkedIn job tabs; keep feed/home. Returns closed count."""
+def _close_orphan_linkedin_job_tabs(context: Any, *, keep_at_most: int = 0) -> int:
+    """Close leftover LinkedIn job/search tabs; keep feed/home. Returns closed count."""
     if context is None:
         return 0
     try:
@@ -1418,7 +1469,7 @@ def _close_orphan_linkedin_job_tabs(context: Any, *, keep_at_most: int = 1) -> i
     except Exception:
         return 0
     orphans = _linkedin_job_orphan_pages(pages)
-    # Keep newest keep_at_most orphans (usually 0 before open).
+    # Keep newest keep_at_most orphans (default 0 — never leave job tabs).
     to_close = orphans[:-keep_at_most] if keep_at_most > 0 else orphans
     closed = 0
     for p in to_close:
@@ -1479,15 +1530,16 @@ def playwright_session_fn(
     *,
     click_label: str | None = None,
     headless: bool = False,
-    timeout_ms: int = DEFAULT_TIMEOUT_MS,
+    timeout_ms: int = EXTRACT_NAV_TIMEOUT_MS,
 ) -> dict:
     """Open LinkedIn job via CDP attach to the long-lived resolve browser.
 
-    PartyRock pattern: ``ensure_linkedin_resolve_browser`` then
-    ``connect_over_cdp`` — never one-shot Playwright persistent relaunch.
-    Always headed. ``headless=True`` is ignored. Never close the CDP browser
-    process (disconnect only; close per-job tabs in ``finally``).
-    Opens the job tab in the **background** (no dashboard focus steal).
+    Fail fast if DevTools is down (``Chrome not attached``) — never wait 25s
+    for ``ensure_linkedin_resolve_browser`` to launch Chrome. Then
+    ``connect_over_cdp`` with a hard timeout — never one-shot Playwright
+    persistent relaunch. Always headed. ``headless=True`` is ignored. Never
+    close the CDP browser process (disconnect only; close per-job tabs in
+    ``finally``). Opens the job tab in the **background**.
     Hard-capped by ``LINKEDIN_RESOLVE_CONCURRENCY`` (default 2, max 3).
     """
     # LinkedIn session resolve must never run headless.
@@ -1495,44 +1547,54 @@ def playwright_session_fn(
     global _owned_cdp_tabs
 
     profile_dir = Path(profile_dir)
-    # Resolve path: never steal_focus (dashboard stays frontmost).
-    ensured = ensure_linkedin_resolve_browser(profile=profile_dir, steal_focus=False)
-    if not ensured.get("ok"):
-        reason = "profile_in_use" if ensured.get("already_open_no_cdp") else "browser_error"
+    nav_ms = max(1_000, min(int(timeout_ms or EXTRACT_NAV_TIMEOUT_MS), EXTRACT_NAV_TIMEOUT_MS))
+
+    # Dead CDP: do not launch Chrome (ensure waits up to 25s). Fail in ~1.5s.
+    if not cdp_http_ready():
+        if profile_has_live_browser(profile_dir) and not cdp_port_open():
+            return {
+                "current_url": "",
+                "page_text": "",
+                "apply_labels": [],
+                "error": profile_in_use_message(profile_dir),
+                "reason": "profile_in_use",
+            }
         return {
             "current_url": "",
             "page_text": "",
             "apply_labels": [],
-            "error": str(ensured.get("error") or "LinkedIn CDP failed"),
-            "reason": reason,
+            "error": "Chrome not attached",
+            "reason": "chrome_not_attached",
         }
 
     from playwright.sync_api import sync_playwright
 
     conc = resolve_concurrency_from_env()
     sem = _cdp_semaphore()
-    acquired = sem.acquire(blocking=True, timeout=120)
+    acquired = sem.acquire(blocking=True, timeout=CDP_SEMA_WAIT_S)
     if not acquired:
         return {
             "current_url": "",
             "page_text": "",
             "apply_labels": [],
-            "error": "CDP tab semaphore timeout",
-            "reason": "browser_error",
+            "error": "Chrome not attached (CDP tab busy)",
+            "reason": "chrome_not_attached",
         }
 
     cdp_url = linkedin_resolve_cdp_ws_endpoint()
     with sync_playwright() as p:
         try:
-            browser = p.chromium.connect_over_cdp(cdp_url)
+            browser = p.chromium.connect_over_cdp(
+                cdp_url, timeout=CDP_CONNECT_TIMEOUT_MS
+            )
         except Exception as e:
             sem.release()
             return {
                 "current_url": "",
                 "page_text": "",
                 "apply_labels": [],
-                "error": f"CDP connect failed: {e}"[:300],
-                "reason": "browser_error",
+                "error": f"Chrome not attached: {e}"[:300],
+                "reason": "chrome_not_attached",
             }
         context = None
         pages_before: list = []
@@ -1540,8 +1602,8 @@ def playwright_session_fn(
         page = None
         try:
             context = browser.contexts[0] if browser.contexts else browser.new_context()
-            # Before opening: close orphan LinkedIn job tabs (keep feed/home).
-            _close_orphan_linkedin_job_tabs(context, keep_at_most=1)
+            # Before opening: close orphan LinkedIn job/search tabs (keep feed/home).
+            _close_orphan_linkedin_job_tabs(context, keep_at_most=0)
             open_n = _open_pages_count(browser)
             if open_n > conc + 2:
                 _close_orphan_linkedin_job_tabs(context, keep_at_most=0)
@@ -1563,14 +1625,14 @@ def playwright_session_fn(
             with _cdp_tab_lock:
                 _owned_cdp_tabs += 1
             owned_page = _open_job_page_background(
-                browser, context, job_url, timeout_ms=NAV_TIMEOUT_MS
+                browser, context, job_url, timeout_ms=nav_ms
             )
             page = owned_page
             # Keep OmniDex / dashboard focused — do not raise the CfT window.
-            page.set_default_timeout(min(timeout_ms, NAV_TIMEOUT_MS))
+            page.set_default_timeout(nav_ms)
             # Fast path fallback: domcontentloaded only (skip full network idle).
             try:
-                page.wait_for_load_state("domcontentloaded", timeout=8000)
+                page.wait_for_load_state("domcontentloaded", timeout=min(8000, nav_ms))
             except Exception:
                 pass
 
@@ -1625,10 +1687,15 @@ def playwright_session_fn(
             }
         finally:
             # Close every tab this resolve opened (owned job tab + click-spawned
-            # tabs). Leave pre-existing feed/login/blank tabs and the CDP browser.
+            # tabs), then sweep any leftover job/search orphans. Leave feed/login
+            # and the CDP browser process alone.
             try:
                 _close_resolve_tabs(context, pages_before)
             finally:
+                try:
+                    _close_orphan_linkedin_job_tabs(context, keep_at_most=0)
+                except Exception:
+                    pass
                 with _cdp_tab_lock:
                     _owned_cdp_tabs = max(0, _owned_cdp_tabs - 1)
                 sem.release()
@@ -1645,6 +1712,7 @@ def resolve_linkedin_apply_url(
     timeout_ms: int = DEFAULT_TIMEOUT_MS,
     prefer_http: bool = True,
     allow_cdp: bool | None = None,
+    follow_ats: bool = True,
     http_session: Any = None,
     http_cookies: dict[str, str] | None = None,
 ) -> dict:
@@ -1654,15 +1722,20 @@ def resolve_linkedin_apply_url(
     only when ``allow_cdp`` is true (default: ``LINKEDIN_ALLOW_CDP=1`` only)
     and HTTP authwall / needs_cdp / transport failure. ``session_fn``
     injectable for tests (still runs when injected even if CDP is off).
+
+    ``follow_ats=False`` stays on the LinkedIn listing: href/JSON apply URL
+    only — never click Apply or wait for amazon.jobs / Greenhouse.
     """
     # LinkedIn session resolve must never run headless (sign-in wall / cookie wipe).
     headless = False
-    if allow_cdp is None:
-        allow_cdp = linkedin_allow_cdp_from_env()
+    allow_cdp = effective_linkedin_allow_cdp(allow_cdp)
 
     profile = Path(profile_dir) if profile_dir is not None else linkedin_resolve_profile_dir()
-    # Require li_at — initialized-but-logged-out still hits authwall.
-    ready = bool(profile_ready) if profile_ready is not None else profile_has_li_at(profile)
+    # li_at in cookie DB, or live CDP browser (cookie DB locked while Chrome runs).
+    if profile_ready is not None:
+        ready = bool(profile_ready)
+    else:
+        ready = profile_session_ready(profile, allow_cdp=bool(allow_cdp))
 
     if not is_linkedin_job_url(job_url):
         return {
@@ -1703,14 +1776,16 @@ def resolve_linkedin_apply_url(
             return http_decision
         if reason == "not_logged_in" and http_decision.get("message") == "no_li_at_cookie":
             if session_fn is None:
-                http_decision.pop("needs_cdp", None)
-                return decide_from_snapshot(
-                    job_url=job_url,
-                    current_url="",
-                    page_text="",
-                    apply_labels=[],
-                    profile_ready=False,
-                )
+                if not (allow_cdp and ready):
+                    http_decision.pop("needs_cdp", None)
+                    return decide_from_snapshot(
+                        job_url=job_url,
+                        current_url="",
+                        page_text="",
+                        apply_labels=[],
+                        profile_ready=False,
+                    )
+                # Cookie DB unreadable while Chrome holds CDP — attach below.
             # Injected session_fn (tests) — fall through despite empty cookie DB.
         # Terminal without browser: Easy Apply / clear no_external already returned.
         # authwall / needs_cdp / http_error → CDP only when explicitly allowed.
@@ -1811,6 +1886,10 @@ def resolve_linkedin_apply_url(
         apply_href_candidates=list(snap.get("apply_href_candidates") or []),
         page_html=str(snap.get("page_html") or "") or None,
     )
+    if decision.get("action") == "click_external_apply" and not follow_ats:
+        decision.pop("action", None)
+        decision.pop("click_label", None)
+        return decision
     if decision.get("action") == "click_external_apply":
         label = str(decision.get("click_label") or "")
         snap2 = _run(label)
@@ -1862,3 +1941,348 @@ def job_linkedin_url(job: dict) -> str | None:
         if is_linkedin_job_url(str(u)):
             return str(u).strip()
     return None
+
+
+_LINKEDIN_DESC_MIN_CHARS = 200
+_LINKEDIN_EMBEDDED_DESC_RES = (
+    re.compile(
+        r'"description"\s*:\s*\{\s*"text"\s*:\s*"((?:\\.|[^"\\])*)"',
+        re.S,
+    ),
+    re.compile(
+        r'"jobDescription"\s*:\s*"((?:\\.|[^"\\])*)"',
+        re.S,
+    ),
+)
+_LINKEDIN_PAGE_TEXT_MARKERS = (
+    "About the job",
+    "Job description",
+    "About this role",
+)
+_LINKEDIN_PAGE_TEXT_STOPS = (
+    "Show less",
+    "See less",
+    "Set alert",
+    "Report this job",
+    "Referrals",
+    "See who",
+)
+
+
+def _decode_linkedin_json_string(raw: str) -> str:
+    try:
+        return json.loads(f'"{raw}"')
+    except (json.JSONDecodeError, ValueError):
+        return raw.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+
+
+def _linkedin_description_from_page_text(text: str) -> str:
+    blob = (text or "").strip()
+    if not blob:
+        return ""
+    for marker in _LINKEDIN_PAGE_TEXT_MARKERS:
+        idx = blob.find(marker)
+        if idx < 0:
+            continue
+        chunk = blob[idx + len(marker) :].strip(" :\n")
+        for stop in _LINKEDIN_PAGE_TEXT_STOPS:
+            si = chunk.find(stop)
+            if si > _LINKEDIN_DESC_MIN_CHARS:
+                chunk = chunk[:si].strip()
+        if len(chunk) >= _LINKEDIN_DESC_MIN_CHARS:
+            return chunk
+    return ""
+
+
+def extract_linkedin_job_description(
+    html: str | None,
+    *,
+    page_text: str | None = None,
+) -> str:
+    """Pull job description text from authenticated LinkedIn job HTML or CDP text."""
+    from scrape_ats import clean_html_content, description_from_jobposting_ldjson
+
+    blob = html or ""
+    best = (description_from_jobposting_ldjson(blob) or "").strip()
+    for pattern in _LINKEDIN_EMBEDDED_DESC_RES:
+        for match in pattern.finditer(blob):
+            decoded = _decode_linkedin_json_string(match.group(1))
+            text = clean_html_content(decoded).strip()
+            if len(text) > len(best):
+                best = text
+    if len(best) < _LINKEDIN_DESC_MIN_CHARS and blob:
+        try:
+            from bs4 import BeautifulSoup
+        except ImportError:
+            BeautifulSoup = None  # type: ignore[misc, assignment]
+        if BeautifulSoup is not None:
+            soup = BeautifulSoup(blob, "html.parser")
+            for selector in (
+                ".jobs-description__content",
+                ".jobs-box__html-content",
+                "[class*='jobs-description']",
+                "[class*='description__text']",
+            ):
+                node = soup.select_one(selector)
+                if node is None:
+                    continue
+                text = clean_html_content(str(node)).strip()
+                if len(text) > len(best):
+                    best = text
+    page_chunk = _linkedin_description_from_page_text(page_text or "")
+    if len(page_chunk) > len(best):
+        best = page_chunk
+    return best.strip()
+
+
+def _usable_linkedin_jd(
+    text: str,
+    *,
+    min_chars: int = _LINKEDIN_DESC_MIN_CHARS,
+) -> str:
+    """Return cleaned JD text, or empty when too short / wall / template."""
+    from block_page import classify_page_content, skip_method_for
+
+    cleaned = (text or "").strip()
+    if len(cleaned) < min_chars:
+        return ""
+    kind = classify_page_content(cleaned)
+    if skip_method_for(kind):
+        return ""
+    if looks_like_unrendered_template(cleaned):
+        return ""
+    kind = classify_jd_text(cleaned)
+    if kind in ("template", "blocked"):
+        return ""
+    if looks_like_heading_only_shell(cleaned):
+        return ""
+    return cleaned
+
+
+def _listing_payload(
+    *,
+    jd_text: str = "",
+    jd_method: str | None = None,
+    apply: dict | None = None,
+    captcha: bool = False,
+    followed_ats: bool = False,
+    reason: str | None = None,
+    message: str | None = None,
+) -> dict:
+    apply = apply or {}
+    apply_url = apply.get("url")
+    conf = str(apply.get("confidence") or ("high" if apply_url else "low"))
+    out = {
+        "ok": bool(jd_text or apply_url),
+        "jd_text": jd_text or "",
+        "jd_method": jd_method,
+        "apply_url": apply_url,
+        "confidence": conf,
+        "reason": reason or apply.get("reason") or ("linkedin_jd" if jd_text else "none"),
+        "method": apply.get("method") or jd_method or "linkedin_listing",
+        "captcha": captcha or bool(apply.get("captcha")),
+        "followed_ats": followed_ats,
+        "message": message or apply.get("message"),
+        "score": apply.get("score") or (1.0 if apply_url else 0.0),
+    }
+    for key in ("date_posted", "date_posted_fallback", "date_posted_source"):
+        if apply.get(key):
+            out[key] = apply[key]
+    return out
+
+
+def extract_linkedin_listing(
+    job_url: str,
+    *,
+    allow_cdp: bool | None = None,
+    follow_ats: bool = False,
+    session_fn: SessionFn | None = None,
+    profile_dir: Path | None = None,
+    profile_ready: bool | None = None,
+    prefer_http: bool = True,
+    min_chars: int = _LINKEDIN_DESC_MIN_CHARS,
+) -> dict:
+    """One LinkedIn listing visit: job description + apply/ATS URL.
+
+    Stays on the LinkedIn page (HTTP cookies, then CDP background tab).
+    Does **not** crawl amazon.jobs / Greenhouse unless *follow_ats* is true
+    **and** the listing yielded no apply URL. Never submit. Never CAPTCHA.
+
+    CDP requires ``LINKEDIN_ALLOW_CDP=1`` even when callers pass
+    ``allow_cdp=True`` (hard kill-switch against unsolicited tab spam).
+    """
+    allow_cdp = effective_linkedin_allow_cdp(allow_cdp)
+    url = (job_url or "").strip()
+    if not is_linkedin_job_url(url):
+        return _listing_payload(reason="not_linkedin", message="not a LinkedIn job URL")
+
+    profile = Path(profile_dir) if profile_dir is not None else linkedin_resolve_profile_dir()
+    if profile_ready is not None:
+        ready = bool(profile_ready)
+    else:
+        ready = profile_session_ready(profile, allow_cdp=bool(allow_cdp))
+
+    http_jd = ""
+    http_apply: dict = {}
+
+    if prefer_http and session_fn is None:
+        fetched = http_fetch_linkedin_job(url, profile_dir=profile)
+        html = str(fetched.get("html") or "")
+        if fetched.get("ok") and html:
+            http_jd = _usable_linkedin_jd(
+                extract_linkedin_job_description(html), min_chars=min_chars
+            )
+            http_apply = decide_from_http_html(
+                job_url=url,
+                html=html,
+                final_url=str(fetched.get("final_url") or url),
+            )
+            if http_apply.get("captcha") or http_apply.get("reason") == "blocked_captcha":
+                return _listing_payload(
+                    apply=http_apply, captcha=True, reason="blocked_captcha"
+                )
+            have_apply = http_apply.get("confidence") == "high" and http_apply.get("url")
+            terminal_apply = str(http_apply.get("reason") or "") in (
+                "easy_apply",
+                "blocked_captcha",
+            )
+            if http_jd and (have_apply or terminal_apply):
+                return _listing_payload(
+                    jd_text=http_jd, jd_method="linkedin_http", apply=http_apply
+                )
+
+    if not allow_cdp and session_fn is None:
+        if http_jd or http_apply.get("url"):
+            return _listing_payload(
+                jd_text=http_jd, jd_method="linkedin_http" if http_jd else None, apply=http_apply
+            )
+        reason = "not_logged_in" if not ready else "none"
+        return _listing_payload(reason=reason, apply=http_apply)
+
+    if session_fn is None and not ready:
+        if http_jd:
+            return _listing_payload(
+                jd_text=http_jd, jd_method="linkedin_http", apply=http_apply
+            )
+        return _listing_payload(
+            reason="not_logged_in", message=login_required_message(), apply=http_apply
+        )
+
+    def _run_snap(click_label: str | None = None) -> dict:
+        if session_fn is not None:
+            try:
+                return session_fn(url, profile, click_label=click_label)
+            except TypeError:
+                if click_label is None:
+                    return session_fn(url, profile)
+                return session_fn(url, profile, click_label=click_label)
+        return playwright_session_fn(url, profile, click_label=click_label)
+
+    snap = _run_snap(None)
+    page_text = str(snap.get("page_text") or "")
+    cur = str(snap.get("current_url") or url)
+    html = str(snap.get("page_html") or "")
+    if snap.get("error") and not snap.get("current_url"):
+        if http_jd or http_apply.get("url"):
+            return _listing_payload(
+                jd_text=http_jd, jd_method="linkedin_http" if http_jd else None, apply=http_apply
+            )
+        return _listing_payload(
+            reason=str(snap.get("reason") or "browser_error"),
+            message=str(snap.get("error") or "")[:300],
+        )
+    if page_looks_like_captcha(page_text):
+        return _listing_payload(
+            captcha=True,
+            reason="blocked_captcha",
+            message="CAPTCHA / bot check on LinkedIn — stopped (never solve).",
+        )
+    if page_looks_like_signin_wall(page_text, cur):
+        if http_jd:
+            return _listing_payload(
+                jd_text=http_jd, jd_method="linkedin_http", apply=http_apply
+            )
+        return _listing_payload(
+            reason="not_logged_in", message=login_required_message()
+        )
+
+    snap_jd = _usable_linkedin_jd(
+        extract_linkedin_job_description(html, page_text=page_text),
+        min_chars=min_chars,
+    )
+    jd = snap_jd or http_jd
+    if snap_jd:
+        jd_method = "linkedin_cdp"
+    elif http_jd:
+        jd_method = "linkedin_http"
+    else:
+        jd_method = None
+
+    decision = decide_from_snapshot(
+        job_url=url,
+        current_url=cur,
+        page_text=page_text,
+        apply_labels=list(snap.get("apply_labels") or []),
+        profile_ready=True,
+        apply_href_candidates=list(snap.get("apply_href_candidates") or []),
+        page_html=html or None,
+    )
+    followed = False
+    if (
+        follow_ats
+        and decision.get("action") == "click_external_apply"
+        and not decision.get("url")
+    ):
+        label = str(decision.get("click_label") or "")
+        snap2 = _run_snap(label)
+        followed = True
+        decision = decide_from_snapshot(
+            job_url=url,
+            current_url=str(snap2.get("current_url") or ""),
+            page_text=str(snap2.get("page_text") or ""),
+            apply_labels=list(snap2.get("apply_labels") or []),
+            profile_ready=True,
+            apply_href_candidates=list(snap2.get("apply_href_candidates") or []),
+            page_html=str(snap2.get("page_html") or "") or None,
+        )
+        decision.pop("action", None)
+        decision.pop("click_label", None)
+    else:
+        decision.pop("action", None)
+        decision.pop("click_label", None)
+
+    if not decision.get("url") and http_apply.get("url") and http_apply.get("confidence") == "high":
+        decision = http_apply
+
+    return _listing_payload(
+        jd_text=jd,
+        jd_method=jd_method,
+        apply=decision,
+        followed_ats=followed,
+    )
+
+
+def fetch_linkedin_jd(
+    job_url: str,
+    *,
+    allow_cdp: bool | None = None,
+    min_chars: int = _LINKEDIN_DESC_MIN_CHARS,
+) -> tuple[str, str]:
+    """Fetch JD from a LinkedIn job page (HTTP cookies, then CDP). Never submit.
+
+    CDP only when ``LINKEDIN_ALLOW_CDP=1`` (see ``effective_linkedin_allow_cdp``).
+    """
+    listing = extract_linkedin_listing(
+        job_url, allow_cdp=allow_cdp, follow_ats=False, min_chars=min_chars
+    )
+    if listing.get("captcha") or listing.get("reason") == "blocked_captcha":
+        return "", "skip:challenge"
+    text = str(listing.get("jd_text") or "").strip()
+    if text:
+        return text, str(listing.get("jd_method") or "linkedin_cdp")
+    reason = str(listing.get("reason") or "")
+    if reason == "not_linkedin":
+        return "", "skip:not_linkedin"
+    if reason in ("not_logged_in", "authwall", "browser_error", "profile_in_use"):
+        return "", "skip:linkedin"
+    return "", "none"

@@ -139,6 +139,37 @@ def test_scan_orphan_listings_respects_enabled_ids() -> None:
         assert [sid for sid, _ in orphans] == ["linkedin"]
 
 
+def test_scan_orphan_listings_skips_poll_dir_and_qualified() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        listings = Path(td)
+        day = "2026-09-01"
+        (listings / f"{day}-builtin.json").write_text('[{"job_url":"https://builtin.com/job/x/1"}]')
+        (listings / f"{day}-qualified-builtin.json").write_text('[{"job_url":"https://x"}]')
+        poll = listings / "poll"
+        poll.mkdir()
+        (poll / f"{day}-greenhouse.json").write_text('[{"job_url":"https://boards.greenhouse.io/x/jobs/1"}]')
+        orphans = dc.scan_orphan_listings(listings, date=day, merged_paths=())
+        assert [sid for sid, _ in orphans] == ["builtin"]
+        assert dc._infer_source_id_from_listing(f"{day}-qualified-ats.json", day) is None
+        assert dc._infer_source_id_from_listing(f"{day}-qualified-builtin.json", day) is None
+
+
+def test_scan_orphan_listings_matches_resolved_merged_path() -> None:
+    """Absolute vs relative listing paths must not look like unmerged orphans."""
+    with tempfile.TemporaryDirectory() as td:
+        listings = Path(td)
+        day = "2026-08-31"
+        listing = listings / f"{day}-ats-recruitee.json"
+        listing.write_text('[{"job_url":"https://example.com/r1"}]\n')
+        orphans = dc.scan_orphan_listings(
+            listings,
+            date=day,
+            merged_paths=[str(listing.resolve())],
+            enabled_ids={"recruitee"},
+        )
+        assert orphans == []
+
+
 if __name__ == "__main__":
     test_parse_scout_regions_log_text()
     test_scout_missing_regions_india_only_vs_us()
@@ -147,4 +178,6 @@ if __name__ == "__main__":
     test_merged_without_annotation_ignores_stale_scout_log()
     test_scrape_work_remaining_skips_stopped_merged_listing()
     test_scan_orphan_listings_respects_enabled_ids()
+    test_scan_orphan_listings_skips_poll_dir_and_qualified()
+    test_scan_orphan_listings_matches_resolved_merged_path()
     print("ok: discovery_complete region helpers")

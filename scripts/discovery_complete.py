@@ -36,18 +36,129 @@ COMPLETION_PHASES: tuple[str, ...] = (
     "prune",
 )
 
+# Statuses where Discover may hold the pipeline. Poll yield uses
+# ``discovery_blocks_poll`` — bare disk ``incomplete`` alone must NOT block
+# forever (stranded checkpoint starvation / P0).
+DISCOVERY_ACTIVE_STATUSES = frozenset({"running", "completing", "incomplete"})
+DISCOVERY_LIVE_STATUSES = frozenset({"running", "completing"})
+
 CHECKPOINT_VERSION = 2
+
+# Always-on permanent prune **policy**. Soft-delete keeps the jobs.db row
+# (status=deleted + URLs + posting_key + company + title) and also writes
+# blocked_urls so the same listing cannot remint as Open. A later pull
+# with a new URL / LinkedIn id still matches the tombstone by posting_key
+# or company-org + exact title.
+#
+# Trigger timing (not thresholds) — when these run:
+# - management_track / non_us_location → ingest write (title/location known)
+# - excessive_yoe → ingest when stamps/JD present; else on-JD update
+# - stale_listing → ingest when date_posted already old; else daily midnight ET
+# Manual Prune still runs the full locked always-on set.
+ALWAYS_ON_PRUNE_REASONS: tuple[str, ...] = (
+    "management_track",
+    "non_us_location",
+    "stale_listing",
+    "excessive_yoe",
+)
+
+# Always-on permanent tombstones that stay in jobs.db / blocked_urls for
+# rematch, but are omitted from OmniDex Deleted queue counts, list pages,
+# and Empty-category UI (noise — not actionable). Yogesh: exactly these
+# three; excessive_yoe stays visible unless he opts in later.
+HIDDEN_FROM_DELETED_UI_REASONS: frozenset[str] = frozenset(
+    {
+        "management_track",
+        "non_us_location",
+        "stale_listing",
+    }
+)
+
+# Title/location known at ingest — do NOT hourly re-scan Open for these.
+INGEST_TITLE_LOCATION_PRUNE_REASONS: tuple[str, ...] = (
+    "management_track",
+    "non_us_location",
+)
+
+# Run when JD text / key stamps newly appear or materially update.
+JD_DEPENDENT_PRUNE_REASONS: tuple[str, ...] = (
+    "excessive_yoe",
+    "clearance_or_intel",
+    "citizenship_or_greencard",
+    "not_relevant",
+)
+
+STALE_PRUNE_REASON = "stale_listing"
+STALE_PRUNE_TZ = "America/New_York"
 
 # Rule-based prune only — no HTTP closed-posting liveness on auto paths.
 # unresolved_apply_url is intentionally omitted: leave Open for manual Resolve ATS.
 AUTO_PRUNE_REASONS: tuple[str, ...] = (
     "management_track",
+    "not_relevant",
     "non_us_location",
     "clearance_or_intel",
     "excessive_yoe",
     "citizenship_or_greencard",
     "stale_listing",
 )
+
+# Post-ingest event prune (completion / streaming / on-JD): JD-dependent +
+# soft AUTO reasons, without redundant title/location or daily-stale rescans.
+POST_INGEST_EVENT_PRUNE_REASONS: tuple[str, ...] = tuple(
+    r
+    for r in AUTO_PRUNE_REASONS
+    if r not in INGEST_TITLE_LOCATION_PRUNE_REASONS and r != STALE_PRUNE_REASON
+)
+
+
+def with_always_on_prune_reasons(reasons=None) -> set[str]:
+    """Union ``ALWAYS_ON_PRUNE_REASONS`` onto a caller reason set."""
+    return set(reasons or ()) | set(ALWAYS_ON_PRUNE_REASONS)
+
+
+def soft_nest_prune_reasons(reasons=None) -> set[str]:
+    """Nest schedule reasons without redundant title/location/stale/YOE rescans.
+
+    Soft Nest may still run closed_posting HTTP, not_relevant, clearance, etc.
+    Title/location always-on apply at ingest; stale is the daily ET sweep;
+    excessive_yoe runs on-JD / ingest when stamps are present.
+    """
+    out = {str(r).strip() for r in (reasons or ()) if str(r).strip()}
+    out -= set(INGEST_TITLE_LOCATION_PRUNE_REASONS)
+    out.discard(STALE_PRUNE_REASON)
+    out.discard("excessive_yoe")
+    return out
+
+
+def et_today_iso(*, now=None) -> str:
+    """Calendar date in ``STALE_PRUNE_TZ`` (America/New_York)."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(STALE_PRUNE_TZ)
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(tz).date().isoformat()
+
+
+def seconds_until_next_midnight_et(*, now=None) -> float:
+    """Seconds until next local midnight in ``STALE_PRUNE_TZ`` (≥ 1s)."""
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(STALE_PRUNE_TZ)
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    local = now.astimezone(tz)
+    nxt = (local + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    return max(1.0, (nxt - local).total_seconds())
 
 # JobSpy listing-path ids (Indeed/LinkedIn are the only ones Discover scrapes;
 # glassdoor/etc. kept for orphan path inference from older listing files).
@@ -122,6 +233,15 @@ def mark_phase_done(completion: dict[str, bool] | None, phase: str) -> dict[str,
     return comp
 
 
+def listing_path_key(path: Path | str) -> str:
+    """Stable identity for listing paths (symlink vs realpath, rel vs abs)."""
+    p = Path(path)
+    try:
+        return str(p.resolve())
+    except OSError:
+        return os.path.normpath(str(p))
+
+
 def listing_file_nonempty(path: Path) -> bool:
     if not path.is_file():
         return False
@@ -171,7 +291,10 @@ def _infer_source_id_from_listing(name: str, day: str) -> str | None:
     if not name.startswith(prefix) or not name.endswith(".json"):
         return None
     body = name[len(prefix):-5]
-    if "-qualified-" in body:
+    if body.startswith("qualified-") or "-qualified-" in body:
+        return None
+    # Poller writes under listings/poll/; never treat those names as Discover sources.
+    if body.startswith("poll-") or body == "poll":
         return None
     if body.startswith("ats-"):
         return body[4:]
@@ -192,12 +315,12 @@ def scan_orphan_listings(
     enabled_ids: Iterable[str] | None = None,
 ) -> list[tuple[str, Path]]:
     """Nonempty source listing files for *date* not yet in *merged_paths*."""
-    merged = {str(p) for p in (merged_paths or ())}
+    merged = {listing_path_key(p) for p in (merged_paths or ())}
     seen: set[str] = set()
     out: list[tuple[str, Path]] = []
 
     def _add(sid: str, path: Path) -> None:
-        key = str(path)
+        key = listing_path_key(path)
         if key in merged or key in seen:
             return
         if not listing_file_nonempty(path):
@@ -215,6 +338,10 @@ def scan_orphan_listings(
     enabled_set = set(enabled_ids) if enabled_ids is not None else None
     if listings_dir.is_dir():
         for path in sorted(listings_dir.glob(f"{date}-*.json")):
+            # listings/poll/ is a subdirectory; this glob is non-recursive on
+            # purpose so poll outputs never merge into Discover.
+            if path.parent.name == "poll":
+                continue
             sid = _infer_source_id_from_listing(path.name, date)
             if not sid:
                 continue
@@ -461,8 +588,29 @@ def main() -> int:
             srv.run_scout_scrape_then_dedup()
         return 0
 
-    srv._run_discovery_completion_pipeline(from_phase=args.from_phase)
-    return 0
+    if not ck:
+        if not args.quiet:
+            print("no incomplete discovery checkpoint")
+        return 0
+
+    if not scrape_work_remaining(ck) and not needs_completion(ck):
+        # Scrape + completion already done (e.g. soft-fail source still
+        # marked failed). Close the checkpoint instead of leaving incomplete.
+        today = srv._today_local_iso()
+        srv._prepare_checkpoint_meta_from_disk(ck, today=today)
+        srv._close_idle_completed_checkpoint(ck, trigger="cli")
+        return 0
+
+    if ck:
+        today = str(ck.get("date") or srv._today_local_iso())
+        srv._prepare_checkpoint_meta_from_disk(ck, today=today)
+        if not srv._begin_completion_only(resumed=True):
+            if not args.quiet:
+                print("discovery already running — not starting completion", file=sys.stderr)
+            return 1
+    ok = srv._run_discovery_completion_pipeline(from_phase=args.from_phase)
+    srv._finish_completion_recovery_run(ok=ok, trigger="cli")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

@@ -33,9 +33,31 @@ def test_live_particle_hooks_present() -> None:
     # SIM badge must not leak through display:inline-flex vs [hidden].
     assert ".dp-live-sim[hidden]" in src
     assert "display: none !important" in src
+    # Coverage status dot replaces LIVE badge; LAST FLOW / Demo / caption gone.
+    assert 'data-dp="status-dot"' in src
+    assert "dp-status-ok" in src and "dp-status-issue" in src and "dp-status-off" in src
+    assert 'data-dp="poll-health"' in src
+    assert "setPollHealthPanel" in src
+    assert "positionPollHealthPanel" in src
+    assert "dp-poll-tip-open" in src
+    assert "LAST FLOW" not in src
+    assert 'data-dp="mode-demo"' not in src
+    assert "Continuous poll — source chips pulse" not in src
+    assert "dp-toolbar-actions" in src
+    # Wider Sources for chips; compact log+pool group centered with Merge→Sink (no 1fr void).
+    assert "dp-pool-flow" in src
+    assert "minmax(200px, 1.45fr)" in src
+    assert "minmax(200px, 1.2fr)" in src
+    assert "minmax(312px, 1.62fr)" not in src
+    assert "grid-row: 2 / -1" not in src
+    assert "justify-content: center" in src
+    assert ".dp-pool-stack > .dp-node.dp-pool" in src
+    assert "min-height: 72px" in src
     # WRITE mapping + sticky peaks.
     assert "peakSourceIn" in src
     assert "pipelineCounts" in src or "pipeline_counts" in src
+    assert "function applyPollDayTotals" in src
+    assert "day_totals" in src
     assert "spawnLiveFromRoute" in src
     assert "buildPathForSteps" in src
     assert "effectiveListings" in src
@@ -48,6 +70,12 @@ def test_live_particle_hooks_present() -> None:
     assert "ResizeObserver" in src
     assert "remeasureEdges" in src
     assert "preserveAspectRatio" in src
+    # Layout: Fork/Finish/Open center with the pool flow group; Dropped is an aside above Open.
+    assert "dp-sink-main" in src
+    assert "margin-bottom: 96px" in src
+    assert 'attachPoint(anchors.prune, "right", 0.12)' in src
+    assert 'attachPoint(dropAnchor, "left", 0.72)' in src
+    assert 'attachPoint(anchors.prune, "bottom"' not in src
 
 
 def test_app_js_forces_live_while_running() -> None:

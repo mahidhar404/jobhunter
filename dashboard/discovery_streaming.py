@@ -562,8 +562,11 @@ class DiscoveryCompletionPool:
         import datetime as _dt
         try:
             from jobs_lock import locked_jobs_for_write
-            from discovery_filters import auto_delete_reason, stamp_clearance_us_person_tags
-            from discovery_complete import AUTO_PRUNE_REASONS
+            from discovery_filters import (
+                auto_delete_reason,
+                stamp_clearance_us_person_tags,
+            )
+            from discovery_complete import POST_INGEST_EVENT_PRUNE_REASONS
         except ImportError as exc:
             print(f"warn: streaming prune imports: {exc}")
             return False
@@ -571,15 +574,8 @@ class DiscoveryCompletionPool:
             from blocked_urls import block_deleted_job  # noqa: WPS433
         except ImportError:
             block_deleted_job = None
-        enabled = set(AUTO_PRUNE_REASONS)
-        now_dt = _dt.datetime.now(_dt.timezone.utc)
-        now = now_dt.isoformat()
-        stale_days = 10
-        try:
-            from dashboard.server import STALE_LISTING_MAX_AGE_DAYS  # noqa: WPS433
-            stale_days = STALE_LISTING_MAX_AGE_DAYS
-        except ImportError:
-            pass
+        enabled = set(POST_INGEST_EVENT_PRUNE_REASONS)
+        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
         regions = ["us"]
         try:
             from dashboard.server import enabled_discovery_regions  # noqa: WPS433
@@ -616,27 +612,15 @@ class DiscoveryCompletionPool:
                 url=job.get("apply_url") or job.get("job_url"),
                 job_type=job.get("job_type"),
                 regions=regions,
+                date_posted=job.get("date_posted"),
             )
             if reason == "contract":
                 pass
             elif reason not in enabled:
                 reason = None
-            if not reason and "stale_listing" in enabled:
-                posted = job.get("date_posted")
-                try:
-                    posted_dt = _dt.datetime.fromisoformat(
-                        str(posted or "").replace("Z", "+00:00")
-                    )
-                    if posted_dt.tzinfo is None:
-                        posted_dt = posted_dt.replace(tzinfo=_dt.timezone.utc)
-                    if (now_dt - posted_dt.astimezone(_dt.timezone.utc)).total_seconds() > (
-                        stale_days * 86400
-                    ):
-                        reason = "stale_listing"
-                except (TypeError, ValueError):
-                    pass
             if not reason:
                 return False
+            # stale_listing is daily midnight ET — not per-job streaming.
             if reason != "unresolved_apply_url":
                 job["status"] = "deleted"
                 job["deleted_at"] = now
@@ -685,15 +669,20 @@ def get_active_pool() -> DiscoveryCompletionPool | None:
 def start_completion_pool(**kwargs) -> DiscoveryCompletionPool:
     global _active_pool
     with _pool_lock:
-        if _active_pool is not None:
-            try:
-                _active_pool.stop_and_drain(timeout_s=2.0)
-            except Exception:
-                pass
-        pool = DiscoveryCompletionPool(**kwargs)
-        pool.start()
+        old_pool = _active_pool
+        _active_pool = None
+    # Do not hold _pool_lock while stopping workers. A worker callback may
+    # inspect the active pool, and waiting here would deadlock replacement.
+    if old_pool is not None:
+        try:
+            old_pool.stop_and_drain(timeout_s=2.0)
+        except Exception:
+            pass
+    pool = DiscoveryCompletionPool(**kwargs)
+    pool.start()
+    with _pool_lock:
         _active_pool = pool
-        return pool
+    return pool
 
 
 def stop_completion_pool(*, timeout_s: float = 600.0) -> None:

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable
+from zoneinfo import ZoneInfo
 
 
 STUCK_STATUSES = frozenset({"stuck", "blocked_captcha"})
@@ -16,6 +17,8 @@ OPEN_STATUSES = frozenset({"discovered"})
 LEGACY_SKIPPED_STATUSES = frozenset(
     {"skipped_manual", "skipped_duplicate", "skipped_contract", "skipped_easy_apply"}
 )
+# Yogesh / poll clock — calendar-day metrics use Eastern, not UTC midnight.
+STATS_TZ = ZoneInfo("America/New_York")
 
 
 def _as_utc(value: Any) -> datetime | None:
@@ -31,6 +34,54 @@ def _as_utc(value: Any) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
+
+
+def _ingest_at(job: dict[str, Any]) -> datetime | None:
+    """First successful merge into Open: created_at, else discovered_at / first_seen."""
+    return (
+        _as_utc(job.get("created_at"))
+        or _as_utc(job.get("discovered_at"))
+        or _as_utc(job.get("first_seen"))
+    )
+
+
+def _et_calendar_date(value: datetime) -> date:
+    return value.astimezone(STATS_TZ).date()
+
+
+def count_open_pulled_today(
+    jobs: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Open-queue jobs whose first ingest falls on today's ET calendar date.
+
+    Definition (header Coverage chip ``+N today``):
+    - Currently in Open (``discovered`` / ``cancelled`` / unknown→open bucket)
+    - Not a needs_url / recovered stub
+    - Not deleted / legacy-skipped
+    - ``created_at`` (else ``discovered_at`` / ``first_seen``) is today in
+      ``America/New_York``
+
+    Net still-in-Open from today's successful merges — not scrapes discarded
+    before write, and not jobs pruned/deleted after.
+    """
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    today_et = _et_calendar_date(current.astimezone(timezone.utc))
+    total = 0
+    for job in jobs:
+        if queue_bucket(job.get("status")) != "open":
+            continue
+        if _is_needs_url_stub(job):
+            continue
+        ingest = _ingest_at(job)
+        if ingest is None:
+            continue
+        if _et_calendar_date(ingest) == today_et:
+            total += 1
+    return total
 
 
 def queue_bucket(status: Any) -> str:
@@ -165,6 +216,7 @@ def aggregate_stats(
         "applied_month": applied_month,
         "funnel": funnel,
         "open_aging": {"over_14d": over_14d, "over_30d": over_30d},
+        "open_pulled_today": count_open_pulled_today(jobs, now=current),
         "by_source": _ranked_counts(_source(job) for job in active_jobs),
         "by_city": _ranked_counts(cities),
         "follow_ups_due": [item for _, item in due],

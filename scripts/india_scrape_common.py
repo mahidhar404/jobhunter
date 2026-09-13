@@ -23,6 +23,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
+
+from listings_write import write_listing_text
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -91,15 +93,29 @@ def fetch_json_many(
 def fetch_json(url: str, *, headers: dict | None = None, timeout: int = 20,
                method: str = "GET", body: bytes | None = None):
     """GET/POST JSON; returns parsed data or None on any failure (no raise)."""
-    hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    hdrs = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip, deflate",
+    }
     if headers:
         hdrs.update(headers)
     req = Request(url, data=body, method=method, headers=hdrs)
     try:
         with urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read())
+            from http_decode import decode_http_body
+
+            raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
+            return json.loads(raw)
     except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
         log(f"warn: fetch_json failed for {url}: {exc}", err=True)
+        try:
+            from poll_log import log_fetch_error
+
+            status = exc.code if isinstance(exc, HTTPError) else None
+            log_fetch_error(url, exc, status=status, url_class="aggregator_list")
+        except Exception:
+            pass
         return None
 
 
@@ -108,13 +124,17 @@ def fetch_html(url: str, *, headers: dict | None = None, timeout: int = 20) -> s
     hdrs = {
         "User-Agent": USER_AGENT,
         "Accept": "text/html,application/xhtml+xml",
+        "Accept-Encoding": "gzip, deflate",
     }
     if headers:
         hdrs.update(headers)
     req = Request(url, headers=hdrs)
     try:
         with urlopen(req, timeout=timeout) as resp:
-            return resp.read().decode("utf-8", errors="replace")
+            from http_decode import decode_http_body
+
+            raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
+            return raw.decode("utf-8", errors="replace")
     except (HTTPError, URLError, TimeoutError) as exc:
         log(f"warn: fetch_html failed for {url}: {exc}", err=True)
         return None
@@ -122,7 +142,7 @@ def fetch_html(url: str, *, headers: dict | None = None, timeout: int = 20) -> s
 
 def write_listings(out_path: Path, listings: list[dict]) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(listings, indent=2, default=str))
+    write_listing_text(out_path, json.dumps(listings, indent=2, default=str))
 
 
 def dedup_by_url(listings: list[dict]) -> list[dict]:

@@ -2,6 +2,7 @@
 """Unit tests for scripts/jobs_db.py (temp DB; no real jobs.json writes)."""
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import sys
@@ -204,6 +205,49 @@ class JobsDbTests(unittest.TestCase):
         )
         self.assertTrue(jobs_db.use_jobs_db(self.db_path))
 
+    def test_list_stamps_page_and_sql_counts_readonly(self) -> None:
+        jobs_db.init_db(self.db_path)
+        for i, status in enumerate(
+            ("discovered", "discovered", "applied", "ready_for_review", "deleted")
+        ):
+            jobs_db.upsert_job(
+                {
+                    "id": f"q-{i}",
+                    "company": "C",
+                    "title": f"T{i}",
+                    "status": status,
+                    "created_at": f"2026-08-0{i + 1}T00:00:00+00:00",
+                    "updated_at": f"2026-08-0{i + 1}T00:00:00+00:00",
+                },
+                path=self.db_path,
+            )
+        counts = jobs_db.count_jobs_by_queue(
+            path=self.db_path, readonly=True, fast=True
+        )
+        self.assertEqual(counts["open"], 2)
+        self.assertEqual(counts["applied"], 1)
+        self.assertEqual(counts["ready"], 1)
+        self.assertEqual(counts["deleted"], 1)
+        page = jobs_db.list_stamps(
+            path=self.db_path,
+            queue="open",
+            limit=1,
+            offset=0,
+            readonly=True,
+            fast=True,
+        )
+        self.assertEqual(len(page), 1)
+        self.assertEqual(page[0]["status"], "discovered")
+        self.assertEqual(
+            jobs_db.count_stamps(
+                path=self.db_path, queue="open", readonly=True, fast=True
+            ),
+            2,
+        )
+        got = jobs_db.get_job("q-2", path=self.db_path, readonly=True, fast=True)
+        assert got is not None
+        self.assertEqual(got["status"], "applied")
+
     def test_apply_rmw_diff_rejects_stale_snapshot(self) -> None:
         """Concurrent writer changing a touched row must not be silently clobbered."""
         jobs_db.init_db(self.db_path)
@@ -229,6 +273,37 @@ class JobsDbTests(unittest.TestCase):
         got = jobs_db.get_job("race-1", path=self.db_path)
         assert got is not None
         self.assertEqual(got["title"], "Concurrent")
+
+    def test_list_stamps_status_limit_skips_other_statuses(self) -> None:
+        jobs_db.init_db(self.db_path)
+        jobs_db.upsert_job(
+            {
+                "id": "open-1",
+                "status": "discovered",
+                "created_at": "2026-08-02T00:00:00+00:00",
+                "updated_at": "2026-08-02T00:00:00+00:00",
+            },
+            path=self.db_path,
+        )
+        jobs_db.upsert_job(
+            {
+                "id": "del-1",
+                "status": "deleted",
+                "created_at": "2026-08-03T00:00:00+00:00",
+                "updated_at": "2026-08-03T00:00:00+00:00",
+            },
+            path=self.db_path,
+        )
+        stamps = jobs_db.list_stamps(
+            path=self.db_path, status="discovered", limit=80
+        )
+        self.assertEqual([j["id"] for j in stamps], ["open-1"])
+        hist = jobs_db.count_by_status(path=self.db_path)
+        self.assertEqual(hist.get("discovered"), 1)
+        self.assertEqual(hist.get("deleted"), 1)
+        rev_src = inspect.getsource(jobs_db.get_revision)
+        self.assertIn("connect_readonly_hot", rev_src)
+        self.assertNotIn("busy_timeout=60000", rev_src)
 
 
 if __name__ == "__main__":

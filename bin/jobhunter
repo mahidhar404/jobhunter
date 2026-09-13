@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Portable launcher — prefers repo .venv, then WSL prod venv, then python3.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+if [[ -n "${JOBHUNTER_PYTHON:-}" && -x "${JOBHUNTER_PYTHON}" ]]; then
+  exec "${JOBHUNTER_PYTHON}" -m jobhunter "$@"
+fi
+if [[ -x "${ROOT}/.venv/bin/python3" ]]; then
+  exec "${ROOT}/.venv/bin/python3" -m jobhunter "$@"
+fi
+if [[ -x /home/yoges/venvs/job-hunter/bin/python3 ]]; then
+  exec /home/yoges/venvs/job-hunter/bin/python3 -m jobhunter "$@"
+fi
+exec python3 -m jobhunter "$@"

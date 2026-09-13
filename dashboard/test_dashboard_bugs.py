@@ -23,6 +23,24 @@ ROOT = HERE.parent
 SERVER_PATH = HERE / "server.py"
 APP_JS = HERE / "static" / "app.js"
 INDEX_HTML = HERE / "static" / "index.html"
+_DOMAIN_PY = (
+    "server.py",
+    "http_jobs.py",
+    "http_ops.py",
+    "http_static.py",
+    "http_poll.py",
+    "http_discovery.py",
+    "http_settings.py",
+    "fill_engine.py",
+    "discovery_engine.py",
+    "poll_supervisor.py",
+    "jobs_store.py",
+)
+
+
+def _src() -> str:
+    """Concatenated dashboard Python for source-contract tests after the split."""
+    return "\n".join((HERE / n).read_text(encoding="utf-8") for n in _DOMAIN_PY)
 
 
 def _load_server():
@@ -308,7 +326,7 @@ def test_app_js_uses_js_string_escape_on_detail_actions():
 
 def test_restore_handler_accepts_deleted_in_source():
     """DASH-006: API restores deleted (UI Restore is no longer a lie)."""
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     assert '"deleted"' in src.split("def _handle_restore", 1)[1].split("def _handle_mark_submitted", 1)[0]
     assert "unblock_job" in src
     assert "only deleted (or legacy skipped/cancelled) jobs can be restored" in src
@@ -316,7 +334,7 @@ def test_restore_handler_accepts_deleted_in_source():
 
 def test_delete_kills_running_proc_in_source():
     """DASH-003: soft-delete kills tracked proc + aborts gateway session."""
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     # Soft-delete branch must kill before responding
     delete_chunk = src.split("def do_DELETE", 1)[1].split("def _handle_answer", 1)[0]
     assert "_graceful_stop_fill_session" in delete_chunk
@@ -325,7 +343,7 @@ def test_delete_kills_running_proc_in_source():
 
 def test_handle_cancel_allows_stuck_in_source():
     """Stuck/CAPTCHA jobs can cancel even without a live proc."""
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     chunk = src.split("def _handle_cancel", 1)[1].split("def _handle_skip", 1)[0]
     assert "NOTIFY_STATUSES" in chunk
     assert "IN_PROGRESS_STATUSES | NOTIFY_STATUSES" in chunk
@@ -333,7 +351,7 @@ def test_handle_cancel_allows_stuck_in_source():
 
 def test_partyrock_parallel_no_global_lock():
     """Parallel PartyRock: no global tailor lock serializes jobs."""
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     assert "_partyrock_lock" not in src
     assert "_acquire_partyrock_lock" not in src
     assert "PartyRockLockAborted" not in src
@@ -376,7 +394,7 @@ def test_fill_run_stale_accepts_locked_fill_gen():
 
 def test_post_tectonic_stale_check_passes_fill_gen_in_source():
     """Regression: bare _fill_run_stale(job_id) under _lock deadlocks the server."""
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     helper = src.split("def _persist_compiled_resume_after_tectonic", 1)[1].split(
         "def _claim_fill_job", 1
     )[0]
@@ -630,7 +648,7 @@ def test_browser_cold_start_sweeps_restored_idle_partyrock_tabs():
 
 
 def test_browser_already_running_sweeps_idle_partyrock_tabs():
-    """Leftover PartyRock tabs must be swept when CfT is already up (not cold-start only)."""
+    """Leftover PartyRock tabs still sweep when explicitly requested."""
     srv = _load_server()
     started = {"ok": True, "via": "already_running", "started": True}
     with mock.patch.object(
@@ -646,6 +664,69 @@ def test_browser_already_running_sweeps_idle_partyrock_tabs():
     assert sweep.called
     kwargs = sweep.call_args.kwargs
     assert kwargs.get("resumes_dir") == srv.RESUMES_DIR
+
+
+def test_generate_ensure_skips_idle_tab_sweep():
+    """Generate/keep-warm must not sit on leftover-tab sweeps before paste."""
+    srv = _load_server()
+    started = {"ok": True, "via": "already_running", "started": True}
+    with mock.patch.object(
+        srv, "ensure_partyrock_browser_direct", return_value=started
+    ), mock.patch.object(
+        srv,
+        "close_idle_partyrock_tabs",
+        return_value={"closed": ["OLD"], "failed": [], "protected": []},
+    ) as sweep:
+        result = srv._ensure_openclaw_managed_browser(
+            required=False, url="https://partyrock.example.test/",
+            wait_for_cdp=False, sweep_idle=False,
+        )
+
+    assert result == started
+    assert not sweep.called
+
+
+def test_classify_paste_play_started_updates_status():
+    srv = _load_server()
+    ev, det = srv._classify_pipeline_stdout_line(
+        "[12:00:00] PASTE_PLAY_STARTED pasted JD and clicked Play App "
+        "(click_to_play=1.2s)"
+    )
+    assert ev == "partyrock"
+    assert "Play" in det
+    patches: list[dict] = []
+
+    def _patch(job_id, **kwargs):
+        patches.append({"job_id": job_id, **kwargs})
+
+    with mock.patch.object(srv, "_job_fill_aborted", return_value=False), mock.patch.object(
+        srv, "append_fill_activity"
+    ), mock.patch.object(srv, "_patch_job", _patch):
+        srv.ingest_pipeline_stdout_line("job-1", "[12:00:00] PASTE_PLAY_STARTED pasted JD")
+    assert patches
+    assert "Play" in (patches[0].get("status_detail") or "") or "Pasted" in (
+        patches[0].get("status_detail") or ""
+    )
+
+
+def test_prewarm_accepts_url_kwarg():
+    """Windows hotfix: Start prewarm(url=) must not TypeError."""
+    srv = _load_server()
+    calls = []
+
+    def _fake_ensure(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "via": "already_running"}
+
+    with mock.patch.object(srv, "_ensure_openclaw_managed_browser", _fake_ensure):
+        srv._prewarm_openclaw_browser_async(url="https://partyrock.example.test/")
+        deadline = time.monotonic() + 2.0
+        while not calls and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert calls
+    assert calls[0].get("url") == "https://partyrock.example.test/"
+    assert calls[0].get("wait_for_cdp") is False
+    assert calls[0].get("sweep_idle") is False
 
 
 def test_bare_fill_run_stale_under_lock_would_deadlock():
@@ -924,7 +1005,7 @@ def test_force_stuck_orphaned_when_past_stale():
 
 def test_mark_submitted_kills_proc_in_source():
     """DASH2-006: mark-as-applied must kill fill proc like Cancel."""
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     chunk = src.split("def _handle_mark_submitted", 1)[1].split(
         "def _handle_edit_applied", 1
     )[0]
@@ -943,7 +1024,7 @@ def test_app_js_shows_restore_for_deleted():
 
 def test_ready_hold_copy_no_cancel():
     """DASH2-013: Ready hold detail must not promise Cancel."""
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     assert "Close the browser or Cancel when done" not in src
     assert "Mark as applied after you submit on the employer site" in src
     assert "close the browser when done reviewing" in src
@@ -951,7 +1032,7 @@ def test_ready_hold_copy_no_cancel():
 
 def test_ingest_hold_honors_full_abort_set():
     """UI-027 / DASH2-014: hold ingest uses FILL_ABORT_STATUSES, not a subset."""
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     chunk = src.split("def ingest_fill_stdout_line", 1)[1].split(
         "def _classify_pipeline_stdout_line", 1
     )[0]
@@ -988,7 +1069,7 @@ def test_app_js_date_older_includes_unknown():
 
 def test_agent_fallback_missing_tex_forces_stuck_in_source():
     """DASH2-004: missing resume.tex after agent fallback → stuck, not silent return."""
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     chunk = src.split("Manual PartyRock fallback did not produce resume.tex", 1)[1][
         :1200
     ]
@@ -1007,15 +1088,13 @@ def test_app_js_surfaces_deleted_and_skip_without_classic():
 
 def test_classic_routes_redirect_to_ops():
     """UI-033: /classic, classic.html, classic.js, ops-preview* HTTP-redirect to Ops /."""
-    src = (HERE / "server.py").read_text(encoding="utf-8")
-    assert 'parts[0] in ("classic", "classic.html", "classic.js")' in src
-    classic_chunk = src.split('("classic", "classic.html", "classic.js")', 1)[1][:400]
-    assert "send_response(302)" in classic_chunk
-    assert 'send_header("Location", "/")' in classic_chunk
-    assert 'parts[0] in ("ops-preview", "ops-preview.html")' in src
-    ops_chunk = src.split('("ops-preview", "ops-preview.html")', 1)[1][:400]
-    assert "send_response(302)" in ops_chunk
-    assert 'send_header("Location", "/")' in ops_chunk
+    src = (HERE / "http_static.py").read_text(encoding="utf-8")
+    assert '"classic"' in src and '"classic.html"' in src and '"classic.js"' in src
+    assert '"ops-preview"' in src and '"ops-preview.html"' in src
+    get_fn = src.split("def try_handle_get", 1)[1]
+    assert "send_response(302)" in get_fn
+    assert 'send_header("Location", "/")' in get_fn
+    assert "_CLASSIC" in get_fn and "_OPS_PREVIEW" in get_fn
     assert '_send_file(STATIC_DIR / "classic.html"' not in src
     assert not (HERE / "static" / "classic.html").exists()
     assert not (HERE / "static" / "classic.js").exists()
@@ -1151,7 +1230,7 @@ def test_open_url_in_brave_rejects_non_http():
 
 def test_captcha_open_application_uses_brave_helper():
     """CAPTCHA dialog 'Open Application' must route through open_url_in_brave."""
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     assert "open_url_in_brave(apply_url)" in src
     assert 'subprocess.run(["open", apply_url]' not in src
 
@@ -1165,8 +1244,8 @@ def test_app_js_apply_links_open_in_brave():
     fn = src.split("function safeExternalAnchor(", 1)[1].split("\nfunction ", 1)[0]
     assert 'data-open-brave="1"' in fn
     assert 'closest("a[data-open-brave]")' in src
-    assert '["api", "open-url"]' in SERVER_PATH.read_text(encoding="utf-8")
-    assert "def open_url_in_brave" in SERVER_PATH.read_text(encoding="utf-8")
+    assert '["api", "open-url"]' in _src()
+    assert "def open_url_in_brave" in _src()
 
 
 def test_app_js_connection_error_banner():
@@ -1210,7 +1289,8 @@ def test_app_js_start_failure_invalidates_etag_not_just_json():
     assert start_fn.count("invalidateJobsListCache()") >= 2
     poll_fn = src.split("async function poll()", 1)[1].split("\nfunction openUtil(", 1)[0]
     assert "if (lastJobsJSON == null)" in poll_fn
-    assert 'fetch("/api/jobs"' in poll_fn
+    assert "jobsListUrl" in poll_fn
+    assert "/api/jobs" in src
 
 
 def test_app_js_optimistic_fill_restores_fast_poll():
@@ -1403,6 +1483,8 @@ def test_deleted_toolbar_filters_and_empty_deleted_side_by_side():
     )[0]
     assert 'confirm("are u sure")' in empty_fn
     assert '"/api/jobs/empty-deleted"' in empty_fn
+    assert "remaining_deleted" in empty_fn
+    assert "emptied" in empty_fn
     assert 'classList.toggle("visible", queue === "deleted")' in src
     assert "async function emptyDeletedReason(" in src
     assert '"/api/jobs/empty-deleted-reason"' in src
@@ -1513,7 +1595,7 @@ def test_app_js_activity_dot_active_vs_ready():
     assert "remaining" in backfill_block
     assert "resolve_total" not in backfill_block.split("Parallel")[0]
 
-    group_block = src.split("html = groupEntries.map", 1)[1].split("list.innerHTML", 1)[0]
+    group_block = src.split("function buildListRowPlan(", 1)[1].split("\nfunction listVirtualWindow", 1)[0]
     assert "jobActivityDot(" in group_block
 
     assert ".status-rail.activity-active" in html
@@ -1668,8 +1750,8 @@ def test_stale_fill_gen_blocks_pipeline_patch():
             srv, "locked_jobs_for_write", _fake_locked
         ):
             srv._patch_job("stale-run", status="navigating", status_detail="should not apply")
-        assert jobs["jobs"][0]["status"] == "discovered"
-        assert srv._job_fill_aborted("stale-run") is True
+            assert jobs["jobs"][0]["status"] == "discovered"
+            assert srv._job_fill_aborted("stale-run") is True
     finally:
         srv._fill_run_ctx.reset(tok)
 
@@ -1739,7 +1821,7 @@ def test_pipeline_stop_if_aborted_logs_stale_gen():
 
 def test_subprocess_step_uses_hard_abort_in_source():
     """Regression: stale fill_gen must not kill PartyRock mid-gather (ac3ab89)."""
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     chunk = src.split("def _run_subprocess_step", 1)[1].split("\ndef ", 1)[0]
     assert "_job_fill_hard_aborted(activity_job_id)" in chunk
     assert "_job_fill_aborted(activity_job_id)" not in chunk
@@ -1747,7 +1829,7 @@ def test_subprocess_step_uses_hard_abort_in_source():
 
 def test_partyrock_handoff_has_abort_checkpoints_in_source():
     """Compile/fill handoffs must log when aborted (no silent stall)."""
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     chunk = src.split("def _run_tailor_then_fill_body", 1)[1].split(
         "def run_agent_message", 1
     )[0]
@@ -1758,7 +1840,7 @@ def test_partyrock_handoff_has_abort_checkpoints_in_source():
 
 
 def test_run_tailor_then_fill_claim_failure_in_source():
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     chunk = src.split("def run_tailor_then_fill", 1)[1].split(
         "def _fill_skipping_partyrock", 1
     )[0]
@@ -1955,7 +2037,7 @@ def test_pipeline_stale_gen_handoff_marks_stuck():
 
 
 def test_empty_jd_uses_extract_not_open_agent_in_source():
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     assert "extract_job_posting.py" in src
     assert "No job description after extract_job_posting" in src
     assert "agent fetching apply page then continuing pipeline" not in src
@@ -1963,7 +2045,7 @@ def test_empty_jd_uses_extract_not_open_agent_in_source():
 
 
 def test_tectonic_fail_agent_does_not_fill_in_source():
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     # Main tailor→fill path (not compile-only orphan retry): agent may fix LaTeX
     # but must never be told to fill / ready_for_review.
     marker = 'job_id, "PDF compile failure"'
@@ -1977,14 +2059,14 @@ def test_tectonic_fail_agent_does_not_fill_in_source():
 
 
 def test_skip_partyrock_messaging_avoids_uploaded_resume_in_source():
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     assert "using uploaded resume" not in src.lower()
     assert "dummy fixture" in src
     assert "PartyRock skipped" in src
 
 
 def test_mark_submitted_releases_fill_and_clears_hold_in_source():
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     chunk = src.split("def _handle_mark_submitted", 1)[1].split(
         "def _handle_edit_applied", 1
     )[0]
@@ -1994,7 +2076,7 @@ def test_mark_submitted_releases_fill_and_clears_hold_in_source():
 
 
 def test_fill_streaming_aborts_on_terminal_status_in_source():
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     chunk = src.split("def _run_fill_subprocess_streaming", 1)[1].split(
         "def _dummy_fill_flash_requested", 1
     )[0]
@@ -2002,7 +2084,7 @@ def test_fill_streaming_aborts_on_terminal_status_in_source():
 
 
 def test_hybrid_fill_passes_fill_run_gen_in_source():
-    src = SERVER_PATH.read_text(encoding="utf-8")
+    src = _src()
     chunk = src.split("def _run_tailor_then_fill_body", 1)[1].split(
         "def run_agent_message", 1
     )[0]
@@ -2036,6 +2118,11 @@ if __name__ == "__main__":
     test_post_tectonic_stale_check_passes_fill_gen_in_source()
     test_post_tectonic_handoff_completes_under_real_locks()
     test_post_tectonic_pipeline_advances_past_tailoring()
+    test_browser_cold_start_sweeps_restored_idle_partyrock_tabs()
+    test_browser_already_running_sweeps_idle_partyrock_tabs()
+    test_generate_ensure_skips_idle_tab_sweep()
+    test_classify_paste_play_started_updates_status()
+    test_prewarm_accepts_url_kwarg()
     test_bare_fill_run_stale_under_lock_would_deadlock()
     test_bind_fill_run_ctx_uses_explicit_gen()
     test_app_js_optimistic_fill_start()

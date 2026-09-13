@@ -7,13 +7,12 @@ Three tiers, tried in order, each one only reached if the previous one
 doesn't apply or doesn't have an answer:
 
 1. Known-unreachable platforms - detected up front and skipped
-   immediately, not attempted: Workday/iCIMS are Akamai-protected (see
-   PLAYBOOK.md Hard Rules - this project never tries to bypass that), and
-   LinkedIn requires the authenticated browser session this script
-   doesn't have (verified live: an unauthenticated fetch gets a stripped
-   page with no job data at all). These fall straight through to the
-   existing agent-browser fallback (see server.py's manually-added-job
-   branch) exactly as before this script existed.
+   immediately, not attempted: iCIMS is Akamai-protected (see PLAYBOOK.md
+   Hard Rules - this project never tries to bypass that), and LinkedIn
+   requires the authenticated browser session this script doesn't have
+   (verified live: an unauthenticated fetch gets a stripped page with no
+   job data at all). Workday HTML is also Akamai-protected, but Workday
+   posting URLs are fetched via the public ``/wday/cxs/…`` JSON API (tier 2).
 2. Known ATS platforms (Greenhouse/Lever/Ashby/Recruitee/Personio/
    SmartRecruiters/Rippling/Breezy) - each has a public API or board
    page already used by scrape_ats.py for bulk board scraping. This
@@ -34,7 +33,7 @@ doesn't apply or doesn't have an answer:
    rather than accepted as a real but tiny description).
 4. Headless Playwright render - only if HTTP HTML was missing or too
    thin. Re-runs schema.org + trafilatura on the rendered DOM. Never
-   used for Workday/iCIMS/LinkedIn (tier 1). Never solves CAPTCHA.
+   used for iCIMS/LinkedIn (tier 1). Never solves CAPTCHA.
 
 Usage:
   python3 extract_job_posting.py URL
@@ -61,6 +60,7 @@ from scrape_ats import (  # noqa: E402
     TransientFetchError,
     clean_html_content,
     lever_compose_description,
+    smartrecruiters_api_posting_id,
     smartrecruiters_description_from_detail,
     rippling_description_from_detail,
     description_from_jobposting_ldjson,
@@ -72,19 +72,42 @@ from apply_urls import (  # noqa: E402
     normalize_url,
     prefer_apply_url,
 )
+from jd_quality import (  # noqa: E402
+    classify_jd_text,
+    looks_like_heading_only_shell,
+    looks_like_unrendered_template,
+)
 
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 MIN_DESCRIPTION_CHARS = 200  # below this, treat a generic-fallback extraction as noise, not a real JD
 
 UNREACHABLE_PATTERNS = {
-    "workday (Akamai-protected)": re.compile(r"myworkdayjobs\.com|myworkdaysite\.com"),
     "icims (Akamai-protected)": re.compile(r"icims\.com"),
     "linkedin (needs authenticated session)": re.compile(r"linkedin\.com"),
 }
 
+WORKDAY_HOST_RE = re.compile(
+    r"https?://(?P<tenant>[\w-]+)\.wd(?P<dc>\d+)\.myworkdayjobs\.com",
+    re.I,
+)
+WORKDAY_SITE_JOB_RE = re.compile(
+    r"(?:/(?P<locale>[a-z]{2}-[A-Z]{2}))?"
+    r"/(?P<site>[^/]+)"
+    r"(?P<job_path>/job/.+)",
+    re.I,
+)
+
 GREENHOUSE_RE = re.compile(r"(?:boards|job-boards)\.greenhouse\.io/([^/]+)/jobs/(\d+)")
 LEVER_RE = re.compile(r"jobs\.lever\.co/([^/]+)/([0-9a-f-]+)")
 ASHBY_RE = re.compile(r"jobs\.ashbyhq\.com/([^/]+)/([0-9a-f-]+)")
+
+
+def is_json_board_job_url(url: str) -> bool:
+    """True when the URL is a Greenhouse / Lever / Ashby posting we can fetch as JSON."""
+    u = url or ""
+    return bool(GREENHOUSE_RE.search(u) or LEVER_RE.search(u) or ASHBY_RE.search(u))
+
+
 RECRUITEE_RE = re.compile(r"([a-z0-9-]+)\.recruitee\.com/o/([^/?]+)")
 PERSONIO_RE = re.compile(r"([a-z0-9-]+)\.jobs\.personio\.(?:com|de)")
 SMARTRECRUITERS_RE = re.compile(r"jobs\.smartrecruiters\.com/([^/?#]+)/([^/?#]+)")
@@ -152,19 +175,24 @@ def _adzuna_details_url(url: str) -> str | None:
 
 
 def jd_fetch_urls(*urls: str) -> list[str]:
-    """Posting URL first, then the original (apply) URL."""
+    """Posting URL first, then the original (apply) URL.
+
+    Adzuna ``/land/ad/{id}`` is a click-tracker shell. Historically
+    ``/details/{id}`` held the JD, but that path is often 404 now — try the
+    land/posting URL first and only fall back to details afterward.
+    """
     out: list[str] = []
     for url in urls:
         if not (url or "").strip():
             continue
         raw = url.strip()
         candidates: list[str] = []
-        details = _adzuna_details_url(raw)
-        if details:
-            candidates.append(details)
         for candidate in (posting_url(raw), raw):
             if candidate and candidate not in candidates:
                 candidates.append(candidate)
+        details = _adzuna_details_url(raw)
+        if details and details not in candidates:
+            candidates.append(details)
         for candidate in candidates:
             if candidate not in out:
                 out.append(candidate)
@@ -194,10 +222,17 @@ def fetch_html(url: str) -> str | None:
                 pass  # fall through to urllib
     except ImportError:
         pass
-    req = Request(url, headers={"User-Agent": USER_AGENT})
+    req = Request(url, headers={
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Encoding": "gzip, deflate",
+    })
     try:
         with urlopen(req, timeout=20) as resp:
-            return resp.read().decode("utf-8", errors="replace")
+            from http_decode import decode_http_body
+
+            raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
+            return raw.decode("utf-8", errors="replace")
     except (URLError, HTTPError):
         return None
 
@@ -208,7 +243,7 @@ def try_greenhouse(url: str) -> dict | None:
         return None
     slug, job_id = m.groups()
     try:
-        data = fetch_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}?content=true")
+        data = fetch_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}?content=true", enable_404_circuit=True)
     except TransientFetchError:
         return None
     if not data:
@@ -227,7 +262,7 @@ def try_lever(url: str) -> dict | None:
         return None
     slug, posting_id = m.groups()
     try:
-        data = fetch_json(f"https://api.lever.co/v0/postings/{slug}/{posting_id}?mode=json")
+        data = fetch_json(f"https://api.lever.co/v0/postings/{slug}/{posting_id}?mode=json", enable_404_circuit=True)
     except TransientFetchError:
         return None
     if not data or not isinstance(data, dict):
@@ -238,6 +273,65 @@ def try_lever(url: str) -> dict | None:
         "title": data.get("text") or "",
         "location": cat.get("location"),
         "description": lever_compose_description(data),
+    }
+
+
+def parse_workday_job_url(url: str) -> dict | None:
+    """Parse tenant/site/job_path from a Workday posting or apply URL."""
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    parts = urlsplit(raw)
+    host_m = WORKDAY_HOST_RE.match(f"{parts.scheme}://{parts.netloc}")
+    if not host_m:
+        return None
+    path = parts.path.rstrip("/")
+    lowered = path.lower()
+    for suffix in _APPLY_PATH_SUFFIXES:
+        if lowered.endswith(suffix):
+            path = path[: -len(suffix)]
+            break
+    path_m = WORKDAY_SITE_JOB_RE.match(path)
+    if not path_m:
+        return None
+    return {
+        "tenant": host_m.group("tenant"),
+        "site": path_m.group("site"),
+        "job_path": path_m.group("job_path"),
+        "base": f"{parts.scheme}://{parts.netloc}",
+    }
+
+
+def try_workday(url: str) -> dict | None:
+    """Fetch one Workday posting via the public CXS JSON API."""
+    parsed = parse_workday_job_url(url)
+    if not parsed:
+        return None
+    detail_url = (
+        f"{parsed['base']}/wday/cxs/{parsed['tenant']}/{parsed['site']}"
+        f"{parsed['job_path']}"
+    )
+    try:
+        data = fetch_json(detail_url, enable_404_circuit=True)
+    except TransientFetchError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    info = data.get("jobPostingInfo") or {}
+    desc = clean_html_content(info.get("jobDescription") or "")
+    if len(desc) < MIN_DESCRIPTION_CHARS:
+        return None
+    title = info.get("title") or info.get("jobPostingTitle") or ""
+    location = info.get("location") or info.get("jobRequisitionLocation") or ""
+    if isinstance(location, dict):
+        location = location.get("descriptor") or location.get("name") or ""
+    org = data.get("hiringOrganization") or {}
+    company = org.get("name") if isinstance(org, dict) else parsed["tenant"]
+    return {
+        "company": company or parsed["tenant"],
+        "title": title or "",
+        "location": location or None,
+        "description": desc,
     }
 
 
@@ -324,9 +418,13 @@ def try_smartrecruiters(url: str) -> dict | None:
     if not m:
         return None
     slug, job_id = m.groups()
+    api_id = smartrecruiters_api_posting_id(job_id)
+    if not api_id:
+        return None
     try:
         data = fetch_json(
-            f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{job_id}"
+            f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{api_id}",
+            enable_404_circuit=True,
         )
     except TransientFetchError:
         return None
@@ -352,7 +450,7 @@ def try_rippling(url: str) -> dict | None:
         return None
     slug, uuid = m.groups()
     try:
-        data = fetch_json(f"https://ats.rippling.com/api/v1/board/{slug}/jobs/{uuid}")
+        data = fetch_json(f"https://ats.rippling.com/api/v1/board/{slug}/jobs/{uuid}", enable_404_circuit=True)
     except TransientFetchError:
         return None
     if not data or not isinstance(data, dict):
@@ -451,6 +549,7 @@ KNOWN_ATS_TRIERS = [
     try_greenhouse,
     try_lever,
     try_ashby,
+    try_workday,
     try_recruitee,
     try_personio,
     try_smartrecruiters,
@@ -458,6 +557,21 @@ KNOWN_ATS_TRIERS = [
     try_breezy,
     try_jazzhr,
 ]
+
+
+def _usable_extracted_description(text: str | None, *, min_chars: int) -> str:
+    """Return description text only when it is a usable posting, not a wall/shell."""
+    desc = (text or "").strip()
+    if not desc or len(desc) < min_chars:
+        return ""
+    if looks_like_unrendered_template(desc):
+        return ""
+    kind = classify_jd_text(desc)
+    if kind in ("template", "blocked"):
+        return ""
+    if looks_like_heading_only_shell(desc):
+        return ""
+    return desc
 
 
 def try_schema_org_jsonld(html: str) -> dict | None:
@@ -490,8 +604,9 @@ def try_generic_fallback(url: str, html: str) -> dict | None:
     import trafilatura
 
     text = trafilatura.extract(html, include_comments=False, include_tables=False)
-    if not text or len(text) < MIN_DESCRIPTION_CHARS:
-        return None  # almost certainly nav/header junk from a JS-rendered page, not a real JD
+    text = _usable_extracted_description(text, min_chars=MIN_DESCRIPTION_CHARS)
+    if not text:
+        return None  # nav junk, SPA shell, or unrendered template — not a real JD
 
     title = None
     m = re.search(r"<title>([^<]*)</title>", html)
@@ -524,14 +639,21 @@ def _parse_html_tiers(url: str, html: str) -> dict | None:
     """schema.org then trafilatura on already-fetched HTML."""
     html_ats = extract_ats_urls_from_text(html)
     result = try_schema_org_jsonld(html)
-    if result and result.get("description") and len(result["description"]) >= MIN_DESCRIPTION_CHARS:
+    schema_desc = _usable_extracted_description(
+        (result or {}).get("description"), min_chars=MIN_DESCRIPTION_CHARS
+    )
+    if result and schema_desc:
+        result["description"] = schema_desc
         if html_ats:
             result["apply_url"] = prefer_apply_url(*(html_ats + [url]))
         return _attach_apply_url(result, url)
 
     # HTTP body JD (JazzHR #job-description and similar) when schema.org is Organization-only.
-    html_desc = description_from_job_html(html)
-    if html_desc and len(html_desc.strip()) >= min(MIN_DESCRIPTION_CHARS, 80):
+    html_desc = _usable_extracted_description(
+        description_from_job_html(html),
+        min_chars=min(MIN_DESCRIPTION_CHARS, 80),
+    )
+    if html_desc:
         title = None
         m = re.search(r"<title>([^<]*)</title>", html, re.I)
         if m:
@@ -641,7 +763,10 @@ def extract(url: str, *, allow_playwright: bool = True) -> dict | None:
             continue
         for trier in KNOWN_ATS_TRIERS:
             result = trier(cand)
-            if result and result.get("description"):
+            desc = (result or {}).get("description") or ""
+            if looks_like_unrendered_template(desc):
+                continue
+            if result and desc.strip():
                 return _attach_apply_url(result, url)
 
     for cand in candidates:
@@ -654,7 +779,7 @@ def extract(url: str, *, allow_playwright: bool = True) -> dict | None:
                 return _attach_apply_url(parsed, url)
 
     # Tier 4: Scrapling browser (optional) then headless Chromium.
-    # Never Workday/iCIMS/LinkedIn. Never Lever /apply (JS challenge blob);
+    # Never iCIMS/LinkedIn. Never Lever /apply (JS challenge blob);
     # posting URL is tried instead. CAPTCHA solving stays off by default.
     if not allow_playwright:
         return None

@@ -1,0 +1,12 @@
+{
+  "id": "must_prune_markham_on",
+  "title": "Machine Learning Engineer",
+  "company": "Fixture Canada Co",
+  "location": "Markham, ON",
+  "description": "Build ML models for retail. Full-time role in Markham, Ontario.",
+  "expect": {
+    "keep": false,
+    "reason": "non_us_location",
+    "tags": { "clearance": false, "us_person": false }
+  }
+}

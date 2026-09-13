@@ -15,11 +15,11 @@ page targets on the OpenClaw CfT profile.
 from __future__ import annotations
 
 import base64
-import fcntl
 import json
 import os
 import socket
 import struct
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -29,6 +29,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlparse
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock  # noqa: E402
+from jobhunter.platform.process import pid_alive as _process_pid_alive  # noqa: E402
 
 DEFAULT_CDP_HTTP = "http://127.0.0.1:18800"
 TAB_META_NAME = "partyrock_tab.json"
@@ -94,6 +100,21 @@ def clear_tab_meta(job_dir: Path | str) -> None:
         pass
 
 
+def partyrock_urls_match(left: str, right: str) -> bool:
+    """True when two PartyRock app URLs are the same app (ignore slash/query)."""
+    def _norm(raw: str) -> str:
+        value = (raw or "").strip()
+        if not value:
+            return ""
+        parsed = urllib.parse.urlparse(value)
+        path = (parsed.path or "").rstrip("/").lower()
+        host = (parsed.hostname or "").lower()
+        return f"{host}{path}"
+
+    a, b = _norm(left), _norm(right)
+    return bool(a) and a == b
+
+
 def is_partyrock_target(target: dict[str, Any]) -> bool:
     """True for PartyRock app pages (URL host/query), not about:blank leftovers."""
     url = str(target.get("url") or "")
@@ -104,12 +125,17 @@ def is_partyrock_target(target: dict[str, Any]) -> bool:
 
 
 def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
+    """True when *pid* is a live process.
+
+    Windows rejects a Unix signal-0 liveness probe (WinError 87) and can wrap
+    that into ``SystemError`` (not ``OSError``), which aborted Generate before
+    Play/extract. Use the portable process helper instead.
+    """
     try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
+        return bool(_process_pid_alive(int(pid)))
+    except (TypeError, ValueError, OSError, SystemError):
+        return False
+    except Exception:
         return False
 
 
@@ -146,11 +172,11 @@ def tab_registry_lock(resumes_dir: Path | str | None = None) -> Iterator[None]:
     lock_path = root / TAB_LOCK_NAME
     lock_path.touch(exist_ok=True)
     with open(lock_path, "r+") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
+        flock(fh, LOCK_EX)
         try:
             yield
         finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            flock(fh, LOCK_UN)
 
 
 def cdp_json(path: str, *, cdp_http: str = DEFAULT_CDP_HTTP, method: str = "GET") -> Any:
@@ -164,6 +190,32 @@ def cdp_json(path: str, *, cdp_http: str = DEFAULT_CDP_HTTP, method: str = "GET"
         return json.loads(raw)
     except json.JSONDecodeError:
         return raw.decode("utf-8", errors="replace")
+
+
+def wait_cdp_ready(
+    *,
+    cdp_http: str = DEFAULT_CDP_HTTP,
+    timeout_s: float = 25.0,
+    sleep_s: float = 0.35,
+) -> bool:
+    """True when CDP HTTP ``/json/version`` answers (TCP-open is not enough).
+
+    Generate can open PartyRock Chrome a beat before :18800 accepts DevTools;
+    tailor then crashed on WinError 10061 and never pasted the JD.
+    """
+    deadline = time.monotonic() + max(0.05, float(timeout_s))
+    while True:
+        try:
+            data = cdp_json("/json/version", cdp_http=cdp_http)
+            if isinstance(data, dict) and (
+                data.get("webSocketDebuggerUrl") or data.get("Browser")
+            ):
+                return True
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(max(0.01, float(sleep_s)))
 
 
 def _browser_websocket_url(*, cdp_http: str = DEFAULT_CDP_HTTP) -> str:
@@ -446,16 +498,47 @@ def open_job_partyrock_tab(
 
     Sweeps other idle PartyRock pages. Tabs claimed by a live concurrent tailor
     (``partyrock_tab.json`` with ``in_use`` + live pid) are left alone.
+
+    ``force_new=True`` always opens a fresh app tab (stale reuse: JD box
+    present but Play App missing / leftover Pause).
     """
     job_path = Path(job_dir)
     resumes_dir = job_path.parent
     with tab_registry_lock(resumes_dir):
         claimed: dict[str, Any] | None = None
-        if not force_new:
+        if force_new:
+            # Stale reused tab (JD box but no Play): do not recycle leftovers.
+            meta = read_tab_meta(job_path)
+            if meta:
+                tid = str(meta.get("target_id") or "").strip()
+                if tid:
+                    try:
+                        close_tab(tid, cdp_http=cdp_http)
+                        wait_tab_gone(tid, cdp_http=cdp_http)
+                    except Exception:
+                        pass
+            tab_info = create_tab(url, cdp_http=cdp_http, place=False)
+            write_tab_meta(
+                job_path,
+                job_id=job_id,
+                target_id=str(tab_info["id"]),
+                url=url,
+                in_use=True,
+            )
+            tab_info["reused"] = False
+            tab_info["needs_navigate"] = False
+            claimed = tab_info
+        else:
             meta = read_tab_meta(job_path)
             if meta:
                 tid = str(meta.get("target_id") or "").strip()
                 if tid and target_exists(tid, cdp_http=cdp_http):
+                    live_url = str(meta.get("url") or "")
+                    for target in list_page_targets(cdp_http=cdp_http):
+                        if str(target.get("id") or "").strip() == tid:
+                            live_url = str(target.get("url") or live_url)
+                            break
+                    needs_navigate = not partyrock_urls_match(live_url, url)
                     write_tab_meta(
                         job_path,
                         job_id=job_id,
@@ -469,9 +552,9 @@ def open_job_partyrock_tab(
                     )
                     claimed = {
                         "id": tid,
-                        "url": meta.get("url") or url,
+                        "url": url if needs_navigate else (live_url or url),
                         "reused": True,
-                        "needs_navigate": False,
+                        "needs_navigate": needs_navigate,
                     }
         if claimed is None:
             claimed = _claim_idle_or_create_unlocked(
@@ -606,17 +689,32 @@ def _close_idle_partyrock_tabs_unlocked(
     protected_target_ids: set[str],
     cdp_http: str,
 ) -> dict[str, list[str]]:
+    """Close leftover PartyRock pages, but never the last Chrome page.
+
+    Closing the only tab quits Chrome (profile last-tab-exit). Generate then
+    hits dead CDP and never pastes the JD.
+    """
     protected = {str(tid) for tid in protected_target_ids if tid}
-    closed: list[str] = []
-    failed: list[str] = []
+    pages = list_page_targets(cdp_http=cdp_http)
+    page_ids = [str(t.get("id") or "").strip() for t in pages if t.get("id")]
+    idle_partyrock: list[str] = []
     kept: list[str] = []
-    for target in list_page_targets(cdp_http=cdp_http):
+    for target in pages:
         tid = str(target.get("id") or "").strip()
         if not tid or not is_partyrock_target(target):
             continue
         if tid in protected:
             kept.append(tid)
             continue
+        idle_partyrock.append(tid)
+    # Always leave ≥1 page target so Chrome / CDP :18800 stay up.
+    max_close = max(0, len(page_ids) - 1)
+    to_close = idle_partyrock[:max_close]
+    keep_idle = [tid for tid in idle_partyrock if tid not in to_close]
+    kept.extend(keep_idle)
+    closed: list[str] = []
+    failed: list[str] = []
+    for tid in to_close:
         try:
             if close_tab(tid, cdp_http=cdp_http):
                 wait_tab_gone(tid, cdp_http=cdp_http)
@@ -628,7 +726,7 @@ def _close_idle_partyrock_tabs_unlocked(
     return {
         "closed": sorted(closed),
         "failed": sorted(failed),
-        "protected": sorted(kept),
+        "protected": sorted(set(kept)),
     }
 
 

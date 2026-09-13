@@ -114,17 +114,33 @@ def resolve_playwright_chromium_executable() -> str | None:
 
 def fill_chrome_exclude_markers() -> tuple[str, ...]:
     """Argv markers for Chrome processes that are NOT a headed form-fill."""
-    return (
+    markers = [
         f"--user-data-dir={ROOT / 'dashboard_ui_profile'}",
         f"--user-data-dir={ROOT / 'dashboard_chrome_profile'}",
         "--app=http://127.0.0.1:8787",
         f"--user-data-dir={Path.home() / '.openclaw' / 'browser' / 'openclaw' / 'user-data'}",
         "--remote-debugging-port=18800",
         "openclaw/user-data",
+        "ChromePartyRock",
+        "JobHunter\\ChromePartyRock",
+        "JobHunter/ChromePartyRock",
         f"--user-data-dir={ROOT / 'partyrock_chrome_profile'}",
         f"--user-data-dir={ROOT / 'linkedin_resolve_profile'}",
         "linkedin_resolve_profile",
-    )
+    ]
+    try:
+        from chrome_for_testing import partyrock_exclude_markers
+
+        markers.extend(partyrock_exclude_markers())
+    except Exception:
+        pass
+    seen: set[str] = set()
+    out: list[str] = []
+    for m in markers:
+        if m and m not in seen:
+            seen.add(m)
+            out.append(m)
+    return tuple(out)
 
 
 def fill_profile_marker() -> str:

@@ -465,6 +465,37 @@ class TestHttpCookieFastPath(unittest.TestCase):
         with patch.dict(os.environ, {"LINKEDIN_ALLOW_CDP": "0"}):
             self.assertFalse(lra.linkedin_allow_cdp_from_env())
 
+    def test_cdp_up_without_readable_li_at_still_resolves(self):
+        """Locked Windows cookie DB must not block CDP when browser is running."""
+        with patch.object(lra, "profile_session_ready", return_value=True), patch.object(
+            lra,
+            "resolve_via_http",
+            return_value={
+                "confidence": "low",
+                "url": None,
+                "reason": "not_logged_in",
+                "method": "linkedin_http",
+                "message": "no_li_at_cookie",
+            },
+        ), patch.object(
+            lra,
+            "playwright_session_fn",
+            return_value={
+                "current_url": GREENHOUSE,
+                "page_text": "apply",
+                "apply_labels": [],
+                "apply_href_candidates": [],
+                "page_html": "",
+            },
+        ) as pw:
+            result = lra.resolve_linkedin_apply_url(
+                LINKEDIN_JOB,
+                profile_dir=Path("/tmp/fake-li-profile"),
+                allow_cdp=True,
+            )
+        pw.assert_called_once()
+        self.assertEqual(result.get("url"), GREENHOUSE)
+
     def test_default_http_only_skips_playwright_on_authwall(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LINKEDIN_ALLOW_CDP", None)
@@ -887,15 +918,9 @@ class TestResolveWithSessionFn(unittest.TestCase):
 
     def test_playwright_session_errors_when_non_cdp_browser_holds_profile(self):
         """Non-CDP Chromium on the profile blocks attach — never kill it."""
-        with patch.object(
-            lra,
-            "ensure_linkedin_resolve_browser",
-            return_value={
-                "ok": False,
-                "error": lrp.profile_in_use_message(Path("/tmp/fake-li-locked")),
-                "already_open_no_cdp": True,
-            },
-        ):
+        with patch.object(lra, "cdp_http_ready", return_value=False), patch.object(
+            lra, "cdp_port_open", return_value=False
+        ), patch.object(lra, "profile_has_live_browser", return_value=True):
             snap = lra.playwright_session_fn(
                 LINKEDIN_JOB,
                 Path("/tmp/fake-li-locked"),
@@ -903,13 +928,40 @@ class TestResolveWithSessionFn(unittest.TestCase):
         self.assertEqual(snap.get("reason"), "profile_in_use")
         self.assertIn("without CDP", snap.get("error") or "")
 
+    def test_playwright_session_fails_fast_when_chrome_not_attached(self):
+        """Dead CDP must not launch Chrome or hang on connect — fail in ~1s."""
+        with patch.object(lra, "cdp_http_ready", return_value=False), patch.object(
+            lra, "cdp_port_open", return_value=False
+        ), patch.object(lra, "profile_has_live_browser", return_value=False):
+            snap = lra.playwright_session_fn(
+                LINKEDIN_JOB,
+                Path("/tmp/fake-li-missing"),
+            )
+        self.assertEqual(snap.get("reason"), "chrome_not_attached")
+        self.assertIn("Chrome not attached", snap.get("error") or "")
+
+    def test_cdp_tab_timeouts_are_hard_capped(self):
+        """On-demand LinkedIn CDP must fail in 8–15s, not wait 30–120s."""
+        import inspect
+
+        self.assertLessEqual(lra.CDP_CONNECT_TIMEOUT_MS, 5_000)
+        self.assertGreaterEqual(lra.EXTRACT_NAV_TIMEOUT_MS, 8_000)
+        self.assertLessEqual(lra.EXTRACT_NAV_TIMEOUT_MS, 15_000)
+        self.assertLessEqual(lra.CDP_SEMA_WAIT_S, 5.0)
+        src = inspect.getsource(lra.playwright_session_fn)
+        self.assertIn("CDP_CONNECT_TIMEOUT_MS", src)
+        self.assertIn("chrome_not_attached", src)
+        self.assertIn("cdp_http_ready", src)
+        self.assertNotIn("timeout=120", src)
+
     def test_playwright_session_uses_cdp_ensure(self):
-        """Live path must ensure CDP then connect — never launch_persistent_context."""
+        """Live path must attach over CDP — never launch_persistent_context."""
         import inspect
 
         src = inspect.getsource(lra.playwright_session_fn)
-        self.assertIn("ensure_linkedin_resolve_browser", src)
         self.assertIn("connect_over_cdp", src)
+        self.assertIn("cdp_http_ready", src)
+        self.assertIn("CDP_CONNECT_TIMEOUT_MS", src)
         self.assertNotIn(".launch_persistent_context(", src)
         self.assertNotIn("browser.close(", src)
         self.assertIn("_close_resolve_tabs", src)
@@ -917,7 +969,6 @@ class TestResolveWithSessionFn(unittest.TestCase):
         self.assertIn("_open_job_page_background", src)
         self.assertNotIn("bring_to_front", src)
         self.assertNotIn("osascript", src)
-        self.assertIn("steal_focus=False", src)
         bg_src = inspect.getsource(lra._open_job_page_background)
         self.assertIn("Target.createTarget", bg_src)
         self.assertIn("background", bg_src)
@@ -970,12 +1021,13 @@ class TestResolveWithSessionFn(unittest.TestCase):
         browser.contexts[0].new_page.assert_not_called()
 
     def test_resolve_ensure_never_steals_focus(self):
-        """Dashboard resolve path must call ensure with steal_focus=False."""
+        """Dashboard resolve path must not launch/activate Chrome."""
         import inspect
 
         src = inspect.getsource(lra.playwright_session_fn)
-        self.assertIn("steal_focus=False", src)
         self.assertNotIn("steal_focus=True", src)
+        self.assertNotIn("bring_to_front", src)
+        self.assertIn("cdp_http_ready", src)
 
 
 class TestResolveProfileNoActivate(unittest.TestCase):
@@ -1176,6 +1228,135 @@ class TestResolveJobIntegration(unittest.TestCase):
                 job, search_fn=boom_search, fetch_fn=lambda u: None, write=False
             )
         self.assertEqual(result.get("reason"), "profile_in_use")
+
+
+class TestLinkedInJdExtract(unittest.TestCase):
+    def test_extract_from_ldjson(self):
+        html = """
+        <html><body>
+        <script type="application/ld+json">
+        {"@type":"JobPosting","description":"<p>Build ML platforms at scale.</p>"}
+        </script>
+        </body></html>
+        """
+        text = lra.extract_linkedin_job_description(html)
+        self.assertIn("ML platforms", text)
+
+    def test_extract_from_page_text_marker(self):
+        page_text = (
+            "Capital One\nApplied Researcher I\nAbout the job\n"
+            + ("Design trustworthy AI systems for banking. " * 20)
+            + "\nShow less\nApply"
+        )
+        text = lra.extract_linkedin_job_description("", page_text=page_text)
+        self.assertIn("trustworthy AI systems", text)
+
+
+class TestListingExtractNoAtsHop(unittest.TestCase):
+    """LinkedIn CDP listing extract must not follow amazon.jobs as a required hop."""
+
+    AMAZON_JOBS = "https://www.amazon.jobs/en/jobs/3078901"
+
+    def test_follow_ats_false_does_not_click(self):
+        calls = []
+
+        def session_fn(job_url, profile_dir, *, click_label=None):
+            calls.append(click_label)
+            if click_label:
+                raise AssertionError("must not click through to ATS when follow_ats=False")
+            return {
+                "current_url": LINKEDIN_JOB,
+                "page_text": "Apply on company website",
+                "apply_labels": ["Apply on company website"],
+            }
+
+        result = lra.resolve_linkedin_apply_url(
+            LINKEDIN_JOB,
+            profile_dir=Path("/tmp/fake-li-profile"),
+            profile_ready=True,
+            session_fn=session_fn,
+            prefer_http=False,
+            allow_cdp=True,
+            follow_ats=False,
+        )
+        self.assertEqual(calls, [None])
+        self.assertNotEqual(result.get("reason"), "linkedin_external_redirect")
+        self.assertIsNone(result.get("url"))
+
+    def test_extract_listing_uses_href_without_ats_navigation(self):
+        calls = []
+        page_text = (
+            "Amazon\nApplied Scientist, Amazon Stores Finance Science\nAbout the job\n"
+            + ("Build forecasting models for retail finance. " * 25)
+            + "\nShow less\nApply"
+        )
+
+        def session_fn(job_url, profile_dir, *, click_label=None):
+            calls.append({"url": job_url, "click": click_label})
+            if click_label:
+                raise AssertionError("listing extract must not click Apply")
+            if "amazon.jobs" in (job_url or ""):
+                raise AssertionError("must not open amazon.jobs as a second hop")
+            return {
+                "current_url": LINKEDIN_JOB,
+                "page_text": page_text,
+                "apply_labels": ["Apply on company website"],
+                "apply_href_candidates": [
+                    {"label": "Apply on company website", "href": self.AMAZON_JOBS}
+                ],
+                "page_html": (
+                    f'<a href="{self.AMAZON_JOBS}">Apply on company website</a>'
+                    f"<div>About the job</div><p>{page_text}</p>"
+                ),
+            }
+
+        out = lra.extract_linkedin_listing(
+            LINKEDIN_JOB,
+            allow_cdp=True,
+            follow_ats=False,
+            session_fn=session_fn,
+            profile_ready=True,
+            prefer_http=False,
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(calls[0]["click"])
+        self.assertFalse(out.get("followed_ats"))
+        self.assertTrue(str(out.get("apply_url") or "").endswith("amazon.jobs/en/jobs/3078901"))
+        self.assertIn("amazon.jobs", out.get("apply_url") or "")
+        self.assertIn("forecasting models", out.get("jd_text") or "")
+        self.assertEqual(out.get("jd_method"), "linkedin_cdp")
+        self.assertEqual(out.get("confidence"), "high")
+
+    def test_extract_listing_without_href_still_skips_click(self):
+        calls = []
+        page_text = (
+            "About the job\n" + ("Own causal inference for marketplace search. " * 20)
+        )
+
+        def session_fn(job_url, profile_dir, *, click_label=None):
+            calls.append(click_label)
+            if click_label:
+                raise AssertionError("follow_ats=False must not click even without href")
+            return {
+                "current_url": LINKEDIN_JOB,
+                "page_text": page_text,
+                "apply_labels": ["Apply on company website"],
+                "apply_href_candidates": [],
+                "page_html": "",
+            }
+
+        out = lra.extract_linkedin_listing(
+            LINKEDIN_JOB,
+            allow_cdp=True,
+            follow_ats=False,
+            session_fn=session_fn,
+            profile_ready=True,
+            prefer_http=False,
+        )
+        self.assertEqual(calls, [None])
+        self.assertFalse(out.get("followed_ats"))
+        self.assertIsNone(out.get("apply_url"))
+        self.assertIn("causal inference", out.get("jd_text") or "")
 
 
 if __name__ == "__main__":

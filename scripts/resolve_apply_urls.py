@@ -262,6 +262,19 @@ def _host(url: str) -> str:
     return host
 
 
+def is_adzuna_landing_url(url) -> bool:
+    """True for Adzuna details/land pages that front a real apply destination."""
+    host = _host(url)
+    if not host:
+        return False
+    return "adzuna.com" in host or "adzuna.in" in host
+
+
+def is_landing_unwrap_url(url) -> bool:
+    """Intermediate board mirrors or Adzuna landings we hop off via Apply href."""
+    return is_intermediate_board_url(url) or is_adzuna_landing_url(url)
+
+
 def is_unfetchable_ats(url) -> bool:
     host = _host(url)
     if not host:
@@ -343,7 +356,7 @@ _META_REFRESH_RE = re.compile(
     re.I,
 )
 _APPLY_ANCHOR_RE = re.compile(
-    r"""<a\b[^>]*href=["']([^"']+)["'][^>]*>\s*(?:[^<]*\b)?(?:apply(?:\s+now)?|apply\s+on|external\s+apply|continue\s+to\s+application)(?:\b[^<]*)?\s*</a>""",
+    r"""<a\b[^>]*href=["']([^"']+)["'][^>]*>\s*(?:[^<]*\b)?(?:apply(?:\s+now)?|apply\s+on|apply\s+for\s+this\s+job|external\s+apply|continue\s+to\s+application|take\s+me\s+to\s+the\s+job)(?:\b[^<]*)?\s*</a>""",
     re.I,
 )
 _HREF_APPLY_ATTR_RE = re.compile(
@@ -483,19 +496,155 @@ def pick_unwrap_destination(
     return None
 
 
+def _unwrap_result(
+    dest: str,
+    *,
+    company: str,
+    board_url: str,
+) -> dict | None:
+    if not dest or not is_unwrap_destination_url(dest):
+        return None
+    if company and not (
+        company_matches_url(company, dest)
+        or company_matches_url(company, board_url)
+        or companies_match(company, _host(dest).split(".")[0] if _host(dest) else "")
+    ):
+        return {
+            "confidence": "medium",
+            "url": dest,
+            "reason": "board_unwrap",
+            "method": "board_unwrap",
+            "score": 0.5,
+        }
+    return {
+        "confidence": "high",
+        "url": dest,
+        "reason": "board_unwrap",
+        "method": "board_unwrap",
+        "score": 1.0,
+    }
+
+
+def unwrap_adzuna_playwright(url: str, *, timeout_ms: int = 14000) -> str | None:
+    """Headless hop: dismiss Adzuna cookie/email interstitial, follow Apply.
+
+    Separate Chromium (not LinkedIn CDP). Never fills fields, never submits,
+    never solves CAPTCHA. Stops as soon as the URL is a real ATS.
+    """
+    board = str(url or "").strip()
+    if not board or not is_adzuna_landing_url(board):
+        return None
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return None
+    try:
+        from pw_fetch_html import (
+            ensure_playwright_browsers_path,
+            looks_like_challenge_page,
+            resolve_chromium_executable,
+        )
+    except ImportError:
+        return None
+
+    def _click_text(page, names: tuple[str, ...], *, timeout: int = 1800) -> bool:
+        for name in names:
+            try:
+                loc = page.get_by_text(name, exact=False)
+                n = loc.count()
+            except Exception:
+                continue
+            if n <= 0:
+                continue
+            try:
+                loc.first.click(timeout=timeout)
+                return True
+            except Exception:
+                continue
+        return False
+
+    ensure_playwright_browsers_path()
+    exe = resolve_chromium_executable()
+    try:
+        with sync_playwright() as p:
+            launch_kwargs: dict = {
+                "headless": True,
+                "args": ["--disable-blink-features=AutomationControlled"],
+            }
+            if exe:
+                launch_kwargs["executable_path"] = exe
+            browser = p.chromium.launch(**launch_kwargs)
+            try:
+                context = browser.new_context(
+                    user_agent=(
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/120.0.0.0 Safari/537.36"
+                    ),
+                    viewport={"width": 1280, "height": 900},
+                )
+                page = context.new_page()
+                page.set_default_timeout(timeout_ms)
+                page.goto(board, wait_until="domcontentloaded", timeout=timeout_ms)
+                try:
+                    page.wait_for_load_state("networkidle", timeout=min(4000, timeout_ms))
+                except Exception:
+                    pass
+                # Cookie banner first so the email interstitial / Apply is clickable.
+                _click_text(page, ("Decline All", "DECLINE ALL", "Reject All", "Reject all"))
+                _click_text(page, ("No thanks, take me to the job",))
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=4000)
+                except Exception:
+                    pass
+                current = str(page.url or "").strip()
+                if current and is_unwrap_destination_url(current):
+                    return current
+                html = page.content() or ""
+                if looks_like_challenge_page(html):
+                    return None
+                picked = pick_unwrap_destination(
+                    extract_apply_destinations_from_board_html(html, current or board),
+                    board_url=board,
+                )
+                if picked:
+                    return picked
+                # Apply is behind the interstitial; never Create alert / submit.
+                _click_text(page, ("Apply for this job",))
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=5000)
+                except Exception:
+                    pass
+                current = str(page.url or "").strip()
+                if current and is_unwrap_destination_url(current):
+                    return current
+                html = page.content() or ""
+                if looks_like_challenge_page(html):
+                    return None
+                return pick_unwrap_destination(
+                    extract_apply_destinations_from_board_html(html, current or board),
+                    board_url=board,
+                )
+            finally:
+                browser.close()
+    except Exception as exc:
+        log(f"adzuna playwright unwrap failed: {exc}")
+        return None
+
+
 def unwrap_intermediate_board_url(
     url: str,
     *,
     company: str = "",
     fetch_follow_fn: Callable[[str], tuple[str, str]] | None = None,
 ) -> str | None:
-    """Follow HTTP redirects + Apply hrefs on an intermediate board → ATS/company.
+    """Follow HTTP redirects + Apply hrefs on a board/Adzuna landing → ATS.
 
     Free path only (stdlib urlopen). Never submits, never CAPTCHA. Returns None
     when unwrap fails or lands on another mirror/aggregator.
     """
     board = str(url or "").strip()
-    if not board or not is_intermediate_board_url(board):
+    if not board or not is_landing_unwrap_url(board):
         return None
     fetch = fetch_follow_fn or _http_get_follow
     try:
@@ -513,46 +662,83 @@ def unwrap_intermediate_board_url(
     candidates = extract_apply_destinations_from_board_html(html or "", final_url or board)
     if final_url and final_url not in candidates:
         candidates.insert(0, final_url)
-    return pick_unwrap_destination(candidates, company=company, board_url=board)
+    picked = pick_unwrap_destination(candidates, company=company, board_url=board)
+    if picked:
+        return picked
+    # Adzuna Apply often points at /land/ad/{id} which 302s to the ATS.
+    seen_hop: set[str] = set()
+    for raw in (board, final_url):
+        key = normalize_url(raw) or str(raw or "").lower()
+        if key:
+            seen_hop.add(key)
+    hops = 0
+    for raw in candidates:
+        if hops >= 4:
+            break
+        u = str(raw or "").strip()
+        if not u.startswith("http"):
+            continue
+        key = normalize_url(u) or u.lower()
+        if not key or key in seen_hop:
+            continue
+        if not is_landing_unwrap_url(u) and not is_aggregator_url(u):
+            continue
+        seen_hop.add(key)
+        hops += 1
+        try:
+            hop_final, hop_html = fetch(u)
+        except (URLError, HTTPError, TimeoutError, OSError, ValueError):
+            continue
+        hop_final = str(hop_final or "").strip()
+        if hop_final and is_unwrap_destination_url(hop_final):
+            picked = pick_unwrap_destination(
+                [hop_final], company=company, board_url=board
+            )
+            if picked:
+                return picked
+        nested = extract_apply_destinations_from_board_html(
+            hop_html or "", hop_final or u
+        )
+        picked = pick_unwrap_destination(nested, company=company, board_url=board)
+        if picked:
+            return picked
+    return None
 
 
 def try_intermediate_board_unwrap(
     job: dict,
     *,
     fetch_follow_fn: Callable[[str], tuple[str, str]] | None = None,
+    playwright_unwrap_fn: Callable[[str], str | None] | None = None,
 ) -> dict | None:
-    """If apply/job URL is an intermediate mirror, unwrap to ATS (high confidence)."""
+    """If apply/job URL is an intermediate mirror or Adzuna, unwrap to ATS."""
     if not isinstance(job, dict):
         return None
     company = str(job.get("company") or "").strip()
+    seen: set[str] = set()
     for key in ("apply_url", "job_url", "source_url"):
         u = str(job.get(key) or "").strip()
-        if not is_intermediate_board_url(u):
+        if not is_landing_unwrap_url(u):
             continue
+        nk = normalize_url(u) or u.lower()
+        if nk in seen:
+            continue
+        seen.add(nk)
         dest = unwrap_intermediate_board_url(
             u, company=company, fetch_follow_fn=fetch_follow_fn
         )
-        if dest and is_unwrap_destination_url(dest):
-            # Require company signal when we have a company name — avoid GDIT-for-Sterling.
-            if company and not (
-                company_matches_url(company, dest)
-                or company_matches_url(company, u)
-                or companies_match(company, _host(dest).split(".")[0] if _host(dest) else "")
-            ):
-                return {
-                    "confidence": "medium",
-                    "url": dest,
-                    "reason": "board_unwrap",
-                    "method": "board_unwrap",
-                    "score": 0.5,
-                }
-            return {
-                "confidence": "high",
-                "url": dest,
-                "reason": "board_unwrap",
-                "method": "board_unwrap",
-                "score": 1.0,
-            }
+        result = _unwrap_result(dest or "", company=company, board_url=u)
+        if result:
+            return result
+        if playwright_unwrap_fn and is_adzuna_landing_url(u):
+            try:
+                pw_dest = playwright_unwrap_fn(u)
+            except Exception as exc:
+                log(f"adzuna playwright unwrap failed: {exc}")
+                pw_dest = None
+            result = _unwrap_result(pw_dest or "", company=company, board_url=u)
+            if result:
+                return result
     return None
 
 
@@ -589,13 +775,13 @@ def expand_hits_with_board_unwrap(
         u = str(raw or "").strip()
         if not u:
             continue
-        if is_intermediate_board_url(u):
+        if is_landing_unwrap_url(u):
             dest = unwrap_intermediate_board_url(
                 u, company=company, fetch_follow_fn=fetch_follow_fn
             )
             if dest:
                 _push(dest)
-            # Never keep the mirror as a candidate.
+            # Never keep the mirror/Adzuna landing as a candidate.
             continue
         _push(u)
     return out, early
@@ -1330,6 +1516,54 @@ def merge_resolved_apply(job: dict, ats_url: str) -> dict:
         job["source_url"] = enriched["source_url"]
     job["alternate_urls"] = enriched.get("alternate_urls") or alts
     return job
+
+
+def maybe_upgrade_jd_from_ats_url(job: dict, ats_url: str) -> bool:
+    """If stored JD looks truncated, try ATS APIs for a fuller description.
+
+    Used after a high-confidence apply-URL resolve so Adzuna/Indeed snippets
+    (~500 chars) get replaced without waiting for a separate backfill pass.
+    Soft-fails: never raises; never stores block/challenge text.
+    """
+    url = (ats_url or "").strip()
+    if not url or not isinstance(job, dict):
+        return False
+    try:
+        from jd_quality import looks_truncated_jd
+        from backfill_missing_jds import (
+            apply_jd_fields,
+            fetch_via_source_api,
+            is_upgrade,
+            stored_jd_text,
+        )
+        from block_page import looks_like_block_or_challenge_text
+    except ImportError:
+        return False
+    old = stored_jd_text(job)
+    if old and not looks_truncated_jd(old):
+        return False
+    try:
+        text = (fetch_via_source_api(url) or "").strip()
+    except Exception:
+        return False
+    if not text or looks_like_block_or_challenge_text(text):
+        return False
+    if not is_upgrade(old, text):
+        return False
+    job_id = str(job.get("id") or "").strip()
+    if job_id:
+        try:
+            from write_discovered_jobs import write_full_description
+
+            write_full_description(job_id, text)
+        except Exception:
+            pass
+    apply_jd_fields(job, text)
+    job.pop("jd_fetch_status", None)
+    job.pop("jd_fetch_reason", None)
+    job.pop("jd_fetch_message", None)
+    job.pop("jd_fetch_at", None)
+    return True
 
 
 def apply_scored_resolution(job: dict, scored: dict) -> dict:
@@ -2793,6 +3027,7 @@ def resolve_job(
     fetch_fn: Callable[[str], dict | None] | None = None,
     board_search_fn: Callable[[str, str], list[str]] | None = None,
     board_fetch_fn: Callable[[str], tuple[str, str]] | None = None,
+    playwright_unwrap_fn: Callable[[str], str | None] | None = None,
     write: bool = False,
     resumes_dir: Path | None = None,
     delay_s: float = 0.0,
@@ -2818,9 +3053,17 @@ def resolve_job(
     if not needs_apply_resolution(job):
         return _done({"confidence": "low", "url": None, "reason": "not_needed", "score": 0.0})
 
-    # Intermediate job-board mirrors (pulsjob / nodeflair / …): unwrap Apply /
-    # redirects to real ATS before LinkedIn session or public search.
-    board_result = try_intermediate_board_unwrap(job, fetch_follow_fn=board_fetch_fn)
+    # Intermediate boards + Adzuna landings: unwrap Apply / redirects to ATS
+    # before LinkedIn session or public search. Playwright hop is on-demand
+    # only (linkedin_session) so discovery stays HTTP.
+    pw_fn = playwright_unwrap_fn
+    if pw_fn is None and linkedin_session:
+        pw_fn = unwrap_adzuna_playwright
+    board_result = try_intermediate_board_unwrap(
+        job,
+        fetch_follow_fn=board_fetch_fn,
+        playwright_unwrap_fn=pw_fn,
+    )
     if board_result and str(board_result.get("confidence") or "") == "high" and board_result.get("url"):
         return _done(board_result)
 
@@ -3117,7 +3360,50 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
                 seed_jazzhr_slug(scored["url"])
             except Exception:
                 pass
-        return dict(job)
+        out_job = dict(job)
+        ats_url = (
+            str(job.get("apply_url") or "").strip()
+            if scored.get("confidence") == "high"
+            else ""
+        )
+    if ats_url:
+        try:
+            upgraded = maybe_upgrade_jd_from_ats_url(out_job, ats_url)
+        except Exception:
+            upgraded = False
+        if upgraded:
+            with locked_jobs_for_write() as data:
+                job = next(
+                    (j for j in data.get("jobs") or [] if j.get("id") == job_id),
+                    None,
+                )
+                if job is not None:
+                    for key in (
+                        "job_description",
+                        "jd_incomplete",
+                        "min_yoe",
+                        "min_yoe_fallback",
+                        "work_mode",
+                        "work_mode_fallback",
+                        "salary_min",
+                        "salary_max",
+                        "salary_min_fallback",
+                        "salary_max_fallback",
+                        "clearance",
+                        "us_person",
+                        "staffing_agency",
+                        "c2c",
+                        "visa_sponsorship",
+                        "updated_at",
+                    ):
+                        if key in out_job:
+                            job[key] = out_job[key]
+                    job.pop("jd_fetch_status", None)
+                    job.pop("jd_fetch_reason", None)
+                    job.pop("jd_fetch_message", None)
+                    job.pop("jd_fetch_at", None)
+                    out_job = dict(job)
+    return out_job
 
 
 def resolve_job_id(

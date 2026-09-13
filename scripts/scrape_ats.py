@@ -35,7 +35,6 @@ detail-page fetches and duplicate rows are not repeated. Existing --out
 content is seeded on resume.
 """
 import argparse
-import fcntl
 import hashlib
 import html
 import json
@@ -48,12 +47,17 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime
 from pathlib import Path
+
+from listings_write import write_listing_text
 from urllib.request import Request, urlopen
 
 from bs4 import BeautifulSoup
 from urllib.error import URLError, HTTPError
 
 ROOT = Path(__file__).parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from known_job_urls import load_skip_urls_file, url_is_known  # noqa: E402
 from posting_identity import posting_identity_for_url  # noqa: E402
@@ -407,7 +411,7 @@ def save_registry(reg: dict) -> None:
     REGISTRY_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
     REGISTRY_LOCK_FILE.touch(exist_ok=True)
     with open(REGISTRY_LOCK_FILE, "r+") as lockfile:
-        fcntl.flock(lockfile, fcntl.LOCK_EX)
+        flock(lockfile, LOCK_EX)
         try:
             tmp = REGISTRY_FILE.with_suffix(".json.tmp")
             tmp.write_text(
@@ -416,7 +420,21 @@ def save_registry(reg: dict) -> None:
             )
             os.replace(tmp, REGISTRY_FILE)
         finally:
-            fcntl.flock(lockfile, fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)
+
+
+def is_poll_listing_path(path: Path) -> bool:
+    """True for ``listings/poll/`` outputs — Discover must not ingest or seed from them."""
+    return path.parent.name == "poll"
+
+
+def discover_listing_seed_paths(explicit: list[Path] | None = None) -> list[Path]:
+    """Listing files for ``extract_slugs``. Never includes ``listings/poll/``."""
+    if explicit is not None:
+        raw = [Path(p) for p in explicit]
+    else:
+        raw = sorted((ROOT / "listings").glob("*.json"))
+    return [p for p in raw if not is_poll_listing_path(p)]
 
 
 def extract_slugs(listings_paths: list[Path], registry: dict) -> int:
@@ -494,13 +512,17 @@ def fetch_html(url: str) -> str | None:
     req = Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; job-hunter-agent/1.0)",
         "Accept": "text/html,application/xhtml+xml",
+        "Accept-Encoding": "gzip, deflate",
     })
     max_attempts = MAX_429_RETRIES + 1 if _HTML_BACKOFF is not None else 1
 
     for attempt in range(max_attempts):
         try:
             with urlopen(req, timeout=20) as resp:
-                html = resp.read().decode("utf-8", errors="replace")
+                from http_decode import decode_http_body
+
+                raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
+                html = raw.decode("utf-8", errors="replace")
                 if _HTML_BACKOFF is not None:
                     _HTML_BACKOFF.record_success()
                 return html
@@ -785,6 +807,27 @@ def smartrecruiters_description_from_detail(detail: dict) -> str:
     return "\n\n".join(parts).strip()
 
 
+_SR_API_ID_RE = re.compile(r"^(\d{6,})")
+
+
+def smartrecruiters_api_posting_id(value: str | None) -> str | None:
+    """Map list id / public path segment to SmartRecruiters postings API id.
+
+    Public ``jobs.smartrecruiters.com/{slug}/{id}-{seo}`` paths and legacy
+    ``REF…`` refs must not be sent to ``/postings/{id}`` (API returns 400).
+    Accept bare digits or a leading numeric id before ``-``.
+    """
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    if raw.isdigit():
+        return raw
+    m = _SR_API_ID_RE.match(raw)
+    if m:
+        return m.group(1)
+    return None
+
+
 def rippling_description_from_detail(detail: dict) -> str:
     """Rippling detail `description` is often a dict of HTML sections
     (company/role/...), not a plain string."""
@@ -905,6 +948,29 @@ class TransientFetchError(Exception):
     just because we asked too fast, never to be probed again."""
 
 
+class SlugNotFound(Exception):
+    """Listing URL returned HTTP 404/410 — the board slug is gone."""
+
+
+class ListingNotModified(Exception):
+    """Conditional GET 304 — listing body unchanged."""
+
+
+def listing_board_outcome(
+    *,
+    got_n: int,
+    added_ids: int,
+    not_modified: bool = False,
+) -> str:
+    """Sidecar outcome: 304 / added listing ids — never ``got_n > 0``."""
+    _ = got_n
+    if not_modified:
+        return "skipped_304"
+    if int(added_ids or 0) > 0:
+        return "changed"
+    return "unchanged"
+
+
 def fetch_json(
     url: str,
     method: str = "GET",
@@ -914,10 +980,26 @@ def fetch_json(
     require_json_content_type: bool = False,
     headers: dict | None = None,
     max_retries: int = 3,
+    url_class: str = "detail",
+    enable_404_circuit: bool = False,
 ) -> dict | list | None:
+    if enable_404_circuit:
+        try:
+            from http_cache import should_skip_detail_404
+
+            if should_skip_detail_404(url):
+                return None
+        except Exception:
+            pass
+    # Detail circuit also treats HTTP 400 as a terminal miss (SmartRecruiters
+    # REF/SEO-slug ids) so poll/backfill stop re-hammering dead posting URLs.
+    effective_not_found = tuple(not_found_codes)
+    if enable_404_circuit and 400 not in effective_not_found:
+        effective_not_found = effective_not_found + (400,)
     hdrs = {
         "User-Agent": "Mozilla/5.0 (compatible; job-hunter-agent/1.0)",
         "Accept": "application/json",
+        "Accept-Encoding": "gzip, deflate",
     }
     if headers:
         hdrs.update(headers)
@@ -926,44 +1008,185 @@ def fetch_json(
         req = Request(url, data=body, method=method, headers=hdrs)
         try:
             with urlopen(req, timeout=20) as resp:
+                resp_etag = (resp.headers.get("ETag") or "").strip() or None
+                resp_lm = (resp.headers.get("Last-Modified") or "").strip() or None
                 raw = resp.read()
+                from http_decode import decode_http_body
+
+                raw = decode_http_body(raw, resp.headers.get("Content-Encoding"))
                 if require_json_content_type:
                     ct = (resp.headers.get("Content-Type") or "").lower()
                     # BambooHR returns HTML 200 (marketing homepage) for unknown
                     # tenants instead of 404 - treat non-JSON as "slug missing".
                     if "json" not in ct:
                         return None
+                # Seed listing validators even on the plain fetch_json path so a
+                # later JOBHUNTER_LISTING_CONDITIONAL pass can send If-None-Match.
+                if str(url_class or "").startswith("listing") and (resp_etag or resp_lm):
+                    try:
+                        from http_cache import body_hash as _body_hash
+                        from http_cache import update_validators
+
+                        update_validators(
+                            url,
+                            etag=resp_etag,
+                            last_modified=resp_lm,
+                            body_hash_val=_body_hash(raw),
+                        )
+                    except Exception:
+                        pass
+                if enable_404_circuit:
+                    try:
+                        from http_cache import clear_detail_404
+
+                        clear_detail_404(url)
+                    except Exception:
+                        pass
                 return json.loads(raw)
         except HTTPError as exc:
-            if exc.code in not_found_codes:
+            listing_gone = (
+                str(url_class or "") in ("listing_peek", "listing")
+                and exc.code in (404, 410)
+            )
+            if listing_gone or exc.code in effective_not_found:
+                try:
+                    from poll_log import log_fetch_error
+
+                    log_fetch_error(url, exc, status=exc.code, url_class=url_class)
+                except Exception:
+                    pass
+                if enable_404_circuit and exc.code in (404, 400, 410):
+                    try:
+                        from http_cache import record_detail_404
+
+                        record_detail_404(url, status=exc.code)
+                    except Exception:
+                        pass
+                if listing_gone or (
+                    str(url_class or "") in ("listing_peek", "listing")
+                    and exc.code in (404, 410)
+                ):
+                    raise SlugNotFound(url) from exc
                 return None
             last_exc = exc
-            # Workable / shared CDN 429s: brief backoff then retry before
-            # treating the board as a hard miss for this run.
-            if exc.code == 429 and attempt + 1 < max(1, int(max_retries)):
-                delay = min(8.0, 0.75 * (2 ** attempt))
-                log(
-                    f"warn: HTTP 429 for {url}; retry in {delay:.1f}s "
-                    f"({attempt + 1}/{max_retries})",
-                    err=True,
-                )
-                time.sleep(delay)
+            if http_should_retry(exc.code, attempt):
+                from poll_backoff import sleep_http_backoff
+
+                sleep_http_backoff(exc.headers, attempt, url=url)
                 continue
             log(f"warn: transient fetch failure for {url}: {exc}", err=True)
+            try:
+                from poll_log import log_fetch_error
+
+                log_fetch_error(url, exc, status=exc.code, url_class="detail")
+            except Exception:
+                pass
             raise TransientFetchError(str(exc)) from exc
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as exc:
             # Non-JSON body with a 200 (BambooHR unknown tenant, etc.)
             if require_json_content_type:
                 return None
             log(f"warn: transient fetch failure for {url}: non-JSON body", err=True)
+            try:
+                from poll_log import log_fetch_error
+
+                log_fetch_error(url, exc, url_class="detail", status=200)
+            except Exception:
+                pass
             raise TransientFetchError(f"non-JSON body from {url}")
         except URLError as exc:
             last_exc = exc
             log(f"warn: transient fetch failure for {url}: {exc}", err=True)
+            try:
+                from poll_log import log_fetch_error
+
+                log_fetch_error(url, exc, url_class="detail")
+            except Exception:
+                pass
             raise TransientFetchError(str(exc)) from exc
     if last_exc is not None:
         raise TransientFetchError(str(last_exc)) from last_exc
     return None
+
+
+def _listing_fetch_json(
+    url: str,
+    *,
+    platform: str | None = None,
+    unit_id: str | None = None,
+    url_class: str = "listing_peek",
+    **kwargs,
+) -> dict | list | None:
+    """Listing board fetch — conditional GET when JOBHUNTER_LISTING_CONDITIONAL=1."""
+    try:
+        from http_client import fetch_listing_json, listing_conditional_enabled
+
+        if listing_conditional_enabled():
+            data = fetch_listing_json(
+                url,
+                url_class=url_class,
+                platform=platform,
+                unit_id=unit_id or platform,
+                headers=kwargs.get("headers"),
+            )
+            if isinstance(data, dict) and data.get("__not_modified__"):
+                raise ListingNotModified()
+            return data
+    except ListingNotModified:
+        raise
+    except SlugNotFound:
+        raise
+    except Exception as exc:
+        try:
+            log(f"warn: listing conditional fetch failed for {url}: {exc}", err=True)
+        except Exception:
+            pass
+    kwargs.pop("url_class", None)
+    kwargs.pop("enable_404_circuit", None)
+    return fetch_json(url, url_class=url_class, enable_404_circuit=False, **kwargs)
+
+
+def _record_board_listing_fingerprint(
+    platform: str,
+    slug: str,
+    url: str,
+    ids: list,
+) -> tuple[str, bool]:
+    """Persist listing-id fingerprint; return (fp, unchanged_vs_prior)."""
+    from incremental_scrape import listings_fingerprint
+
+    fp = listings_fingerprint(ids)
+    unchanged = False
+    try:
+        from ats_board_activity import board_listings_unchanged, record_listings_fingerprint
+
+        unchanged = board_listings_unchanged(platform, slug, fp)
+        record_listings_fingerprint(platform, slug, fp)
+    except Exception:
+        pass
+    try:
+        from http_cache import set_pending_fingerprint
+
+        set_pending_fingerprint(url, fp)
+    except Exception:
+        pass
+    return fp, unchanged
+
+
+def board_outcomes_path(listing_path: Path) -> Path:
+    """Sidecar JSON of per-board poll outcomes next to an ATS listing file."""
+    return listing_path.with_name(listing_path.stem + ".board_outcomes.json")
+
+
+def fingerprint_gate_enabled() -> bool:
+    """When on, unchanged listing-id fingerprints short-circuit board scrapes.
+
+    Default OFF (FINAL_PLAN B2): always record pending fingerprints + promote
+    after successful poll checks; do not skip scrape on fp match until logs
+    justify enabling ``JOBHUNTER_FINGERPRINT_GATE=1``.
+    """
+    raw = (os.environ.get("JOBHUNTER_FINGERPRINT_GATE") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
 
 
 def fetch_xml(url: str) -> ET.Element | None:
@@ -972,10 +1195,14 @@ def fetch_xml(url: str) -> ET.Element | None:
     req = Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; job-hunter-agent/1.0)",
         "Accept": "application/xml",
+        "Accept-Encoding": "gzip, deflate",
     })
     try:
         with urlopen(req, timeout=20) as resp:
-            return ET.fromstring(resp.read())
+            from http_decode import decode_http_body
+
+            raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
+            return ET.fromstring(raw)
     except HTTPError as exc:
         if exc.code == 404:
             return None
@@ -993,7 +1220,7 @@ PROBE_URLS = {
     "recruitee": "https://{slug}.recruitee.com/api/offers/",
     "personio": "https://{slug}.jobs.personio.de/xml?language=en",
     "workable": "https://apply.workable.com/api/v1/widget/accounts/{slug}",
-    "smartrecruiters": "https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=1",
+    "smartrecruiters": "https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100&offset=0",
     "rippling": "https://ats.rippling.com/api/v1/board/{slug}/jobs",
     "breezy": "https://{slug}.breezy.hr/json",
     "bamboohr": "https://{slug}.bamboohr.com/careers/list",
@@ -1070,7 +1297,13 @@ def scrape_greenhouse(slug: str) -> list[dict]:
     ``?content=true`` payload. Listing-id fingerprint is recorded so
     unchanged boards stay cheap on subsequent runs.
     """
-    light = fetch_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs")
+    list_url = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs"
+    light = _listing_fetch_json(
+        list_url,
+        platform="greenhouse", unit_id=slug,
+    )
+    if isinstance(light, dict) and light.get("__not_modified__"):
+        raise ListingNotModified()
     if not light:
         return []
     light_jobs = light.get("jobs") or []
@@ -1078,15 +1311,12 @@ def scrape_greenhouse(slug: str) -> list[dict]:
         return []
 
     ids = [j.get("id") for j in light_jobs if isinstance(j, dict)]
-    try:
-        from incremental_scrape import listings_fingerprint
-        from ats_board_activity import record_listings_fingerprint
-
-        record_listings_fingerprint(
-            "greenhouse", slug, listings_fingerprint(ids),
-        )
-    except Exception:
-        pass
+    _fp, fp_unchanged = _record_board_listing_fingerprint(
+        "greenhouse", slug, list_url, ids,
+    )
+    if fp_unchanged and fingerprint_gate_enabled():
+        # Id-set unchanged → no new postings; skip content payload.
+        return []
 
     need_content = False
     for job in light_jobs:
@@ -1105,7 +1335,9 @@ def scrape_greenhouse(slug: str) -> list[dict]:
         return []
 
     data = fetch_json(
-        f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
+        f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true",
+        url_class="listing_full",
+        enable_404_circuit=False,
     )
     if not data:
         return []
@@ -1150,8 +1382,19 @@ def _lever_date_posted(job: dict) -> str | None:
 
 
 def scrape_lever(slug: str) -> list[dict]:
-    data = fetch_json(f"https://api.lever.co/v0/postings/{slug}?mode=json")
+    list_url = f"https://api.lever.co/v0/postings/{slug}?mode=json"
+    data = _listing_fetch_json(list_url, platform="lever", unit_id=slug)
+    if isinstance(data, dict) and data.get("__not_modified__"):
+        raise ListingNotModified()
     if not data:
+        return []
+    if not isinstance(data, list):
+        return []
+    ids = [j.get("id") for j in data if isinstance(j, dict)]
+    _fp, fp_unchanged = _record_board_listing_fingerprint(
+        "lever", slug, list_url, ids,
+    )
+    if fp_unchanged and fingerprint_gate_enabled():
         return []
     out = []
     for job in data:
@@ -1179,11 +1422,23 @@ def scrape_lever(slug: str) -> list[dict]:
 
 
 def scrape_ashby(slug: str) -> list[dict]:
-    data = fetch_json(f"https://api.ashbyhq.com/posting-api/job-board/{slug}")
+    list_url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
+    data = _listing_fetch_json(list_url, platform="ashby", unit_id=slug)
+    if isinstance(data, dict) and data.get("__not_modified__"):
+        raise ListingNotModified()
     if not data:
         return []
+    jobs = data.get("jobs", []) if isinstance(data, dict) else []
+    if not isinstance(jobs, list):
+        return []
+    ids = [j.get("id") for j in jobs if isinstance(j, dict)]
+    _fp, fp_unchanged = _record_board_listing_fingerprint(
+        "ashby", slug, list_url, ids,
+    )
+    if fp_unchanged and fingerprint_gate_enabled():
+        return []
     out = []
-    for job in data.get("jobs", []):
+    for job in jobs:
         title = job.get("title", "")
         if not is_relevant(title):
             continue
@@ -1322,22 +1577,59 @@ def personio_description_from_html(html_text: str) -> str:
         return "\n\n".join(uniq).strip()
     return description_from_job_html(html_text)
 
+def smartrecruiters_peek_ids(data: dict) -> list:
+    """Fingerprint tokens for a page-0 peek: ``totalFound`` plus first-page ids.
+
+    AbbVie-class boards (``totalFound=1854``) must not full-paginate when the
+    peek set is unchanged. Including ``tf:N`` catches adds beyond offset 100
+    that leave page-0 ids alone.
+    """
+    total = int(data.get("totalFound") or 0)
+    ids: list = [f"tf:{total}"]
+    for job in data.get("content") or []:
+        if isinstance(job, dict) and job.get("id") is not None:
+            ids.append(job.get("id"))
+    return ids
+
+
 def scrape_smartrecruiters(slug: str) -> list[dict]:
     """api.smartrecruiters.com public postings API - no auth. Paginated.
 
     List payload has titles/locations but no JD body; for title-relevant
     roles only, pull sections from the per-posting detail endpoint (same
     pattern as Workable/BambooHR).
+
+    Coverage poll: page-0 peek for every SR board (not a ≤80 VIP lane).
+    Full offset + detail N+1 only when ``(totalFound, page-0 ids)`` changed
+    (or the listing GET was not 304).
     """
     out = []
     offset = 0
+    list_base = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
     for _ in range(30):  # hard cap: 3000 postings
-        data = fetch_json(
-            f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
-            f"?limit=100&offset={offset}"
-        )
+        list_url = f"{list_base}?limit=100&offset={offset}"
+        if offset == 0:
+            data = _listing_fetch_json(
+                list_url, platform="smartrecruiters", unit_id=slug,
+            )
+            if isinstance(data, dict) and data.get("__not_modified__"):
+                raise ListingNotModified()
+        else:
+            data = fetch_json(list_url, url_class="listing_page")
         if not data or not isinstance(data, dict):
             break
+        if offset == 0:
+            ids = smartrecruiters_peek_ids(data)
+            _fp, fp_unchanged = _record_board_listing_fingerprint(
+                "smartrecruiters", slug, list_url, ids,
+            )
+            if fp_unchanged:
+                total = int(data.get("totalFound") or 0)
+                log(
+                    f"  smartrecruiters/{slug}: page-0 peek unchanged "
+                    f"(totalFound={total}), skip paginate"
+                )
+                return []
         content = data.get("content") or []
         for job in content:
             if job.get("visibility") not in (None, "PUBLIC"):
@@ -1349,7 +1641,7 @@ def scrape_smartrecruiters(slug: str) -> list[dict]:
             location = ", ".join(
                 p for p in (loc.get("city"), loc.get("region"), loc.get("country")) if p
             )
-            job_id = job.get("id") or ""
+            job_id = smartrecruiters_api_posting_id(job.get("id")) or ""
             job_url = (
                 job.get("postingUrl")
                 or f"https://jobs.smartrecruiters.com/{slug}/{job_id}"
@@ -1361,7 +1653,8 @@ def scrape_smartrecruiters(slug: str) -> list[dict]:
             if job_id:
                 try:
                     detail = fetch_json(
-                        f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{job_id}"
+                        f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{job_id}",
+                        enable_404_circuit=True,
                     )
                 except TransientFetchError:
                     detail = None
@@ -1420,7 +1713,8 @@ def scrape_workable(slug: str) -> list[dict]:
         description = ""
         if shortcode:
             detail = fetch_json(
-                f"https://apply.workable.com/api/v2/accounts/{slug}/jobs/{shortcode}"
+                f"https://apply.workable.com/api/v2/accounts/{slug}/jobs/{shortcode}",
+                enable_404_circuit=True,
             )
             if isinstance(detail, dict):
                 description = workable_compose_description(detail)
@@ -1466,7 +1760,8 @@ def scrape_rippling(slug: str) -> list[dict]:
         if uuid:
             try:
                 detail = fetch_json(
-                    f"https://ats.rippling.com/api/v1/board/{slug}/jobs/{uuid}"
+                    f"https://ats.rippling.com/api/v1/board/{slug}/jobs/{uuid}",
+                    enable_404_circuit=True,
                 )
             except TransientFetchError:
                 detail = None
@@ -1504,11 +1799,20 @@ def scrape_breezy(slug: str) -> list[dict]:
     List JSON has no JD; the public posting page embeds schema.org
     JobPosting ld+json with the full description (verified live).
     """
-    data = fetch_json(
-        f"https://{slug}.breezy.hr/json",
+    list_url = f"https://{slug}.breezy.hr/json"
+    data = _listing_fetch_json(
+        list_url, platform="breezy", unit_id=slug,
         not_found_codes=(404, 403),
     )
+    if isinstance(data, dict) and data.get("__not_modified__"):
+        raise ListingNotModified()
     if not isinstance(data, list):
+        return []
+    ids = [j.get("id") for j in data if isinstance(j, dict)]
+    _fp, fp_unchanged = _record_board_listing_fingerprint(
+        "breezy", slug, list_url, ids,
+    )
+    if fp_unchanged and fingerprint_gate_enabled():
         return []
     out = []
     for job in data:
@@ -1575,6 +1879,7 @@ def scrape_bamboohr(slug: str) -> list[dict]:
             detail = fetch_json(
                 f"https://{slug}.bamboohr.com/careers/{jid}/detail",
                 require_json_content_type=True,
+                enable_404_circuit=True,
             )
             if isinstance(detail, dict):
                 opening = (detail.get("result") or {}).get("jobOpening") or {}
@@ -1671,18 +1976,30 @@ def scrape_jazzhr(slug: str) -> list[dict]:
 
 
 def scrape_pinpoint(slug: str) -> list[dict]:
-    data = fetch_json(
-        f"https://{slug}.pinpointhq.com/postings.json",
+    list_url = f"https://{slug}.pinpointhq.com/postings.json"
+    data = _listing_fetch_json(
+        list_url,
+        platform="pinpoint",
+        unit_id=slug,
         headers={
             "Accept": "application/json, text/javascript, */*; q=0.01",
             "X-Requested-With": "XMLHttpRequest",
         },
     )
+    if isinstance(data, dict) and data.get("__not_modified__"):
+        raise ListingNotModified()
     if not isinstance(data, dict):
+        return []
+    items = data.get("data") or []
+    ids = [i.get("id") for i in items if isinstance(i, dict)]
+    _fp, fp_unchanged = _record_board_listing_fingerprint(
+        "pinpoint", slug, list_url, ids,
+    )
+    if fp_unchanged and fingerprint_gate_enabled():
         return []
     company = slug
     out: list[dict] = []
-    for item in data.get("data") or []:
+    for item in items:
         if not isinstance(item, dict):
             continue
         title = item.get("title") or ""
@@ -1732,12 +2049,22 @@ def scrape_pinpoint(slug: str) -> list[dict]:
 
 def scrape_teamtailor(slug: str) -> list[dict]:
     """slug is the full careers hostname, e.g. spokeo.na.teamtailor.com."""
-    data = fetch_json(f"https://{slug}/jobs.json")
+    list_url = f"https://{slug}/jobs.json"
+    data = _listing_fetch_json(list_url, platform="teamtailor", unit_id=slug)
+    if isinstance(data, dict) and data.get("__not_modified__"):
+        raise ListingNotModified()
     if not isinstance(data, dict):
+        return []
+    items = data.get("items") or []
+    ids = [i.get("id") for i in items if isinstance(i, dict)]
+    _fp, fp_unchanged = _record_board_listing_fingerprint(
+        "teamtailor", slug, list_url, ids,
+    )
+    if fp_unchanged and fingerprint_gate_enabled():
         return []
     company = data.get("title") or slug.split(".")[0]
     out = []
-    for item in data.get("items") or []:
+    for item in items:
         if not isinstance(item, dict):
             continue
         title = item.get("title") or ""
@@ -1797,10 +2124,16 @@ def fetch_board_listings(
     tasks: list[tuple[str, str]],
     seen: dict[str, dict],
     out_path: Path,
-) -> None:
-    """Fetch known (ats, slug) boards into ``seen``."""
+) -> dict[str, str]:
+    """Fetch known (ats, slug) boards into ``seen``.
+
+    Returns per-board outcomes ``{platform:slug: changed|unchanged|failed}``
+    and writes the same map to ``board_outcomes_path(out_path)`` so continuous
+    poll can back off quiet boards independently of batch listing emptiness.
+    """
+    outcomes: dict[str, str] = {}
     if not tasks:
-        return
+        return outcomes
     completed = 0
     rate_limited_boards = 0
     seen_lock = threading.Lock()
@@ -1811,7 +2144,7 @@ def fetch_board_listings(
     def write_partial() -> None:
         with seen_lock:
             snapshot = list(seen.values())
-        out_path.write_text(json.dumps(snapshot, indent=2, default=str))
+        write_listing_text(out_path, json.dumps(snapshot, indent=2, default=str))
 
     def drain_pool(
         pool: ThreadPoolExecutor,
@@ -1820,14 +2153,29 @@ def fetch_board_listings(
         nonlocal completed, rate_limited_boards
         for future in as_completed(future_to_task):
             ats, slug = future_to_task[future]
+            board_key = f"{ats}:{slug}"
             try:
                 jobs = future.result()
+            except ListingNotModified:
+                with seen_lock:
+                    outcomes[board_key] = "skipped_304"
+                log(f"  skipped_304 {ats}/{slug}")
+                completed += 1
+                continue
+            except SlugNotFound:
+                with seen_lock:
+                    outcomes[board_key] = "http_404"
+                log(f"warn: board gone (404/410) for {ats}/{slug}", err=True)
+                continue
             except Exception as exc:
                 log(f"warn: fetch failed for {ats}/{slug}: {exc}", err=True)
                 if "429" in str(exc) or "Too Many Requests" in str(exc):
                     rate_limited_boards += 1
+                with seen_lock:
+                    outcomes[board_key] = "failed"
                 continue
             with seen_lock:
+                added_n = 0
                 for j in jobs:
                     # Keyed by url+title, not url alone - Personio has no
                     # per-job URL, so every job at one company shares the same
@@ -1841,9 +2189,13 @@ def fetch_board_listings(
                     key = f"{url}|{j.get('title')}"
                     if url and key not in seen:
                         seen[key] = j
+                        added_n += 1
                 completed += 1
                 done_n = completed
                 got_n = len(jobs)
+                outcomes[board_key] = listing_board_outcome(
+                    got_n=got_n, added_ids=added_n, not_modified=False,
+                )
             log(f"  got {got_n} relevant results from {ats}/{slug} ({done_n}/{total_n} done)")
             try:
                 from ats_board_activity import record_fetch
@@ -1880,7 +2232,15 @@ def fetch_board_listings(
 
     with seen_lock:
         final = list(seen.values())
-    out_path.write_text(json.dumps(final, indent=2, default=str))
+        outcomes_snap = dict(outcomes)
+    write_listing_text(out_path, json.dumps(final, indent=2, default=str))
+    try:
+        write_listing_text(board_outcomes_path(out_path),
+            json.dumps(outcomes_snap, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    except (OSError, TypeError) as exc:
+        log(f"warn: could not write board outcomes sidecar: {exc}", err=True)
     if rate_limited_boards:
         # Soft-fail signal for discovery finalize/resume — do not treat a
         # partial Workable run as fully done when boards were rate-limited.
@@ -1888,6 +2248,7 @@ def fetch_board_listings(
             f"soft-fail: {rate_limited_boards} board fetch(es) rate-limited/transient",
             err=True,
         )
+    return outcomes_snap
 
 
 SCRAPERS = {
@@ -1908,6 +2269,7 @@ SCRAPERS = {
 
 
 def main() -> None:
+    global _SKIP_URL_KEYS, _SKIPPED_KNOWN
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default=None)
     parser.add_argument("--seed-from", nargs="*", default=None,
@@ -1928,7 +2290,49 @@ def main() -> None:
         "--skip-urls", default=None,
         help="JSON array of URL keys to skip (jobs.json / blocked / prior listing)",
     )
+    parser.add_argument(
+        "--slug-file", default=None,
+        help="JSON list of platform:slug pairs — exact poll fetch; skips extract/guess/cold",
+    )
     args = parser.parse_args()
+
+    if args.slug_file:
+        for env_name in ("JOBHUNTER_ATS_COLD_SHARD", "JOBHUNTER_ATS_COLD_TIER1_ONLY"):
+            if (os.environ.get(env_name) or "").strip():
+                raise SystemExit(
+                    f"--slug-file incompatible with {env_name} "
+                    "(poll must fetch exact slug list)"
+                )
+        slug_path = Path(args.slug_file)
+        try:
+            raw = json.loads(slug_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"invalid --slug-file: {exc}") from exc
+        tasks: list[tuple[str, str]] = []
+        if isinstance(raw, list):
+            for row in raw:
+                if isinstance(row, str) and ":" in row:
+                    ats, slug = row.split(":", 1)
+                    tasks.append((ats.strip(), slug.strip()))
+                elif isinstance(row, dict) and row.get("platform") and row.get("slug"):
+                    tasks.append((str(row["platform"]).strip(), str(row["slug"]).strip()))
+        if not tasks:
+            raise SystemExit("--slug-file empty or unparseable")
+        platforms = sorted({t[0] for t in tasks})
+        out_path = Path(args.out) if args.out else Path(__file__).parent.parent / "listings" / "poll" / f"{date.today().isoformat()}-ats-slugfile.json"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        _SKIP_URL_KEYS = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
+        _SKIPPED_KNOWN = 0
+        if _SKIP_URL_KEYS:
+            log(f"skip-urls: {len(_SKIP_URL_KEYS)} known key(s)")
+        seen = _seed_seen_from_out(out_path)
+        log(f"--slug-file: fetching {len(tasks)} exact board(s) (no extract_slugs)")
+        fetch_board_listings(tasks, seen, out_path)
+        if _SKIPPED_KNOWN:
+            log(f"skipped {_SKIPPED_KNOWN} already-known URL(s)")
+        write_listing_text(out_path, json.dumps(list(seen.values()), indent=2, default=str))
+        log(f"wrote {len(seen)} listings -> {out_path}")
+        return
 
     platforms = list(args.platforms) if args.platforms else list(SLUG_PATTERNS)
     if not platforms:
@@ -1939,7 +2343,9 @@ def main() -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     registry = load_registry()
-    seed_paths = [Path(p) for p in args.seed_from] if args.seed_from else sorted((ROOT / "listings").glob("*.json"))
+    seed_paths = discover_listing_seed_paths(
+        [Path(p) for p in args.seed_from] if args.seed_from else None,
+    )
     # Snapshot before URL extract so HOT mode can include only new seeds.
     pre_extract = {ats: set(registry.get(ats) or []) for ats in platforms}
     # Phase: extract — listing URLs only; never Workday.
@@ -1948,7 +2354,6 @@ def main() -> None:
         log(f"discovered {added} new company slug(s) from listing URLs in {len(seed_paths)} file(s)")
         save_registry(registry)
 
-    global _SKIP_URL_KEYS, _SKIPPED_KNOWN
     _SKIP_URL_KEYS = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     _SKIPPED_KNOWN = 0
     if _SKIP_URL_KEYS:
@@ -2034,7 +2439,7 @@ def main() -> None:
 
     if _SKIPPED_KNOWN:
         log(f"skipped {_SKIPPED_KNOWN} already-known URL(s)")
-    out_path.write_text(json.dumps(list(seen.values()), indent=2, default=str))
+    write_listing_text(out_path, json.dumps(list(seen.values()), indent=2, default=str))
     log(f"wrote {len(seen)} listings -> {out_path} (total {time.monotonic() - run_start:.1f}s)")
 
 

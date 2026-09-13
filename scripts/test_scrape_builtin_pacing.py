@@ -43,8 +43,8 @@ def test_fetch_html_playwright_after_429() -> None:
 
     err = HTTPError("https://builtin.com/job/x", 429, "Too Many", hdrs=None, fp=None)
 
-    # Disable Scrapling so this test stays on urllib → Playwright.
-    with patch.dict(os.environ, {"JOBHUNTER_SCRAPLING": "0"}):
+    # Scrapling off but PW explicitly allowed (Discover-style 429 fallback).
+    with patch.dict(os.environ, {"JOBHUNTER_SCRAPLING": "0", "JOBHUNTER_PLAYWRIGHT": "1"}):
         with patch("scrape_builtin.urlopen", side_effect=err):
             with patch("scrape_builtin.time.sleep"):
                 with patch(
@@ -95,6 +95,33 @@ def test_fetch_html_browser_on_thin_spa() -> None:
     assert sb._pw_fallback_hits == 1
 
 
+def test_fetch_html_no_pw_when_scrapling_off() -> None:
+    """Poll sets JOBHUNTER_SCRAPLING=0 — 429 must not launch Playwright."""
+    setup_function()
+    err = HTTPError("https://builtin.com/job/x", 429, "Too Many", hdrs=None, fp=None)
+    with patch.dict(os.environ, {"JOBHUNTER_SCRAPLING": "0"}, clear=False):
+        os.environ.pop("JOBHUNTER_PLAYWRIGHT", None)
+        with patch("scrape_builtin.urlopen", side_effect=err):
+            with patch("scrape_builtin.time.sleep"):
+                with patch("pw_fetch_html.fetch_html_playwright") as pw:
+                    html = sb.fetch_html("https://builtin.com/job/x")
+    assert html is None
+    assert sb._pw_fallback_hits == 0
+    pw.assert_not_called()
+
+
+def test_fetch_search_html_no_pw_on_empty_when_scrapling_off() -> None:
+    setup_function()
+    empty = "<html><body>no jobs</body></html>"
+    with patch.dict(os.environ, {"JOBHUNTER_SCRAPLING": "0"}, clear=False):
+        os.environ.pop("JOBHUNTER_PLAYWRIGHT", None)
+        with patch.object(sb, "_fetch_html_http", return_value=(empty, False)):
+            with patch.object(sb, "fetch_html") as fetch:
+                html = sb.fetch_search_html("https://builtin.com/jobs/x")
+    assert html == empty
+    fetch.assert_not_called()
+
+
 def test_fetch_html_no_pw_on_404() -> None:
     setup_function()
     err = HTTPError("https://builtin.com/job/x", 404, "Missing", hdrs=None, fp=None)
@@ -110,6 +137,8 @@ if __name__ == "__main__":
     test_bump_delay_after_429()
     test_decay_after_success_streak()
     test_fetch_html_playwright_after_429()
+    test_fetch_html_no_pw_when_scrapling_off()
+    test_fetch_search_html_no_pw_on_empty_when_scrapling_off()
     test_fetch_html_browser_on_thin_spa()
     test_fetch_html_no_pw_on_404()
     print("ok")

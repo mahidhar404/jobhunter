@@ -5,9 +5,9 @@ Remotive requires attribution: link back to the job URL on Remotive and mention
 Remotive as the source (see API legal notice on the endpoint).
 
 Query params (official): category, company_name, search, limit (omit limit =
-all matching). No date/max_days param — keep the full category dump. We fetch relevant categories (software-development, data, AI,
-devops, …) with no limit, union them, then apply ``RELEVANT_KEYWORDS`` on
-title so PM/design/marketing still drop.
+all matching). Live sha is identical across category feeds (2026-08-31), so
+Discover and poll both use one untagged GET, then apply ``RELEVANT_KEYWORDS``
+on title so PM/design/marketing still drop.
 
 Usage:
   python3 scrape_remotive.py [--out PATH]
@@ -66,9 +66,12 @@ def category_url(category: str) -> str:
     return f"{API_URL}?{urlencode({'category': category})}"
 
 
-def query_urls() -> list[str]:
-    """All jobs (no limit) plus relevant category feeds if the full dump is truncated."""
-    return [API_URL, *[category_url(cat) for cat in CATEGORIES]]
+def query_urls(*, poll_mode: bool = False) -> list[str]:
+    """One untagged GET — category endpoints are byte-identical (coverage-neutral).
+
+    ``poll_mode`` is kept for callers; both paths return the same URL list.
+    """
+    return [API_URL]
 
 
 def _parse_date(raw: str | None) -> str | None:
@@ -110,10 +113,10 @@ def normalize_jobs(rows: list, *, skip_keys: set[str] | None = None) -> list[dic
     return out
 
 
-def scrape(*, skip_keys: set[str] | None = None) -> list[dict]:
+def scrape(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> list[dict]:
     log(f"  {ATTRIBUTION}")
     raw: list = []
-    for _url, data in fetch_json_many(query_urls()):
+    for _url, data in fetch_json_many(query_urls(poll_mode=poll_mode)):
         if isinstance(data, dict):
             rows = data.get("jobs") or []
             if isinstance(rows, list):
@@ -130,6 +133,10 @@ def main() -> None:
         "--skip-urls", default=None,
         help="JSON array of URL keys to drop (jobs.json / blocked / prior listing)",
     )
+    parser.add_argument(
+        "--poll-mode", action="store_true",
+        help="Continuous poll: untagged feed only",
+    )
     args = parser.parse_args()
 
     out_path = (
@@ -140,7 +147,7 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(skip_keys=skip_keys)
+    listings = scrape(skip_keys=skip_keys, poll_mode=args.poll_mode)
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

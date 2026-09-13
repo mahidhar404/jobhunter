@@ -129,8 +129,8 @@ for (const [name, expected] of Object.entries(pyKeys)) {
 }
 
 const listSrc = src.slice(
-  src.indexOf("function renderList("),
-  src.indexOf("\nfunction ", src.indexOf("function renderList(") + 1),
+  src.indexOf("function buildListRowPlan("),
+  src.indexOf("\nfunction listVirtualWindow("),
 );
 assert.match(listSrc, /companyKey\(j\)/);
 

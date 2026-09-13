@@ -104,7 +104,7 @@ assert.ok(presetMatch, "TODAY_FILTER_PRESET object missing");
 const presetSrc = presetMatch[1];
 assert.match(presetSrc, /source:\s*""/);
 assert.match(presetSrc, /group:\s*"none"/);
-assert.match(presetSrc, /sort:\s*"date"/);
+assert.match(presetSrc, /sort:\s*"pulled"/);
 assert.match(presetSrc, /mode:\s*""/);
 assert.match(presetSrc, /yoe:\s*"le5"/);
 assert.match(presetSrc, /date:\s*"2d"/);

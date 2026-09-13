@@ -1,4 +1,5 @@
 /* Discovery chip: last-run jobs added when idle; live progress.added while running.
+   Coverage merge mode shows ON/OFF · +N (open_pulled_today, ET).
    Run: node dashboard/test_discovery_chip.js */
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -16,9 +17,65 @@ function extractFunction(src, name) {
   return src.slice(start, end === -1 ? src.length : end);
 }
 
-const ctx = { console, Number, document: { getElementById: () => null } };
+const ctx = {
+  console,
+  Number,
+  String,
+  Array,
+  Date,
+  Intl,
+  Set,
+  document: { getElementById: () => null },
+  LEGACY_SKIPPED_STATUSES: new Set([
+    "skipped_manual",
+    "skipped_duplicate",
+    "skipped_contract",
+    "skipped_easy_apply",
+  ]),
+  OPEN_STATUSES: new Set(["discovered"]),
+  STUCK_STATUSES: new Set(["stuck", "blocked_captcha"]),
+  READY_STATUSES: new Set(["ready_for_review"]),
+  PROGRESS_STATUSES: new Set([
+    "tailoring",
+    "navigating",
+    "filling",
+    "resuming",
+    "resume_ready",
+  ]),
+  isNeedsUrlListing(job) {
+    if (!job) return false;
+    if (job.needs_url === true) return true;
+    if (String(job.source || "").toLowerCase() !== "recovered") return false;
+    return !(job.apply_url || job.job_url);
+  },
+  isHiddenUntouchedListing() {
+    return false;
+  },
+};
+ctx.queueBucket = function queueBucket(status) {
+  if (status === "deleted" || ctx.LEGACY_SKIPPED_STATUSES.has(status)) return "deleted";
+  if (ctx.STUCK_STATUSES.has(status)) return "stuck";
+  if (ctx.READY_STATUSES.has(status)) return "ready";
+  if (ctx.PROGRESS_STATUSES.has(status)) return "progress";
+  if (ctx.OPEN_STATUSES.has(status)) return "open";
+  if (status === "cancelled") return "open";
+  if (status === "applied") return "applied";
+  return "open";
+};
+
 vm.createContext(ctx);
-for (const name of ["discoveryLastOutcome", "discoveryRunIncomplete", "discoveryJobsAddedCount"]) {
+for (const name of [
+  "discoveryLastOutcome",
+  "discoveryRunIncomplete",
+  "discoveryJobsAddedCount",
+  "etCalendarDateKey",
+  "jobIngestIso",
+  "countOpenPulledToday",
+  "formatCoverageChipPrimary",
+]) {
+  if (name === "discoveryJobsAddedCount") {
+    vm.runInContext(extractFunction(appSrc, "discoveryPipelineActive"), ctx);
+  }
   vm.runInContext(extractFunction(appSrc, name), ctx);
 }
 
@@ -38,7 +95,6 @@ assert.strictEqual(
   "running uses live added, not last_jobs_added",
 );
 
-// Incomplete run: keep last successful count, ignore partial/failed last_jobs_added.
 assert.strictEqual(
   count({
     running: false,
@@ -70,7 +126,6 @@ assert.strictEqual(
   8,
 );
 
-// Incomplete with no prior success → em dash (null), not misleading 0.
 assert.strictEqual(
   count({ running: false, last_outcome: "interrupted", last_jobs_added: 0 }),
   null,
@@ -91,11 +146,35 @@ assert.strictEqual(incomplete({ last_outcome: "interrupted" }), true);
 assert.strictEqual(incomplete({ resume_available: true }), true);
 assert.strictEqual(incomplete({ ok: false }), true);
 
+assert.strictEqual(ctx.formatCoverageChipPrimary("ON", 42), "ON · +42");
+assert.strictEqual(ctx.formatCoverageChipPrimary("OFF", 0), "OFF · +0");
+assert.strictEqual(ctx.formatCoverageChipPrimary("3d", 7), "3d · +7");
+
+const now = new Date("2026-08-17T02:30:00Z");
+assert.strictEqual(ctx.etCalendarDateKey(now), "2026-08-16");
+assert.strictEqual(
+  ctx.countOpenPulledToday(
+    [
+      { id: "a", status: "discovered", created_at: "2026-08-16T20:00:00Z" },
+      { id: "b", status: "cancelled", discovered_at: "2026-08-16T10:00:00-04:00" },
+      { id: "c", status: "discovered", created_at: "2026-08-17T01:00:00Z" },
+      { id: "d", status: "discovered", created_at: "2026-08-17T06:00:00Z" },
+      { id: "e", status: "ready_for_review", created_at: "2026-08-16T18:00:00Z" },
+      { id: "f", status: "discovered", created_at: "2026-08-16T18:00:00Z", needs_url: true },
+      { id: "g", status: "deleted", created_at: "2026-08-16T18:00:00Z" },
+    ],
+    now,
+  ),
+  3,
+);
+
 assert.match(htmlSrc, /discovery-chip-breathe/);
 assert.match(htmlSrc, /mstat\.discovery\.running/);
 assert.match(htmlSrc, /mstat\.discovery\.incomplete/);
 assert.match(appSrc, /function updateDiscoveryChip\(/);
 assert.match(appSrc, /updateDiscoveryChip\(\)/);
 assert.match(appSrc, /classList\.toggle\("incomplete"/);
+assert.match(appSrc, /formatCoverageChipPrimary\(/);
+assert.match(appSrc, /countOpenPulledToday\(/);
 
 console.log("test_discovery_chip.js: ok");

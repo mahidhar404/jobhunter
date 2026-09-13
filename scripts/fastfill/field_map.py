@@ -37,7 +37,6 @@ across billions of real forms:
     standalone classifier - see hybrid_fill.py.)
 """
 
-import fcntl
 import json
 import os
 import re
@@ -49,6 +48,11 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Canonical field types (analogous to Chromium's FieldType enum). Deliberately
@@ -1136,13 +1140,13 @@ def _locked_alias_state_for_write():
     """
     ALIAS_LOCK_FILE.touch(exist_ok=True)
     with open(ALIAS_LOCK_FILE, "r+", encoding="utf-8") as lockfile:
-        fcntl.flock(lockfile, fcntl.LOCK_EX)
+        flock(lockfile, LOCK_EX)
         try:
             state = _load_alias_state()
             yield state
             _save_alias_state(state)
         finally:
-            fcntl.flock(lockfile, fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)
 
 
 def _collect_used_emails(state: dict, base: str) -> set[str]:

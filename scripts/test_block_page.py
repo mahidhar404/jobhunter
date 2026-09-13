@@ -91,6 +91,42 @@ class JdQualityBlockTests(unittest.TestCase):
         self.assertFalse(jq.looks_like_block_or_challenge_text(text))
         self.assertFalse(jq.looks_truncated_jd(text))
 
+    def test_adzuna_api_snippet_looks_truncated(self):
+        # Official Adzuna search descriptions are ~500 chars ending in ellipsis.
+        snippet = (
+            "Machine Learning Engineer - Hybrid. We are seeking an engineer to "
+            "build models and productionize pipelines across the platform. "
+            "You will partner with product and infra teams. "
+        )
+        snippet = (snippet * 3)[:499] + "…"
+        self.assertEqual(len(snippet), 500)
+        self.assertTrue(jq.looks_truncated_jd(snippet))
+
+    def test_ibegin_spa_template_garbage_is_rejected(self):
+        garbage = (
+            ": {{job.dateApplyBy}}x{{(4 newIndex) + 1}} "
+            "{{4 (newIndex + 1) > savedJobsList.length ? savedJobsList.length "
+            ": 4 * (newIndex + 1)}} {{savedJobsList.length}}"
+        )
+        self.assertTrue(jq.looks_like_unrendered_template(garbage))
+        self.assertTrue(jq.looks_truncated_jd(garbage))
+        # Long SPA shell must not pass the 1800-char "complete JD" shortcut.
+        long_shell = (garbage + "\n") * 20
+        self.assertGreater(len(long_shell), 1800)
+        self.assertTrue(jq.looks_like_unrendered_template(long_shell))
+        self.assertTrue(jq.looks_truncated_jd(long_shell))
+
+    def test_normal_jd_paragraph_is_not_template_garbage(self):
+        para = (
+            "About the role\n"
+            "Tata Consultancy Services is hiring a Gen AI Developer to design "
+            "and ship production LLM applications for US clients.\n\n"
+            "Requirements\n"
+            + ("Experience with Python, RAG pipelines, and evaluation. " * 40)
+        )
+        self.assertFalse(jq.looks_like_unrendered_template(para))
+        self.assertFalse(jq.looks_truncated_jd(para))
+
 
 class BackfillBlockTests(unittest.TestCase):
     def test_is_upgrade_rejects_block_page(self):

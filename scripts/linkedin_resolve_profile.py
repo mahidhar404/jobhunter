@@ -6,7 +6,8 @@ user-data-dir + CDP attach) — **separate** profile so LinkedIn cookies never
 mix with PartyRock/OpenClaw.
 
 Profile (gitignored): ``<job-hunter>/linkedin_resolve_profile``
-CDP: ``http://127.0.0.1:18801`` (override ``JOB_HUNTER_LINKEDIN_RESOLVE_CDP_PORT``)
+CDP: ``http://127.0.0.1:18801`` (override ``JOB_HUNTER_LINKEDIN_RESOLVE_CDP_PORT``;
+WSL→Windows: ``JOB_HUNTER_LINKEDIN_RESOLVE_CDP_URL`` / ``JOBHUNTER_LINKEDIN_CDP_URL``)
 Override profile: ``JOB_HUNTER_LINKEDIN_RESOLVE_PROFILE=/abs/path``
 
 Never: daily Google Chrome.app, dashboard_ui_profile, PartyRock/OpenClaw
@@ -61,7 +62,23 @@ def linkedin_resolve_cdp_port() -> int:
 
 
 def linkedin_resolve_cdp_http() -> str:
+    env = (
+        os.environ.get("JOB_HUNTER_LINKEDIN_RESOLVE_CDP_URL")
+        or os.environ.get("JOBHUNTER_LINKEDIN_CDP_URL")
+        or ""
+    ).strip()
+    if env:
+        return env.rstrip("/")
     return f"http://127.0.0.1:{linkedin_resolve_cdp_port()}"
+
+
+def linkedin_resolve_cdp_host_port() -> tuple[str, int]:
+    from urllib.parse import urlparse
+
+    parsed = urlparse(linkedin_resolve_cdp_http())
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port if parsed.port is not None else linkedin_resolve_cdp_port()
+    return host, port
 
 
 def linkedin_resolve_cdp_ws_endpoint() -> str:
@@ -132,14 +149,27 @@ def profile_has_live_browser(profile: Path | None = None) -> bool:
     return bool(_pgrep_user_data_dir(root))
 
 
-def cdp_port_open(port: int | None = None, host: str = "127.0.0.1") -> bool:
+def cdp_port_open(port: int | None = None, host: str | None = None) -> bool:
     import socket
 
-    p = linkedin_resolve_cdp_port() if port is None else int(port)
+    default_host, default_port = linkedin_resolve_cdp_host_port()
+    h = default_host if host is None else host
+    p = default_port if port is None else int(port)
     try:
-        with socket.create_connection((host, p), timeout=0.4):
+        with socket.create_connection((h, p), timeout=0.4):
             return True
     except OSError:
+        return False
+
+
+def cdp_http_ready(timeout_s: float = 1.5) -> bool:
+    """True if DevTools ``/json/version`` answers. Never kills Chrome."""
+    url = linkedin_resolve_cdp_http().rstrip("/") + "/json/version"
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=max(0.2, float(timeout_s))) as resp:
+            return 200 <= int(resp.status) < 300
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return False
 
 
@@ -199,6 +229,24 @@ def profile_has_li_at(profile: Path | None = None) -> bool:
 def profile_is_logged_in(profile: Path | None = None) -> bool:
     """Boolean login check for resolve readiness (never prints cookie values)."""
     return profile_has_li_at(profile)
+
+
+def profile_session_ready(
+    profile: Path | None = None,
+    *,
+    allow_cdp: bool = False,
+) -> bool:
+    """True when cookie DB has li_at or a live CDP browser holds the session.
+
+    Windows Chrome locks ``Network/Cookies`` while running; WSL resolve must
+    still attach via CDP when ``allow_cdp`` is enabled.
+    """
+    root = Path(profile) if profile is not None else linkedin_resolve_profile_dir()
+    if profile_has_li_at(root):
+        return True
+    if allow_cdp and cdp_port_open() and profile_looks_initialized(root):
+        return True
+    return False
 
 
 def _chromium_safe_storage_password() -> bytes | None:
@@ -482,19 +530,34 @@ def ensure_linkedin_resolve_browser(
 
     root = Path(profile) if profile is not None else linkedin_resolve_profile_dir()
     port = linkedin_resolve_cdp_port()
+    cdp_http = linkedin_resolve_cdp_http()
     cft = resolve_chrome_for_testing()
     result: dict = {
         "ok": False,
         "profile": str(root),
         "cft": str(cft) if cft else None,
         "cdp_port": port,
-        "cdp_http": f"http://127.0.0.1:{port}",
+        "cdp_http": cdp_http,
         "started": False,
         "via": None,
         "error": None,
         "li_at": False,
         "steal_focus": bool(steal_focus),
     }
+
+    if cdp_port_open():
+        result["via"] = "already_running"
+        result["started"] = True
+        if url:
+            result["opened_url"] = open_url_via_cdp(
+                url,
+                cdp_http=cdp_http,
+                background=not steal_focus,
+            )
+        result["ok"] = True
+        result["li_at"] = profile_has_li_at(root)
+        return result
+
     if cft is None:
         result["error"] = (
             "Chrome for Testing / Chromium not found. "
@@ -506,12 +569,12 @@ def ensure_linkedin_resolve_browser(
         return result
 
     # Non-CDP Chromium holding the profile blocks attach (old --login without CDP).
-    if profile_has_live_browser(root) and not cdp_port_open(port):
+    if profile_has_live_browser(root) and not cdp_port_open():
         result["error"] = profile_in_use_message(root)
         result["already_open_no_cdp"] = True
         return result
 
-    if cdp_port_open(port):
+    if cdp_port_open():
         result["via"] = "already_running"
         result["started"] = True
     else:
@@ -534,7 +597,7 @@ def ensure_linkedin_resolve_browser(
     if url and result["via"] == "already_running":
         result["opened_url"] = open_url_via_cdp(
             url,
-            cdp_http=f"http://127.0.0.1:{port}",
+            cdp_http=linkedin_resolve_cdp_http(),
             background=not steal_focus,
         )
 
@@ -644,18 +707,20 @@ def status_dict() -> dict:
     has_li_at = profile_has_li_at(profile) if ready else False
     in_use = profile_has_live_browser(profile)
     cdp_up = cdp_port_open()
+    session_ready = profile_session_ready(profile, allow_cdp=True)
     return {
         "profile": str(profile),
         "exists": profile.is_dir(),
         "initialized": ready,
         "li_at": has_li_at,
-        "logged_in": has_li_at,
+        "logged_in": session_ready,
+        "session_ready": session_ready,
         "in_use": in_use,
         "cdp_port": linkedin_resolve_cdp_port(),
         "cdp_up": cdp_up,
         "login_hint": (
             login_required_message(profile)
-            if not ready or not has_li_at
+            if not session_ready
             else (
                 None
                 if cdp_up

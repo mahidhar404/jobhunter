@@ -47,13 +47,13 @@ def test_batch_merge_parallel_dedup_single_write() -> None:
 
         def fake_write(qualified_files, skip_file, *, write_tag, timeout_s=None):
             write_calls.append(list(qualified_files))
-            return True
+            return True, None
 
         with mock.patch.object(srv, "_dedup_listing_to_qualified", side_effect=fake_dedup):
             with mock.patch.object(
                 srv, "_write_discovered_qualified_files", side_effect=fake_write,
             ):
-                with mock.patch.object(srv, "_listing_file_nonempty", return_value=True):
+                with mock.patch.object(srv, "_listing_file_nonempty", return_value=(True, None)):
                     with mock.patch.object(
                         srv, "_source_qualified_tag",
                         side_effect=lambda sid: sid,
@@ -83,9 +83,9 @@ def test_batch_merge_skips_write_mark_when_write_fails() -> None:
 
         with mock.patch.object(srv, "_dedup_listing_to_qualified", return_value=q):
             with mock.patch.object(
-                srv, "_write_discovered_qualified_files", return_value=False,
+                srv, "_write_discovered_qualified_files", return_value=(False, None),
             ):
-                with mock.patch.object(srv, "_listing_file_nonempty", return_value=True):
+                with mock.patch.object(srv, "_listing_file_nonempty", return_value=(True, None)):
                     with mock.patch.object(srv, "_source_qualified_tag", return_value="indeed"):
                         merged = srv._batch_merge_listings(
                             [("indeed", listing)],
@@ -117,15 +117,15 @@ def test_batch_merge_partial_success_on_chunk_retry() -> None:
         def fake_write(qualified_files, skip_file, *, write_tag, timeout_s=None):
             # Fail only when writing both together; succeed per-file.
             if len(qualified_files) > 1:
-                return False
-            return True
+                return False, None
+            return True, None
 
         with mock.patch.dict(os.environ, {"JOBHUNTER_MERGE_WRITE_CHUNK": "8"}):
             with mock.patch.object(srv, "_dedup_listing_to_qualified", side_effect=fake_dedup):
                 with mock.patch.object(
                     srv, "_write_discovered_qualified_files", side_effect=fake_write,
                 ):
-                    with mock.patch.object(srv, "_listing_file_nonempty", return_value=True):
+                    with mock.patch.object(srv, "_listing_file_nonempty", return_value=(True, None)):
                         with mock.patch.object(
                             srv, "_source_qualified_tag",
                             side_effect=lambda sid: sid,
@@ -163,7 +163,10 @@ def test_unmerged_nonempty_blocks_fully_complete() -> None:
                     "abort_requested": False,
                 })
             srv._reset_checkpoint_meta()
-            srv._discovery_checkpoint_meta["date"] = "2099-01-01"
+            # Keep the fixture within the resumable checkpoint age window;
+            # the source-listing path is patched below, so no fixed date is
+            # needed to isolate this merge-failure case.
+            srv._discovery_checkpoint_meta["date"] = srv._today_local_iso()
             srv._discovery_checkpoint_meta["merged_paths"] = set()
             with mock.patch.object(
                 srv, "_source_listing_path", return_value=listing,

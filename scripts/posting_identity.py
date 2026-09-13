@@ -6,6 +6,17 @@ import re
 from urllib.parse import parse_qs, urlparse
 
 from apply_urls import collect_all_urls
+from text_normalize import normalize_company
+
+# Aggregator boards are not one employer. URL-level identity still returns
+# these board-wide tokens; item-level ats_org_key remaps them to company:* .
+_AGGREGATOR_BOARD_ORGS = frozenset({
+    "linkedin:jobs",
+    "indeed:jobs",
+    "builtin:jobs",
+    "remoteok:jobs",
+    "remotive:jobs",
+})
 
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -170,11 +181,42 @@ def posting_key(item: dict) -> str | None:
     return None
 
 
+def is_aggregator_board_org(org: str | None) -> bool:
+    """True for board-wide org tokens (LinkedIn/Indeed/…), not ATS slugs."""
+    if not org:
+        return False
+    if org in _AGGREGATOR_BOARD_ORGS:
+        return True
+    return org.startswith("adzuna:")
+
+
+def company_org_key(item: dict) -> str | None:
+    """Normalized company identity: company:<company_key or normalize_company>."""
+    key = str((item or {}).get("company_key") or "").strip().lower()
+    if not key:
+        key = normalize_company((item or {}).get("company"))
+    return f"company:{key}" if key else None
+
+
 def ats_org_key(item: dict) -> str | None:
+    """Employer identity for repost / JD-fingerprint gates.
+
+    ATS boards stay per-org (``ashby:acme``). Aggregator boards are company-
+    scoped so two LinkedIn ``Data Scientist`` roles at different companies
+    are not the same org. Jobs with no supported URL keep ``None`` (no new
+    merge behavior for URL-less rows).
+    """
+    saw_aggregator = False
     for url in collect_all_urls(item or {}):
         _key, org = posting_identity_for_url(url)
-        if org:
-            return org
+        if not org:
+            continue
+        if is_aggregator_board_org(org):
+            saw_aggregator = True
+            continue
+        return org
+    if saw_aggregator:
+        return company_org_key(item)
     return None
 
 

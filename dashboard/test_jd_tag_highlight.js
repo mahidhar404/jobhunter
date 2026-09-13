@@ -43,7 +43,7 @@ const ctx = vm.createContext({
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
   },
-  MAX_ACCEPTABLE_MIN_YOE: 6,
+  MAX_ACCEPTABLE_MIN_YOE: 5,
   searchText: "",
 });
 

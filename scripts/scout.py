@@ -5,6 +5,18 @@ Usage: python3 scout.py [--out PATH] [--regions us,india]
 
 Default ``--results-per-term`` is 60 (was 40). Override via
 ``JOBHUNTER_SCOUT_RESULTS_PER_TERM`` or the CLI flag.
+
+Recency: ``--hours-old N`` maps to JobSpy ``hours_old`` —
+LinkedIn guest search ``f_TPR=r{N*3600}`` (N=24 → past 24 hours) and
+Indeed GraphQL ``dateOnIndeed`` start ``{N}h``. Continuous lean poll
+passes ``--hours-old 24``; Discover/catch-up may pass off-duration×24.
+
+Not supported: LinkedIn "Early applicant" / Under 10 applicants
+(``f_EA``). JobSpy only exposes ``easy_apply`` → ``f_AL`` (Easy Apply);
+we do not set either for scout (never automate LinkedIn apply).
+
+Hard rule: this script is **HTTP/JobSpy only**. It must never open Chrome,
+Playwright, or LinkedIn CDP — lean poll and Discover scouts share that gate.
 """
 import argparse
 import gc
@@ -16,12 +28,20 @@ import time
 from datetime import date, datetime
 from pathlib import Path
 
+# Fail closed if someone wires a browser stack into scout by mistake.
+for _blocked in ("playwright", "selenium"):
+    if _blocked in sys.modules:
+        raise SystemExit(f"scout.py refuses browser module {_blocked!r} (JobSpy HTTP only)")
+
 from jobspy import scrape_jobs
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discovery_filters import enabled_regions_from_env, normalize_regions  # noqa: E402
 from known_job_urls import listing_is_known, load_skip_urls_file  # noqa: E402
 from apply_urls import normalize_url  # noqa: E402
+
+# Never inherit CDP opt-in into JobSpy guest scrapes.
+os.environ["LINKEDIN_ALLOW_CDP"] = "0"
 
 # JobSpy query params per enabled region. Keep in sync with
 # discovery_filters region ids. LinkedIn India is brittle/low-priority
@@ -97,8 +117,14 @@ def scrape_one(
     *,
     region: str = "us",
     hours_old: int | None = None,
+    linkedin_fetch_description: bool | None = None,
 ):
     q = REGION_QUERY.get(region, REGION_QUERY["us"])
+    fetch_desc = (
+        bool(linkedin_fetch_description)
+        if linkedin_fetch_description is not None
+        else (site == "linkedin")
+    )
     kwargs = dict(
         site_name=[site],
         search_term=term,
@@ -106,18 +132,27 @@ def scrape_one(
         results_wanted=results_wanted,
         job_type="fulltime",
         country_indeed=q["country_indeed"],
-        linkedin_fetch_description=(site == "linkedin"),
+        linkedin_fetch_description=fetch_desc,
     )
     if hours_old:
         kwargs["hours_old"] = int(hours_old)
     return scrape_jobs(**kwargs)
 
 
-def _scrape_one_child(site, term, results_wanted, out_queue, *, region, hours_old):
+def _scrape_one_child(
+    site, term, results_wanted, out_queue, *, region, hours_old, linkedin_fetch_description,
+):
     """Child-process target: scrape and pass rows back as plain JSON dicts
     (the pandas DataFrame itself must not cross the pipe)."""
     try:
-        df = scrape_one(site, term, results_wanted, region=region, hours_old=hours_old)
+        df = scrape_one(
+            site,
+            term,
+            results_wanted,
+            region=region,
+            hours_old=hours_old,
+            linkedin_fetch_description=linkedin_fetch_description,
+        )
         out_queue.put({"rows": df.to_dict(orient="records")})
     except BaseException as exc:
         out_queue.put({"error": f"{type(exc).__name__}: {exc}"})
@@ -186,6 +221,16 @@ def main() -> None:
         help="JobSpy recency window in hours (adaptive Discover: days * 24).",
     )
     parser.add_argument(
+        "--terms", nargs="+", default=None,
+        help="Subset of search terms (default: full SEARCH_TERMS). "
+             "Continuous lean poll rotates 2–4 terms per run.",
+    )
+    parser.add_argument(
+        "--no-linkedin-description",
+        action="store_true",
+        help="Skip LinkedIn per-job description fetch (lean poll / peeks).",
+    )
+    parser.add_argument(
         "--skip-urls", default=None,
         help="JSON array of URL keys already in jobs.json / blocked / prior listings. "
              "JobSpy still queries aggregators (no per-URL skip inside JobSpy); "
@@ -196,6 +241,11 @@ def main() -> None:
     sites = list(args.sites) if args.sites else list(SITES)
     if not sites:
         raise SystemExit("no --sites selected")
+
+    search_terms = list(args.terms) if args.terms else list(SEARCH_TERMS)
+    if not search_terms:
+        raise SystemExit("no --terms selected")
+    linkedin_fetch_description = not bool(args.no_linkedin_description)
 
     regions = normalize_regions(args.regions) if args.regions else enabled_regions_from_env()
     if not regions:
@@ -246,7 +296,7 @@ def main() -> None:
     # rate limits this hasn't been tested against. Each call is a child
     # process with its own hard timeout, so at most len(sites) children
     # exist at once and none can outlive PER_CALL_TIMEOUT_S.
-    for term in SEARCH_TERMS:
+    for term in search_terms:
         # US then India (when enabled): separate JobSpy passes, one shared
         # in-memory list, one file write per term → no US/IN clobber.
         for region in regions:
@@ -261,7 +311,13 @@ def main() -> None:
                 proc = _MP_CTX.Process(
                     target=_scrape_one_child,
                     args=(site, term, args.results_per_term, q),
-                    kwargs={"region": region, "hours_old": args.hours_old},
+                    kwargs={
+                        "region": region,
+                        "hours_old": args.hours_old,
+                        "linkedin_fetch_description": (
+                            linkedin_fetch_description if site == "linkedin" else False
+                        ),
+                    },
                     daemon=True,
                 )
                 pending.append((site, proc, q))

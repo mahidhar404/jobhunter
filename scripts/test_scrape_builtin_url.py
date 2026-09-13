@@ -78,7 +78,7 @@ class CollectJobUrlsUsesBuilderTests(unittest.TestCase):
 
         with (
             mock.patch.object(sb, "SEARCH_TERMS", ["data scientist"]),
-            mock.patch.object(sb, "fetch_html", side_effect=fake_fetch),
+            mock.patch.object(sb, "fetch_search_html", side_effect=fake_fetch),
             mock.patch.object(sb, "SEARCH_PAGE_DELAY_S", 0),
             mock.patch.object(sb, "log"),
         ):

@@ -7,8 +7,12 @@ WWR: programming + devops + back-end (not sales/marketing/design). Authentic
 Jobs: split keyword queries (ML / data / mlops) so WP search is not one giant
 AND. Jobspresso: site feed, still title-filtered.
 
+Continuous poll ``--poll-mode`` fetches **WWR only** (Authentic Jobs +
+Jobspresso were 310/310 Saturday hash_skip empties). Discover keeps the
+full FEEDS set.
+
 Usage:
-  python3 scrape_rss_feeds.py [--out PATH]
+  python3 scrape_rss_feeds.py [--out PATH] [--poll-mode]
 
 Writes a JSON array of listings to --out (default: ../listings/<date>-rss_feeds.json).
 """
@@ -86,6 +90,15 @@ FEEDS: list[tuple[str, str, str]] = [
     ),
 ]
 
+# Poll cruise: WWR only. Discover keeps Authentic Jobs + Jobspresso.
+POLL_FEED_PARSER_IDS = frozenset({"weworkremotely"})
+
+
+def feeds_for_mode(*, poll_mode: bool = False) -> list[tuple[str, str, str]]:
+    if poll_mode:
+        return [row for row in FEEDS if row[0] in POLL_FEED_PARSER_IDS]
+    return list(FEEDS)
+
 
 def is_relevant(title: str) -> bool:
     t = (title or "").lower()
@@ -96,19 +109,38 @@ def _parse_date(raw: str | None) -> str | None:
     if not raw or not isinstance(raw, str):
         return None
     m = re.match(r"(\d{4}-\d{2}-\d{2})", raw)
-    return m.group(1) if m else None
+    if m:
+        return m.group(1)
+    # RFC822 e.g. "Mon, 01 Sep 2026 12:00:00 GMT"
+    from email.utils import parsedate_to_datetime
+
+    try:
+        dt = parsedate_to_datetime(raw.strip())
+        return dt.date().isoformat()
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def fetch_rss(url: str) -> ET.Element | None:
     req = Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; job-hunter-agent/1.0)",
         "Accept": "application/rss+xml, application/xml, text/xml, */*",
+        "Accept-Encoding": "gzip, deflate",
     })
     try:
         with urlopen(req, timeout=25) as resp:
-            return ET.fromstring(resp.read())
+            from http_decode import decode_http_body
+
+            raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
+            return ET.fromstring(raw)
     except Exception as exc:
         log(f"warn: RSS fetch failed for {url}: {exc}", err=True)
+        try:
+            from poll_log import log_fetch_error
+
+            log_fetch_error(url, exc, url_class="feed_listing", source_id="rss_feeds")
+        except Exception:
+            pass
         return None
 
 
@@ -229,17 +261,20 @@ PARSERS = {
 }
 
 
-def scrape(*, skip_keys: set[str] | None = None) -> list[dict]:
+def scrape(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> list[dict]:
     """Fetch each RSS feed once; drop known URLs while parsing.
 
     Feeds are single-shot XML (no pagination). Early-stop across feeds is
     unsafe (independent sources). Within a feed, items are usually newest
     first but we still keep every relevant unknown — CPU cost is tiny vs
     the network fetch already paid.
+
+    ``poll_mode`` drops Authentic Jobs + Jobspresso (empty Saturday GETs).
+    Discover (``poll_mode=False``) keeps the full FEEDS set.
     """
     known = skip_keys or set()
     all_jobs: list[dict] = []
-    for feed_id, url, label in FEEDS:
+    for feed_id, url, label in feeds_for_mode(poll_mode=poll_mode):
         root = fetch_rss(url)
         if root is None:
             continue
@@ -270,6 +305,11 @@ def main() -> None:
         "--skip-urls", default=None,
         help="JSON array of URL keys to drop (jobs.json / blocked / prior listing)",
     )
+    parser.add_argument(
+        "--poll-mode",
+        action="store_true",
+        help="Lean continuous poll (WWR only; skip Authentic Jobs + Jobspresso)",
+    )
     args = parser.parse_args()
 
     out_path = (
@@ -280,7 +320,7 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(skip_keys=skip_keys)
+    listings = scrape(skip_keys=skip_keys, poll_mode=args.poll_mode)
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

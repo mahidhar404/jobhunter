@@ -1,0 +1,42 @@
+# Broader offline suites (slower than critical). Runs on schedule + manual + main push.
+name: thorough-tests
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 8 * * *" # ~daily
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  thorough:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Create venvs (stdlib-heavy; fastfill uses same if skyvern missing)
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -U pip
+          # Minimal deps used by dashboard export / PDF tests when present.
+          .venv/bin/pip install pypdf || true
+          # Fastfill falls back to JOBHUNTER_TEST_PYTHON when skyvern_runtime/venv absent.
+          mkdir -p skyvern_runtime
+          ln -sfn ../.venv skyvern_runtime/venv
+
+      - name: Run thorough offline packs
+        env:
+          JOBHUNTER_TEST_PYTHON: ${{ github.workspace }}/.venv/bin/python
+          JOBHUNTER_FASTFILL_PYTHON: ${{ github.workspace }}/.venv/bin/python
+          JOBHUNTER_LISTING_CONDITIONAL: "0"
+          JOBS_STORE: json
+        run: bash ./scripts/run_thorough_tests.sh

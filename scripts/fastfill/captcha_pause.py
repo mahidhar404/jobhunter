@@ -249,6 +249,9 @@ def _legacy_bring_cft_to_front(*, loud: bool = False) -> bool:
         f"--user-data-dir={Path.home() / '.openclaw' / 'browser' / 'openclaw' / 'user-data'}",
         "--remote-debugging-port=18800",
         "openclaw/user-data",
+        "ChromePartyRock",
+        "JobHunter\\ChromePartyRock",
+        "JobHunter/ChromePartyRock",
     )
 
     def _fill_main_pids() -> list[int]:

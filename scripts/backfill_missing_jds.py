@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """One-shot (re-runnable) backfill for jobs missing or truncated JDs.
 
-Walks jobs.json for entries with empty or intro-only descriptions
-(short text, no requirements/responsibilities headings), fetches JD
-text via source-specific public APIs (SmartRecruiters / Rippling /
-Lever / Breezy) or ``extract_job_posting.extract`` as HTML fallback,
-then writes:
+Walks the jobs store (``data/jobs.db`` when populated, else jobs.json) for
+entries with empty or intro-only descriptions (short text, no
+requirements/responsibilities headings), fetches JD text via source-specific
+public APIs (SmartRecruiters / Rippling / Lever / Breezy) or
+``extract_job_posting.extract`` as HTML fallback, then writes:
 
   * resumes/<id>/jd_full.txt
-  * jobs.json job_description preview (≤500 chars, same trim as
-    write_discovered_jobs.py)
+  * job_description preview (≤500 chars, same trim as write_discovered_jobs.py)
   * recomputed min_yoe / min_yoe_fallback / work_mode / work_mode_fallback
   * clearance / us_person / salary stamps; prune+tombstone if newly
     disqualifying (discovered only)
@@ -20,7 +19,9 @@ never uses applicant PII. Throttles between requests.
 
 Usage:
   .venv/bin/python scripts/backfill_missing_jds.py [--dry-run] [--limit N]
+  .venv/bin/python scripts/backfill_missing_jds.py --source adzuna --force
   .venv/bin/python scripts/backfill_missing_jds.py --stamp-marker
+  .venv/bin/python scripts/backfill_missing_jds.py --restamp-ids ID [ID ...]
 
 Marker: logs/missing_jd_backfill_v1.done (skip auto-run once stamped).
 """
@@ -46,7 +47,7 @@ DELAY_AFTER_EXTRACT_S = 1.5  # extract may launch headless Chromium
 MIN_USEFUL_CHARS = 80
 
 sys.path.insert(0, str(ROOT / "scripts"))
-from jobs_lock import locked_jobs_for_write  # noqa: E402
+from jobs_lock import locked_jobs_for_read, locked_jobs_for_write  # noqa: E402
 from write_discovered_jobs import (  # noqa: E402
     looks_truncated_jd,
     trim_description,
@@ -60,15 +61,21 @@ from discovery_filters import (  # noqa: E402
     extract_min_required_yoe_fallback,
     extract_salary,
     extract_salary_fallback,
+    job_stamp_requires_excessive_yoe,
+    not_relevant_prune_reason,
     stamp_clearance_us_person_tags,
 )
 from blocked_urls import block_deleted_job  # noqa: E402
-from jd_quality import looks_truncated_jd as jd_quality_truncated  # noqa: E402
+from jd_quality import (  # noqa: E402
+    classify_jd_text,
+    looks_truncated_jd as jd_quality_truncated,
+)
 from scrape_ats import (  # noqa: E402
     TransientFetchError,
     fetch_json,
     fetch_html,
     lever_compose_description,
+    smartrecruiters_api_posting_id,
     smartrecruiters_description_from_detail,
     rippling_description_from_detail,
     description_from_jobposting_ldjson,
@@ -83,6 +90,7 @@ from extract_job_posting import (  # noqa: E402
     jd_fetch_urls,
     try_greenhouse,
     try_ashby,
+    is_json_board_job_url,
 )
 from block_page import (  # noqa: E402
     DEFAULT_BLOCK_RETRY_DELAY_S,
@@ -151,8 +159,18 @@ def candidate_urls(job: dict) -> list[str]:
     return urls
 
 
+def json_board_urls(job: dict) -> list[str]:
+    """Greenhouse / Lever / Ashby posting URLs already on the job record."""
+    return [u for u in candidate_urls(job) if is_json_board_job_url(u)]
+
+
 def fetch_via_source_api(url: str) -> str:
     """Prefer source-specific APIs; return empty string on miss."""
+    from extract_job_posting import try_workday
+
+    wd = try_workday(url)
+    if wd and (wd.get("description") or "").strip():
+        return (wd.get("description") or "").strip()
     gh = try_greenhouse(url)
     if gh and (gh.get("description") or "").strip():
         return (gh.get("description") or "").strip()
@@ -163,9 +181,13 @@ def fetch_via_source_api(url: str) -> str:
     m = SMARTRECRUITERS_RE.search(url or "")
     if m:
         slug, job_id = m.groups()
+        api_id = smartrecruiters_api_posting_id(job_id)
+        if not api_id:
+            return ""
         try:
             detail = fetch_json(
-                f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{job_id}"
+                f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{api_id}",
+                enable_404_circuit=True,
             )
         except TransientFetchError:
             return ""
@@ -191,7 +213,8 @@ def fetch_via_source_api(url: str) -> str:
         slug, posting_id = m.groups()
         try:
             detail = fetch_json(
-                f"https://api.lever.co/v0/postings/{slug}/{posting_id}?mode=json"
+                f"https://api.lever.co/v0/postings/{slug}/{posting_id}?mode=json",
+                enable_404_circuit=True,
             )
         except TransientFetchError:
             return ""
@@ -257,6 +280,9 @@ def http_status(url: str) -> int | None:
 
 def jd_fetch_urls_for_job(job: dict, *, unwrap_aggregators: bool = False) -> list[str]:
     base = jd_fetch_urls(*candidate_urls(job))
+    # Board JSON is enough; don't HTTP-unwrap Adzuna/Indeed first (Scrapling can hang).
+    if unwrap_aggregators and json_board_urls(job):
+        unwrap_aggregators = False
     if not unwrap_aggregators:
         return base
     from apply_urls import is_aggregator_url
@@ -382,21 +408,45 @@ def _zohorecruit_description_from_html(html: str) -> str:
     return ""
 
 
+def _url_hard_skip_reason(url: str) -> str | None:
+    """Return icims|linkedin when *url* alone is unfetchable for JD."""
+    u = url or ""
+    if re.search(r"\.icims\.com|icims\.com/", u, re.I):
+        return "icims"
+    if re.search(r"linkedin\.com", u, re.I):
+        return "linkedin"
+    return None
+
+
+def _job_has_linkedin_listing_url(job: dict) -> bool:
+    try:
+        from linkedin_resolve_apply import job_linkedin_url
+
+        return bool(job_linkedin_url(job))
+    except ImportError:
+        return False
+
+
 def skip_reason(job: dict) -> str | None:
-    """Hard-skip hosts we must not fetch (Akamai/CAPTCHA) or URL-less recovered stubs."""
+    """Hard-skip when there is no fetchable JD URL.
+
+    LinkedIn / iCIMS on *alternate_urls* alone must not skip a job
+    whose apply_url is a normal ATS or company careers page.
+
+    When only LinkedIn listing URLs exist, allow fetch via authenticated
+    LinkedIn HTTP/CDP fallback (never Workday bypass).
+    """
     urls = candidate_urls(job)
     if (job.get("source") or "").lower() == "recovered" and not urls:
         return "recovered-no-url"
     if not urls:
         return "no-url"
-    blob = " ".join(urls)
-    if re.search(r"myworkdayjobs\.com|myworkdaysite\.com", blob, re.I):
-        return "workday"
-    if re.search(r"\.icims\.com|icims\.com/", blob, re.I):
-        return "icims"
-    if re.search(r"linkedin\.com", blob, re.I):
-        return "linkedin"
-    return None
+    usable = [u for u in urls if not _url_hard_skip_reason(u)]
+    if usable:
+        return None
+    if _job_has_linkedin_listing_url(job):
+        return None
+    return _url_hard_skip_reason(urls[0]) or "no-url"
 
 
 def _reject_block_text(text: str) -> str | None:
@@ -435,15 +485,49 @@ def fetch_description_for_job(
     if reason:
         return "", f"skip:{reason}"
     old = stored_jd_text(job)
+    template_hit = False
+    board_urls = json_board_urls(job)
+
+    def _try_source_api(url: str) -> tuple[str, str] | None:
+        nonlocal template_hit
+        text = fetch_via_source_api(url)
+        if not text:
+            return None
+        blocked = _reject_block_text(text.strip())
+        if blocked:
+            return ("", blocked)
+        kind = classify_jd_text(text.strip())
+        if kind == "template":
+            template_hit = True
+            return None
+        if kind == "blocked":
+            return ("", "skip:blocked")
+        if is_upgrade(old, text.strip()):
+            return (text.strip(), "api")
+        return None
+
+    # Public Greenhouse/Lever/Ashby JSON first — never LinkedIn snippet or
+    # aggregator unwrap/browser when a board posting URL is already in hand.
+    for url in jd_fetch_urls(*board_urls):
+        got = _try_source_api(url)
+        if got:
+            return got
+
+    linkedin_tried = False
+    if (not board_urls) and _job_has_linkedin_listing_url(job):
+        linkedin_tried = True
+        li_first = _try_linkedin_jd_fallback(job, old=old)
+        if li_first:
+            text, method = li_first
+            if text:
+                return text, method
+            if method.endswith("challenge") or method.endswith("captcha"):
+                return "", method
     urls = jd_fetch_urls_for_job(job, unwrap_aggregators=unwrap_aggregators)
     for url in urls:
-        text = fetch_via_source_api(url)
-        if text:
-            blocked = _reject_block_text(text.strip())
-            if blocked:
-                return "", blocked
-            if is_upgrade(old, text.strip()):
-                return text.strip(), "api"
+        got = _try_source_api(url)
+        if got:
+            return got
     if any(PINPOINT_RE.search(u or "") for u in urls):
         return "", "skip:closed"
     if any(LEVER_RE.search(u or "") for u in urls):
@@ -461,7 +545,7 @@ def fetch_description_for_job(
     block_hit: str | None = None
 
     def _try_extract(url: str, *, allow_playwright: bool) -> tuple[str, str] | None:
-        nonlocal block_hit
+        nonlocal block_hit, template_hit
         if skip_reason({"apply_url": url, "id": job.get("id"), "source": job.get("source")}):
             return None
         if WORKABLE_SHORT_RE.search(url or ""):
@@ -476,6 +560,13 @@ def fetch_description_for_job(
             blocked = _reject_block_text(text)
             if blocked:
                 block_hit = blocked
+                return None
+            kind = classify_jd_text(text)
+            if kind == "template":
+                template_hit = True
+                return None
+            if kind == "blocked":
+                block_hit = "skip:blocked"
                 return None
             if len(text) >= MIN_USEFUL_CHARS and is_usable_jd_text(text, min_chars=MIN_USEFUL_CHARS):
                 return text, "extract"
@@ -496,7 +587,25 @@ def fetch_description_for_job(
                 return None
         return None
 
+    def _urls_are_adzuna_shells(cands: list[str]) -> bool:
+        """True when every candidate is an Adzuna land/details tracker.
+
+        Those shells do not expose a full JD over HTTP; Appcast click-through
+        is bot-blocked. Playwright rarely upgrades past the API snippet — skip
+        the expensive browser pass and leave Resolve ATS + ATS API backfill.
+        """
+        if not cands:
+            return False
+        for u in cands:
+            host = (u or "").lower()
+            if "adzuna.com" not in host and "adzuna.in" not in host:
+                return False
+        return True
+
     for allow_pw in (False, True):
+        if allow_pw and _urls_are_adzuna_shells(urls):
+            log("  skip playwright on Adzuna shell URLs (use Resolve ATS for full JD)")
+            break
         got = _pass(allow_playwright=allow_pw)
         if got:
             return got
@@ -508,13 +617,38 @@ def fetch_description_for_job(
             if got:
                 return got
             if block_hit:
-                return "", block_hit
+                break
             # One retry exhausted for this tier — stop thrashing this URL set.
             if allow_pw:
                 break
         elif block_hit:
-            return "", block_hit
-    return "", block_hit or "none"
+            break
+    li_fallback = None if linkedin_tried else _try_linkedin_jd_fallback(job, old=old)
+    if li_fallback:
+        return li_fallback
+    if block_hit:
+        return "", block_hit
+    if template_hit:
+        return "", "skip:template"
+    return "", "none"
+
+
+def _try_linkedin_jd_fallback(job: dict, *, old: str) -> tuple[str, str] | None:
+    """When ATS/Workday fetch failed, try the job's LinkedIn listing via HTTP/CDP."""
+    try:
+        from linkedin_resolve_apply import fetch_linkedin_jd, job_linkedin_url
+    except ImportError:
+        return None
+    li_url = job_linkedin_url(job)
+    if not li_url:
+        return None
+    # CDP only if LINKEDIN_ALLOW_CDP=1 — never force tabs from auto-backfill.
+    text, method = fetch_linkedin_jd(li_url, allow_cdp=None)
+    if method.startswith("skip:"):
+        return ("", method)
+    if text and is_upgrade(old, text):
+        return text.strip(), method
+    return None
 
 
 def preview_needs_disk_sync(preview: str, disk: str) -> bool:
@@ -544,6 +678,9 @@ def is_upgrade(old: str, new: str) -> bool:
         new, min_chars=MIN_USEFUL_CHARS
     ):
         return False
+    kind = classify_jd_text(new)
+    if kind in ("template", "blocked"):
+        return False
     if not old:
         return True
     if looks_truncated_jd(new) and len(new) <= len(old) + 80:
@@ -560,6 +697,9 @@ def maybe_prune_discovered_job(job: dict, full_text: str) -> str | None:
     releasing the jobs write lock — same pattern as write_discovered_jobs.
     Only touches ``status == discovered``; never resurrects or re-prunes
     jobs already in progress / deleted.
+
+    JD-event path: clearance / citizenship / excessive_yoe / not_relevant
+    (and contract). Title/location/stale are ingest or daily-stale triggers.
     """
     status = str(job.get("status") or "").strip().lower()
     if status != "discovered":
@@ -570,7 +710,19 @@ def maybe_prune_discovered_job(job: dict, full_text: str) -> str | None:
         company=job.get("company"),
         description=full_text,
         url=job.get("apply_url") or job.get("job_url"),
+        job_type=job.get("job_type"),
     )
+    # Skip ingest-static / daily-stale reasons on the JD event path — those
+    # triggers already ran (or will run at midnight ET).
+    if reason in ("management_track", "non_us_location", "stale_listing"):
+        reason = None
+    if not reason and job_stamp_requires_excessive_yoe(job):
+        reason = "excessive_yoe"
+    if not reason:
+        reason = not_relevant_prune_reason(
+            title=job.get("title"),
+            description=full_text,
+        )
     if not reason:
         return None
     now = datetime.now(timezone.utc).isoformat()
@@ -622,9 +774,78 @@ def apply_jd_fields(job: dict, full_text: str) -> str | None:
     job["us_person"] = tags["us_person"]
     job["staffing_agency"] = tags["staffing_agency"]
     job["c2c"] = tags["c2c"]
+    job["visa_sponsorship"] = tags.get("visa_sponsorship")
     job["jd_incomplete"] = jd_quality_truncated(full_text)
     job["updated_at"] = datetime.now(timezone.utc).isoformat()
     return maybe_prune_discovered_job(job, full_text)
+
+
+def restamp_ids(job_ids: list[str], *, dry_run: bool = False) -> int:
+    """Re-apply JD stamps from on-disk jd_full.txt for specific job ids.
+
+    Safe for YOE/work_mode/salary chip refresh — reads jd_full only, never
+    profile/credentials/resumes PII, never fetches the network.
+    """
+    wanted = {str(x).strip() for x in job_ids if str(x).strip()}
+    if not wanted:
+        return 0
+    updated = 0
+    to_block: list[dict] = []
+    if dry_run:
+        with locked_jobs_for_read() as data:
+            for job in data.get("jobs") or []:
+                jid = str(job.get("id") or "")
+                if jid not in wanted:
+                    continue
+                disk = stored_jd_text({"id": jid, "job_description": ""})
+                if not (disk or "").strip():
+                    log(f"restamp skip {jid}: no jd_full.txt")
+                    continue
+                yoe = extract_min_required_yoe(
+                    title=job.get("title") or "", description=disk
+                )
+                log(
+                    f"restamp dry-run {jid}: min_yoe {job.get('min_yoe')!r} -> {yoe!r} "
+                    f"({len(disk)} chars jd_full)"
+                )
+                updated += 1
+        return updated
+    with locked_jobs_for_write() as locked:
+        for job in locked.get("jobs") or []:
+            jid = str(job.get("id") or "")
+            if jid not in wanted:
+                continue
+            disk = stored_jd_text({"id": jid, "job_description": ""})
+            if not (disk or "").strip():
+                log(f"restamp skip {jid}: no jd_full.txt")
+                continue
+            reason = apply_jd_fields(job, disk)
+            updated += 1
+            log(
+                f"restamp {jid}: min_yoe={job.get('min_yoe')!r} "
+                f"work_mode={job.get('work_mode')!r}"
+            )
+            if reason:
+                to_block.append({
+                    "id": job.get("id"),
+                    "company": job.get("company"),
+                    "title": job.get("title"),
+                    "apply_url": job.get("apply_url"),
+                    "job_url": job.get("job_url"),
+                    "alternate_urls": list(job.get("alternate_urls") or []),
+                })
+    for snap in to_block:
+        try:
+            block_deleted_job(snap, keep_tombstone=True)
+        except TypeError:
+            try:
+                block_deleted_job(snap)
+            except Exception as e:
+                log(f"warn: block on restamp prune {snap.get('id')}: {e}")
+        except Exception as e:
+            log(f"warn: block on restamp prune {snap.get('id')}: {e}")
+    return updated
+
 
 
 def stamp_marker() -> None:
@@ -642,7 +863,6 @@ SKIP_MESSAGES: dict[str, str] = {
     "recovered-no-url": "Recovered stub has no apply/job URL — set a link first.",
     "no-url": "No apply or job URL on file.",
     "linkedin": "LinkedIn pages need login — use Resolve ATS first or paste the JD.",
-    "workday": "Workday postings are not auto-fetchable — paste the JD or open manually.",
     "icims": "iCIMS postings are not auto-fetchable — paste the JD or open manually.",
     "closed": "Posting appears closed (404/410).",
     "captcha": user_message_for("captcha"),
@@ -650,9 +870,54 @@ SKIP_MESSAGES: dict[str, str] = {
     "blocked": user_message_for("blocked"),
     "jd_fetch_blocked": user_message_for("blocked"),
     "jd_fetch_challenge": user_message_for("challenge"),
+    "template": "Page was an unrendered template / SPA shell — not a job description.",
+    "fetch_failed": "Could not extract a job description from the URL.",
+    "incomplete": "Job description is empty or truncated.",
 }
 
 _BLOCK_SKIP_REASONS = frozenset({"captcha", "challenge", "blocked", "jd_fetch_blocked", "jd_fetch_challenge"})
+_QUALITY_SKIP_REASONS = frozenset({"template", "fetch_failed", "incomplete"})
+
+
+def stamp_jd_quality(job: dict, kind: str, *, reason: str | None = None) -> None:
+    """Stamp existing jd_fetch_* fields. No schema migration.
+
+    kind: blocked | challenge | template | fetch_failed | incomplete
+    incomplete uses jd_incomplete only (clears a prior fetch stamp).
+    """
+    r = (kind or "fetch_failed").strip().lower()
+    if r == "captcha":
+        r = "challenge"
+    if r in ("jd_fetch_challenge",):
+        r = "challenge"
+    if r in ("jd_fetch_blocked",):
+        r = "blocked"
+    if r == "none":
+        r = "fetch_failed"
+    now = datetime.now(timezone.utc).isoformat()
+    job["jd_incomplete"] = True
+    job["updated_at"] = now
+    if r == "incomplete":
+        job.pop("jd_fetch_status", None)
+        job.pop("jd_fetch_reason", None)
+        job.pop("jd_fetch_message", None)
+        job.pop("jd_fetch_at", None)
+        return
+    if r == "challenge":
+        status_val, machine = "challenge", "jd_fetch_challenge"
+    elif r == "blocked":
+        status_val, machine = "blocked", "jd_fetch_blocked"
+    elif r == "template":
+        status_val, machine = "template", "jd_fetch_template"
+    else:
+        status_val, machine = "fetch_failed", "jd_fetch_failed"
+    job["jd_fetch_status"] = status_val
+    job["jd_fetch_reason"] = reason or machine
+    job["jd_fetch_message"] = SKIP_MESSAGES.get(r) or SKIP_MESSAGES["fetch_failed"]
+    job["jd_fetch_at"] = now
+    status = str(job.get("status") or "").strip().lower()
+    if status in ("", "discovered"):
+        job["status_detail"] = job["jd_fetch_message"]
 
 
 def stamp_jd_fetch_blocked(job: dict, reason: str) -> None:
@@ -661,22 +926,7 @@ def stamp_jd_fetch_blocked(job: dict, reason: str) -> None:
     Does not change workflow status (discovered stays open). Keeps jd_incomplete
     True and never writes wall HTML as jd_full.
     """
-    r = (reason or "blocked").strip().lower()
-    if r == "captcha":
-        r = "challenge"
-    kind = "challenge" if r in ("challenge", "jd_fetch_challenge") else "blocked"
-    machine = "jd_fetch_challenge" if kind == "challenge" else "jd_fetch_blocked"
-    now = datetime.now(timezone.utc).isoformat()
-    job["jd_fetch_status"] = kind
-    job["jd_fetch_reason"] = machine
-    job["jd_fetch_message"] = SKIP_MESSAGES.get(r) or user_message_for(kind)
-    job["jd_fetch_at"] = now
-    job["jd_incomplete"] = True
-    # Surface on Open jobs without clobbering fill/Ready detail.
-    status = str(job.get("status") or "").strip().lower()
-    if status in ("", "discovered"):
-        job["status_detail"] = job["jd_fetch_message"]
-    job["updated_at"] = now
+    stamp_jd_quality(job, reason)
 
 
 def _job_snap_for_fetch(job: dict) -> dict:
@@ -736,16 +986,32 @@ def fetch_jd_for_job_record(
         }
         if reason in _BLOCK_SKIP_REASONS:
             out["stamp_blocked"] = True
+        if reason == "template":
+            out["stamp_quality"] = "template"
         return out
     if not text or not is_upgrade(old, text):
+        if old.strip() and classify_jd_text(old) == "ok":
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "already_complete",
+                "message": "JD already looks complete.",
+                "chars": len(old),
+            }
+        kind = classify_jd_text(text) if text else "fetch_failed"
+        if kind == "ok":
+            kind = "incomplete"
+        stamp = "fetch_failed" if not text else kind
+        reason = "no_upgrade" if text else "fetch_failed"
         return {
             "ok": False,
-            "reason": "no_upgrade" if text else "none",
+            "reason": reason,
             "method": method,
+            "stamp_quality": stamp,
             "message": (
                 "Extract ran but did not find a fuller description."
                 if text
-                else "Could not extract a job description from the URL."
+                else SKIP_MESSAGES["fetch_failed"]
             ),
         }
     return {
@@ -761,6 +1027,13 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--limit", type=int, default=0, help="Max jobs to attempt (0=all)")
     parser.add_argument(
+        "--source",
+        action="append",
+        default=[],
+        help="Only jobs whose source matches (repeatable; substring, case-insensitive). "
+        "Example: --source adzuna",
+    )
+    parser.add_argument(
         "--stamp-marker",
         action="store_true",
         help="Only write the done marker (used after a successful full run)",
@@ -770,12 +1043,27 @@ def main() -> int:
         action="store_true",
         help="Run even if marker exists",
     )
+    parser.add_argument(
+        "--restamp-ids",
+        nargs="+",
+        default=[],
+        metavar="ID",
+        help="Re-stamp min_yoe/work_mode/salary from existing jd_full.txt only "
+        "(no network fetch). Example: --restamp-ids abc123",
+    )
     args = parser.parse_args()
+
+    source_filters = [s.strip().lower() for s in (args.source or []) if s and s.strip()]
 
     if args.stamp_marker:
         stamp_marker()
         log(f"wrote {MARKER}")
         return 0
+
+    if args.restamp_ids:
+        n = restamp_ids(list(args.restamp_ids), dry_run=bool(args.dry_run))
+        log(f"restamped {n} job(s) from jd_full")
+        return 0 if n else 1
 
     if MARKER.exists() and not args.force and not args.dry_run:
         log(f"marker exists ({MARKER.name}); pass --force to re-run")
@@ -816,14 +1104,17 @@ def main() -> int:
                 log(f"pruned after JD sync: {len(to_block)}")
         to_block = []
 
-    data = json.loads(JOBS_FILE.read_text()) if JOBS_FILE.exists() else {"jobs": []}
+    with locked_jobs_for_read() as data:
+        jobs_snapshot = list(data.get("jobs") or [])
     before_by_source: Counter[str] = Counter()
     skipped_by_reason: Counter[str] = Counter()
     targets: list[dict] = []
-    for job in data.get("jobs") or []:
+    for job in jobs_snapshot:
+        src = job.get("source") or "unknown"
+        if source_filters and not any(f in src.lower() for f in source_filters):
+            continue
         if not needs_jd(job):
             continue
-        src = job.get("source") or "unknown"
         before_by_source[src] += 1
         snap = {
             "id": job["id"],
@@ -893,7 +1184,7 @@ def main() -> int:
             skipped += 1
             skipped_by_reason[skip_r] += 1
             method_counts[method] += 1
-            if skip_r in _BLOCK_SKIP_REASONS:
+            if skip_r in _BLOCK_SKIP_REASONS or skip_r in _QUALITY_SKIP_REASONS:
                 blocked_stamps[job_id] = skip_r
             log(f"  SKIP {method}")
             _emit_progress(i, detail=f"{src} {job_id}")
@@ -958,10 +1249,14 @@ def main() -> int:
             log(f"stamped jd_fetch blocked/challenge: {len(blocked_stamps)}")
 
     remaining_by_source: Counter[str] = Counter()
-    data = json.loads(JOBS_FILE.read_text()) if JOBS_FILE.exists() else {"jobs": []}
-    for job in data.get("jobs") or []:
-        if needs_jd(job):
-            remaining_by_source[job.get("source") or "unknown"] += 1
+    with locked_jobs_for_read() as data:
+        for job in data.get("jobs") or []:
+            if source_filters and not any(
+                f in (job.get("source") or "").lower() for f in source_filters
+            ):
+                continue
+            if needs_jd(job):
+                remaining_by_source[job.get("source") or "unknown"] += 1
 
     summary = {
         "before_total": before_total,
@@ -1001,7 +1296,11 @@ def main() -> int:
         stamp_marker()
         log(f"marker: {MARKER}")
 
-    return 0 if summary["failed"] == 0 or summary["filled"] > 0 else 1
+    # Always exit 0 when the batch ran to completion. Soft-fail fetches
+    # (failed>0 with filled=0) are normal for closed/blocked URLs — Discover
+    # completion must not treat them as a hard pipeline halt (that forced
+    # repeated Discover clicks to "continue" forever).
+    return 0
 
 
 if __name__ == "__main__":

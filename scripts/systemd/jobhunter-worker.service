@@ -1,0 +1,23 @@
+[Unit]
+Description=Job Hunter enrich/JD worker (WSL production)
+After=network-online.target jobhunter-dashboard.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=yoges
+WorkingDirectory=/home/yoges/job-hunter
+EnvironmentFile=-/home/yoges/job-hunter/logs/dashboard.env
+Environment=JOBHUNTER_ROLE=worker
+Environment=JOBS_STORE=sqlite
+Environment=PYTHONPATH=/home/yoges/job-hunter
+ExecStart=/home/yoges/venvs/job-hunter/bin/python3 -u -m jobhunter.worker
+Restart=always
+RestartSec=10
+MemoryHigh=768M
+MemoryMax=1536M
+StandardOutput=append:/home/yoges/job-hunter/logs/jobhunter-worker.log
+StandardError=append:/home/yoges/job-hunter/logs/jobhunter-worker.log
+
+[Install]
+WantedBy=multi-user.target

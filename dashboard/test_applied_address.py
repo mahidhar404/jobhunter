@@ -356,10 +356,13 @@ def test_mark_submitted_keeps_existing_applied_address():
 
 def test_app_js_idle_poll_backoff_and_etag():
     source = (STATIC / "app.js").read_text()
-    assert "POLL_JOBS_MS_IDLE = 10000" in source
-    assert "POLL_STATUS_MS_IDLE = 5000" in source
+    assert "POLL_JOBS_MS_IDLE = 30000" in source
+    assert "POLL_STATUS_MS_IDLE = 15000" in source
     assert "POLL_JOBS_MS_ACTIVE = 3000" in source
     assert "POLL_STATUS_MS_ACTIVE = 1500" in source
+    assert "function isDashboardVisible" in source
+    assert "LIST_VIRTUAL_THRESHOLD" in source
+    assert "function listFilterKey" in source
     assert "function syncPollTimers" in source
     assert "function hasActivePipelineJobs" in source
     assert "function invalidateJobsListCache()" in source

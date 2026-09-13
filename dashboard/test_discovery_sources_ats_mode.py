@@ -86,6 +86,19 @@ def test_apply_dashboard_env_defaults_prefers_settings() -> None:
             assert os.environ["JOBHUNTER_ATS_FETCH_MODE"] == "full"
 
 
+def test_apply_dashboard_env_defaults_disables_listing_conditional() -> None:
+    td, p = _isolated_settings()
+    with td, p:
+        with mock.patch.dict(os.environ, {
+            "JOBHUNTER_LISTING_CONDITIONAL": "1",
+            "JOBHUNTER_FINGERPRINT_GATE": "1",
+        }, clear=True):
+            srv._apply_dashboard_env_defaults()
+            assert os.environ["JOBHUNTER_ATS_FETCH_MODE"] == "hot"
+            assert os.environ["JOBHUNTER_LISTING_CONDITIONAL"] == "0"
+            assert os.environ["JOBHUNTER_FINGERPRINT_GATE"] == "0"
+
+
 def test_discovery_status_exposes_sources_and_ats_mode() -> None:
     td, p = _isolated_settings()
     with td, p:
@@ -135,6 +148,29 @@ def test_handle_discover_empty_post_uses_saved_toggles() -> None:
         assert enabled == {"linkedin"}
 
 
+def test_write_discovery_skip_urls_reuses_unchanged_mtime() -> None:
+    td, p = _isolated_settings()
+    with td, p:
+        skip = Path(td.name) / "skip.json"
+        listing = Path(td.name) / "listing.json"
+        listing.write_text("[]\n")
+        calls = {"n": 0}
+
+        def fake_load(extra_listing_paths=None):
+            calls["n"] += 1
+            return {"https://example.com/j/1"}
+
+        def fake_write(path, keys):
+            Path(path).write_text("[]\n")
+
+        srv._discovery_skip_urls_cache["key"] = None
+        with mock.patch("known_job_urls.load_known_url_keys", fake_load), \
+             mock.patch("known_job_urls.write_skip_urls_file", fake_write):
+            srv._write_discovery_skip_urls(skip, [listing], force=True)
+            srv._write_discovery_skip_urls(skip, [listing], force=False)
+        assert calls["n"] == 1
+
+
 def test_scout_scrape_cmd_region_gap() -> None:
     listing = Path("/tmp/indeed.json")
     cmd = srv._scout_scrape_cmd(listing, "indeed", hours_old=48, regions=["us"])
@@ -150,6 +186,7 @@ def test_ui_wires_server_sources_and_ats_toggle() -> None:
     assert "discover_sources" in js
     assert "ats-mode-toggle" in js
     assert "ats-mode-btn" in html or "ats-mode-btn" in js
+    assert "full catch-up" in js.lower()
 
 
 if __name__ == "__main__":
@@ -159,10 +196,12 @@ if __name__ == "__main__":
     test_ats_fetch_mode_round_trip_and_env_sync()
     test_ats_fetch_mode_aliases()
     test_apply_dashboard_env_defaults_prefers_settings()
+    test_apply_dashboard_env_defaults_disables_listing_conditional()
     test_discovery_status_exposes_sources_and_ats_mode()
     test_enabled_sources_from_settings_when_saved()
     test_parse_enabled_sources_accepts_discover_sources_map()
     test_handle_discover_empty_post_uses_saved_toggles()
+    test_write_discovery_skip_urls_reuses_unchanged_mtime()
     test_scout_scrape_cmd_region_gap()
     test_ui_wires_server_sources_and_ats_toggle()
     print("ok: discovery sources + ATS mode tests passed")

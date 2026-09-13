@@ -22,8 +22,59 @@ from partyrock_tabs import (  # noqa: E402
     list_page_targets,
     open_job_partyrock_tab,
     read_tab_meta,
+    wait_cdp_ready,
     write_tab_meta,
 )
+
+
+def test_wait_cdp_ready_retries_connection_refused() -> None:
+    """Generate opened Chrome then tailor crashed on WinError 10061 — retry."""
+    calls = {"n": 0}
+
+    def fake_json(path: str, *, cdp_http: str = "", method: str = "GET"):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise urllib.error.URLError(
+                OSError(10061, "No connection could be made because the target machine actively refused it")
+            )
+        return {"Browser": "Chrome/152", "webSocketDebuggerUrl": "ws://127.0.0.1:18800/devtools/browser/x"}
+
+    with mock.patch("partyrock_tabs.cdp_json", fake_json):
+        assert wait_cdp_ready(timeout_s=2.0, sleep_s=0.01) is True
+    assert calls["n"] == 3
+
+
+def test_wait_cdp_ready_false_when_still_refused() -> None:
+    def fake_json(path: str, *, cdp_http: str = "", method: str = "GET"):
+        raise urllib.error.URLError(ConnectionRefusedError("refused"))
+
+    with mock.patch("partyrock_tabs.cdp_json", fake_json):
+        assert wait_cdp_ready(timeout_s=0.05, sleep_s=0.01) is False
+
+
+def test_pid_alive_uses_portable_helper_not_os_kill() -> None:
+    """Windows signal-0 pid probe raises WinError 87 and aborted Generate."""
+    src = (ROOT / "scripts" / "partyrock_tabs.py").read_text(encoding="utf-8")
+    body = src.split("def _pid_alive", 1)[1].split("def in_use_target_ids", 1)[0]
+    assert "os.kill" not in body
+    assert "_process_pid_alive" in body
+    from partyrock_tabs import _pid_alive
+
+    with mock.patch("partyrock_tabs._process_pid_alive", return_value=True) as alive:
+        assert _pid_alive(4242) is True
+        alive.assert_called_once_with(4242)
+    with mock.patch(
+        "partyrock_tabs._process_pid_alive",
+        side_effect=OSError(87, "The parameter is incorrect"),
+    ):
+        assert _pid_alive(4242) is False
+    with mock.patch(
+        "partyrock_tabs._process_pid_alive",
+        side_effect=SystemError("OSError returned a result with an exception set"),
+    ):
+        assert _pid_alive(4242) is False
+    assert _pid_alive(0) is False
+    assert _pid_alive(-1) is False
 
 
 def test_tab_meta_roundtrip(tmp_path: Path) -> None:
@@ -104,6 +155,40 @@ def test_create_tab_prefers_background_target() -> None:
     bg.assert_called_once()
 
 
+def test_open_job_partyrock_tab_force_new_creates_instead_of_reuse(tmp_path: Path) -> None:
+    """Stale Play-missing tabs must not reuse the leftover target."""
+    job_dir = tmp_path / "jobA"
+    write_tab_meta(job_dir, job_id="jobA", target_id="STALE", url="https://partyrock.aws/u/me/pr")
+    closed: list[str] = []
+    created: list[str] = []
+
+    def fake_create(url, **kwargs):
+        created.append(url)
+        return {"id": "FRESH", "url": url}
+
+    with mock.patch("partyrock_tabs.list_page_targets", return_value=[
+        {"id": "STALE", "type": "page", "url": "https://partyrock.aws/u/me/pr"},
+    ]), mock.patch(
+        "partyrock_tabs.close_tab",
+        side_effect=lambda tid, **kw: closed.append(tid) or True,
+    ), mock.patch(
+        "partyrock_tabs.wait_tab_gone", return_value=True
+    ), mock.patch(
+        "partyrock_tabs.create_tab",
+        side_effect=fake_create,
+    ):
+        info = open_job_partyrock_tab(
+            job_dir,
+            "jobA",
+            "https://partyrock.aws/u/me/pr",
+            force_new=True,
+        )
+    assert info["id"] == "FRESH"
+    assert info.get("reused") is False
+    assert "STALE" in closed
+    assert created == ["https://partyrock.aws/u/me/pr"]
+
+
 def test_open_job_partyrock_tab_reuses_live_target(tmp_path: Path) -> None:
     job_dir = tmp_path / "jobA"
     write_tab_meta(job_dir, job_id="jobA", target_id="LIVE", url="https://partyrock.aws/u/me/pr")
@@ -125,8 +210,45 @@ def test_open_job_partyrock_tab_reuses_live_target(tmp_path: Path) -> None:
         info = open_job_partyrock_tab(job_dir, "jobA", "https://partyrock.aws/u/me/pr")
     assert info["id"] == "LIVE"
     assert info.get("reused") is True
+    assert info.get("needs_navigate") is False
     assert "IDLE" in closed
     assert "LIVE" not in closed
+
+
+def test_open_job_partyrock_tab_navigates_when_reused_url_differs(tmp_path: Path) -> None:
+    """Test Mode OFF must not stay on the leftover Testing app tab."""
+    from partyrock_tabs import partyrock_urls_match
+
+    assert not partyrock_urls_match(
+        "https://partyrock.aws/u/yo68749/qmkzfuEtp/Ultron-Resume-v3-Testing",
+        "https://partyrock.aws/u/yo68749/VLnKjx0N6/Ultron-Resume-v3",
+    )
+    job_dir = tmp_path / "jobA"
+    write_tab_meta(
+        job_dir,
+        job_id="jobA",
+        target_id="LIVE",
+        url="https://partyrock.aws/u/yo68749/qmkzfuEtp/Ultron-Resume-v3-Testing",
+    )
+    targets = [
+        {
+            "id": "LIVE",
+            "type": "page",
+            "url": "https://partyrock.aws/u/yo68749/qmkzfuEtp/Ultron-Resume-v3-Testing",
+        },
+    ]
+    real = "https://partyrock.aws/u/yo68749/VLnKjx0N6/Ultron-Resume-v3"
+    with mock.patch("partyrock_tabs.list_page_targets", return_value=targets), mock.patch(
+        "partyrock_tabs.close_tab", return_value=True
+    ), mock.patch("partyrock_tabs.wait_tab_gone", return_value=True), mock.patch(
+        "partyrock_tabs.create_tab",
+        side_effect=AssertionError("should reuse and navigate, not /json/new"),
+    ):
+        info = open_job_partyrock_tab(job_dir, "jobA", real)
+    assert info["id"] == "LIVE"
+    assert info.get("reused") is True
+    assert info.get("needs_navigate") is True
+    assert info.get("url") == real
 
 
 def test_close_idle_partyrock_tabs_preserves_active_and_unrelated() -> None:
@@ -341,11 +463,16 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as td:
         p = Path(td)
         test_tab_meta_roundtrip(p / "meta")
+        test_wait_cdp_ready_retries_connection_refused()
+        test_wait_cdp_ready_false_when_still_refused()
+        test_pid_alive_uses_portable_helper_not_os_kill()
         test_close_job_isolates_by_meta(p / "iso")
         test_close_job_keeps_meta_until_target_is_gone(p / "pending")
         test_create_tab_does_not_double_open_on_bad_put_payload()
         test_create_tab_prefers_background_target()
+        test_open_job_partyrock_tab_force_new_creates_instead_of_reuse(p / "force-new")
         test_open_job_partyrock_tab_reuses_live_target(p / "reuse")
+        test_open_job_partyrock_tab_navigates_when_reused_url_differs(p / "nav")
         test_close_idle_partyrock_tabs_preserves_active_and_unrelated()
         test_new_tailor_reuses_idle_and_closes_other_leftovers(p / "leftover")
         test_new_tailor_protects_live_peer_and_sweeps_stale_claim(p / "peer")
