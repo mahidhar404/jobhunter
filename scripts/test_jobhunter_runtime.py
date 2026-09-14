@@ -847,6 +847,8 @@ class ServerImportHygieneTests(unittest.TestCase):
         self.assertNotRegex(start_src, r"New-TimeSpan -Minutes 5")
         self.assertIn("JobHunterNativeRecover", start_src)
         self.assertIn("Test-BuildOurs", recover_src)
+        self.assertIn("Test-HttpJobsOk", recover_src)
+        self.assertIn("/api/jobs", recover_src)
         self.assertIn("-Minutes 10", recover_src)
         self.assertNotIn("Test-PortOurs", recover_src)
         self.assertIn("JobHunterWSLWatchdog", recover_src)

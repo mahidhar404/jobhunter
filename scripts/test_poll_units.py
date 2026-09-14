@@ -24,6 +24,7 @@ class NightQuietHoursTests(unittest.TestCase):
     def tearDown(self) -> None:
         for key in (
             "JOBHUNTER_POLL_TZ",
+            "JOBHUNTER_NIGHT_QUIET",
             "JOBHUNTER_NIGHT_QUIET_START",
             "JOBHUNTER_NIGHT_QUIET_END",
             "JOBHUNTER_NIGHT_INTERVAL_MULT",
@@ -31,15 +32,34 @@ class NightQuietHoursTests(unittest.TestCase):
         ):
             os.environ.pop(key, None)
 
-    def test_quiet_evening_and_early_morning(self):
+    def test_default_off_even_overnight(self):
+        """Policy: night quiet is OFF unless JOBHUNTER_NIGHT_QUIET is set."""
         evening = datetime(2026, 9, 1, 22, 0, tzinfo=ET)
         morning = datetime(2026, 9, 2, 8, 30, tzinfo=ET)
         midday = datetime(2026, 9, 2, 10, 0, tzinfo=ET)
+        self.assertFalse(pu.night_quiet_enabled())
+        self.assertFalse(pu.in_night_quiet_hours(evening))
+        self.assertFalse(pu.in_night_quiet_hours(morning))
+        self.assertFalse(pu.in_night_quiet_hours(midday))
+        self.assertEqual(pu.effective_interval_s(1200, evening), 1200)
+        self.assertEqual(pu.night_units_limit(64, evening), 64)
+        self.assertEqual(pu.night_interval_multiplier(evening), 1.0)
+
+    def _enable_night_quiet(self) -> None:
+        os.environ["JOBHUNTER_NIGHT_QUIET"] = "1"
+
+    def test_quiet_evening_and_early_morning_when_enabled(self):
+        self._enable_night_quiet()
+        evening = datetime(2026, 9, 1, 22, 0, tzinfo=ET)
+        morning = datetime(2026, 9, 2, 8, 30, tzinfo=ET)
+        midday = datetime(2026, 9, 2, 10, 0, tzinfo=ET)
+        self.assertTrue(pu.night_quiet_enabled())
         self.assertTrue(pu.in_night_quiet_hours(evening))
         self.assertTrue(pu.in_night_quiet_hours(morning))
         self.assertFalse(pu.in_night_quiet_hours(midday))
 
-    def test_boundaries_6pm_inclusive_9am_exclusive(self):
+    def test_boundaries_6pm_inclusive_9am_exclusive_when_enabled(self):
+        self._enable_night_quiet()
         at_6pm = datetime(2026, 9, 1, 18, 0, tzinfo=ET)
         at_859 = datetime(2026, 9, 2, 8, 59, tzinfo=ET)
         at_9am = datetime(2026, 9, 2, 9, 0, tzinfo=ET)
@@ -47,13 +67,15 @@ class NightQuietHoursTests(unittest.TestCase):
         self.assertTrue(pu.in_night_quiet_hours(at_859))
         self.assertFalse(pu.in_night_quiet_hours(at_9am))
 
-    def test_effective_interval_triples_at_night(self):
+    def test_effective_interval_triples_at_night_when_enabled(self):
+        self._enable_night_quiet()
         night = datetime(2026, 9, 1, 20, 0, tzinfo=ET)
         day = datetime(2026, 9, 2, 12, 0, tzinfo=ET)
         self.assertEqual(pu.effective_interval_s(1200, night), 3600)
         self.assertEqual(pu.effective_interval_s(1200, day), 1200)
 
-    def test_night_units_limit_cuts_budget(self):
+    def test_night_units_limit_cuts_budget_when_enabled(self):
+        self._enable_night_quiet()
         night = datetime(2026, 9, 1, 23, 0, tzinfo=ET)
         day = datetime(2026, 9, 2, 11, 0, tzinfo=ET)
         self.assertEqual(pu.night_units_limit(64, night), 16)
@@ -65,14 +87,16 @@ class NightQuietHoursTests(unittest.TestCase):
         state = {"started_at": "2026-08-01T00:00:00+00:00"}
         self.assertEqual(pu.ramp_limit(state, night), 64)
 
-    def test_night_non_vip_cap_cuts_cold_not_vip(self):
+    def test_night_non_vip_cap_cuts_cold_not_vip_when_enabled(self):
+        self._enable_night_quiet()
         night = datetime(2026, 9, 1, 21, 0, tzinfo=ET)
         day = datetime(2026, 9, 2, 12, 0, tzinfo=ET)
         self.assertEqual(pu.night_non_vip_cap(64, 5, night), 16)
         self.assertEqual(pu.night_non_vip_cap(64, 50, night), 14)
         self.assertEqual(pu.night_non_vip_cap(64, 5, day), 59)
 
-    def test_vip_and_builtin_not_tripled_at_night(self):
+    def test_vip_and_builtin_not_tripled_at_night_when_enabled(self):
+        self._enable_night_quiet()
         night = datetime(2026, 9, 1, 20, 0, tzinfo=ET)
         self.assertEqual(
             pu.effective_interval_s(1200, night, platform="greenhouse"), 1200
@@ -97,10 +121,18 @@ class NightQuietHoursTests(unittest.TestCase):
             pu.effective_interval_s(4 * 3600, night, source_id="indeed"), 12 * 3600
         )
 
-    def test_env_multiplier_override(self):
+    def test_env_multiplier_override_when_enabled(self):
+        self._enable_night_quiet()
         os.environ["JOBHUNTER_NIGHT_INTERVAL_MULT"] = "2"
         night = datetime(2026, 9, 1, 19, 0, tzinfo=ET)
         self.assertEqual(pu.effective_interval_s(1800, night), 3600)
+
+    def test_kill_switch_zero_disables(self):
+        os.environ["JOBHUNTER_NIGHT_QUIET"] = "0"
+        night = datetime(2026, 9, 1, 20, 0, tzinfo=ET)
+        self.assertFalse(pu.night_quiet_enabled())
+        self.assertFalse(pu.in_night_quiet_hours(night))
+        self.assertEqual(pu.effective_interval_s(1200, night), 1200)
 
 
 class CeilingFloorConsistencyTests(unittest.TestCase):
@@ -129,8 +161,12 @@ class CeilingFloorConsistencyTests(unittest.TestCase):
 
 
 class ContinuousPollNightDueTests(unittest.TestCase):
+    def setUp(self) -> None:
+        os.environ["JOBHUNTER_NIGHT_QUIET"] = "1"
+
     def tearDown(self) -> None:
         os.environ.pop("JOBHUNTER_POLL_TZ", None)
+        os.environ.pop("JOBHUNTER_NIGHT_QUIET", None)
 
     def test_is_due_respects_night_multiplier(self):
         state = cp.default_state()
@@ -241,6 +277,56 @@ class ZeroYieldSkipTests(unittest.TestCase):
             self.assertFalse(
                 pu.should_skip_zero_yield_unit("greenhouse", "acme", "WARM")
             )
+
+    def test_due_ats_zero_yield_stale_still_selected(self):
+        """Ghosts past t_max stay in oldest-first — skip is defer, not disable."""
+        now = datetime(2026, 9, 14, 16, 0, tzinfo=ZoneInfo("UTC"))
+        state = cp.default_state()
+        state["units"]["workable:ghost"] = {
+            "interval_s": 7200,
+            "last_checked_at": "2026-09-01T00:00:00+00:00",
+            "last_ok_at": "2026-09-01T00:00:00+00:00",
+        }
+        state["units"]["workable:fresh_ghost"] = {
+            "interval_s": 7200,
+            "last_checked_at": (now - timedelta(minutes=10)).isoformat(),
+            "last_ok_at": (now - timedelta(minutes=10)).isoformat(),
+        }
+        slugs = [("workable", "ghost"), ("workable", "fresh_ghost")]
+        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+            "poll_units.compute_tier", return_value="WARM"
+        ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
+            "poll_units.should_skip_zero_yield_unit", return_value=True
+        ):
+            due, _ = cp._due_ats_units(state, now, limit=8)
+        self.assertEqual(due, [("workable", "ghost")])
+
+    def test_due_ats_oldest_stale_ghost_first(self):
+        now = datetime(2026, 9, 14, 16, 0, tzinfo=ZoneInfo("UTC"))
+        state = cp.default_state()
+        state["coverage_adaptation"] = {
+            "level": 4,
+            "coverage_slots": 32,
+            "interval_scale": 0.25,
+        }
+        state["units"]["workable:newer"] = {
+            "interval_s": 7200,
+            "last_checked_at": "2026-09-10T00:00:00+00:00",
+            "last_ok_at": "2026-09-10T00:00:00+00:00",
+        }
+        state["units"]["workable:older"] = {
+            "interval_s": 7200,
+            "last_checked_at": "2026-09-01T00:00:00+00:00",
+            "last_ok_at": "2026-09-01T00:00:00+00:00",
+        }
+        slugs = [("workable", "newer"), ("workable", "older")]
+        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+            "poll_units.compute_tier", return_value="WARM"
+        ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
+            "poll_units.should_skip_zero_yield_unit", return_value=True
+        ):
+            due, _ = cp._due_ats_units(state, now, limit=8)
+        self.assertEqual(due[0], ("workable", "older"))
 
     def test_due_ats_prefers_active_tier(self):
         from datetime import timezone
@@ -450,6 +536,11 @@ class AtsSlotSplitTests(unittest.TestCase):
         self.assertEqual(pu.ats_slot_split(64), (56, 8))
         self.assertEqual(pu.ATS_VIP_SLOTS + pu.ATS_COVERAGE_SLOTS, 64)
 
+    def test_adapted_coverage_slots_max(self):
+        self.assertEqual(pu.ats_slot_split(64, coverage_slots=16), (48, 16))
+        self.assertEqual(pu.ats_slot_split(64, coverage_slots=32), (32, 32))
+        self.assertEqual(pu.ATS_COVERAGE_SLOTS_MAX, 32)
+
     def test_due_ats_reserves_coverage_when_vip_fills_budget(self):
         now = datetime(2026, 9, 4, 16, 0, tzinfo=ZoneInfo("UTC"))  # 12:00 ET weekday
         state = cp.default_state()
@@ -477,6 +568,72 @@ class AtsSlotSplitTests(unittest.TestCase):
         self.assertEqual(len(cov), 8, due)
         self.assertEqual(len(due), 64)
         self.assertGreater(deferred, 0)
+
+    def test_due_ats_adapted_coverage_slots(self):
+        now = datetime(2026, 9, 4, 16, 0, tzinfo=ZoneInfo("UTC"))
+        state = cp.default_state()
+        state["coverage_adaptation"] = {
+            "level": 4,
+            "coverage_slots": 32,
+            "interval_scale": 0.25,
+        }
+        slugs = [("greenhouse", f"vip{i}") for i in range(70)]
+        slugs += [("workable", f"cold{i}") for i in range(50)]
+        for plat, slug in slugs:
+            state["units"][f"{plat}:{slug}"] = {
+                "interval_s": 60,
+                "last_checked_at": "2020-01-01T00:00:00+00:00",
+                "last_ok_at": "2020-01-01T00:00:00+00:00",
+            }
+
+        def tier_side_effect(plat, slug, **kwargs):
+            return "COLD" if plat == "workable" else "ACTIVE"
+
+        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+            "poll_units.compute_tier", side_effect=tier_side_effect
+        ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
+            "poll_units.should_skip_zero_yield_unit", return_value=False
+        ):
+            due, _ = cp._due_ats_units(state, now, limit=64)
+        cov = [(p, s) for p, s in due if p == "workable"]
+        vip = [(p, s) for p, s in due if p == "greenhouse"]
+        self.assertEqual(len(cov), 32, due)
+        self.assertEqual(len(vip), 32, due)
+
+
+class FlakyAtsCircuitTests(unittest.TestCase):
+    def test_pinpoint_circuits_after_three_failures(self):
+        now = datetime(2026, 9, 14, 12, 0, tzinfo=ZoneInfo("UTC"))
+        rec = pu.empty_unit_state(interval_s=2 * 3600)
+        rec["unit_key"] = "pinpoint:acme"
+        for i in range(pu.FLAKY_CIRCUIT_FAILURES - 1):
+            pu.update_unit_after_check(
+                rec, outcome="failed", tier="WARM", now=now, platform="pinpoint",
+            )
+            self.assertFalse(pu.is_circuit_open(rec, now), i)
+        pu.update_unit_after_check(
+            rec, outcome="failed", tier="WARM", now=now, platform="pinpoint",
+        )
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        self.assertEqual(rec.get("circuit_reason"), "flaky_ats_failures")
+
+    def test_clear_stale_night_quiet_meta_when_off(self):
+        prev = os.environ.pop("JOBHUNTER_NIGHT_QUIET", None)
+        try:
+            state = {
+                "night_quiet": True,
+                "_ats_probe_meta": {
+                    "workable:x": {"night_quiet": True, "coverage_slot": True},
+                },
+            }
+            self.assertFalse(pu.night_quiet_enabled())
+            n = pu.clear_stale_night_quiet_meta(state)
+            self.assertGreaterEqual(n, 1)
+            self.assertFalse(state["night_quiet"])
+            self.assertFalse(state["_ats_probe_meta"]["workable:x"]["night_quiet"])
+        finally:
+            if prev is not None:
+                os.environ["JOBHUNTER_NIGHT_QUIET"] = prev
 
 
 class TmaxAndWatchdogTests(unittest.TestCase):
@@ -609,9 +766,22 @@ class VipWatchdogBudgetTests(unittest.TestCase):
 
 
 class ScoutDelayVsPeakTests(unittest.TestCase):
+    def tearDown(self) -> None:
+        os.environ.pop("JOBHUNTER_NIGHT_QUIET", None)
+
     def test_overnight_due_is_delayed(self):
         state = cp.default_state()
-        # 02:00 ET Thursday
+        # 02:00 ET Thursday — scouts still wait for peak/anchor (not night quiet).
+        now = datetime(2026, 9, 3, 6, 0, tzinfo=ZoneInfo("UTC"))
+        last = datetime(2026, 9, 2, 20, 0, tzinfo=ZoneInfo("UTC"))
+        cp.mark_checked(state, "indeed", ok=True, now=last, base_interval_s=3 * 3600)
+        state["sources"]["indeed"]["interval_s"] = 3 * 3600
+        self.assertFalse(pu.in_night_quiet_hours(now))  # default OFF
+        self.assertFalse(cp.is_due("indeed", state, now=now, intervals={"indeed": 3 * 3600}))
+
+    def test_overnight_due_delayed_when_night_quiet_enabled(self):
+        os.environ["JOBHUNTER_NIGHT_QUIET"] = "1"
+        state = cp.default_state()
         now = datetime(2026, 9, 3, 6, 0, tzinfo=ZoneInfo("UTC"))
         last = datetime(2026, 9, 2, 20, 0, tzinfo=ZoneInfo("UTC"))
         cp.mark_checked(state, "indeed", ok=True, now=last, base_interval_s=3 * 3600)

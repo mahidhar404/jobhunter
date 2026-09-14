@@ -36,6 +36,8 @@ UNITS_PER_TICK = UNITS_PER_TICK_DEFAULT  # overridden by units_per_tick()
 # Reserved ATS mix: never "leftover after VIP fills 64".
 ATS_VIP_SLOTS = 56
 ATS_COVERAGE_SLOTS = 8
+# Adaptive max when coverage lag is extreme (poll_adaptive COVERAGE_SLOTS_LEVELS).
+ATS_COVERAGE_SLOTS_MAX = 32
 # Watchdog-only VIP probes (silence recovery) may use at most this many of the
 # VIP slots per tick. Interval-due ACTIVE/20m boards fill the rest first so a
 # flood of backed-off boards cannot push median cadence from 20m → 2h.
@@ -44,6 +46,10 @@ RAMP_FRACTION = 0.10
 RAMP_DURATION_S = 3600
 CIRCUIT_FAILURES = 5
 CIRCUIT_OPEN_S = 3600
+# Pinpoint / Teamtailor: demote true failures faster — don't infinite-fail spam.
+FLAKY_ATS_PLATFORMS = frozenset({"pinpoint", "teamtailor"})
+FLAKY_CIRCUIT_FAILURES = 3
+FLAKY_CIRCUIT_OPEN_S = 12 * 3600
 # Built In empty-search circuit: after N consecutive failed/empty ticks,
 # skip the source for 2–4h (HTTP-only; never re-enable Scrapling/Playwright).
 BUILTIN_CIRCUIT_FAILURES = 3
@@ -53,13 +59,13 @@ HTTP_404_COOLDOWN_S = 24 * 3600
 # Skip scheduling boards with N+ consecutive zero-relevant fetches (never ACTIVE).
 ZERO_YIELD_SKIP_COLD = 5
 ZERO_YIELD_SKIP_WARM = 10
-# VIP ATS boards: daytime 15–30m (20m base). Night quiet does NOT ×3 these.
+# VIP ATS boards: daytime 15–30m (20m base). Night quiet (opt-in) does NOT ×3 these.
 ATS_VIP_PLATFORMS = frozenset({"greenhouse", "lever", "ashby"})
 VIP_UNIT_BASE_S = 20 * 60
 # Quiet VIP boards stretch, but stay inside a 2h SLA (not WARM/COLD 12–24h).
 VIP_BACKOFF_MAX_S = 2 * 3600
-# Cheap drips + Built In keep daytime cadence overnight so morning recency
-# is not a 6h hole. Scouts / fat HTML aggregators still take ×3.
+# Cheap drips + Built In keep daytime cadence when night quiet is enabled so
+# morning recency is not a 6h hole. Scouts / fat HTML aggregators still take ×3.
 NIGHT_EXEMPT_SOURCE_IDS = frozenset({"builtin", "rss_feeds", "himalayas"})
 # Cheap 20–30m drips (latest-only). Empty stretch caps at 2h.
 DRIP_SOURCE_IDS = frozenset({"himalayas"})
@@ -117,14 +123,25 @@ SCOUT_CHALLENGE_MARKERS = (
     "authwall",
 )
 
-# Night quiet hours (local wall clock). Stretch intervals + cut units/tick so
-# overnight polling is quieter without changing stored day-rate state.
-# Quiet while local_hour >= start OR local_hour < end (default 18:00–09:00).
+# Night quiet hours (local wall clock). Opt-in only — default OFF so overnight
+# uses the same daytime cadence (Yogesh policy 2026-09-14). When enabled via
+# JOBHUNTER_NIGHT_QUIET=1, stretch intervals + cut units/tick without mutating
+# stored day-rate state. Quiet while local_hour >= start OR local_hour < end
+# (default window 18:00–09:00 America/New_York).
 DEFAULT_POLL_TZ = "America/New_York"
 NIGHT_QUIET_START_HOUR = 18
 NIGHT_QUIET_END_HOUR = 9
 NIGHT_INTERVAL_MULTIPLIER = 3.0
 NIGHT_UNITS_FRACTION = 0.25
+
+
+def night_quiet_enabled() -> bool:
+    """Kill switch: night quiet is OFF unless JOBHUNTER_NIGHT_QUIET is truthy.
+
+    Accepts 1/true/yes/on (case-insensitive). Unset / 0 / false / empty → OFF.
+    """
+    raw = (os.environ.get("JOBHUNTER_NIGHT_QUIET") or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
 
 
 def _is_ats_platform(platform: str | None) -> bool:
@@ -173,7 +190,12 @@ def _env_float(name: str, default: float) -> float:
 
 
 def in_night_quiet_hours(now: datetime | None = None) -> bool:
-    """True during local quiet window [start, 24) ∪ [0, end)."""
+    """True during local quiet window [start, 24) ∪ [0, end).
+
+    Always False unless ``JOBHUNTER_NIGHT_QUIET`` is explicitly enabled.
+    """
+    if not night_quiet_enabled():
+        return False
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
@@ -657,9 +679,10 @@ def next_interval(
 def ramp_limit(state: dict[str, Any], now: datetime) -> int:
     budget = units_per_tick()
     try:
-        from poll_adaptive import throttle_units_cap
+        from poll_adaptive import coverage_tick_bonus, throttle_units_cap
 
         budget = min(budget, throttle_units_cap(state))
+        budget += int(coverage_tick_bonus(state) or 0)
     except Exception:
         pass
     started = state.get("started_at")
@@ -685,6 +708,25 @@ def night_non_vip_cap(total_limit: int, vip_taken: int, now: datetime | None = N
     if not in_night_quiet_hours(now):
         return remaining
     return min(remaining, night_units_limit(total_limit, now))
+
+
+def clear_stale_night_quiet_meta(state: dict[str, Any] | None) -> int:
+    """When night quiet is OFF, scrub stale night_quiet flags from poll state."""
+    if not isinstance(state, dict):
+        return 0
+    if night_quiet_enabled():
+        return 0
+    n = 0
+    if state.get("night_quiet"):
+        state["night_quiet"] = False
+        n += 1
+    meta = state.get("_ats_probe_meta")
+    if isinstance(meta, dict):
+        for flags in meta.values():
+            if isinstance(flags, dict) and flags.get("night_quiet"):
+                flags["night_quiet"] = False
+                n += 1
+    return n
 
 
 def _local_et(now: datetime | None = None) -> datetime:
@@ -752,22 +794,40 @@ def auto_catchup_allowed(now: datetime | None = None) -> tuple[bool, str]:
     return False, "outside_catchup_window"
 
 
-def ats_slot_split(limit: int) -> tuple[int, int]:
-    """Return (vip_slots, coverage_slots). Coverage is reserved, not leftover."""
+def ats_slot_split(
+    limit: int,
+    coverage_slots: int | None = None,
+) -> tuple[int, int]:
+    """Return (vip_slots, coverage_slots). Coverage is reserved, not leftover.
+
+    ``coverage_slots`` overrides the default 8 when coverage-lag adaptation
+    raises capacity (up to ATS_COVERAGE_SLOTS_MAX). Under a throttled limit,
+    adapted targets take a larger share of the tick instead of inventing a
+    fake 20m VIP SLA for thousands of boards.
+    """
     limit = max(1, int(limit))
-    if limit >= UNITS_PER_TICK_DEFAULT:
-        cov = min(ATS_COVERAGE_SLOTS, limit)
-        return limit - cov, cov
+    target = (
+        ATS_COVERAGE_SLOTS
+        if coverage_slots is None
+        else max(0, int(coverage_slots))
+    )
+    target = min(target, ATS_COVERAGE_SLOTS_MAX)
     if limit < 8:
         return limit, 0
-    cov = max(
+    if limit >= UNITS_PER_TICK_DEFAULT:
+        cov = min(target, limit - 1)
+        return limit - cov, cov
+    scaled = max(
         1,
         min(
-            ATS_COVERAGE_SLOTS,
-            round(ATS_COVERAGE_SLOTS * limit / UNITS_PER_TICK_DEFAULT),
+            target,
+            round(target * limit / UNITS_PER_TICK_DEFAULT),
         ),
     )
-    cov = min(cov, limit - 1)
+    # When adapting above default, prefer reallocating share toward coverage.
+    if target > ATS_COVERAGE_SLOTS:
+        scaled = max(scaled, min(target, limit // 2))
+    cov = min(scaled, limit - 1)
     return limit - cov, cov
 
 
@@ -1218,10 +1278,30 @@ def update_unit_after_check(
                 tier=tier,
                 outcome=outcome,
             )
-        if rec["consecutive_failed"] >= CIRCUIT_FAILURES:
+        fail_need = (
+            FLAKY_CIRCUIT_FAILURES
+            if plat in FLAKY_ATS_PLATFORMS
+            else CIRCUIT_FAILURES
+        )
+        open_s = (
+            FLAKY_CIRCUIT_OPEN_S
+            if plat in FLAKY_ATS_PLATFORMS
+            else CIRCUIT_OPEN_S
+        )
+        if rec["consecutive_failed"] >= fail_need:
             rec["circuit_open_until"] = (
-                now + timedelta(seconds=CIRCUIT_OPEN_S)
+                now + timedelta(seconds=open_s)
             ).replace(tzinfo=timezone.utc).isoformat()
+            if plat in FLAKY_ATS_PLATFORMS:
+                rec["circuit_reason"] = "flaky_ats_failures"
+                log_backoff_event(
+                    kind="unit_flaky_circuit",
+                    unit_key=rec.get("unit_key") or f"{plat}",
+                    failures=streak,
+                    interval_s=int(open_s),
+                    tier=tier,
+                    outcome=outcome,
+                )
     hit = relevant_new > 0 or outcome == "changed"
     try:
         from poll_adaptive import apply_learned_interval, observe_ewma

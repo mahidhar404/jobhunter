@@ -417,7 +417,7 @@ class DiscoveryCompletionPool:
     def _step_backfill(self, job_id: str, job: dict) -> bool:
         try:
             import backfill_missing_jds as bmj
-            from jobs_lock import locked_jobs_for_write
+            from jobs_lock import locked_job_for_write
         except ImportError:
             return True
         result = bmj.fetch_jd_for_job_record(job)
@@ -428,11 +428,8 @@ class DiscoveryCompletionPool:
             return True
         try:
             bmj.write_full_description(job_id, text)
-            with locked_jobs_for_write() as data:
-                row = next(
-                    (j for j in data.get("jobs") or [] if j.get("id") == job_id),
-                    None,
-                )
+            # Single-row RMW — do not hydrate the full 5.7k-job store per job.
+            with locked_job_for_write(job_id) as row:
                 if row is None:
                     return True
                 bmj.apply_jd_fields(row, text)
@@ -461,7 +458,7 @@ class DiscoveryCompletionPool:
 
     def _step_tag(self, job_id: str) -> bool:
         try:
-            from jobs_lock import locked_jobs_for_write
+            from jobs_lock import locked_job_for_write
             from discovery_filters import (
                 detect_work_mode,
                 detect_work_mode_fallback,
@@ -475,17 +472,13 @@ class DiscoveryCompletionPool:
             print(f"warn: streaming tag imports: {exc}")
             return True
         try:
-            changed = False
-            with locked_jobs_for_write() as data:
-                job = next(
-                    (j for j in data.get("jobs") or [] if j.get("id") == job_id),
-                    None,
-                )
+            with locked_job_for_write(job_id) as job:
                 if not job or job.get("status") != "discovered":
                     return True
                 desc = _job_desc_text(job)
                 title = job.get("title") or ""
                 location = job.get("location") or ""
+                changed = False
                 if desc:
                     if "work_mode" not in job or job.get("work_mode") == "unknown":
                         mode = detect_work_mode(
@@ -561,7 +554,7 @@ class DiscoveryCompletionPool:
         """Return True when job was pruned (dropped)."""
         import datetime as _dt
         try:
-            from jobs_lock import locked_jobs_for_write
+            from jobs_lock import locked_job_for_write
             from discovery_filters import (
                 auto_delete_reason,
                 stamp_clearance_us_person_tags,
@@ -584,11 +577,7 @@ class DiscoveryCompletionPool:
             pass
         to_block: dict | None = None
         reason_out: str | None = None
-        with locked_jobs_for_write() as data:
-            job = next(
-                (j for j in data.get("jobs") or [] if j.get("id") == job_id),
-                None,
-            )
+        with locked_job_for_write(job_id) as job:
             if not job or job.get("status") != "discovered":
                 return False
             desc = _job_desc_text(job)

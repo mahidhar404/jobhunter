@@ -163,11 +163,6 @@ from jobs_list import (  # noqa: E402
     slim_job_for_list as _slim_job_for_list_impl,
 )
 from jd_search import search_jobs_jd_tokens as _search_jobs_jd_tokens_impl  # noqa: E402
-from jobs_export import (  # noqa: E402
-    build_jobs_export_pdf,
-    build_jobs_export_xlsx,
-    filter_jobs_for_export,
-)
 from apply_urls import is_aggregator_url, normalize_url  # noqa: E402
 from blocked_urls import (  # noqa: E402
     block_deleted_job,
@@ -231,6 +226,25 @@ from discovery_complete import (  # noqa: E402
     with_always_on_prune_reasons,
 )
 import discovery_streaming as _discovery_streaming  # noqa: E402
+
+
+def filter_jobs_for_export(*args, **kwargs):
+    """Lazy: openpyxl/fpdf stay off the dashboard RSS until an export POST."""
+    from jobs_export import filter_jobs_for_export as _impl
+
+    return _impl(*args, **kwargs)
+
+
+def build_jobs_export_pdf(*args, **kwargs):
+    from jobs_export import build_jobs_export_pdf as _impl
+
+    return _impl(*args, **kwargs)
+
+
+def build_jobs_export_xlsx(*args, **kwargs):
+    from jobs_export import build_jobs_export_xlsx as _impl
+
+    return _impl(*args, **kwargs)
 
 
 JOBS_FILE = ROOT / "jobs.json"
@@ -1546,6 +1560,11 @@ _adopt_domain_module(_discovery_engine)
 _adopt_domain_module(_fill_engine)
 _adopt_domain_module(_poll_supervisor)
 _adopt_domain_module(_jobs_store)
+# Adopt copies functions only — scalar flags stay on jobs_store unless synced.
+# Missing this left every /api/jobs as NameError while /api/build stayed 200.
+_jobs_list_prewarm_kicked = bool(
+    getattr(_jobs_store, "_jobs_list_prewarm_kicked", False)
+)
 # Adopted fill_engine ensure() LOAD_GLOBALs this name. Windows copies of
 # fill_engine.py must still work if this module omitted the Lock.
 if not isinstance(globals().get("_openclaw_browser_start_lock"), type(threading.Lock())):
@@ -1842,6 +1861,19 @@ def _send_answer_dialog(job: dict) -> None:
     threading.Thread(target=_run, daemon=True).start()
 
 
+def _notify_store_revision() -> int | None:
+    """SQLite revision (or jobs.json mtime) so notify can skip unchanged stores."""
+    if _jl_use_jobs_db():
+        try:
+            return int(_jobs_db_mod.get_revision(readonly=True, fast=True) or 0)
+        except Exception:
+            return None
+    try:
+        return int(JOBS_FILE.stat().st_mtime_ns)
+    except OSError:
+        return None
+
+
 def notify_stuck_jobs_loop() -> None:
     """The agent edits jobs.json directly via its own exec/write tools,
     bypassing every one of this server's API handlers - polling here is the
@@ -1849,41 +1881,37 @@ def notify_stuck_jobs_loop() -> None:
     ones that happen to go through _handle_answer/_handle_start. Seeds
     "already notified" from whatever's already stuck at startup so a server
     restart doesn't re-fire notifications for old, already-seen blockers."""
-    _notify_last_mtime: int | None = None
+    last_rev: int | None = None
     try:
-        data = read_jobs()
-        for job in data.get("jobs", []):
-            if job.get("status") in NOTIFY_STATUSES:
-                _notified_fingerprints[job["id"]] = _job_fingerprint(job)
+        for job in _jobs_for_statuses(NOTIFY_STATUSES):
+            jid = job.get("id")
+            if jid:
+                _notified_fingerprints[jid] = _job_fingerprint(job)
+        last_rev = _notify_store_revision()
+        _drop_jobs_snapshot(collect=False)
     except Exception:
         pass
     while True:
         time.sleep(NOTIFY_INTERVAL_S)
         try:
-            # Reparsing the multi-MB jobs.json every 5s is wasteful when
-            # nothing wrote it; skip the pass entirely on an unchanged mtime.
-            try:
-                mtime_ns = JOBS_FILE.stat().st_mtime_ns
-            except OSError:
-                mtime_ns = None
-            if mtime_ns is not None and mtime_ns == _notify_last_mtime:
+            # Status-scoped SQLite read — never hydrate 5k jobs every 5s.
+            rev = _notify_store_revision()
+            if rev is not None and rev == last_rev:
                 continue
-            data = read_jobs()
-            _notify_last_mtime = mtime_ns
+            last_rev = rev
             still_stuck_ids = set()
-            for job in data.get("jobs", []):
-                if job.get("status") not in NOTIFY_STATUSES:
+            for job in _jobs_for_statuses(NOTIFY_STATUSES):
+                jid = job.get("id")
+                if not jid:
                     continue
-                still_stuck_ids.add(job["id"])
+                still_stuck_ids.add(jid)
                 fp = _job_fingerprint(job)
-                if _notified_fingerprints.get(job["id"]) != fp:
-                    _notified_fingerprints[job["id"]] = fp
+                if _notified_fingerprints.get(jid) != fp:
+                    _notified_fingerprints[jid] = fp
                     if job.get("status") == "stuck" and job.get("question"):
                         _send_answer_dialog(job)
                     else:
                         _send_desktop_notification(job)
-            # Forget jobs no longer stuck, so if one gets stuck again later
-            # - even with the exact same question - it notifies again.
             for job_id in list(_notified_fingerprints):
                 if job_id not in still_stuck_ids:
                     _notified_fingerprints.pop(job_id, None)
@@ -1999,8 +2027,7 @@ def reconcile_loop():
             # need a get_activity() check - no subprocess calls in here.
             candidates = []
             with _lock:
-                data = read_jobs()
-                for job in data["jobs"]:
+                for job in _jobs_for_statuses(IN_PROGRESS_STATUSES):
                     if job.get("status") not in IN_PROGRESS_STATUSES:
                         continue
                     session_key = job.get("session_key")
@@ -2870,6 +2897,10 @@ def _startup_reconcile_async() -> None:
             )
     except Exception as e:
         print(f"warn: triage holding-pen migration failed: {e}")
+    try:
+        _drop_jobs_snapshot()
+    except Exception:
+        pass
     # Do NOT call sweep_unresolved_apply_urls on startup. Unresolved apply URLs
     # stay in Open with a chip; soft-delete only via opt-in Prune checkbox.
     # No startup HTTP closed-posting prune — rule-based only in completion pipeline.
@@ -3023,11 +3054,7 @@ def main():
             "Cmd+Q) or POST /api/restart (Refresh). Idle heartbeat stall "
             "does not shut down the stack."
         )
-    threading.Thread(
-        target=_prewarm_jobs_list_cache,
-        daemon=True,
-        name="jobs-list-prewarm",
-    ).start()
+    # First /api/jobs kicks deferred stamp; do not hydrate 5k jobs at listen.
     try:
         server.serve_forever()
     finally:

@@ -4,11 +4,11 @@
 
 | Field | Value |
 |-------|--------|
-| **As of** | Sunday Sep 13, 2026 (~07:10 ET — Windows prod loose ends) |
+| **As of** | Monday Sep 14, 2026 (~05:15 ET — RAM RMW + poll grades + ship-set) |
 | **Mac edit tree** | `/Users/job/Projects/job-hunter` (also `~/.openclaw/workspace/job-hunter` → same path) |
 | **Windows prod tree** | `C:\Users\yoges\job-hunter` |
 | **Mac branch / HEAD** | (secondary) — primary ops is Windows |
-| **Windows `git` (prod)** | branch `arch/portable-runtime` + pipeline ship-set (Recover hang, Built In, activity cache, throttle persist) |
+| **Windows `git` (prod)** | branch `arch/portable-runtime` (RAM thrash cut, coverage adapt, night quiet off, PartyRock AMD, Discover single-row RMW) |
 | **Primary ops seat** | **Windows Remote-SSH Cursor** |
 | **PartyRock product** | **B1 Grokbot** |
 
@@ -16,7 +16,7 @@
 
 ---
 
-## 0. Handoff (Sun Sep 13, 2026)
+## 0. Handoff (Mon Sep 14, 2026)
 
 Windows Remote-SSH Cursor is primary ops; **B1 = PartyRock / OmniDex product**. Poll stays **On** — do not stop or casually recycle.
 
@@ -24,10 +24,14 @@ Windows Remote-SSH Cursor is primary ops; **B1 = PartyRock / OmniDex product**. 
 
 - **Start here:** this file on Windows `C:\Users\yoges\job-hunter`. Lean arc: [`HANDOFF.md`](HANDOFF.md).
 - **Poll On** — NativeStart supervisor + continuous_poll; sticky `logs/continuous_poll_enabled.json` enabled=true. Trampoline `.venv-win` stub + Python311 child is **one** tree (not duplicate stacks).
-- **Built In fixed** — ATS apply resolve + search drip; live tick yielded listings (`relevant_new=5`, 10-row poll file). Circuit closed. Do not regress to HTTP-only.
-- **Recover** — `JobHunterNativeRecover` async-starts `start.bat` (90s health poll, PT3M ExecutionTimeLimit); no longer waits forever on long-lived `jobhunter start` (that blocked IgnoreNew 10-min ticks). Wedged `:8787` (port up, `/api/build` not ours) recycles via stop-then-start.
-- **OmniDex** — client loads `/api/jobs` before `/activity`; server activity response cached ~2.5s; Deleted list stamp path. Prefer web recycle over full stop when shipping Python UI fixes; keep poll sticky On.
-- **PartyRock** — `ChromePartyRock` CDP `:18800` with `--disable-gpu`; **never wipe** profile.
+- **Night quiet OFF** — `JOBHUNTER_NIGHT_QUIET` default unset/0; daytime cadence overnight (no ×3 stretch). Opt-in only with `=1`.
+- **Coverage adapt** — lag raises slots/scale (levels up to 32 / 0.25); healthy coverage currently ~p50 age <1h with slots=8. Zero-yield skip no longer parks boards past `t_max`. ATS/Built In batch wall-clock must not count as `tick_overrun`.
+- **RAM / Discover** — do not pin full 5.7k-job snapshots in web WS. Streaming tag/prune/backfill uses `locked_job_for_write` (single-row). Full-store RMW clears jobs list + drops snapshot after commit. Prefer web recycle over full stop when shipping Python UI fixes.
+- **Built In fixed** — ATS apply resolve + search drip; live tick yielded listings. Circuit closed. Do not regress to HTTP-only.
+- **Recover** — `JobHunterNativeRecover` async-starts `start.bat` (90s health poll, PT3M ExecutionTimeLimit); health requires `/api/jobs` not just `/api/build`. Wedged `:8787` recycles via stop-then-start.
+- **OmniDex** — client loads `/api/jobs` before `/activity`; server activity response cached ~2.5s; Deleted list stamp path + `discovery_complete.is_silent_deleted_job` export (jobs-wedge NameError fix).
+- **PartyRock** — `ChromePartyRock` CDP `:18800` on AMD iGPU (`GpuPreference=1` / power saving; GPU-on preferred over `--disable-gpu`); **never wipe** profile.
+- **Reboot notes** — prior VIDEO_TDR / dirty reboot thrash tied to GPU + pinned jobs hydrates; after code ship, recycle **web only** (supervisor respawns) and keep poll sticky On.
 - **Do not dual-own `jobs.db`** — Windows owns prod SQLite; never `python -m jobhunter start` on Mac while Windows owns the DB; never native+WSL both on `:8787`.
 - **Do not start WSL** / `JobHunterWSLWatchdog`.
 
@@ -205,6 +209,7 @@ From CERTAINTY / SOAK — do **not**:
 | Mode gate | Dashboard **Test Mode ON** → Testing URL; **OFF** → Real v3 (not the same as fill `TEST_MODE` env alone — see TOOLS) |
 | Profile (never wipe) | `C:\Users\yoges\AppData\Local\JobHunter\ChromePartyRock` |
 | Chrome | `C:\Program Files\Google\Chrome\Application\chrome.exe` |
+| GPU | AMD Radeon 610M via `HKCU\...\UserGpuPreferences` `GpuPreference=1` on chrome.exe (per-exe: all Chrome using that path). Fallback: `--disable-gpu` in launch scripts comments. |
 | CDP | `:18800` — `scripts/open_partyrock_windows.ps1` / tailor attaches here |
 | Input widget | Single **“job description”** widget — structured paste from `build_partyrock_input()` |
 | Tabs | [`scripts/partyrock_tabs.py`](scripts/partyrock_tabs.py) — per-job CDP tab registry; sweep closes idle PartyRock app tabs; keep Chrome alive with **one** leftover app tab when cleaning extras |

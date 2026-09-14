@@ -12,6 +12,9 @@
 # URL:     https://partyrock.aws/  (or Testing/Real app via --test/--real)
 # CDP:     :18800 (shared with tailor_resume.py)
 #
+# GPU: HKCU GpuPreference=1 (power saving / AMD iGPU). Do not pass --disable-gpu when
+# routing to AMD — that was a software-GL stopgap during nvlddmkm TDR.
+#
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\open_partyrock_windows.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\open_partyrock_windows.ps1 -Real
@@ -138,6 +141,24 @@ if (-not (Test-Path -LiteralPath $UserData)) {
     Write-Error "PartyRock profile missing (do not recreate casually): $UserData"
 }
 
+# Prefer AMD iGPU (power saving) for chrome.exe - avoids NVIDIA RTX TDR path.
+# GpuPreference=1 is global per this chrome.exe path (all Chrome instances).
+function Ensure-ChromeIgpuPreference {
+    param([string]$ChromePath)
+    $regPath = "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences"
+    try {
+        if (-not (Test-Path -LiteralPath $regPath)) {
+            New-Item -Path $regPath -Force | Out-Null
+        }
+        New-ItemProperty -Path $regPath -Name $ChromePath -PropertyType String -Value "GpuPreference=1;" -Force | Out-Null
+        $got = (Get-Item -LiteralPath $regPath).GetValue($ChromePath)
+        Write-Host "GPU_PREF: $ChromePath => $got (1=power saving / AMD iGPU)"
+    } catch {
+        Write-Host "GPU_PREF_WARN: could not set UserGpuPreferences: $_"
+    }
+}
+Ensure-ChromeIgpuPreference -ChromePath $Chrome
+
 $sessions = @(Get-PartyRockChromeSessions)
 $cdpUp = Test-Cdp
 $session0Only = $false
@@ -231,14 +252,13 @@ call "$batEsc" "$urlEsc"
     }
     Write-Host "schtasks /Run ok: $($ran.Out.Trim())"
 } else {
+    # AMD iGPU via Ensure-ChromeIgpuPreference (GpuPreference=1). No --disable-gpu.
     $argsList = @(
         "--user-data-dir=$UserData",
         "--remote-debugging-port=$CdpPort",
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-sync",
-        "--disable-gpu",
-        "--disable-gpu-compositing",
         $Url
     )
     Start-Process -FilePath $Chrome -ArgumentList $argsList

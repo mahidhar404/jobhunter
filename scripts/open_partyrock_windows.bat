@@ -14,7 +14,9 @@ set "URL=https://partyrock.aws/"
 if not "%~1"=="" set "URL=%~1"
 if not exist "%USERDATA%" mkdir "%USERDATA%"
 REM start "" quotes chrome.exe so "Program Files" is not split (schtasks /TR of chrome.exe used to).
-REM --disable-gpu / --disable-gpu-compositing: mitigate GPU TDR crashes on spiderman (apply-all 2026-09-11).
-REM Keep software rasterizer so the UI still paints. Profile path unchanged — NEVER wipe ChromePartyRock.
-start "" "%CHROME%" --user-data-dir="%USERDATA%" --remote-debugging-port=%CDPPORT% --no-first-run --no-default-browser-check --disable-sync --disable-gpu --disable-gpu-compositing "%URL%"
+REM Route Chrome to AMD iGPU (GpuPreference=1 = power saving). Do NOT use --disable-gpu when
+REM AMD is available — software GL was a stopgap during nvlddmkm TDR; AMD hardware path is preferred.
+REM Profile path unchanged — NEVER wipe ChromePartyRock.
+reg add "HKCU\Software\Microsoft\DirectX\UserGpuPreferences" /v "C:\Program Files\Google\Chrome\Application\chrome.exe" /t REG_SZ /d "GpuPreference=1;" /f >nul 2>&1
+start "" "%CHROME%" --user-data-dir="%USERDATA%" --remote-debugging-port=%CDPPORT% --no-first-run --no-default-browser-check --disable-sync "%URL%"
 exit /b 0

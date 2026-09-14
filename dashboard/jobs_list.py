@@ -46,8 +46,8 @@ _MAX_LIST_ALT_URLS = 8
 DEFAULT_PAGE_SIZE = 400
 QUEUE_PAGE_SIZE = 80
 MAX_PAGE_SIZE = 2000
-MAX_CACHED_PAGES = 6
-MAX_CACHED_BODY_BYTES = 400_000
+MAX_CACHED_PAGES = 4
+MAX_CACHED_BODY_BYTES = 262_144
 VALID_QUEUES = frozenset(
     {"open", "applied", "ready", "stuck", "progress", "deleted", "all"}
 )

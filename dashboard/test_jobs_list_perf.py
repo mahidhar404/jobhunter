@@ -1103,6 +1103,35 @@ def test_jobs_list_prewarm_is_first_page_only():
     assert "DEFAULT_PAGE_SIZE" in src or "limit=" in fn
 
 
+def test_main_does_not_boot_jobs_list_prewarm():
+    src = (HERE / "server.py").read_text(encoding="utf-8")
+    main = src.split("def main(", 1)[1]
+    assert "target=_prewarm_jobs_list_cache" not in main
+    assert "jobs-list-prewarm" not in main
+
+
+def test_reconcile_and_notify_are_status_scoped():
+    src = (HERE / "server.py").read_text(encoding="utf-8")
+    recon = src.split("def reconcile_loop", 1)[1].split("\ndef ", 1)[0]
+    notify = src.split("def notify_stuck_jobs_loop", 1)[1].split("\ndef ", 1)[0]
+    assert "_jobs_for_statuses" in recon
+    assert "data = read_jobs()" not in recon
+    assert "_jobs_for_statuses" in notify
+    assert "data = read_jobs()" not in notify
+    store = (HERE / "jobs_store.py").read_text(encoding="utf-8")
+    helper = store.split("def _jobs_for_statuses", 1)[1].split("\ndef ", 1)[0]
+    assert "list_stamps" in helper
+    assert "load_all_as_dict" not in helper
+    assert "export_jobs" not in helper
+
+
+def test_jobs_export_is_lazy_on_server():
+    src = (HERE / "server.py").read_text(encoding="utf-8")
+    head = src.split("def filter_jobs_for_export", 1)[0]
+    assert "from jobs_export import" not in head
+    assert "from jobs_export import filter_jobs_for_export as _impl" in src
+
+
 def test_app_js_poll_consumes_paged_jobs_api():
     source = (Path(__file__).resolve().parent / "static" / "app.js").read_text(
         encoding="utf-8"
@@ -1227,6 +1256,34 @@ def test_jobs_list_miss_does_not_process_scan_or_whole_store_stamp():
             )
     payload = json.loads(body.decode())
     assert payload["jobs"][0]["id"] == "o1"
+
+
+def test_remember_snapshot_does_not_pin_large_stores():
+    """Prod-sized hydrates must not stick in _jobs_snapshot (Discover RMW residual)."""
+    srv = _load_server()
+    big = {"revision": 3, "jobs": [{"id": f"j{i}", "status": "discovered"} for i in range(300)]}
+    small = {"revision": 4, "jobs": [{"id": "a", "status": "discovered"}]}
+    with mock.patch.object(srv, "jobs_cache_stamp_path") as stamp:
+        stamp.return_value.stat.return_value.st_mtime_ns = 111
+        srv._remember_read_jobs_snapshot(big)
+        with srv._jobs_snapshot_lock:
+            assert srv._jobs_snapshot["data"] is None
+            assert srv._jobs_snapshot["revision"] == 3
+        srv._remember_read_jobs_snapshot(small)
+        with srv._jobs_snapshot_lock:
+            assert srv._jobs_snapshot["data"] is small
+            assert srv._jobs_snapshot["revision"] == 4
+        srv._drop_jobs_snapshot(collect=False)
+
+
+def test_discovery_streaming_uses_single_job_rmw():
+    src = (HERE / "discovery_streaming.py").read_text(encoding="utf-8")
+    assert "locked_job_for_write" in src
+    # Per-job tag/prune/backfill must not call full-store RMW.
+    for step in ("_step_backfill", "_step_tag", "_step_prune"):
+        body = src.split(f"def {step}", 1)[1].split("\n    def ", 1)[0]
+        assert "locked_jobs_for_write" not in body
+        assert "locked_job_for_write" in body
 
 
 if __name__ == "__main__":

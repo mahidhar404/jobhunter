@@ -862,6 +862,7 @@ JOBHUNTER_CONTINUOUS_POLL=1 .venv/bin/python3 scripts/continuous_poll.py --once
 | `JOBHUNTER_LISTING_CONDITIONAL` | `1` (supervised) | gzip + conditional GET on listings |
 | `JOBHUNTER_FINGERPRINT_GATE` | `0` | Record fingerprints; **gate stays OFF by default**. Enable `=1` only after 48h poll logs show safe FP deltas (false-negative audit). Code paths are tested; Discover still forces `=0`. |
 | `JOBHUNTER_CONTINUOUS_POLL_MERGE` | `1` | dedup → write_discovered_jobs |
+| `JOBHUNTER_NIGHT_QUIET` | `0` (unset) | Night quiet stretch; **default OFF** — daytime cadence overnight |
 
 **Network throttle:** `scripts/poll_adaptive.py` EWMA-learns per-unit
 `relevant_new` / `latency_ms` / `error_rate` / `empty_streak` and scales
@@ -869,18 +870,19 @@ JOBHUNTER_CONTINUOUS_POLL=1 .venv/bin/python3 scripts/continuous_poll.py --once
 tick interval. Recovers one step after 2 healthy ticks. Hot sources stay
 in a 15–30m SLA except severe 429 storms. Logs `type=network_throttle`.
 
-**ACTIVE floor retunes:** do **not** guess from one session — wait for ≥48h `poll_metrics.jsonl` + `poll_analyze/tier_floor_recommend.py`. Night quiet + prior four poll opts must stay green.
+**ACTIVE floor retunes:** do **not** guess from one session — wait for ≥48h `poll_metrics.jsonl` + `poll_analyze/tier_floor_recommend.py`. Prior poll opts must stay green.
 
 Yields while Discover checkpoint status is `running`, `completing`, or
 `incomplete`. ATS poll uses `--slug-file` batches (no `extract_slugs`).
 Built In continuous: K=6 terms, days=1, ≤2 pages, **45 min** start interval.
 Adzuna: 1 term/tick round-robin, K=10 set, ~45/day budget.
 
-**Night quiet hours (America/New_York):** 18:00–09:00 local — intervals ×3 and
-ATS units/tick ×0.25 at due-check time (stored day rates unchanged; restores at
-09:00). Override via `JOBHUNTER_POLL_TZ`, `JOBHUNTER_NIGHT_QUIET_START/END`,
-`JOBHUNTER_NIGHT_INTERVAL_MULT`, `JOBHUNTER_NIGHT_UNITS_FRACTION`. Plan:
-`skyvern_runtime/continuous_poll_opt_20260902/PLAN.md`.
+**Night quiet (default OFF):** `JOBHUNTER_NIGHT_QUIET` unset/`0` → daytime
+cadence overnight (policy 2026-09-14). Opt-in with `JOBHUNTER_NIGHT_QUIET=1`
+for 18:00–09:00 America/New_York ×3 intervals + ATS units/tick ×0.25 (stored
+day rates unchanged). Window/mult overrides: `JOBHUNTER_POLL_TZ`,
+`JOBHUNTER_NIGHT_QUIET_START/END`, `JOBHUNTER_NIGHT_INTERVAL_MULT`,
+`JOBHUNTER_NIGHT_UNITS_FRACTION`. Plan: `skyvern_runtime/continuous_poll_opt_20260902/PLAN.md`.
 
 **After 24h — optimize from logs:**
 

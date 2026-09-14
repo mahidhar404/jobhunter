@@ -11,8 +11,9 @@ Goals:
     run at the same time — Built In does not wait for an ATS batch
   * Each family adapts its own interval / batch / backoff from yield and errors
   * Workers enqueue listings; **one** merge writer owns ``jobs.db``
-  * VIP Greenhouse / Lever / Ashby + Built In stay 15–30m; night quiet does
-    not ×3 them. Other ATS / feeds stretch when empty. Scouts stay sparse.
+  * VIP Greenhouse / Lever / Ashby + Built In stay 15–30m. Night quiet is
+    OFF by default (``JOBHUNTER_NIGHT_QUIET=0``); when enabled, VIP/Built In
+    stay exempt from ×3. Other ATS / feeds stretch when empty. Scouts sparse.
   * Yield merge only while Discover is actually writing (not stranded incomplete)
 
 Does **not** submit applications, solve CAPTCHAs, or touch fastfill.
@@ -618,8 +619,9 @@ def heal_vip_304_parked_intervals(state: dict[str, Any]) -> int:
 
 def default_state() -> dict[str, Any]:
     try:
-        from poll_adaptive import empty_network_throttle
+        from poll_adaptive import empty_coverage_adaptation, empty_network_throttle
         throttle = empty_network_throttle()
+        coverage_adapt = empty_coverage_adaptation()
     except Exception:
         throttle = {
             "units_per_tick": 64,
@@ -630,6 +632,14 @@ def default_state() -> dict[str, Any]:
             "severe_429_storm": False,
             "latency_window": [],
         }
+        coverage_adapt = {
+            "level": 0,
+            "coverage_slots": 8,
+            "interval_scale": 1.0,
+            "reason": "ok",
+            "lag_streak": 0,
+            "healthy_streak": 0,
+        }
     return {
         "version": STATE_VERSION,
         "updated_at": None,
@@ -637,6 +647,7 @@ def default_state() -> dict[str, Any]:
         "sources": {},
         "units": {},
         "network_throttle": throttle,
+        "coverage_adaptation": coverage_adapt,
     }
 
 
@@ -682,6 +693,26 @@ def _migrate_state(raw: dict[str, Any]) -> dict[str, Any]:
                 merged.update(nt)
             else:
                 out["network_throttle"] = nt
+    ca = raw.get("coverage_adaptation")
+    try:
+        from poll_adaptive import normalize_coverage_adaptation
+
+        out["coverage_adaptation"] = normalize_coverage_adaptation(
+            ca if isinstance(ca, dict) else None
+        )
+    except Exception:
+        if isinstance(ca, dict):
+            merged = out.get("coverage_adaptation")
+            if isinstance(merged, dict):
+                merged.update(ca)
+            else:
+                out["coverage_adaptation"] = ca
+    try:
+        from poll_units import clear_stale_night_quiet_meta
+
+        clear_stale_night_quiet_meta(out)
+    except Exception:
+        pass
     return out
 
 
@@ -2286,23 +2317,37 @@ def _due_ats_units(
         should_skip_zero_yield_unit,
         is_http_404_demoted,
         clamp_interval_to_tmax,
+        clear_stale_night_quiet_meta,
         tier_sort_rank,
         unit_backoff_base_s,
         watchdog_force_due,
         which_floor_anchor,
         _active_set,
     )
+    try:
+        from poll_adaptive import (
+            coverage_adaptation_level,
+            coverage_slots_for,
+            scale_coverage_interval_s,
+        )
+    except Exception:
+        coverage_adaptation_level = lambda _s: 0  # noqa: E731
+        coverage_slots_for = lambda _s: 8  # noqa: E731
+        scale_coverage_interval_s = lambda iv, _s: iv  # noqa: E731
 
+    clear_stale_night_quiet_meta(state)
     enabled_set = set(enabled) if enabled is not None else None
     units = state.get("units") or {}
     active = _active_set()
     # VIP: prefer interval-due (20m ACTIVE lane) over watchdog-only recovery.
     vip_interval_due: list[tuple[int, datetime, str, str]] = []
     vip_watchdog_due: list[tuple[int, datetime, str, str]] = []
+    # (last_ok, cold_rank, age_desc_proxy via last_ok asc, plat, slug)
     coverage_due: list[tuple[datetime, int, str, str]] = []
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     meta: dict[str, dict[str, Any]] = {}
     night = in_night_quiet_hours(now)
+    adapt_level = int(coverage_adaptation_level(state) or 0)
 
     for plat, slug in load_hot_slugs():
         if enabled_set is not None and plat not in enabled_set:
@@ -2314,8 +2359,6 @@ def _due_ats_units(
         if is_http_404_demoted(rec):
             continue
         tier = compute_tier(plat, slug, active=active)
-        if should_skip_zero_yield_unit(plat, slug, tier):
-            continue
         mean = source_mean_s(plat)
         tmax = source_tmax_s(plat, tier=tier)
         base = unit_backoff_base_s(tier, plat)
@@ -2331,6 +2374,20 @@ def _due_ats_units(
             now,
             platform=plat,
         )
+        coverage = is_coverage_ats(plat, tier)
+        if coverage and adapt_level > 0:
+            interval = scale_coverage_interval_s(interval, state)
+            tmax = scale_coverage_interval_s(tmax, state)
+            mean = scale_coverage_interval_s(mean, state)
+        # Zero-yield skip defers quiet WARM/COLD — but never past t_max.
+        # Skipping before due/watchdog parked ~80% of coverage at multi-day
+        # ages and made oldest-first a no-op on the stale pool.
+        if should_skip_zero_yield_unit(plat, slug, tier):
+            last_probe = parse_iso(rec.get("last_checked_at")) or parse_iso(
+                rec.get("last_ok_at")
+            )
+            if last_probe is not None and (now - last_probe).total_seconds() < tmax:
+                continue
         last = parse_iso(rec.get("last_checked_at"))
         elapsed = None if last is None else (now - last).total_seconds()
         interval_due = last is None or (elapsed is not None and (elapsed >= interval or elapsed >= tmax))
@@ -2341,7 +2398,6 @@ def _due_ats_units(
             tmax_s=tmax,
             interval_s=interval,
         )
-        coverage = is_coverage_ats(plat, tier)
         anchor = None if (plat in ATS_VIP_PLATFORMS and not coverage) else which_floor_anchor(now, key)
         due = interval_due or watchdog
         if coverage and anchor and not due:
@@ -2376,13 +2432,14 @@ def _due_ats_units(
 
     vip_interval_due.sort(key=lambda t: (t[0], t[1]))
     vip_watchdog_due.sort(key=lambda t: (t[0], t[1]))
-    # Least-recent last_success first; COLD before other ATS.
+    # Least-recent last_success first; COLD before other ATS (oldest-not-probed).
     coverage_due.sort(key=lambda t: (t[0], t[1]))
     if vip_only:
         coverage_due = []
 
     cap = max(1, int(limit))
-    vip_slots, cov_slots = ats_slot_split(cap)
+    cov_target = int(coverage_slots_for(state) or 8)
+    vip_slots, cov_slots = ats_slot_split(cap, coverage_slots=cov_target)
     if night:
         cov_slots = min(cov_slots, 2)
     wd_cap = min(ATS_VIP_WATCHDOG_SLOTS, vip_slots)
@@ -2397,7 +2454,9 @@ def _due_ats_units(
     if remainder > 0 and not vip_only:
         taken = {(p, s) for _, _, p, s in cov_sel}
         pool = [row for row in coverage_due if (row[2], row[3]) not in taken]
-        if prefer_hot:
+        # When coverage lag adaptation is active, keep oldest/cold — do not
+        # drop COLD in favor of warm leftovers.
+        if prefer_hot and adapt_level <= 0:
             warmish = [row for row in pool if row[1] <= 1]
             if warmish:
                 pool = warmish
@@ -2425,7 +2484,7 @@ def _due_ats_units(
     print(
         f"continuous_poll: ats_batch vip={n_vip} coverage={n_cov} "
         f"watchdog_only={n_vip_wd} total={len(selected)} "
-        f"reserved={vip_slots}+{cov_slots}",
+        f"reserved={vip_slots}+{cov_slots} adapt_level={adapt_level}",
         flush=True,
     )
     deferred = max(
@@ -2433,6 +2492,26 @@ def _due_ats_units(
         len(vip_interval_due) + len(vip_watchdog_due) + len(coverage_due) - len(selected),
     )
     return selected, deferred
+
+
+def _rollup_platform_outcome(plat_outcomes: list[str]) -> str:
+    """Board-list rollup for ATS platform source rows.
+
+    All-304 / unchanged is OK (update last_ok, clear fail streak) — never mark
+    the platform failed for cheap If-None-Match hits.
+    """
+    if not plat_outcomes:
+        return "failed"
+    if any(o == "changed" for o in plat_outcomes):
+        return "changed"
+    okish = ("unchanged", "skipped_304", "hash_skip")
+    if any(o in okish for o in plat_outcomes):
+        if all(o == "skipped_304" for o in plat_outcomes):
+            return "skipped_304"
+        return "unchanged"
+    if any(o in ("http_404", "http_410") for o in plat_outcomes):
+        return "http_404"
+    return "failed"
 
 
 def _next_adzuna_term(state: dict[str, Any]) -> str:
@@ -2618,17 +2697,12 @@ def run_ats_batch(
             for p, s in tasks
             if p == plat
         ]
-        if any(o == "changed" for o in plat_outcomes):
-            plat_outcome = "changed"
-        elif any(o == "unchanged" for o in plat_outcomes):
-            plat_outcome = "unchanged"
-        else:
-            plat_outcome = "failed"
+        plat_outcome = _rollup_platform_outcome(plat_outcomes)
         mark_checked(
             state,
             plat,
-            ok=plat_outcome != "failed",
-            exit_code=0 if plat_outcome != "failed" else (proc.returncode if proc else 1),
+            ok=plat_outcome not in ("failed", "http_404", "http_410"),
+            exit_code=0 if plat_outcome not in ("failed", "http_404", "http_410") else (proc.returncode if proc else 1),
             listings_path=str(listing),
             outcome=plat_outcome,
             relevant_new=int(plat_relevant.get(plat) or 0),
@@ -3011,6 +3085,9 @@ def _apply_scratch_state(dst: dict[str, Any], scratch: dict[str, Any]) -> None:
     nt = scratch.get("network_throttle")
     if isinstance(nt, dict):
         dst["network_throttle"] = nt
+    ca = scratch.get("coverage_adaptation")
+    if isinstance(ca, dict):
+        dst["coverage_adaptation"] = ca
 
 
 def _scratch_from_state(state: dict[str, Any]) -> dict[str, Any]:
@@ -3022,6 +3099,7 @@ def _scratch_from_state(state: dict[str, Any]) -> dict[str, Any]:
         "builtin_term_idx": int(state.get("builtin_term_idx") or 0),
         "scout_term_idx": dict(state.get("scout_term_idx") or {}),
         "network_throttle": state.get("network_throttle"),
+        "coverage_adaptation": state.get("coverage_adaptation"),
         "started_at": state.get("started_at"),
         "vip_304_interval_healed": bool(state.get("vip_304_interval_healed")),
     }
@@ -3243,19 +3321,18 @@ def family_tick(
     capture_due_memory(scratch)
 
     # Parallel families skip poll_once — apply throttle here so UNITS_PER_TICK
-    # can step back up. Use scrape latencies (not family wall-clock) so a slow
-    # Built In scrape does not false-trigger tick_overrun forever.
+    # can step back up. ATS batch / Built In wall-clock must not count as
+    # tick_overrun (see poll_adaptive.family_throttle_inputs).
     if not dry_run and results:
         try:
-            from poll_adaptive import apply_network_throttle, summarize_tick_errors
+            from poll_adaptive import (
+                apply_network_throttle,
+                family_throttle_inputs,
+                summarize_tick_errors,
+            )
 
-            latencies = [
-                float(r["latency_ms"])
-                for r in results
-                if isinstance(r, dict) and r.get("latency_ms") is not None
-            ]
+            sample_ms, latencies = family_throttle_inputs(family, results)
             errs = summarize_tick_errors(results)
-            sample_ms = int(max(latencies)) if latencies else 0
             wake_s = float(FAMILY_WAKE_S.get(family, 30.0))
             apply_network_throttle(
                 scratch,
@@ -3266,6 +3343,15 @@ def family_tick(
                 http_503=errs["http_503"],
                 connect_errors=errs["connect"],
             )
+        except Exception:
+            pass
+    if not dry_run and family == "ats":
+        try:
+            from poll_adaptive import apply_coverage_adaptation
+            from poll_units import clear_stale_night_quiet_meta
+
+            clear_stale_night_quiet_meta(scratch)
+            apply_coverage_adaptation(scratch, now=now)
         except Exception:
             pass
 
@@ -3529,6 +3615,14 @@ def poll_once(
                 http_503=errs["http_503"],
                 connect_errors=errs["connect"],
             )
+            try:
+                from poll_adaptive import apply_coverage_adaptation
+                from poll_units import clear_stale_night_quiet_meta
+
+                clear_stale_night_quiet_meta(state)
+                apply_coverage_adaptation(state, now=now)
+            except Exception:
+                pass
 
     if not dry_run:
         consume_merge_queue(merge_q, block_on_discover=True, state_path=state_path)
@@ -3740,13 +3834,19 @@ def main(argv: list[str] | None = None) -> int:
                     night_interval_multiplier,
                     poll_tz,
                 )
+                from poll_units import night_quiet_enabled
+
                 quiet = in_night_quiet_hours()
+                nq_on = night_quiet_enabled()
                 print(
-                    f"night_quiet={int(quiet)} tz={poll_tz().key} "
+                    f"night_quiet={int(quiet)} enabled={int(nq_on)} "
+                    f"tz={poll_tz().key} "
                     f"window={NIGHT_QUIET_START_HOUR:02d}:00-{NIGHT_QUIET_END_HOUR:02d}:00 "
                     f"mult={night_interval_multiplier():.2f}"
                 )
-                if not quiet:
+                if not nq_on:
+                    print("  (JOBHUNTER_NIGHT_QUIET default OFF — daytime cadence overnight)")
+                elif not quiet:
                     print(f"  (day rates active; night mult={NIGHT_INTERVAL_MULTIPLIER})")
             except Exception as exc:
                 print(f"night_quiet=? ({exc})")
