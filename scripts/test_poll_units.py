@@ -24,6 +24,7 @@ class NightQuietHoursTests(unittest.TestCase):
     def tearDown(self) -> None:
         for key in (
             "JOBHUNTER_POLL_TZ",
+            "JOBHUNTER_NIGHT_QUIET",
             "JOBHUNTER_NIGHT_QUIET_START",
             "JOBHUNTER_NIGHT_QUIET_END",
             "JOBHUNTER_NIGHT_INTERVAL_MULT",
@@ -31,15 +32,34 @@ class NightQuietHoursTests(unittest.TestCase):
         ):
             os.environ.pop(key, None)
 
-    def test_quiet_evening_and_early_morning(self):
+    def test_default_off_even_overnight(self):
+        """Policy: night quiet is OFF unless JOBHUNTER_NIGHT_QUIET is set."""
         evening = datetime(2026, 9, 1, 22, 0, tzinfo=ET)
         morning = datetime(2026, 9, 2, 8, 30, tzinfo=ET)
         midday = datetime(2026, 9, 2, 10, 0, tzinfo=ET)
+        self.assertFalse(pu.night_quiet_enabled())
+        self.assertFalse(pu.in_night_quiet_hours(evening))
+        self.assertFalse(pu.in_night_quiet_hours(morning))
+        self.assertFalse(pu.in_night_quiet_hours(midday))
+        self.assertEqual(pu.effective_interval_s(1200, evening), 1200)
+        self.assertEqual(pu.night_units_limit(64, evening), 64)
+        self.assertEqual(pu.night_interval_multiplier(evening), 1.0)
+
+    def _enable_night_quiet(self) -> None:
+        os.environ["JOBHUNTER_NIGHT_QUIET"] = "1"
+
+    def test_quiet_evening_and_early_morning_when_enabled(self):
+        self._enable_night_quiet()
+        evening = datetime(2026, 9, 1, 22, 0, tzinfo=ET)
+        morning = datetime(2026, 9, 2, 8, 30, tzinfo=ET)
+        midday = datetime(2026, 9, 2, 10, 0, tzinfo=ET)
+        self.assertTrue(pu.night_quiet_enabled())
         self.assertTrue(pu.in_night_quiet_hours(evening))
         self.assertTrue(pu.in_night_quiet_hours(morning))
         self.assertFalse(pu.in_night_quiet_hours(midday))
 
-    def test_boundaries_6pm_inclusive_9am_exclusive(self):
+    def test_boundaries_6pm_inclusive_9am_exclusive_when_enabled(self):
+        self._enable_night_quiet()
         at_6pm = datetime(2026, 9, 1, 18, 0, tzinfo=ET)
         at_859 = datetime(2026, 9, 2, 8, 59, tzinfo=ET)
         at_9am = datetime(2026, 9, 2, 9, 0, tzinfo=ET)
@@ -47,13 +67,15 @@ class NightQuietHoursTests(unittest.TestCase):
         self.assertTrue(pu.in_night_quiet_hours(at_859))
         self.assertFalse(pu.in_night_quiet_hours(at_9am))
 
-    def test_effective_interval_triples_at_night(self):
+    def test_effective_interval_triples_at_night_when_enabled(self):
+        self._enable_night_quiet()
         night = datetime(2026, 9, 1, 20, 0, tzinfo=ET)
         day = datetime(2026, 9, 2, 12, 0, tzinfo=ET)
         self.assertEqual(pu.effective_interval_s(1200, night), 3600)
         self.assertEqual(pu.effective_interval_s(1200, day), 1200)
 
-    def test_night_units_limit_cuts_budget(self):
+    def test_night_units_limit_cuts_budget_when_enabled(self):
+        self._enable_night_quiet()
         night = datetime(2026, 9, 1, 23, 0, tzinfo=ET)
         day = datetime(2026, 9, 2, 11, 0, tzinfo=ET)
         self.assertEqual(pu.night_units_limit(64, night), 16)
@@ -65,14 +87,16 @@ class NightQuietHoursTests(unittest.TestCase):
         state = {"started_at": "2026-08-01T00:00:00+00:00"}
         self.assertEqual(pu.ramp_limit(state, night), 64)
 
-    def test_night_non_vip_cap_cuts_cold_not_vip(self):
+    def test_night_non_vip_cap_cuts_cold_not_vip_when_enabled(self):
+        self._enable_night_quiet()
         night = datetime(2026, 9, 1, 21, 0, tzinfo=ET)
         day = datetime(2026, 9, 2, 12, 0, tzinfo=ET)
         self.assertEqual(pu.night_non_vip_cap(64, 5, night), 16)
         self.assertEqual(pu.night_non_vip_cap(64, 50, night), 14)
         self.assertEqual(pu.night_non_vip_cap(64, 5, day), 59)
 
-    def test_vip_and_builtin_not_tripled_at_night(self):
+    def test_vip_and_builtin_not_tripled_at_night_when_enabled(self):
+        self._enable_night_quiet()
         night = datetime(2026, 9, 1, 20, 0, tzinfo=ET)
         self.assertEqual(
             pu.effective_interval_s(1200, night, platform="greenhouse"), 1200
@@ -97,10 +121,18 @@ class NightQuietHoursTests(unittest.TestCase):
             pu.effective_interval_s(4 * 3600, night, source_id="indeed"), 12 * 3600
         )
 
-    def test_env_multiplier_override(self):
+    def test_env_multiplier_override_when_enabled(self):
+        self._enable_night_quiet()
         os.environ["JOBHUNTER_NIGHT_INTERVAL_MULT"] = "2"
         night = datetime(2026, 9, 1, 19, 0, tzinfo=ET)
         self.assertEqual(pu.effective_interval_s(1800, night), 3600)
+
+    def test_kill_switch_zero_disables(self):
+        os.environ["JOBHUNTER_NIGHT_QUIET"] = "0"
+        night = datetime(2026, 9, 1, 20, 0, tzinfo=ET)
+        self.assertFalse(pu.night_quiet_enabled())
+        self.assertFalse(pu.in_night_quiet_hours(night))
+        self.assertEqual(pu.effective_interval_s(1200, night), 1200)
 
 
 class CeilingFloorConsistencyTests(unittest.TestCase):
@@ -609,9 +641,22 @@ class VipWatchdogBudgetTests(unittest.TestCase):
 
 
 class ScoutDelayVsPeakTests(unittest.TestCase):
+    def tearDown(self) -> None:
+        os.environ.pop("JOBHUNTER_NIGHT_QUIET", None)
+
     def test_overnight_due_is_delayed(self):
         state = cp.default_state()
-        # 02:00 ET Thursday
+        # 02:00 ET Thursday — scouts still wait for peak/anchor (not night quiet).
+        now = datetime(2026, 9, 3, 6, 0, tzinfo=ZoneInfo("UTC"))
+        last = datetime(2026, 9, 2, 20, 0, tzinfo=ZoneInfo("UTC"))
+        cp.mark_checked(state, "indeed", ok=True, now=last, base_interval_s=3 * 3600)
+        state["sources"]["indeed"]["interval_s"] = 3 * 3600
+        self.assertFalse(pu.in_night_quiet_hours(now))  # default OFF
+        self.assertFalse(cp.is_due("indeed", state, now=now, intervals={"indeed": 3 * 3600}))
+
+    def test_overnight_due_delayed_when_night_quiet_enabled(self):
+        os.environ["JOBHUNTER_NIGHT_QUIET"] = "1"
+        state = cp.default_state()
         now = datetime(2026, 9, 3, 6, 0, tzinfo=ZoneInfo("UTC"))
         last = datetime(2026, 9, 2, 20, 0, tzinfo=ZoneInfo("UTC"))
         cp.mark_checked(state, "indeed", ok=True, now=last, base_interval_s=3 * 3600)

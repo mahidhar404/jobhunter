@@ -14,7 +14,7 @@ Honest status after this session. **Do not commit secrets. Do not enable fingerp
 | Ops fragility | Prod is Windows `JobHunterNativeStart`. WSL systemd trio DISABLED — do not start; do not enable `JobHunterWSLWatchdog`. Default fill URL `http://100.88.62.64:8791`; optional `com.jobhunter.fill-worker.plist`. |
 | Mac fill-worker LaunchAgent | Installed & loaded: `~/Library/LaunchAgents/com.jobhunter.fill-worker.plist` → `:8791` (`launchctl` gui domain; survives reboot). |
 | Data dualism | Documented prod=SQLite / tests=JSON; `JOBS_JSON_EXPORT` warn + unset in WSL starters; no live DB migration. |
-| Poll fingerprint | Default remains `0`; code path tested; TOOLS note: enable only after 48h logs. ACTIVE floor retunes documented as remaining. Night quiet left intact. |
+| Poll fingerprint | Default remains `0`; code path tested; TOOLS note: enable only after 48h logs. ACTIVE floor retunes documented as remaining. Night quiet now default OFF (`JOBHUNTER_NIGHT_QUIET`). |
 | Experiment clutter | Aug–Sep `exp_*` + scrapling snapshots archived under `skyvern_runtime/archive/2026-09/`; `.gitignore` covers archive + `data/archive/`. |
 | Security | Owner `1718` untouched; `validate_new_password` ≥8 for **new** only; guest unchanged. |
 | Coverage scripts | Critical + thorough runners present; new packs added to critical. |
@@ -35,7 +35,7 @@ Honest status after this session. **Do not commit secrets. Do not enable fingerp
 ## Invariants to keep green
 
 - Discover↔continuous-poll mutex (`continuous_poll_discovery_pause` + tests in `test_continuous_poll_api.py`)
-- Night quiet 18:00–09:00 America/New_York (`poll_units.in_night_quiet_hours`)
+- Night quiet default OFF (`JOBHUNTER_NIGHT_QUIET` unset/0); opt-in path still tested
 - Never submit / never CAPTCHA / dummy fill only
 - PartyRock profile never wiped from WSL
 - Owner password file value unchanged

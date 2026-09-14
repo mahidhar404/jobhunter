@@ -24,10 +24,11 @@ Windows Remote-SSH Cursor is primary ops; **B1 = PartyRock / OmniDex product**. 
 
 - **Start here:** this file on Windows `C:\Users\yoges\job-hunter`. Lean arc: [`HANDOFF.md`](HANDOFF.md).
 - **Poll On** — NativeStart supervisor + continuous_poll; sticky `logs/continuous_poll_enabled.json` enabled=true. Trampoline `.venv-win` stub + Python311 child is **one** tree (not duplicate stacks).
+- **Night quiet OFF** — `JOBHUNTER_NIGHT_QUIET` default unset/0; daytime cadence overnight (no ×3 stretch). Opt-in only with `=1`.
 - **Built In fixed** — ATS apply resolve + search drip; live tick yielded listings (`relevant_new=5`, 10-row poll file). Circuit closed. Do not regress to HTTP-only.
 - **Recover** — `JobHunterNativeRecover` async-starts `start.bat` (90s health poll, PT3M ExecutionTimeLimit); no longer waits forever on long-lived `jobhunter start` (that blocked IgnoreNew 10-min ticks). Wedged `:8787` (port up, `/api/build` not ours) recycles via stop-then-start.
 - **OmniDex** — client loads `/api/jobs` before `/activity`; server activity response cached ~2.5s; Deleted list stamp path. Prefer web recycle over full stop when shipping Python UI fixes; keep poll sticky On.
-- **PartyRock** — `ChromePartyRock` CDP `:18800` with `--disable-gpu`; **never wipe** profile.
+- **PartyRock** — `ChromePartyRock` CDP `:18800` on AMD iGPU (`GpuPreference=1` / power saving; GPU-on preferred over `--disable-gpu`); **never wipe** profile.
 - **Do not dual-own `jobs.db`** — Windows owns prod SQLite; never `python -m jobhunter start` on Mac while Windows owns the DB; never native+WSL both on `:8787`.
 - **Do not start WSL** / `JobHunterWSLWatchdog`.
 
@@ -205,6 +206,7 @@ From CERTAINTY / SOAK — do **not**:
 | Mode gate | Dashboard **Test Mode ON** → Testing URL; **OFF** → Real v3 (not the same as fill `TEST_MODE` env alone — see TOOLS) |
 | Profile (never wipe) | `C:\Users\yoges\AppData\Local\JobHunter\ChromePartyRock` |
 | Chrome | `C:\Program Files\Google\Chrome\Application\chrome.exe` |
+| GPU | AMD Radeon 610M via `HKCU\...\UserGpuPreferences` `GpuPreference=1` on chrome.exe (per-exe: all Chrome using that path). Fallback: `--disable-gpu` in launch scripts comments. |
 | CDP | `:18800` — `scripts/open_partyrock_windows.ps1` / tailor attaches here |
 | Input widget | Single **“job description”** widget — structured paste from `build_partyrock_input()` |
 | Tabs | [`scripts/partyrock_tabs.py`](scripts/partyrock_tabs.py) — per-job CDP tab registry; sweep closes idle PartyRock app tabs; keep Chrome alive with **one** leftover app tab when cleaning extras |

@@ -53,13 +53,13 @@ HTTP_404_COOLDOWN_S = 24 * 3600
 # Skip scheduling boards with N+ consecutive zero-relevant fetches (never ACTIVE).
 ZERO_YIELD_SKIP_COLD = 5
 ZERO_YIELD_SKIP_WARM = 10
-# VIP ATS boards: daytime 15–30m (20m base). Night quiet does NOT ×3 these.
+# VIP ATS boards: daytime 15–30m (20m base). Night quiet (opt-in) does NOT ×3 these.
 ATS_VIP_PLATFORMS = frozenset({"greenhouse", "lever", "ashby"})
 VIP_UNIT_BASE_S = 20 * 60
 # Quiet VIP boards stretch, but stay inside a 2h SLA (not WARM/COLD 12–24h).
 VIP_BACKOFF_MAX_S = 2 * 3600
-# Cheap drips + Built In keep daytime cadence overnight so morning recency
-# is not a 6h hole. Scouts / fat HTML aggregators still take ×3.
+# Cheap drips + Built In keep daytime cadence when night quiet is enabled so
+# morning recency is not a 6h hole. Scouts / fat HTML aggregators still take ×3.
 NIGHT_EXEMPT_SOURCE_IDS = frozenset({"builtin", "rss_feeds", "himalayas"})
 # Cheap 20–30m drips (latest-only). Empty stretch caps at 2h.
 DRIP_SOURCE_IDS = frozenset({"himalayas"})
@@ -117,14 +117,25 @@ SCOUT_CHALLENGE_MARKERS = (
     "authwall",
 )
 
-# Night quiet hours (local wall clock). Stretch intervals + cut units/tick so
-# overnight polling is quieter without changing stored day-rate state.
-# Quiet while local_hour >= start OR local_hour < end (default 18:00–09:00).
+# Night quiet hours (local wall clock). Opt-in only — default OFF so overnight
+# uses the same daytime cadence (Yogesh policy 2026-09-14). When enabled via
+# JOBHUNTER_NIGHT_QUIET=1, stretch intervals + cut units/tick without mutating
+# stored day-rate state. Quiet while local_hour >= start OR local_hour < end
+# (default window 18:00–09:00 America/New_York).
 DEFAULT_POLL_TZ = "America/New_York"
 NIGHT_QUIET_START_HOUR = 18
 NIGHT_QUIET_END_HOUR = 9
 NIGHT_INTERVAL_MULTIPLIER = 3.0
 NIGHT_UNITS_FRACTION = 0.25
+
+
+def night_quiet_enabled() -> bool:
+    """Kill switch: night quiet is OFF unless JOBHUNTER_NIGHT_QUIET is truthy.
+
+    Accepts 1/true/yes/on (case-insensitive). Unset / 0 / false / empty → OFF.
+    """
+    raw = (os.environ.get("JOBHUNTER_NIGHT_QUIET") or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
 
 
 def _is_ats_platform(platform: str | None) -> bool:
@@ -173,7 +184,12 @@ def _env_float(name: str, default: float) -> float:
 
 
 def in_night_quiet_hours(now: datetime | None = None) -> bool:
-    """True during local quiet window [start, 24) ∪ [0, end)."""
+    """True during local quiet window [start, 24) ∪ [0, end).
+
+    Always False unless ``JOBHUNTER_NIGHT_QUIET`` is explicitly enabled.
+    """
+    if not night_quiet_enabled():
+        return False
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)

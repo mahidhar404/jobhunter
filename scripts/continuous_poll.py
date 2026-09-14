@@ -11,8 +11,9 @@ Goals:
     run at the same time — Built In does not wait for an ATS batch
   * Each family adapts its own interval / batch / backoff from yield and errors
   * Workers enqueue listings; **one** merge writer owns ``jobs.db``
-  * VIP Greenhouse / Lever / Ashby + Built In stay 15–30m; night quiet does
-    not ×3 them. Other ATS / feeds stretch when empty. Scouts stay sparse.
+  * VIP Greenhouse / Lever / Ashby + Built In stay 15–30m. Night quiet is
+    OFF by default (``JOBHUNTER_NIGHT_QUIET=0``); when enabled, VIP/Built In
+    stay exempt from ×3. Other ATS / feeds stretch when empty. Scouts sparse.
   * Yield merge only while Discover is actually writing (not stranded incomplete)
 
 Does **not** submit applications, solve CAPTCHAs, or touch fastfill.
@@ -3740,13 +3741,19 @@ def main(argv: list[str] | None = None) -> int:
                     night_interval_multiplier,
                     poll_tz,
                 )
+                from poll_units import night_quiet_enabled
+
                 quiet = in_night_quiet_hours()
+                nq_on = night_quiet_enabled()
                 print(
-                    f"night_quiet={int(quiet)} tz={poll_tz().key} "
+                    f"night_quiet={int(quiet)} enabled={int(nq_on)} "
+                    f"tz={poll_tz().key} "
                     f"window={NIGHT_QUIET_START_HOUR:02d}:00-{NIGHT_QUIET_END_HOUR:02d}:00 "
                     f"mult={night_interval_multiplier():.2f}"
                 )
-                if not quiet:
+                if not nq_on:
+                    print("  (JOBHUNTER_NIGHT_QUIET default OFF — daytime cadence overnight)")
+                elif not quiet:
                     print(f"  (day rates active; night mult={NIGHT_INTERVAL_MULTIPLIER})")
             except Exception as exc:
                 print(f"night_quiet=? ({exc})")
