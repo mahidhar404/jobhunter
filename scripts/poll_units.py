@@ -36,6 +36,8 @@ UNITS_PER_TICK = UNITS_PER_TICK_DEFAULT  # overridden by units_per_tick()
 # Reserved ATS mix: never "leftover after VIP fills 64".
 ATS_VIP_SLOTS = 56
 ATS_COVERAGE_SLOTS = 8
+# Adaptive max when coverage lag is severe (poll_adaptive COVERAGE_SLOTS_LEVELS).
+ATS_COVERAGE_SLOTS_MAX = 16
 # Watchdog-only VIP probes (silence recovery) may use at most this many of the
 # VIP slots per tick. Interval-due ACTIVE/20m boards fill the rest first so a
 # flood of backed-off boards cannot push median cadence from 20m → 2h.
@@ -44,6 +46,10 @@ RAMP_FRACTION = 0.10
 RAMP_DURATION_S = 3600
 CIRCUIT_FAILURES = 5
 CIRCUIT_OPEN_S = 3600
+# Pinpoint / Teamtailor: demote true failures faster — don't infinite-fail spam.
+FLAKY_ATS_PLATFORMS = frozenset({"pinpoint", "teamtailor"})
+FLAKY_CIRCUIT_FAILURES = 3
+FLAKY_CIRCUIT_OPEN_S = 12 * 3600
 # Built In empty-search circuit: after N consecutive failed/empty ticks,
 # skip the source for 2–4h (HTTP-only; never re-enable Scrapling/Playwright).
 BUILTIN_CIRCUIT_FAILURES = 3
@@ -673,9 +679,10 @@ def next_interval(
 def ramp_limit(state: dict[str, Any], now: datetime) -> int:
     budget = units_per_tick()
     try:
-        from poll_adaptive import throttle_units_cap
+        from poll_adaptive import coverage_tick_bonus, throttle_units_cap
 
         budget = min(budget, throttle_units_cap(state))
+        budget += int(coverage_tick_bonus(state) or 0)
     except Exception:
         pass
     started = state.get("started_at")
@@ -701,6 +708,25 @@ def night_non_vip_cap(total_limit: int, vip_taken: int, now: datetime | None = N
     if not in_night_quiet_hours(now):
         return remaining
     return min(remaining, night_units_limit(total_limit, now))
+
+
+def clear_stale_night_quiet_meta(state: dict[str, Any] | None) -> int:
+    """When night quiet is OFF, scrub stale night_quiet flags from poll state."""
+    if not isinstance(state, dict):
+        return 0
+    if night_quiet_enabled():
+        return 0
+    n = 0
+    if state.get("night_quiet"):
+        state["night_quiet"] = False
+        n += 1
+    meta = state.get("_ats_probe_meta")
+    if isinstance(meta, dict):
+        for flags in meta.values():
+            if isinstance(flags, dict) and flags.get("night_quiet"):
+                flags["night_quiet"] = False
+                n += 1
+    return n
 
 
 def _local_et(now: datetime | None = None) -> datetime:
@@ -768,22 +794,40 @@ def auto_catchup_allowed(now: datetime | None = None) -> tuple[bool, str]:
     return False, "outside_catchup_window"
 
 
-def ats_slot_split(limit: int) -> tuple[int, int]:
-    """Return (vip_slots, coverage_slots). Coverage is reserved, not leftover."""
+def ats_slot_split(
+    limit: int,
+    coverage_slots: int | None = None,
+) -> tuple[int, int]:
+    """Return (vip_slots, coverage_slots). Coverage is reserved, not leftover.
+
+    ``coverage_slots`` overrides the default 8 when coverage-lag adaptation
+    raises capacity (up to ATS_COVERAGE_SLOTS_MAX). Under a throttled limit,
+    adapted targets take a larger share of the tick instead of inventing a
+    fake 20m VIP SLA for thousands of boards.
+    """
     limit = max(1, int(limit))
-    if limit >= UNITS_PER_TICK_DEFAULT:
-        cov = min(ATS_COVERAGE_SLOTS, limit)
-        return limit - cov, cov
+    target = (
+        ATS_COVERAGE_SLOTS
+        if coverage_slots is None
+        else max(0, int(coverage_slots))
+    )
+    target = min(target, ATS_COVERAGE_SLOTS_MAX)
     if limit < 8:
         return limit, 0
-    cov = max(
+    if limit >= UNITS_PER_TICK_DEFAULT:
+        cov = min(target, limit - 1)
+        return limit - cov, cov
+    scaled = max(
         1,
         min(
-            ATS_COVERAGE_SLOTS,
-            round(ATS_COVERAGE_SLOTS * limit / UNITS_PER_TICK_DEFAULT),
+            target,
+            round(target * limit / UNITS_PER_TICK_DEFAULT),
         ),
     )
-    cov = min(cov, limit - 1)
+    # When adapting above default, prefer reallocating share toward coverage.
+    if target > ATS_COVERAGE_SLOTS:
+        scaled = max(scaled, min(target, limit // 2))
+    cov = min(scaled, limit - 1)
     return limit - cov, cov
 
 
@@ -1234,10 +1278,30 @@ def update_unit_after_check(
                 tier=tier,
                 outcome=outcome,
             )
-        if rec["consecutive_failed"] >= CIRCUIT_FAILURES:
+        fail_need = (
+            FLAKY_CIRCUIT_FAILURES
+            if plat in FLAKY_ATS_PLATFORMS
+            else CIRCUIT_FAILURES
+        )
+        open_s = (
+            FLAKY_CIRCUIT_OPEN_S
+            if plat in FLAKY_ATS_PLATFORMS
+            else CIRCUIT_OPEN_S
+        )
+        if rec["consecutive_failed"] >= fail_need:
             rec["circuit_open_until"] = (
-                now + timedelta(seconds=CIRCUIT_OPEN_S)
+                now + timedelta(seconds=open_s)
             ).replace(tzinfo=timezone.utc).isoformat()
+            if plat in FLAKY_ATS_PLATFORMS:
+                rec["circuit_reason"] = "flaky_ats_failures"
+                log_backoff_event(
+                    kind="unit_flaky_circuit",
+                    unit_key=rec.get("unit_key") or f"{plat}",
+                    failures=streak,
+                    interval_s=int(open_s),
+                    tier=tier,
+                    outcome=outcome,
+                )
     hit = relevant_new > 0 or outcome == "changed"
     try:
         from poll_adaptive import apply_learned_interval, observe_ewma

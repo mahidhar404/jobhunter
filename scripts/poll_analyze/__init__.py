@@ -57,6 +57,9 @@ REQUIRED_BY_TYPE: dict[str, frozenset[str]] = {
     "network_throttle": frozenset({
         "units_per_tick", "reason", "stressed",
     }),
+    "coverage_adaptation": frozenset({
+        "coverage_slots", "level", "reason",
+    }),
 }
 
 

@@ -1330,5 +1330,65 @@ class AtsProbeMetaTests(unittest.TestCase):
         self.assertEqual(probes[0]["source_id"], "workable")
 
 
+class Breezy304AndRollupTests(unittest.TestCase):
+    def test_rollup_all_304_is_ok_not_failed(self):
+        self.assertEqual(
+            cp._rollup_platform_outcome(["skipped_304", "skipped_304"]),
+            "skipped_304",
+        )
+        self.assertEqual(
+            cp._rollup_platform_outcome(["skipped_304", "unchanged"]),
+            "unchanged",
+        )
+        self.assertEqual(
+            cp._rollup_platform_outcome(["failed", "failed"]),
+            "failed",
+        )
+
+    def test_run_ats_batch_breezy_all_304_marks_source_ok(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            state = cp.default_state()
+            now = datetime(2026, 9, 14, 16, 0, tzinfo=timezone.utc)
+            state["sources"]["breezy"] = {
+                "consecutive_failed": 4,
+                "interval_s": 4 * 3600,
+                "last_ok_at": None,
+                "outcome": "failed",
+            }
+            fake_proc = mock.Mock(returncode=0, stdout="", stderr="")
+            from datetime import date as date_cls
+            day = date_cls(2026, 9, 14)
+            target = td_path / f"{day.isoformat()}-ats-batch-poll.json"
+            target.write_text("[]\n", encoding="utf-8")
+            outcomes = {
+                "breezy:alpha": "skipped_304",
+                "breezy:beta": "skipped_304",
+            }
+            target.with_name(target.stem + ".board_outcomes.json").write_text(
+                json.dumps(outcomes), encoding="utf-8",
+            )
+            with mock.patch.object(cp, "build_scrape_cmd", return_value=["true"]), \
+                 mock.patch.object(cp.subprocess, "run", return_value=fake_proc), \
+                 mock.patch.object(cp, "LISTINGS_POLL", td_path), \
+                 mock.patch.object(cp, "SLUG_BATCH_FILE", td_path / "slugs.json"), \
+                 mock.patch.object(cp, "date") as date_mod, \
+                 mock.patch("http_cache.promote_fingerprint", return_value=None):
+                date_mod.today.return_value = day
+                cp.run_ats_batch(
+                    state,
+                    [("breezy", "alpha"), ("breezy", "beta")],
+                    dry_run=False,
+                    now=now,
+                    merge=False,
+                )
+            rec = state["sources"]["breezy"]
+            self.assertEqual(rec["outcome"], "skipped_304")
+            self.assertEqual(rec["consecutive_failed"], 0)
+            self.assertIsNotNone(rec.get("last_ok_at"))
+            self.assertEqual(state["units"]["breezy:alpha"]["outcome"], "skipped_304")
+            self.assertEqual(state["units"]["breezy:alpha"]["consecutive_failed"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

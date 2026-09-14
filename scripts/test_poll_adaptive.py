@@ -296,6 +296,126 @@ class NetworkThrottleTests(unittest.TestCase):
         self.assertEqual(state["network_throttle"]["healthy_streak"], 0)
 
 
+class CoverageAdaptationTests(unittest.TestCase):
+    def _lagging_units(self, *, age_h: float, n: int = 40, plat: str = "workable") -> dict:
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime(2026, 9, 14, 12, 0, tzinfo=timezone.utc)
+        stamp = (now - timedelta(hours=age_h)).isoformat()
+        units = {}
+        for i in range(n):
+            units[f"{plat}:board{i}"] = {
+                "tier": "COLD",
+                "last_ok_at": stamp,
+                "last_checked_at": stamp,
+                "interval_s": 4 * 3600,
+            }
+        return units
+
+    def test_measure_lag_p50_and_pct(self):
+        from datetime import datetime, timezone
+
+        now = datetime(2026, 9, 14, 12, 0, tzinfo=timezone.utc)
+        units = self._lagging_units(age_h=60, n=20)
+        # Fresh VIP must not pollute coverage lag.
+        units["greenhouse:hot"] = {
+            "tier": "ACTIVE",
+            "last_ok_at": now.isoformat(),
+            "last_checked_at": now.isoformat(),
+        }
+        lag = pa.measure_coverage_lag(units, now=now)
+        self.assertEqual(lag["units_sampled"], 20)
+        self.assertGreaterEqual(lag["p50_age_h"], 59.0)
+        self.assertGreaterEqual(lag["pct_over_48h"], 0.99)
+
+    def test_desired_level_severe_and_clear(self):
+        self.assertEqual(
+            pa.desired_coverage_level({
+                "units_sampled": 100,
+                "p50_age_h": 10.0,
+                "pct_over_24h": 0.1,
+                "pct_over_48h": 0.05,
+            }),
+            0,
+        )
+        self.assertEqual(
+            pa.desired_coverage_level({
+                "units_sampled": 100,
+                "p50_age_h": 30.0,
+                "pct_over_24h": 0.5,
+                "pct_over_48h": 0.25,
+            }),
+            1,
+        )
+        self.assertEqual(
+            pa.desired_coverage_level({
+                "units_sampled": 100,
+                "p50_age_h": 80.0,
+                "pct_over_24h": 0.9,
+                "pct_over_48h": 0.8,
+            }),
+            2,
+        )
+
+    def test_adapt_steps_up_then_down(self):
+        from datetime import datetime, timezone
+
+        now = datetime(2026, 9, 14, 12, 0, tzinfo=timezone.utc)
+        state = {
+            "units": self._lagging_units(age_h=80, n=50),
+            "coverage_adaptation": pa.empty_coverage_adaptation(),
+            "network_throttle": pa.empty_network_throttle(),
+        }
+        pa.apply_coverage_adaptation(state, now=now, emit=False)
+        self.assertEqual(state["coverage_adaptation"]["level"], 1)
+        self.assertEqual(pa.coverage_slots_for(state), 12)
+        self.assertLess(pa.coverage_interval_scale(state), 1.0)
+
+        pa.apply_coverage_adaptation(state, now=now, emit=False)
+        self.assertEqual(state["coverage_adaptation"]["level"], 2)
+        self.assertEqual(pa.coverage_slots_for(state), 16)
+        self.assertAlmostEqual(pa.coverage_interval_scale(state), 0.5)
+
+        # Lag clears — need healthy_streak ticks to step down.
+        fresh = datetime(2026, 9, 14, 11, 30, tzinfo=timezone.utc).isoformat()
+        for rec in state["units"].values():
+            rec["last_ok_at"] = fresh
+            rec["last_checked_at"] = fresh
+        for _ in range(pa.COVERAGE_HEALTHY_RECOVER_TICKS):
+            pa.apply_coverage_adaptation(state, now=now, emit=False)
+        self.assertEqual(state["coverage_adaptation"]["level"], 1)
+        for _ in range(pa.COVERAGE_HEALTHY_RECOVER_TICKS):
+            pa.apply_coverage_adaptation(state, now=now, emit=False)
+        self.assertEqual(state["coverage_adaptation"]["level"], 0)
+        self.assertEqual(pa.coverage_slots_for(state), 8)
+        self.assertEqual(pa.coverage_interval_scale(state), 1.0)
+
+    def test_scale_coverage_interval_240m_to_120m(self):
+        state = {
+            "coverage_adaptation": {
+                "level": 2,
+                "coverage_slots": 16,
+                "interval_scale": 0.5,
+            }
+        }
+        self.assertEqual(pa.scale_coverage_interval_s(240 * 60, state), 120 * 60)
+
+    def test_tick_bonus_only_when_throttle_calm(self):
+        state = {
+            "coverage_adaptation": {"level": 2, "coverage_slots": 16, "interval_scale": 0.5},
+            "network_throttle": {"units_per_tick": 32},
+        }
+        self.assertEqual(pa.coverage_tick_bonus(state), 0)
+        state["network_throttle"]["units_per_tick"] = 64
+        self.assertEqual(pa.coverage_tick_bonus(state), 8)
+
+    def test_ats_slot_split_respects_adapted_slots(self):
+        self.assertEqual(pu.ats_slot_split(64, coverage_slots=16), (48, 16))
+        vip, cov = pu.ats_slot_split(32, coverage_slots=16)
+        self.assertEqual(vip + cov, 32)
+        self.assertGreaterEqual(cov, 8)
+
+
 class SchemaTests(unittest.TestCase):
     def test_network_throttle_schema(self):
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -308,6 +428,20 @@ class SchemaTests(unittest.TestCase):
             "units_per_tick": 48,
             "reason": "tick_overrun",
             "stressed": True,
+        }
+        self.assertEqual(validate_record(row, 1), [])
+
+    def test_coverage_adaptation_schema(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from poll_analyze import SCHEMA_VERSION, validate_record
+
+        row = {
+            "schema_version": SCHEMA_VERSION,
+            "ts": "2026-09-14T12:00:00+00:00",
+            "type": "coverage_adaptation",
+            "coverage_slots": 16,
+            "level": 2,
+            "reason": "lag_severe,step_up",
         }
         self.assertEqual(validate_record(row, 1), [])
 

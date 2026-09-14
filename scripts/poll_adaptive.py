@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""EWMA learning + global network throttle for continuous poll.
+"""EWMA learning + global network throttle + coverage-lag adaptation.
 
 Extends ``poll_backoff`` (does not replace it). Per-unit EWMA drives interval
 stretch/pull-in; a process-wide throttle scales UNITS_PER_TICK 64→48→32 and
-recovers one step at a time. Never disables sources.
+recovers one step at a time. Coverage lag adapts reserved coverage slots and
+interval scale when Workable / coverage ATS ages drift past thresholds, then
+steps back down when lag clears. Never disables sources; never invents VIP
+20m SLA theater for thousands of boards.
 """
 from __future__ import annotations
 
@@ -29,6 +32,23 @@ TIER0_BACKOFF_MAX_S = 2 * 3600
 DRIP_SOURCE_IDS = frozenset({"rss_feeds", "himalayas"})
 DRIP_CEILING_S = 2 * 3600
 SEVERE_429_THRESHOLD = 3
+
+# Coverage lag adaptation (persisted like network_throttle).
+# Default 8 slots; adaptive max 16 when lag is bad (not a product default).
+COVERAGE_SLOTS_DEFAULT = 8
+COVERAGE_SLOTS_LEVELS = (8, 12, 16)
+# Interval scale on coverage boards: 1.0 → 0.75 → 0.5 (240m tmax → 120m).
+COVERAGE_INTERVAL_SCALE_LEVELS = (1.0, 0.75, 0.5)
+COVERAGE_INTERVAL_FLOOR_S = 60 * 60  # never pull coverage under 1h
+LAG_P50_MILD_H = 24.0
+LAG_P50_SEVERE_H = 48.0
+LAG_PCT_48H_MILD = 0.20
+LAG_PCT_48H_SEVERE = 0.35
+LAG_PCT_24H_MILD = 0.40
+LAG_CONFIRM_TICKS = 1
+COVERAGE_HEALTHY_RECOVER_TICKS = 3
+# Expand total tick budget by extra coverage slots only when throttle is calm.
+COVERAGE_BONUS_MIN_THROTTLE = 48
 
 _TRANSIENT_MARKERS = ("429", "503", "too many requests", "service unavailable")
 _CONNECT_MARKERS = (
@@ -73,6 +93,22 @@ def empty_network_throttle() -> dict[str, Any]:
         "reason": "ok",
         "prefer_hot": False,
         "severe_429_storm": False,
+        "updated_at": None,
+    }
+
+
+def empty_coverage_adaptation() -> dict[str, Any]:
+    return {
+        "level": 0,
+        "coverage_slots": COVERAGE_SLOTS_DEFAULT,
+        "interval_scale": 1.0,
+        "p50_age_h": None,
+        "pct_over_24h": None,
+        "pct_over_48h": None,
+        "units_sampled": 0,
+        "lag_streak": 0,
+        "healthy_streak": 0,
+        "reason": "ok",
         "updated_at": None,
     }
 
@@ -436,3 +472,286 @@ def apply_network_throttle(
                 },
             )
     return nt
+
+
+def _parse_unit_stamp(value: Any) -> datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _is_coverage_unit_key(key: str, rec: dict[str, Any] | None = None) -> bool:
+    """Workable + non-VIP ATS (+ VIP COLD) — the coverage freshness pool."""
+    plat = str(key).split(":", 1)[0].strip().lower()
+    if not plat:
+        return False
+    try:
+        from poll_units import ATS_VIP_PLATFORMS, _is_ats_platform
+
+        if plat not in ATS_VIP_PLATFORMS:
+            return bool(_is_ats_platform(plat))
+        tier = str((rec or {}).get("tier") or "").upper()
+        return tier == "COLD"
+    except Exception:
+        # Fallback without poll_units: treat known VIP as non-coverage.
+        if plat in ("greenhouse", "lever", "ashby"):
+            tier = str((rec or {}).get("tier") or "").upper()
+            return tier == "COLD"
+        return plat not in {
+            "linkedin", "indeed", "builtin", "adzuna", "adzuna_us",
+            "rss_feeds", "himalayas", "jobicy", "remotive", "remoteok",
+            "expresskaam", "internshala",
+        }
+
+
+def measure_coverage_lag(
+    units: dict[str, Any] | None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """p50 age + % stale among coverage ATS units (Workable + long-tail)."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    ages_h: list[float] = []
+    for key, rec in (units or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        if not _is_coverage_unit_key(str(key), rec):
+            continue
+        stamp = _parse_unit_stamp(rec.get("last_ok_at")) or _parse_unit_stamp(
+            rec.get("last_checked_at")
+        )
+        if stamp is None:
+            ages_h.append(999.0)
+            continue
+        ages_h.append(max(0.0, (now - stamp).total_seconds() / 3600.0))
+    n = len(ages_h)
+    if n == 0:
+        return {
+            "units_sampled": 0,
+            "p50_age_h": None,
+            "pct_over_24h": 0.0,
+            "pct_over_48h": 0.0,
+        }
+    ages_h.sort()
+    p50 = ages_h[n // 2]
+    over_24 = sum(1 for a in ages_h if a > 24.0) / n
+    over_48 = sum(1 for a in ages_h if a > 48.0) / n
+    return {
+        "units_sampled": n,
+        "p50_age_h": float(p50),
+        "pct_over_24h": float(over_24),
+        "pct_over_48h": float(over_48),
+    }
+
+
+def desired_coverage_level(lag: dict[str, Any] | None) -> int:
+    """0=default, 1=mild, 2=severe. Based on p50 and % units past 24h/48h."""
+    stats = lag if isinstance(lag, dict) else {}
+    if int(stats.get("units_sampled") or 0) <= 0:
+        return 0
+    p50 = stats.get("p50_age_h")
+    pct48 = float(stats.get("pct_over_48h") or 0.0)
+    pct24 = float(stats.get("pct_over_24h") or 0.0)
+    severe = False
+    mild = False
+    if p50 is not None and float(p50) >= LAG_P50_SEVERE_H:
+        severe = True
+    if pct48 >= LAG_PCT_48H_SEVERE:
+        severe = True
+    if p50 is not None and float(p50) >= LAG_P50_MILD_H:
+        mild = True
+    if pct48 >= LAG_PCT_48H_MILD or pct24 >= LAG_PCT_24H_MILD:
+        mild = True
+    if severe:
+        return 2
+    if mild:
+        return 1
+    return 0
+
+
+def normalize_coverage_adaptation(raw: dict[str, Any] | None) -> dict[str, Any]:
+    ca = empty_coverage_adaptation()
+    if isinstance(raw, dict):
+        ca.update(raw)
+    try:
+        level = int(ca.get("level") or 0)
+    except (TypeError, ValueError):
+        level = 0
+    level = max(0, min(len(COVERAGE_SLOTS_LEVELS) - 1, level))
+    ca["level"] = level
+    ca["coverage_slots"] = int(COVERAGE_SLOTS_LEVELS[level])
+    ca["interval_scale"] = float(COVERAGE_INTERVAL_SCALE_LEVELS[level])
+    for key in ("lag_streak", "healthy_streak", "units_sampled"):
+        try:
+            ca[key] = max(0, int(ca.get(key) or 0))
+        except (TypeError, ValueError):
+            ca[key] = 0
+    return ca
+
+
+def coverage_adaptation_level(state: dict[str, Any] | None) -> int:
+    ca = (state or {}).get("coverage_adaptation") if isinstance(state, dict) else None
+    if not isinstance(ca, dict):
+        return 0
+    try:
+        return max(0, min(len(COVERAGE_SLOTS_LEVELS) - 1, int(ca.get("level") or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def coverage_slots_for(state: dict[str, Any] | None) -> int:
+    ca = (state or {}).get("coverage_adaptation") if isinstance(state, dict) else None
+    if isinstance(ca, dict):
+        try:
+            slots = int(ca.get("coverage_slots") or COVERAGE_SLOTS_DEFAULT)
+            return max(COVERAGE_SLOTS_DEFAULT, min(COVERAGE_SLOTS_LEVELS[-1], slots))
+        except (TypeError, ValueError):
+            pass
+    return COVERAGE_SLOTS_DEFAULT
+
+
+def coverage_interval_scale(state: dict[str, Any] | None) -> float:
+    ca = (state or {}).get("coverage_adaptation") if isinstance(state, dict) else None
+    if isinstance(ca, dict):
+        try:
+            scale = float(ca.get("interval_scale") or 1.0)
+            return max(COVERAGE_INTERVAL_SCALE_LEVELS[-1], min(1.0, scale))
+        except (TypeError, ValueError):
+            pass
+    return 1.0
+
+
+def scale_coverage_interval_s(interval_s: int, state: dict[str, Any] | None) -> int:
+    """Shorten coverage wait when lagging; floor at 1h."""
+    scale = coverage_interval_scale(state)
+    base = max(1, int(interval_s))
+    if scale >= 0.999:
+        return base
+    return max(COVERAGE_INTERVAL_FLOOR_S, int(base * scale))
+
+
+def coverage_tick_bonus(state: dict[str, Any] | None) -> int:
+    """Extra units/tick so VIP is not starved when coverage slots rise.
+
+    Only expands total budget when network throttle is calm (≥48). Under a
+    32-unit stress cap we reallocate share instead of melting the box.
+    """
+    extra = max(0, coverage_slots_for(state) - COVERAGE_SLOTS_DEFAULT)
+    if extra <= 0:
+        return 0
+    if throttle_units_cap(state) < COVERAGE_BONUS_MIN_THROTTLE:
+        return 0
+    return extra
+
+
+def apply_coverage_adaptation(
+    state: dict[str, Any],
+    *,
+    now: datetime | None = None,
+    emit: bool = True,
+) -> dict[str, Any]:
+    """Raise/lower coverage slots + interval scale from lag sensor; persist."""
+    now = now or datetime.now(timezone.utc)
+    ca = normalize_coverage_adaptation(
+        state.get("coverage_adaptation")
+        if isinstance(state.get("coverage_adaptation"), dict)
+        else None
+    )
+    state["coverage_adaptation"] = ca
+    lag = measure_coverage_lag(state.get("units"), now=now)
+    desired = desired_coverage_level(lag)
+    prev_level = int(ca.get("level") or 0)
+
+    ca["p50_age_h"] = lag.get("p50_age_h")
+    ca["pct_over_24h"] = lag.get("pct_over_24h")
+    ca["pct_over_48h"] = lag.get("pct_over_48h")
+    ca["units_sampled"] = int(lag.get("units_sampled") or 0)
+
+    if desired > prev_level:
+        ca["lag_streak"] = int(ca.get("lag_streak") or 0) + 1
+        ca["healthy_streak"] = 0
+        if int(ca["lag_streak"]) >= LAG_CONFIRM_TICKS:
+            ca["level"] = min(len(COVERAGE_SLOTS_LEVELS) - 1, prev_level + 1)
+            ca["lag_streak"] = 0
+    elif desired < prev_level:
+        ca["healthy_streak"] = int(ca.get("healthy_streak") or 0) + 1
+        ca["lag_streak"] = 0
+        if int(ca["healthy_streak"]) >= COVERAGE_HEALTHY_RECOVER_TICKS:
+            ca["level"] = max(0, prev_level - 1)
+            ca["healthy_streak"] = 0
+    else:
+        if desired == 0:
+            ca["healthy_streak"] = int(ca.get("healthy_streak") or 0) + 1
+            ca["lag_streak"] = 0
+            if (
+                prev_level > 0
+                and int(ca["healthy_streak"]) >= COVERAGE_HEALTHY_RECOVER_TICKS
+            ):
+                ca["level"] = max(0, prev_level - 1)
+                ca["healthy_streak"] = 0
+        else:
+            # Lag still warrants current level — hold, reset opposing streak.
+            ca["lag_streak"] = 0
+            ca["healthy_streak"] = 0
+
+    level = int(ca["level"])
+    ca["coverage_slots"] = int(COVERAGE_SLOTS_LEVELS[level])
+    ca["interval_scale"] = float(COVERAGE_INTERVAL_SCALE_LEVELS[level])
+    reasons: list[str] = []
+    if desired >= 2 or level >= 2:
+        reasons.append("lag_severe")
+    elif desired >= 1 or level >= 1:
+        reasons.append("lag_mild")
+    if level > prev_level:
+        reasons.append("step_up")
+    elif level < prev_level:
+        reasons.append("step_down")
+    ca["reason"] = ",".join(reasons) if reasons else "ok"
+    ca["updated_at"] = now.astimezone(timezone.utc).isoformat()
+
+    if emit:
+        try:
+            from poll_log import emit_metrics
+
+            emit_metrics({
+                "type": "coverage_adaptation",
+                "coverage_slots": int(ca["coverage_slots"]),
+                "level": int(ca["level"]),
+                "prev_level": prev_level,
+                "interval_scale": float(ca["interval_scale"]),
+                "reason": ca["reason"],
+                "p50_age_h": ca.get("p50_age_h"),
+                "pct_over_24h": ca.get("pct_over_24h"),
+                "pct_over_48h": ca.get("pct_over_48h"),
+                "units_sampled": int(ca.get("units_sampled") or 0),
+                "lag_streak": int(ca.get("lag_streak") or 0),
+                "healthy_streak": int(ca.get("healthy_streak") or 0),
+            })
+        except Exception:
+            pass
+        if level != prev_level:
+            log_backoff_event(
+                kind="coverage_adaptation",
+                failures=int(ca.get("lag_streak") or 0),
+                interval_s=int(ca["coverage_slots"]),
+                extra={
+                    "reason": ca["reason"],
+                    "prev_level": prev_level,
+                    "level": level,
+                    "interval_scale": ca["interval_scale"],
+                },
+            )
+    return ca
