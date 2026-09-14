@@ -80,7 +80,47 @@ def _remember_read_jobs_snapshot(data: dict) -> None:
     with _jobs_snapshot_lock:
         _jobs_snapshot["mtime_ns"] = mtime_ns
         _jobs_snapshot["revision"] = int(data.get("revision") or 0)
+        # Keep the dict for same-tick busy fallbacks only. Reconcile/notify
+        # must not pin 5k payloads for the life of the process (1–2GB WS).
         _jobs_snapshot["data"] = data
+
+
+def _drop_jobs_snapshot(*, collect: bool = True) -> None:
+    """Release a full-store hydrate so idle dashboard RAM can fall back."""
+    with _jobs_snapshot_lock:
+        _jobs_snapshot["data"] = None
+    if collect:
+        try:
+            import gc
+
+            gc.collect()
+        except Exception:
+            pass
+
+
+def _jobs_for_statuses(statuses) -> list:
+    """Rows for a small status set. SQLite: never hydrate the full store."""
+    wanted = {str(s) for s in (statuses or ()) if s}
+    if not wanted:
+        return []
+    if _jl_use_jobs_db():
+        try:
+            rows = _jobs_db_mod.list_stamps(
+                statuses=sorted(wanted),
+                readonly=True,
+                fast=True,
+            )
+            return [j for j in (rows or []) if isinstance(j, dict)]
+        except Exception as exc:
+            if type(exc).__name__ == "JobsDbBusy":
+                return []
+            print(f"warn: status-scoped jobs read failed: {exc}")
+    data = read_jobs()
+    return [
+        j
+        for j in (data.get("jobs") or [])
+        if isinstance(j, dict) and j.get("status") in wanted
+    ]
 
 
 def read_jobs_cached() -> dict:
@@ -2047,9 +2087,13 @@ _jobs_list_prewarm_kicked = False
 
 
 def _kick_deferred_jobs_list_prewarm() -> None:
-    """First /api/jobs (or queue page) starts background stamp; boot does not."""
+    """First /api/jobs (or queue page) starts background stamp; boot does not.
+
+    Uses ``globals().get`` so adopted copies in ``server.py`` (LOAD_GLOBAL on
+    server's dict) self-heal if the scalar was never synced after adopt.
+    """
     global _jobs_list_prewarm_kicked
-    if _jobs_list_prewarm_kicked:
+    if globals().get("_jobs_list_prewarm_kicked"):
         return
     _jobs_list_prewarm_kicked = True
     threading.Thread(

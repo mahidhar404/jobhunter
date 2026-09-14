@@ -319,7 +319,7 @@ def _partyrock_keepwarm_loop() -> None:
             _ensure_openclaw_managed_browser(
                 required=False,
                 wait_for_cdp=False,
-                sweep_idle=False,
+                sweep_idle=True,
             )
         except TypeError:
             try:
@@ -577,8 +577,8 @@ def _ensure_openclaw_managed_browser(
                     raise RuntimeError(msg)
                 print(f"warn: {msg}")
             if result.get("ok") and sweep_idle:
-                # Leftover tabs; skip on Generate/keep-warm (open_job_partyrock_tab
-                # still reuses/sweeps when claiming a job tab).
+                # Leftover tabs; keep-warm sweeps extras. Generate skips so
+                # paste is not gated (open_job_partyrock_tab still claims).
                 try:
                     swept = close_idle_partyrock_tabs(resumes_dir=RESUMES_DIR)
                     if swept.get("closed"):

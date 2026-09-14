@@ -4250,6 +4250,10 @@ def _finish_completion_recovery_run(*, ok: bool, trigger: str) -> None:
                     if _discovery_auto_resume_enabled()
                     else "Incomplete — click Discover to continue"
                 )
+    try:
+        _drop_jobs_snapshot()
+    except Exception:
+        pass
 
 
 def _run_completion_recovery(*, trigger: str = "startup") -> bool:
@@ -4384,6 +4388,10 @@ def _startup_discovery_recovery() -> None:
         _reconcile_continuous_poll_discovery_pause()
     except Exception as e:
         print(f"warn: continuous poll pause reconcile failed: {e}")
+    try:
+        _drop_jobs_snapshot()
+    except Exception:
+        pass
 
 
 def _persist_discovery_interrupted_on_exit(reason: str = "shutdown") -> None:
@@ -6384,5 +6392,9 @@ def _stamp_jd_incomplete_into_jobs() -> int:
                 changed += 1
     if changed:
         _invalidate_jobs_list_cache()
+    try:
+        _drop_jobs_snapshot()
+    except Exception:
+        pass
     return changed
 
