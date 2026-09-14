@@ -36,8 +36,8 @@ UNITS_PER_TICK = UNITS_PER_TICK_DEFAULT  # overridden by units_per_tick()
 # Reserved ATS mix: never "leftover after VIP fills 64".
 ATS_VIP_SLOTS = 56
 ATS_COVERAGE_SLOTS = 8
-# Adaptive max when coverage lag is severe (poll_adaptive COVERAGE_SLOTS_LEVELS).
-ATS_COVERAGE_SLOTS_MAX = 16
+# Adaptive max when coverage lag is extreme (poll_adaptive COVERAGE_SLOTS_LEVELS).
+ATS_COVERAGE_SLOTS_MAX = 32
 # Watchdog-only VIP probes (silence recovery) may use at most this many of the
 # VIP slots per tick. Interval-due ACTIVE/20m boards fill the rest first so a
 # flood of backed-off boards cannot push median cadence from 20m → 2h.

@@ -4,8 +4,9 @@
 Extends ``poll_backoff`` (does not replace it). Per-unit EWMA drives interval
 stretch/pull-in; a process-wide throttle scales UNITS_PER_TICK 64→48→32 and
 recovers one step at a time. Coverage lag adapts reserved coverage slots and
-interval scale when Workable / coverage ATS ages drift past thresholds, then
-steps back down when lag clears. Never disables sources; never invents VIP
+interval scale (8→32 slots, 1.0→0.25 scale) when Workable / coverage ATS ages
+drift past thresholds, then steps back down when lag clears. Step-up holds
+while network throttle is stressed. Never disables sources; never invents VIP
 20m SLA theater for thousands of boards.
 """
 from __future__ import annotations
@@ -34,20 +35,27 @@ DRIP_CEILING_S = 2 * 3600
 SEVERE_429_THRESHOLD = 3
 
 # Coverage lag adaptation (persisted like network_throttle).
-# Default 8 slots; adaptive max 16 when lag is bad (not a product default).
+# Default 8 slots; adaptive max 32 when lag is extreme (not a product default).
+# Ladder: 8 → 12 → 16 → 24 → 32; scales 1.0 → 0.75 → 0.5 → 0.33 → 0.25
+# (240m tmax → 60m at max). Never invents VIP 20m for ~1600 coverage boards.
 COVERAGE_SLOTS_DEFAULT = 8
-COVERAGE_SLOTS_LEVELS = (8, 12, 16)
-# Interval scale on coverage boards: 1.0 → 0.75 → 0.5 (240m tmax → 120m).
-COVERAGE_INTERVAL_SCALE_LEVELS = (1.0, 0.75, 0.5)
+COVERAGE_SLOTS_LEVELS = (8, 12, 16, 24, 32)
+# Interval scale on coverage boards (cold tmax 240m → 60m at level 4).
+COVERAGE_INTERVAL_SCALE_LEVELS = (1.0, 0.75, 0.5, 0.33, 0.25)
 COVERAGE_INTERVAL_FLOOR_S = 60 * 60  # never pull coverage under 1h
 LAG_P50_MILD_H = 24.0
 LAG_P50_SEVERE_H = 48.0
+LAG_P50_CRITICAL_H = 96.0
+LAG_P50_EXTREME_H = 168.0
 LAG_PCT_48H_MILD = 0.20
 LAG_PCT_48H_SEVERE = 0.35
+LAG_PCT_48H_CRITICAL = 0.50
+LAG_PCT_48H_EXTREME = 0.65
 LAG_PCT_24H_MILD = 0.40
 LAG_CONFIRM_TICKS = 1
 COVERAGE_HEALTHY_RECOVER_TICKS = 3
 # Expand total tick budget by extra coverage slots only when throttle is calm.
+# At max (32−8) → +24 units/tick when units_per_tick ≥ 48.
 COVERAGE_BONUS_MIN_THROTTLE = 48
 
 _TRANSIENT_MARKERS = ("429", "503", "too many requests", "service unavailable")
@@ -558,28 +566,46 @@ def measure_coverage_lag(
 
 
 def desired_coverage_level(lag: dict[str, Any] | None) -> int:
-    """0=default, 1=mild, 2=severe. Based on p50 and % units past 24h/48h."""
+    """0=default … 4=extreme. Based on p50 and % units past 24h/48h."""
     stats = lag if isinstance(lag, dict) else {}
     if int(stats.get("units_sampled") or 0) <= 0:
         return 0
     p50 = stats.get("p50_age_h")
     pct48 = float(stats.get("pct_over_48h") or 0.0)
     pct24 = float(stats.get("pct_over_24h") or 0.0)
-    severe = False
-    mild = False
-    if p50 is not None and float(p50) >= LAG_P50_SEVERE_H:
-        severe = True
-    if pct48 >= LAG_PCT_48H_SEVERE:
-        severe = True
-    if p50 is not None and float(p50) >= LAG_P50_MILD_H:
-        mild = True
-    if pct48 >= LAG_PCT_48H_MILD or pct24 >= LAG_PCT_24H_MILD:
-        mild = True
-    if severe:
-        return 2
-    if mild:
-        return 1
+    p50_f = float(p50) if p50 is not None else None
+    max_level = len(COVERAGE_SLOTS_LEVELS) - 1
+    if (p50_f is not None and p50_f >= LAG_P50_EXTREME_H) or pct48 >= LAG_PCT_48H_EXTREME:
+        return min(4, max_level)
+    if (p50_f is not None and p50_f >= LAG_P50_CRITICAL_H) or pct48 >= LAG_PCT_48H_CRITICAL:
+        return min(3, max_level)
+    if (p50_f is not None and p50_f >= LAG_P50_SEVERE_H) or pct48 >= LAG_PCT_48H_SEVERE:
+        return min(2, max_level)
+    if (
+        (p50_f is not None and p50_f >= LAG_P50_MILD_H)
+        or pct48 >= LAG_PCT_48H_MILD
+        or pct24 >= LAG_PCT_24H_MILD
+    ):
+        return min(1, max_level)
     return 0
+
+
+def coverage_step_up_held(state: dict[str, Any] | None) -> bool:
+    """True when network throttle stress should block coverage step-up.
+
+    Same calm floor as ``coverage_tick_bonus`` (≥48): under the 32-unit stress
+    cap we hold the climb and reallocate share instead of expanding slots /
+    melting the box. ``stress_streak`` alone does not hold while the cap is
+    still ≥48 — throttle has already expressed load via the cap.
+    """
+    nt = (state or {}).get("network_throttle") if isinstance(state, dict) else None
+    if not isinstance(nt, dict):
+        return False
+    try:
+        units = int(nt.get("units_per_tick") or THROTTLE_CEILING)
+    except (TypeError, ValueError):
+        units = THROTTLE_CEILING
+    return units < COVERAGE_BONUS_MIN_THROTTLE
 
 
 def normalize_coverage_adaptation(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -648,6 +674,8 @@ def coverage_tick_bonus(state: dict[str, Any] | None) -> int:
 
     Only expands total budget when network throttle is calm (≥48). Under a
     32-unit stress cap we reallocate share instead of melting the box.
+    At max adaptation (32 coverage slots) this is +24 on top of the throttle
+    cap so VIP keeps its reserved share of the base tick.
     """
     extra = max(0, coverage_slots_for(state) - COVERAGE_SLOTS_DEFAULT)
     if extra <= 0:
@@ -674,6 +702,7 @@ def apply_coverage_adaptation(
     lag = measure_coverage_lag(state.get("units"), now=now)
     desired = desired_coverage_level(lag)
     prev_level = int(ca.get("level") or 0)
+    throttle_hold = coverage_step_up_held(state)
 
     ca["p50_age_h"] = lag.get("p50_age_h")
     ca["pct_over_24h"] = lag.get("pct_over_24h")
@@ -681,11 +710,15 @@ def apply_coverage_adaptation(
     ca["units_sampled"] = int(lag.get("units_sampled") or 0)
 
     if desired > prev_level:
-        ca["lag_streak"] = int(ca.get("lag_streak") or 0) + 1
         ca["healthy_streak"] = 0
-        if int(ca["lag_streak"]) >= LAG_CONFIRM_TICKS:
-            ca["level"] = min(len(COVERAGE_SLOTS_LEVELS) - 1, prev_level + 1)
+        if throttle_hold:
+            # Respect network_throttle: hold climb while stressed / capped.
             ca["lag_streak"] = 0
+        else:
+            ca["lag_streak"] = int(ca.get("lag_streak") or 0) + 1
+            if int(ca["lag_streak"]) >= LAG_CONFIRM_TICKS:
+                ca["level"] = min(len(COVERAGE_SLOTS_LEVELS) - 1, prev_level + 1)
+                ca["lag_streak"] = 0
     elif desired < prev_level:
         ca["healthy_streak"] = int(ca.get("healthy_streak") or 0) + 1
         ca["lag_streak"] = 0
@@ -711,14 +744,21 @@ def apply_coverage_adaptation(
     ca["coverage_slots"] = int(COVERAGE_SLOTS_LEVELS[level])
     ca["interval_scale"] = float(COVERAGE_INTERVAL_SCALE_LEVELS[level])
     reasons: list[str] = []
-    if desired >= 2 or level >= 2:
+    peak = max(desired, level)
+    if peak >= 4:
+        reasons.append("lag_extreme")
+    elif peak >= 3:
+        reasons.append("lag_critical")
+    elif peak >= 2:
         reasons.append("lag_severe")
-    elif desired >= 1 or level >= 1:
+    elif peak >= 1:
         reasons.append("lag_mild")
     if level > prev_level:
         reasons.append("step_up")
     elif level < prev_level:
         reasons.append("step_down")
+    elif desired > prev_level and throttle_hold:
+        reasons.append("throttle_hold")
     ca["reason"] = ",".join(reasons) if reasons else "ok"
     ca["updated_at"] = now.astimezone(timezone.utc).isoformat()
 
