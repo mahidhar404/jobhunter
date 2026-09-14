@@ -2359,8 +2359,6 @@ def _due_ats_units(
         if is_http_404_demoted(rec):
             continue
         tier = compute_tier(plat, slug, active=active)
-        if should_skip_zero_yield_unit(plat, slug, tier):
-            continue
         mean = source_mean_s(plat)
         tmax = source_tmax_s(plat, tier=tier)
         base = unit_backoff_base_s(tier, plat)
@@ -2381,6 +2379,15 @@ def _due_ats_units(
             interval = scale_coverage_interval_s(interval, state)
             tmax = scale_coverage_interval_s(tmax, state)
             mean = scale_coverage_interval_s(mean, state)
+        # Zero-yield skip defers quiet WARM/COLD — but never past t_max.
+        # Skipping before due/watchdog parked ~80% of coverage at multi-day
+        # ages and made oldest-first a no-op on the stale pool.
+        if should_skip_zero_yield_unit(plat, slug, tier):
+            last_probe = parse_iso(rec.get("last_checked_at")) or parse_iso(
+                rec.get("last_ok_at")
+            )
+            if last_probe is not None and (now - last_probe).total_seconds() < tmax:
+                continue
         last = parse_iso(rec.get("last_checked_at"))
         elapsed = None if last is None else (now - last).total_seconds()
         interval_due = last is None or (elapsed is not None and (elapsed >= interval or elapsed >= tmax))
@@ -3314,19 +3321,18 @@ def family_tick(
     capture_due_memory(scratch)
 
     # Parallel families skip poll_once — apply throttle here so UNITS_PER_TICK
-    # can step back up. Use scrape latencies (not family wall-clock) so a slow
-    # Built In scrape does not false-trigger tick_overrun forever.
+    # can step back up. ATS batch / Built In wall-clock must not count as
+    # tick_overrun (see poll_adaptive.family_throttle_inputs).
     if not dry_run and results:
         try:
-            from poll_adaptive import apply_network_throttle, summarize_tick_errors
+            from poll_adaptive import (
+                apply_network_throttle,
+                family_throttle_inputs,
+                summarize_tick_errors,
+            )
 
-            latencies = [
-                float(r["latency_ms"])
-                for r in results
-                if isinstance(r, dict) and r.get("latency_ms") is not None
-            ]
+            sample_ms, latencies = family_throttle_inputs(family, results)
             errs = summarize_tick_errors(results)
-            sample_ms = int(max(latencies)) if latencies else 0
             wake_s = float(FAMILY_WAKE_S.get(family, 30.0))
             apply_network_throttle(
                 scratch,

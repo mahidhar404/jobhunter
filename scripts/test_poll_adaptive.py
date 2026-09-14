@@ -437,8 +437,35 @@ class CoverageAdaptationTests(unittest.TestCase):
             "network_throttle": {"units_per_tick": 32},
         }
         self.assertEqual(pa.coverage_tick_bonus(state), 0)
+        state["network_throttle"]["units_per_tick"] = 48
+        self.assertEqual(pa.coverage_tick_bonus(state), 24)
         state["network_throttle"]["units_per_tick"] = 64
         self.assertEqual(pa.coverage_tick_bonus(state), 24)
+
+    def test_ats_batch_wall_clock_does_not_overrun_15s_wake(self):
+        """Catch-up batch duration vs 15s wake must not slam UNITS_PER_TICK."""
+        tick_ms, samples = pa.family_throttle_inputs(
+            "ats",
+            [{"latency_ms": 50_000, "units": 32, "ok": True}],
+        )
+        self.assertLess(tick_ms, 15_000)
+        self.assertAlmostEqual(samples[0], 50_000 / 32)
+        stressed, reasons, _storm = pa.classify_tick_stress(
+            tick_ms=tick_ms,
+            tick_interval_s=15.0,
+            p95_now=float(tick_ms),
+            prev_p95=float(tick_ms),
+        )
+        self.assertFalse(stressed)
+        self.assertNotIn("tick_overrun", reasons)
+
+    def test_builtin_crawl_does_not_feed_overrun(self):
+        tick_ms, samples = pa.family_throttle_inputs(
+            "builtin",
+            [{"latency_ms": 43_000, "ok": True}],
+        )
+        self.assertEqual(tick_ms, 0)
+        self.assertEqual(samples, [])
 
     def test_step_up_held_when_throttle_stressed(self):
         from datetime import datetime, timezone

@@ -74,6 +74,118 @@ HIDDEN_FROM_DELETED_UI_REASONS: frozenset[str] = frozenset(
     }
 )
 
+# Ingest: block URL/identity and drop (no soft-deleted jobs.db row). Same three
+# as HIDDEN_FROM_DELETED_UI_REASONS — noise Yogesh does not want in Deleted UI.
+SILENT_PRUNE_REASONS: frozenset[str] = HIDDEN_FROM_DELETED_UI_REASONS
+
+# Empty Deleted (bulk): purge visible trash but keep excessive_yoe until the
+# category Empty action — Yogesh still reviews YOE false positives.
+KEEP_ON_BULK_EMPTY_DELETED_REASONS: frozenset[str] = frozenset({"excessive_yoe"})
+
+# Aliases that roll into HIDDEN_FROM_DELETED_UI_REASONS (match server /
+# app.js normalizeDeletedReasonCode for these three codes only).
+_HIDDEN_DELETED_REASON_ALIASES = {
+    "seniority": "management_track",
+    "non_us": "non_us_location",
+}
+
+
+def _normalize_list_deleted_reason(code: str) -> str:
+    key = str(code or "").strip().lower()
+    if not key:
+        return ""
+    if key in ("closed_posting", "dead_apply_url", "dead_link"):
+        return "closed_posting"
+    if key.startswith("dead/") or key.startswith("closed/"):
+        return "closed_posting"
+    return _HIDDEN_DELETED_REASON_ALIASES.get(key, key)
+
+
+def deleted_reason_group_key_from_raw(
+    deleted_reason: str = "",
+    *,
+    closed_posting: bool = False,
+) -> str:
+    """Sidebar group key from a raw ``deleted_reason`` string (+ closed flag)."""
+    raw = str(deleted_reason or "").strip()
+    if raw:
+        # First code only when comma/pipe joined (mirrors app.js).
+        first = re.split(r"[,|;]+", raw)[0].strip() if raw else ""
+        key = _normalize_list_deleted_reason(first)
+        if key:
+            return key
+    if closed_posting:
+        return "closed_posting"
+    return ""
+
+
+def is_silent_deleted_job(job: dict | None) -> bool:
+    """True when a deleted row must stay for rematch but not appear in Deleted UI.
+
+    Formerly ``job_hidden_from_deleted_ui`` in ``dashboard/jobs_list.py``;
+    moved here so list + SQL rollups share one definition. Missing this
+    export crashed ``dashboard/server.py`` import and left :8787 down after
+    reboot while poll/worker kept running.
+    """
+    if not isinstance(job, dict):
+        return False
+    status = str(job.get("status") or "").strip().lower()
+    if status != "deleted" and not status.startswith("skipped_"):
+        return False
+    key = deleted_reason_group_key_from_raw(
+        str(job.get("deleted_reason") or ""),
+        closed_posting=bool(job.get("closed_posting")),
+    )
+    if not key:
+        raw = job.get("deleted_reasons")
+        if isinstance(raw, (list, tuple)) and raw:
+            key = _normalize_list_deleted_reason(str(raw[0]))
+    return key in HIDDEN_FROM_DELETED_UI_REASONS
+
+
+# Back-compat alias used by older call sites / tests.
+job_hidden_from_deleted_ui = is_silent_deleted_job
+
+
+def rollup_deleted_reason_counts(
+    raw_rows: list[tuple[str, bool, int]] | None,
+) -> dict[str, int]:
+    """Roll SQL ``(deleted_reason, closed_posting, n)`` into visible UI groups.
+
+    Hidden always-on reasons (management_track / non_us_location /
+    stale_listing) are omitted entirely.
+    """
+    out: dict[str, int] = {}
+    for dr, cp, n in raw_rows or ():
+        n_i = int(n or 0)
+        if n_i <= 0:
+            continue
+        key = deleted_reason_group_key_from_raw(str(dr or ""), closed_posting=bool(cp))
+        if key in HIDDEN_FROM_DELETED_UI_REASONS:
+            continue
+        out[key] = out.get(key, 0) + n_i
+    return out
+
+
+def deleted_reason_counts_from_jobs(jobs: list) -> dict[str, int]:
+    """In-memory rollup for JSON-store / tests (same visibility rules as SQL)."""
+    rows: list[tuple[str, bool, int]] = []
+    for job in jobs or []:
+        if not isinstance(job, dict):
+            continue
+        status = str(job.get("status") or "").strip().lower()
+        if status != "deleted" and not status.startswith("skipped_"):
+            continue
+        rows.append(
+            (
+                str(job.get("deleted_reason") or ""),
+                bool(job.get("closed_posting")),
+                1,
+            )
+        )
+    return rollup_deleted_reason_counts(rows)
+
+
 # Title/location known at ingest — do NOT hourly re-scan Open for these.
 INGEST_TITLE_LOCATION_PRUNE_REASONS: tuple[str, ...] = (
     "management_track",

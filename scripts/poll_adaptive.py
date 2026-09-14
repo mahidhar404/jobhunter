@@ -353,6 +353,51 @@ def summarize_tick_errors(results: list[dict[str, Any]] | None) -> dict[str, int
     }
 
 
+def family_throttle_inputs(
+    family: str,
+    results: list[dict[str, Any]] | None,
+) -> tuple[int, list[float]]:
+    """``(tick_ms, latency_samples)`` for ``apply_network_throttle``.
+
+    ATS ``latency_ms`` is the whole slug-file wall-clock. Comparing a 32–72
+    board catch-up batch (~50s) to the 15s family wake false-triggers
+    ``tick_overrun``, poisons p95, slams UNITS_PER_TICK 64→32, and zeros
+    ``coverage_tick_bonus`` — which is exactly when we need max coverage
+    slots. Use per-unit latency instead. Built In HTML crawls are similarly
+    expected to exceed 15s; 429/503/connect still stress via error counts.
+    """
+    rows = [r for r in (results or []) if isinstance(r, dict)]
+    fam = (family or "").strip().lower()
+    if fam == "ats":
+        samples: list[float] = []
+        for row in rows:
+            raw = row.get("latency_ms")
+            if raw is None:
+                continue
+            try:
+                batch_ms = float(raw)
+            except (TypeError, ValueError):
+                continue
+            try:
+                n = int(row.get("units") or 0)
+            except (TypeError, ValueError):
+                n = 0
+            samples.append(batch_ms / max(1, n))
+        return (int(max(samples)) if samples else 0), samples
+    if fam == "builtin":
+        return 0, []
+    samples = []
+    for row in rows:
+        raw = row.get("latency_ms")
+        if raw is None:
+            continue
+        try:
+            samples.append(float(raw))
+        except (TypeError, ValueError):
+            continue
+    return (int(max(samples)) if samples else 0), samples
+
+
 def classify_tick_stress(
     *,
     tick_ms: int,

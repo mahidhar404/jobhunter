@@ -1258,6 +1258,34 @@ def test_jobs_list_miss_does_not_process_scan_or_whole_store_stamp():
     assert payload["jobs"][0]["id"] == "o1"
 
 
+def test_remember_snapshot_does_not_pin_large_stores():
+    """Prod-sized hydrates must not stick in _jobs_snapshot (Discover RMW residual)."""
+    srv = _load_server()
+    big = {"revision": 3, "jobs": [{"id": f"j{i}", "status": "discovered"} for i in range(300)]}
+    small = {"revision": 4, "jobs": [{"id": "a", "status": "discovered"}]}
+    with mock.patch.object(srv, "jobs_cache_stamp_path") as stamp:
+        stamp.return_value.stat.return_value.st_mtime_ns = 111
+        srv._remember_read_jobs_snapshot(big)
+        with srv._jobs_snapshot_lock:
+            assert srv._jobs_snapshot["data"] is None
+            assert srv._jobs_snapshot["revision"] == 3
+        srv._remember_read_jobs_snapshot(small)
+        with srv._jobs_snapshot_lock:
+            assert srv._jobs_snapshot["data"] is small
+            assert srv._jobs_snapshot["revision"] == 4
+        srv._drop_jobs_snapshot(collect=False)
+
+
+def test_discovery_streaming_uses_single_job_rmw():
+    src = (HERE / "discovery_streaming.py").read_text(encoding="utf-8")
+    assert "locked_job_for_write" in src
+    # Per-job tag/prune/backfill must not call full-store RMW.
+    for step in ("_step_backfill", "_step_tag", "_step_prune"):
+        body = src.split(f"def {step}", 1)[1].split("\n    def ", 1)[0]
+        assert "locked_jobs_for_write" not in body
+        assert "locked_job_for_write" in body
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

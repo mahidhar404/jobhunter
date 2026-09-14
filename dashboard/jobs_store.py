@@ -77,12 +77,17 @@ def _remember_read_jobs_snapshot(data: dict) -> None:
         mtime_ns = jobs_cache_stamp_path().stat().st_mtime_ns
     except OSError:
         mtime_ns = None
+    jobs = data.get("jobs") if isinstance(data, dict) else None
+    n = len(jobs) if isinstance(jobs, list) else 0
+    # Inline ceiling (not a module global): jobs_store is adopted into
+    # server.py which only copies functions, not constants.
+    pin_max = 250
     with _jobs_snapshot_lock:
         _jobs_snapshot["mtime_ns"] = mtime_ns
         _jobs_snapshot["revision"] = int(data.get("revision") or 0)
-        # Keep the dict for same-tick busy fallbacks only. Reconcile/notify
-        # must not pin 5k payloads for the life of the process (1–2GB WS).
-        _jobs_snapshot["data"] = data
+        # Same-tick busy fallbacks for small stores only. Pinning 5.7k jobs
+        # left the web role at ~1–2GB WS until recycle (Discover RMW residual).
+        _jobs_snapshot["data"] = data if n <= pin_max else None
 
 
 def _drop_jobs_snapshot(*, collect: bool = True) -> None:
@@ -1198,60 +1203,74 @@ def _patch_job(job_id: str, **fields) -> None:
 
     Refuses to overwrite FILL_ABORT_STATUSES via status=… so Cancel / Delete /
     Mark-as-applied / Skip win over a still-running Start/fill daemon.
-    Holds EX flock for the full read-mutate-write.
+    SQLite: single-row mutate (no full-store hydrate). JSON: EX flock RMW.
     """
     if _fill_run_stale(job_id):
         return
     close_pr = False
+
+    def _apply(job: dict) -> bool:
+        nonlocal close_pr
+        if job is None:
+            return False
+        old_status = job.get("status")
+        if old_status in FILL_ABORT_STATUSES:
+            if "status" in fields and fields.get("status") != old_status:
+                # Pipeline / fill-end must never undelete or un-cancel.
+                return False
+            if "status" not in fields and fields:
+                # Hold/pause stdout must not clobber applied/cancelled detail.
+                return False
+        job.update(fields)
+        if "resume_path" in fields:
+            if fields.get("resume_path"):
+                sync_job_resume_on_disk(job)
+            else:
+                job["resume_on_disk"] = False
+        _remember_runtime_job(job)
+        job["updated_at"] = now_iso()
+        new_status = job.get("status")
+        # Leaving Ready re-arms the spoken announcement, so a genuinely new
+        # ready_for_review event announces again (once) on the next run.
+        if (
+            "status" in fields
+            and new_status != "ready_for_review"
+            and job.get("ready_announced")
+        ):
+            job.pop("ready_announced", None)
+        if (
+            "status" in fields
+            and new_status
+            and new_status != old_status
+        ):
+            det = (
+                fields.get("status_detail")
+                if fields.get("status_detail") is not None
+                else job.get("status_detail")
+            ) or f"Status → {new_status}"
+            _append_timeline_locked(
+                job,
+                _timeline_entry(
+                    event=str(new_status),
+                    detail=str(det)[:500],
+                    at=job["updated_at"],
+                ),
+            )
+        close_pr = new_status == "stuck"
+        return True
+
     with _lock:
-        with locked_jobs_for_write() as data:
-            job = next((j for j in data["jobs"] if j["id"] == job_id), None)
-            if job is None:
-                return
-            old_status = job.get("status")
-            if old_status in FILL_ABORT_STATUSES:
-                if "status" in fields and fields.get("status") != old_status:
-                    # Pipeline / fill-end must never undelete or un-cancel.
-                    return
-                if "status" not in fields and fields:
-                    # Hold/pause stdout must not clobber applied/cancelled detail.
-                    return
-            job.update(fields)
-            if "resume_path" in fields:
-                if fields.get("resume_path"):
-                    sync_job_resume_on_disk(job)
-                else:
-                    job["resume_on_disk"] = False
-            _remember_runtime_job(job)
-            job["updated_at"] = now_iso()
-            new_status = job.get("status")
-            # Leaving Ready re-arms the spoken announcement, so a genuinely new
-            # ready_for_review event announces again (once) on the next run.
-            if (
-                "status" in fields
-                and new_status != "ready_for_review"
-                and job.get("ready_announced")
-            ):
-                job.pop("ready_announced", None)
-            if (
-                "status" in fields
-                and new_status
-                and new_status != old_status
-            ):
-                det = (
-                    fields.get("status_detail")
-                    if fields.get("status_detail") is not None
-                    else job.get("status_detail")
-                ) or f"Status → {new_status}"
-                _append_timeline_locked(
-                    job,
-                    _timeline_entry(
-                        event=str(new_status),
-                        detail=str(det)[:500],
-                        at=job["updated_at"],
-                    ),
-                )
-            close_pr = new_status == "stuck"
+        if _jl_use_jobs_db():
+            from jobs_lock import locked_job_for_write
+
+            with locked_job_for_write(job_id) as job:
+                if job is not None:
+                    _apply(job)
+        else:
+            with locked_jobs_for_write() as data:
+                job = next((j for j in data["jobs"] if j["id"] == job_id), None)
+                if job is not None:
+                    _apply(job)
     if close_pr:
         try:
             close_job_partyrock_tab(job_id, RESUMES_DIR / job_id)

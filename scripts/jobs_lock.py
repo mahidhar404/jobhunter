@@ -184,6 +184,84 @@ def maybe_export_jobs_json() -> None:
         pass
 
 
+def _release_full_store_rmw(data: dict | None) -> None:
+    """Drop the in-memory 5k-job list ASAP so Discover/write peaks can fall back.
+
+    ``locked_jobs_for_write`` must hydrate once for identity-aware batch
+    ingest, but callers (and the dashboard snapshot pin) must not keep that
+    graph alive after the write commits.
+    """
+    if isinstance(data, dict):
+        jobs = data.get("jobs")
+        if isinstance(jobs, list):
+            jobs.clear()
+        data.pop("jobs", None)
+    try:
+        import sys
+
+        # Prefer the live dashboard process (adopted helpers share server globals).
+        for mod_name in ("__main__", "dashboard.server", "server"):
+            mod = sys.modules.get(mod_name)
+            drop = getattr(mod, "_drop_jobs_snapshot", None) if mod else None
+            if callable(drop):
+                drop(collect=True)
+                return
+    except Exception:
+        pass
+    try:
+        import gc
+
+        gc.collect()
+    except Exception:
+        pass
+
+
+@contextmanager
+def locked_job_for_write(job_id: str):
+    """Single-row RMW — SQLite never hydrates the full store.
+
+    Yields the job dict (or ``None`` if missing). Mutate in place; upserts on
+    clean exit when the payload changed. JSON-store fallback uses the full
+    ``locked_jobs_for_write`` path (tests / non-prod only).
+    """
+    jid = str(job_id or "").strip()
+    if not jid:
+        yield None
+        return
+    if use_jobs_db():
+        jdb = _jobs_db()
+        if not jdb.db_file_exists():
+            jdb.init_db()
+        with jdb.write_serial():
+            job = jdb.get_job(jid)
+            if job is None:
+                yield None
+                return
+            before = jdb.fingerprint_jobs([job]).get(jid)
+            yield job
+            if not isinstance(job, dict):
+                return
+            # Guard against callers swapping the id mid-yield.
+            if str(job.get("id") or "").strip() != jid:
+                job["id"] = jid
+            after = jdb.fingerprint_jobs([job]).get(jid)
+            if after != before:
+                jdb.upsert_job(job)
+        maybe_export_jobs_json()
+        return
+
+    with locked_jobs_for_write() as data:
+        job = next(
+            (
+                j
+                for j in (data.get("jobs") or [])
+                if isinstance(j, dict) and str(j.get("id") or "") == jid
+            ),
+            None,
+        )
+        yield job
+
+
 @contextmanager
 def locked_jobs_for_write(*, allow_purge: bool = False):
     """Exclusive lock for a read-modify-write.
@@ -194,7 +272,11 @@ def locked_jobs_for_write(*, allow_purge: bool = False):
 
     SQLite mode: BEGIN IMMEDIATE + diff upsert/delete (no full JSON rewrite).
     JSON mode: fcntl.flock + atomic jobs.json replace.
+
+    Prefer ``locked_job_for_write(job_id)`` for per-job Discover/tag/prune
+    steps so the dashboard does not keep a 5.7k-job snapshot in RAM.
     """
+    data: dict | None = None
     if use_jobs_db():
         jdb = _jobs_db()
         # Ensure schema exists when JOBS_STORE=sqlite with empty file.
@@ -203,25 +285,27 @@ def locked_jobs_for_write(*, allow_purge: bool = False):
         # Read + mutate outside BEGIN IMMEDIATE; apply_rmw_diff holds the write
         # lock only for the short upsert/delete window (avoids blocking GET /
         # delete pollers for the whole caller yield, including subprocess gaps).
-        with jdb.write_serial():
-            data = jdb.load_all_as_dict()
-            on_disk_n = len(data.get("jobs") or [])
-            before = jdb.fingerprint_jobs(data["jobs"])
-            yield data
-            refuse_jobs_collapse(
-                on_disk_n, jobs_list_count(data), allow_purge=allow_purge
-            )
-            after_jobs = (
-                data.get("jobs") if isinstance(data.get("jobs"), list) else []
-            )
-            after_fp = jdb.fingerprint_jobs(after_jobs)
-            if after_fp == before:
-                return
-            result = jdb.apply_rmw_diff(
-                before, after_jobs, allow_purge=allow_purge
-            )
-            data["revision"] = result["revision"]
-        maybe_export_jobs_json()
+        try:
+            with jdb.write_serial():
+                data = jdb.load_all_as_dict()
+                on_disk_n = len(data.get("jobs") or [])
+                before = jdb.fingerprint_jobs(data["jobs"])
+                yield data
+                refuse_jobs_collapse(
+                    on_disk_n, jobs_list_count(data), allow_purge=allow_purge
+                )
+                after_jobs = (
+                    data.get("jobs") if isinstance(data.get("jobs"), list) else []
+                )
+                after_fp = jdb.fingerprint_jobs(after_jobs)
+                if after_fp != before:
+                    result = jdb.apply_rmw_diff(
+                        before, after_jobs, allow_purge=allow_purge
+                    )
+                    data["revision"] = result["revision"]
+            maybe_export_jobs_json()
+        finally:
+            _release_full_store_rmw(data)
         return
 
     LOCK_FILE.touch(exist_ok=True)
@@ -244,6 +328,7 @@ def locked_jobs_for_write(*, allow_purge: bool = False):
             _write_jobs_atomic(data)
         finally:
             flock(lockfile, LOCK_UN)
+            _release_full_store_rmw(data)
 
 
 @contextmanager

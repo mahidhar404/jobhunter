@@ -24,6 +24,9 @@ ACTIVITY_FILE = LOGS / "ats_board_activity.json"
 LOCK_FILE = ACTIVITY_FILE.with_suffix(".json.lock")
 
 _PROCESS_LOCK = threading.Lock()
+_CACHE: dict | None = None
+_CACHE_MTIME: float | None = None
+_CACHE_PATH: str | None = None
 
 
 def _now_iso() -> str:
@@ -50,13 +53,35 @@ def _empty_record() -> dict:
 
 
 def _load_unlocked() -> dict:
-    if not ACTIVITY_FILE.exists():
-        return {}
+    """Load activity JSON. Process cache avoids 1600 disk reads per ATS tick."""
+    global _CACHE, _CACHE_MTIME, _CACHE_PATH
+    path = ACTIVITY_FILE
+    path_s = str(path)
+    if not path.exists():
+        _CACHE = {}
+        _CACHE_MTIME = None
+        _CACHE_PATH = path_s
+        return _CACHE
     try:
-        data = json.loads(ACTIVITY_FILE.read_text(encoding="utf-8"))
+        mtime = path.stat().st_mtime
+    except OSError:
+        return _CACHE if _CACHE is not None and _CACHE_PATH == path_s else {}
+    if (
+        _CACHE is not None
+        and _CACHE_PATH == path_s
+        and _CACHE_MTIME == mtime
+    ):
+        return _CACHE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    _CACHE = data
+    _CACHE_MTIME = mtime
+    _CACHE_PATH = path_s
+    return data
 
 
 def _write_atomic(data: dict) -> None:
@@ -71,6 +96,17 @@ def _write_atomic(data: dict) -> None:
                 tmp.unlink()
             except OSError:
                 pass
+    _remember_cache(data)
+
+
+def _remember_cache(data: dict) -> None:
+    global _CACHE, _CACHE_MTIME, _CACHE_PATH
+    _CACHE = data
+    try:
+        _CACHE_MTIME = ACTIVITY_FILE.stat().st_mtime
+    except OSError:
+        _CACHE_MTIME = None
+    _CACHE_PATH = str(ACTIVITY_FILE)
 
 
 def _board_key(platform: str, slug: str) -> tuple[str, str]:

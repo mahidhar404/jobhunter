@@ -161,8 +161,12 @@ class CeilingFloorConsistencyTests(unittest.TestCase):
 
 
 class ContinuousPollNightDueTests(unittest.TestCase):
+    def setUp(self) -> None:
+        os.environ["JOBHUNTER_NIGHT_QUIET"] = "1"
+
     def tearDown(self) -> None:
         os.environ.pop("JOBHUNTER_POLL_TZ", None)
+        os.environ.pop("JOBHUNTER_NIGHT_QUIET", None)
 
     def test_is_due_respects_night_multiplier(self):
         state = cp.default_state()
@@ -273,6 +277,56 @@ class ZeroYieldSkipTests(unittest.TestCase):
             self.assertFalse(
                 pu.should_skip_zero_yield_unit("greenhouse", "acme", "WARM")
             )
+
+    def test_due_ats_zero_yield_stale_still_selected(self):
+        """Ghosts past t_max stay in oldest-first — skip is defer, not disable."""
+        now = datetime(2026, 9, 14, 16, 0, tzinfo=ZoneInfo("UTC"))
+        state = cp.default_state()
+        state["units"]["workable:ghost"] = {
+            "interval_s": 7200,
+            "last_checked_at": "2026-09-01T00:00:00+00:00",
+            "last_ok_at": "2026-09-01T00:00:00+00:00",
+        }
+        state["units"]["workable:fresh_ghost"] = {
+            "interval_s": 7200,
+            "last_checked_at": (now - timedelta(minutes=10)).isoformat(),
+            "last_ok_at": (now - timedelta(minutes=10)).isoformat(),
+        }
+        slugs = [("workable", "ghost"), ("workable", "fresh_ghost")]
+        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+            "poll_units.compute_tier", return_value="WARM"
+        ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
+            "poll_units.should_skip_zero_yield_unit", return_value=True
+        ):
+            due, _ = cp._due_ats_units(state, now, limit=8)
+        self.assertEqual(due, [("workable", "ghost")])
+
+    def test_due_ats_oldest_stale_ghost_first(self):
+        now = datetime(2026, 9, 14, 16, 0, tzinfo=ZoneInfo("UTC"))
+        state = cp.default_state()
+        state["coverage_adaptation"] = {
+            "level": 4,
+            "coverage_slots": 32,
+            "interval_scale": 0.25,
+        }
+        state["units"]["workable:newer"] = {
+            "interval_s": 7200,
+            "last_checked_at": "2026-09-10T00:00:00+00:00",
+            "last_ok_at": "2026-09-10T00:00:00+00:00",
+        }
+        state["units"]["workable:older"] = {
+            "interval_s": 7200,
+            "last_checked_at": "2026-09-01T00:00:00+00:00",
+            "last_ok_at": "2026-09-01T00:00:00+00:00",
+        }
+        slugs = [("workable", "newer"), ("workable", "older")]
+        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+            "poll_units.compute_tier", return_value="WARM"
+        ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
+            "poll_units.should_skip_zero_yield_unit", return_value=True
+        ):
+            due, _ = cp._due_ats_units(state, now, limit=8)
+        self.assertEqual(due[0], ("workable", "older"))
 
     def test_due_ats_prefers_active_tier(self):
         from datetime import timezone
