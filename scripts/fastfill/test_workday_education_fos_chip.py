@@ -16,6 +16,24 @@ RELOCK_FIXTURE = ROOT / "gym/ats/cases/workday_wrong_autofill_relock/form.html"
 TYPE_FILTER_FIXTURE = ROOT / "gym/ats/cases/workday_education_fos_type_filter/form.html"
 
 
+def test_fos_typed_filter_computer_is_not_a_chip():
+    """Typed filter 'computer' is not a committed FoS chip (BBH filter-as-commit)."""
+    from verified_select import field_of_study_committed
+
+    assert not field_of_study_committed(
+        "computer", ["Computer Science"], dom_chip=True
+    )
+    assert not field_of_study_committed(
+        "computer science", ["Computer Science"], dom_chip=True
+    )
+    assert field_of_study_committed(
+        "Science-Computer", ["Computer Science"], dom_chip=True
+    )
+    assert field_of_study_committed(
+        "Field of Study* Computer Science ×", ["Computer Science"], dom_chip=True
+    )
+
+
 def test_fos_arts_other_not_committed_for_cs_intent():
     from verified_select import field_of_study_committed, field_of_study_taxonomy_match
 
@@ -756,6 +774,7 @@ def test_gate_degree_hash_wrong_suppressed_when_master_ok():
 
 
 if __name__ == "__main__":
+    test_fos_typed_filter_computer_is_not_a_chip()
     test_fos_arts_other_not_committed_for_cs_intent()
     test_action_judge_wrong_autofill_fos()
     test_supervisor_wrong_autofill_not_ok()

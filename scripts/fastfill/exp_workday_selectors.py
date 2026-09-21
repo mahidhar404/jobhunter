@@ -3289,7 +3289,8 @@ async def _fill_automation_id_impl(
                 "how_heard",
                 "source--source",
                 "source",
-            ):
+            ) and ftype_for_combo not in (FIELD_OF_STUDY, DISCIPLINE, MAJOR):
+                # FoS: never treat typed filter text as a committed chip (BBH).
                 ok = _value_matches_readback(fill_value, readback, mode="combobox")
             # Hard reject: Address Country must be US for dummy; Australia is FAIL
             if automation_id == "addressSection_country":
@@ -3302,8 +3303,29 @@ async def _fill_automation_id_impl(
                         detail["error"] = detail.get("error") or "non_us_country_readback"
             if ftype_for_combo in (FIELD_OF_STUDY, DISCIPLINE, MAJOR):
                 try:
-                    from verified_select import force_close_fos_widget
+                    from verified_select import (
+                        field_of_study_committed,
+                        force_close_fos_widget,
+                    )
 
+                    chip = await _read_fos_formfield_display(
+                        page,
+                        automation_id,
+                        intent=str(fill_value or ""),
+                        candidates=cands,
+                    )
+                    if chip and field_of_study_committed(chip, cands, dom_chip=True):
+                        readback = chip
+                        ok = True
+                    else:
+                        # Filter text / no option click is not a FoS commit.
+                        ok = bool(
+                            detail.get("ok")
+                            and detail.get("committed")
+                            and detail.get("option_clicked")
+                        )
+                        if not ok:
+                            readback = chip or ""
                     await force_close_fos_widget(page)
                     await settle_open_listbox(page)
                 except Exception:

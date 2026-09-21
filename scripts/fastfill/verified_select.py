@@ -4392,6 +4392,11 @@ async def _fos_type_filter_then_click(
         return True
 
     async def _close() -> None:
+        if filt is not None:
+            try:
+                await filt.fill("")
+            except Exception:
+                pass
         try:
             await force_close_fos_widget(page)
             await settle_open_listbox(page)

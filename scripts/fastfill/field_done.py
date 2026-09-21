@@ -207,10 +207,19 @@ def field_is_done_from_readback(
             or is_placeholder_select_value(chip)
         ):
             return DoneVerdict(False, "fos_uncommitted", rb)
-        has_chip = (
+        # Typed filter "computer" / "computer science" is not a chip (BBH).
+        # Science-Computer hyphen taxonomy and × / N-selected chrome still count.
+        cl = chip.strip().lower()
+        has_chrome = (
             multiselect_has_chip(s)
-            or dom_chip
             or workday_wrap_text_has_chip(s)
+            or "×" in s
+        )
+        if cl in {"computer", "computer science"} and not has_chrome:
+            return DoneVerdict(False, "fos_uncommitted_filter", rb)
+        has_chip = (
+            has_chrome
+            or (dom_chip and cl not in {"computer", "computer science"})
             or bool(fos_committed_chip_label(s))
         )
         if not has_chip:
