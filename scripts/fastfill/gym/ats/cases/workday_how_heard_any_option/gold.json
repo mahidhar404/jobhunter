@@ -1,0 +1,14 @@
+{
+  "fields": [
+    {
+      "key": "how_heard",
+      "selector": "#chip-chrome",
+      "committed": "1 item selected",
+      "required": true,
+      "notes": "Any leaf chip is OK. LinkedIn not required."
+    }
+  ],
+  "required_empty": [],
+  "gaps": [],
+  "notes": "Dummy-only; never submit. FAIL only if 0 items selected."
+}

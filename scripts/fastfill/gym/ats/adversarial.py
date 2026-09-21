@@ -427,8 +427,8 @@ async def _async_fill_workday_how_heard_hierarchical_chip() -> None:
         assert hier.get("ok") and hier.get("committed"), hier
         picked = str(hier.get("picked") or hier.get("value") or "")
         rb = str(hier.get("readback") or "")
-        assert "linkedin" in picked.lower() or "linkedin" in rb.lower(), hier
         assert how_heard_source_committed(rb, ["LinkedIn", "Indeed"]), rb
+        assert "1 item selected" in rb.lower() or picked.strip(), hier
         assert is_verified_fill_row(
             {
                 "type": "HOW_HEARD",

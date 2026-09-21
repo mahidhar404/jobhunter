@@ -1113,6 +1113,86 @@ async def run_inpage_flash_leftovers(
         except Exception:
             pass
         try:
+            from field_map import EXPERIENCE_DESCRIPTION, is_experience_role_description
+            from exp_workday_selectors import dummy_role_description
+
+            if ftype == EXPERIENCE_DESCRIPTION or is_experience_role_description(
+                {**row, "label": label, "name": str(row.get("name") or ""), "id": str(row.get("id") or "")}
+            ):
+                dummy = dummy_role_description(values)
+                filled_rd = False
+                loc_all = page.locator(
+                    '[data-automation-id="roleDescription"], '
+                    'textarea[name*="roleDescription" i], '
+                    'textarea[id*="roleDescription" i], '
+                    'textarea[aria-label*="Role Description" i]'
+                )
+                try:
+                    n_rd = await loc_all.count()
+                except Exception:
+                    n_rd = 0
+                for i_rd in range(min(n_rd, 8)):
+                    loc_rd = loc_all.nth(i_rd)
+                    try:
+                        if not await loc_rd.is_visible(timeout=400):
+                            continue
+                        existing = (await loc_rd.input_value() or "").strip()
+                        if existing and len(existing) >= 12:
+                            _record_ok(
+                                label=label or "Role Description",
+                                ftype=EXPERIENCE_DESCRIPTION,
+                                val=existing[:160],
+                                sel=f"roleDescription[{i_rd}]",
+                                readback=existing[:160],
+                                essayish=False,
+                                via="deterministic_reclaim_role_description",
+                            )
+                            filled_rd = True
+                            continue
+                        await loc_rd.fill(dummy)
+                        rb = (await loc_rd.input_value() or "").strip()
+                        if rb:
+                            _record_ok(
+                                label=label or "Role Description",
+                                ftype=EXPERIENCE_DESCRIPTION,
+                                val=dummy[:160],
+                                sel=f"roleDescription[{i_rd}]",
+                                readback=rb[:160],
+                                essayish=False,
+                                via="deterministic_reclaim_role_description",
+                            )
+                            filled_rd = True
+                    except Exception:
+                        continue
+                if filled_rd:
+                    continue
+        except Exception:
+            pass
+        try:
+            from field_map import SCHOOL as SCHOOL_TYPE
+
+            school_blob = f"{label} {row.get('automation_id') or ''} {sel}"
+            if ftype == SCHOOL_TYPE or re.search(
+                r"school|universit", school_blob, re.I
+            ):
+                from exp_workday_selectors import commit_school_prompt
+
+                sr = await commit_school_prompt(page, values, report)
+                if sr.get("verified"):
+                    _record_ok(
+                        label=label or "School or University",
+                        ftype=SCHOOL_TYPE,
+                        val=str(sr.get("value") or values.get(SCHOOL_TYPE) or ""),
+                        sel=str(sr.get("automation_id") or sel or "school"),
+                        readback=str(sr.get("readback") or "")[:120],
+                        essayish=False,
+                        via="deterministic_reclaim_school",
+                        extra={"picked": sr.get("picked")},
+                    )
+                    continue
+        except Exception:
+            pass
+        try:
             from workday_date_readback import is_required_experience_date_leftover
             from exp_workday_selectors import reclaim_workday_date_leftover
 

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Gym — Generac Role Description + School</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; }
+    label { display: block; font-weight: 600; margin-bottom: 0.25rem; }
+    .field { margin: 1rem 0; }
+    textarea, input[type=text] {
+      width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid #888;
+    }
+    #school-menu {
+      border: 1px solid #ccc; border-radius: 4px; padding: 4px; margin-top: 4px;
+    }
+    [role="option"] { padding: 6px 8px; cursor: pointer; }
+    [role="option"]:hover { background: #eef; }
+  </style>
+</head>
+<body>
+  <h1>My Experience — Role Description + School</h1>
+  <p>Dummy only. Never submit.</p>
+
+  <div data-automation-id="myExperiencePage">
+    <div data-automation-id="workExperience-1">
+      <div class="field">
+        <label for="rd1">Role Description*</label>
+        <textarea id="rd1" name="workExperience-1--roleDescription"
+                  data-automation-id="roleDescription" aria-required="true"></textarea>
+      </div>
+      <div class="field">
+        <label for="rd2">Role Description*</label>
+        <textarea id="rd2" name="workExperience-2--roleDescription"
+                  data-automation-id="roleDescription" aria-required="true"></textarea>
+      </div>
+      <div class="field">
+        <label for="rd3">Role Description*</label>
+        <textarea id="rd3" name="workExperience-3--roleDescription"
+                  data-automation-id="roleDescription" aria-required="true"></textarea>
+      </div>
+    </div>
+
+    <section data-automation-id="educationSection">
+      <div class="field" data-automation-id="formField-school" id="school-field">
+        <label for="school-input">School or University*</label>
+        <div id="school-chip"></div>
+        <input id="school-input" type="text" role="combobox" aria-required="true"
+               data-automation-id="schoolName" name="school" value="" autocomplete="off" />
+        <div id="school-menu" role="listbox" hidden></div>
+      </div>
+    </section>
+    <button data-automation-id="pageFooterNextButton" type="button">Next</button>
+  </div>
+
+  <script>
+    const DECOYS = ['Auburn University', 'Stanford University', 'MIT'];
+    const FILTERED = ['University of Alabama, Tuscaloosa', 'University of Alabama'];
+    const inp = document.getElementById('school-input');
+    const menu = document.getElementById('school-menu');
+    const chip = document.getElementById('school-chip');
+
+    function render(q) {
+      menu.innerHTML = '';
+      const needle = (q || '').toLowerCase();
+      const rows = needle.includes('alabama') || needle.includes('university of')
+        ? FILTERED : DECOYS;
+      rows.forEach(label => {
+        const el = document.createElement('div');
+        el.setAttribute('role', 'option');
+        el.setAttribute('data-automation-id', 'promptOption');
+        el.textContent = label;
+        el.addEventListener('click', () => {
+          inp.value = label;
+          chip.textContent = '1 item selected, ' + label;
+          menu.hidden = true;
+        });
+        menu.appendChild(el);
+      });
+    }
+    function openMenu() {
+      menu.hidden = false;
+      render(inp.value);
+    }
+    inp.addEventListener('focus', openMenu);
+    inp.addEventListener('click', openMenu);
+    inp.addEventListener('input', () => { menu.hidden = false; render(inp.value); });
+  </script>
+</body>
+</html>

@@ -1224,9 +1224,9 @@ def how_heard_source_committed(
     text (``Indeed`` typed into the search box, ``Internet job board``) are
     never enough — Walmart hierarchical menus leave that text without a chip.
 
-    Any *valid* source leaf (LinkedIn, Indeed, CareerBuilder, Glassdoor, …) is
-    done — do not reopen to swap siblings. Unknown chips (Antal Talent) still
-    fail when callers passed priority leaves.
+    Any committed chip (LinkedIn, Indeed, Career Fair, Antal Talent, …) is
+    done — do not reopen to swap siblings. FAIL only when chrome still shows
+    ``0 items selected``. LinkedIn is not required.
 
     Country Phone Code / Address Country chips must never count as how-heard.
     """
@@ -1238,20 +1238,7 @@ def how_heard_source_committed(
     if not multiselect_has_chip(s):
         # No chip chrome → typed filter / category header / single-value lookalike
         return False
-    # Chip present + known valid source → done (CareerBuilder vs Glassdoor: keep).
-    if committed_how_heard_leaf(s):
-        return True
-    cands = [str(c).strip() for c in (candidates or []) if str(c or "").strip()]
-    if not cands:
-        return True
-    leaf_cands = [c for c in cands if not is_how_heard_category_option(c)] or cands
-    sl = s.lower()
-    for c in leaf_cands:
-        if soft_value_match(c, s) or c.lower() in sl:
-            return True
-    # Callers passed priority leaves — unrelated chips (e.g. Antal Talent when
-    # LinkedIn was intended) are NOT committed; do not stop thrash on wrong chip.
-    return False
+    return True
 
 
 
@@ -3973,8 +3960,20 @@ async def fill_hierarchical_how_heard(
         subsection: str = "",
     ) -> bool:
         texts = [str(o.get("text") or "") for o in opts if not o.get("is_category")]
+        # Yogesh: first visible leaf that checkbox-commits wins. LinkedIn not required.
+        for text in texts:
+            if not text:
+                continue
+            detail["attempted_leaf"] = text
+            if await _commit_leaf(
+                text,
+                path=path,
+                subsection=subsection,
+                canonical=text,
+            ):
+                return True
         picked = _pick_priority_leaf_option(texts, leaves)
-        if not picked:
+        if not picked or picked in texts:
             return False
         detail["attempted_leaf"] = picked
         return await _commit_leaf(

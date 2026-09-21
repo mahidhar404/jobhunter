@@ -87,6 +87,7 @@ DETERMINISTIC_TYPES: frozenset[str] = frozenset(
         "CURRENT_COMPANY",
         "CURRENT_TITLE",
         "APPLYING_FOR",
+        "EXPERIENCE_DESCRIPTION",
         "COMMUTE",
         "MARKETING_CONSENT",
         # Compensation policy strings (never invent $) — catalog, not Flash

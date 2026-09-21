@@ -1,0 +1,9 @@
+{
+  "id": "workday_generac_role_school",
+  "platform": "workday",
+  "fail_class": "role_description_school_empty",
+  "playbook": "experience",
+  "description": "Invent dummy Role Description on all empty textareas; type-filter School to University of Alabama.",
+  "fidelity": "low",
+  "live_signoff": false
+}
