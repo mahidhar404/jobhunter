@@ -6637,9 +6637,25 @@ async def _click_next_advance(page, report: dict | None = None) -> list[dict]:
         }
     ]
     try:
-        from verified_select import listbox_still_open, settle_before_advance
+        from verified_select import (
+            close_how_heard_before_advance,
+            listbox_still_open,
+            settle_before_advance,
+        )
 
         settle = await settle_before_advance(page, report)
+        hh_close = await close_how_heard_before_advance(page)
+        if hh_close.get("chip") and not hh_close.get("still_open"):
+            settle["still_open"] = False
+            settle["how_heard_chip_override"] = True
+            if report is not None:
+                report["how_heard_chip_override"] = True
+                report["listbox_open"] = False
+                report["mid_widget_open"] = False
+                if report.get("advance_blocked_reason") == "listbox_still_open":
+                    report.pop("advance_blocked_reason", None)
+        elif hh_close.get("still_open"):
+            settle["still_open"] = True
         if settle.get("still_open"):
             from verified_select import fos_skip_allows_advance, fos_widget_expanded
 
@@ -6878,6 +6894,14 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
         field_type=HOW_HEARD,
     )
     if skip_contract:
+        # skip_lock(how_heard_chip) used to return with the hierarchical
+        # portal still open — Contact Next then STOP(listbox_still_open).
+        try:
+            from verified_select import force_close_how_heard_widget
+
+            await force_close_how_heard_widget(page, hide_portal=True)
+        except Exception:
+            pass
         return skip_contract
 
     def _learn(ok_result: dict) -> dict:
@@ -6927,8 +6951,9 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
     async def _settle_ok(ok_result: dict) -> dict:
         """Close open search menu after commit; learn mapping."""
         try:
-            from verified_select import settle_open_listbox
+            from verified_select import force_close_how_heard_widget, settle_open_listbox
 
+            await force_close_how_heard_widget(page, hide_portal=True)
             await settle_open_listbox(page)
         except Exception:
             pass
@@ -8055,6 +8080,7 @@ async def _gate_then_advance(page, report: dict, phase: dict) -> bool:
 
     try:
         from verified_select import (
+            close_how_heard_before_advance,
             fos_chip_committed_on_page,
             fos_widget_expanded,
             force_close_fos_widget,
@@ -8092,8 +8118,16 @@ async def _gate_then_advance(page, report: dict, phase: dict) -> bool:
             phase["fingerprint_before"] = before["fingerprint"]
             phase["fingerprint_after"] = after["fingerprint"]
             return _budget_done(False)
+        # Any How-Heard chip: force-close leftover hierarchical portal before
+        # Contact Next (1843Z listbox_still_open after LinkedIn chip).
+        hh_close = await close_how_heard_before_advance(page)
         lb_open = await listbox_still_open(page)
         fos_exp = await fos_widget_expanded(page)
+        if hh_close.get("chip") and not hh_close.get("still_open"):
+            report["how_heard_chip_override"] = True
+            lb_open = await listbox_still_open(page)
+        elif hh_close.get("still_open"):
+            lb_open = True
         if lb_open or fos_exp:
             await force_close_fos_widget(page)
             await settle_fos_widget_until_closed(
@@ -8130,6 +8164,10 @@ async def _gate_then_advance(page, report: dict, phase: dict) -> bool:
                     lb_open = False
                     fos_exp = False
                     report["fos_skip_override"] = True
+            # FoS chip/skip must not swallow a How-Heard portal that refused
+            # to close after a chip (or an empty How-Heard still expanded).
+            if hh_close.get("still_open"):
+                lb_open = True
         if lb_open or fos_exp:
             phase["advance_blocked_reason"] = "listbox_still_open"
             report["advance_blocked_reason"] = "listbox_still_open"

@@ -578,6 +578,16 @@ async def advance_page_if_ready(page, report: dict | None) -> AdvanceDecision:
                     settle["still_open"] = False
                     settle["fos_skip_override"] = True
         if settle.get("still_open"):
+            from verified_select import close_how_heard_before_advance
+
+            hh_close = await close_how_heard_before_advance(page)
+            if hh_close.get("chip") and not hh_close.get("still_open"):
+                report["how_heard_chip_override"] = True
+                report["listbox_open"] = False
+                report["mid_widget_open"] = False
+                settle["still_open"] = False
+                settle["how_heard_chip_override"] = True
+        if settle.get("still_open"):
             report["advance_blocked_reason"] = "listbox_still_open"
             report["listbox_open"] = True
             report["mid_widget_open"] = True

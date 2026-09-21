@@ -1466,8 +1466,23 @@ async def how_heard_widget_expanded(page) -> bool:
         return False
 
 
-async def force_close_how_heard_widget(page) -> None:
-    """Close How-Heard/source dropdown chrome so it cannot steal State/Next."""
+async def force_close_how_heard_widget(page, *, hide_portal: bool | None = None) -> None:
+    """Close How-Heard/source dropdown chrome so it cannot steal State/Next.
+
+    Workday hierarchical menus portal ``promptList`` / ``[role=listbox]`` under
+    ``body``. Blur + ``aria-expanded=false`` + body click is not enough when
+    the portal ignores outside-click (Generac ``listbox_still_open`` after a
+    LinkedIn chip, ``generac_role_school_A_20260921T1843Z``).
+
+    After a committed chip, hide leftover non-Skills portals so Contact Next
+    is not blocked. Do not hide before a chip exists — hierarchical fill
+    still needs the open menu.
+    """
+    if hide_portal is None:
+        try:
+            hide_portal = await how_heard_chip_committed_on_page(page)
+        except Exception:
+            hide_portal = False
     try:
         await page.evaluate(
             """() => {
@@ -1494,6 +1509,10 @@ async def force_close_how_heard_widget(page) -> None:
                 if (active.blur) active.blur();
                 active.setAttribute('aria-expanded', 'false');
               }
+              const outside = document.querySelector(
+                'h1, h2, [data-automation-id="contactInformationPage"] label'
+              );
+              if (outside && outside.click) outside.click();
               document.body.click();
             }"""
         )
@@ -1505,9 +1524,60 @@ async def force_close_how_heard_widget(page) -> None:
 
         await press_escape_unless_captcha(page)
         await page.wait_for_timeout(60)
+        await press_escape_unless_captcha(page)
+        await page.wait_for_timeout(40)
+    except Exception:
+        pass
+    try:
+        await page.keyboard.press("Tab")
+        await page.wait_for_timeout(40)
     except Exception:
         pass
     await settle_open_listbox(page)
+    if hide_portal:
+        try:
+            await page.evaluate(
+                """() => {
+                  const vis = (el) => {
+                    if (!el) return false;
+                    const r = el.getBoundingClientRect();
+                    const cs = window.getComputedStyle(el);
+                    return r.width > 0 && r.height > 0
+                      && cs.visibility !== 'hidden' && cs.display !== 'none'
+                      && !el.hasAttribute('hidden');
+                  };
+                  const isSkills = (el) => {
+                    let n = el;
+                    for (let i = 0; i < 8 && n; i++, n = n.parentElement) {
+                      const aid = ((n.getAttribute && n.getAttribute('data-automation-id')) || '').toLowerCase();
+                      const cls = (n.className || '').toString().toLowerCase();
+                      if (/\\bskills?\\b|suggested.?skill|skill.?chip|formfield-skill/.test(aid + ' ' + cls))
+                        return true;
+                    }
+                    return false;
+                  };
+                  const menus = document.querySelectorAll(
+                    '[role="listbox"],[data-automation-id="promptList"]'
+                  );
+                  for (const lb of menus) {
+                    if (!vis(lb) || isSkills(lb)) continue;
+                    lb.setAttribute('hidden', '');
+                    lb.setAttribute('aria-hidden', 'true');
+                    lb.style.visibility = 'hidden';
+                  }
+                  document.querySelectorAll('[aria-expanded="true"]').forEach((el) => {
+                    const aid = ((el.getAttribute && el.getAttribute('data-automation-id')) || '').toLowerCase();
+                    const name = (el.getAttribute('name') || '').toLowerCase();
+                    if (aid.includes('source') || name.includes('source')
+                        || el.getAttribute('role') === 'combobox') {
+                      el.setAttribute('aria-expanded', 'false');
+                    }
+                  });
+                }"""
+            )
+            await page.wait_for_timeout(60)
+        except Exception:
+            pass
 
 
 async def how_heard_chip_committed_on_page(page) -> bool:
@@ -1519,6 +1589,46 @@ async def how_heard_chip_committed_on_page(page) -> bool:
     if how_heard_source_committed(snip):
         return True
     return False
+
+
+async def close_how_heard_before_advance(page) -> dict[str, Any]:
+    """Force-close How-Heard portal after any chip, before Contact Next.
+
+    Escape, click outside, ``aria-expanded=false``, then hide leftover
+    ``promptList`` / ``[role=listbox]`` when a chip is committed. FAIL only
+    when the chip is missing or the listbox is still open after close
+    attempts — do not leave hierarchical chrome open.
+    """
+    detail: dict[str, Any] = {"chip": False, "still_open": False, "settled": False}
+    try:
+        chip = await how_heard_chip_committed_on_page(page)
+        detail["chip"] = bool(chip)
+        await force_close_how_heard_widget(page, hide_portal=bool(chip))
+        try:
+            await page.wait_for_timeout(80)
+        except Exception:
+            pass
+        still = bool(
+            await listbox_still_open(page) or await how_heard_widget_expanded(page)
+        )
+        if still:
+            await force_close_how_heard_widget(page, hide_portal=bool(chip))
+            try:
+                await page.wait_for_timeout(80)
+            except Exception:
+                pass
+            still = bool(
+                await listbox_still_open(page) or await how_heard_widget_expanded(page)
+            )
+        detail["still_open"] = still
+        detail["settled"] = bool(chip) and not still
+    except Exception as e:
+        detail["error"] = str(e)[:80]
+        try:
+            detail["still_open"] = await listbox_still_open(page)
+        except Exception:
+            detail["still_open"] = True
+    return detail
 
 
 async def listbox_still_open(page) -> bool:
@@ -1712,13 +1822,21 @@ async def settle_before_advance(page, report: dict | None = None) -> dict:
                     detail["fos_chip_override"] = True
                     still = False
             if still:
-                # 0842Z: valid How-Heard leaf chip committed but portal listbox
-                # still open — close and do not block other fields / Next.
-                hh_ok = hh_chip or await how_heard_chip_committed_on_page(page)
-                if hh_ok:
-                    await force_close_how_heard_widget(page)
-                    detail["how_heard_chip_override"] = True
-                    still = False
+                # 1843Z: any How-Heard chip + leftover hierarchical portal —
+                # force-close (Escape / click outside / aria-expanded=false /
+                # hide promptList) before Contact Next. FAIL only if the chip
+                # is missing or the listbox is still open after close attempts.
+                hh_close = await close_how_heard_before_advance(page)
+                if hh_close.get("chip") and not hh_close.get("still_open"):
+                    still_lb = await listbox_still_open(page)
+                    still_hh = await how_heard_widget_expanded(page)
+                    still_exp = await fos_widget_expanded(page)
+                    still = still_lb or still_exp or still_hh
+                    if not still_lb and not still_hh:
+                        detail["how_heard_chip_override"] = True
+                        still = still_exp
+                elif hh_close.get("still_open"):
+                    still = True
             detail["still_open"] = still
             detail["settled"] = not still
             if report is not None:

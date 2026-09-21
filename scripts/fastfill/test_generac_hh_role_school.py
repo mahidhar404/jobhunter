@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 HH_GYM = ROOT / "gym/ats/cases/workday_how_heard_any_option/form.html"
 ROLE_SCHOOL_GYM = ROOT / "gym/ats/cases/workday_generac_role_school/form.html"
+HH_LISTBOX_GYM = ROOT / "gym/ats/cases/workday_how_heard_chip_listbox_open/form.html"
 
 
 def test_how_heard_any_chip_is_committed() -> None:
@@ -240,6 +241,93 @@ def test_gym_role_description_and_school() -> None:
     assert "university" in blob, (school_val, school_chip, school)
 
 
+def test_click_next_closes_how_heard_after_chip() -> None:
+    """1843Z: LinkedIn chip + leftover promptList must close before Contact Next."""
+    import exp_workday_selectors as wd
+
+    src = inspect.getsource(wd._click_next_advance)
+    assert "close_how_heard_before_advance" in src
+    adv_src = inspect.getsource(wd)
+    assert "close_how_heard_before_advance" in adv_src
+
+
+def test_gym_chip_plus_open_listbox_allows_next() -> None:
+    """Chip committed + leftover portal → force-close → Next not blocked."""
+    html = HH_LISTBOX_GYM.read_text(encoding="utf-8")
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from verified_select import (
+            close_how_heard_before_advance,
+            how_heard_chip_committed_on_page,
+            listbox_still_open,
+            settle_before_advance,
+        )
+
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            assert await listbox_still_open(page), "fixture starts with open portal"
+            assert await how_heard_chip_committed_on_page(page)
+            report: dict = {"filled": [], "missed": []}
+            detail = await close_how_heard_before_advance(page)
+            still = await listbox_still_open(page)
+            settle = await settle_before_advance(page, report)
+            clicks = await wd._click_next_advance(page, report)
+            await browser.close()
+            return detail, still, settle, clicks, report
+
+    detail, still, settle, clicks, report = asyncio.run(_run())
+    assert detail.get("chip") is True, detail
+    assert detail.get("still_open") is False, detail
+    assert still is False
+    assert not settle.get("still_open"), settle
+    assert report.get("advance_blocked_reason") != "listbox_still_open", report
+    assert not any(
+        isinstance(c, dict) and c.get("reason") == "listbox_still_open" for c in clicks
+    ), clicks
+
+
+def test_gym_no_chip_open_listbox_blocks_next() -> None:
+    """No How-Heard chip + leftover portal → FAIL before Contact Next."""
+    html = HH_LISTBOX_GYM.read_text(encoding="utf-8").replace(
+        "1 item selected, LinkedIn", "0 items selected"
+    )
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from verified_select import (
+            close_how_heard_before_advance,
+            how_heard_chip_committed_on_page,
+            listbox_still_open,
+        )
+
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            assert await listbox_still_open(page)
+            assert not await how_heard_chip_committed_on_page(page)
+            report: dict = {"filled": [], "missed": []}
+            detail = await close_how_heard_before_advance(page)
+            clicks = await wd._click_next_advance(page, report)
+            await browser.close()
+            return detail, clicks, report
+
+    detail, clicks, report = asyncio.run(_run())
+    assert detail.get("chip") is False, detail
+    assert detail.get("still_open") is True, detail
+    assert report.get("advance_blocked_reason") == "listbox_still_open", report
+    assert any(
+        isinstance(c, dict) and c.get("reason") == "listbox_still_open" for c in clicks
+    ), clicks
+
+
 def main() -> int:
     test_how_heard_any_chip_is_committed()
     test_zero_items_blocks_advance()
@@ -249,6 +337,9 @@ def main() -> int:
     test_gym_how_heard_commits_first_visible_leaf()
     test_gym_empty_how_heard_still_blocks_advance()
     test_gym_role_description_and_school()
+    test_click_next_closes_how_heard_after_chip()
+    test_gym_chip_plus_open_listbox_allows_next()
+    test_gym_no_chip_open_listbox_blocks_next()
     print("test_generac_hh_role_school: OK")
     return 0
 

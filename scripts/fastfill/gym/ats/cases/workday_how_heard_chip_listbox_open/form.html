@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Gym — How-Heard chip + leftover hierarchical listbox</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 560px; margin: 2rem auto; }
+    label { display: block; margin-bottom: 0.35rem; font-weight: 600; }
+    .field { margin-bottom: 1.25rem; }
+    #hh-portal {
+      border: 1px solid #333; background: #fff; padding: 8px;
+      position: absolute; top: 140px; left: 24px; width: 280px;
+    }
+    [role="option"] { padding: 6px 8px; }
+    button.nav { margin-top: 8rem; padding: 8px 16px; }
+  </style>
+</head>
+<body>
+  <h1>Contact — How Did You Hear leftover portal</h1>
+  <p>Dummy only. Never submit. Chip is committed; portal stays open until force-close.</p>
+
+  <div data-automation-id="contactInformationPage">
+    <div class="field" data-automation-id="formField-source" id="hh-field">
+      <label for="hh-input">How Did You Hear About Us?*</label>
+      <div id="chip-wrap">
+        <span id="chip-chrome">1 item selected, LinkedIn</span>
+      </div>
+      <button id="hh-btn" type="button" aria-haspopup="listbox"
+              aria-label="How Did You Hear About Us">Select One</button>
+      <input id="hh-input" type="text" name="source--source"
+             data-automation-id="source--source"
+             role="combobox" aria-required="true" aria-expanded="true"
+             value="" autocomplete="off" />
+    </div>
+    <button class="nav" id="next-btn" data-automation-id="bottom-navigation-next-button"
+            type="button">Next</button>
+  </div>
+
+  <!-- Workday-style body portal: ignores body click / Escape. -->
+  <div id="hh-portal" role="listbox" data-automation-id="promptList">
+    <div role="option" data-automation-id="promptOption">LinkedIn</div>
+    <div role="option" data-automation-id="promptOption">Indeed</div>
+    <div role="option" data-automation-id="promptOption">Career Fair</div>
+  </div>
+</body>
+</html>
