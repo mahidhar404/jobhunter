@@ -2205,6 +2205,52 @@ def fos_filter_tokens(value: str = "", aliases: list[str] | None = None) -> list
     return out[:2]
 
 
+def how_heard_filter_tokens(value: str = "", aliases: list[str] | None = None) -> list[str]:
+    """How-Heard type-filter tokens: LinkedIn first; never category headers.
+
+    National Indemnity / BBH-class Workday How-Heard is a searchable
+    combobox. Typing the leaf reveals LinkedIn. Never type
+    ``Internet job board`` (Capco: zeros the menu). Dummy-only.
+    """
+    out: list[str] = []
+
+    def _add(s: str) -> None:
+        t = (s or "").strip()
+        if not t:
+            return
+        try:
+            if is_how_heard_category_option(t):
+                return
+        except Exception:
+            if t.lower() in ("internet job board", "internet", "job board", "job boards"):
+                return
+        if t.lower() not in {x.lower() for x in out}:
+            out.append(t)
+
+    _add("LinkedIn")
+    try:
+        from fill_verify import how_heard_leaf_candidates
+        from gh_select import _type_fragment_for
+
+        for leaf in how_heard_leaf_candidates():
+            _add(str(leaf))
+            if len(out) >= 2:
+                break
+        frag = _type_fragment_for(
+            "HOW_HEARD",
+            [c for c in ([value] + list(aliases or [])) if c],
+        )
+        if frag:
+            _add(str(frag))
+    except Exception:
+        pass
+    for a in [value, *(aliases or [])]:
+        _add(str(a or ""))
+        if len(out) >= 2:
+            break
+    return out[:2] or ["LinkedIn"]
+
+
 def pick_best_scored_option(
     texts: list[str],
     aliases: Iterable[str],
@@ -4433,6 +4479,237 @@ async def _fos_type_filter_then_click(
     return detail
 
 
+_HOW_HEARD_POPUP_FILTER_SELS = (
+    'input[data-automation-id*="searchBox" i]',
+    'input[data-automation-id*="promptSearch" i]',
+    'input[placeholder*="Search" i]',
+    'input[aria-label*="Search" i]',
+    '[role="listbox"] input:not([type="hidden"])',
+    '[data-automation-id*="wd-popup"] input:not([type="hidden"])',
+)
+
+
+async def resolve_how_heard_filter_input(page, preferred: Any | None = None, root: Any | None = None):
+    """Find the How-Heard search/filter input. Never a phone-country box."""
+
+    async def _is_real_safe(loc) -> bool:
+        if loc is None:
+            return False
+        try:
+            if await loc.count() == 0:
+                return False
+        except Exception:
+            return False
+        try:
+            if not await loc.is_visible(timeout=400):
+                return False
+        except Exception:
+            return False
+        try:
+            tag = (
+                await loc.evaluate("el => (el.tagName || '').toLowerCase()")
+            ) or ""
+            if tag not in ("input", "textarea"):
+                return False
+        except Exception:
+            return False
+        try:
+            if not await is_how_heard_safe_filter_input(loc):
+                return False
+        except Exception:
+            return False
+        return True
+
+    if await _is_real_safe(preferred):
+        return preferred
+    scope = root if root is not None else page
+    for sel in _HOW_HEARD_INPUT_SELS.split(", ") + list(_HOW_HEARD_POPUP_FILTER_SELS):
+        try:
+            loc = scope.locator(sel).first
+        except Exception:
+            continue
+        if await _is_real_safe(loc):
+            return loc
+    if root is not None:
+        for sel in _HOW_HEARD_POPUP_FILTER_SELS:
+            try:
+                loc = page.locator(sel).first
+            except Exception:
+                continue
+            if await _is_real_safe(loc):
+                return loc
+    return preferred
+
+
+async def _how_heard_type_filter_then_click(
+    page,
+    *,
+    filter_input,
+    value: str,
+    aliases: list[str],
+    score_fn: Callable[[str, str], int] | None = None,
+    timeout_ms: int = 5000,
+    option_selectors: list[str] | None = None,
+    root: Any | None = None,
+    use_type: bool = True,
+    min_score: int = 70,
+    primary: str = "",
+) -> dict[str, Any]:
+    """Type How-Heard filter → wait for filtered options → click leaf.
+
+    Never ArrowDown-scroll the unfiltered taxonomy. Never Enter.
+    Never type category headers (Internet job board). Dummy-only.
+    """
+    score_fn = score_fn or _default_score_option
+    intent = (primary or value or "").strip()
+    try:
+        if not intent or is_how_heard_category_option(intent):
+            intent = "LinkedIn"
+    except Exception:
+        if not intent or intent.lower() in ("internet job board", "job board"):
+            intent = "LinkedIn"
+    cands = [c for c in (aliases or []) if c]
+    if intent and intent not in cands:
+        cands = [intent, *cands]
+    try:
+        from fill_verify import how_heard_leaf_candidates, pick_how_heard_from_options
+
+        for leaf in how_heard_leaf_candidates():
+            if leaf and leaf not in cands:
+                cands.append(leaf)
+    except Exception:
+        pick_how_heard_from_options = None  # type: ignore[assignment]
+    detail: dict[str, Any] = {
+        "mode": "how_heard_type_filter",
+        "algorithm": "how_heard_type_filter_then_click",
+        "option_clicked": False,
+        "words": split_select_words(intent)[:12],
+        "steps": [],
+        "typed_frag": "",
+        "aliases_tried": cands[:12],
+        "min_score": min_score,
+    }
+
+    async def _wait_and_pick(phase: str) -> bool:
+        _opts, texts = await wait_for_option_texts(
+            page,
+            selectors=option_selectors or _HOW_HEARD_OPTION_SELS,
+            timeout_ms=min(int(timeout_ms or 5000), 2800),
+            filter_input=None,
+            nudge=False,
+            root=root,
+            field_type="HOW_HEARD",
+            portal_fallback=False,
+        )
+        picked = ""
+        best_s = 0
+        if pick_how_heard_from_options is not None and texts:
+            try:
+                picked = str(pick_how_heard_from_options(texts) or "")
+            except Exception:
+                picked = ""
+            if picked:
+                best_s = 100
+        if not picked:
+            pick = pick_best_scored_option(
+                texts, cands, score_fn, intent=intent, min_score=min_score
+            )
+            detail["steps"].append(
+                {
+                    "phase": phase,
+                    "n_options": len(texts),
+                    "best": (pick[2], pick[1][:60]) if pick else None,
+                }
+            )
+            if pick:
+                _idx, picked, best_s = pick
+        else:
+            detail["steps"].append(
+                {
+                    "phase": phase,
+                    "n_options": len(texts),
+                    "best": (best_s, picked[:60]),
+                }
+            )
+        detail["options"] = (texts or [])[:20]
+        if not picked:
+            return False
+        try:
+            if is_how_heard_category_option(picked):
+                return False
+        except Exception:
+            pass
+        clicked = await click_option_exact_text(
+            page,
+            picked,
+            root=root,
+            timeout_ms=timeout_ms,
+            allow_soft=True,
+            field_type="HOW_HEARD",
+        )
+        if not clicked:
+            return False
+        detail.update(
+            {
+                "option_clicked": True,
+                "picked": picked,
+                "score": best_s,
+                "algorithm": "how_heard_type_filter_then_click",
+            }
+        )
+        return True
+
+    async def _close() -> None:
+        if filt is not None:
+            try:
+                await filt.fill("")
+            except Exception:
+                pass
+        try:
+            await force_close_how_heard_widget(page)
+            await settle_open_listbox(page)
+        except Exception:
+            pass
+
+    try:
+        if filter_input is not None:
+            await filter_input.click(timeout=800, force=True)
+    except Exception:
+        pass
+    try:
+        await page.wait_for_timeout(250)
+    except Exception:
+        pass
+    filt = await resolve_how_heard_filter_input(page, filter_input, root)
+    tokens = how_heard_filter_tokens(intent, cands) if use_type else []
+
+    if filt is not None and tokens:
+        for tok in tokens:
+            detail["typed_frag"] = tok
+            ok_type = await _type_into_filter(filt, tok, timeout_ms=timeout_ms)
+            if not ok_type:
+                try:
+                    await page.keyboard.type(tok[:28], delay=25)
+                    ok_type = True
+                except Exception:
+                    ok_type = False
+            if not ok_type:
+                continue
+            try:
+                await page.wait_for_timeout(450)
+            except Exception:
+                pass
+            if await _wait_and_pick(f"filter:{tok}"):
+                return detail
+    elif await _wait_and_pick("visible_only"):
+        return detail
+
+    await _close()
+    detail["error"] = "no_matching_option"
+    detail["reason"] = "how_heard_filter_no_match"
+    return detail
+
+
 async def typable_dropdown_narrow_and_click(
     page,
     *,
@@ -4514,6 +4791,24 @@ async def typable_dropdown_narrow_and_click(
     # (BBH live: listbox thrash, never commits Computer Science).
     if ftype_u in _FOS_TYPES:
         return await _fos_type_filter_then_click(
+            page,
+            filter_input=filter_input,
+            value=value,
+            aliases=cands,
+            score_fn=score_fn,
+            timeout_ms=timeout_ms,
+            option_selectors=option_selectors,
+            root=root,
+            use_type=use_type,
+            min_score=min_score,
+            primary=primary,
+        )
+
+    # How-Heard: type-filter LinkedIn then click (National Indemnity).
+    # Hierarchical tenants already committed in fill_workday_combobox.
+    # Never fiber Tab-commit; never type "Internet job board".
+    if ftype_u in ("HOW_HEARD", "SOURCE") or "how did you hear" in lab_l:
+        return await _how_heard_type_filter_then_click(
             page,
             filter_input=filter_input,
             value=value,
@@ -5699,6 +5994,8 @@ async def fill_workday_combobox(
 
     if rejectors:
 
+        base_score = score_fn
+
         def _score_with_reject(opt: str, alias: str) -> int:
             for rej in rejectors:
                 try:
@@ -5706,7 +6003,7 @@ async def fill_workday_combobox(
                         return 0
                 except Exception:
                     pass
-            return int(score_fn(opt, alias) or 0)
+            return int(base_score(opt, alias) or 0)
 
         score_fn = _score_with_reject
 
@@ -5721,34 +6018,6 @@ async def fill_workday_combobox(
         cands = [*leaves, *cats]
         if is_how_heard_category_option(value_n) and leaves:
             value_n = leaves[0]
-        # MCP NXP: click → category → leaf → chip. Never type as commit.
-        filt = filter_input if filter_input is not None else control
-        try:
-            hier = await fill_hierarchical_how_heard(
-                page,
-                filt,
-                leaf_candidates=leaves or None,
-                category_candidates=cats or None,
-            )
-            hier["mode"] = "workday_combobox"
-            if hier.get("ok") and hier.get("committed"):
-                return hier
-            if not hier.get("committed"):
-                hier["ok"] = False
-                hier["verified"] = False
-                hier["reason"] = hier.get("reason") or "how_heard_no_chip"
-                return hier
-        except Exception as e:
-            return {
-                "mode": "workday_combobox",
-                "algorithm": "hierarchical_how_heard",
-                "ok": False,
-                "verified": False,
-                "committed": False,
-                "option_clicked": False,
-                "error": f"how_heard_hier:{e}"[:120],
-                "reason": "how_heard_no_chip",
-            }
 
     detail = await fill_typable_dropdown(
         page,
@@ -5781,6 +6050,27 @@ async def fill_workday_combobox(
                 detail["verified"] = False
                 detail["committed"] = False
                 detail["reason"] = detail.get("reason") or "how_heard_category_not_chip"
+        if detail.get("ok") and detail.get("committed"):
+            return detail
+        # Type-filter miss (no LinkedIn in unfiltered list): NXP/Walmart
+        # hierarchy still needs click → category → leaf → chip.
+        try:
+            await force_close_how_heard_widget(page)
+        except Exception:
+            pass
+        filt = filter_input if filter_input is not None else control
+        try:
+            hier = await fill_hierarchical_how_heard(
+                page,
+                filt,
+                leaf_candidates=leaves or None,
+                category_candidates=cats or None,
+            )
+            hier["mode"] = "workday_combobox"
+            if hier.get("ok") and hier.get("committed"):
+                return hier
+        except Exception:
+            pass
     return detail
 
 

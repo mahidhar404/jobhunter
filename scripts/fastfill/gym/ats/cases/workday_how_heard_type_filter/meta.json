@@ -1,0 +1,8 @@
+{
+  "id": "workday_how_heard_type_filter",
+  "platform": "workday",
+  "family": "workday_how_heard",
+  "description": "National Indemnity-shaped How Did You Hear: empty Select One + huge taxonomy. Type LinkedIn into the filter, click the leaf. Never ArrowDown-scroll the unfiltered list. FAIL-before-ADVANCE if still empty.",
+  "fidelity": "medium",
+  "live_signoff": false
+}

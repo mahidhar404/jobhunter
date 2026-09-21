@@ -65,6 +65,9 @@ COVERAGE_MATRIX: list[dict[str, str]] = [
     {"class": "thrash", "taxonomy": "FAIL_THRASH", "playbook": "react_select_portal",
      "case": "workday_education_fos_type_filter",
      "test": "test_education_fos_type_filter_selects_without_arrowdown"},
+    {"class": "select_commit", "taxonomy": "FAIL_BLANK", "playbook": "workday_how_heard",
+     "case": "workday_how_heard_type_filter",
+     "test": "test_how_heard_type_filter_selects_linkedin_without_arrowdown"},
     # Select commit
     {"class": "select_commit", "taxonomy": "FAIL_BLANK", "playbook": "react_select_portal",
      "case": "gh_race_decline", "test": "test_fill_gh_race_decline"},
@@ -1096,6 +1099,15 @@ def test_education_fos_type_filter_selects_without_arrowdown() -> None:
     _tf()
 
 
+def test_how_heard_type_filter_selects_linkedin_without_arrowdown() -> None:
+    """Delegate to How-Heard type-filter (LinkedIn, no ArrowDown) regression."""
+    from test_workday_how_heard_type_filter import (
+        test_how_heard_type_filter_selects_linkedin_without_arrowdown as _tf,
+    )
+
+    _tf()
+
+
 async def _async_multipage_chain_reaches_review() -> None:
     from page_progress import footer_primary_wizard_incomplete, probe_footer_primary
     from score import score_page
@@ -1335,6 +1347,8 @@ _ALL_TESTS: list[tuple[str, Callable[[], None]]] = [
     ("test_education_fos_wrong_chip_reclaim", test_education_fos_wrong_chip_reclaim),
     ("test_education_fos_type_filter_selects_without_arrowdown",
      test_education_fos_type_filter_selects_without_arrowdown),
+    ("test_how_heard_type_filter_selects_linkedin_without_arrowdown",
+     test_how_heard_type_filter_selects_linkedin_without_arrowdown),
     ("test_multipage_chain_reaches_review", test_multipage_chain_reaches_review),
     ("test_battle_multipage_chain_reaches_review", test_battle_multipage_chain_reaches_review),
 ]

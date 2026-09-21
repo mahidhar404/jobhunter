@@ -35,6 +35,7 @@ SKIP_PLAYWRIGHT = frozenset({
     "test_field_done",
     "test_fill_contract",
     "test_how_heard_hierarchy",
+    "test_workday_how_heard_type_filter",
     "test_page_complete_gate",
     "test_phone_country_code",
     "test_reverify_residuals_20260811",

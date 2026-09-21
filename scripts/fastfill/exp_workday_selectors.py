@@ -392,6 +392,21 @@ def _is_contact_core_required_empty(row: dict) -> bool:
         return True
     if "zip" in blob or "postal" in blob:
         return True
+    # How Did You Hear is required on My Information for many Workday
+    # tenants (National Indemnity). Live empty must FAIL-before-ADVANCE.
+    if re.search(
+        r"how (did|do) you (hear|learn)|where did you hear|hear about",
+        blob,
+    ):
+        return True
+    if (
+        "how_heard" in compact
+        or "howdidyouhear" in compact
+        or "candidatesource" in compact
+        or "formfield-source" in compact
+        or "source--source" in compact
+    ):
+        return True
     return False
 
 
@@ -3981,7 +3996,9 @@ REQUIRED_EMPTY_JS = """() => {
   });
   // Workday multi-select (how heard): filter typed but no committed chip
   document.querySelectorAll(
-    '[data-automation-id="formField-source"], [data-automation-id*="formField-source"]'
+    '[data-automation-id="formField-source"], [data-automation-id*="formField-source"], '
+    + '[data-automation-id="formField-how_heard"], [data-automation-id="formField-howDidYouHear"], '
+    + '[data-automation-id="formField-candidateSource"]'
   ).forEach((field) => {
     if (!isVisible(field)) return;
     const t = (field.innerText || '').replace(/\\s+/g, ' ').trim().toLowerCase();
@@ -6339,6 +6356,117 @@ async def _click_next_advance(page, report: dict | None = None) -> list[dict]:
 # _is_verified_fill / _how_heard_candidates imported from fill_verify at module load
 
 
+async def _fill_how_heard_type_filter(
+    page,
+    values: dict | None,
+    candidates: list[str],
+    intent: str,
+    aid: str,
+    report: dict | None,
+    settle_ok,
+) -> dict | None:
+    """Type-filter LinkedIn then click. None when the widget is missing or unfilled."""
+    try:
+        from fill_verify import how_heard_leaf_candidates
+        from verified_select import fill_workday_combobox
+
+        leaves = list(how_heard_leaf_candidates(values) or ["LinkedIn"])
+        intent_leaf = str(leaves[0] if leaves else "LinkedIn")
+        control = None
+        for sel in (
+            '[data-automation-id="formField-source"] button[aria-haspopup="listbox"]',
+            '[data-automation-id="formField-howDidYouHear"] button[aria-haspopup="listbox"]',
+            '[data-automation-id="formField-how_heard"] button[aria-haspopup="listbox"]',
+            '[data-automation-id="formField-candidateSource"] button[aria-haspopup="listbox"]',
+            '[data-automation-id="formField-source"] [role="combobox"]',
+            '[data-automation-id="formField-howDidYouHear"] [role="combobox"]',
+            '[data-automation-id="formField-how_heard"] [role="combobox"]',
+            'input[name="source--source"]',
+            '[data-automation-id="source--source"]',
+            'label:has-text("How Did You Hear") ~ * button',
+            'label:has-text("How Did You Hear") ~ * [role="combobox"]',
+        ):
+            loc = page.locator(sel).first
+            try:
+                if await loc.count() and await loc.is_visible(timeout=350):
+                    control = loc
+                    break
+            except Exception:
+                continue
+        if control is None:
+            loc, _sel = await _resolve_contact_locator(page, "how_heard")
+            try:
+                if await loc.count() and await loc.is_visible(timeout=350):
+                    control = loc
+            except Exception:
+                control = None
+        if control is None:
+            return None
+        filt = None
+        try:
+            from verified_select import resolve_how_heard_filter_input
+
+            filt = await resolve_how_heard_filter_input(page, control)
+        except Exception:
+            filt = control
+        wd = await fill_workday_combobox(
+            page,
+            control,
+            intent_leaf,
+            aliases=list(dict.fromkeys([*leaves, *candidates])),
+            filter_input=filt if filt is not None else control,
+            timeout_ms=5000,
+            label="How Did You Hear About Us",
+            field_type=HOW_HEARD,
+        )
+        readback = str(wd.get("readback") or wd.get("picked") or "")[:120]
+        try:
+            from verified_select import _read_how_heard_wrap_text
+
+            wrap_txt = (await _read_how_heard_wrap_text(page) or "")[:120]
+            if wrap_txt and (not readback or "select one" in readback.lower()):
+                readback = wrap_txt
+        except Exception:
+            pass
+        chip_ok = False
+        try:
+            from verified_select import (
+                committed_how_heard_leaf,
+                how_heard_source_committed,
+            )
+
+            chip_ok = bool(
+                committed_how_heard_leaf(readback)
+                or how_heard_source_committed(
+                    readback, [intent_leaf, *leaves, *candidates]
+                )
+            )
+        except Exception:
+            chip_ok = "linkedin" in readback.lower() and "select one" not in (
+                readback.lower()
+            )
+        if not chip_ok:
+            return None
+        return await settle_ok(
+            {
+                "automation_id": aid,
+                "status": "filled",
+                "mode": "how_heard_type_filter",
+                "type": HOW_HEARD,
+                "value": intent_leaf,
+                "readback": readback,
+                "option_text": wd.get("picked"),
+                "picked": wd.get("picked"),
+                "option_clicked": bool(wd.get("option_clicked")),
+                "verified": True,
+                "committed": True,
+                "algorithm": wd.get("algorithm") or "how_heard_type_filter_then_click",
+            }
+        )
+    except Exception:
+        return None
+
+
 async def _fill_how_heard(page, values: dict | None = None, report: dict | None = None) -> dict:
     """Fill Workday How-Heard via automation-id / label / multiselect (dummy only).
 
@@ -6511,8 +6639,16 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
     if keep0 is not None:
         return await _learn_done(keep0)
 
+    # National Indemnity / FoS-style: type-filter LinkedIn first (no ArrowDown
+    # on the unfiltered taxonomy). Hierarchical tenants still fall through
+    # inside fill_workday_combobox when the leaf is not in the filtered list.
+    typed = await _fill_how_heard_type_filter(
+        page, values, candidates, intent, aid, report, _settle_ok
+    )
+    if typed is not None:
+        return typed
+
     # NXP/Walmart-style hierarchy: open → drill Website/Job Board → pick leaf → chip.
-    # Prefer this BEFORE alias thrash that types Indeed/LinkedIn into the filter.
     try:
         from fill_verify import (
             how_heard_category_candidates,
@@ -6673,8 +6809,8 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
     result.setdefault("type", HOW_HEARD)
     if result.get("status") != "missed":
         result["status"] = "missed"
-    result.setdefault("reason", "hierarchical_only_miss")
-    result.setdefault("mode", "hierarchical_how_heard_only")
+    result.setdefault("reason", "how_heard_unfilled")
+    result.setdefault("mode", "how_heard_type_filter")
     return result
 
 
@@ -6951,7 +7087,11 @@ async def _phase_b_contact(page, fill_plan: list[tuple[str, str, bool]], report:
                     "not_in_dom",
                     "not_visible",
                     "radio_not_found",
-                    "no_matching_option",
+                ):
+                    result["optional_miss"] = True
+                elif result.get("reason") == "no_matching_option" and not (
+                    result.get("type") == HOW_HEARD
+                    or result.get("automation_id") == "how_heard"
                 ):
                     result["optional_miss"] = True
                 missed.append(result)
