@@ -4206,7 +4206,13 @@ REQUIRED_EMPTY_JS = """() => {
     const t = (el.innerText || '').trim().toLowerCase();
     if (t !== 'select one' && t !== 'select') return;
     const wrap = el.closest('[data-automation-id*="formField"]') || el.parentElement;
-    const lab = wrap ? (wrap.innerText || '').slice(0, 120) : '';
+    const wrapText = wrap ? (wrap.innerText || '').replace(/\\s+/g, ' ') : '';
+    // Chip already committed — "Select One" chrome is leftover, not empty.
+    if (/\\b([1-9]\\d*)\\s+items?\\s+selected\\b/i.test(wrapText)) return;
+    if (wrap && wrap.querySelector(
+      '[data-automation-id="deleteSelected"], [data-automation-id*="selectedItem"]'
+    )) return;
+    const lab = wrapText.slice(0, 120);
     if (lab.includes('*')) push(el, 'empty_required_combobox');
   });
   // Workday multi-select (how heard): filter typed but no committed chip
@@ -6688,7 +6694,6 @@ async def _fill_how_heard_type_filter(
     """Type-filter then checkbox-commit. First chip that sticks wins (LinkedIn not required)."""
     try:
         from fill_verify import how_heard_leaf_candidates
-        from verified_select import fill_workday_combobox
 
         leaves = list(how_heard_leaf_candidates(values) or ["LinkedIn"])
         intent_leaf = str(leaves[0] if leaves else "LinkedIn")
@@ -6729,15 +6734,15 @@ async def _fill_how_heard_type_filter(
             filt = await resolve_how_heard_filter_input(page, control)
         except Exception:
             filt = control
-        wd = await fill_workday_combobox(
+        from verified_select import _how_heard_type_filter_then_click
+
+        wd = await _how_heard_type_filter_then_click(
             page,
-            control,
-            intent_leaf,
-            aliases=list(dict.fromkeys([*leaves, *candidates])),
             filter_input=filt if filt is not None else control,
-            timeout_ms=5000,
-            label="How Did You Hear About Us",
-            field_type=HOW_HEARD,
+            value=intent_leaf,
+            aliases=list(dict.fromkeys([*leaves, *candidates])),
+            timeout_ms=4000,
+            primary=intent_leaf,
         )
         readback = str(wd.get("readback") or wd.get("picked") or "")[:120]
         try:
@@ -6763,49 +6768,9 @@ async def _fill_how_heard_type_filter(
                 re.search(r"\b([1-9]\d*)\s+items?\s+selected\b", readback, re.I)
             )
         if not chip_ok:
-            # Any remaining leaf — stop at first chip (LinkedIn not required).
-            for leaf in leaves[1:6]:
-                try:
-                    wd2 = await fill_workday_combobox(
-                        page,
-                        control,
-                        str(leaf),
-                        aliases=[str(leaf), *leaves, *candidates],
-                        filter_input=filt if filt is not None else control,
-                        timeout_ms=4000,
-                        label="How Did You Hear About Us",
-                        field_type=HOW_HEARD,
-                    )
-                    readback = str(wd2.get("readback") or wd2.get("picked") or "")[:120]
-                    try:
-                        from verified_select import _read_how_heard_wrap_text
-
-                        wrap_txt = (await _read_how_heard_wrap_text(page) or "")[:120]
-                        if wrap_txt:
-                            readback = wrap_txt
-                    except Exception:
-                        pass
-                    if how_heard_source_committed(
-                        readback, [leaf, *leaves, *candidates]
-                    ):
-                        return await settle_ok(
-                            {
-                                "automation_id": aid,
-                                "status": "filled",
-                                "mode": "how_heard_type_filter",
-                                "type": HOW_HEARD,
-                                "value": str(leaf),
-                                "readback": readback,
-                                "option_text": wd2.get("picked") or leaf,
-                                "picked": wd2.get("picked") or leaf,
-                                "option_clicked": bool(wd2.get("option_clicked")),
-                                "verified": True,
-                                "committed": True,
-                                "algorithm": "how_heard_any_option_chip",
-                            }
-                        )
-                except Exception:
-                    continue
+            # fill_workday_combobox already tried hierarchical once. Do not
+            # retry every priority leaf through that path (hangs filter-text
+            # gyms). Caller falls through to a single hierarchical pass.
             return None
         return await settle_ok(
             {

@@ -3350,11 +3350,17 @@ async def _list_how_heard_options(page, *, max_n: int = 40) -> list[dict[str, An
                           const chevron = !!(
                             el.querySelector('[data-automation-id*="icon" i], svg, [class*="caret" i], [class*="chevron" i], [class*="arrow" i]')
                           );
+                          const hasCheckbox = !!(
+                            el.querySelector(
+                              'input[type="checkbox"], [data-automation-id="promptCheckbox"], [role="checkbox"]'
+                            )
+                          );
                           return {
                             ariaExpanded: ariaExp,
                             hasPopup: hasPopup,
                             role: role,
                             chevron: chevron,
+                            hasCheckbox: hasCheckbox,
                             classHint: cls.slice(0, 80),
                           };
                         }"""
@@ -3382,7 +3388,12 @@ async def _list_how_heard_options(page, *, max_n: int = 40) -> list[dict[str, An
                 }
                 if not leafish:
                     is_cat = True
+            # Yogesh: a checkbox row is a commitable leaf even if the label
+            # looks like a category (Career Fair / Campus / Agency).
+            if meta.get("hasCheckbox"):
+                is_cat = False
             meta["is_category"] = bool(is_cat)
+            meta["has_checkbox"] = bool(meta.get("hasCheckbox"))
             out.append(meta)
         if out:
             break
@@ -3699,8 +3710,9 @@ async def commit_how_heard_option_click(
     if await _click_checkbox():
         return True
     try:
-        await el.focus()
-        await page.keyboard.press("Space")
+        if await el.is_visible(timeout=200):
+            await el.focus(timeout=400)
+            await page.keyboard.press("Space")
         return True
     except Exception:
         return True
@@ -3960,8 +3972,17 @@ async def fill_hierarchical_how_heard(
         subsection: str = "",
     ) -> bool:
         texts = [str(o.get("text") or "") for o in opts if not o.get("is_category")]
+        if not texts:
+            texts = [
+                str(o.get("text") or "")
+                for o in opts
+                if o.get("has_checkbox") or o.get("hasCheckbox")
+            ]
+        if not texts:
+            texts = [str(o.get("text") or "") for o in opts]
         # Yogesh: first visible leaf that checkbox-commits wins. LinkedIn not required.
-        for text in texts:
+        # Cap attempts — a long taxonomy must not hang the fill.
+        for text in texts[:5]:
             if not text:
                 continue
             detail["attempted_leaf"] = text
@@ -4055,6 +4076,31 @@ async def fill_hierarchical_how_heard(
             await page.wait_for_timeout(wait_ms)
         except Exception:
             pass
+        ok_cat, snip_cat = await _chip_ok(cat)
+        if ok_cat:
+            # Flat list: the "category" row checkbox-committed a chip.
+            try:
+                await force_close_how_heard_widget(page)
+            except Exception:
+                try:
+                    await settle_open_listbox(page)
+                except Exception:
+                    pass
+            leaf_c = committed_how_heard_leaf(snip_cat) or cat
+            detail.update(
+                {
+                    "status": "picked",
+                    "ok": True,
+                    "verified": True,
+                    "committed": True,
+                    "readback": snip_cat[:120],
+                    "picked": leaf_c,
+                    "value": leaf_c,
+                    "path": "category_was_leaf",
+                    "option_clicked": True,
+                }
+            )
+            return detail
         sub_opts = await _wait_for_how_heard_options(
             page, filter_input=filter_input, wait_ms=wait_ms
         )
@@ -4701,7 +4747,7 @@ async def _how_heard_type_filter_then_click(
         _opts, texts = await wait_for_option_texts(
             page,
             selectors=option_selectors or _HOW_HEARD_OPTION_SELS,
-            timeout_ms=min(int(timeout_ms or 5000), 2800),
+            timeout_ms=min(int(timeout_ms or 5000), 1200),
             filter_input=None,
             nudge=False,
             root=root,
@@ -4750,7 +4796,7 @@ async def _how_heard_type_filter_then_click(
             page,
             picked,
             root=root,
-            timeout_ms=timeout_ms,
+            timeout_ms=min(int(timeout_ms or 4000), 1800),
         )
         if not clicked:
             return False
@@ -4814,9 +4860,11 @@ async def _how_heard_type_filter_then_click(
     tokens = how_heard_filter_tokens(intent, cands) if use_type else []
 
     if filt is not None and tokens:
-        for tok in tokens:
+        for tok in tokens[:1]:
             detail["typed_frag"] = tok
-            ok_type = await _type_into_filter(filt, tok, timeout_ms=timeout_ms)
+            ok_type = await _type_into_filter(
+                filt, tok, timeout_ms=min(int(timeout_ms or 4000), 2000)
+            )
             if not ok_type:
                 try:
                     await page.keyboard.type(tok[:28], delay=25)
@@ -4831,6 +4879,8 @@ async def _how_heard_type_filter_then_click(
                 pass
             if await _wait_and_pick(f"filter:{tok}"):
                 return detail
+            # Typed + clicked but no chip (filter-text gym) — stop token thrash.
+            break
     elif await _wait_and_pick("visible_only"):
         return detail
 
@@ -5522,6 +5572,14 @@ async def fill_typable_dropdown(
     first = await _attempt(use_type=True)
     detail.update(first)
     if detail.get("ok"):
+        return detail
+    # How-Heard: one type-filter pass only. Hierarchical is the caller's job.
+    if ftype_u == "HOW_HEARD":
+        try:
+            await force_close_how_heard_widget(page)
+            await settle_open_listbox(page)
+        except Exception:
+            pass
         return detail
     if ftype_u in _FOS_TYPES:
         try:

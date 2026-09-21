@@ -102,24 +102,28 @@ def test_dummy_role_description_is_stable() -> None:
 
 
 def test_first_visible_leaf_wins_source() -> None:
-    from verified_select import fill_hierarchical_how_heard
+    from verified_select import _list_how_heard_options, fill_hierarchical_how_heard
 
     src = inspect.getsource(fill_hierarchical_how_heard)
     assert "first visible leaf" in src.lower() or "_try_leaf_list" in src
     try_src = src.split("async def _try_leaf_list")[1].split("async def")[0]
     assert "is_category" in try_src
     assert "LinkedIn not required" in try_src or "first visible leaf" in try_src.lower()
+    list_src = inspect.getsource(_list_how_heard_options)
+    assert "hasCheckbox" in list_src
+    assert "promptCheckbox" in list_src
 
 
 def test_gym_how_heard_commits_first_visible_leaf() -> None:
+    import exp_workday_selectors as wd
+    from verified_select import how_heard_source_committed
+
     html = HH_GYM.read_text(encoding="utf-8")
 
     async def _run():
         from playwright.async_api import async_playwright
 
-        import exp_workday_selectors as wd
         from field_map import HOW_HEARD
-        from verified_select import how_heard_source_committed
 
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
