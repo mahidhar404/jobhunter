@@ -1,0 +1,14 @@
+{
+  "fields": [
+    {
+      "key": "school",
+      "selector": "#school-chip",
+      "committed": "University of Alabama, Tuscaloosa",
+      "required": true,
+      "notes": "Checkbox on the portaled promptOption commits the chip. Filter text does not."
+    }
+  ],
+  "footer_kind": "ADVANCE",
+  "required_empty": [],
+  "notes": "Empty school prompt fails gold. Dummy-only; never submit."
+}

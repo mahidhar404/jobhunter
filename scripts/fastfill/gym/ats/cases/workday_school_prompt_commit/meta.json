@@ -1,0 +1,8 @@
+{
+  "id": "workday_school_prompt_commit",
+  "platform": "workday",
+  "family": "workday_school",
+  "description": "Generac/BBH School or University prompt: type-filter, portaled listbox, checkbox commits the chip. In-field decoy and filter text do not. Dummy-only; never submit.",
+  "fidelity": "medium",
+  "live_signoff": false
+}

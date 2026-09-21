@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Gym — Workday school prompt commit</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; }
+    label { display: block; margin-bottom: 0.35rem; font-weight: 600; }
+    .field { margin-bottom: 1.25rem; }
+    input[type=text], input[role=combobox] {
+      border: 1px solid #ccc; border-radius: 4px; padding: 8px 12px; width: 100%;
+      box-sizing: border-box;
+    }
+    #school-menu {
+      border: 1px solid #ccc; border-radius: 4px; padding: 4px; margin-top: 4px;
+      max-height: 160px; overflow-y: auto; background: #fff;
+    }
+    [role="option"] { padding: 6px 8px; cursor: pointer; }
+    button.nav { margin-top: 1.5rem; padding: 8px 16px; }
+    #school-chip:empty { display: none; }
+  </style>
+</head>
+<body>
+  <h1>My Experience — School or University (Generac-shaped prompt)</h1>
+  <p>Filter text and an in-field decoy are not a commit. The portaled checkbox sticks the chip. Dummy only. Never submit.</p>
+
+  <div data-automation-id="myExperiencePage">
+    <div class="field" data-automation-id="formField-school" id="school-field">
+      <label for="school-filter">School or University*</label>
+      <span id="school-chip"></span>
+      <!-- In-field decoy: same label, no checkbox. Clicking it only copies filter text. -->
+      <div id="school-decoy" role="option" data-automation-id="promptOption">University of Alabama, Tuscaloosa</div>
+      <input id="school-filter" data-automation-id="schoolName" aria-required="true"
+             role="combobox" aria-autocomplete="list" aria-expanded="false"
+             aria-controls="school-menu" value="" autocomplete="off" />
+    </div>
+    <button class="nav" id="next-btn" type="button" data-automation-id="pageFooterNextButton">Next</button>
+  </div>
+  <!-- Workday portals the prompt listbox under body, outside formField-school. -->
+  <div id="school-menu" role="listbox" hidden></div>
+
+  <script>
+    const school = document.getElementById('school-filter');
+    const schoolMenu = document.getElementById('school-menu');
+    const schoolChip = document.getElementById('school-chip');
+    const decoy = document.getElementById('school-decoy');
+    const SCHOOLS = [
+      'Alabama State University',
+      'University of Alabama, Tuscaloosa',
+      'Other State College'
+    ];
+    window.__schoolCheckboxCommits = 0;
+    window.__schoolRowClicks = 0;
+    window.__schoolUntrusted = 0;
+    window.__decoyClicks = 0;
+    window.__nextClicks = 0;
+
+    function chipText() {
+      return (schoolChip.textContent || '').trim();
+    }
+    function commit(label) {
+      school.value = '';
+      schoolChip.textContent = label;
+      schoolChip.setAttribute('data-automation-id', 'selectedItem');
+      schoolMenu.innerHTML = '';
+      schoolMenu.hidden = true;
+      school.setAttribute('aria-expanded', 'false');
+    }
+    function renderSchools(q) {
+      schoolMenu.innerHTML = '';
+      const needle = (q || '').toLowerCase();
+      const rows = SCHOOLS.filter(s => !needle || s.toLowerCase().includes(needle));
+      rows.forEach(label => {
+        const el = document.createElement('div');
+        el.setAttribute('role', 'option');
+        el.setAttribute('data-automation-id', 'promptOption');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.setAttribute('data-automation-id', 'promptCheckbox');
+        cb.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (!e.isTrusted) {
+            window.__schoolUntrusted += 1;
+            return;
+          }
+          window.__schoolCheckboxCommits += 1;
+          commit(label);
+        });
+        const span = document.createElement('span');
+        span.textContent = label;
+        el.appendChild(cb);
+        el.appendChild(span);
+        el.addEventListener('click', (e) => {
+          if (e.target === cb) return;
+          if (!e.isTrusted) {
+            window.__schoolUntrusted += 1;
+            return;
+          }
+          window.__schoolRowClicks += 1;
+          school.value = label;
+        });
+        schoolMenu.appendChild(el);
+      });
+      schoolMenu.hidden = rows.length === 0;
+      school.setAttribute('aria-expanded', rows.length ? 'true' : 'false');
+    }
+    decoy.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
+      window.__decoyClicks += 1;
+      school.value = decoy.textContent.trim();
+    });
+    school.addEventListener('focus', () => {
+      if (chipText()) return;
+      renderSchools(school.value);
+    });
+    school.addEventListener('input', () => {
+      if (chipText()) return;
+      renderSchools(school.value);
+    });
+    school.addEventListener('blur', () => {
+      setTimeout(() => {
+        if (!chipText()) school.value = '';
+      }, 30);
+    });
+    document.getElementById('next-btn').addEventListener('click', () => {
+      window.__nextClicks += 1;
+    });
+  </script>
+</body>
+</html>

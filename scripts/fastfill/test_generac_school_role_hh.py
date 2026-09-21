@@ -44,20 +44,41 @@ PAGE = """
     <textarea id="essay" aria-required="true"></textarea>
     <div class="field" data-automation-id="formField-school" id="school-field">
       <label for="school-filter">School or University*</label>
-      <input id="school-filter" data-automation-id="schoolName" aria-required="true"
-             role="combobox" aria-expanded="false" value="" />
-      <div id="school-menu" role="listbox" hidden></div>
       <span id="school-chip"></span>
+      <input id="school-filter" data-automation-id="schoolName" aria-required="true"
+             role="combobox" aria-autocomplete="list" aria-expanded="false"
+             aria-controls="school-menu" value="" />
+    </div>
+    <div class="field" data-automation-id="formField-source" id="hh-field">
+      <label for="hh-input">How Did You Hear About Us?*</label>
+      <span id="chip-chrome">0 items selected</span>
+      <button id="hh-btn" type="button" aria-haspopup="listbox" aria-required="true">Select One</button>
+      <input id="hh-input" name="source--source" data-automation-id="source--source"
+             role="combobox" aria-required="true" value="" />
+      <div id="hh-menu" role="listbox" hidden></div>
     </div>
   </div>
+  <div id="school-menu" role="listbox" hidden></div>
   <script>
     const school = document.getElementById('school-filter');
     const schoolMenu = document.getElementById('school-menu');
     const schoolChip = document.getElementById('school-chip');
     const SCHOOLS = [
+      'Alabama State University',
       'University of Alabama, Tuscaloosa',
       'Other State College'
     ];
+    window.__schoolCheckboxCommits = 0;
+    window.__schoolRowClicks = 0;
+    function chipText() { return (schoolChip.textContent || '').trim(); }
+    function commitSchool(label) {
+      school.value = '';
+      schoolChip.textContent = label;
+      schoolChip.setAttribute('data-automation-id', 'selectedItem');
+      schoolMenu.innerHTML = '';
+      schoolMenu.hidden = true;
+      school.setAttribute('aria-expanded', 'false');
+    }
     function renderSchools(q) {
       schoolMenu.innerHTML = '';
       const needle = (q || '').toLowerCase();
@@ -66,29 +87,85 @@ PAGE = """
         const el = document.createElement('div');
         el.setAttribute('role', 'option');
         el.setAttribute('data-automation-id', 'promptOption');
-        el.addEventListener('click', (e) => {
-          if (e.target === cb) return;
-          school.value = label;
-        });
         const cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.setAttribute('data-automation-id', 'promptCheckbox');
         cb.addEventListener('click', (e) => {
           e.stopPropagation();
-          school.value = '';
-          schoolChip.textContent = label;
-          schoolChip.setAttribute('data-automation-id', 'selectedItem');
-          schoolMenu.innerHTML = '';
-          schoolMenu.hidden = true;
+          if (!e.isTrusted) return;
+          window.__schoolCheckboxCommits += 1;
+          commitSchool(label);
         });
+        const span = document.createElement('span');
+        span.textContent = label;
         el.appendChild(cb);
-        el.appendChild(document.createTextNode(label));
+        el.appendChild(span);
+        el.addEventListener('click', (e) => {
+          if (e.target === cb) return;
+          if (!e.isTrusted) return;
+          window.__schoolRowClicks += 1;
+          school.value = label;
+        });
         schoolMenu.appendChild(el);
       });
       schoolMenu.hidden = rows.length === 0;
+      school.setAttribute('aria-expanded', rows.length ? 'true' : 'false');
     }
-    school.addEventListener('focus', () => renderSchools(school.value));
-    school.addEventListener('input', () => renderSchools(school.value));
+    school.addEventListener('focus', () => {
+      if (chipText()) return;
+      renderSchools(school.value);
+    });
+    school.addEventListener('input', () => {
+      if (chipText()) return;
+      renderSchools(school.value);
+    });
+    school.addEventListener('blur', () => {
+      setTimeout(() => { if (!chipText()) school.value = ''; }, 30);
+    });
+
+    const HH = ['Campus Event Booth', 'Staffing Partner'];
+    const filter = document.getElementById('hh-input');
+    const menu = document.getElementById('hh-menu');
+    const chrome = document.getElementById('chip-chrome');
+    const btn = document.getElementById('hh-btn');
+    function renderHH(q) {
+      menu.innerHTML = '';
+      const needle = (q || '').toLowerCase();
+      const rows = needle.includes('linkedin') ? [] : HH.filter(s => !needle || s.toLowerCase().includes(needle));
+      rows.forEach(label => {
+        const el = document.createElement('div');
+        el.setAttribute('role', 'option');
+        el.setAttribute('data-automation-id', 'promptOption');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.setAttribute('data-automation-id', 'promptCheckbox');
+        cb.addEventListener('click', (e) => { e.stopPropagation(); commit(label); });
+        const span = document.createElement('span');
+        span.textContent = label;
+        el.appendChild(cb);
+        el.appendChild(span);
+        el.addEventListener('click', (e) => {
+          if (e.target === cb) return;
+          filter.value = label;
+        });
+        menu.appendChild(el);
+      });
+      menu.hidden = false;
+    }
+    function commit(label) {
+      chrome.textContent = '1 item selected, ' + label;
+      chrome.setAttribute('data-automation-id', 'selectedItem');
+      btn.textContent = label;
+      filter.value = '';
+      menu.hidden = true;
+    }
+    document.getElementById('hh-field').addEventListener('click', (e) => {
+      if (e.target.closest('[role="option"]')) return;
+      renderHH(filter.value);
+    });
+    btn.addEventListener('click', (e) => { e.stopPropagation(); renderHH(filter.value); filter.focus(); });
+    filter.addEventListener('focus', () => renderHH(filter.value));
+    filter.addEventListener('input', () => renderHH(filter.value));
   </script>
 </body></html>
 """
@@ -507,6 +584,312 @@ def test_policy_any_how_heard_chip() -> None:
     assert not how_heard_source_committed("LinkedIn", ["LinkedIn"])
 
 
+def test_gym_school_role_and_any_how_heard() -> None:
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_map import HOW_HEARD, SCHOOL
+
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(PAGE)
+            report: dict = {"filled": [], "missed": []}
+            phase: dict = {"filled": [], "missed": []}
+            values = {
+                SCHOOL: "University of Alabama, Tuscaloosa",
+                HOW_HEARD: "Internet job board",
+            }
+            role_phase: dict = {"filled": [], "missed": []}
+            await wd._invent_required_role_descriptions(page, role_phase, report)
+            await wd._fill_education_section(page, values, phase, report=report)
+            hh = await wd._fill_how_heard(page, values, report=report)
+            roles = {}
+            for aid in (
+                "workExperience-4--roleDescription",
+                "workExperience-20--roleDescription",
+                "workExperience-76--roleDescription",
+                "workExperience-9--roleDescription",
+                "essay",
+            ):
+                roles[aid] = await page.locator(f'[id="{aid}"]').input_value()
+            school_chip = await page.locator("#school-chip").inner_text()
+            filter_val = await page.locator("#school-filter").input_value()
+            chrome = await page.locator("#chip-chrome").inner_text()
+            empties = await wd._required_empty_on_page(page)
+            counters = await page.evaluate(
+                "() => ({cb: window.__schoolCheckboxCommits, row: window.__schoolRowClicks})"
+            )
+            await browser.close()
+            return role_phase, phase, hh, roles, school_chip, chrome, empties, filter_val, counters
+
+    role_phase, phase, hh, roles, school_chip, chrome, empties, filter_val, counters = asyncio.run(_run())
+    for aid in (
+        "workExperience-4--roleDescription",
+        "workExperience-20--roleDescription",
+        "workExperience-76--roleDescription",
+    ):
+        assert ROLE in roles[aid], (aid, roles[aid], role_phase)
+    assert roles["workExperience-9--roleDescription"] == "", roles
+    assert roles["essay"] == "", roles
+    invented = [
+        r
+        for r in (role_phase.get("filled") or [])
+        if r.get("mode") == "role_description_invent"
+    ]
+    assert len(invented) == 3, role_phase
+    school_rows = [
+        r
+        for r in (phase.get("filled") or [])
+        if "school" in str(r.get("automation_id") or "").lower()
+        or str(r.get("type") or "").upper() == "SCHOOL"
+    ]
+    assert school_rows and school_rows[-1].get("verified"), (school_rows, phase)
+    assert school_rows[-1].get("mode") == "school_prompt_option", school_rows[-1]
+    assert school_rows[-1].get("option_clicked") is True, school_rows[-1]
+    assert school_rows[-1].get("commit_via") == "checkbox", school_rows[-1]
+    assert "Tuscaloosa" in school_chip, school_chip
+    assert "Alabama State" not in school_chip, school_chip
+    assert filter_val == "", filter_val
+    assert counters["cb"] >= 1, counters
+    assert counters["row"] == 0, counters
+    assert "1 item selected" in chrome, (hh, chrome)
+    assert "linkedin" not in chrome.lower(), chrome
+    from verified_select import how_heard_source_committed
+
+    assert how_heard_source_committed(chrome, ["LinkedIn"]), chrome
+    assert hh.get("verified") or hh.get("committed") or hh.get("skipped_already_correct"), hh
+    interesting = [
+        e
+        for e in empties
+        if any(
+            n in str(e.get("label") or e.get("id") or "").lower()
+            for n in ("school", "role", "how did you hear", "source")
+        )
+    ]
+    assert interesting == [], interesting
+
+
+GYM = ROOT / "gym/ats/cases/workday_school_prompt_commit/form.html"
+
+
+def test_gym_file_is_prompt_school_not_plain_input() -> None:
+    html = GYM.read_text(encoding="utf-8")
+    assert 'data-automation-id="schoolName"' in html
+    assert 'role="combobox"' in html
+    assert 'aria-controls="school-menu"' in html
+    assert "isTrusted" in html
+    assert "promptCheckbox" in html
+    # Listbox is not nested in the school field (Workday portals it).
+    field_at = html.find('id="school-field"')
+    field_end = html.find("</div>", html.find('id="school-filter"'))
+    menu_at = html.find('id="school-menu"')
+    assert field_at > 0 and menu_at > field_end, (field_at, field_end, menu_at)
+
+
+def test_gym_school_prompt_commits_chip_not_filter() -> None:
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_map import SCHOOL
+
+        html = GYM.read_text(encoding="utf-8")
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            before = await wd._required_empty_on_page(page)
+            await page.locator("#school-filter").fill("University of Alabama, Tuscaloosa")
+            await page.locator("#school-filter").blur()
+            await page.wait_for_timeout(80)
+            touched = await page.locator("#school-filter").input_value()
+            chip_after_touch = (await page.locator("#school-chip").inner_text()).strip()
+            still = await wd._required_empty_on_page(page)
+            phase: dict = {"filled": [], "missed": []}
+            report: dict = {"filled": [], "missed": []}
+            await wd._fill_education_section(
+                page, {SCHOOL: "University of Alabama, Tuscaloosa"}, phase, report=report
+            )
+            chip = (await page.locator("#school-chip").inner_text()).strip()
+            filter_val = await page.locator("#school-filter").input_value()
+            after = await wd._required_empty_on_page(page)
+            counters = await page.evaluate(
+                "() => ({cb: window.__schoolCheckboxCommits, row: window.__schoolRowClicks, decoy: window.__decoyClicks})"
+            )
+            await browser.close()
+            return before, touched, chip_after_touch, still, phase, chip, filter_val, after, counters
+
+    before, touched, chip_after_touch, still, phase, chip, filter_val, after, counters = asyncio.run(_run())
+    assert any(e.get("id") == "schoolName" for e in before), before
+    assert touched == "", touched
+    assert chip_after_touch == ""
+    assert any(e.get("id") == "schoolName" and e.get("reason") == "empty_required" for e in still), still
+    rows = [
+        r
+        for r in (phase.get("filled") or [])
+        if r.get("mode") == "school_prompt_option"
+    ]
+    assert rows and rows[-1].get("verified"), (rows, phase)
+    assert rows[-1].get("commit_via") == "checkbox", rows[-1]
+    assert "Tuscaloosa" in chip, chip
+    assert filter_val == "", filter_val
+    assert counters["cb"] >= 1 and counters["decoy"] == 0, counters
+    assert not any(
+        str(e.get("id") or "") in ("schoolName", "educationSection_school")
+        for e in after
+    ), after
+
+
+def test_education_section_school_aid_commits_chip() -> None:
+    """BBH uses educationSection_school, same prompt class as Generac schoolName."""
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_map import SCHOOL
+
+        html = GYM.read_text(encoding="utf-8")
+        html = html.replace(
+            'data-automation-id="formField-school"',
+            'data-automation-id="educationSection"',
+        ).replace(
+            'data-automation-id="schoolName"',
+            'data-automation-id="educationSection_school"',
+        )
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            before = await wd._required_empty_on_page(page)
+            phase: dict = {"filled": [], "missed": []}
+            await wd._fill_education_section(
+                page, {SCHOOL: "University of Alabama, Tuscaloosa"}, phase
+            )
+            chip = (await page.locator("#school-chip").inner_text()).strip()
+            after = await wd._required_empty_on_page(page)
+            await browser.close()
+            return before, phase, chip, after
+
+    before, phase, chip, after = asyncio.run(_run())
+    assert any(e.get("id") == "educationSection_school" for e in before), before
+    rows = [r for r in (phase.get("filled") or []) if r.get("mode") == "school_prompt_option"]
+    assert rows and rows[-1].get("verified") and rows[-1].get("commit_via") == "checkbox", rows
+    assert "Tuscaloosa" in chip, chip
+    assert not any(e.get("id") == "educationSection_school" for e in after), after
+
+
+def test_empty_school_blocks_experience_advance() -> None:
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_map import SCHOOL
+
+        html = """
+        <div data-automation-id="myExperiencePage">
+          <div data-automation-id="workExperience-1">
+            <input data-automation-id="jobTitle" value="Applied AI/ML Analyst" />
+            <div data-automation-id="formField-startDate">
+              <input data-automation-id="dateSectionMonth-input" aria-label="Month — From" value="01" />
+              <input data-automation-id="dateSectionYear-input" aria-label="Year — From" value="2022" />
+            </div>
+            <div data-automation-id="formField-endDate">
+              <input data-automation-id="dateSectionMonth-input" aria-label="Month — To" value="06" />
+              <input data-automation-id="dateSectionYear-input" aria-label="Year — To" value="2023" />
+            </div>
+          </div>
+          <div data-automation-id="educationSection">
+            <div class="field" data-automation-id="formField-school" id="school-field">
+              <label for="school-filter">School or University*</label>
+              <span id="school-chip"></span>
+              <input id="school-filter" data-automation-id="schoolName" aria-required="true"
+                     role="combobox" aria-autocomplete="list" aria-controls="school-menu" value="" />
+            </div>
+            <div data-automation-id="formField-startDate">
+              <input data-automation-id="dateSectionMonth-input" aria-label="Education Month — From" value="08" />
+              <input data-automation-id="dateSectionYear-input" aria-label="Education Year — From" value="2017" />
+            </div>
+            <div data-automation-id="formField-endDate">
+              <input data-automation-id="dateSectionMonth-input" aria-label="Education Month — To" value="05" />
+              <input data-automation-id="dateSectionYear-input" aria-label="Education Year — To" value="2019" />
+            </div>
+          </div>
+          <button type="button" id="next-btn" data-automation-id="pageFooterNextButton">Next</button>
+        </div>
+        <div id="school-menu" role="listbox" hidden></div>
+        <script>
+          const school = document.getElementById('school-filter');
+          const menu = document.getElementById('school-menu');
+          window.__nextClicks = 0;
+          function render() {
+            menu.innerHTML = '';
+            menu.hidden = false;
+            const el = document.createElement('div');
+            el.setAttribute('role', 'option');
+            el.setAttribute('data-automation-id', 'promptOption');
+            el.textContent = 'Other State College';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (!e.isTrusted) return;
+              school.value = 'Other State College';
+            });
+            el.appendChild(cb);
+            menu.appendChild(el);
+          }
+          school.addEventListener('input', render);
+          school.addEventListener('focus', render);
+          document.getElementById('next-btn').addEventListener('click', () => { window.__nextClicks += 1; });
+        </script>
+        """
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            report: dict = {"filled": [], "missed": [], "never_submit": True}
+            phase = await wd._phase_c_experience(
+                page, {SCHOOL: "University of Alabama, Tuscaloosa"}, report
+            )
+            clicks = await page.evaluate("() => window.__nextClicks")
+            chip = (await page.locator("#school-chip").inner_text()).strip()
+            await browser.close()
+            return phase, report, clicks, chip
+
+    phase, report, clicks, chip = asyncio.run(_run())
+    assert phase.get("advanced") is False, phase
+    assert report.get("advance_blocked_reason") == "school_uncommitted", report.get(
+        "advance_blocked_reason"
+    )
+    assert report.get("verdict") == "FAIL", report.get("verdict")
+    assert report.get("advanced_incomplete") is False
+    assert clicks == 0, clicks
+    assert chip == "", chip
+
+
+def test_school_uncommitted_reason_and_phase_order() -> None:
+    import inspect
+
+    import exp_workday_selectors as wd
+
+    assert wd._advance_block_reason(
+        [{"id": "schoolName", "reason": "empty_required", "label": "School or University*"}]
+    ) == "school_uncommitted"
+    assert wd._advance_block_reason(
+        [{"id": "educationSection_school", "reason": "empty_required"}]
+    ) == "school_uncommitted"
+    assert wd._advance_block_reason(
+        [{"id": "formField-startDate", "reason": "empty_required_date_field"}]
+    ) == "required_dates_empty"
+    src = inspect.getsource(wd._phase_c_experience)
+    assert src.find("school_uncommitted") < src.find("_contract_advance_page")
+    commit_src = inspect.getsource(wd._commit_school_or_university)
+    assert "_click_school_checkbox" in commit_src
+    assert "cb.click()" not in commit_src
+
+
 def main() -> int:
     test_never_invent_gate_flips_only_for_required_role_description()
     test_gym_invent_orphan_roles_and_school_chip()
@@ -516,6 +899,12 @@ def main() -> int:
     test_policy_any_how_heard_chip()
     test_how_heard_report_chip_requires_committed_chrome()
     test_hh_chip_closes_listbox_and_can_advance()
+    test_school_uncommitted_reason_and_phase_order()
+    test_gym_file_is_prompt_school_not_plain_input()
+    test_gym_school_role_and_any_how_heard()
+    test_gym_school_prompt_commits_chip_not_filter()
+    test_education_section_school_aid_commits_chip()
+    test_empty_school_blocks_experience_advance()
     print("test_generac_school_role_hh: OK")
     return 0
 
