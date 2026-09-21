@@ -47,10 +47,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover — non-Unix
-    fcntl = None  # type: ignore[assignment]
+_HERE = Path(__file__).resolve().parent
+_ROOT = _HERE.parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from jobhunter.platform.lock import LOCK_EX, flock  # noqa: E402
 
 
 class FillPausedAbort(Exception):
@@ -859,11 +860,10 @@ def _flock_json_update(path: Path, updater) -> dict[str, Any]:
     """Atomically read-modify-write JSON under an exclusive flock."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+", encoding="utf-8") as fh:
-        if fcntl is not None:
-            try:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            except Exception:
-                pass
+        try:
+            flock(fh, LOCK_EX)
+        except Exception:
+            pass
         fh.seek(0)
         raw = fh.read()
         try:

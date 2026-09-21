@@ -116,15 +116,23 @@ def load_existing_job_urls(*, jobs_path: Path | None = None) -> set[str]:
                 except (json.JSONDecodeError, OSError):
                     jobs = []
     existing: set[str] = set()
+    try:
+        from posting_identity import owned_job_urls
+    except Exception:
+        owned_job_urls = None  # type: ignore[assignment]
     for job in jobs:
         if not isinstance(job, dict):
             continue
-        for f in ("job_url", "apply_url", "source_url"):
-            if job.get(f):
-                existing.add(normalize_url(job[f]) or job[f])
-        for u in job.get("alternate_urls") or []:
-            if u:
-                existing.add(normalize_url(u) or u)
+        urls = owned_job_urls(job) if owned_job_urls else []
+        if not urls:
+            for f in ("job_url", "apply_url", "source_url"):
+                if job.get(f):
+                    urls.append(job[f])
+            for u in job.get("alternate_urls") or []:
+                if u:
+                    urls.append(u)
+        for u in urls:
+            existing.add(normalize_url(u) or u)
     return existing
 
 
@@ -252,6 +260,17 @@ def deduplicate_candidates(candidates: list[dict]) -> tuple[list[dict], int]:
     survivors = without_fp
     for items in fp_groups.values():
         def fingerprint_reason(a: dict, b: dict) -> str | None:
+            # Distinct ATS posting IDs with different titles are different jobs
+            # that share a JD template (common on Ashby). Never collapse them
+            # here — same-title fresher collapse is the repost phase.
+            a_key, b_key = posting_key(a), posting_key(b)
+            if (
+                a_key
+                and b_key
+                and a_key != b_key
+                and normalize_title(a.get("title")) != normalize_title(b.get("title"))
+            ):
+                return None
             same_company = (
                 normalize_company(a.get("company"))
                 and normalize_company(a.get("company"))

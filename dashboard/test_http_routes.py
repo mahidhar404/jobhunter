@@ -111,8 +111,12 @@ def test_server_imports_route_modules():
     assert '"resolve-apply"' in jobs
     assert '["api", "jobs", "add"]' in jobs
     assert '["api", "prune"]' in jobs
+    enrich = (HERE / "http_enrich.py").read_text(encoding="utf-8")
+    assert '["api", "work-queue"]' in enrich
+    assert "_http_work_queue_get" in src
     assert "service-worker.js" in static
     assert "ops-preview" in static
+    assert "filters_snapshot.js" in static
 
 
 class _HeadHandler:
@@ -294,8 +298,9 @@ def test_enqueue_enrich_is_queue_only_when_separate_worker():
 
     with mock.patch("jobhunter.runtime.try_dispatch", return_value=True) as td:
         assert http_enrich.try_enqueue_job_action(H(), "enrich", "j1", {"force": False})
-    td.assert_called_once()
-    assert td.call_args.args[1] == "enrich"
+        assert http_enrich.try_enqueue_job_action(H(), "resolve-apply", "j2", {})
+    self_kinds = [c.args[1] for c in td.call_args_list]
+    assert self_kinds == ["enrich", "resolve-apply"]
 
 
 def test_enqueue_enrich_503_when_separate_worker_and_no_dispatch():
@@ -1049,6 +1054,28 @@ def test_static_head_and_get_contracts():
         assert http_static.try_handle_head(js, ["app.js"], static_dir=tmp_path)
         assert js.headers["Content-Type"] == "application/javascript"
 
+        snap = _HeadHandler()
+        (tmp_path / "filters_snapshot.js").write_text("const SENIORITY_EXCLUDE_RE = /x/i;")
+        assert http_static.try_handle_head(
+            snap, ["filters_snapshot.js"], static_dir=tmp_path
+        )
+        assert snap.code == 200
+        assert snap.headers["Content-Type"] == "application/javascript"
+
+        live = HERE / "static"
+        live_path, live_ctype = http_static.resolve_static(
+            ["filters_snapshot.js"], live
+        )
+        assert live_path.is_file(), "dashboard/static/filters_snapshot.js must exist"
+        assert live_ctype == "application/javascript"
+        live_js = live_path.read_text(encoding="utf-8")
+        assert "const SENIORITY_EXCLUDE_RE" in live_js
+        live_head = _HeadHandler()
+        assert http_static.try_handle_head(
+            live_head, ["filters_snapshot.js"], static_dir=live
+        )
+        assert live_head.code == 200
+
         missing = _HeadHandler()
         assert http_static.try_handle_head(
             missing, ["job_sort.js"], static_dir=tmp_path
@@ -1093,6 +1120,13 @@ def test_static_head_and_get_contracts():
             sw, ["service-worker.js"], static_dir=tmp_path
         )
         assert sw.files[0][2] == {"Service-Worker-Allowed": "/"}
+
+        snap_get = _StaticH()
+        assert http_static.try_handle_get(
+            snap_get, ["filters_snapshot.js"], static_dir=live
+        )
+        assert snap_get.files[0][0] == "filters_snapshot.js"
+        assert snap_get.files[0][1] == "application/javascript"
 
 
 if __name__ == "__main__":

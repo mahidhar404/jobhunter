@@ -148,9 +148,18 @@ def load_hot_allowlist() -> dict[str, set[str]]:
     for ats, rows in slugs.items():
         if not isinstance(rows, list):
             continue
-        out.setdefault(ats, set()).update(
-            str(s).strip().lower() for s in rows if s
-        )
+        cleaned: set[str] = set()
+        for s in rows:
+            if not s:
+                continue
+            norm = str(s).strip().lower()
+            if not norm:
+                continue
+            # Ashby-only: drop raw-whitespace board ids from hot rotation.
+            if ats == "ashby" and not ashby_slug_is_pollable(norm):
+                continue
+            cleaned.add(norm)
+        out.setdefault(ats, set()).update(cleaned)
     return out
 
 
@@ -286,6 +295,10 @@ def ats_fetch_worker_class(ats: str) -> str:
     if ats == "workable":
         # Workable's public widget 429s under the JSON board pool size.
         return "workable"
+    if ats == "lever":
+        # Megaboards (jobgether-class ~40MB) + VIP cadence — keep concurrency
+        # low so a 429 storm does not thrash the whole Lever pool.
+        return "lever"
     return "json"
 
 
@@ -297,6 +310,8 @@ def effective_fetch_workers(worker_class: str, base_workers: int | None = None) 
         return min(4, workers)
     if worker_class == "workable":
         return min(4, workers)
+    if worker_class == "lever":
+        return min(4, workers)
     return min(workers, 16)
 
 
@@ -306,10 +321,36 @@ def _group_fetch_tasks(tasks: list[tuple[str, str]]) -> dict[str, list[tuple[str
         "html": [],
         "personio": [],
         "workable": [],
+        "lever": [],
     }
     for ats, slug in tasks:
         groups[ats_fetch_worker_class(ats)].append((ats, slug))
     return groups
+
+
+# Lever host pause after 429 — process-local; never solves CAPTCHA.
+_LEVER_HOST_PAUSE_UNTIL = 0.0
+_LEVER_HOST_PAUSE_LOCK = threading.Lock()
+LEVER_HOST_PAUSE_S = 120.0
+
+
+def lever_host_paused() -> bool:
+    return time.monotonic() < float(_LEVER_HOST_PAUSE_UNTIL)
+
+
+def trip_lever_host_pause(seconds: float | None = None) -> None:
+    """Back off all in-process Lever fetches after a blocker (429)."""
+    global _LEVER_HOST_PAUSE_UNTIL
+    wait = float(seconds if seconds is not None else LEVER_HOST_PAUSE_S)
+    wait = max(30.0, min(900.0, wait))
+    with _LEVER_HOST_PAUSE_LOCK:
+        _LEVER_HOST_PAUSE_UNTIL = max(_LEVER_HOST_PAUSE_UNTIL, time.monotonic() + wait)
+
+
+def reset_lever_host_pause_for_tests() -> None:
+    global _LEVER_HOST_PAUSE_UNTIL
+    with _LEVER_HOST_PAUSE_LOCK:
+        _LEVER_HOST_PAUSE_UNTIL = 0.0
 
 
 def log(msg: str, *, err: bool = False) -> None:
@@ -334,13 +375,16 @@ RELEVANT_KEYWORDS = [
 
     # Data science / analysis
     "data scientist", "data science", "data analyst", "data analysis",
-    "data analytics", "analytics engineer", "statistician",
-    "business intelligence",
+    "data analytics", "data and analytics", "analytics engineer",
+    "statistician", "business intelligence",
 
-    # Data engineering / infrastructure
+    # Data engineering / infrastructure / integration / governance
     "data engineer", "data engineering", "data platform",
     "data infrastructure", "data pipeline", "data architect",
     "data warehouse", "data lake", "data modeling", "database engineer",
+    "data integration", "data management", "data migration",
+    "data remediation", "data reporting", "data services",
+    "data collection", "master data", "reporting and analytics",
     "etl", "elt", "dataops", "big data", "data cleaning", "data quality",
     "data wrangling",
 ]
@@ -363,6 +407,19 @@ SLUG_PATTERNS = {
     "jazzhr": re.compile(r"([a-z0-9-]+)\.applytojob\.com/"),
     "pinpoint": re.compile(r"([a-z0-9-]+)\.pinpointhq\.com/"),
 }
+
+
+def ashby_slug_is_pollable(slug: str) -> bool:
+    """True when an Ashby board id is safe to put in a listing URL.
+
+    Literal whitespace breaks urllib (request status=0) and burns VIP slots —
+    see ``ashby:p-1 ai``. Percent-encoded forms like ``edison%20scientific``
+    are stored without raw spaces and remain pollable.
+    """
+    s = str(slug or "").strip().lower().strip("/")
+    if not s:
+        return False
+    return not any(ch.isspace() for ch in s)
 
 
 def _normalize_slug_list(slugs: list) -> list[str]:
@@ -389,6 +446,24 @@ def normalize_registry_slugs(reg: dict) -> dict:
     out["tried_and_failed"] = {
         ats: _normalize_slug_list(tried.get(ats) or []) for ats in SLUG_PATTERNS
     }
+    # Ashby-only: park raw-whitespace slugs in tried_and_failed (never re-hot).
+    ashby = list(out.get("ashby") or [])
+    keep: list[str] = []
+    park: list[str] = []
+    for slug in ashby:
+        if ashby_slug_is_pollable(slug):
+            keep.append(slug)
+        else:
+            park.append(slug)
+    if park:
+        out["ashby"] = keep
+        taf_ashby = list(out["tried_and_failed"].get("ashby") or [])
+        seen = set(taf_ashby)
+        for slug in park:
+            if slug not in seen:
+                taf_ashby.append(slug)
+                seen.add(slug)
+        out["tried_and_failed"]["ashby"] = sorted(taf_ashby)
     return out
 
 
@@ -962,11 +1037,19 @@ def listing_board_outcome(
     added_ids: int,
     not_modified: bool = False,
 ) -> str:
-    """Sidecar outcome: 304 / added listing ids — never ``got_n > 0``."""
-    _ = got_n
+    """Sidecar outcome: 304 / pending relevant rows / newly seen rows.
+
+    ``added_ids`` counts rows newly inserted into the batch ``seen`` map.
+    ``got_n`` counts rows the scraper emitted (already unknown to skip-urls).
+    Continuous poll reuses a daily listing file that seeds ``seen``, so a
+    Lever (or other ATS) board can re-emit skip-unknown jobs with
+    ``got_n > 0`` and ``added_ids == 0``. Treat that as ``changed`` so merge
+    runs — otherwise rows park in the listing forever while the unit stays
+    ``unchanged`` and ``relevant_new`` stays 0.
+    """
     if not_modified:
         return "skipped_304"
-    if int(added_ids or 0) > 0:
+    if int(added_ids or 0) > 0 or int(got_n or 0) > 0:
         return "changed"
     return "unchanged"
 
@@ -1230,6 +1313,22 @@ PROBE_URLS = {
 }
 
 
+def teamtailor_board_host(slug: str) -> str:
+    """Careers hostname for a Teamtailor board.
+
+    Most registry rows are the subdomain (``grouponede``). A few HOT boards
+    store the full host (``spokeo.na.teamtailor.com``). Listing URLs are
+    ``https://{host}/jobs.json`` — a bare slug must not become
+    ``https://grouponede/jobs.json`` (that DNS miss tripped flaky circuits).
+    """
+    s = str(slug or "").strip().lower().strip("/")
+    if not s:
+        return s
+    if s == "teamtailor.com" or s.endswith(".teamtailor.com"):
+        return s
+    return f"{s}.teamtailor.com"
+
+
 def probe_slug(ats: str, slug: str) -> bool:
     """Lightweight existence check - a real board, whether or not it
     currently has any AI/ML-relevant openings (a company with zero
@@ -1242,9 +1341,16 @@ def probe_slug(ats: str, slug: str) -> bool:
     registry. URL extraction still adds those slugs without probing.
     """
     url = PROBE_URLS[ats].format(slug=slug)
+    if ats == "teamtailor":
+        url = f"https://{teamtailor_board_host(slug)}/jobs.json"
     if ats == "personio":
-        root = fetch_xml(url)
-        return root is not None and root.tag == "workzag-jobs"
+        for tld in ("de", "com"):
+            root = fetch_xml(
+                f"https://{slug}.jobs.personio.{tld}/xml?language=en"
+            )
+            if root is not None and root.tag == "workzag-jobs":
+                return True
+        return False
     if ats == "jazzhr":
         html_text = fetch_html(url)
         return bool(html_text and re.search(r"/apply/[A-Za-z0-9]+/", html_text))
@@ -1288,6 +1394,45 @@ def probe_slug(ats: str, slug: str) -> bool:
     if ats == "pinpoint":
         return isinstance(data.get("data"), list) if isinstance(data, dict) else False
     return isinstance(data.get("jobs"), list) if isinstance(data, dict) else False
+
+
+
+def _greenhouse_rows_from_jobs(
+    jobs: list,
+    slug: str,
+    *,
+    with_content: bool,
+) -> list[dict]:
+    """Build Greenhouse listing rows from light or content job dicts."""
+    out: list[dict] = []
+    for job in jobs or []:
+        if not isinstance(job, dict):
+            continue
+        title = job.get("title", "")
+        if not is_relevant(title):
+            continue
+        job_url = job.get("absolute_url")
+        if _skip_if_known(job_url):
+            continue
+        row = {
+            "title": title,
+            "company": slug,
+            "site": "greenhouse",
+            "job_url": job_url,
+            "job_url_direct": job_url,
+            "description": (
+                clean_html_content(job.get("content")) if with_content else ""
+            ),
+            "date_posted": (
+                (job.get("first_published") or job.get("updated_at") or "")[:10]
+                or None
+            ),
+            "job_type": "fulltime",
+            "location": (job.get("location") or {}).get("name"),
+            "search_term": "ats:greenhouse",
+        }
+        out.append(_with_posting_key(row))
+    return out
 
 
 def scrape_greenhouse(slug: str) -> list[dict]:
@@ -1334,38 +1479,33 @@ def scrape_greenhouse(slug: str) -> list[dict]:
     if not need_content:
         return []
 
-    data = fetch_json(
-        f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true",
-        url_class="listing_full",
-        enable_404_circuit=False,
-    )
+    try:
+        data = fetch_json(
+            f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true",
+            url_class="listing_full",
+            enable_404_circuit=False,
+            max_retries=2,
+        )
+    except Exception as exc:
+        # Megaboards (SpaceX/Anduril) often timeout on ?content=true. Fall back
+        # to light-list metadata so unknown relevant postings are not dropped.
+        try:
+            log(
+                f"warn: greenhouse content fetch failed for {slug}; "
+                f"using light list: {exc}",
+                err=True,
+            )
+        except Exception:
+            pass
+        data = None
     if not data:
-        return []
-    out = []
-    for job in data.get("jobs", []):
-        title = job.get("title", "")
-        if not is_relevant(title):
-            continue
-        job_url = job.get("absolute_url")
-        if _skip_if_known(job_url):
-            continue
-        out.append(_with_posting_key({
-            "title": title,
-            "company": slug,
-            "site": "greenhouse",
-            "job_url": job_url,
-            "job_url_direct": job_url,
-            "description": clean_html_content(job.get("content")),
-            # Prefer first-published over updated_at (bumps on edits).
-            "date_posted": (
-                (job.get("first_published") or job.get("updated_at") or "")[:10]
-                or None
-            ),
-            "job_type": "fulltime",
-            "location": (job.get("location") or {}).get("name"),
-            "search_term": "ats:greenhouse",
-        }))
-    return out
+        return _greenhouse_rows_from_jobs(light_jobs, slug, with_content=False)
+    out = _greenhouse_rows_from_jobs(data.get("jobs") or [], slug, with_content=True)
+    if out:
+        return out
+    # Content payload returned but filtered empty while light list still has
+    # unknowns (partial / truncated body) — keep light rows.
+    return _greenhouse_rows_from_jobs(light_jobs, slug, with_content=False)
 
 
 def _lever_date_posted(job: dict) -> str | None:
@@ -1381,23 +1521,51 @@ def _lever_date_posted(job: dict) -> str | None:
     return None
 
 
+def _lever_recency_key(job: dict) -> tuple[float, float]:
+    """Sort key: newest ``createdAt`` first (API order is not recency)."""
+    created = job.get("createdAt")
+    updated = job.get("updatedAt")
+    c = float(created) if isinstance(created, (int, float)) else 0.0
+    u = float(updated) if isinstance(updated, (int, float)) else 0.0
+    return (c, u)
+
+
 def scrape_lever(slug: str) -> list[dict]:
+    """Lever board scrape — full listing (coverage) + newest-first emit.
+
+    Uses the unlimited ``?mode=json`` URL so If-None-Match / ETag stays a
+    single board validator (page-0 peek is unsafe: Lever's default order is
+    not by ``createdAt``, so new roles can appear off page 0). On 200, sort
+    by ``createdAt`` desc so relevant new rows surface as best-recency first.
+    Host pause after 429 backs off remaining in-process Lever boards.
+    """
+    if lever_host_paused():
+        raise TransientFetchError("lever.co host pause after 429")
     list_url = f"https://api.lever.co/v0/postings/{slug}?mode=json"
-    data = _listing_fetch_json(list_url, platform="lever", unit_id=slug)
+    try:
+        data = _listing_fetch_json(list_url, platform="lever", unit_id=slug)
+    except TransientFetchError as exc:
+        err_l = str(exc).lower()
+        if "429" in err_l or "too many requests" in err_l:
+            trip_lever_host_pause()
+        raise
     if isinstance(data, dict) and data.get("__not_modified__"):
         raise ListingNotModified()
     if not data:
         return []
     if not isinstance(data, list):
         return []
-    ids = [j.get("id") for j in data if isinstance(j, dict)]
+    jobs = [j for j in data if isinstance(j, dict)]
+    ids = [j.get("id") for j in jobs]
     _fp, fp_unchanged = _record_board_listing_fingerprint(
         "lever", slug, list_url, ids,
     )
     if fp_unchanged and fingerprint_gate_enabled():
         return []
+    # Newest first — Lever's API order is not chronological.
+    jobs.sort(key=_lever_recency_key, reverse=True)
     out = []
-    for job in data:
+    for job in jobs:
         title = job.get("text", "")
         if not is_relevant(title):
             continue
@@ -1422,6 +1590,8 @@ def scrape_lever(slug: str) -> list[dict]:
 
 
 def scrape_ashby(slug: str) -> list[dict]:
+    if not ashby_slug_is_pollable(slug):
+        raise SlugNotFound(f"ashby invalid slug: {slug!r}")
     list_url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
     data = _listing_fetch_json(list_url, platform="ashby", unit_id=slug)
     if isinstance(data, dict) and data.get("__not_modified__"):
@@ -1504,14 +1674,22 @@ def scrape_recruitee(slug: str) -> list[dict]:
 
 
 def scrape_personio(slug: str) -> list[dict]:
+    """Personio XML board — prefer ``.de``, fall back to ``.com`` on miss.
+
+    429/5xx from ``fetch_xml`` raise ``TransientFetchError`` (do not flip TLD).
+    """
     root = fetch_xml(f"https://{slug}.jobs.personio.de/xml?language=en")
+    tld = "de"
+    if root is None:
+        root = fetch_xml(f"https://{slug}.jobs.personio.com/xml?language=en")
+        tld = "com"
     if root is None:
         return []
     out = []
     # Prefer /job/<id> deep links (verified live 2026-08). Fragment-only
     # careers URLs were a fallback when deep links looked unreliable; they
     # still work but detail enrichment needs the real job page.
-    careers_url = f"https://{slug}.jobs.personio.de/?language=en"
+    careers_url = f"https://{slug}.jobs.personio.{tld}/?language=en"
     for pos in root.findall("position"):
         title = pos.findtext("name") or ""
         if not is_relevant(title):
@@ -1523,7 +1701,7 @@ def scrape_personio(slug: str) -> list[dict]:
             descriptions.append(f"{name}\n{value}" if name else value)
         pos_id = pos.findtext("id") or ""
         if pos_id:
-            job_url = f"https://{slug}.jobs.personio.de/job/{pos_id}?language=en"
+            job_url = f"https://{slug}.jobs.personio.{tld}/job/{pos_id}?language=en"
         else:
             job_url = careers_url
         if _skip_if_known(job_url):
@@ -2048,8 +2226,8 @@ def scrape_pinpoint(slug: str) -> list[dict]:
 
 
 def scrape_teamtailor(slug: str) -> list[dict]:
-    """slug is the full careers hostname, e.g. spokeo.na.teamtailor.com."""
-    list_url = f"https://{slug}/jobs.json"
+    """slug is a subdomain or full host, e.g. grouponede / spokeo.na.teamtailor.com."""
+    list_url = f"https://{teamtailor_board_host(slug)}/jobs.json"
     data = _listing_fetch_json(list_url, platform="teamtailor", unit_id=slug)
     if isinstance(data, dict) and data.get("__not_modified__"):
         raise ListingNotModified()
@@ -2169,11 +2347,34 @@ def fetch_board_listings(
                 continue
             except Exception as exc:
                 log(f"warn: fetch failed for {ats}/{slug}: {exc}", err=True)
+                err_l = str(exc).lower()
                 if "429" in str(exc) or "Too Many Requests" in str(exc):
                     rate_limited_boards += 1
                 with seen_lock:
-                    outcomes[board_key] = "failed"
+                    # Ashby-only: rate/challenge markers → challenge (long circuit).
+                    if ats == "ashby" and (
+                        "429" in err_l
+                        or "too many requests" in err_l
+                        or "captcha" in err_l
+                        or "challenge" in err_l
+                    ):
+                        outcomes[board_key] = "challenge"
+                    elif ats == "lever" and (
+                        "429" in err_l
+                        or "too many requests" in err_l
+                        or "host pause" in err_l
+                    ):
+                        # Lever unit circuit + host pause — never family-wide.
+                        trip_lever_host_pause()
+                        outcomes[board_key] = "http_429"
+                    elif "429" in err_l or "too many requests" in err_l:
+                        # Per-board 429 for GH + coverage ATS (personio/workable/…).
+                        # Never family-wide — poll_units opens a unit circuit.
+                        outcomes[board_key] = "http_429"
+                    else:
+                        outcomes[board_key] = "failed"
                 continue
+
             with seen_lock:
                 added_n = 0
                 for j in jobs:
@@ -2215,7 +2416,7 @@ def fetch_board_listings(
             if done_n % INCREMENTAL_SAVE_EVERY == 0:
                 write_partial()
 
-    for worker_class in ("json", "workable", "html", "personio"):
+    for worker_class in ("json", "lever", "workable", "html", "personio"):
         group = groups[worker_class]
         if not group:
             continue

@@ -30,8 +30,7 @@ def test_recency_capable_sources_are_date_filtered() -> None:
     }
     for sid in srv.ATS_SOURCE_IDS:
         assert sid not in srv.RECENCY_SOURCE_IDS
-    for sid in ("remoteok", "remotive", "jobicy", "rss_feeds",
-                "internshala", "hirist", "cutshort"):
+    for sid in ("remoteok", "remotive", "jobicy", "rss_feeds", "internshala"):
         assert sid not in srv.RECENCY_SOURCE_IDS
 
 
@@ -269,14 +268,15 @@ def test_discovery_status_exposes_source_days_and_catalog_recency() -> None:
 
 
 def test_ui_blanket_and_per_source_days_controls() -> None:
-    app_js = (ROOT / "dashboard" / "static" / "app.js").read_text()
+    app_js = (ROOT / "dashboard" / "static" / "app.js").read_text(encoding="utf-8")
     assert "saveDefaultDaysSetting" in app_js
     assert "saveSourceDaysSetting" in app_js
     assert ("Last days (all filterable sources)" in app_js
             or "Blanket lookback for date-filterable sources" in app_js)
     assert "lastDaysOptionLabel" in app_js
     assert "src-days" in app_js
-    assert "recency: true" in app_js
+    snap = (ROOT / "dashboard" / "static" / "filters_snapshot.js").read_text(encoding="utf-8")
+    assert '"recency": true' in snap
     assert ("N/A" in app_js or "Auto" in app_js or "src-days" in app_js)
     html = (ROOT / "dashboard" / "static" / "index.html").read_text()
     assert "src-days" in html

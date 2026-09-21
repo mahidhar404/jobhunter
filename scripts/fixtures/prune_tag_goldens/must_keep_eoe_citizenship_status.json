@@ -1,0 +1,13 @@
+{
+  "id": "must_keep_eoe_citizenship_status",
+  "title": "Machine Learning Engineer",
+  "company": "Fixture EOE",
+  "location": "Remote, US",
+  "description": "Equal opportunity employer. We hire regardless of race, religion, sex, national origin, or citizenship status. Sponsorship may be available for exceptional candidates.",
+  "expect": {
+    "keep": true,
+    "reason": null,
+    "tags": { "clearance": false, "us_person": false },
+    "work_mode": "remote"
+  }
+}

@@ -37,6 +37,8 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(len(jobs), 1)
         j = jobs[0]
         self.assertEqual(j["site"], "remoteok")
+        self.assertTrue(sr.is_relevant("AI agent engineer"))
+        self.assertFalse(sr.is_relevant("Office Manager"))
         self.assertEqual(j["company"], "Acme")
         self.assertEqual(j["date_posted"], "2026-08-18")
         self.assertIn("Build models", j["description"])
@@ -59,9 +61,12 @@ class NormalizeTests(unittest.TestCase):
             "fetch_json_many",
             return_value=[("https://remoteok.com/api", payload)],
         ):
-            jobs = sr.scrape()
+            jobs, ok, fail, raw_n = sr.scrape()
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["title"], "Data Scientist")
+        self.assertEqual(ok, 1)
+        self.assertEqual(fail, 0)
+        self.assertGreaterEqual(raw_n, 1)
 
     def test_query_urls_include_tag_feeds(self):
         urls = sr.query_urls()
@@ -111,9 +116,41 @@ class NormalizeTests(unittest.TestCase):
             return [(url, fake_fetch(url)) for url in urls]
 
         with mock.patch.object(sr, "fetch_json_many", side_effect=fake_many):
-            jobs = sr.scrape()
+            jobs, ok, fail, raw_n = sr.scrape()
         titles = {j["title"] for j in jobs}
         self.assertEqual(titles, {"Machine Learning Engineer", "Data Engineer"})
+        self.assertGreater(ok, 0)
+        self.assertEqual(fail, 0)
+        self.assertGreater(raw_n, 0)
+
+    def test_poll_query_urls_include_untagged(self):
+        urls = sr.query_urls(poll_mode=True)
+        self.assertIn(sr.API_URL, urls)
+        joined = " ".join(urls)
+        for tag in ("python", "data", "ml", "ai"):
+            self.assertIn(f"tag={tag}", joined)
+
+    def test_all_fetches_failed_soft_exits(self):
+        with mock.patch.object(
+            sr,
+            "fetch_json_many",
+            return_value=[
+                ("https://remoteok.com/api?tag=python", None),
+                ("https://remoteok.com/api?tag=data", None),
+            ],
+        ):
+            jobs, ok, fail, raw_n = sr.scrape(poll_mode=True)
+        self.assertEqual(jobs, [])
+        self.assertEqual(ok, 0)
+        self.assertEqual(fail, 2)
+        self.assertEqual(raw_n, 0)
+        with self.assertRaises(SystemExit) as cm:
+            from india_scrape_common import exit_if_all_fetches_failed
+
+            exit_if_all_fetches_failed(
+                site="remoteok", fetch_ok=ok, fetch_fail=fail, wrote=0,
+            )
+        self.assertEqual(cm.exception.code, 2)
 
 
 if __name__ == "__main__":

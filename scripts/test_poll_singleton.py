@@ -33,9 +33,17 @@ class PollSingletonTests(unittest.TestCase):
         os.environ["JOBHUNTER_LOGS_DIR"] = str(self.logs)
         os.environ["JOBHUNTER_JOBS_DB"] = str(self.db)
         ps.reset_for_tests()
+        # Live prod poll must not steal the unit-test slot (scan is process-wide;
+        # Windows named mutex is scoped to jobs.db — isolate both).
+        self._live_pids = mock.patch.object(ps, "find_live_poll_pids", return_value=[])
+        self._live_pids.start()
+        self._live_mutex = mock.patch.object(ps, "_try_win_mutex", return_value=None)
+        self._live_mutex.start()
 
     def tearDown(self) -> None:
         ps.reset_for_tests()
+        self._live_mutex.stop()
+        self._live_pids.stop()
         if self._prev_logs is None:
             os.environ.pop("JOBHUNTER_LOGS_DIR", None)
         else:

@@ -156,7 +156,7 @@ class TestJdFingerprint(unittest.TestCase):
         a = {
             "id": "a",
             "company": "Acme",
-            "title": "ML Engineer",
+            "title": "Machine Learning Engineer",
             "job_description": jd,
             "apply_url": "https://jobs.ashbyhq.com/clera/11111111-1111-1111-1111-111111111111",
         }
@@ -169,6 +169,26 @@ class TestJdFingerprint(unittest.TestCase):
         }
         self.assertEqual(ats_org_key(a), "ashby:clera")
         self.assertEqual(duplicate_reason(a, b), "jd_fingerprint")
+
+    def test_ashby_sibling_roles_same_jd_template_do_not_fingerprint_merge(self):
+        jd = "x" * 800 + " shared ashby board template body"
+        a = {
+            "id": "a",
+            "company": "g2i",
+            "title": "Go Engineer, AI Code Reviewer",
+            "job_description": jd,
+            "apply_url": "https://jobs.ashbyhq.com/g2i/11111111-1111-1111-1111-111111111111",
+        }
+        b = {
+            "id": "b",
+            "company": "g2i",
+            "title": "Senior Python Engineer - LLM Code Evaluation",
+            "job_description": jd,
+            "apply_url": "https://jobs.ashbyhq.com/g2i/22222222-2222-2222-2222-222222222222",
+        }
+        self.assertTrue(same_jd_fingerprint(a, b))
+        self.assertIsNone(duplicate_reason(a, b))
+        self.assertFalse(should_merge(a, b))
 
     def test_distinct_posting_keys_do_not_merge_on_title_similarity(self):
         a = {
@@ -319,6 +339,30 @@ class TestListingsFingerprintPass(unittest.TestCase):
             "title": "Data Scientist",
             "site": "ashby",
             "job_url": "https://jobs.ashbyhq.com/beta/22222222-2222-2222-2222-222222222222",
+            "description": jd,
+        }
+        kept, merged = deduplicate_candidates([a, b])
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(merged, 0)
+
+    def test_dedup_listings_keeps_distinct_ashby_roles_sharing_jd_template(self):
+        """Same Ashby org + shared JD template + different titles must not merge.
+
+        Collapsing sibling UUIDs into alternate_urls blocked rediscovery (g2i).
+        """
+        jd = _long_jd("ashby-template-shared")
+        a = {
+            "company": "g2i",
+            "title": "Go Engineer, AI Code Reviewer",
+            "site": "ashby",
+            "job_url": "https://jobs.ashbyhq.com/g2i/11111111-1111-1111-1111-111111111111",
+            "description": jd,
+        }
+        b = {
+            "company": "g2i",
+            "title": "Senior Python Engineer - LLM Code Evaluation",
+            "site": "ashby",
+            "job_url": "https://jobs.ashbyhq.com/g2i/22222222-2222-2222-2222-222222222222",
             "description": jd,
         }
         kept, merged = deduplicate_candidates([a, b])

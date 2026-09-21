@@ -7,15 +7,21 @@ fields remain owned by the existing mode gates.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
 import random
 import re
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+
+# Repo root for portable flock (msvcrt on Windows; no POSIX-only lock module).
+_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from jobhunter.platform.lock import LOCK_EX, LOCK_UN, _ensure_lock_byte, flock  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_BANK_PATH = HERE / "fixtures" / "us_apartment_addresses.json"
@@ -126,15 +132,17 @@ def _load_bank(path: Path) -> dict:
 
 @contextmanager
 def _locked_bank(path: Path):
+    """Serialize bank read/write (same portable flock as jobs_lock)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_suffix(path.suffix + ".lock")
     lock_path.touch(exist_ok=True)
-    with lock_path.open("r+", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with open(lock_path, "r+") as lock:
+        _ensure_lock_byte(lock)
+        flock(lock, LOCK_EX)
         try:
             yield
         finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            flock(lock, LOCK_UN)
 
 
 def _save_bank(path: Path, data: dict) -> None:

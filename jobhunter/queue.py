@@ -91,6 +91,15 @@ def enqueue(
     return _json_enqueue(kind_s, job_id, body)
 
 
+def _task_priority(payload: Any) -> int:
+    if not isinstance(payload, dict):
+        return 0
+    try:
+        return int(payload.get("priority") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def claim_next(kinds: list[str] | None = None) -> dict[str, Any] | None:
     if _use_sqlite():
         return _sqlite_claim(kinds)
@@ -121,6 +130,32 @@ def get_task(task_id: int) -> dict[str, Any] | None:
     return _json_get(task_id)
 
 
+def public_task_view(task: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Sanitize a work_queue row for GET /api/work-queue/<id> (no payloads)."""
+    if not isinstance(task, dict):
+        return None
+    result = task.get("result") if isinstance(task.get("result"), dict) else {}
+    body = result.get("body") if isinstance(result.get("body"), dict) else {}
+    try:
+        http_status = int(
+            result.get("http_status")
+            or (200 if task.get("status") == "done" else 0)
+            or 0
+        )
+    except (TypeError, ValueError):
+        http_status = 0
+    return {
+        "id": task.get("id"),
+        "kind": task.get("kind"),
+        "job_id": task.get("job_id"),
+        "status": task.get("status"),
+        "error": task.get("error"),
+        "http_status": http_status or None,
+        "body": body if isinstance(body, dict) else {},
+        "done": task.get("status") in _TERMINAL,
+    }
+
+
 def wait_for_task(task_id: int, timeout_s: float = 90.0) -> dict[str, Any]:
     deadline = time.monotonic() + max(0.2, float(timeout_s))
     last: dict[str, Any] | None = None
@@ -144,6 +179,20 @@ def depth(status: str = "pending") -> int:
     if _use_sqlite():
         return _sqlite_depth(status)
     return _json_depth(status)
+
+
+def release_running(task_id: int, payload: dict[str, Any]) -> bool:
+    """Put a running task back to pending (browser phase yields to faster work)."""
+    if _use_sqlite():
+        return _sqlite_release(int(task_id), payload)
+    return _json_release(int(task_id), payload)
+
+
+def active_job_ids(kinds: list[str] | None = None) -> set[str]:
+    """Job ids with pending or running tasks (optional kind filter)."""
+    if _use_sqlite():
+        return _sqlite_active_job_ids(kinds)
+    return _json_active_job_ids(kinds)
 
 
 def queue_stats() -> dict[str, int]:
@@ -265,13 +314,16 @@ def _sqlite_claim(kinds: list[str] | None) -> dict[str, Any] | None:
             row = conn.execute(
                 f"SELECT id, kind, job_id, payload_json FROM work_queue "
                 f"WHERE status='pending' AND kind IN ({placeholders}) "
-                f"ORDER BY id ASC LIMIT 1",
+                f"ORDER BY COALESCE(CAST(json_extract(payload_json, '$.priority') AS INTEGER), 0) DESC, "
+                f"id ASC LIMIT 1",
                 tuple(kinds),
             ).fetchone()
         else:
             row = conn.execute(
                 "SELECT id, kind, job_id, payload_json FROM work_queue "
-                "WHERE status='pending' ORDER BY id ASC LIMIT 1"
+                "WHERE status='pending' "
+                "ORDER BY COALESCE(CAST(json_extract(payload_json, '$.priority') AS INTEGER), 0) DESC, "
+                "id ASC LIMIT 1"
             ).fetchone()
         if row is None:
             conn.execute("COMMIT")
@@ -290,6 +342,21 @@ def _sqlite_claim(kinds: list[str] | None) -> dict[str, Any] | None:
             "payload": payload,
             "status": "running",
         }
+
+
+def _sqlite_release(task_id: int, payload: dict) -> bool:
+    import jobs_db
+
+    now = _now()
+    with jobs_db.connect(jobs_db.get_db_path()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            "UPDATE work_queue SET status='pending', payload_json=?, "
+            "started_at=NULL, updated_at=? WHERE id=? AND status='running'",
+            (json.dumps(payload, separators=(",", ":")), now, int(task_id)),
+        )
+        conn.execute("COMMIT")
+        return int(cur.rowcount or 0) > 0
 
 
 def _sqlite_complete(
@@ -345,6 +412,37 @@ def _sqlite_depth(status: str) -> int:
         return int(row["n"]) if row else 0
     except Exception:
         return 0
+
+
+def _sqlite_active_job_ids(kinds: list[str] | None) -> set[str]:
+    import jobs_db
+
+    if not jobs_db.db_file_exists(jobs_db.get_db_path()):
+        return set()
+    try:
+        ensure_schema()
+        with jobs_db.connect(jobs_db.get_db_path()) as conn:
+            if kinds:
+                placeholders = ",".join("?" * len(kinds))
+                rows = conn.execute(
+                    f"SELECT DISTINCT job_id FROM work_queue "
+                    f"WHERE status IN ('pending','running') "
+                    f"AND kind IN ({placeholders}) AND job_id IS NOT NULL",
+                    tuple(str(k) for k in kinds),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT DISTINCT job_id FROM work_queue "
+                    "WHERE status IN ('pending','running') AND job_id IS NOT NULL"
+                ).fetchall()
+        out: set[str] = set()
+        for row in rows or []:
+            jid = row["job_id"] if "job_id" in row.keys() else row[0]
+            if jid:
+                out.add(str(jid))
+        return out
+    except Exception:
+        return set()
 
 
 def _row_to_task(row: Any) -> dict[str, Any]:
@@ -430,19 +528,48 @@ def _json_enqueue(kind: str, job_id: str | None, payload: dict) -> int:
 def _json_claim(kinds: list[str] | None) -> dict[str, Any] | None:
     def _do() -> dict[str, Any] | None:
         data = _load_json_unlocked()
-        for task in data["tasks"]:
-            if task.get("status") != "pending":
-                continue
-            if kinds and task.get("kind") not in kinds:
-                continue
-            task["status"] = "running"
-            task["started_at"] = _now()
-            task["updated_at"] = task["started_at"]
-            _save_json_unlocked(data)
-            return dict(task)
-        return None
+        pending = [
+            task
+            for task in data["tasks"]
+            if task.get("status") == "pending"
+            and (not kinds or task.get("kind") in kinds)
+        ]
+        if not pending:
+            return None
+        pending.sort(
+            key=lambda task: (
+                -_task_priority(task.get("payload")),
+                int(task.get("id") or 0),
+            )
+        )
+        task = pending[0]
+        task["status"] = "running"
+        task["started_at"] = _now()
+        task["updated_at"] = task["started_at"]
+        _save_json_unlocked(data)
+        return dict(task)
 
     return _with_json(_do)
+
+
+def _json_release(task_id: int, payload: dict) -> bool:
+    def _do() -> bool:
+        data = _load_json_unlocked()
+        now = _now()
+        for task in data["tasks"]:
+            if int(task.get("id") or 0) != int(task_id):
+                continue
+            if task.get("status") != "running":
+                return False
+            task["status"] = "pending"
+            task["payload"] = dict(payload)
+            task["started_at"] = None
+            task["updated_at"] = now
+            _save_json_unlocked(data)
+            return True
+        return False
+
+    return bool(_with_json(_do))
 
 
 def _json_complete(task_id: int, *, ok: bool, result: dict, error: str | None) -> None:
@@ -481,6 +608,26 @@ def _json_depth(status: str) -> int:
 
     if not _json_queue_path().is_file():
         return 0
+    return _with_json(_do)
+
+
+def _json_active_job_ids(kinds: list[str] | None) -> set[str]:
+    def _do() -> set[str]:
+        data = _load_json_unlocked()
+        out: set[str] = set()
+        kind_set = {str(k) for k in (kinds or ())} if kinds else None
+        for task in data.get("tasks") or []:
+            if task.get("status") not in ("pending", "running"):
+                continue
+            if kind_set is not None and str(task.get("kind") or "") not in kind_set:
+                continue
+            jid = task.get("job_id")
+            if jid:
+                out.add(str(jid))
+        return out
+
+    if not _json_queue_path().is_file():
+        return set()
     return _with_json(_do)
 
 

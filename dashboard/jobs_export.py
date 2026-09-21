@@ -32,6 +32,10 @@ from discovery_filters import (  # noqa: E402
     requires_security_clearance,
     requires_us_citizen_or_greencard,
 )
+from apply_urls import (  # noqa: E402
+    apply_url_is_accepted_hop_destination,
+    is_easy_apply_job,
+)
 from text_to_pdf import normalize_for_latin1  # noqa: E402
 
 LEGACY_SKIPPED_STATUSES = frozenset({
@@ -325,38 +329,46 @@ def application_href(job: dict, *, is_aggregator: Callable[[str], bool]) -> str:
     return candidates[0] if candidates else ""
 
 
-def is_easy_apply_job(job: dict) -> bool:
-    if job.get("easy_apply") is True:
-        return True
-    if job.get("deleted_reason") == "easy_apply":
-        return True
-    if job.get("status") == "skipped_easy_apply":
-        return True
-    kind = str(job.get("apply_kind") or "").strip().lower().replace("-", "_")
-    if kind == "easy_apply":
-        return True
-    detail = str(job.get("status_detail") or "").lower()
-    status = str(job.get("status") or "")
-    if "easy apply" in detail and status in ("deleted", "skipped_easy_apply"):
-        return True
-    return False
-
-
 def apply_url_needs_resolution(job: dict, *, is_aggregator: Callable[[str], bool]) -> bool:
     if not job or is_easy_apply_job(job):
         return False
     href = application_href(job, is_aggregator=is_aggregator)
-    if not href or not is_aggregator(href):
+    if not href:
+        return False
+    if apply_url_is_accepted_hop_destination(href):
+        return False
+    if not is_aggregator(href):
         return False
     res = job.get("apply_url_resolution")
     if (
         isinstance(res, dict)
         and res.get("confidence") == "high"
         and res.get("url")
-        and not is_aggregator(str(res.get("url")))
+        and (
+            not is_aggregator(str(res.get("url")))
+            or apply_url_is_accepted_hop_destination(str(res.get("url")))
+        )
     ):
         return False
     return True
+
+
+def job_is_unresolved_apply_url(
+    job: dict, *, is_aggregator: Callable[[str], bool]
+) -> bool:
+    """Chip/filter: true only when still on LinkedIn / unwrap-landing."""
+    if not job:
+        return False
+    href = application_href(job, is_aggregator=is_aggregator)
+    apply = str(job.get("apply_url") or "").strip()
+    if href and apply_url_is_accepted_hop_destination(href):
+        return False
+    if apply and apply_url_is_accepted_hop_destination(apply):
+        return False
+    return bool(
+        job.get("unresolved_apply_url")
+        or apply_url_needs_resolution(job, is_aggregator=is_aggregator)
+    )
 
 
 def job_has_description(job: dict, jd_loader: Callable[[dict], str] | None = None) -> bool:
@@ -869,9 +881,8 @@ def job_matches_list_filters(
             return False
         if apply_key == "missing_url" and href:
             return False
-        if apply_key == "unresolved_url" and not (
-            job.get("unresolved_apply_url")
-            or apply_url_needs_resolution(job, is_aggregator=is_aggregator)
+        if apply_key == "unresolved_url" and not job_is_unresolved_apply_url(
+            job, is_aggregator=is_aggregator
         ):
             return False
         if apply_key == "resolved_ats" and not (
@@ -925,7 +936,9 @@ def job_matches_list_filters(
     if deleted_reason:
         codes = deleted_reason_codes(job)
         if deleted_reason == "__none__":
-            if codes:
+            # Same bucket as sidebar group key "" — not closed-posting rows
+            # that merely lack a reason code.
+            if codes or job.get("closed_posting"):
                 return False
         elif _is_closed_posting_reason_key(deleted_reason) or _is_closed_posting_reason_key(
             _normalize_deleted_reason_code(deleted_reason)

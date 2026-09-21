@@ -35,28 +35,63 @@ DRIP_CEILING_S = 2 * 3600
 SEVERE_429_THRESHOLD = 3
 
 # Coverage lag adaptation (persisted like network_throttle).
-# Default 8 slots; adaptive max 32 when lag is extreme (not a product default).
-# Ladder: 8 → 12 → 16 → 24 → 32; scales 1.0 → 0.75 → 0.5 → 0.33 → 0.25
+# Default 12 slots; adaptive max 32 when lag is extreme (not a product default).
+# Ladder: 12 → 16 → 24 → 32; scales 1.0 → 0.75 → 0.5 → 0.25
 # (240m tmax → 60m at max). Never invents VIP 20m for ~1600 coverage boards.
-COVERAGE_SLOTS_DEFAULT = 8
-COVERAGE_SLOTS_LEVELS = (8, 12, 16, 24, 32)
-# Interval scale on coverage boards (cold tmax 240m → 60m at level 4).
-COVERAGE_INTERVAL_SCALE_LEVELS = (1.0, 0.75, 0.5, 0.33, 0.25)
+COVERAGE_SLOTS_DEFAULT = 12
+COVERAGE_SLOTS_LEVELS = (12, 16, 24, 32)
+# Interval scale on coverage boards (cold tmax 240m → 60m at level 3).
+COVERAGE_INTERVAL_SCALE_LEVELS = (1.0, 0.75, 0.5, 0.25)
 COVERAGE_INTERVAL_FLOOR_S = 60 * 60  # never pull coverage under 1h
-LAG_P50_MILD_H = 24.0
-LAG_P50_SEVERE_H = 48.0
-LAG_P50_CRITICAL_H = 96.0
-LAG_P50_EXTREME_H = 168.0
-LAG_PCT_48H_MILD = 0.20
-LAG_PCT_48H_SEVERE = 0.35
-LAG_PCT_48H_CRITICAL = 0.50
-LAG_PCT_48H_EXTREME = 0.65
-LAG_PCT_24H_MILD = 0.40
+# Lag ladder is fractions of poll_units.COVERAGE_TMAX_S (default 4h).
+# Old absolute 24/48/96/168h never fired while p50 sat near tmax (~3h).
+LAG_P50_MILD_FRAC = 0.50      # 2h @ 4h tmax — start catch-up
+LAG_P50_SEVERE_FRAC = 0.75    # 3h — approaching tmax
+LAG_P50_CRITICAL_FRAC = 1.00  # 4h — at/past tmax
+LAG_P50_EXTREME_FRAC = 2.00   # 8h — 2×tmax backlog
+# Module defaults for imports/tests (recomputed from live tmax in sensors).
+LAG_P50_MILD_H = 2.0
+LAG_P50_SEVERE_H = 3.0
+LAG_P50_CRITICAL_H = 4.0
+LAG_P50_EXTREME_H = 8.0
+# Share of boards past tmax / 2×tmax (replaces 24h/48h share gates).
+LAG_PCT_TMAX_MILD = 0.20
+LAG_PCT_TMAX_SEVERE = 0.35
+LAG_PCT_TMAX_CRITICAL = 0.50
+LAG_PCT_TMAX_EXTREME = 0.65
+LAG_PCT_HALF_TMAX_MILD = 0.40
+# Backward-compat aliases (old absolute-hour names).
+LAG_PCT_48H_MILD = LAG_PCT_TMAX_MILD
+LAG_PCT_48H_SEVERE = LAG_PCT_TMAX_SEVERE
+LAG_PCT_48H_CRITICAL = LAG_PCT_TMAX_CRITICAL
+LAG_PCT_48H_EXTREME = LAG_PCT_TMAX_EXTREME
+LAG_PCT_24H_MILD = LAG_PCT_HALF_TMAX_MILD
 LAG_CONFIRM_TICKS = 1
 COVERAGE_HEALTHY_RECOVER_TICKS = 3
 # Expand total tick budget by extra coverage slots only when throttle is calm.
-# At max (32−8) → +24 units/tick when units_per_tick ≥ 48.
+# At max (32−12) → +20 units/tick when units_per_tick ≥ 48.
 COVERAGE_BONUS_MIN_THROTTLE = 48
+
+
+def coverage_tmax_h() -> float:
+    """Hours of coverage freshness budget (``poll_units.COVERAGE_TMAX_S``)."""
+    try:
+        from poll_units import COVERAGE_TMAX_S
+
+        return max(0.25, float(COVERAGE_TMAX_S) / 3600.0)
+    except Exception:
+        return 4.0
+
+
+def lag_p50_thresholds_h(tmax_h: float | None = None) -> tuple[float, float, float, float]:
+    """Mild / severe / critical / extreme p50 age thresholds in hours."""
+    t = float(tmax_h if tmax_h is not None else coverage_tmax_h())
+    return (
+        LAG_P50_MILD_FRAC * t,
+        LAG_P50_SEVERE_FRAC * t,
+        LAG_P50_CRITICAL_FRAC * t,
+        LAG_P50_EXTREME_FRAC * t,
+    )
 
 _TRANSIENT_MARKERS = ("429", "503", "too many requests", "service unavailable")
 _CONNECT_MARKERS = (
@@ -113,6 +148,9 @@ def empty_coverage_adaptation() -> dict[str, Any]:
         "p50_age_h": None,
         "pct_over_24h": None,
         "pct_over_48h": None,
+        "pct_over_tmax": None,
+        "pct_over_2tmax": None,
+        "tmax_h": None,
         "units_sampled": 0,
         "lag_streak": 0,
         "healthy_streak": 0,
@@ -577,6 +615,7 @@ def measure_coverage_lag(
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
+    tmax_h = coverage_tmax_h()
     ages_h: list[float] = []
     for key, rec in (units or {}).items():
         if not isinstance(rec, dict):
@@ -597,43 +636,59 @@ def measure_coverage_lag(
             "p50_age_h": None,
             "pct_over_24h": 0.0,
             "pct_over_48h": 0.0,
+            "pct_over_tmax": 0.0,
+            "pct_over_2tmax": 0.0,
+            "tmax_h": float(tmax_h),
         }
     ages_h.sort()
     p50 = ages_h[n // 2]
     over_24 = sum(1 for a in ages_h if a > 24.0) / n
     over_48 = sum(1 for a in ages_h if a > 48.0) / n
+    over_tmax = sum(1 for a in ages_h if a > tmax_h) / n
+    over_2tmax = sum(1 for a in ages_h if a > (2.0 * tmax_h)) / n
     return {
         "units_sampled": n,
         "p50_age_h": float(p50),
         "pct_over_24h": float(over_24),
         "pct_over_48h": float(over_48),
+        "pct_over_tmax": float(over_tmax),
+        "pct_over_2tmax": float(over_2tmax),
+        "tmax_h": float(tmax_h),
     }
 
 
 def desired_coverage_level(lag: dict[str, Any] | None) -> int:
-    """0=default … 4=extreme. Based on p50 and % units past 24h/48h."""
+    """0=default ... 4=extreme. Based on p50 vs tmax and % boards past tmax."""
     stats = lag if isinstance(lag, dict) else {}
     if int(stats.get("units_sampled") or 0) <= 0:
         return 0
+    tmax_h = float(stats.get("tmax_h") or coverage_tmax_h())
+    mild_h, severe_h, critical_h, extreme_h = lag_p50_thresholds_h(tmax_h)
     p50 = stats.get("p50_age_h")
-    pct48 = float(stats.get("pct_over_48h") or 0.0)
-    pct24 = float(stats.get("pct_over_24h") or 0.0)
     p50_f = float(p50) if p50 is not None else None
+    # Prefer tmax-relative shares; fall back to legacy 24h/48h fields.
+    pct_tmax = stats.get("pct_over_tmax")
+    if pct_tmax is None:
+        pct_tmax = stats.get("pct_over_24h")
+    pct_2tmax = stats.get("pct_over_2tmax")
+    if pct_2tmax is None:
+        pct_2tmax = stats.get("pct_over_48h")
+    pct_tmax_f = float(pct_tmax or 0.0)
+    pct_2tmax_f = float(pct_2tmax or 0.0)
     max_level = len(COVERAGE_SLOTS_LEVELS) - 1
-    if (p50_f is not None and p50_f >= LAG_P50_EXTREME_H) or pct48 >= LAG_PCT_48H_EXTREME:
+    if (p50_f is not None and p50_f >= extreme_h) or pct_2tmax_f >= LAG_PCT_TMAX_EXTREME:
         return min(4, max_level)
-    if (p50_f is not None and p50_f >= LAG_P50_CRITICAL_H) or pct48 >= LAG_PCT_48H_CRITICAL:
+    if (p50_f is not None and p50_f >= critical_h) or pct_2tmax_f >= LAG_PCT_TMAX_CRITICAL:
         return min(3, max_level)
-    if (p50_f is not None and p50_f >= LAG_P50_SEVERE_H) or pct48 >= LAG_PCT_48H_SEVERE:
+    if (p50_f is not None and p50_f >= severe_h) or pct_2tmax_f >= LAG_PCT_TMAX_SEVERE:
         return min(2, max_level)
     if (
-        (p50_f is not None and p50_f >= LAG_P50_MILD_H)
-        or pct48 >= LAG_PCT_48H_MILD
-        or pct24 >= LAG_PCT_24H_MILD
+        (p50_f is not None and p50_f >= mild_h)
+        or pct_2tmax_f >= LAG_PCT_TMAX_MILD
+        or pct_tmax_f >= LAG_PCT_HALF_TMAX_MILD
     ):
         return min(1, max_level)
     return 0
-
 
 def coverage_step_up_held(state: dict[str, Any] | None) -> bool:
     """True when network throttle stress should block coverage step-up.
@@ -752,6 +807,9 @@ def apply_coverage_adaptation(
     ca["p50_age_h"] = lag.get("p50_age_h")
     ca["pct_over_24h"] = lag.get("pct_over_24h")
     ca["pct_over_48h"] = lag.get("pct_over_48h")
+    ca["pct_over_tmax"] = lag.get("pct_over_tmax")
+    ca["pct_over_2tmax"] = lag.get("pct_over_2tmax")
+    ca["tmax_h"] = lag.get("tmax_h")
     ca["units_sampled"] = int(lag.get("units_sampled") or 0)
 
     if desired > prev_level:
@@ -821,6 +879,9 @@ def apply_coverage_adaptation(
                 "p50_age_h": ca.get("p50_age_h"),
                 "pct_over_24h": ca.get("pct_over_24h"),
                 "pct_over_48h": ca.get("pct_over_48h"),
+                "pct_over_tmax": ca.get("pct_over_tmax"),
+                "pct_over_2tmax": ca.get("pct_over_2tmax"),
+                "tmax_h": ca.get("tmax_h"),
                 "units_sampled": int(ca.get("units_sampled") or 0),
                 "lag_streak": int(ca.get("lag_streak") or 0),
                 "healthy_streak": int(ca.get("healthy_streak") or 0),

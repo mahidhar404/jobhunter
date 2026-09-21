@@ -392,23 +392,53 @@ def test_fill_run_stale_accepts_locked_fill_gen():
         srv._fill_run_ctx.reset(tok)
 
 
-def test_post_tectonic_stale_check_passes_fill_gen_in_source():
-    """Regression: bare _fill_run_stale(job_id) under _lock deadlocks the server."""
+def test_post_tectonic_persist_uses_single_row_patch_in_source():
+    """Regression: full-store RMW under ``_lock`` after tectonic wedges + false-orphan."""
     src = _src()
     helper = src.split("def _persist_compiled_resume_after_tectonic", 1)[1].split(
         "def _claim_fill_job", 1
     )[0]
-    assert "fill_gen=int(job.get(\"fill_gen\") or 0)" in helper
-    # Call sites only (docstring may mention the bare form as a warning).
-    call_lines = [
-        ln for ln in helper.splitlines()
-        if "_fill_run_stale(" in ln and ln.lstrip().startswith(("if ", "and ", "return "))
-    ]
-    assert call_lines, "expected an _fill_run_stale call in helper"
-    assert all("fill_gen=" in ln for ln in call_lines), call_lines
+    assert "_patch_job(" in helper
+    # Stale check is outside ``_lock`` (bare form is safe there).
+    assert "_fill_run_stale(job_id)" in helper
+    assert 'fill_gen=int(job.get("fill_gen") or 0)' not in helper
     assert "_persist_compiled_resume_after_tectonic(" in src.split(
         "Converting resume to PDF (tectonic)", 1
     )[1].split("if not compile_ok", 1)[0]
+
+
+def test_force_stuck_orphaned_skips_active_fill_claim():
+    """Live generate claim must not be false-orphaned between subprocesses."""
+    srv = _load_server()
+    srv._running_procs.clear()
+    srv._active_fill_jobs.clear()
+    old = (
+        datetime.now(timezone.utc) - timedelta(seconds=srv.STALE_AFTER_S + 5)
+    ).isoformat()
+    jobs = {
+        "jobs": [
+            {
+                "id": "live-tailor",
+                "status": "tailoring",
+                "status_detail": "Converting resume to PDF…",
+                "session_key": "agent:job-hunter:job-live-tailor",
+                "updated_at": old,
+            }
+        ]
+    }
+
+    @contextmanager
+    def _fake_locked(*, allow_purge=False):
+        yield jobs
+
+    srv._active_fill_jobs.add("live-tailor")
+    try:
+        with mock.patch.object(srv, "locked_jobs_for_write", _fake_locked):
+            forced = srv._force_stuck_orphaned_in_progress(ignore_age=False)
+            assert forced == []
+            assert jobs["jobs"][0]["status"] == "tailoring"
+    finally:
+        srv._active_fill_jobs.discard("live-tailor")
 
 
 def test_post_tectonic_handoff_completes_under_real_locks():
@@ -569,30 +599,69 @@ def test_post_tectonic_pipeline_advances_past_tailoring():
 
         def _run() -> None:
             try:
-                with (
-                    mock.patch.object(srv, "JOBS_FILE", jobs_file),
-                    mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file),
-                    mock.patch.object(srv, "ROOT", td_path),
-                    mock.patch.object(srv, "RESUMES_DIR", td_path / "resumes"),
-                    mock.patch.object(srv, "INBOUND_MEDIA_DIR", td_path / "inbound"),
-                    mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
-                    mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
-                    mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
-                    mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
-                    mock.patch.object(srv, "_run_subprocess_step", _fake_subprocess),
-                    mock.patch.object(
-                        srv, "_ensure_openclaw_managed_browser", return_value={}
-                    ),
-                    mock.patch.object(srv, "close_job_partyrock_tab", return_value=None),
-                    mock.patch.object(
-                        srv, "partyrock_url", return_value="https://partyrock.example.test/"
-                    ),
-                    mock.patch.object(srv, "partyrock_mode_label", return_value="Testing"),
-                    mock.patch.object(srv, "run_hybrid_fill_dummy", _fake_fill),
-                    mock.patch.object(srv, "_publish_resume_by_company", return_value=None),
-                    mock.patch.object(srv, "_cleanup_old_inbound_resumes"),
-                    mock.patch.object(srv, "run_agent_message"),
-                ):
+                from contextlib import ExitStack
+
+                with ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(srv, "JOBS_FILE", jobs_file))
+                    stack.enter_context(mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file))
+                    stack.enter_context(mock.patch.object(srv, "ROOT", td_path))
+                    stack.enter_context(
+                        mock.patch.object(srv, "RESUMES_DIR", td_path / "resumes")
+                    )
+                    stack.enter_context(
+                        mock.patch.object(srv, "INBOUND_MEDIA_DIR", td_path / "inbound")
+                    )
+                    stack.enter_context(
+                        mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file)
+                    )
+                    stack.enter_context(
+                        mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file)
+                    )
+                    stack.enter_context(
+                        mock.patch.object(srv, "_jl_use_jobs_db", return_value=False)
+                    )
+                    stack.enter_context(
+                        mock.patch.object(
+                            srv._jobs_lock_mod, "use_jobs_db", return_value=False
+                        )
+                    )
+                    stack.enter_context(
+                        mock.patch.object(srv, "_run_subprocess_step", _fake_subprocess)
+                    )
+                    stack.enter_context(
+                        mock.patch.object(
+                            srv, "_ensure_openclaw_managed_browser", return_value={}
+                        )
+                    )
+                    stack.enter_context(
+                        mock.patch.object(
+                            srv, "close_job_partyrock_tab", return_value=None
+                        )
+                    )
+                    stack.enter_context(
+                        mock.patch.object(
+                            srv,
+                            "partyrock_url",
+                            return_value="https://partyrock.example.test/",
+                        )
+                    )
+                    stack.enter_context(
+                        mock.patch.object(
+                            srv, "partyrock_mode_label", return_value="Testing"
+                        )
+                    )
+                    stack.enter_context(
+                        mock.patch.object(srv, "run_hybrid_fill_dummy", _fake_fill)
+                    )
+                    stack.enter_context(
+                        mock.patch.object(
+                            srv, "_publish_resume_by_company", return_value=None
+                        )
+                    )
+                    stack.enter_context(
+                        mock.patch.object(srv, "_cleanup_old_inbound_resumes")
+                    )
+                    stack.enter_context(mock.patch.object(srv, "run_agent_message"))
                     tok = srv._bind_fill_run_ctx(job_id, 1)
                     try:
                         srv._run_tailor_then_fill_body(
@@ -2115,7 +2184,8 @@ if __name__ == "__main__":
     test_partyrock_parallel_no_global_lock()
     test_claim_fill_job_blocks_duplicate_thread()
     test_fill_run_stale_accepts_locked_fill_gen()
-    test_post_tectonic_stale_check_passes_fill_gen_in_source()
+    test_post_tectonic_persist_uses_single_row_patch_in_source()
+    test_force_stuck_orphaned_skips_active_fill_claim()
     test_post_tectonic_handoff_completes_under_real_locks()
     test_post_tectonic_pipeline_advances_past_tailoring()
     test_browser_cold_start_sweeps_restored_idle_partyrock_tabs()

@@ -1,0 +1,24 @@
+<!doctype html>
+<!--
+  Live PartyRock Ultron output shape (2026-09-15 LawPro): resume LaTeX is
+  split across <p> nodes inside a content div — no <code>/<pre>. Dummy only.
+-->
+<meta charset="utf-8">
+<title>PartyRock paragraph LaTeX fixture</title>
+<body>
+  <textarea placeholder="Paste the complete job description here">Role Title: Dummy</textarea>
+  <div class="_content_1vxp1_5 _compact_1vxp1_160">
+    <p>\documentclass[11pt,letterpaper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}</p>
+    <p>\begin{document}</p>
+    <p>\textbf{Dummy Applicant}</p>
+    <p>\needspace{4\baselineskip} \textbf{Software Engineer}</p>
+    <p>\end{document}</p>
+  </div>
+  <!-- Prompt/rules noise that also mentions documentclass — must not win -->
+  <div class="_content_rules">
+    <p>LATEX PREAMBLE &amp; PARTYROCK BYPASS RULES CRITICAL PARTYROCK BYPASS</p>
+    <p>\documentclass((11pt,letterpaper)){article} \usepackage((utf8)){inputenc}</p>
+  </div>
+</body>

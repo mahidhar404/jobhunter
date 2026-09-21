@@ -83,16 +83,44 @@ def test_expresskaam_parse_wrote_listings_log_line() -> None:
     assert row["status"] == "collecting"
 
 
+def test_catalog_excludes_deleted_india_boards() -> None:
+    for sid in ("hirist", "cutshort"):
+        assert sid not in srv.DISCOVERY_SOURCE_IDS
+        assert sid not in srv.BROKEN_SOURCE_IDS
+        assert sid not in srv.PRE_ATS_SOURCE_IDS
+        assert sid not in srv.INDIA_ONLY_SOURCE_IDS
+        assert sid not in srv.INDIA_SOURCE_SCRIPTS
+    assert "internshala" in srv.INDIA_ONLY_SOURCE_IDS
+    assert "expresskaam" in srv.PRE_ATS_SOURCE_IDS
+
+
 def test_js_catalog_matches_server_defs() -> None:
-    js = (ROOT / "dashboard" / "static" / "app.js").read_text()
-    start = js.index("const DISCOVERY_SOURCE_CATALOG = [")
-    block = js[start: js.index("];", start) + 2]
+    snap = (ROOT / "dashboard" / "static" / "filters_snapshot.js").read_text(encoding="utf-8")
+    start = snap.index("var DISCOVERY_SOURCE_CATALOG = ")
+    block = snap[start: snap.index("];", start) + 2]
     js_ids = []
     for line in block.splitlines():
-        if 'id: "' not in line:
+        if '"id": "' not in line:
             continue
-        js_ids.append(line.split('id: "', 1)[1].split('"', 1)[0])
+        js_ids.append(line.split('"id": "', 1)[1].split('"', 1)[0])
     assert js_ids == list(srv.DISCOVERY_SOURCE_IDS)
+    assert len(js_ids) >= 25
+    app_js = (ROOT / "dashboard" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "window.DISCOVERY_SOURCE_CATALOG" in app_js
+    assert "function mergedDiscoverySourceCatalog" in app_js
+    assert "function discoverySourceFilterEntries" in app_js
+    assert "jobs.flatMap(j => jobSourceNames" not in app_js
+    assert "data-catalog-count=" in app_js
+
+
+def test_idle_status_hydrates_full_source_rows() -> None:
+    with srv._discovery_lock:
+        srv._discovery_state["sources"] = []
+        srv._discovery_state["enabled_sources"] = list(srv.DISCOVERY_SOURCE_IDS)
+    status = srv.discovery_status()
+    ids = [row["id"] for row in status["sources"]]
+    assert ids == list(srv.DISCOVERY_SOURCE_IDS)
+    assert [row["id"] for row in status["source_catalog"]] == list(srv.DISCOVERY_SOURCE_IDS)
 
 
 def test_us_feed_log_lines_map_to_source_ids() -> None:
@@ -122,5 +150,7 @@ if __name__ == "__main__":
     test_expresskaam_parse_wrote_listings_log_line()
     test_us_feed_scripts_exist()
     test_js_catalog_matches_server_defs()
+    test_idle_status_hydrates_full_source_rows()
+    test_catalog_excludes_deleted_india_boards()
     test_us_feed_log_lines_map_to_source_ids()
     print("ok: discovery source defs tests passed")

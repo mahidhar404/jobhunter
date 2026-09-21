@@ -76,6 +76,179 @@ def _write_jd_to_job(job_id: str, text: str) -> dict[str, Any] | None:
         return _slim(job)
 
 
+def _note_resolve_wall(body: dict | None) -> None:
+    """Back off the host that walled us. Other sites keep moving."""
+    if not isinstance(body, dict):
+        return
+    try:
+        from jobhunter.apply_resolve_drain import maybe_note_wall_from_result
+
+        maybe_note_wall_from_result(body)
+    except Exception:
+        pass
+
+
+def _jd_text_is_complete(text: str) -> bool:
+    """True when the HTTP body already has a usable JD — do not fetch again."""
+    cleaned = (text or "").strip()
+    if len(cleaned) < 200:
+        return False
+    try:
+        from jd_quality import classify_jd_text
+
+        kind = classify_jd_text(cleaned)
+        if kind in ("blocked", "template", "challenge", "captcha"):
+            return False
+        if kind == "ok":
+            return True
+    except Exception:
+        pass
+    return len(cleaned) >= 800
+
+
+def _wall_host_from_job(job: dict | None) -> str:
+    from urllib.parse import urlparse
+
+    if not isinstance(job, dict):
+        return ""
+    for key in ("apply_url", "job_url", "source_url"):
+        host = (urlparse(str(job.get(key) or "")).hostname or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        if host:
+            return host
+    return ""
+
+
+_EASY_APPLY_STATUS_DETAIL = (
+    "Skipped: easy apply. Easy Apply only (stays on LinkedIn) — not automating apply."
+)
+
+
+def _prune_easy_apply_job(
+    job_id: str,
+    *,
+    message: str | None = None,
+) -> dict[str, Any] | None:
+    """Soft-delete as Easy Apply (deleted_reason=easy_apply). Never Incomplete JD."""
+    from datetime import datetime, timezone
+
+    from jobs_lock import locked_jobs_for_write
+
+    detail = (message or "").strip() or _EASY_APPLY_STATUS_DETAIL
+    if len(detail) > 500:
+        detail = detail[:499] + "…"
+    snap: dict[str, Any] | None = None
+    with locked_jobs_for_write() as data:
+        job = next(
+            (j for j in data.get("jobs") or [] if str(j.get("id")) == str(job_id)),
+            None,
+        )
+        if job is None:
+            return None
+        now = datetime.now(timezone.utc).isoformat()
+        job["status"] = "deleted"
+        job["deleted_reason"] = "easy_apply"
+        job["deleted_at"] = now
+        job["updated_at"] = now
+        job["status_detail"] = detail
+        job["easy_apply"] = True
+        job["apply_resolve_status"] = "easy_apply"
+        job["apply_resolve_reason"] = "easy_apply"
+        job["apply_resolve_at"] = now
+        job["apply_resolve_message"] = detail[:200]
+        # Explicit False — pop alone can be re-stamped True from empty JD on save.
+        job["jd_incomplete"] = False
+        job.pop("unresolved_apply_url", None)
+        job.pop("linkedin_auto_enrich_pending", None)
+        snap = dict(job)
+    if snap is not None:
+        try:
+            from blocked_urls import block_deleted_job
+
+            block_deleted_job(snap, keep_tombstone=True)
+        except Exception:
+            pass
+    return _slim(snap) if snap else None
+
+
+def _soft_delete_discovered(
+    job_id: str,
+    *,
+    reason: str,
+    message: str | None = None,
+) -> dict[str, Any] | None:
+    """Soft-delete an Open job after ingest or a drip found a prune condition."""
+    from datetime import datetime, timezone
+
+    from jobs_lock import locked_jobs_for_write
+
+    code = str(reason or "").strip() or "closed_posting"
+    detail = (message or "").strip() or f"Pruned after drip ({code})."
+    if len(detail) > 500:
+        detail = detail[:499] + "…"
+    snap: dict[str, Any] | None = None
+    with locked_jobs_for_write() as data:
+        job = next(
+            (j for j in data.get("jobs") or [] if str(j.get("id")) == str(job_id)),
+            None,
+        )
+        if job is None:
+            return None
+        if str(job.get("status") or "").strip().lower() != "discovered":
+            return _slim(job)
+        now = datetime.now(timezone.utc).isoformat()
+        job["status"] = "deleted"
+        job["deleted_reason"] = code
+        job["deleted_at"] = now
+        job["updated_at"] = now
+        job["status_detail"] = detail
+        job.pop("unresolved_apply_url", None)
+        if code == "easy_apply":
+            job["easy_apply"] = True
+            job["apply_resolve_status"] = "easy_apply"
+            job["apply_resolve_reason"] = "easy_apply"
+            job["apply_resolve_at"] = now
+            job["jd_incomplete"] = False
+        elif code == "closed_posting":
+            job["closed_posting"] = True
+        snap = dict(job)
+    if snap is not None:
+        try:
+            from blocked_urls import block_deleted_job
+
+            block_deleted_job(snap, keep_tombstone=True)
+        except Exception:
+            pass
+    return _slim(snap) if snap else None
+
+
+def _apply_drip_prune(job_id: str, result: dict[str, Any]) -> dict[str, Any]:
+    """After the drip has new URL/JD, prune if a condition now matches."""
+    if not isinstance(result, dict) or result.get("pruned"):
+        return result
+    try:
+        from jobhunter.apply_resolve_drain import prune_reason_after_drip
+    except Exception:
+        return result
+    snap = _read_job(job_id)
+    if not isinstance(snap, dict):
+        return result
+    reason = prune_reason_after_drip(snap, result)
+    if not reason:
+        return result
+    msg = str(result.get("message") or "").strip() or None
+    pruned = _soft_delete_discovered(job_id, reason=reason, message=msg)
+    return {
+        **result,
+        "ok": True,
+        "pruned": True,
+        "deleted_reason": reason,
+        "reason": reason,
+        "job": pruned,
+    }
+
+
 def _persist_linkedin_listing(job_id: str, listing: dict[str, Any]) -> dict[str, Any] | None:
     """Write apply URL + JD from a LinkedIn listing extract. No ATS crawl."""
     out_job = None
@@ -97,6 +270,69 @@ def _persist_linkedin_listing(job_id: str, listing: dict[str, Any]) -> dict[str,
             for key in ("date_posted", "date_posted_fallback", "date_posted_source"):
                 if listing.get(key):
                     scored[key] = listing[key]
+            out_job = rau.persist_job_resolution(job_id, scored)
+        except Exception:
+            out_job = None
+        if isinstance(out_job, dict):
+            out_job = _slim(out_job)
+    text = str(listing.get("jd_text") or "").strip()
+    if text:
+        written = _write_jd_to_job(job_id, text)
+        if written is not None:
+            out_job = written
+    return out_job
+
+
+def _persist_adzuna_listing(job_id: str, listing: dict[str, Any]) -> dict[str, Any] | None:
+    """Write ATS URL and/or listing JD from Adzuna extract. No public SERP."""
+    out_job = None
+    apply_url = str(listing.get("apply_url") or "").strip()
+    conf = str(listing.get("confidence") or "").strip().lower()
+    try:
+        import resolve_apply_urls as rau
+    except ImportError:
+        rau = None  # type: ignore[assignment]
+    if rau is not None and apply_url and conf in ("high", "medium"):
+        scored = {
+            "confidence": conf,
+            "url": apply_url,
+            "reason": listing.get("reason") or "board_unwrap",
+            "method": listing.get("method")
+            or listing.get("jd_method")
+            or "adzuna_listing",
+            "score": listing.get("score") or (1.0 if conf == "high" else 0.5),
+            "captcha": False,
+        }
+        try:
+            out_job = rau.persist_job_resolution(job_id, scored)
+        except Exception:
+            out_job = None
+        if isinstance(out_job, dict):
+            out_job = _slim(out_job)
+    elif rau is not None and not apply_url:
+        # Do not relabel a WAF/bot-check hop as no_ats_host. "no ATS found"
+        # is only for a real miss — an Apply href that exists is not that.
+        listing_reason = str(listing.get("reason") or "").strip()
+        if listing_reason in ("challenge", "blocked_captcha", "site_blocked"):
+            reason = listing_reason
+        elif listing_reason == "captcha":
+            reason = "blocked_captcha"
+        else:
+            reason = "no_ats_host"
+        scored = {
+            "confidence": "low",
+            "url": None,
+            "reason": reason,
+            "message": listing.get("message")
+            or (
+                "Bot check / challenge page — stopped (never solve CAPTCHA)."
+                if reason == "challenge"
+                else "No company/ATS apply URL on Adzuna — kept listing JD."
+            ),
+            "score": 0.0,
+            "captcha": reason in ("blocked_captcha", "challenge"),
+        }
+        try:
             out_job = rau.persist_job_resolution(job_id, scored)
         except Exception:
             out_job = None
@@ -160,7 +396,9 @@ def run_resolve(job_id: str, payload: dict | None = None) -> tuple[int, dict[str
     if not out.get("ok"):
         err = str(out.get("error") or "resolve failed")
         code = 404 if "no job found" in err.lower() else 400
+        _note_resolve_wall(out)
         return code, out
+    _note_resolve_wall(out)
     return 200, out
 
 
@@ -182,6 +420,22 @@ def run_fetch_jd(job_id: str, payload: dict | None = None) -> tuple[int, dict[st
         return 200, {**out, "job": _slim(snap)}
     if not out.get("ok"):
         reason = str(out.get("reason") or "")
+        if reason == "closed":
+            pruned = _soft_delete_discovered(
+                job_id,
+                reason="closed_posting",
+                message=str(
+                    out.get("message") or "Posting appears closed (404/410)."
+                ),
+            )
+            return 200, {
+                **out,
+                "ok": True,
+                "pruned": True,
+                "deleted_reason": "closed_posting",
+                "reason": "closed",
+                "job": pruned,
+            }
         stamp_kind = out.get("stamp_quality") or (
             "blocked"
             if out.get("stamp_blocked")
@@ -241,9 +495,27 @@ def run_enrich(job_id: str, payload: dict | None = None) -> tuple[int, dict[str,
     if snap is None:
         return 404, {"error": "not found"}
 
+    allow_browser = payload.get("allow_browser", True)
+    allow_browser = True if allow_browser is None else bool(allow_browser)
+    wall_host = _wall_host_from_job(snap)
+    if wall_host:
+        result["wall_host"] = wall_host
+
+    if not force_jd:
+        try:
+            import backfill_missing_jds as bfm_early
+
+            jd_needed = bool(bfm_early.needs_jd(snap))
+        except Exception:
+            jd_needed = True
+        if not jd_needed and not job_needs_enrich_resolve(snap):
+            result["message"] = "Apply URL and JD already look complete."
+            return 200, result
+
     listing: dict[str, Any] | None = None
     skip_resolve = False
     skip_jd = False
+    adzuna_listing_tried = False
     try:
         from linkedin_resolve_apply import extract_linkedin_listing, job_linkedin_url
 
@@ -252,23 +524,140 @@ def run_enrich(job_id: str, payload: dict | None = None) -> tuple[int, dict[str,
         li_url = None
     if li_url:
         try:
-            # CDP only when LINKEDIN_ALLOW_CDP=1 (env hard kill-switch).
+            # CDP when LINKEDIN_ALLOW_CDP=1 or live ChromeLinkedInResolve has li_at.
             listing = extract_linkedin_listing(
-                li_url, allow_cdp=None, follow_ats=False
+                li_url, allow_cdp=None if allow_browser else False, follow_ats=False
             )
         except Exception:
             listing = None
-    if listing:
+    else:
+        # Adzuna: HTML-first listing extract (JD + Apply href / redirects).
+        # Playwright click-through is last resort inside extract_adzuna_listing.
+        try:
+            from adzuna_auto_enrich import (
+                extract_adzuna_listing,
+                is_adzuna_job,
+                job_adzuna_url,
+            )
+        except ImportError:
+            extract_adzuna_listing = None  # type: ignore[assignment]
+            is_adzuna_job = None  # type: ignore[assignment]
+            job_adzuna_url = None  # type: ignore[assignment]
+        if (
+            extract_adzuna_listing is not None
+            and is_adzuna_job is not None
+            and is_adzuna_job(snap)
+            and job_adzuna_url(snap)
+        ):
+            adzuna_listing_tried = True
+            try:
+                # allow_playwright=True only as last resort after HTML+HTTP miss.
+                listing = extract_adzuna_listing(
+                    snap, allow_playwright=bool(allow_browser)
+                )
+            except Exception:
+                listing = None
+    if listing and adzuna_listing_tried:
         if listing.get("captcha") or listing.get("reason") == "blocked_captcha":
             msg = listing.get("message") or "CAPTCHA / bot check — stopped (never solve)."
-            return 400, {
+            wall = {
                 **result,
                 "ok": False,
                 "error": msg,
                 "reason": "blocked_captcha",
                 "captcha": True,
             }
+            _note_resolve_wall(wall)
+            return 400, wall
         listing_reason = str(listing.get("reason") or "")
+        if listing_reason == "easy_apply":
+            msg = (
+                listing.get("message")
+                or "Adzuna Easy Apply badge — pruned (not automating platform apply)."
+            )
+            pruned = _prune_easy_apply_job(job_id, message=str(msg))
+            return 200, {
+                **result,
+                "ok": True,
+                "pruned": True,
+                "deleted_reason": "easy_apply",
+                "reason": "easy_apply",
+                "message": str(msg)[:300],
+                "job": pruned,
+            }
+        persisted = _persist_adzuna_listing(job_id, listing)
+        if listing.get("apply_url") and str(listing.get("confidence") or "") == "high":
+            result["resolved"] = True
+            result["resolve_method"] = listing.get("method") or listing.get("reason")
+            result["url"] = listing.get("apply_url")
+            result["apply_url"] = listing.get("apply_url")
+            result["confidence"] = listing.get("confidence")
+            skip_resolve = True
+        else:
+            # Unwrap (+ optional board stamp) already ran — do not SERP.
+            skip_resolve = True
+            listing_reason = str(listing.get("reason") or "")
+            if listing_reason not in ("", "adzuna_jd", "not_needed"):
+                result["error"] = (
+                    listing.get("message") or listing_reason or "no_ats_host"
+                )
+            elif listing.get("message") and not listing.get("apply_url"):
+                result["error"] = listing.get("message")
+            result["resolve_method"] = listing.get("method") or listing.get("reason")
+            if isinstance(persisted, dict):
+                for key in (
+                    "apply_resolve_status",
+                    "apply_resolve_reason",
+                    "apply_resolve_at",
+                    "apply_resolve_message",
+                ):
+                    if key in persisted:
+                        result[key] = persisted.get(key)
+        jd_text = str(listing.get("jd_text") or "").strip()
+        json_ats = _json_board_url_from(listing, snap)
+        if jd_text:
+            result["jd_filled"] = True
+            result["jd_method"] = listing.get("jd_method")
+            result["job_description"] = _safe_jd_text(jd_text)
+            result["source"] = "jd_full.txt"
+            result["chars"] = len(jd_text)
+            skip_jd = _jd_text_is_complete(jd_text)
+        if persisted:
+            result["job"] = persisted if isinstance(persisted, dict) else None
+        snap = _read_job(job_id) or snap
+        json_ats = json_ats or _json_board_url_from(listing, snap)
+        if json_ats and not _jd_text_is_complete(jd_text):
+            skip_jd = False
+        if skip_jd and skip_resolve:
+            return 200, _apply_drip_prune(job_id, result)
+    elif listing:
+        if listing.get("captcha") or listing.get("reason") == "blocked_captcha":
+            msg = listing.get("message") or "CAPTCHA / bot check — stopped (never solve)."
+            wall = {
+                **result,
+                "ok": False,
+                "error": msg,
+                "reason": "blocked_captcha",
+                "captcha": True,
+            }
+            _note_resolve_wall(wall)
+            return 400, wall
+        listing_reason = str(listing.get("reason") or "")
+        if listing_reason == "easy_apply":
+            msg = (
+                listing.get("message")
+                or "Easy Apply only (stays on LinkedIn) — pruned."
+            )
+            pruned = _prune_easy_apply_job(job_id, message=str(msg))
+            return 200, {
+                **result,
+                "ok": True,
+                "pruned": True,
+                "deleted_reason": "easy_apply",
+                "reason": "easy_apply",
+                "message": str(msg)[:300],
+                "job": pruned,
+            }
         if listing_reason in ("chrome_not_attached", "profile_in_use", "browser_error"):
             msg = (
                 listing.get("message")
@@ -304,29 +693,58 @@ def run_enrich(job_id: str, payload: dict | None = None) -> tuple[int, dict[str,
             result["job_description"] = _safe_jd_text(jd_text)
             result["source"] = "jd_full.txt"
             result["chars"] = len(jd_text)
-            # Listing snippets are not a substitute for Greenhouse/Lever/Ashby JSON.
-            skip_jd = not json_ats
+            skip_jd = _jd_text_is_complete(jd_text)
         if persisted:
             result["job"] = persisted if isinstance(persisted, dict) else None
         snap = _read_job(job_id) or snap
         json_ats = json_ats or _json_board_url_from(listing, snap)
-        if json_ats:
+        if json_ats and jd_text and not _jd_text_is_complete(jd_text):
             skip_jd = False
         if skip_jd and (skip_resolve or not job_needs_enrich_resolve(snap)):
             if listing.get("followed_ats"):
                 result["error"] = "listing extract followed ATS unexpectedly"
-            return 200, result
+            return 200, _apply_drip_prune(job_id, result)
+
+    if (
+        not allow_browser
+        and (li_url or adzuna_listing_tried)
+        and not result.get("resolved")
+        and job_needs_enrich_resolve(snap)
+    ):
+        # HTTP did not contain the Apply link. Browser is the slow path —
+        # yield so a different host is not stuck behind it.
+        return 200, {**result, "ok": True, "needs_browser": True, "wall_host": wall_host}
 
     resolve_out: dict | None = None
     if (not skip_resolve) and job_needs_enrich_resolve(snap):
         code, resolve_out = run_resolve(job_id, {"write": write})
         if code != 200:
+            _note_resolve_wall(resolve_out if isinstance(resolve_out, dict) else None)
             return code, {**result, "ok": False, "error": resolve_out.get("error")}
         result["resolve_method"] = resolve_out.get("method") or resolve_out.get("reason")
         conf = str(resolve_out.get("confidence") or "")
+        resolve_reason = str(resolve_out.get("reason") or "")
+        resolve_status = str(resolve_out.get("apply_resolve_status") or "")
+        if resolve_reason == "easy_apply" or resolve_status == "easy_apply":
+            msg = (
+                resolve_out.get("message")
+                or "Easy Apply only (stays on LinkedIn) — pruned."
+            )
+            pruned = _prune_easy_apply_job(job_id, message=str(msg))
+            return 200, {
+                **result,
+                "ok": True,
+                "pruned": True,
+                "deleted_reason": "easy_apply",
+                "reason": "easy_apply",
+                "message": str(msg)[:300],
+                "apply_resolve_status": "easy_apply",
+                "apply_resolve_reason": "easy_apply",
+                "job": pruned,
+            }
         if conf == "high" and resolve_out.get("url"):
             result["resolved"] = True
-        elif str(resolve_out.get("reason") or "") not in ("", "not_needed"):
+        elif resolve_reason not in ("", "not_needed"):
             result["error"] = resolve_out.get("message") or resolve_out.get("reason")
         snap = _read_job(job_id) or snap
 
@@ -344,9 +762,14 @@ def run_enrich(job_id: str, payload: dict | None = None) -> tuple[int, dict[str,
             result["jd_method"] = jd_out.get("method") or reason or None
             result["error"] = result["error"] or jd_out.get("message") or reason or "fetch failed"
             result["job"] = jd_out.get("job")
-            if not result["resolved"]:
+            # Listing JD already kept (Adzuna/LinkedIn) — soft-success, not 400.
+            if result.get("jd_filled") or result.get("resolved"):
+                pass
+            elif not result["resolved"]:
                 return jd_code, {**result, **jd_out}
         else:
+            if jd_out.get("pruned"):
+                return 200, {**result, **jd_out, "ok": True, "pruned": True}
             result["jd_filled"] = bool(jd_out.get("ok") and jd_out.get("job_description"))
             result["jd_method"] = jd_out.get("method")
             result["job"] = jd_out.get("job")
@@ -375,7 +798,8 @@ def run_enrich(job_id: str, payload: dict | None = None) -> tuple[int, dict[str,
         and not bfm.needs_jd(snap)
     ):
         result["message"] = "Apply URL and JD already look complete."
-    return 200, result
+    _note_resolve_wall(result)
+    return 200, _apply_drip_prune(job_id, result)
 
 
 def run_backfill_batch(limit: int = 5, *, force: bool = True) -> tuple[int, dict[str, Any]]:

@@ -327,69 +327,95 @@ class CoverageAdaptationTests(unittest.TestCase):
         self.assertEqual(lag["units_sampled"], 20)
         self.assertGreaterEqual(lag["p50_age_h"], 59.0)
         self.assertGreaterEqual(lag["pct_over_48h"], 0.99)
+        self.assertGreaterEqual(lag["pct_over_tmax"], 0.99)
+        self.assertGreaterEqual(lag["pct_over_2tmax"], 0.99)
+        self.assertAlmostEqual(lag["tmax_h"], 4.0)
 
     def test_desired_level_severe_and_clear(self):
+        # Thresholds are fractions of tmax (default 4h): 2 / 3 / 4 / 8h.
         self.assertEqual(
             pa.desired_coverage_level({
                 "units_sampled": 100,
-                "p50_age_h": 10.0,
-                "pct_over_24h": 0.1,
-                "pct_over_48h": 0.05,
+                "p50_age_h": 1.0,
+                "pct_over_tmax": 0.05,
+                "pct_over_2tmax": 0.0,
+                "tmax_h": 4.0,
             }),
             0,
         )
         self.assertEqual(
             pa.desired_coverage_level({
                 "units_sampled": 100,
-                "p50_age_h": 30.0,
-                "pct_over_24h": 0.5,
-                "pct_over_48h": 0.25,
+                "p50_age_h": 2.0,
+                "pct_over_tmax": 0.05,
+                "pct_over_2tmax": 0.0,
+                "tmax_h": 4.0,
             }),
             1,
         )
         self.assertEqual(
             pa.desired_coverage_level({
                 "units_sampled": 100,
-                "p50_age_h": 80.0,
-                "pct_over_24h": 0.9,
-                "pct_over_48h": 0.8,
+                "p50_age_h": 3.1,
+                "pct_over_tmax": 0.05,
+                "pct_over_2tmax": 0.0,
+                "tmax_h": 4.0,
             }),
-            4,
+            2,
         )
         self.assertEqual(
             pa.desired_coverage_level({
                 "units_sampled": 100,
-                "p50_age_h": 100.0,
-                "pct_over_24h": 0.7,
-                "pct_over_48h": 0.55,
+                "p50_age_h": 4.0,
+                "pct_over_tmax": 0.5,
+                "pct_over_2tmax": 0.1,
+                "tmax_h": 4.0,
             }),
             3,
         )
         self.assertEqual(
             pa.desired_coverage_level({
                 "units_sampled": 100,
-                "p50_age_h": 60.0,
-                "pct_over_24h": 0.6,
-                "pct_over_48h": 0.40,
+                "p50_age_h": 8.0,
+                "pct_over_tmax": 0.9,
+                "pct_over_2tmax": 0.7,
+                "tmax_h": 4.0,
             }),
-            2,
+            3,
         )
+
+    def test_near_tmax_p50_raises_above_level_zero(self):
+        """Live failure mode: p50 ~3h under 4h tmax must not stay at level 0."""
+        from datetime import datetime, timezone
+
+        now = datetime(2026, 9, 14, 12, 0, tzinfo=timezone.utc)
+        state = {
+            "units": self._lagging_units(age_h=3.1, n=50),
+            "coverage_adaptation": pa.empty_coverage_adaptation(),
+            "network_throttle": pa.empty_network_throttle(),
+        }
+        # One level per tick (confirm streak); near-tmax desired is severe (=2).
+        pa.apply_coverage_adaptation(state, now=now, emit=False)
+        self.assertEqual(state["coverage_adaptation"]["level"], 1)
+        pa.apply_coverage_adaptation(state, now=now, emit=False)
+        self.assertEqual(state["coverage_adaptation"]["level"], 2)
+        self.assertEqual(pa.coverage_slots_for(state), 24)
+        self.assertAlmostEqual(pa.coverage_interval_scale(state), 0.5)
 
     def test_adapt_steps_up_then_down(self):
         from datetime import datetime, timezone
 
         now = datetime(2026, 9, 14, 12, 0, tzinfo=timezone.utc)
-        # Extreme lag (p50 ≥ 168h) so desired climbs through the full ladder.
+        # Extreme lag (p50 >= 2xtmax) so desired climbs through the full ladder.
         state = {
-            "units": self._lagging_units(age_h=180, n=50),
+            "units": self._lagging_units(age_h=10, n=50),
             "coverage_adaptation": pa.empty_coverage_adaptation(),
             "network_throttle": pa.empty_network_throttle(),
         }
         expected = [
-            (1, 12, 0.75),
-            (2, 16, 0.5),
-            (3, 24, 0.33),
-            (4, 32, 0.25),
+            (1, 16, 0.75),
+            (2, 24, 0.5),
+            (3, 32, 0.25),
         ]
         for level, slots, scale in expected:
             pa.apply_coverage_adaptation(state, now=now, emit=False)
@@ -402,11 +428,11 @@ class CoverageAdaptationTests(unittest.TestCase):
         for rec in state["units"].values():
             rec["last_ok_at"] = fresh
             rec["last_checked_at"] = fresh
-        for want in (3, 2, 1, 0):
+        for want in (2, 1, 0):
             for _ in range(pa.COVERAGE_HEALTHY_RECOVER_TICKS):
                 pa.apply_coverage_adaptation(state, now=now, emit=False)
             self.assertEqual(state["coverage_adaptation"]["level"], want)
-        self.assertEqual(pa.coverage_slots_for(state), 8)
+        self.assertEqual(pa.coverage_slots_for(state), 12)
         self.assertEqual(pa.coverage_interval_scale(state), 1.0)
 
     def test_scale_coverage_interval_240m_to_60m(self):
@@ -438,9 +464,9 @@ class CoverageAdaptationTests(unittest.TestCase):
         }
         self.assertEqual(pa.coverage_tick_bonus(state), 0)
         state["network_throttle"]["units_per_tick"] = 48
-        self.assertEqual(pa.coverage_tick_bonus(state), 24)
+        self.assertEqual(pa.coverage_tick_bonus(state), 20)
         state["network_throttle"]["units_per_tick"] = 64
-        self.assertEqual(pa.coverage_tick_bonus(state), 24)
+        self.assertEqual(pa.coverage_tick_bonus(state), 20)
 
     def test_ats_batch_wall_clock_does_not_overrun_15s_wake(self):
         """Catch-up batch duration vs 15s wake must not slam UNITS_PER_TICK."""
@@ -472,7 +498,7 @@ class CoverageAdaptationTests(unittest.TestCase):
 
         now = datetime(2026, 9, 14, 12, 0, tzinfo=timezone.utc)
         state = {
-            "units": self._lagging_units(age_h=180, n=50),
+            "units": self._lagging_units(age_h=10, n=50),
             "coverage_adaptation": {
                 "level": 2,
                 "coverage_slots": 16,
@@ -497,7 +523,8 @@ class CoverageAdaptationTests(unittest.TestCase):
         state["network_throttle"]["units_per_tick"] = 64
         state["network_throttle"]["stress_streak"] = 0
         pa.apply_coverage_adaptation(state, now=now, emit=False)
-        self.assertEqual(state["coverage_adaptation"]["level"], 4)
+        # Max level is 3 (12→16→24→32).
+        self.assertEqual(state["coverage_adaptation"]["level"], 3)
 
     def test_ats_slot_split_respects_adapted_slots(self):
         self.assertEqual(pu.ats_slot_split(64, coverage_slots=16), (48, 16))
@@ -505,7 +532,7 @@ class CoverageAdaptationTests(unittest.TestCase):
         vip, cov = pu.ats_slot_split(32, coverage_slots=32)
         self.assertEqual(vip + cov, 32)
         self.assertGreaterEqual(cov, 8)
-        # Calm tick with bonus budget: VIP keeps base share.
+        # Calm tick with bonus budget: VIP keeps the residual share.
         self.assertEqual(pu.ats_slot_split(88, coverage_slots=32), (56, 32))
 
 

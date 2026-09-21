@@ -276,7 +276,7 @@ def test_index_html_cache_busts_scripts_with_build_id():
     handler._send_file(HERE / "static" / "index.html", "text/html")
     body = captured["body"]
     assert b'name="jh-build" content="' + stamp + b'"' in body
-    for name in (b"job_sort.js", b"discovery-pipeline.js", b"app.js"):
+    for name in (b"job_sort.js", b"discovery-pipeline.js", b"filters_snapshot.js", b"app.js"):
         stamped = b'src="/' + name + b"?v=" + stamp + b'"'
         assert stamped in body
         # Bare src="/name" (no ?v=) must be gone — substring check is wrong

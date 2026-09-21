@@ -956,11 +956,11 @@
     position: sticky;
     top: 0;
     z-index: 3;
-    cursor: default;
+    cursor: pointer;
     background: var(--trash-header);
     border-bottom-color: var(--red-edge);
     box-shadow: 0 1px 0 var(--red-edge);
-    pointer-events: none;
+    grid-template-columns: 14px 1fr auto;
   }
   .job-row.reason-header .co {
     color: var(--red);
@@ -976,15 +976,17 @@
     letter-spacing: 0;
     margin-left: 6px;
   }
-  .job-row.reason-header .reason-rail {
-    width: 8px;
-    height: 8px;
-    margin-top: 4px;
-    border-radius: 1px;
-    background: var(--red-edge);
+  .job-row.reason-header .expand-icon {
+    color: var(--red);
+    font-size: 10px;
+    padding-top: 2px;
+  }
+  .job-row.reason-header.selected {
+    background: #3a1518;
+    border: 1px solid var(--red-edge);
+    box-shadow: inset 2px 0 0 var(--red);
   }
   .job-row.reason-header .empty-reason-btn {
-    pointer-events: auto;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1015,6 +1017,17 @@
   }
   #queue-pane.deleted-theme .job-row.reason-header {
     background: var(--trash-header);
+  }
+  #queue-pane.deleted-theme .job-row.reason-header.selected {
+    background: #3a1518;
+  }
+  .job-row.reason-more {
+    cursor: pointer;
+    grid-template-columns: 8px 1fr auto;
+  }
+  .job-row.reason-more .ttl {
+    color: var(--red);
+    font-size: 11px;
   }
 
   /* Scrollport for sticky reason headers — keep overflow on this node only. */
@@ -3054,7 +3067,7 @@
     position: fixed;
     z-index: 200;
     width: min(360px, calc(100vw - 24px));
-    max-height: min(70vh, 520px);
+    max-height: min(85vh, 720px);
     overflow: auto;
     padding: 12px 14px 14px;
     background: var(--panel, #0a0a0a);
@@ -3080,7 +3093,26 @@
   .discover-controls-panel .discover-src-opt .src-days {
     display: none;
   }
-  .poll-src-list { display: flex; flex-direction: column; gap: 6px; margin: 0 0 4px; }
+  .poll-src-list, .discover-src-list {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px 12px;
+    margin: 0 0 4px;
+    /* Self-contained scroll so the full catalog is reachable without
+       burying rows under Regions / Look back / ATS further down. */
+    max-height: min(52vh, 440px);
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .discover-controls-panel .src-catalog-count {
+    color: var(--text-dim);
+    font-weight: 500;
+    font-size: 11px;
+  }
+  .discover-controls-panel .discover-src-opt { padding: 3px 0; }
+  .dp-settings-panel.discover-controls-panel {
+    width: min(420px, calc(100vw - 24px));
+  }
   .poll-src-row {
     display: flex; align-items: center; justify-content: space-between;
     gap: 10px; min-height: 28px;
@@ -3857,6 +3889,9 @@
       align-items: center;
       gap: 4px 8px;
       padding: 8px 0;
+    }
+    .poll-src-list, .discover-src-list {
+      grid-template-columns: 1fr;
     }
     .discover-src-opt > .src-check { flex: 0 0 auto; width: 20px; height: 20px; }
     .discover-src-opt > .src-main { flex: 1 1 10em; min-width: 0; }
@@ -4869,6 +4904,7 @@
   };
 </script>
 <script src="/job_sort.js" onerror="window.__jhBootFailed('job_sort.js')"></script>
+<script src="/filters_snapshot.js" onerror="window.__jhBootFailed('filters_snapshot.js')"></script>
 <script src="/discovery-pipeline.js" onerror="window.__jhBootFailed('discovery-pipeline.js')"></script>
 <script src="/app.js" onerror="window.__jhBootFailed('app.js')"></script>
 <script>

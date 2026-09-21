@@ -1161,6 +1161,8 @@ def test_app_js_empty_deleted_reason_ui_wired() -> None:
     assert "empty-reason-btn" in js
     assert "empty-reason-btn" in html
     assert "Permanently remove ${n} deleted job(s) in" in js
+    assert "Emptying…" in js
+    assert "paintDeletedReasonEmptying" in js
     assert "did not remove any rows (tombstones kept)" in js
     assert "remaining_deleted" in js
     assert "tombstone(s) remain" in js
@@ -1178,6 +1180,103 @@ def test_server_wires_empty_deleted_reason_route() -> None:
     assert "def _handle_empty_deleted_reason(" in src
     assert "def _job_matches_empty_deleted_reason(" in src
     assert "def _job_deleted_reason_group_key(" in src
+    assert "list_deleted_slim_jobs" in src
+    assert "delete_jobs_by_ids" in src
+
+
+def test_empty_deleted_reason_purges_column_body_split() -> None:
+    """Column deleted + body discovered must leave Deleted, not come back."""
+    import jobs_db
+    import threading
+
+    prev = jobs_db.get_db_path()
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "jobs.db"
+            jobs_db.set_db_path(db_path)
+            srv._jobs_db_mod.set_db_path(db_path)
+            jobs_db.init_db(db_path)
+            now = "2026-09-10T00:00:00+00:00"
+            jobs_db.upsert_job(
+                {
+                    "id": "split-cat",
+                    "company": "Fixture",
+                    "title": "Fixture role",
+                    "status": "discovered",
+                    "deleted_reason": "not_relevant",
+                    "apply_url": "https://example.com/split-cat",
+                    "created_at": now,
+                    "updated_at": now,
+                    "description": "jd" * 2000,
+                },
+                path=db_path,
+            )
+            jobs_db.upsert_job(
+                {
+                    "id": "split-blank",
+                    "company": "Fixture",
+                    "title": "Other fixture",
+                    "status": "discovered",
+                    "apply_url": "https://example.com/split-blank",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+                path=db_path,
+            )
+            jobs_db.upsert_job(
+                {
+                    "id": "keep-easy",
+                    "company": "Fixture",
+                    "title": "Easy fixture",
+                    "status": "deleted",
+                    "deleted_reason": "easy_apply",
+                    "apply_url": "https://example.com/easy",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+                path=db_path,
+            )
+            with jobs_db.connect(db_path) as conn:
+                conn.execute(
+                    "UPDATE jobs SET status = 'deleted' WHERE id IN (?, ?)",
+                    ("split-cat", "split-blank"),
+                )
+            assert jobs_db.get_db_path() == db_path
+            assert srv._jobs_db_mod.get_db_path() == db_path
+            with (
+                mock.patch.object(srv, "_jl_use_jobs_db", return_value=True),
+                mock.patch.object(srv, "block_deleted_jobs_batch", return_value=["k"]),
+                mock.patch.object(srv, "block_deleted_job", return_value=[]),
+                mock.patch.object(srv, "_lock", threading.Lock()),
+            ):
+                handler = srv.Handler.__new__(srv.Handler)
+                sent: dict = {}
+
+                def _send(payload, code=200):
+                    sent["payload"] = payload
+                    sent["code"] = code
+
+                handler._send_json = _send  # type: ignore[method-assign]
+                handler._handle_empty_deleted_reason({"reason": "not_relevant"})
+
+            assert sent["payload"]["ok"] is True
+            assert sent["payload"]["purged"] == 1
+            assert jobs_db.get_job("split-cat", path=db_path) is None
+            blank = jobs_db.get_job("split-blank", path=db_path)
+            assert blank is not None
+            assert blank["status"] == "discovered"
+            with jobs_db.connect(db_path) as conn:
+                col = conn.execute(
+                    "SELECT status FROM jobs WHERE id = ?",
+                    ("split-blank",),
+                ).fetchone()
+            assert col["status"] == "deleted"
+            easy = jobs_db.get_job("keep-easy", path=db_path)
+            assert easy is not None
+            assert easy["deleted_reason"] == "easy_apply"
+    finally:
+        jobs_db.set_db_path(prev)
+        srv._jobs_db_mod.set_db_path(prev)
 
 
 def test_nest_auto_prune_loop_started_in_main() -> None:
@@ -1457,13 +1556,18 @@ def test_rollup_deleted_reason_counts_excludes_hidden() -> None:
             ("non_us_location", False, 3),
             ("dead/404", False, 4),
             ("clearance_or_intel", False, 1),
+            ("clearance", False, 3),
+            ("manual", False, 2),
+            ("apply_resolve_failed", False, 4),
             ("", True, 2),
             ("excessive_yoe", False, 7),
         ]
     )
     assert rolled == {
         "closed_posting": 6,
-        "clearance_or_intel": 1,
+        "clearance_or_intel": 4,
+        "user": 2,
+        "unresolved_apply_url": 4,
         "excessive_yoe": 7,
     }
 
@@ -1481,6 +1585,20 @@ def test_app_js_uses_server_deleted_reason_totals() -> None:
     assert "reason-header[data-reason-key]" in js
     # Confirm dialog must prefer DB total over loaded page length.
     assert "const n = total != null ? total : matched.length;" in js
+    # Deleted sidebar categories collapse; expand reveals nested jobs.
+    assert "function isDeletedReasonExpanded(" in js
+    assert "function toggleDeletedReason(" in js
+    assert "let expandedDeletedReasons = new Set()" in js
+    assert "deletedCollapsedIdle" in js
+
+
+def test_index_html_deleted_reason_header_clickable() -> None:
+    html = (ROOT / "dashboard" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "cursor: pointer" in html
+    # Headers must receive clicks for expand/collapse (Empty keeps its own button).
+    reason_block = html.split(".job-row.reason-header {", 1)[1].split("#queue-pane.deleted-theme", 1)[0]
+    assert "pointer-events: none" not in reason_block
+    assert ".job-row.reason-header .expand-icon" in html
 
 
 if __name__ == "__main__":

@@ -159,7 +159,7 @@ iframe (classic iCIMS). Empty iframe extract → one top-page retry
 ## Workday (myworkdayjobs.com)
 
 `fast_fill.py` detects Workday and runs multiphase via
-`exp_workday_selectors.workday_two_phase_on_page`. Notes in `ats_notes/workday.md`.
+`exp_workday_selectors.workday_two_phase_on_page`. Notes in `docs/archive/ats_notes/workday.md`.
 
 - **Phase A (account gate):** Apply → Apply Manually → create/sign-in. Passwords from `web_keys` (`Pswdpswd@912*{Company}`); prefer Sign In when host has stored email+password. Never `FINAL`.
 - **Workday leftover Flash ON** — after Layer 0/1 + two-phase pack, inpage/Skyvern Flash fills leftovers only (dates, FoS, How-Heard leftover, essays, screening). Never re-fills already-correct contact/address/How-Heard (cheat sheet / field_lock / steal-blocklist). Never Submit.

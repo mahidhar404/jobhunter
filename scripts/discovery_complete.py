@@ -4,12 +4,16 @@
 Shared by dashboard startup recovery and ``scripts/discovery_complete.py`` CLI.
 Checkpoint ``completion`` tracks which phases finished so reopen can resume safely.
 
-Default Discover auto-path: ``backfill_jd`` → tag → prune (no apply-URL
-resolve). Resolve is manual only (per-job Resolve ATS/URL or Discover →
-Resolve / ``POST /api/discover/resolve-links``). Opt in to auto-resolve with
+Default Discover auto-path: ``backfill_jd`` → tag → prune → linkedin_enrich
+→ adzuna_enrich (no batch apply-URL resolve). Resolve is manual only
+(per-job Resolve ATS/URL or Discover → Resolve /
+``POST /api/discover/resolve-links``). Opt in to auto-resolve with
 ``JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1`` (then overlaps backfill unless
 ``JOBHUNTER_DISCOVERY_SERIAL_COMPLETION=1``). Opt out of JD backfill with
-``JOBHUNTER_DISCOVERY_BACKFILL_JD=0``.
+``JOBHUNTER_DISCOVERY_BACKFILL_JD=0``. New LinkedIn / Adzuna jobs stamped
+``*_auto_enrich_pending`` get one Resolve & Fetch after prune (default on;
+``JOBHUNTER_LINKEDIN_AUTO_ENRICH=0`` / ``JOBHUNTER_ADZUNA_AUTO_ENRICH=0``
+to disable).
 """
 from __future__ import annotations
 
@@ -27,6 +31,7 @@ _SCOUT_REGIONS_LOG_RE = re.compile(
 )
 
 # Ordered pipeline after listings are on disk.
+# linkedin_enrich / adzuna_enrich are LAST before Open — pending new rows only.
 COMPLETION_PHASES: tuple[str, ...] = (
     "merge",
     "dedup_jobs",
@@ -34,6 +39,8 @@ COMPLETION_PHASES: tuple[str, ...] = (
     "resolve",
     "tag",
     "prune",
+    "linkedin_enrich",
+    "adzuna_enrich",
 )
 
 # Statuses where Discover may hold the pipeline. Poll yield uses
@@ -82,11 +89,14 @@ SILENT_PRUNE_REASONS: frozenset[str] = HIDDEN_FROM_DELETED_UI_REASONS
 # category Empty action — Yogesh still reviews YOE false positives.
 KEEP_ON_BULK_EMPTY_DELETED_REASONS: frozenset[str] = frozenset({"excessive_yoe"})
 
-# Aliases that roll into HIDDEN_FROM_DELETED_UI_REASONS (match server /
-# app.js normalizeDeletedReasonCode for these three codes only).
-_HIDDEN_DELETED_REASON_ALIASES = {
+# Match dashboard/static/app.js normalizeDeletedReasonCode so sidebar counts
+# and expanded rows share one key (clearance vs clearance_or_intel, etc.).
+_LIST_DELETED_REASON_ALIASES = {
     "seniority": "management_track",
     "non_us": "non_us_location",
+    "clearance": "clearance_or_intel",
+    "manual": "user",
+    "apply_resolve_failed": "unresolved_apply_url",
 }
 
 
@@ -98,7 +108,7 @@ def _normalize_list_deleted_reason(code: str) -> str:
         return "closed_posting"
     if key.startswith("dead/") or key.startswith("closed/"):
         return "closed_posting"
-    return _HIDDEN_DELETED_REASON_ALIASES.get(key, key)
+    return _LIST_DELETED_REASON_ALIASES.get(key, key)
 
 
 def deleted_reason_group_key_from_raw(

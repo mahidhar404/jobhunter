@@ -140,6 +140,18 @@ function Import-JobHunterRuntimeEnv {
     if (-not $env:JOBHUNTER_FILL_WORKER_CALLBACK_HOST) {
         $env:JOBHUNTER_FILL_WORKER_CALLBACK_HOST = '100.105.181.12'
     }
+    # Resume PDF compile (PartyRock Generate). Prefer dashboard.env / User env;
+    # fall back to the Windows install under %LOCALAPPDATA%\JobHunter\bin.
+    if (-not $env:JOBHUNTER_TECTONIC_BIN) {
+        $tec = Join-Path $env:LOCALAPPDATA 'JobHunter\bin\tectonic.exe'
+        if (Test-Path -LiteralPath $tec) {
+            $env:JOBHUNTER_TECTONIC_BIN = $tec
+        }
+    }
+    $jhBin = Join-Path $env:LOCALAPPDATA 'JobHunter\bin'
+    if ((Test-Path -LiteralPath $jhBin) -and ($env:Path -notlike "*${jhBin}*")) {
+        $env:Path = "$jhBin;$env:Path"
+    }
 }
 
 function Invoke-JobHunterStopThenStartPrep {
@@ -149,6 +161,47 @@ function Invoke-JobHunterStopThenStartPrep {
     Start-Sleep -Seconds 2
 }
 
+function Test-LinkedInResolveCdp {
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $iar = $client.BeginConnect('127.0.0.1', 18801, $null, $null)
+        $ok = $iar.AsyncWaitHandle.WaitOne(300)
+        if ($ok) {
+            $client.EndConnect($iar) | Out-Null
+            $client.Close()
+            return $true
+        }
+        $client.Close()
+        return $false
+    } catch {
+        return $false
+    }
+}
+
+function Ensure-LinkedInResolveChromeBestEffort {
+    # Best-effort relaunch of ChromeLinkedInResolve (:18801) after reboot/logon.
+    # NativeStart is InteractiveToken — safe for schtasks /IT. Does NOT fix DPAPI;
+    # Resolve still needs Yogesh login once + leave window open for CDP cookie fallback.
+    # Never touches PartyRock (:18800). Never blocks or fails NativeStart.
+    if (Test-LinkedInResolveCdp) {
+        Write-StartLog 'linkedin-resolve: CDP :18801 already up'
+        return
+    }
+    $liPs1 = Join-Path $Repo 'scripts\open_linkedin_windows.ps1'
+    if (-not (Test-Path -LiteralPath $liPs1)) {
+        Write-StartLog 'linkedin-resolve: open_linkedin_windows.ps1 missing — skip'
+        return
+    }
+    try {
+        Write-StartLog 'linkedin-resolve: CDP :18801 down — launching open_linkedin_windows.ps1'
+        Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $liPs1
+        ) -WindowStyle Hidden | Out-Null
+    } catch {
+        Write-StartLog "linkedin-resolve: launch failed: $($_.Exception.Message)"
+    }
+}
+
 function Invoke-JobHunterStart {
     $env:PYTHONUTF8 = '1'
     $env:PYTHONIOENCODING = 'utf-8'
@@ -156,6 +209,8 @@ function Invoke-JobHunterStart {
     # Native Windows is the Tailscale server. OmniDex/phone are thin clients —
     # last-tab pagehide / refresh must not POST /api/shutdown and kill :8787.
     $env:JOB_HUNTER_UI_LIFECYCLE = '0'
+    # Relaunch LinkedIn Resolve Chrome when missing (even if dashboard already up).
+    Ensure-LinkedInResolveChromeBestEffort
     if (Test-BuildOurs) {
         Write-StartLog 'skip: :8787 already ours'
         exit 0

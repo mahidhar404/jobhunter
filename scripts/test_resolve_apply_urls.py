@@ -161,6 +161,42 @@ class TestAtsBoardSearch(unittest.TestCase):
             urls = rau.search_ats_boards("Mintlify", "Applied AI Engineer")
         self.assertEqual(urls, [self.MINTLIFY_ASHBY])
 
+    def test_search_ats_boards_fin_alias_probes_intercom(self):
+        """Fin.ai postings live on Intercom Greenhouse — alias must probe that board."""
+        intercom = "https://job-boards.greenhouse.io/intercom/jobs/8185627"
+        probed: list[tuple[str, str]] = []
+
+        def fake_fetch(ats, slug):
+            probed.append((ats, slug))
+            if ats == "greenhouse" and slug == "intercom":
+                return [
+                    {
+                        "title": "Forward Deployed Data Scientist",
+                        "url": intercom,
+                        "company": "Intercom",
+                    }
+                ]
+            return []
+
+        with patch.object(rau, "fetch_ats_board_postings", side_effect=fake_fetch), \
+             patch.object(rau, "registry_slugs_matching_company", return_value=[]):
+            urls = rau.search_ats_boards("Fin", "Forward Deployed Data Scientist")
+        self.assertEqual(urls, [intercom])
+        self.assertIn(("greenhouse", "intercom"), probed)
+
+    def test_adzuna_details_url_from_land(self):
+        land = (
+            "https://www.adzuna.com/land/ad/5884853628?se=abc&utm_source=x"
+        )
+        self.assertEqual(
+            rau.adzuna_details_url(land),
+            "https://www.adzuna.com/details/5884853628?se=abc&utm_source=x",
+        )
+        self.assertEqual(
+            rau.adzuna_details_url("https://www.adzuna.com/land/ad/5884853628"),
+            "https://www.adzuna.com/details/5884853628",
+        )
+
     def test_resolve_job_board_api_upgrades_mintlify_without_html_search(self):
         job = {
             "id": "mintlify-applied-ai-engineer-2",
@@ -496,6 +532,59 @@ class TestNeedsResolution(unittest.TestCase):
             apply_url_resolution={"confidence": "high", "url": JAZZHR_URL},
         )
         self.assertFalse(rau.needs_apply_resolution(job))
+
+    def test_linkedin_apply_hop_to_dice_skipped(self):
+        dice = "https://www.dice.com/job-detail/abc123"
+        job = _emed_job(
+            apply_url=dice,
+            job_url=LINKEDIN_URL,
+            apply_url_resolution={
+                "confidence": "high",
+                "url": dice,
+                "reason": "linkedin_apply_href",
+            },
+        )
+        self.assertTrue(rau.is_linkedin_apply_hop_destination_url(dice))
+        self.assertFalse(rau.needs_apply_resolution(job))
+
+    def test_jobright_apply_url_is_accepted_hop_without_resolution_meta(self):
+        jobright = "https://jobright.ai/jobs/info/b2b_1789031515273_315"
+        dice = "https://www.dice.com/job-detail/abc123"
+        workday = (
+            "https://umb.wd1.myworkdayjobs.com/en-US/UMBExternal/job/"
+            "Kansas-City-MO/AI-Cloud-Data-Scientist_R-9399"
+        )
+        self.assertTrue(rau.apply_url_is_accepted_hop_destination(jobright))
+        self.assertTrue(rau.apply_url_is_accepted_hop_destination(dice))
+        self.assertTrue(rau.apply_url_is_accepted_hop_destination(workday))
+        self.assertTrue(rau.apply_url_is_accepted_hop_destination(JAZZHR_URL))
+        self.assertFalse(rau.apply_url_is_accepted_hop_destination(LINKEDIN_URL))
+        self.assertFalse(
+            rau.apply_url_is_accepted_hop_destination(
+                "https://www.adzuna.com/details/123"
+            )
+        )
+        self.assertFalse(
+            rau.apply_url_is_accepted_hop_destination(
+                "https://www.pulsjob.com/jobs/abc"
+            )
+        )
+        job = _emed_job(apply_url=jobright, job_url=LINKEDIN_URL)
+        self.assertFalse(rau.apply_url_still_unresolved_aggregator(job))
+        self.assertFalse(rau.should_prune_unresolved_apply_url(job))
+        # Native Jobright listing can still be searched for an ATS; hop-ok
+        # jobs with apply_resolve_status=ok must not keep needing resolve.
+        self.assertTrue(rau.needs_apply_resolution(job))
+        job_ok = _emed_job(
+            apply_url=jobright,
+            job_url=LINKEDIN_URL,
+            apply_resolve_status="ok",
+            apply_resolve_reason="linkedin_apply_href",
+            apply_url_resolution={"confidence": "high", "url": jobright},
+        )
+        self.assertFalse(rau.needs_apply_resolution(job_ok))
+        still_li = _emed_job()
+        self.assertTrue(rau.apply_url_still_unresolved_aggregator(still_li))
 
 
 class TestMergeResolvedApply(unittest.TestCase):
@@ -1084,6 +1173,66 @@ class TestApplyResolvePersistence(unittest.TestCase):
         self.assertEqual(job["apply_url"], JAZZHR_URL)
         block.assert_not_called()
 
+    def test_persist_jobright_hop_clears_unresolved_tag(self):
+        jobright = "https://jobright.ai/jobs/info/b2b_fixture_315"
+        job = _emed_job(
+            id="persist-jobright",
+            status="discovered",
+            unresolved_apply_url=True,
+            apply_resolve_status="failed",
+        )
+        scored = {
+            "confidence": "high",
+            "url": jobright,
+            "reason": "linkedin_apply_href",
+            "method": "linkedin_http",
+            "score": 1.0,
+        }
+
+        @contextlib.contextmanager
+        def _write():
+            yield {"jobs": [job]}
+
+        with patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
+             patch.object(rau, "_tombstone_url_block") as block:
+            rau.persist_job_resolution("persist-jobright", scored)
+        self.assertEqual(job["status"], "discovered")
+        self.assertNotIn("unresolved_apply_url", job)
+        self.assertEqual(job["apply_url"], jobright)
+        self.assertEqual(job["apply_resolve_status"], "ok")
+        block.assert_not_called()
+
+    def test_persist_keeps_chip_off_when_apply_url_already_offsite(self):
+        jobright = "https://jobright.ai/jobs/info/b2b_fixture_315"
+        job = _emed_job(
+            id="already-offsite",
+            status="discovered",
+            apply_url=jobright,
+            job_url=LINKEDIN_URL,
+            unresolved_apply_url=True,
+            apply_resolve_status="ok",
+            apply_resolve_reason="linkedin_apply_href",
+        )
+        scored = {
+            "confidence": "low",
+            "url": None,
+            "reason": "no_ats_host",
+            "message": "Search did not find a known ATS apply URL.",
+            "score": 0.0,
+            "search_attempted": True,
+        }
+
+        @contextlib.contextmanager
+        def _write():
+            yield {"jobs": [job]}
+
+        with patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
+             patch.object(rau, "_tombstone_url_block") as block:
+            rau.persist_job_resolution("already-offsite", scored)
+        self.assertEqual(job["apply_url"], jobright)
+        self.assertNotIn("unresolved_apply_url", job)
+        self.assertNotEqual(job.get("deleted_reason"), "unresolved_apply_url")
+        block.assert_not_called()
 
 
 class TestSearchBeforePrune(unittest.TestCase):
@@ -1289,6 +1438,27 @@ class TestSearchBeforePrune(unittest.TestCase):
         url = rau.find_sibling_resolved_apply_url(deleted, [deleted, sibling, other])
         self.assertEqual(url, sibling["apply_url"])
         self.assertIsNone(rau.find_sibling_resolved_apply_url(deleted, [deleted, other]))
+
+    def test_find_sibling_workday_bank_alias(self):
+        """UMB Bank vs UMB Banks + Workday apply_url must sibling-match."""
+        linkedin = {
+            "id": "umb-bank-ai-cloud-data-scientist",
+            "company": "UMB Bank",
+            "title": "AI Cloud Data Scientist",
+            "apply_url": LINKEDIN_URL,
+        }
+        builtin = {
+            "id": "umb-banks-ai-cloud-data-scientist",
+            "company": "UMB Banks",
+            "title": "AI Cloud Data Scientist",
+            "apply_url": (
+                "https://umb.wd1.myworkdayjobs.com/en-US/UMBExternal/job/"
+                "Kansas-City-MO/AI-Cloud-Data-Scientist_R-9399"
+            ),
+        }
+        url = rau.find_sibling_resolved_apply_url(linkedin, [linkedin, builtin])
+        self.assertEqual(url, builtin["apply_url"])
+        self.assertTrue(rau.companies_match("UMB Bank", "UMB Banks"))
 
     def test_linkedin_http_error_falls_through_to_search_and_upgrades(self):
         """http_error is not terminal — public search must run before prune."""
@@ -1923,6 +2093,52 @@ class TestIntermediateBoardUnwrap(unittest.TestCase):
         )
         self.assertEqual(dest, self.WORKDAY)
         self.assertTrue(rau.is_unwrap_destination_url(self.WORKDAY))
+
+    def test_adzuna_og_image_not_unwrap_destination(self):
+        png = "https://zunastatic-abf.kxcdn.com/images/global/jobs/fb_share.png"
+        self.assertTrue(rau.is_static_asset_url(png))
+        self.assertFalse(rau.looks_like_job_apply_url(png))
+        self.assertFalse(rau.is_unwrap_destination_url(png))
+
+        sap = (
+            "https://jobs.sap.com/job/New-York-Forward-Deployed-AI-Engineer/"
+            "1234567890/"
+        )
+        html = f"""
+        <html>
+          <meta property="og:image" content="{png}"/>
+          <a href="https://www.adzuna.com/land/ad/1?x=1">Apply for this job</a>
+        </html>
+        """
+
+        def fake_fetch(url: str):
+            if "land/ad" in url:
+                return (sap, "<html><title>SAP</title></html>")
+            return (url, html)
+
+        dest = rau.unwrap_intermediate_board_url(
+            "https://www.adzuna.com/details/1",
+            company="SAP",
+            fetch_follow_fn=fake_fetch,
+        )
+        self.assertEqual(dest, sap)
+        self.assertTrue(rau.is_unwrap_destination_url(sap))
+
+    def test_adzuna_co_uk_careers_not_destination(self):
+        uk = "https://www.adzuna.co.uk/jobs/careers"
+        self.assertTrue(rau.is_adzuna_landing_url(uk))
+        self.assertTrue(is_aggregator_url(uk))
+        self.assertFalse(rau.is_unwrap_destination_url(uk))
+
+    def test_medium_board_unwrap_not_ok_status(self):
+        status = rau.classify_apply_resolve_status(
+            {
+                "confidence": "medium",
+                "url": "https://zunastatic-abf.kxcdn.com/images/global/jobs/fb_share.png",
+                "reason": "board_unwrap",
+            }
+        )
+        self.assertEqual(status, "skipped")
 
     def test_unwrap_apply_href_to_ashby(self):
         html = f"""

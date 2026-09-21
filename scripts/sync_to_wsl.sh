@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Sync job-hunter code Mac → Windows path → WSL home tree.
+# Sync job-hunter code Mac → Windows path (optional WSL home mirror for files only).
 #
 # Why not plain rsync/scp to /home/yoges/…?
 # SSH lands on Windows OpenSSH; Linux paths fail. Working path:
 #   scp → C:/Users/yoges/job-hunter/… then wsl cp into /home/yoges/job-hunter.
 #
-# Preferred when WSL tracks origin with committed code:
+# Preferred when the Windows tree tracks origin with committed code:
 #   ./scripts/sync_to_wsl.sh --git-pull
-# Add --restart only when server.py must reload (auth/env changes).
 #
 # Default push (critical subset; uncommitted local edits):
 #   ./scripts/sync_to_wsl.sh
+#
+# Do not --restart: WSL dashboard start scripts were deleted. Prod is NativeStart.
 #
 # Quoting note: Windows OpenSSH runs the remote command through cmd.exe.
 # `printf %q` / bash backslashes break there. Always base64-wrap WSL scripts.
@@ -25,15 +26,14 @@ WSL_ROOT="${JOBHUNTER_WSL_ROOT:-/home/yoges/job-hunter}"
 WIN_ROOT_SCP="${JOBHUNTER_WIN_SCP_ROOT:-C:/Users/yoges/job-hunter}"
 WIN_ROOT_WSL="${JOBHUNTER_WIN_WSL_ROOT:-/mnt/c/Users/yoges/job-hunter}"
 MODE="push"
-RESTART=0
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") [--git-pull|--push] [--restart]
+Usage: $(basename "$0") [--git-pull|--push]
 
   --git-pull   wsl: git pull --ff-only in $WSL_ROOT
   --push       scp critical files to Windows path, mirror into WSL home (default)
-  --restart    restart dashboard in WSL (uses root kill if PID owned by root)
+  --restart    refused (WSL dashboard start scripts deleted; use NativeStart)
 EOF
 }
 
@@ -41,7 +41,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --git-pull) MODE="git-pull"; shift ;;
     --push|--rsync) MODE="push"; shift ;;
-    --restart) RESTART=1; shift ;;
+    --restart)
+      echo "error: --restart refused — WSL dashboard start scripts were deleted; recycle Windows web via NativeStart" >&2
+      exit 2
+      ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown arg: $1" >&2; usage; exit 2 ;;
   esac
@@ -58,14 +61,6 @@ wsl_bash() {
   b64="$(printf '%s' "$inner" | base64 | tr -d '\n')"
   # Double-quoted remote string is required: cmd.exe must see one argument.
   "${SSH[@]}" "wsl -d ${WSL_DISTRO} -u ${WSL_USER} -- bash -lc \"echo ${b64} | base64 -d | bash\""
-}
-
-# Same as wsl_bash but as root (kill stuck dashboard / start su - yoges).
-wsl_bash_root() {
-  local inner="$1"
-  local b64
-  b64="$(printf '%s' "$inner" | base64 | tr -d '\n')"
-  "${SSH[@]}" "wsl -d ${WSL_DISTRO} -u root -- bash -lc \"echo ${b64} | base64 -d | bash\""
 }
 
 if [[ "$MODE" == "git-pull" ]]; then
@@ -115,11 +110,6 @@ else
     "$ROOT/dashboard/static/discovery-pipeline.js" \
     "$WSL_HOST:$WIN_ROOT_SCP/dashboard/static/"
   "${SCP[@]}" \
-    "$ROOT/scripts/systemd/jobhunter-dashboard.service" \
-    "$ROOT/scripts/systemd/jobhunter-poll.service" \
-    "$ROOT/scripts/systemd/jobhunter-worker.service" \
-    "$WSL_HOST:$WIN_ROOT_SCP/scripts/systemd/"
-  "${SCP[@]}" \
     "$ROOT/scripts/fastfill/platform_detect.py" \
     "$ROOT/scripts/fastfill/field_map.py" \
     "$WSL_HOST:$WIN_ROOT_SCP/scripts/fastfill/"
@@ -168,15 +158,6 @@ else
     "$ROOT/scripts/test_http_client.py" \
     "$ROOT/scripts/test_http_cache.py" \
     "$ROOT/scripts/sync_to_wsl.sh" \
-    "$ROOT/scripts/run_dashboard_wsl_supervised.sh" \
-    "$ROOT/scripts/restart_dashboard_wsl.sh" \
-    "$ROOT/scripts/run_dashboard_wsl.sh" \
-    "$ROOT/scripts/wsl_keepalive_tick.sh" \
-    "$ROOT/scripts/consolidate_wsl_prod.sh" \
-    "$ROOT/scripts/install_wsl_systemd.sh" \
-    "$ROOT/scripts/install_wsl_sudoers.sh" \
-    "$ROOT/scripts/windows_install_wsl_keepalive_task.ps1" \
-    "$ROOT/scripts/windows_wsl_watchdog_tick.ps1" \
     "$ROOT/scripts/windows_portproxy_dashboard.ps1" \
     "$ROOT/scripts/windows_portproxy_linkedin_cdp.ps1" \
     "$ROOT/scripts/deploy_wslconfig.ps1" \
@@ -208,8 +189,7 @@ cp -f \"\$WIN/dashboard/static/job_sort.js\" \"\$ROOT/dashboard/static/\" 2>/dev
 cp -f \"\$WIN/dashboard/static/discovery-pipeline.js\" \"\$ROOT/dashboard/static/\" 2>/dev/null || true
 cp -f \"\$WIN/scripts/fastfill/platform_detect.py\" \"\$ROOT/scripts/fastfill/\"
 cp -f \"\$WIN/scripts/\"*.py \"\$WIN/scripts/\"*.sh \"\$WIN/scripts/\"*.plist \"\$ROOT/scripts/\" 2>/dev/null || true
-mkdir -p \"\$ROOT/scripts/systemd\" \"\$ROOT/scripts/poll_analyze\"
-cp -f \"\$WIN/scripts/systemd/\"*.service \"\$ROOT/scripts/systemd/\" 2>/dev/null || true
+mkdir -p \"\$ROOT/scripts/poll_analyze\"
 cp -f \"\$WIN/scripts/poll_analyze/__init__.py\" \"\$ROOT/scripts/poll_analyze/\" 2>/dev/null || true
 cp -f \"\$WIN/scripts/wslconfig.example\" \"\$ROOT/scripts/\" 2>/dev/null || true
 cp -f \"\$WIN/TOOLS.md\" \"\$WIN/CLAUDE.md\" \"\$WIN/TECH_DEBT.md\" \"\$WIN/ARCHITECTURE.md\" \"\$WIN/COVERAGE.md\" \"\$ROOT/\"
@@ -219,41 +199,6 @@ cp -f \"\$WIN/bin/jobhunter\" \"\$ROOT/bin/jobhunter\" 2>/dev/null || true
 chmod +x \"\$ROOT/bin/jobhunter\" \"\$ROOT/scripts/\"*.sh
 ls -la \"\$ROOT/dashboard/static/discovery-pipeline.js\" \"\$ROOT/dashboard/static/app.js\" \"\$ROOT/scripts/sync_to_wsl.sh\"
 echo mirrored_ok"
-fi
-
-if [[ "$RESTART" -eq 1 ]]; then
-  echo "== restart WSL dashboard (systemd preferred; root -9 only if stuck) =="
-  wsl_bash "set -euo pipefail
-cd '${WSL_ROOT}'
-if systemctl is-enabled jobhunter-dashboard.service >/dev/null 2>&1; then
-  ./scripts/consolidate_wsl_prod.sh || ./scripts/restart_dashboard_wsl.sh
-else
-  ./scripts/restart_dashboard_wsl.sh
-fi
-sleep 2
-if pgrep -af 'dashboard/server.py' >/dev/null 2>&1; then
-  echo restart_ok
-  exit 0
-fi
-echo 'warn: server.py missing after yoges restart' >&2
-exit 1" || {
-    echo "== yoges restart failed — escalating root kill =="
-    wsl_bash_root "set -euo pipefail
-pkill -9 -f 'dashboard/server.py' || true
-pkill -9 -f 'run_dashboard_wsl_supervised' || true
-sleep 3
-su - ${WSL_USER} -c 'cd ${WSL_ROOT} && ./scripts/restart_dashboard_wsl.sh'
-ROOT_LEFT=\$(ps -u root -o pid=,cmd= 2>/dev/null | grep -E 'dashboard/server.py|run_dashboard_wsl_supervised' | grep -v grep || true)
-if [[ -n \"\$ROOT_LEFT\" ]]; then
-  echo \"ERROR: root still owns dashboard:\" >&2
-  echo \"\$ROOT_LEFT\" >&2
-  exit 1
-fi"
-  }
-  wsl_bash "set -euo pipefail
-echo restart_ok_as_${WSL_USER}
-pgrep -af 'dashboard/server.py|run_dashboard_wsl_supervised' || true
-curl -sf -m 5 http://127.0.0.1:8787/api/build >/dev/null && echo build_ok || echo build_fail"
 fi
 
 echo "OK sync ($MODE)"

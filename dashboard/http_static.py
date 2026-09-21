@@ -2,7 +2,7 @@
 
 HEAD serves Content-Length with an empty body (probes). GET uses Handler
 ``_send_file`` (cache-bust, login-or-index). URL contracts:
-GET  /  /login  /app.js  /job_sort.js  /pipeline-demo*  /discovery-pipeline.js
+GET  /  /login  /app.js  /job_sort.js  /filters_snapshot.js  /pipeline-demo*  /discovery-pipeline.js
 GET  /manifest.webmanifest  /service-worker.js  /icons/*
 GET  /classic*  /ops-preview*  → 302 /
 HEAD matches the static files above (empty path = index.html, no login gate).
@@ -39,6 +39,8 @@ def resolve_static(parts: list[str], static_dir: Path) -> tuple[Path, str] | Non
         return static_dir / "app.js", "application/javascript"
     if name == "job_sort.js":
         return static_dir / "job_sort.js", "application/javascript"
+    if name == "filters_snapshot.js":
+        return static_dir / "filters_snapshot.js", "application/javascript"
     if name in _PIPELINE_HTML:
         return static_dir / "pipeline-demo.html", "text/html"
     if name == "pipeline-demo.js":

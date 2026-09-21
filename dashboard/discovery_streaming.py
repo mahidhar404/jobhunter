@@ -3,9 +3,11 @@
 Tracks honest ``pipeline_counts`` / ``recent_routes`` for the dashboard
 architecture diagram (discovery-pipeline.js Live mode).
 
-Default per-job path: optional ``backfill_jd`` → tag → prune → open.
-Apply-URL resolve is skipped unless ``resolve_enabled`` / 
-``JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1``.
+Default per-job path: optional ``backfill_jd`` → tag → prune →
+optional ``linkedin_enrich`` / ``adzuna_enrich`` → open. Apply-URL resolve
+is skipped unless ``resolve_enabled`` / ``JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1``.
+New LinkedIn / Adzuna rows stamped ``*_auto_enrich_pending`` run Resolve &
+Fetch once after prune (not earlier).
 
 Opt out of streaming flush/workers with ``JOBHUNTER_DISCOVERY_STREAMING=0``.
 Worker count: ``JOBHUNTER_DISCOVERY_COMPLETION_WORKERS`` (default 4).
@@ -42,6 +44,8 @@ PIPELINE_MODULES: tuple[str, ...] = (
     "resolve",
     "tag",
     "prune",
+    "linkedin_enrich",
+    "adzuna_enrich",
     "open",
     "dropped",
 )
@@ -164,13 +168,46 @@ def job_completion_steps(
     backfill_enabled: bool,
     resolve_enabled: bool = False,
 ) -> list[str]:
-    """Ordered completion modules this job will visit (skips omitted)."""
+    """Ordered completion modules this job will visit (skips omitted).
+
+    LinkedIn / Adzuna auto-enrich (Resolve & Fetch) is last before ``open``,
+    after prune, and only when ``*_auto_enrich_pending`` is set at write.
+    Early backfill/resolve are skipped for those pending rows so we do not
+    hammer jobs that prune would drop anyway.
+    """
     steps: list[str] = []
-    if _job_needs_backfill(job, source_id, backfill_enabled=backfill_enabled):
+    li_pending = False
+    az_pending = False
+    try:
+        from linkedin_auto_enrich import should_auto_enrich_linkedin_job
+
+        li_pending = should_auto_enrich_linkedin_job(job)
+    except ImportError:
+        li_pending = False
+    try:
+        from adzuna_auto_enrich import should_auto_enrich_adzuna_job
+
+        az_pending = should_auto_enrich_adzuna_job(job)
+    except ImportError:
+        az_pending = False
+    defer_early = li_pending or az_pending
+    if (
+        not defer_early
+        and _job_needs_backfill(job, source_id, backfill_enabled=backfill_enabled)
+    ):
         steps.append("backfill_jd")
-    if resolve_enabled and _job_needs_resolve(job, source_id):
+    if (
+        not defer_early
+        and resolve_enabled
+        and _job_needs_resolve(job, source_id)
+    ):
         steps.append("resolve")
-    steps.extend(["tag", "prune", "open"])
+    steps.extend(["tag", "prune"])
+    if li_pending:
+        steps.append("linkedin_enrich")
+    if az_pending:
+        steps.append("adzuna_enrich")
+    steps.append("open")
     return steps
 
 
@@ -408,11 +445,79 @@ class DiscoveryCompletionPool:
             return self._step_tag(job_id), False
         if step == "prune":
             return True, self._step_prune(job_id)
+        if step == "linkedin_enrich":
+            ok, dropped = self._step_linkedin_enrich(job_id)
+            return ok, dropped
+        if step == "adzuna_enrich":
+            ok, dropped = self._step_adzuna_enrich(job_id)
+            return ok, dropped
         if step == "open":
             self._bump("open", "in", source_id, 1)
             self._bump("open", "completed", source_id, 1)
             return True, False
         return True, False
+
+    def _step_linkedin_enrich(self, job_id: str) -> tuple[bool, bool]:
+        """Last-stage Resolve & Fetch. Returns (ok, dropped)."""
+        try:
+            from linkedin_auto_enrich import (
+                enrich_linkedin_job_once,
+                should_auto_enrich_linkedin_job,
+            )
+        except ImportError as exc:
+            print(f"warn: streaming linkedin_enrich import: {exc}")
+            return True, False
+        job = self._load_job(job_id)
+        if not job or not should_auto_enrich_linkedin_job(job):
+            return True, False
+        try:
+            out = enrich_linkedin_job_once(job_id)
+        except Exception as exc:
+            print(f"warn: streaming linkedin_enrich {job_id}: {exc}")
+            return False, False
+        if out.get("pruned") or out.get("deleted_reason") == "easy_apply":
+            cb = getattr(self, "_prune_reason_cb", None)
+            if cb:
+                try:
+                    cb("easy_apply")
+                except Exception:
+                    pass
+            return True, True
+        if out.get("captcha") or out.get("reason") == "blocked_captcha":
+            print(f"warn: streaming linkedin_enrich CAPTCHA for {job_id} — stopped")
+            return True, False
+        return (not out.get("error")), False
+
+    def _step_adzuna_enrich(self, job_id: str) -> tuple[bool, bool]:
+        """Last-stage Adzuna Resolve & Fetch. Returns (ok, dropped)."""
+        try:
+            from adzuna_auto_enrich import (
+                enrich_adzuna_job_once,
+                should_auto_enrich_adzuna_job,
+            )
+        except ImportError as exc:
+            print(f"warn: streaming adzuna_enrich import: {exc}")
+            return True, False
+        job = self._load_job(job_id)
+        if not job or not should_auto_enrich_adzuna_job(job):
+            return True, False
+        try:
+            out = enrich_adzuna_job_once(job_id)
+        except Exception as exc:
+            print(f"warn: streaming adzuna_enrich {job_id}: {exc}")
+            return False, False
+        if out.get("pruned") or out.get("deleted_reason") == "easy_apply":
+            cb = getattr(self, "_prune_reason_cb", None)
+            if cb:
+                try:
+                    cb("easy_apply")
+                except Exception:
+                    pass
+            return True, True
+        if out.get("captcha") or out.get("reason") == "blocked_captcha":
+            print(f"warn: streaming adzuna_enrich CAPTCHA for {job_id} — stopped")
+            return True, False
+        return (not out.get("error")), False
 
     def _step_backfill(self, job_id: str, job: dict) -> bool:
         try:

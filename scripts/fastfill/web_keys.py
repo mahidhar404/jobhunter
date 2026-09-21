@@ -18,12 +18,12 @@ only for reading pre-existing stored entries.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import hmac
 import json
 import os
 import re
+import sys
 import warnings
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -32,6 +32,10 @@ from typing import Any, Iterator
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock  # noqa: E402
 WEB_KEYS_PATH = ROOT / "web_keys.json"
 LOCK_FILE = WEB_KEYS_PATH.with_suffix(".json.lock")
 CREDENTIALS_PATH = ROOT / "credentials.json"
@@ -116,11 +120,11 @@ def _locked_web_keys_for_write() -> Iterator[dict]:
     """
     LOCK_FILE.touch(exist_ok=True)
     with open(LOCK_FILE, "r+") as lockfile:
-        fcntl.flock(lockfile, fcntl.LOCK_EX)
+        flock(lockfile, LOCK_EX)
         try:
             yield load_web_keys_unlocked()
         finally:
-            fcntl.flock(lockfile, fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)
 
 
 def load_web_keys_unlocked() -> dict:

@@ -1,25 +1,33 @@
 #!/usr/bin/env python3
-"""Dedicated Chrome-for-Testing + CDP browser for LinkedIn apply-URL resolve.
+"""Dedicated Chrome + CDP browser for LinkedIn apply-URL resolve.
 
-Same *mechanism* as PartyRock (``./open_partyrock.sh`` / CfT + long-lived
-user-data-dir + CDP attach) — **separate** profile so LinkedIn cookies never
-mix with PartyRock/OpenClaw.
+Same *mechanism* as PartyRock (long-lived user-data-dir + CDP attach) —
+**separate** profile so LinkedIn cookies never mix with PartyRock/OpenClaw.
 
-Profile (gitignored): ``<job-hunter>/linkedin_resolve_profile``
-CDP: ``http://127.0.0.1:18801`` (override ``JOB_HUNTER_LINKEDIN_RESOLVE_CDP_PORT``;
-WSL→Windows: ``JOB_HUNTER_LINKEDIN_RESOLVE_CDP_URL`` / ``JOBHUNTER_LINKEDIN_CDP_URL``)
-Override profile: ``JOB_HUNTER_LINKEDIN_RESOLVE_PROFILE=/abs/path``
+Profiles:
+  Windows: ``%LOCALAPPDATA%\\JobHunter\\ChromeLinkedInResolve`` (CDP ``:18801``)
+  macOS:   ``<job-hunter>/linkedin_resolve_profile`` (legacy CfT)
 
-Never: daily Google Chrome.app, dashboard_ui_profile, PartyRock/OpenClaw
-profile (``~/.openclaw/browser/openclaw/user-data`` / ``:18800``), wipeable
-fill profiles, CAPTCHA solve, Easy Apply submit, or applicant PII.
+Override: ``JOB_HUNTER_LINKEDIN_RESOLVE_PROFILE`` /
+``JOBHUNTER_LINKEDIN_CHROME_USER_DATA_DIR``.
+CDP: ``http://127.0.0.1:18801`` (``JOB_HUNTER_LINKEDIN_RESOLVE_CDP_PORT``;
+WSL→Windows: ``JOB_HUNTER_LINKEDIN_RESOLVE_CDP_URL``).
+
+Cookie load: Windows DPAPI + AES-GCM from Chrome ``Local State``; macOS
+Keychain + AES-CBC. ``li_at`` *row present* ≠ readable — see
+``profile_cookies_readable``.
+
+Never: daily Google Chrome profile, dashboard_ui_profile, PartyRock/OpenClaw
+profile (``ChromePartyRock`` / ``:18800``), wipeable fill profiles, CAPTCHA
+solve, Easy Apply submit, or applicant PII.
 
 Usage:
-  python3 scripts/linkedin_resolve_profile.py --path
-  python3 scripts/linkedin_resolve_profile.py --status
-  python3 scripts/linkedin_resolve_profile.py --profile-ok
-  python3 scripts/linkedin_resolve_profile.py --login
-  ./open_linkedin_resolve.sh
+  python scripts/linkedin_resolve_profile.py --path
+  python scripts/linkedin_resolve_profile.py --status
+  python scripts/linkedin_resolve_profile.py --profile-ok
+  python scripts/linkedin_resolve_profile.py --login
+  scripts\\open_linkedin_windows.ps1   # Windows
+  ./open_linkedin_resolve.sh           # macOS / WSL helper
 """
 from __future__ import annotations
 
@@ -36,6 +44,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROFILE = ROOT / "linkedin_resolve_profile"
+# Windows prod Chrome (open_linkedin_windows.ps1) — never PartyRock :18800.
+_WIN_DEFAULT_PROFILE = (
+    Path(os.environ.get("LOCALAPPDATA") or "") / "JobHunter" / "ChromeLinkedInResolve"
+)
 LOGIN_URL = "https://www.linkedin.com/login"
 DEFAULT_CDP_PORT = 18801
 # Brief pause after clean quit so Chromium can flush Cookies to disk (legacy).
@@ -45,9 +57,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 def linkedin_resolve_profile_dir() -> Path:
-    env = (os.environ.get("JOB_HUNTER_LINKEDIN_RESOLVE_PROFILE") or "").strip()
-    if env:
-        return Path(env).expanduser().resolve()
+    for key in (
+        "JOB_HUNTER_LINKEDIN_RESOLVE_PROFILE",
+        "JOBHUNTER_LINKEDIN_CHROME_USER_DATA_DIR",
+    ):
+        env = (os.environ.get(key) or "").strip()
+        if env:
+            return Path(env).expanduser().resolve()
+    if sys.platform == "win32":
+        # Prefer AppData ChromeLinkedInResolve on Windows even before first login
+        # creates the folder — matches open_linkedin_windows.ps1 / .bat.
+        return _WIN_DEFAULT_PROFILE.resolve()
     return DEFAULT_PROFILE.resolve()
 
 
@@ -88,6 +108,14 @@ def linkedin_resolve_cdp_ws_endpoint() -> str:
 
 def login_required_message(profile: Path | None = None) -> str:
     path = profile or linkedin_resolve_profile_dir()
+    if sys.platform == "win32":
+        return (
+            "Open LinkedIn resolve Chrome first: "
+            r"scripts\open_linkedin_windows.ps1  or  "
+            "python scripts/linkedin_resolve_profile.py --login "
+            f"(profile: {path}, CDP :{linkedin_resolve_cdp_port()}). "
+            "PartyRock Chrome (:18800) is a different profile."
+        )
     return (
         "Open LinkedIn resolve browser first (PartyRock-style CDP): "
         f"./open_linkedin_resolve.sh  or  "
@@ -228,7 +256,48 @@ def profile_has_li_at(profile: Path | None = None) -> bool:
 
 def profile_is_logged_in(profile: Path | None = None) -> bool:
     """Boolean login check for resolve readiness (never prints cookie values)."""
-    return profile_has_li_at(profile)
+    return profile_cookies_readable(profile)
+
+
+def cdp_linkedin_cookies(*, cdp_http: str | None = None) -> dict[str, str]:
+    """Read LinkedIn cookies from a live Resolve Chrome via CDP.
+
+    Uses browser-level ``Storage.getCookies`` (works while the cookie DB is
+    locked or Windows DPAPI cannot decrypt ``Local State``). Returns
+    ``{name: value}`` for ``*.linkedin.com`` hosts only. Never logs values.
+    Empty dict when CDP is down or ``li_at`` is absent (login page).
+    """
+    if not cdp_http_ready():
+        return {}
+    base = (cdp_http or linkedin_resolve_cdp_http()).rstrip("/")
+    try:
+        from partyrock_tabs import _cdp_browser_call
+
+        result = _cdp_browser_call(
+            "Storage.getCookies",
+            {},
+            cdp_http=base,
+            timeout_s=5.0,
+        )
+    except Exception:
+        return {}
+    out: dict[str, str] = {}
+    for cookie in result.get("cookies") or []:
+        if not isinstance(cookie, dict):
+            continue
+        domain = str(cookie.get("domain") or "").lower()
+        if "linkedin" not in domain:
+            continue
+        name = str(cookie.get("name") or "").strip()
+        value = str(cookie.get("value") or "").strip()
+        if name and value:
+            out[name] = value
+    return out
+
+
+def cdp_has_li_at(*, cdp_http: str | None = None) -> bool:
+    """True when live CDP Chrome has a LinkedIn ``li_at`` cookie (never logs it)."""
+    return bool(cdp_linkedin_cookies(cdp_http=cdp_http).get("li_at"))
 
 
 def profile_session_ready(
@@ -236,21 +305,27 @@ def profile_session_ready(
     *,
     allow_cdp: bool = False,
 ) -> bool:
-    """True when cookie DB has li_at or a live CDP browser holds the session.
+    """True when cookies decrypt or a live CDP browser holds a real session.
 
-    Windows Chrome locks ``Network/Cookies`` while running; WSL resolve must
-    still attach via CDP when ``allow_cdp`` is enabled.
+    ``profile_has_li_at`` only checks the cookie *name* exists — on Windows the
+    DB can list ``li_at`` while DPAPI/AES-GCM decrypt fails (wrong profile /
+    macOS-only loader). Prefer ``profile_cookies_readable`` for HTTP auth.
+
+    CDP port open + initialized profile is **not** enough (login page still
+    answers CDP). Require a live ``li_at`` via ``Storage.getCookies``.
     """
     root = Path(profile) if profile is not None else linkedin_resolve_profile_dir()
-    if profile_has_li_at(root):
+    if profile_cookies_readable(root):
         return True
-    if allow_cdp and cdp_port_open() and profile_looks_initialized(root):
+    if allow_cdp and cdp_has_li_at():
         return True
     return False
 
 
 def _chromium_safe_storage_password() -> bytes | None:
-    """Keychain password for Chromium/CfT cookie decryption (never logged)."""
+    """macOS Keychain password for Chromium/CfT cookie decryption (never logged)."""
+    if sys.platform == "win32":
+        return None
     for service in (
         "Chrome for Testing Safe Storage",
         "Chromium Safe Storage",
@@ -270,8 +345,184 @@ def _chromium_safe_storage_password() -> bytes | None:
     return None
 
 
+def _windows_dpapi_unprotect(data: bytes) -> bytes | None:
+    """Decrypt a DPAPI blob (Local State os_crypt key). Never logs plaintext."""
+    if sys.platform != "win32" or not data:
+        return None
+    import ctypes
+    from ctypes import POINTER, byref, c_char, cast, create_string_buffer, string_at
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", POINTER(c_char))]
+
+    buf = create_string_buffer(data)
+    blob_in = DATA_BLOB(len(data), cast(buf, POINTER(c_char)))
+    blob_out = DATA_BLOB()
+    if not ctypes.windll.crypt32.CryptUnprotectData(
+        byref(blob_in), None, None, None, None, 0, byref(blob_out)
+    ):
+        return None
+    try:
+        return string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(blob_out.pbData)
+
+
+def _chromium_master_key_windows(profile: Path) -> bytes | None:
+    """32-byte AES key from Chrome ``Local State`` os_crypt.encrypted_key."""
+    import base64
+
+    local_state = Path(profile) / "Local State"
+    if not local_state.is_file():
+        return None
+    try:
+        data = json.loads(local_state.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    enc = (data.get("os_crypt") or {}).get("encrypted_key")
+    if not enc:
+        return None
+    try:
+        raw = base64.b64decode(enc)
+    except (ValueError, TypeError):
+        return None
+    if not raw.startswith(b"DPAPI"):
+        return None
+    key = _windows_dpapi_unprotect(raw[5:])
+    if not key or len(key) not in (16, 32):
+        return None
+    return key
+
+
+def _windows_aes_gcm_decrypt(
+    key: bytes, nonce: bytes, ciphertext: bytes, tag: bytes
+) -> bytes | None:
+    """AES-GCM via Windows BCrypt (no third-party crypto deps)."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import byref, c_ulong, c_void_p, create_string_buffer
+
+    class BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", ctypes.c_ulong),
+            ("dwInfoVersion", ctypes.c_ulong),
+            ("pbNonce", c_void_p),
+            ("cbNonce", ctypes.c_ulong),
+            ("pbAuthData", c_void_p),
+            ("cbAuthData", ctypes.c_ulong),
+            ("pbTag", c_void_p),
+            ("cbTag", ctypes.c_ulong),
+            ("pbMacContext", c_void_p),
+            ("cbMacContext", ctypes.c_ulong),
+            ("cbAAD", ctypes.c_ulong),
+            ("cbData", ctypes.c_uint64),
+            ("dwFlags", ctypes.c_ulong),
+        ]
+
+    bcrypt = ctypes.windll.bcrypt
+    alg = c_void_p()
+    if bcrypt.BCryptOpenAlgorithmProvider(byref(alg), "AES", None, 0):
+        return None
+    try:
+        mode = ctypes.create_unicode_buffer("ChainingModeGCM")
+        if bcrypt.BCryptSetProperty(
+            alg,
+            ctypes.create_unicode_buffer("ChainingMode"),
+            mode,
+            ctypes.sizeof(mode),
+            0,
+        ):
+            return None
+        hkey = c_void_p()
+        if bcrypt.BCryptGenerateSymmetricKey(
+            alg, byref(hkey), None, 0, key, len(key), 0
+        ):
+            return None
+        try:
+            nonce_buf = create_string_buffer(nonce)
+            tag_buf = create_string_buffer(tag)
+            ct_buf = create_string_buffer(ciphertext)
+            out_buf = create_string_buffer(len(ciphertext))
+            out_len = c_ulong(0)
+            info = BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO()
+            info.cbSize = ctypes.sizeof(BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO)
+            info.dwInfoVersion = 1
+            info.pbNonce = ctypes.cast(nonce_buf, c_void_p)
+            info.cbNonce = len(nonce)
+            info.pbTag = ctypes.cast(tag_buf, c_void_p)
+            info.cbTag = len(tag)
+            status = bcrypt.BCryptDecrypt(
+                hkey,
+                ct_buf,
+                len(ciphertext),
+                byref(info),
+                None,
+                0,
+                out_buf,
+                len(ciphertext),
+                byref(out_len),
+                0,
+            )
+            if status:
+                return None
+            return out_buf.raw[: out_len.value]
+        finally:
+            bcrypt.BCryptDestroyKey(hkey)
+    finally:
+        bcrypt.BCryptCloseAlgorithmProvider(alg, 0)
+
+
+def _plaintext_from_chromium_cookie_bytes(raw: bytes) -> str | None:
+    """Strip optional 32-byte domain-bound hash; return printable cookie value."""
+    if not raw:
+        return None
+    if len(raw) > 32:
+        try:
+            tail = raw[32:].decode("utf-8")
+            if tail and all(32 <= ord(c) < 127 for c in tail):
+                return tail
+        except UnicodeDecodeError:
+            pass
+    try:
+        plain = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if plain and all(32 <= ord(c) < 127 for c in plain):
+        return plain
+    return None
+
+
+def _decrypt_chromium_cookie_value_gcm(
+    encrypted_value: bytes, *, key: bytes
+) -> str | None:
+    """Decrypt Windows Chrome v10/v20 AES-GCM cookie blob."""
+    if not encrypted_value or len(encrypted_value) < 3 + 12 + 16:
+        return None
+    if encrypted_value[:3] not in (b"v10", b"v20"):
+        return None
+    payload = encrypted_value[3:]
+    nonce, rest = payload[:12], payload[12:]
+    if len(rest) < 17:
+        return None
+    ciphertext, tag = rest[:-16], rest[-16:]
+    raw = _windows_aes_gcm_decrypt(key, nonce, ciphertext, tag)
+    if not raw:
+        return None
+    return _plaintext_from_chromium_cookie_bytes(raw)
+
+
+def profile_cookies_readable(profile: Path | None = None) -> bool:
+    """True when ``li_at`` decrypts to a usable value (HTTP resolve can auth)."""
+    try:
+        return bool(load_linkedin_cookies(profile).get("li_at"))
+    except Exception:
+        return False
+
+
 def _decrypt_chromium_cookie_value(encrypted_value: bytes, *, key: bytes) -> str | None:
-    """Decrypt Chromium v10 cookie blob → plaintext (never logs the value)."""
+    """Decrypt macOS/Linux Chromium v10 AES-CBC cookie blob (never logs value)."""
     import binascii
     import hashlib
     import tempfile
@@ -318,21 +569,7 @@ def _decrypt_chromium_cookie_value(encrypted_value: bytes, *, key: bytes) -> str
     pad = raw[-1]
     if 1 <= pad <= 16 and raw.endswith(bytes([pad]) * pad):
         raw = raw[:-pad]
-    # Chromium domain-bound cookies: 32-byte hash prefix then value.
-    if len(raw) > 32:
-        try:
-            tail = raw[32:].decode("utf-8")
-            if tail and all(32 <= ord(c) < 127 for c in tail):
-                return tail
-        except UnicodeDecodeError:
-            pass
-    try:
-        plain = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-    if plain and all(32 <= ord(c) < 127 for c in plain):
-        return plain
-    return None
+    return _plaintext_from_chromium_cookie_bytes(raw)
 
 
 def load_linkedin_cookies(profile: Path | None = None) -> dict[str, str]:
@@ -340,43 +577,70 @@ def load_linkedin_cookies(profile: Path | None = None) -> dict[str, str]:
 
     Returns ``{name: value}`` for ``*.linkedin.com`` hosts. Never prints or
     logs cookie values. Empty dict when the DB is missing / undecryptable.
+
+    Windows uses DPAPI + AES-GCM (Chrome ``Local State`` key). macOS uses
+    Keychain + AES-CBC. Presence of an ``li_at`` *row* alone is not enough —
+    see ``profile_cookies_readable``.
+
+    Fallback: when the cookie DB is locked or DPAPI cannot unwrap the profile
+    key, read from live Resolve Chrome via CDP ``Storage.getCookies`` (same
+    profile, port ``:18801``). Still never logs values.
     """
     import sqlite3
 
     root = Path(profile) if profile is not None else linkedin_resolve_profile_dir()
-    key = _chromium_safe_storage_password()
-    if not key:
-        return {}
+    win_key = _chromium_master_key_windows(root) if sys.platform == "win32" else None
+    mac_key = None if win_key else _chromium_safe_storage_password()
     out: dict[str, str] = {}
-    for db in _cookie_db_paths(root):
-        if not db.is_file():
-            continue
-        try:
-            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        except sqlite3.Error:
-            continue
-        try:
-            rows = con.execute(
-                "SELECT name, value, encrypted_value FROM cookies "
-                "WHERE host_key LIKE '%linkedin%'"
-            ).fetchall()
-        except sqlite3.Error:
-            con.close()
-            continue
-        try:
-            for name, value, encrypted in rows:
-                n = str(name or "").strip()
-                if not n:
-                    continue
-                plain = str(value or "").strip()
-                if not plain and encrypted:
-                    plain = (_decrypt_chromium_cookie_value(encrypted, key=key) or "").strip()
-                if plain:
-                    out[n] = plain
-        finally:
-            con.close()
-        if out.get("li_at"):
-            break
+    if win_key or mac_key:
+        for db in _cookie_db_paths(root):
+            if not db.is_file():
+                continue
+            try:
+                con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            except sqlite3.Error:
+                continue
+            try:
+                rows = con.execute(
+                    "SELECT name, value, encrypted_value FROM cookies "
+                    "WHERE host_key LIKE '%linkedin%'"
+                ).fetchall()
+            except sqlite3.Error:
+                con.close()
+                continue
+            try:
+                for name, value, encrypted in rows:
+                    n = str(name or "").strip()
+                    if not n:
+                        continue
+                    plain = str(value or "").strip()
+                    if not plain and encrypted:
+                        if win_key:
+                            plain = (
+                                _decrypt_chromium_cookie_value_gcm(
+                                    encrypted, key=win_key
+                                )
+                                or ""
+                            ).strip()
+                        elif mac_key:
+                            plain = (
+                                _decrypt_chromium_cookie_value(
+                                    encrypted, key=mac_key
+                                )
+                                or ""
+                            ).strip()
+                    if plain:
+                        out[n] = plain
+            finally:
+                con.close()
+            if out.get("li_at"):
+                break
+    if out.get("li_at"):
+        return out
+    # Disk miss / undecryptable / DB locked while Resolve Chrome holds profile.
+    cdp_jar = cdp_linkedin_cookies()
+    if cdp_jar.get("li_at"):
+        return cdp_jar
     return out
 
 
@@ -704,26 +968,30 @@ def launch_login_browser(
 def status_dict() -> dict:
     profile = linkedin_resolve_profile_dir()
     ready = profile_looks_initialized(profile)
-    has_li_at = profile_has_li_at(profile) if ready else False
+    has_li_at_row = profile_has_li_at(profile) if ready else False
+    cookies_ok = profile_cookies_readable(profile) if ready else False
     in_use = profile_has_live_browser(profile)
     cdp_up = cdp_port_open()
+    cdp_li = cdp_has_li_at() if cdp_up else False
     session_ready = profile_session_ready(profile, allow_cdp=True)
     return {
         "profile": str(profile),
         "exists": profile.is_dir(),
         "initialized": ready,
-        "li_at": has_li_at,
+        "li_at": has_li_at_row,
+        "cookies_readable": cookies_ok,
         "logged_in": session_ready,
         "session_ready": session_ready,
         "in_use": in_use,
         "cdp_port": linkedin_resolve_cdp_port(),
         "cdp_up": cdp_up,
+        "cdp_li_at": cdp_li,
         "login_hint": (
             login_required_message(profile)
             if not session_ready
             else (
                 None
-                if cdp_up
+                if cdp_li or cookies_ok
                 else (
                     profile_in_use_message(profile)
                     if in_use and not cdp_up

@@ -155,11 +155,11 @@ fan out more than that.
    turned on in the Discover popover (`discover_us`/`discover_india` in
    `logs/discovery_settings.json`; never both false). When India is on, scout
    also runs an India pass (`location=India`, `country_indeed=india`), the
-   India-only sources (Internshala/Hirist/Cutshort/Adzuna) run, and the region
+   India-only sources (Internshala/Adzuna) run, and the region
    gate keeps India / remote-India roles (including India roles from the ATS
    boards) instead of dropping them. Built In stays US-only. Ops has a **Region**
-   filter (`All`/`US`/`India`); each job is stamped with `region`. Full details:
-   `ats_notes/INDIA_DISCOVERY.md`.
+   filter (`All`/`US`/`India`); each job is stamped with `region`. Archived notes:
+   `docs/archive/ats_notes/INDIA_DISCOVERY.md`.
 2. **Dedup + qualify**: this is now fully mechanical, no agent turn needed
    in the normal case - the dashboard already ran
    `scripts/tracker.py list-companies` (the Excel tracker replaced Notion
@@ -203,9 +203,9 @@ fan out more than that.
    it by hand rather than getting stuck.
 4. **Fill the application**: navigate to the real apply URL, fill fields
    from `profile.json`.
-   - **Check `ats_notes/` for this platform first.** If `apply_url` is on
+   - **Check `docs/archive/ats_notes/` for this platform first.** If `apply_url` is on
      Workday, Greenhouse, Lever, Ashby, or iCIMS, the dashboard already
-     detected that and appended the matching `ats_notes/<platform>.md` file
+     detected that and appended the matching `docs/archive/ats_notes/<platform>.md` file
      straight into this turn's first message - field selectors, known
      quirks, known blockers from past runs on that same platform (every
      company on the same ATS runs the same underlying form software, so
@@ -300,7 +300,10 @@ fan out more than that.
    job - the script copies it to `resumes/by_company/<Company>_resume_<ID>.pdf`
    (that same 5-digit ID, so a second job at the same company never
    overwrites the first, and the resume/JD pair is recognizable at a glance)
-   and links it from the sheet, one click to open.
+   and links it from the sheet, one click to open. Mac Finder
+   `~/Desktop/Resumes` is a **separate** SSH sync
+   (`scripts/sync_resumes_to_mac_desktop.py`) named
+   `Company (Title YYYY-MM-DD).pdf` — do not expect by_company names there.
    Pass `--jd-path` too whenever `resumes/<id>/jd_full.txt` exists (see
    the job-description-trimming note below) - the script renders it to
    `resumes/by_company/<Company>_<ID>.pdf` (the same 5-digit ID as the
@@ -361,7 +364,7 @@ fan out more than that.
   breakdown of an agent turn - use this if something feels slow)
 - Synthetic apartment bank: `scripts/fastfill/fixtures/us_apartment_addresses.json`
 - Per-ATS-platform form-filling notes (Workday/Greenhouse/Lever/Ashby/
-  iCIMS): `ats_notes/<platform>.md` — append new lessons here, not to a
+  iCIMS): `docs/archive/ats_notes/<platform>.md` — append new lessons here, not to a
   job-specific note (fill paths that still inject platform notes read these
   files directly; the old dashboard `ats_notes_for_url` helper was removed)
 - Command-center dashboard: production is Windows `JobHunterNativeStart` + Tailscale `https://spiderman.tail393012.ts.net` (not `python3 dashboard/server.py`). **Ops `/` only**; Classic is frozen and `/classic` redirects here.

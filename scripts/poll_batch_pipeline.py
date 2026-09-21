@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Per-batch post-merge pipeline for continuous poll (N new jobs only).
 
-After a poll source merge that adds N jobs: JD backfill → apply-URL resolve →
-tag → prune for those IDs only. Never-submit; soft-skip on 429/CAPTCHA;
-does not hammer the whole DB.
+After a poll source merge that adds N jobs: the rows are already Open.
+Apply-URL resolve does not run on this tick — the drip resolver fetches
+Apply URL and JD later, then prunes if that new page matches a rule.
+JD backfill → tag → prune → linkedin_enrich → adzuna_enrich still run for
+those IDs (JD deferred off the tick by default). Never-submit; soft-skip on
+429/CAPTCHA.
 """
 from __future__ import annotations
 
@@ -34,8 +37,8 @@ def poll_batch_pipeline_enabled() -> bool:
 def poll_jd_defer_enabled() -> bool:
     """When on, JD backfill (+ tag/prune that need JD) run off the poll tick.
 
-    Resolve stays on the tick path (URL-only, fast). Opt out with
-    ``JOBHUNTER_POLL_DEFER_JD=0``.
+    Apply-URL resolve never runs here. The drip handles it. Opt out of JD
+    defer with ``JOBHUNTER_POLL_DEFER_JD=0``.
     """
     raw = (os.environ.get("JOBHUNTER_POLL_DEFER_JD") or "1").strip().lower()
     return raw not in ("0", "false", "no", "off")
@@ -48,7 +51,7 @@ def _python_bin() -> str:
 
 
 def spawn_deferred_enrichment(job_ids: list[str]) -> dict[str, Any]:
-    """Spawn JD → tag → prune in a detached subprocess (not resolve)."""
+    """Spawn JD → tag → prune → linkedin/adzuna enrich in a detached subprocess."""
     ids = [str(x) for x in job_ids if x]
     if not ids:
         return {"deferred": False, "n": 0}
@@ -117,6 +120,15 @@ def backfill_jd_for_ids(job_ids: list[str], *, force: bool = True) -> dict[str, 
             for job in data.get("jobs") or []:
                 jid = str(job.get("id") or "")
                 if jid not in want:
+                    continue
+                # Defer LinkedIn / Adzuna pending rows to last-stage *_enrich.
+                if job.get("linkedin_auto_enrich_pending") and not job.get(
+                    "linkedin_auto_enrich_at"
+                ):
+                    continue
+                if job.get("adzuna_auto_enrich_pending") and not job.get(
+                    "adzuna_auto_enrich_at"
+                ):
                     continue
                 if not force and not bj.needs_jd(job):
                     continue
@@ -396,17 +408,40 @@ def prune_jobs_for_ids(job_ids: list[str]) -> dict[str, Any]:
     return {"ok": True, "moved": moved, "by_reason": by_reason}
 
 
+
+def enrich_linkedin_for_ids(job_ids: list[str]) -> dict[str, Any]:
+    """Last-stage LinkedIn Resolve & Fetch for newly added ids only."""
+    try:
+        from linkedin_auto_enrich import enrich_linkedin_ids
+    except Exception as e:
+        return {"ok": False, "error": f"import: {e}"}
+    try:
+        return enrich_linkedin_ids(job_ids)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def enrich_adzuna_for_ids(job_ids: list[str]) -> dict[str, Any]:
+    """Last-stage Adzuna Resolve & Fetch for newly added ids only."""
+    try:
+        from adzuna_auto_enrich import enrich_adzuna_ids
+    except Exception as e:
+        return {"ok": False, "error": f"import: {e}"}
+    try:
+        return enrich_adzuna_ids(job_ids)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def _run_resolve_step(ids: list[str], summary: dict[str, Any], log: Callable[[str], None]) -> bool:
-    """Resolve apply URLs for new poll ids. Returns False when backoff stops the tick."""
-    resolve_on = (os.environ.get("JOBHUNTER_POLL_AUTO_RESOLVE") or "1").strip().lower()
-    if resolve_on in ("0", "false", "no", "off"):
-        summary["resolve"] = {"skipped": True}
-        return True
-    summary["resolve"] = resolve_apply_urls_for_ids(ids)
-    log(f"resolve {summary['resolve']}")
-    if summary["resolve"].get("backoff"):
-        summary["stopped_early"] = "resolve_backoff"
-        return False
+    """Do not resolve on the poll tick. Jobs are already Open; the drip resolves.
+
+    ``ids`` is unused on purpose — ingest must not wait on Apply-URL resolve
+    for any source. Fast HTTP in the drip still returns immediately.
+    """
+    del ids  # ingest does not block on resolve
+    summary["resolve"] = {"skipped": True, "reason": "drip"}
+    log("resolve skipped (drip handles Apply URL)")
     return True
 
 
@@ -420,7 +455,7 @@ def run_poll_batch_pipeline(
     defer_jd: bool | None = None,
     log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Run resolve → JD → tag → prune for the given new job ids."""
+    """Run JD → tag → prune for new job ids. Resolve is the drip, not this tick."""
     log = log or _log
     ids = [str(x) for x in job_ids if x]
     summary: dict[str, Any] = {"job_ids": ids, "n": len(ids)}
@@ -457,6 +492,12 @@ def run_poll_batch_pipeline(
     if do_prune:
         summary["prune"] = prune_jobs_for_ids(ids)
         log(f"prune {summary['prune']}")
+        # LAST stage before Open — only after prune on this process path.
+        # When JD/tag/prune are deferred, the child runs enrich after prune.
+        summary["linkedin_enrich"] = enrich_linkedin_for_ids(ids)
+        log(f"linkedin_enrich {summary['linkedin_enrich']}")
+        summary["adzuna_enrich"] = enrich_adzuna_for_ids(ids)
+        log(f"adzuna_enrich {summary['adzuna_enrich']}")
     log(f"pipeline done n={len(ids)}")
     return summary
 
@@ -467,7 +508,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--enrichment-only",
         action="store_true",
-        help="JD + tag + prune only (deferred subprocess mode; no resolve)",
+        help="JD + tag + prune + linkedin/adzuna enrich (deferred; no resolve)",
     )
     parser.add_argument("--no-jd", action="store_true")
     parser.add_argument("--no-resolve", action="store_true")
@@ -496,7 +537,14 @@ def main(argv: list[str] | None = None) -> int:
     ok = summary.get("skipped") or summary.get("stopped_early") is None
     if summary.get("deferred_enrichment", {}).get("error"):
         ok = False
-    for phase in ("backfill_jd", "resolve", "tag", "prune"):
+    for phase in (
+        "backfill_jd",
+        "resolve",
+        "tag",
+        "prune",
+        "linkedin_enrich",
+        "adzuna_enrich",
+    ):
         part = summary.get(phase)
         if isinstance(part, dict) and part.get("ok") is False and not part.get("skipped"):
             ok = False

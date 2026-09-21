@@ -7,9 +7,9 @@ WWR: programming + devops + back-end (not sales/marketing/design). Authentic
 Jobs: split keyword queries (ML / data / mlops) so WP search is not one giant
 AND. Jobspresso: site feed, still title-filtered.
 
-Continuous poll ``--poll-mode`` fetches **WWR only** (Authentic Jobs +
-Jobspresso were 310/310 Saturday hash_skip empties). Discover keeps the
-full FEEDS set.
+Continuous poll ``--poll-mode`` fetches WWR + Authentic Jobs (Jobspresso
+stays Discover-only — chronic empty/hash_skip). Discover keeps the full
+FEEDS set.
 
 Usage:
   python3 scrape_rss_feeds.py [--out PATH] [--poll-mode]
@@ -32,7 +32,7 @@ from known_job_urls import (  # noqa: E402
     load_skip_urls_file,
 )
 
-from scrape_ats import RELEVANT_KEYWORDS, clean_html_content  # noqa: E402
+from scrape_ats import clean_html_content  # noqa: E402
 
 SITE = "rss_feeds"
 AJ_NS = "https://authenticjobs.com"
@@ -90,8 +90,8 @@ FEEDS: list[tuple[str, str, str]] = [
     ),
 ]
 
-# Poll cruise: WWR only. Discover keeps Authentic Jobs + Jobspresso.
-POLL_FEED_PARSER_IDS = frozenset({"weworkremotely"})
+# Poll cruise: WWR + Authentic Jobs. Jobspresso stays Discover-only.
+POLL_FEED_PARSER_IDS = frozenset({"weworkremotely", "authenticjobs"})
 
 
 def feeds_for_mode(*, poll_mode: bool = False) -> list[tuple[str, str, str]]:
@@ -101,8 +101,10 @@ def feeds_for_mode(*, poll_mode: bool = False) -> list[tuple[str, str, str]]:
 
 
 def is_relevant(title: str) -> bool:
-    t = (title or "").lower()
-    return any(kw in t for kw in RELEVANT_KEYWORDS)
+    """Same title gate as ATS / dedup. See scrape_remoteok.is_relevant."""
+    from listing_relevance import is_relevant as _lr_relevant
+
+    return bool(_lr_relevant(title))
 
 
 def _parse_date(raw: str | None) -> str | None:
@@ -269,15 +271,19 @@ def scrape(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> lis
     first but we still keep every relevant unknown — CPU cost is tiny vs
     the network fetch already paid.
 
-    ``poll_mode`` drops Authentic Jobs + Jobspresso (empty Saturday GETs).
+    ``poll_mode`` keeps WWR + Authentic Jobs; drops Jobspresso.
     Discover (``poll_mode=False``) keeps the full FEEDS set.
     """
     known = skip_keys or set()
     all_jobs: list[dict] = []
+    fetch_ok = 0
+    fetch_fail = 0
     for feed_id, url, label in feeds_for_mode(poll_mode=poll_mode):
         root = fetch_rss(url)
         if root is None:
+            fetch_fail += 1
             continue
+        fetch_ok += 1
         parser = PARSERS.get(feed_id)
         if not parser:
             continue
@@ -294,7 +300,13 @@ def scrape(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> lis
             log(f"  got {len(jobs)} relevant results from rss:{label}")
             all_jobs.extend(jobs)
     all_jobs = dedup_by_url(all_jobs)
-    log(f"  got {len(all_jobs)} relevant results from rss-feeds/all")
+    log(
+        f"  got {len(all_jobs)} relevant results from rss-feeds/all "
+        f"(fetch_ok={fetch_ok}, fetch_fail={fetch_fail})"
+    )
+    # Stash for main() soft-fail — keep scrape() return type stable for tests.
+    scrape.last_fetch_ok = fetch_ok  # type: ignore[attr-defined]
+    scrape.last_fetch_fail = fetch_fail  # type: ignore[attr-defined]
     return all_jobs
 
 
@@ -308,7 +320,7 @@ def main() -> None:
     parser.add_argument(
         "--poll-mode",
         action="store_true",
-        help="Lean continuous poll (WWR only; skip Authentic Jobs + Jobspresso)",
+        help="Lean continuous poll (WWR + Authentic Jobs; skip Jobspresso)",
     )
     args = parser.parse_args()
 
@@ -326,6 +338,14 @@ def main() -> None:
         log(f"skipped {skipped} already-known URL(s)")
     write_listings(out_path, listings)
     log(f"wrote {len(listings)} listings -> {out_path}")
+    fetch_ok = int(getattr(scrape, "last_fetch_ok", 0) or 0)
+    fetch_fail = int(getattr(scrape, "last_fetch_fail", 0) or 0)
+    if not listings and fetch_fail > 0 and fetch_ok == 0:
+        log(
+            f"soft-fail: 0 listings from rss_feeds after {fetch_fail} RSS fetch failed",
+            err=True,
+        )
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

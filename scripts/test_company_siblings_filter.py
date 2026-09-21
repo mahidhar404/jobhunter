@@ -29,6 +29,7 @@ from discovery_filters import (  # noqa: E402
 )
 
 APP_JS = ROOT / "dashboard" / "static" / "app.js"
+SNAPSHOT_JS = ROOT / "dashboard" / "static" / "filters_snapshot.js"
 
 
 def sibling_kept(*, title: str, location: str = "Remote, US", company: str = "Acme",
@@ -66,6 +67,14 @@ def test_sibling_yoe_independent():
 
 
 def _extract_js_re(src: str, name: str) -> re.Pattern:
+    m = re.search(
+        rf"const {name} = new RegExp\((?P<pat>\"(?:\\.|[^\"])*\"),\s*\"(?P<flags>[gimsuy]*)\"\);",
+        src,
+    )
+    if m:
+        import json
+        flags = re.I if "i" in m.group("flags") else 0
+        return re.compile(json.loads(m.group("pat")), flags)
     m = re.search(rf"const {name} = /(.+)/i;", src)
     assert m, f"{name} missing from JS"
     return re.compile(m.group(1), re.I)
@@ -78,7 +87,14 @@ def _extract_js_set(src: str, name: str) -> set[str]:
 
 
 def main() -> int:
+    from discovery_filters import write_filters_snapshot
+
+    write_filters_snapshot(SNAPSHOT_JS)
     js = APP_JS.read_text(encoding="utf-8")
+    snap = SNAPSHOT_JS.read_text(encoding="utf-8")
+    assert "const SENIORITY_EXCLUDE_RE =" not in js, (
+        "app.js must not hand-copy SENIORITY_EXCLUDE_RE; use filters_snapshot.js"
+    )
     assert "function companySiblings" in js
     assert "isExcludedTitle(j.title)" in js, (
         "companySiblings must filter with isExcludedTitle"
@@ -95,6 +111,9 @@ def main() -> int:
         "NON_US_LOCATION_RE",
         "US_LOCATION_STRONG_RE",
         "US_STATE_ABBREV_RE",
+    ):
+        _extract_js_re(snap, name)
+    for name in (
         "CLEARANCE_REQUIREMENT_RE",
         "CLEARANCE_EXPLICITLY_NOT_REQUIRED_RE",
         "INTEL_AGENCY_COMPANY_RE",
@@ -107,8 +126,8 @@ def main() -> int:
         ("US_STATE_ABBREVS", US_STATE_ABBREVS),
         ("NON_US_ISO2_CODES", NON_US_ISO2_CODES),
     ):
-        a = _extract_js_set(js, name)
-        assert a == py_set, f"{name} app.js != discovery_filters.py"
+        a = _extract_js_set(snap, name)
+        assert a == py_set, f"{name} filters_snapshot.js != discovery_filters.py"
 
     # India vocabulary must remain represented in the JS mirror. This catches
     # US-only leaks when one side gains a city/state but the other does not.
@@ -117,7 +136,7 @@ def main() -> int:
         sample = token.replace(r"\s+", " ")
         assert india_js.search(sample), f"INDIA_LOCATION_RE missing {token}"
 
-    seniority_re = _extract_js_re(js, "SENIORITY_EXCLUDE_RE")
+    seniority_re = _extract_js_re(snap, "SENIORITY_EXCLUDE_RE")
     clearance_re = _extract_js_re(js, "CLEARANCE_REQUIREMENT_RE")
     clearance_none_re = _extract_js_re(js, "CLEARANCE_EXPLICITLY_NOT_REQUIRED_RE")
     agency_re = _extract_js_re(js, "INTEL_AGENCY_COMPANY_RE")
@@ -246,6 +265,14 @@ def main() -> int:
     assert us_person_re.search(anduril)
     assert us_person_re.search("Must comply with ITAR requirements.")
     assert not us_person_re.search("U.S. Person status is preferred for this role.")
+    stack_av = (
+        "this position may be contingent upon Stack AV verifying a "
+        "candidate's residence, U.S. person status, and/or citizenship status"
+    )
+    assert us_person_re.search(stack_av)
+    assert not us_person_re.search(
+        "We hire regardless of race, religion, or citizenship status."
+    )
     assert "requiresUsPerson" in js.split("function requiresUsCitizenOrGreencard", 1)[1].split(
         "\nfunction ", 1
     )[0]

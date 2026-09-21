@@ -67,7 +67,7 @@ from button_gate import (  # noqa: E402
 )
 from run_identity import prepare_dummy_run  # noqa: E402
 
-WORKDAY_NOTES = ROOT / "ats_notes" / "workday.md"
+WORKDAY_NOTES = ROOT / "docs" / "archive" / "ats_notes" / "workday.md"
 LISTINGS_DIR = ROOT / "listings"
 OUT_DIR = ROOT / "skyvern_runtime" / "real_job_results"
 

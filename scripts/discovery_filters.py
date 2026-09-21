@@ -32,12 +32,16 @@ Policy:
     not stamp.
   - Citizenship / green card / U.S. Person: drop on explicit citizen-only
     or green-card / permanent-resident **required**, recruiter slang
-    (USC/GC, “Visa: USC and GC only”), **U.S. Person required**, ITAR, or
-    export-controlled data. Mere “U.S. Person preferred” without required
-    stays. Bare “authorized to work”, EEO fluff, and **no visa
-    sponsorship** / “unable to sponsor” stay (those are not USC/GC-only).
-    Jobs that clearly **do** sponsor H-1B/visas also stay unless a
-    citizen/GC/US-Person hard requirement is present.
+    (USC/GC, “Visa: USC and GC only”), **U.S. Person required**, ITAR,
+    export-controlled data, or export/national-security disclaimers that
+    make the role **contingent on verifying** U.S. person and/or
+    citizenship status (Stack AV–style). Mere “U.S. Person preferred”
+    without required stays. Bare “authorized to work”, EEO fluff
+    (“regardless of citizenship”), soft “if access to export-controlled…
+    license” boilerplate, and **no visa sponsorship** / “unable to
+    sponsor” stay (those are not USC/GC-only). Jobs that clearly **do**
+    sponsor H-1B/visas also stay unless a citizen/GC/US-Person hard
+    requirement is present.
   - Staffing agencies: tag (``staffing_agency``) when the company name
     matches known agency/staffing tokens (Insight Global, Randstad, …)
     or the JD clearly places candidates for a client (``for our client``,
@@ -972,6 +976,13 @@ US_PERSON_REQUIRED_RE = re.compile(
     r"\bmust\s+be\s+(?:a\s+)?(?:u\.?s\.?|us)\s+person\b|"
     r"\bonly\s+(?:u\.?s\.?|us)\s+persons?\b|"
     r"\b(?:u\.?s\.?|us)\s+persons?\s+only\b|"
+    # Stack AV–style: contingent verification of U.S. person / citizenship
+    # (export-control / national-security disclaimer that can decline).
+    r"\b(?:u\.?s\.?|us)\s+person(?:\s+status)?\s*,?\s*and\s*/?\s*or\s+"
+    r"citizenship\s+status\b|"
+    r"\bcontingent\s+upon\b.{0,160}?\b(?:u\.?s\.?|us)\s+person(?:\s+status)?\b|"
+    r"\bverif(?:y|ying|ication\s+of)\b.{0,100}?\b(?:u\.?s\.?|us)\s+"
+    r"person(?:\s+status)?\b|"
     r"\bitar\s+requirements?\b|"
     r"\bitar[\s\-]controlled\b|"
     r"\bsubject\s+to\s+itar\b|"
@@ -1030,6 +1041,7 @@ SPONSORS_VISA_RE = re.compile(
 _WORK_MODE_HYBRID_RE = re.compile(
     r"("
     r"\bhybrid\b|"
+    r"#?\s*LI[\s\-]?Hybrid\b|"
     r"\bremote\s+and\s+(?:in[\s\-]?office|on[\s\-]?site|onsite)\b|"
     r"\b(?:in[\s\-]?office|on[\s\-]?site|onsite)\s+and\s+remote\b|"
     r"\b\d+\s*(?:days?|x)\s+(?:a|per)\s+week\s+in\s+(?:the\s+)?(?:office|on[\s\-]?site)\b|"
@@ -1047,6 +1059,8 @@ _WORK_MODE_REMOTE_RE = re.compile(
     r"\bremote[\s\-]?first\b|"
     r"\bwork\s+from\s+home\b|"
     r"\bwfh\b|"
+    # LinkedIn recruiter tracking tags (#LI-Remote) — highlight + stamp.
+    r"#?\s*LI[\s\-]?Remote\b|"
     r"\bremote\b"
     r")",
     re.I,
@@ -1059,7 +1073,8 @@ _WORK_MODE_ONSITE_RE = re.compile(
     r"\bin[\s\-]?office\b|"
     r"\bmust\s+relocate\b|"
     r"\brelocation\s+required\b|"
-    r"\bon[\s\-]?campus\b"
+    r"\bon[\s\-]?campus\b|"
+    r"#?\s*LI[\s\-]?Onsite\b"
     r")",
     re.I,
 )
@@ -1577,10 +1592,12 @@ def requires_us_person(
     description: str | None = None,
     text: str | None = None,
 ) -> bool:
-    """True on U.S. Person required, ITAR, or export-controlled data.
+    """True on U.S. Person required, ITAR, export-controlled data, or
+    contingent verification of U.S. person / citizenship status.
 
     Mere “U.S. Person preferred” without required / ITAR / export-controlled
-    is False. No-sponsorship language is not a US-Person gate.
+    is False. Soft EOE / license-discretion boilerplate is False.
+    No-sponsorship language is not a US-Person gate.
     """
     blob = " ".join(
         str(part or "")
@@ -2582,3 +2599,78 @@ def not_relevant_prune_reason(
     if is_relevant_listing(title, description or ""):
         return None
     return "not_relevant"
+
+
+def write_filters_snapshot(path=None) -> Path:
+    """Emit dashboard/static/filters_snapshot.js from this module (UI SSOT)."""
+    import json
+    from pathlib import Path as _Path
+
+    dest = _Path(path) if path is not None else (
+        _Path(__file__).resolve().parents[1] / "dashboard" / "static" / "filters_snapshot.js"
+    )
+
+    def js_re(compiled: re.Pattern) -> str:
+        flags = ""
+        if compiled.flags & re.IGNORECASE:
+            flags += "i"
+        if compiled.flags & re.MULTILINE:
+            flags += "m"
+        if compiled.flags & re.DOTALL:
+            flags += "s"
+        return f"new RegExp({json.dumps(compiled.pattern)}, {json.dumps(flags)})"
+
+    def js_set(values) -> str:
+        items = ", ".join(json.dumps(v) for v in values)
+        return f"new Set([{items}])"
+
+    us_location_re = re.compile(
+        f"(?:{US_LOCATION_STRONG_RE.pattern}|{US_STATE_ABBREV_RE.pattern})",
+        re.I,
+    )
+    import sys as _sys
+
+    dash = _Path(__file__).resolve().parents[1] / "dashboard"
+    if str(dash) not in _sys.path:
+        _sys.path.insert(0, str(dash))
+    from discovery_sources import (  # noqa: E402
+        ATS_SOURCE_IDS,
+        DISCOVERY_SOURCE_DEFS,
+        INDIA_ONLY_SOURCE_IDS,
+        RECENCY_SOURCE_IDS,
+        SCOUT_SOURCE_IDS,
+    )
+
+    catalog = []
+    for sid, label in DISCOVERY_SOURCE_DEFS:
+        if sid in SCOUT_SOURCE_IDS:
+            lane = "scout"
+        elif sid in ATS_SOURCE_IDS:
+            lane = "ats"
+        else:
+            lane = "feeds"
+        catalog.append({
+            "id": sid,
+            "label": label,
+            "india_only": sid in INDIA_ONLY_SOURCE_IDS,
+            "recency": sid in RECENCY_SOURCE_IDS,
+            "lane": lane,
+        })
+
+    lines = [
+        "// Generated from scripts/discovery_filters.py — do not edit by hand.",
+        "// python -c \"from discovery_filters import write_filters_snapshot; write_filters_snapshot()\"",
+        f"const OFFICE_OF_CXO_RE = {js_re(_OFFICE_OF_CXO_RE)};",
+        f"const SENIORITY_EXCLUDE_RE = {js_re(SENIORITY_EXCLUDE_RE)};",
+        f"const NON_US_LOCATION_RE = {js_re(NON_US_LOCATION_RE)};",
+        f"const US_LOCATION_STRONG_RE = {js_re(US_LOCATION_STRONG_RE)};",
+        f"const US_STATE_ABBREV_RE = {js_re(US_STATE_ABBREV_RE)};",
+        f"const CA_PROVINCE_ABBREV_RE = {js_re(CA_PROVINCE_ABBREV_RE)};",
+        f"const US_LOCATION_RE = {js_re(us_location_re)};",
+        f"const US_STATE_ABBREVS = {js_set(sorted(US_STATE_ABBREVS))};",
+        f"const NON_US_ISO2_CODES = {js_set(sorted(NON_US_ISO2_CODES))};",
+        f"var DISCOVERY_SOURCE_CATALOG = {json.dumps(catalog, indent=2)};",
+        "",
+    ]
+    dest.write_text("\n".join(lines), encoding="utf-8")
+    return dest

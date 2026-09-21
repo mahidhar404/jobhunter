@@ -44,14 +44,15 @@ class ListingsWriteTests(unittest.TestCase):
             lw.write_listing_text(path, "{}\n", encoding="utf-8", newline="\n")
             self.assertEqual(path.read_text(encoding="utf-8"), "{}\n")
 
+    @unittest.skipIf(os.name == "nt", "posix chown path; Windows covered by test_windows_skips_chown")
     def test_root_run_chowns_to_jobhunter_owner(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "out.json"
             fake_pwd = mock.Mock()
             fake_pwd.getpwnam.return_value = mock.Mock(pw_uid=1000, pw_gid=1000)
             with mock.patch.object(lw.os, "name", "posix"), mock.patch.object(
-                lw.os, "getuid", return_value=0
-            ), mock.patch.object(lw.os, "chown") as chown, mock.patch.dict(
+                lw.os, "getuid", create=True, return_value=0
+            ), mock.patch.object(lw.os, "chown", create=True) as chown, mock.patch.dict(
                 sys.modules, {"pwd": fake_pwd}
             ), mock.patch.dict(os.environ, {"JOBHUNTER_OWNER": "yoges"}, clear=False):
                 lw.write_listing_text(path, "{}")

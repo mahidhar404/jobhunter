@@ -7,6 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const src = fs.readFileSync(path.join(__dirname, "static", "app.js"), "utf8");
+const snap = fs.readFileSync(path.join(__dirname, "static", "filters_snapshot.js"), "utf8");
 const html = fs.readFileSync(path.join(__dirname, "static", "index.html"), "utf8");
 
 function extractFunction(name) {
@@ -47,10 +48,7 @@ const ctx = vm.createContext({
   searchText: "",
 });
 
-vm.runInContext(
-  extractConstThrough("SENIORITY_EXCLUDE_RE", "US_LOCATION_STRONG_RE"),
-  ctx,
-);
+vm.runInContext(snap, ctx);
 vm.runInContext(
   extractConstThrough("CLEARANCE_REQUIREMENT_RE", "CLEARANCE_EXPLICITLY_NOT_REQUIRED_RE"),
   ctx,

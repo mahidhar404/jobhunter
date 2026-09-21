@@ -63,13 +63,13 @@ class DeferJdTests(unittest.TestCase):
             out = pbp.run_poll_batch_pipeline(["a", "b"], defer_jd=True)
         self.assertTrue(out["deferred_enrichment"]["deferred"])
         self.assertEqual(spawned, [["a", "b"]])
-        self.assertEqual(call_order, ["resolve", "spawn"])
-        resolve.assert_called_once()
+        self.assertEqual(call_order, ["spawn"])
+        resolve.assert_not_called()
         jd.assert_not_called()
         tag.assert_not_called()
         prune.assert_not_called()
 
-    def test_sync_pipeline_resolves_before_jd(self):
+    def test_sync_pipeline_does_not_resolve_before_jd(self):
         call_order: list[str] = []
 
         def fake_resolve(ids):
@@ -85,8 +85,9 @@ class DeferJdTests(unittest.TestCase):
              mock.patch.object(pbp, "tag_jobs_for_ids", return_value={"ok": True}), \
              mock.patch.object(pbp, "prune_jobs_for_ids", return_value={"ok": True}), \
              mock.patch.object(pbp, "poll_batch_pipeline_enabled", return_value=True):
-            pbp.run_poll_batch_pipeline(["x"], defer_jd=False)
-        self.assertEqual(call_order, ["resolve", "jd"])
+            out = pbp.run_poll_batch_pipeline(["x"], defer_jd=False)
+        self.assertEqual(call_order, ["jd"])
+        self.assertEqual(out.get("resolve", {}).get("reason"), "drip")
 
     def test_spawn_deferred_enrichment_uses_subprocess(self):
         with mock.patch("poll_batch_pipeline.subprocess.Popen") as popen, \

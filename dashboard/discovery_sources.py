@@ -37,8 +37,6 @@ DISCOVERY_SOURCE_DEFS: list[tuple[str, str]] = [
     ("adzuna_us", "Adzuna (US)"),
     # India-only sources — only run when the India region is enabled.
     ("internshala", "Internshala"),
-    ("hirist", "Hirist"),
-    ("cutshort", "Cutshort"),
     ("adzuna", "Adzuna (IN)"),
 ]
 
@@ -49,7 +47,7 @@ ATS_SOURCE_IDS = (
     "teamtailor", "jazzhr", "pinpoint",
 )
 US_FEED_SOURCE_IDS = ("remoteok", "remotive", "himalayas", "jobicy", "rss_feeds", "adzuna_us")
-INDIA_ONLY_SOURCE_IDS = ("internshala", "hirist", "cutshort", "adzuna")
+INDIA_ONLY_SOURCE_IDS = ("internshala", "adzuna")
 RECENCY_SOURCE_IDS = (
     "indeed", "linkedin", "builtin", "expresskaam", "adzuna_us", "adzuna",
 )
@@ -63,8 +61,6 @@ PRE_ATS_SOURCE_IDS = (
 
 INDIA_SOURCE_SCRIPTS = {
     "internshala": ROOT / "scripts" / "scrape_internshala.py",
-    "hirist": ROOT / "scripts" / "scrape_hirist.py",
-    "cutshort": ROOT / "scripts" / "scrape_cutshort.py",
     "adzuna": ROOT / "scripts" / "scrape_adzuna.py",
 }
 EXPRESSKAAM_SCRIPT = ROOT / "scripts" / "scrape_expresskaam.py"
@@ -85,18 +81,8 @@ ADZUNA_MISSING_KEYS_DETAIL = (
     "Missing Adzuna API keys (set ADZUNA_APP_ID/ADZUNA_APP_KEY or web_keys.json)"
 )
 
-# Soft-disabled India sources: public APIs are dead / gated (verified 2026-08).
-# Discovery skips them with a clear failed status instead of silent 0 forever.
-BROKEN_SOURCE_DETAIL: dict[str, str] = {
-    "hirist": (
-        "Broken: hirist.tech public search API returns 404 "
-        "(api.hirist.tech requires auth); no free replacement"
-    ),
-    "cutshort": (
-        "Broken: cutshort.io jobs API returns 401 (API key required); "
-        "no free public feed"
-    ),
-}
+# Soft-disabled sources: public APIs are dead / gated. Empty after hirist/cutshort delete.
+BROKEN_SOURCE_DETAIL: dict[str, str] = {}
 BROKEN_SOURCE_IDS = frozenset(BROKEN_SOURCE_DETAIL)
 
 

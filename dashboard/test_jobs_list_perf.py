@@ -38,20 +38,121 @@ def _load_server():
     return mod
 
 
+def test_slim_job_resolves_resume_even_when_stamp_false():
+    """Stale resume_on_disk=False must not hide an on-disk PDF (Resume red bug)."""
+    import jobs_list as jl
+
+    job = {
+        "id": "stale-false",
+        "resume_path": "resumes/stale-false/resume.pdf",
+        "resume_on_disk": False,
+    }
+    fake_pdf = Path("/tmp/stale-false-resume.pdf")
+
+    def _resolve(j):
+        assert j["id"] == "stale-false"
+        return fake_pdf
+
+    slim = jl.slim_job_for_list(
+        job,
+        resolve_resume_file=_resolve,
+        conventional_resume_filename=lambda _j: "Fixture_resume_stale.pdf",
+        root=Path("/tmp"),
+    )
+    assert slim.get("resume_on_disk") is True
+    assert slim.get("resume_path")
+    assert slim.get("resume_display_name") == "Fixture_resume_stale.pdf"
+
+
+def test_slim_job_false_stamp_without_resolver_stays_false():
+    """When no resolver is injected, fall back to the persisted stamp."""
+    import jobs_list as jl
+
+    slim = jl.slim_job_for_list(
+        {
+            "id": "flagged",
+            "resume_path": "resumes/flagged/resume.pdf",
+            "resume_on_disk": False,
+        }
+    )
+    assert slim.get("resume_on_disk") is False
+    assert slim.get("resume_path") in (None, "")
+
+
 def test_slim_job_uses_persisted_resume_flag_without_resolve():
+    """Legacy name kept: server slim always injects resolve_job_resume_file."""
     srv = _load_server()
     job = {
         "id": "flagged",
         "resume_path": "resumes/flagged/resume.pdf",
         "resume_on_disk": False,
     }
-    with mock.patch.object(
-        srv, "resolve_job_resume_file", side_effect=AssertionError("legacy resolver called")
-    ):
+    # Resolver runs even for False stamps (disk-truth for Resume button).
+    with mock.patch.object(srv, "resolve_job_resume_file", return_value=None) as resolve:
         slim = srv.slim_job_for_list(job)
-    # False stamps may be omitted from the Serve-slim payload; treat missing as false.
+    resolve.assert_called_once()
     assert slim.get("resume_on_disk") in (False, None)
     assert slim.get("resume_path") in (None, "")
+
+
+def test_http_load_job_dict_repairs_stale_resume_on_disk_stamp():
+    """GET /api/jobs/<id> must stamp resume_on_disk when PDF already exists."""
+    srv = _load_server()
+    job_id = "fictiv-stale-resume-stamp"
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        jobs_file = td_path / "jobs.json"
+        lock_file = td_path / "jobs.json.lock"
+        resumes = td_path / "resumes" / job_id
+        resumes.mkdir(parents=True)
+        (resumes / "resume.pdf").write_bytes(
+            b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+        )
+        jobs_file.write_text(
+            json.dumps(
+                {
+                    "revision": 1,
+                    "jobs": [
+                        {
+                            "id": job_id,
+                            "status": "stuck",
+                            "title": "Senior AI Growth Engineer",
+                            "company": "Fictiv",
+                            "resume_path": f"resumes/{job_id}/resume.pdf",
+                            "resume_on_disk": False,
+                            "session_key": f"agent:job-hunter:job-{job_id}",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        lock_file.touch()
+
+        class _H:
+            def _job(self, data, jid):
+                return next(
+                    (j for j in (data.get("jobs") or []) if j.get("id") == jid),
+                    None,
+                )
+
+        with (
+            mock.patch.object(srv, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file),
+            mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
+            mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+            mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
+            mock.patch.object(srv, "ROOT", td_path),
+            mock.patch.object(srv, "RESUMES_DIR", td_path / "resumes"),
+        ):
+            out = srv._http_load_job_dict(_H(), job_id)
+
+        assert out is not None
+        assert out.get("resume_on_disk") is True
+        assert out.get("resume_path")
+        saved = json.loads(jobs_file.read_text(encoding="utf-8"))["jobs"][0]
+        assert saved.get("resume_on_disk") is True
 
 
 def test_slim_job_caps_sources_and_omits_deleted_bloat():
@@ -91,14 +192,22 @@ def test_slim_job_caps_sources_and_omits_deleted_bloat():
             "title": "Old",
             "company": "Co",
             "deleted_at": "2026-01-01T00:00:00+00:00",
-            "deleted_reason": "not_relevant",
+            "deleted_reason": "excessive_yoe",
+            "min_yoe": 6,
+            "salary_min": 94000,
+            "salary_max": 94000,
+            "work_mode": "hybrid",
+            "staffing_agency": False,
             "sources": fat_sources,
             "alternate_urls": [f"https://alt.example/{i}" for i in range(50)],
             "apply_url": "https://example.com/apply",
             "session_key": "nope",
         }
     )
-    assert deleted.get("deleted_reason") == "not_relevant"
+    assert deleted.get("deleted_reason") == "excessive_yoe"
+    assert deleted.get("min_yoe") == 6
+    assert deleted.get("salary_min") == 94000
+    assert deleted.get("work_mode") == "hybrid"
     assert "sources" not in deleted
     assert "alternate_urls" not in deleted
     assert "session_key" not in deleted
@@ -1284,6 +1393,55 @@ def test_discovery_streaming_uses_single_job_rmw():
         body = src.split(f"def {step}", 1)[1].split("\n    def ", 1)[0]
         assert "locked_jobs_for_write" not in body
         assert "locked_job_for_write" in body
+
+
+def test_jobs_list_fails_fast_when_slow_slots_full():
+    """Reload storm must 503 instead of queueing another stamp build."""
+    import jobs_list as jl
+
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.json"
+        jobs_file.write_text('{"revision":1,"jobs":[]}', encoding="utf-8")
+        cache: dict = {
+            "mtime": None,
+            "revision": None,
+            "body_bytes": None,
+            "etag": None,
+            "fill_hold": None,
+        }
+        reads = {"n": 0}
+
+        def _read():
+            reads["n"] += 1
+            return {"revision": 1, "jobs": []}
+
+        jl._jobs_list_slow_slots = jl._JOBS_LIST_SLOW_SLOTS
+        try:
+            raised = False
+            try:
+                jl.cached_jobs_list_response(
+                    jobs_file=jobs_file,
+                    read_jobs=_read,
+                    fill_hold_active=lambda: False,
+                    build_response=lambda data, fh: {"jobs": [], "fill_hold_active": fh},
+                    cache=cache,
+                )
+            except jl.JobsListBusy:
+                raised = True
+            assert raised
+            assert reads["n"] == 0
+        finally:
+            jl._jobs_list_slow_slots = 0
+
+
+def test_get_jobs_busy_is_503():
+    src = (HERE / "http_jobs.py").read_text(encoding="utf-8")
+    fn = src.split("def handle_get_jobs", 1)[1].split("\ndef ", 1)[0]
+    busy = src.split("def _jobs_list_or_busy", 1)[1].split("\ndef ", 1)[0]
+    assert "_jobs_list_or_busy" in fn
+    assert "_request_client_gone" in fn
+    assert "JobsListBusy" in busy
+    assert "503" in busy
 
 
 if __name__ == "__main__":

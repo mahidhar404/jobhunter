@@ -90,6 +90,43 @@ def fetch_json_many(
     return [(url, by_url.get(url)) for url in urls]
 
 
+def count_fetch_results(
+    rows: list[tuple[str, object | None]],
+) -> tuple[int, int]:
+    """Return (ok, fail) counts for ``fetch_json_many`` results."""
+    ok = 0
+    fail = 0
+    for _url, data in rows:
+        if data is None:
+            fail += 1
+        else:
+            ok += 1
+    return ok, fail
+
+
+def exit_if_all_fetches_failed(
+    *,
+    site: str,
+    fetch_ok: int,
+    fetch_fail: int,
+    wrote: int,
+) -> None:
+    """Soft-fail (exit 2) when every JSON fetch died and nothing was written.
+
+    Distinguishes dead APIs from legitimate all-known empties so continuous
+    poll backs off / circuits instead of hash_skip-blind success on ``[]``.
+    """
+    if wrote > 0:
+        return
+    if fetch_fail <= 0 or fetch_ok > 0:
+        return
+    log(
+        f"soft-fail: 0 listings from {site} after {fetch_fail} fetch_json failed",
+        err=True,
+    )
+    raise SystemExit(2)
+
+
 def fetch_json(url: str, *, headers: dict | None = None, timeout: int = 20,
                method: str = "GET", body: bytes | None = None):
     """GET/POST JSON; returns parsed data or None on any failure (no raise)."""

@@ -72,7 +72,7 @@ SEARCH_TERMS = [
     "analytics engineer",
     "ai research scientist",
     "ml platform engineer",
-    "staff machine learning engineer",
+    # No "staff …" — discovery_filters management_track prunes Staff+ titles.
     "applied machine learning",
 ]
 
@@ -90,6 +90,22 @@ DEFAULT_RESULTS_PER_TERM = 60
 # later term). terminate() reaps a hung child for real.
 SITES = ["indeed", "linkedin"]  # zip_recruiter/glassdoor dropped: reliably 403/400 without proxies
 PER_CALL_TIMEOUT_S = 90
+
+
+def _cell_bool(value) -> bool:
+    """True only for an explicit JobSpy/pandas truthy flag. NaN is false."""
+    if value is True:
+        return True
+    if value is False or value is None:
+        return False
+    try:
+        import pandas as pd
+
+        if pd.isna(value):
+            return False
+    except Exception:
+        pass
+    return str(value).strip().lower() in ("1", "true", "yes")
 
 
 def _cell_str(value) -> str | None:
@@ -353,7 +369,7 @@ def main() -> None:
                         skipped_known += 1
                         continue
                     seen_urls.add(url_key)
-                    all_listings.append({
+                    listing = {
                         "title": _cell_str(row.get("title")),
                         "company": _cell_str(row.get("company")),
                         "site": _cell_str(row.get("site")) or site,
@@ -364,7 +380,12 @@ def main() -> None:
                         "job_type": _cell_str(row.get("job_type")),
                         "location": _cell_str(row.get("location")),
                         "search_term": term,
-                    })
+                    }
+                    # JobSpy's easy_apply flag is already on the listing.
+                    # Ingest prunes it immediately; do not wait for the drip.
+                    if _cell_bool(row.get("easy_apply")):
+                        listing["easy_apply"] = True
+                    all_listings.append(listing)
                     added += 1
                 site_elapsed = time.monotonic() - call_site_start
                 log(f"  got {added} new results from {site}/{term} [{region}] in {site_elapsed:.1f}s")

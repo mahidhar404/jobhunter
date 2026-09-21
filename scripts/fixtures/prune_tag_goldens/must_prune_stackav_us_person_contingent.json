@@ -1,0 +1,13 @@
+{
+  "id": "must_prune_stackav_us_person_contingent",
+  "title": "Senior Machine Learning Engineer, Static World",
+  "company": "stackav",
+  "location": "Pittsburgh, PA or Remote",
+  "description": "Please Note: Pursuant to its business activities and use of technology, Stack AV complies with all applicable U.S. national security laws. As such, this position may be contingent upon Stack AV verifying a candidate's residence, U.S. person status, and/or citizenship status. This position may also involve working with software and technologies subject to U.S. export control regulations. If Stack AV determines that a candidate's residence, U.S. person status, and/or citizenship status will require a license, prohibit the candidate from working in this position, Stack AV reserves the right to decline to move forward.",
+  "expect": {
+    "keep": false,
+    "reason": "citizenship_or_greencard",
+    "tags": { "clearance": false, "us_person": true },
+    "work_mode": "remote"
+  }
+}

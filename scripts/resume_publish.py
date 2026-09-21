@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Publish a job's resume PDF into resumes/by_company/ for Finder / Command Center.
+"""Publish a job's resume PDF into resumes/by_company/ for OmniDex / tracker.
 
-Desktop ``Command Center/Documents/Resumes`` is a symlink to
-``resumes/by_company/``. Tracker and the dashboard share this helper so naming
-never drifts:
+**Windows OmniDex / tracker path** (this module)::
 
-  <sanitize_filename(Company)>_resume_<file_id>.pdf
+  resumes/by_company/<sanitize_filename(Company)>_resume_<file_id>.pdf
 
 ``file_id`` is one persistent 5-digit number per job (same as tracker.py /
 PLAYBOOK), stored on the job record. Re-publishing the same job overwrites
 that job's existing by_company file rather than minting a new number.
+
+**Mac Desktop Finder path is separate** — ``scripts/sync_resumes_to_mac_desktop.py``
+copies to ``~/Desktop/Resumes/Company (Title YYYY-MM-DD).pdf`` over SSH.
+Do not expect by_company names on the Mac Desktop; dual kebab /
+``Company_resume_#####`` leftovers there are cleaned by the Mac sync.
+Windows ``resumes/by_company/`` must keep the tracker naming for Command
+Center uploads.
 """
 from __future__ import annotations
 

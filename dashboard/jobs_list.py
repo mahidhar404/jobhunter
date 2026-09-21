@@ -162,7 +162,9 @@ def parse_jobs_list_query(qs: dict | None) -> JobsListQuery:
         queue=queue,
         filters=filters,
     )
-# Deleted queue only needs identity + reason chips — not every ATS mirror URL.
+# Deleted queue: identity + reason + sidebar chip stamps — not ATS mirror URL
+# bloat (sources / alternate_urls still dropped below). Chip stamps must match
+# Open list so Excessive YOE / salary / mode rows stay visible without JD parse.
 _DELETED_LIST_KEYS = frozenset(
     {
         "id",
@@ -187,6 +189,20 @@ _DELETED_LIST_KEYS = frozenset(
         "has_description",
         "jd_incomplete",
         "work_mode",
+        "work_mode_fallback",
+        "min_yoe",
+        "min_yoe_fallback",
+        "salary_min",
+        "salary_max",
+        "salary_min_fallback",
+        "salary_max_fallback",
+        "clearance",
+        "us_person",
+        "staffing_agency",
+        "visa_sponsorship",
+        "c2c",
+        "multi_opening",
+        "unresolved_apply_url",
         "region",
         "skill_tags",
         "job_url",
@@ -195,8 +211,17 @@ _DELETED_LIST_KEYS = frozenset(
 )
 
 
+class JobsListBusy(Exception):
+    """Stamp build already has a waiter. HTTP should 503 so the UI retries."""
+
+
 _jobs_list_cache_lock = threading.Lock()
 _jobs_list_build_lock = threading.Lock()
+# One builder plus one coalesced waiter. Further reload-storm GETs fail fast
+# instead of blocking until Tailscale Serve turns the queue into 502s.
+_jobs_list_slow_lock = threading.Lock()
+_jobs_list_slow_slots = 0
+_JOBS_LIST_SLOW_SLOTS = 2
 _jobs_list_cache: dict[str, Any] = {
     "mtime": None,
     "revision": None,
@@ -204,6 +229,21 @@ _jobs_list_cache: dict[str, Any] = {
     "etag": None,
     "fill_hold": None,
 }
+
+
+def _acquire_jobs_list_slow_slot() -> None:
+    global _jobs_list_slow_slots
+    with _jobs_list_slow_lock:
+        if _jobs_list_slow_slots >= _JOBS_LIST_SLOW_SLOTS:
+            raise JobsListBusy("jobs list already building")
+        _jobs_list_slow_slots += 1
+
+
+def _release_jobs_list_slow_slot() -> None:
+    global _jobs_list_slow_slots
+    with _jobs_list_slow_lock:
+        if _jobs_list_slow_slots > 0:
+            _jobs_list_slow_slots -= 1
 
 
 def invalidate_jobs_list_cache(cache: dict | None = None, lock: threading.Lock | None = None) -> None:
@@ -313,12 +353,17 @@ def slim_job_for_list(
     else:
         out["jd_incomplete"] = True
 
-    if job.get("resume_on_disk") and resolve_resume_file is not None:
+    # Always resolve when a resolver is provided. Trusting a False/missing
+    # resume_on_disk stamp without a disk check left Resume red even when
+    # resumes/<id>/resume.pdf already existed (Generate was required only to
+    # re-sync the stamp). True stamps are still re-checked so missing files
+    # do not stay green.
+    if resolve_resume_file is not None:
         disk = resolve_resume_file(job)
         resume_on_disk = disk is not None
     else:
         disk = None
-        resume_on_disk = False
+        resume_on_disk = bool(job.get("resume_on_disk"))
     out["resume_on_disk"] = resume_on_disk
     out["resume_display_name"] = (
         conventional_resume_filename(job)
@@ -842,80 +887,89 @@ def cached_jobs_list_response(
     else:
         fill_hold = fill_hold_active()
 
-    for _attempt in range(2):
-        try:
-            mtime = jobs_file.stat().st_mtime_ns
-        except OSError:
-            mtime = -1
+    slow_ticket = False
+    try:
+        for _attempt in range(2):
+            try:
+                mtime = jobs_file.stat().st_mtime_ns
+            except OSError:
+                mtime = -1
 
-        revision_hint = get_revision() if get_revision is not None else None
-        with cache_lock:
-            hit = _hit(mtime, revision_hint, fill_hold)
-            if hit is not None:
-                return hit
-
-        with _jobs_list_build_lock:
+            revision_hint = get_revision() if get_revision is not None else None
             with cache_lock:
                 hit = _hit(mtime, revision_hint, fill_hold)
                 if hit is not None:
                     return hit
 
-            data = read_jobs()
-            revision = int(data.get("revision") or 0)
-            last_data = data
-            last_mtime = mtime
-            try:
-                mtime_after = jobs_file.stat().st_mtime_ns
-            except OSError:
-                mtime_after = -1
-            if mtime_after != mtime:
-                # Writer landed mid-read — retry with a fresh snapshot.
-                continue
+            if not slow_ticket:
+                _acquire_jobs_list_slow_slot()
+                slow_ticket = True
 
-            body = json.dumps(
-                build_response(data, fill_hold), separators=(",", ":")
-            ).encode()
-            etag = _list_etag(
-                mtime,
-                revision,
-                fill_hold,
-                page_limit,
-                page_offset,
-                queue,
-                page_filters,
-            )
-            with cache_lock:
-                hit = _hit(mtime, revision, fill_hold)
-                if hit is not None:
-                    return hit
-                _store_list_cache(
-                    target,
-                    mtime=mtime,
-                    revision=revision,
-                    fill_hold=fill_hold,
-                    body=body,
-                    etag=etag,
-                    limit=page_limit,
-                    offset=page_offset,
-                    queue=queue,
-                    filters=page_filters,
+            with _jobs_list_build_lock:
+                with cache_lock:
+                    hit = _hit(mtime, revision_hint, fill_hold)
+                    if hit is not None:
+                        return hit
+
+                data = read_jobs()
+                revision = int(data.get("revision") or 0)
+                last_data = data
+                last_mtime = mtime
+                try:
+                    mtime_after = jobs_file.stat().st_mtime_ns
+                except OSError:
+                    mtime_after = -1
+                if mtime_after != mtime:
+                    # Writer landed mid-read — retry with a fresh snapshot.
+                    continue
+
+                body = json.dumps(
+                    build_response(data, fill_hold), separators=(",", ":")
+                ).encode()
+                etag = _list_etag(
+                    mtime,
+                    revision,
+                    fill_hold,
+                    page_limit,
+                    page_offset,
+                    queue,
+                    page_filters,
                 )
-            return body, etag
+                with cache_lock:
+                    hit = _hit(mtime, revision, fill_hold)
+                    if hit is not None:
+                        return hit
+                    _store_list_cache(
+                        target,
+                        mtime=mtime,
+                        revision=revision,
+                        fill_hold=fill_hold,
+                        body=body,
+                        etag=etag,
+                        limit=page_limit,
+                        offset=page_offset,
+                        queue=queue,
+                        filters=page_filters,
+                    )
+                return body, etag
 
-    # Unstable mtime after retry: return a correct body for this request
-    # without poisoning the cache under a mismatched key.
-    data = last_data if last_data is not None else read_jobs()
-    revision = int(data.get("revision") or 0)
-    body = json.dumps(
-        build_response(data, fill_hold), separators=(",", ":")
-    ).encode()
-    etag = _list_etag(
-        last_mtime,
-        revision,
-        fill_hold,
-        page_limit,
-        page_offset,
-        queue,
-        page_filters,
-    )
-    return body, etag
+        # Unstable mtime after retry: return a correct body for this request
+        # without poisoning the cache under a mismatched key.
+        data = last_data if last_data is not None else read_jobs()
+        revision = int(data.get("revision") or 0)
+        body = json.dumps(
+            build_response(data, fill_hold), separators=(",", ":")
+        ).encode()
+        etag = _list_etag(
+            last_mtime,
+            revision,
+            fill_hold,
+            page_limit,
+            page_offset,
+            queue,
+            page_filters,
+        )
+        return body, etag
+    finally:
+        if slow_ticket:
+            _release_jobs_list_slow_slot()

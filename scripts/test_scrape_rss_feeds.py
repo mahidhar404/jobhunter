@@ -79,6 +79,13 @@ class RssFeedTests(unittest.TestCase):
         self.assertIn("weworkremotely-devops", labels)
         self.assertFalse(any("sales" in u or "marketing" in u for u in urls))
 
+    def test_poll_mode_keeps_authenticjobs_drops_jobspresso(self):
+        poll = srf.feeds_for_mode(poll_mode=True)
+        ids = {pid for pid, _u, _label in poll}
+        self.assertIn("weworkremotely", ids)
+        self.assertIn("authenticjobs", ids)
+        self.assertNotIn("jobspresso", ids)
+
 
 if __name__ == "__main__":
     ok = unittest.main(exit=False).result.wasSuccessful()

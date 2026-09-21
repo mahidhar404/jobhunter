@@ -179,7 +179,7 @@ class PaginationDefaultsTests(unittest.TestCase):
             return page_payload
 
         with mock.patch.object(sa, "US_SEARCH_TERMS", ["data engineer"]), \
-             mock.patch.object(sa, "fetch_json", side_effect=fake_fetch), \
+             mock.patch.object(sa, "fetch_adzuna_json", side_effect=fake_fetch), \
              mock.patch.object(sa, "polite_sleep"):
             jobs = sa.scrape("id", "key", country="us",
                              results_per_term=50, max_pages=3)
@@ -197,7 +197,7 @@ class PaginationDefaultsTests(unittest.TestCase):
             return {"results": []}
 
         with mock.patch.object(sa, "US_SEARCH_TERMS", ["data engineer"]), \
-             mock.patch.object(sa, "fetch_json", side_effect=fake_fetch), \
+             mock.patch.object(sa, "fetch_adzuna_json", side_effect=fake_fetch), \
              mock.patch.object(sa, "polite_sleep"):
             sa.scrape("id", "key", country="us",
                       results_per_term=50, max_pages=1, max_days=7)
@@ -236,7 +236,7 @@ class IncrementalSkipTests(unittest.TestCase):
             return self._page("999", land=True)  # would be new — must not reach
 
         with mock.patch.object(sa, "US_SEARCH_TERMS", ["data engineer"]), \
-             mock.patch.object(sa, "fetch_json", side_effect=fake_fetch), \
+             mock.patch.object(sa, "fetch_adzuna_json", side_effect=fake_fetch), \
              mock.patch.object(sa, "polite_sleep"), \
              mock.patch.object(sa, "CONSECUTIVE_NO_NEW_STOP", 2):
             jobs = sa.scrape(
@@ -261,7 +261,7 @@ class IncrementalSkipTests(unittest.TestCase):
             return self._page("888")
 
         with mock.patch.object(sa, "US_SEARCH_TERMS", ["data engineer"]), \
-             mock.patch.object(sa, "fetch_json", side_effect=fake_fetch), \
+             mock.patch.object(sa, "fetch_adzuna_json", side_effect=fake_fetch), \
              mock.patch.object(sa, "polite_sleep"), \
              mock.patch.object(sa, "CONSECUTIVE_NO_NEW_STOP", 2):
             jobs = sa.scrape(
@@ -282,7 +282,7 @@ class IncrementalSkipTests(unittest.TestCase):
             return self._page("1")
 
         with mock.patch.object(sa, "US_SEARCH_TERMS", ["data engineer"]), \
-             mock.patch.object(sa, "fetch_json", side_effect=fake_fetch), \
+             mock.patch.object(sa, "fetch_adzuna_json", side_effect=fake_fetch), \
              mock.patch.object(sa, "polite_sleep"):
             jobs = sa.scrape(
                 "id", "key", country="us",
@@ -290,6 +290,97 @@ class IncrementalSkipTests(unittest.TestCase):
             )
         self.assertEqual(len(calls), 3)
         self.assertEqual(len(jobs), 1)
+
+    def test_transient_backoff_is_exponential(self):
+        from urllib.error import HTTPError
+
+        sleeps: list[float] = []
+        attempts = {"n": 0}
+
+        def fake_fetch(_url: str):
+            attempts["n"] += 1
+            if attempts["n"] < 3:
+                raise HTTPError(_url, 503, "Unavailable", hdrs=None, fp=None)
+            return self._page("1")
+
+        with mock.patch.object(sa, "US_SEARCH_TERMS", ["data engineer"]), \
+             mock.patch.object(sa, "fetch_adzuna_json", side_effect=fake_fetch), \
+             mock.patch.object(sa, "polite_sleep", side_effect=lambda s: sleeps.append(s)):
+            jobs = sa.scrape(
+                "id", "key", country="us",
+                results_per_term=50, max_pages=1, skip_keys=None,
+            )
+        self.assertEqual(len(jobs), 1)
+        # retries use 1s then 2s; plus polite inter-page delay not needed (1 page)
+        self.assertEqual(sleeps[:2], [1.0, 2.0])
+
+    def test_timeout_retries_then_raises(self):
+        from urllib.error import URLError
+
+        sleeps: list[float] = []
+        attempts = {"n": 0}
+
+        def fake_fetch(_url: str):
+            attempts["n"] += 1
+            raise URLError("timed out")
+
+        with mock.patch.object(sa, "US_SEARCH_TERMS", ["data engineer"]), \
+             mock.patch.object(sa, "fetch_adzuna_json", side_effect=fake_fetch), \
+             mock.patch.object(sa, "polite_sleep", side_effect=lambda s: sleeps.append(s)):
+            with self.assertRaises(sa.AdzunaTransientError) as ctx:
+                sa.scrape(
+                    "id", "key", country="us",
+                    results_per_term=50, max_pages=2, skip_keys=None,
+                )
+        self.assertEqual(attempts["n"], 3)
+        self.assertEqual(sleeps, [1.0, 2.0])
+        self.assertEqual(ctx.exception.status, 0)
+        self.assertIn("URLError", str(ctx.exception))
+
+    def test_none_response_does_not_empty_short_circuit(self):
+        """Hard failure → None must not look like end-of-results on page 1."""
+        calls: list[str] = []
+
+        def fake_fetch(url: str):
+            calls.append(url)
+            return None
+
+        with mock.patch.object(sa, "US_SEARCH_TERMS", ["data engineer"]), \
+             mock.patch.object(sa, "fetch_adzuna_json", side_effect=fake_fetch), \
+             mock.patch.object(sa, "polite_sleep"):
+            with self.assertRaises(sa.AdzunaTransientError) as ctx:
+                sa.scrape(
+                    "id", "key", country="us",
+                    results_per_term=50, max_pages=3, skip_keys=None,
+                )
+        self.assertEqual(len(calls), 1)
+        self.assertIn("empty_response", str(ctx.exception))
+
+    def test_http_502_retries_like_503(self):
+        from urllib.error import HTTPError
+
+        attempts = {"n": 0}
+
+        def fake_fetch(_url: str):
+            attempts["n"] += 1
+            if attempts["n"] < 2:
+                raise HTTPError(_url, 502, "Bad Gateway", hdrs=None, fp=None)
+            return self._page("42")
+
+        with mock.patch.object(sa, "US_SEARCH_TERMS", ["data engineer"]), \
+             mock.patch.object(sa, "fetch_adzuna_json", side_effect=fake_fetch), \
+             mock.patch.object(sa, "polite_sleep"):
+            jobs = sa.scrape(
+                "id", "key", country="us",
+                results_per_term=50, max_pages=1, skip_keys=None,
+            )
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(attempts["n"], 2)
+
+    def test_retry_backoff_helper(self):
+        self.assertEqual(sa.adzuna_retry_backoff_s(0), 1.0)
+        self.assertEqual(sa.adzuna_retry_backoff_s(1), 2.0)
+        self.assertEqual(sa.adzuna_retry_backoff_s(2), 4.0)
 
 
 if __name__ == "__main__":

@@ -3,7 +3,9 @@
 
 Fast path: decrypt ``li_at`` (+ LinkedIn cookies) from
 ``linkedin_resolve_profile`` Chromium cookie DB, HTTP GET the job URL, parse
-``companyApplyUrl`` / Apply hrefs / ``/safety/go/?url=`` (no Playwright tab).
+``companyApplyUrl`` / ``offsiteApplyUrl`` / Apply hrefs / ``/safety/go/?url=``
+(no Playwright tab). Workday/iCIMS hrefs are captured as apply_url (Akamai
+only blocks JD HTML fetch, not URL storage).
 HTTP prefers optional Scrapling chrome-TLS (``scrapling_fetch``) then soft-falls
 back to ``requests``; never enables CAPTCHA solve.
 
@@ -37,9 +39,6 @@ from urllib.parse import parse_qs, unquote, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from apply_urls import (  # noqa: E402
-    is_aggregator_url,
-    is_ats_or_company_apply,
-    is_known_ats_url,
     normalize_url,
 )
 from jd_quality import (  # noqa: E402
@@ -48,6 +47,7 @@ from jd_quality import (  # noqa: E402
     looks_like_unrendered_template,
 )
 from linkedin_resolve_profile import (  # noqa: E402
+    cdp_has_li_at,
     cdp_http_ready,
     cdp_port_open,
     linkedin_resolve_cdp_ws_endpoint,
@@ -88,7 +88,7 @@ _SIGNIN_URL_HINTS = (
 DEFAULT_TIMEOUT_MS = 45_000
 NAV_TIMEOUT_MS = 30_000
 # On-demand Resolve & Fetch: fail in ~8–15s, never hang on connect_over_cdp.
-CDP_CONNECT_TIMEOUT_MS = 3_000
+CDP_CONNECT_TIMEOUT_MS = 8_000
 EXTRACT_NAV_TIMEOUT_MS = 12_000
 CDP_SEMA_WAIT_S = 3.0
 DEFAULT_RESOLVE_CONCURRENCY = 2
@@ -157,18 +157,35 @@ def linkedin_allow_cdp_from_env() -> bool:
 
 
 def effective_linkedin_allow_cdp(allow_cdp: bool | None = None) -> bool:
-    """Hard kill-switch: CDP never runs unless ``LINKEDIN_ALLOW_CDP=1``.
+    """CDP attach when env allows **or** Resolve Chrome CDP is already up.
 
-    Callers historically passed ``allow_cdp=True`` (enrich / JD backfill),
-    which bypassed the env gate and kept opening ChromeLinkedInResolve tabs
-    unprompted. Env off always wins; ``allow_cdp=False`` also wins; ``None``
-    or ``True`` both require the env flag.
+    ``LINKEDIN_ALLOW_CDP=1`` opts into CDP fallback even when Chrome is down
+    (callers still fail-fast on ``chrome_not_attached`` — Playwright never
+    auto-launches Chrome). A live ``cdp_li_at`` enables attach; when the
+    cookie DB is locked by ChromeLinkedInResolve, ``cdp_port_open`` alone is
+    enough so a visible signed-in window still works without the env flag.
+
+    ``allow_cdp=False`` always wins (batch / tests hard-off). ``None`` or
+    ``True`` both require env **or** live CDP.
     """
-    if not linkedin_allow_cdp_from_env():
+    if allow_cdp is False:
         return False
-    if allow_cdp is None:
-        return True
-    return bool(allow_cdp)
+    if linkedin_allow_cdp_from_env():
+        return True if allow_cdp is None else bool(allow_cdp)
+    # Attach-only: already-open resolve Chrome (never starts Chrome).
+    try:
+        if cdp_has_li_at():
+            return True if allow_cdp is None else bool(allow_cdp)
+    except Exception:
+        pass
+    # Cookie DB is often locked while ChromeLinkedInResolve is open; CDP port
+    # alone is enough to try attach (page signals tell us if logged in).
+    try:
+        if cdp_port_open():
+            return True if allow_cdp is None else bool(allow_cdp)
+    except Exception:
+        pass
+    return False
 
 
 def _cdp_semaphore() -> threading.Semaphore:
@@ -200,9 +217,11 @@ _JS_VOID_RE = re.compile(
     re.IGNORECASE,
 )
 # Embedded apply destinations in LinkedIn page JSON / code blocks.
+# Live SDUI uses offsiteApplyUrl (Workday/iCIMS/company) — not only companyApplyUrl.
 _EMBEDDED_APPLY_URL_RE = re.compile(
-    r"(?:companyApplyUrl|externalApplyUrl|company_apply_url|external_apply_url|"
-    r"applyUrl|apply_url)\s*[\"']?\s*[:=]\s*[\"'](https?://[^\"']+)[\"']",
+    r"(?:companyApplyUrl|externalApplyUrl|offsiteApplyUrl|company_apply_url|"
+    r"external_apply_url|offsite_apply_url|applyUrl|apply_url)"
+    r"\s*[\"']?\s*[:=]\s*[\"'](https?://[^\"']+)[\"']",
     re.IGNORECASE,
 )
 
@@ -237,17 +256,32 @@ def is_unfetchable_ats(url: str | None) -> bool:
 
 
 def is_acceptable_offsite_apply(url: str | None) -> bool:
-    """Company/ATS https URL that is not LinkedIn/aggregator and not Workday/iCIMS."""
+    """Any Apply-hop destination that leaves LinkedIn (ATS, company, Dice, …).
+
+    Aligns with Adzuna HTML-first accept-aggregators-after-Apply: after the
+    Apply control, keep whatever URL you land on / href points to — including
+    Dice, Jooble, Indeed, company sites, and Workday/iCIMS. Only LinkedIn-hosted
+    / Easy Apply destinations are rejected here (prune is separate).
+    """
     s = (url or "").strip()
     if not s:
         return False
-    if is_aggregator_url(s):
+    unwrapped = unwrap_linkedin_redirect_url(s) or s
+    u = _clean_candidate_url(unwrapped)
+    if not u.startswith(("http://", "https://")):
         return False
-    if is_unfetchable_ats(s):
+    if is_useless_apply_href(u):
         return False
-    if is_known_ats_url(s) or is_ats_or_company_apply(s):
-        return True
-    return False
+    host = _host(u)
+    if not host or "linkedin.com" in host:
+        return False
+    low = u.lower()
+    if any(
+        low.endswith(ext)
+        for ext in (".png", ".jpg", ".jpeg", ".gif", ".css", ".js", ".svg", ".ico", ".webp")
+    ):
+        return False
+    return True
 
 
 def page_looks_like_captcha(text: str) -> bool:
@@ -286,8 +320,47 @@ def classify_apply_control(label: str) -> str:
     ):
         return "external"
     if t == "apply" or t.startswith("apply "):
+        # Guest / signed-out LinkedIn shows plain "Apply" for both Easy Apply
+        # and external — never treat as Easy Apply from this label alone.
         return "external_or_unknown"
     return "unknown"
+
+
+# Authenticated LinkedIn pages: Easy Apply button text, control names, SDUI JSON.
+_EASY_APPLY_TEXT_RE = re.compile(r"(?is)>\s*Easy\s+Apply\s*<")
+_EASY_APPLY_CONTROL_RE = re.compile(
+    r"data-(?:tracking-)?control-name(?:-value)?\s*=\s*[\"'][^\"']*easy[_-]?apply",
+    re.I,
+)
+_EASY_APPLY_JSON_RE = re.compile(
+    r"[\"'](?:easyApply|isEasyApply)[\"']\s*:\s*true\b",
+    re.I,
+)
+
+
+def html_has_easy_apply_markers(html: str | None) -> bool:
+    """True when auth LinkedIn markup shows Easy Apply (not guest 'Apply' alone)."""
+    blob = html or ""
+    if not blob:
+        return False
+    if _EASY_APPLY_TEXT_RE.search(blob):
+        return True
+    if _EASY_APPLY_CONTROL_RE.search(blob):
+        return True
+    if _EASY_APPLY_JSON_RE.search(blob):
+        return True
+    return False
+
+
+def is_guest_linkedin_fetch(fetched: dict | None) -> bool:
+    """True when HTML came from jobs-guest / cookie-less path (Easy Apply unreliable)."""
+    if not isinstance(fetched, dict):
+        return False
+    backend = str(fetched.get("backend") or "").strip().lower()
+    if backend.startswith("linkedin_guest"):
+        return True
+    err = str(fetched.get("error") or "").strip().lower()
+    return err in ("no_li_at_cookie",)
 
 
 def _clean_candidate_url(raw: str | None) -> str:
@@ -419,18 +492,16 @@ def pick_offsite_apply_href(
                 # Fall through only for mining nested http URLs in the raw string.
                 for mined in http_urls_in_text(raw):
                     m = _normalize_candidate_href(mined)
-                    if not m or is_useless_apply_href(m) or is_unfetchable_ats(m):
+                    if not m or is_useless_apply_href(m):
                         continue
                     if is_acceptable_offsite_apply(m):
                         return normalize_url(m) or m
-                continue
-            if is_unfetchable_ats(u):
                 continue
             if is_acceptable_offsite_apply(u):
                 return normalize_url(u) or u
             for mined in http_urls_in_text(u):
                 m = _normalize_candidate_href(mined)
-                if not m or is_useless_apply_href(m) or is_unfetchable_ats(m):
+                if not m or is_useless_apply_href(m):
                     continue
                 if is_acceptable_offsite_apply(m):
                     return normalize_url(m) or m
@@ -525,22 +596,26 @@ class _ApplyHrefHTMLParser(HTMLParser):
             or "company website" in low
             or "company site" in low
         )
-        if not looks_apply:
+        easy_ctrl = "easy_apply" in control or "easy-apply" in control
+        if not looks_apply and not easy_ctrl:
             return
         hrefs: list[str] = []
         if node["href"]:
             hrefs.append(node["href"])
         hrefs.extend(http_urls_in_text(node["data_blob"]))
-        if not hrefs and not node["data_blob"]:
+        if not hrefs and not node["data_blob"] and not easy_ctrl:
             return
+        # Easy Apply often has no href — still record the control for classification.
+        if easy_ctrl and ("easy apply" not in low):
+            label = label or "Easy Apply"
         # One candidate per finished node; prefer primary href then data blob URLs.
         primary = hrefs[0] if hrefs else ""
         self.candidates.append(
             {
-                "label": label or "Apply",
+                "label": label or ("Easy Apply" if easy_ctrl else "Apply"),
                 "href": primary,
                 "attrs_blob": node["data_blob"],
-                "source": "html",
+                "source": "html_easy_apply" if easy_ctrl else "html",
             }
         )
         for extra in hrefs[1:]:
@@ -618,11 +693,8 @@ def _apply_labels_from_html(html: str | None) -> list[str]:
         lab = str(c.get("label") or "").strip()
         if lab:
             labels.append(lab[:120])
-    # Easy Apply buttons often lack href — mine plain text.
-    for m in re.finditer(
-        r"(?is)>(\s*Easy\s+Apply\s*)<",
-        html or "",
-    ):
+    # Easy Apply buttons often lack href — mine plain text / control / SDUI.
+    if html_has_easy_apply_markers(html):
         labels.append("Easy Apply")
     seen: set[str] = set()
     out: list[str] = []
@@ -635,28 +707,64 @@ def _apply_labels_from_html(html: str | None) -> list[str]:
     return out
 
 
+def offsite_href_from_html(html: str | None, *, method: str = "linkedin_http") -> dict:
+    """High-confidence company/ATS href already present in the HTML. No click."""
+    blob = str(html or "")
+    if not blob:
+        return {}
+    url = pick_offsite_apply_href(extract_apply_href_candidates_from_html(blob))
+    if not url:
+        url = pick_offsite_apply_href(extract_embedded_apply_urls(blob))
+    if not url:
+        return {}
+    return {
+        "confidence": "high",
+        "url": url,
+        "reason": "linkedin_apply_href",
+        "method": method,
+        "score": 1.0,
+        "captcha": False,
+    }
+
+
 def decide_from_http_html(
     *,
     job_url: str,
     html: str,
     final_url: str | None = None,
 ) -> dict:
-    """Decide from cookie-authenticated HTTP HTML (no browser)."""
+    """Decide from cookie-authenticated HTTP HTML (no browser).
+
+    Callers must pass auth-session HTML only. Guest/jobs-guest pages show plain
+    ``Apply`` for Easy Apply jobs — do not use this on guest markup for prune.
+    """
     cur = (final_url or job_url or "").strip()
     text = _http_page_text_snippet(html)
     labels = _apply_labels_from_html(html)
+    href_cands = extract_apply_href_candidates_from_html(html)
     decision = decide_from_snapshot(
         job_url=job_url,
         current_url=cur,
         page_text=text,
         apply_labels=labels,
         profile_ready=True,
-        apply_href_candidates=extract_apply_href_candidates_from_html(html),
+        apply_href_candidates=href_cands,
         page_html=html,
     )
     # HTTP path never clicks — collapse click actions into terminal reasons.
+    has_external_label = any(
+        classify_apply_control(x) == "external" for x in labels
+    )
+    has_easy_signal = any(
+        classify_apply_control(x) == "easy_apply" for x in labels
+    ) or (
+        html_has_easy_apply_markers(html)
+        and not offsite_apply_url_from_snapshot(
+            apply_href_candidates=href_cands, page_html=html
+        )
+    )
     if decision.get("action") == "click_external_apply":
-        if any(classify_apply_control(x) == "easy_apply" for x in labels):
+        if has_easy_signal and not has_external_label:
             decision = {
                 "confidence": "low",
                 "url": None,
@@ -677,23 +785,67 @@ def decide_from_http_html(
                 "score": 0.0,
                 "needs_browser": True,
             }
+    elif (
+        not decision.get("url")
+        and str(decision.get("reason") or "")
+        not in ("easy_apply", "blocked_captcha", "not_logged_in", "authwall")
+        and has_easy_signal
+        and not has_external_label
+    ):
+        # SDUI ``easyApply:true`` / control markers with no company apply URL.
+        decision = {
+            "confidence": "low",
+            "url": None,
+            "reason": "easy_apply",
+            "message": "Easy Apply only (stays on LinkedIn) — not automating apply.",
+            "captcha": False,
+            "method": "linkedin_http",
+            "score": 0.0,
+        }
     decision.pop("action", None)
     decision.pop("click_label", None)
     decision["method"] = "linkedin_http"
     # Posted dates from the same HTML (exact beats approx; persist merges safely).
+    _stamp_posted_from_html(decision, html, source="linkedin_http")
+    return decision
+
+
+def _stamp_posted_from_html(
+    target: dict,
+    html: str | None,
+    *,
+    source: str = "linkedin_http",
+) -> None:
+    """Attach date_posted / fallback from listing HTML onto a decision dict."""
+    if not isinstance(target, dict):
+        return
+    blob = str(html or "")
+    if not blob.strip():
+        return
     try:
         from posted_date import extract_date_posted
 
-        exact, approx = extract_date_posted(html)
-        if exact:
-            decision["date_posted"] = exact
-            decision["date_posted_source"] = "linkedin_http"
-        elif approx:
-            decision["date_posted_fallback"] = approx
-            decision["date_posted_source"] = "linkedin_http"
+        exact, approx = extract_date_posted(blob)
     except Exception:
-        pass
-    return decision
+        return
+    if exact:
+        target["date_posted"] = exact
+        target["date_posted_source"] = source
+        target.pop("date_posted_fallback", None)
+    elif approx:
+        target["date_posted_fallback"] = approx
+        target["date_posted_source"] = source
+
+
+def _posted_fields_from_html(
+    html: str | None,
+    *,
+    source: str = "linkedin_http",
+) -> dict:
+    """Return a small posted-date dict (possibly empty) for listing payloads."""
+    out: dict = {}
+    _stamp_posted_from_html(out, html, source=source)
+    return out
 
 
 def scrapling_linkedin_http_enabled() -> bool:
@@ -758,6 +910,98 @@ def _http_fetch_linkedin_via_scrapling(
     }
 
 
+def linkedin_numeric_job_id(url: str | None) -> str | None:
+    """Extract numeric LinkedIn job id from a /jobs/view/ URL."""
+    u = (url or "").strip()
+    if not u:
+        return None
+    m = re.search(r"/jobs/view/(?:[^/?#]*-)?(\d{6,})", u, re.I)
+    if m:
+        return m.group(1)
+    m = re.search(r"[?&]currentJobId=(\d{6,})", u, re.I)
+    if m:
+        return m.group(1)
+    return None
+
+
+def _http_fetch_linkedin_guest(
+    job_url: str,
+    *,
+    timeout_s: float = DEFAULT_HTTP_TIMEOUT_S,
+) -> dict | None:
+    """Public/guest LinkedIn job HTML — no cookies. Returns None when blocked.
+
+    Tries ``jobs-guest`` API first (often returns description HTML without
+    login), then a cookie-less GET of the listing URL. Never solves CAPTCHA.
+    """
+    import requests
+
+    headers = {
+        "User-Agent": BROWSER_UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    candidates: list[tuple[str, str]] = []
+    jid = linkedin_numeric_job_id(job_url)
+    if jid:
+        candidates.append(
+            (
+                f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{jid}",
+                "linkedin_guest_api",
+            )
+        )
+    if job_url:
+        candidates.append((job_url, "linkedin_guest_http"))
+
+    for url, backend in candidates:
+        try:
+            resp = requests.get(
+                url,
+                headers=headers,
+                timeout=timeout_s,
+                allow_redirects=True,
+            )
+        except requests.RequestException:
+            continue
+        html = resp.text or ""
+        final = str(resp.url or url)
+        if resp.status_code != 200 or not html:
+            continue
+        text = _http_page_text_snippet(html)
+        if page_looks_like_captcha(text):
+            return {
+                "ok": False,
+                "html": html,
+                "final_url": final,
+                "status_code": int(resp.status_code),
+                "authwall": False,
+                "error": "captcha",
+                "backend": backend,
+            }
+        # Guest pages often show Sign-in chrome AND the full JD. Prefer JD.
+        has_desc = bool(extract_linkedin_job_description(html))
+        has_apply = False
+        try:
+            dec = decide_from_http_html(job_url=job_url, html=html, final_url=final)
+            has_apply = bool(dec.get("url") or dec.get("reason") in ("easy_apply",))
+        except Exception:
+            has_apply = False
+        if page_looks_like_signin_wall(text, final) and not has_desc and not has_apply:
+            continue
+        if not has_desc and not has_apply:
+            continue
+        return {
+            "ok": True,
+            "html": html,
+            "final_url": final,
+            "status_code": int(resp.status_code),
+            "authwall": False,
+            "error": None,
+            "backend": backend,
+        }
+    return None
+
+
 def http_fetch_linkedin_job(
     job_url: str,
     *,
@@ -765,18 +1009,26 @@ def http_fetch_linkedin_job(
     cookies: dict[str, str] | None = None,
     session: Any = None,
     timeout_s: float = DEFAULT_HTTP_TIMEOUT_S,
+    allow_guest: bool = True,
 ) -> dict:
     """GET LinkedIn job HTML with profile cookies. Never logs cookie values.
 
     Prefers Scrapling chrome-TLS when available, then soft-falls back to
     ``requests`` (shared ``session`` from ``build_linkedin_http_session`` for
     parallel batch resolve — cookies loaded once).
+
+    When no ``li_at`` cookie is readable, optionally tries a public/guest fetch
+    (``jobs-guest`` API + cookie-less GET) before returning ``no_li_at_cookie``.
     """
     import requests
 
     profile = Path(profile_dir) if profile_dir is not None else linkedin_resolve_profile_dir()
     jar = cookies if cookies is not None else load_linkedin_cookies(profile)
     if not jar.get("li_at"):
+        if allow_guest:
+            guest = _http_fetch_linkedin_guest(job_url, timeout_s=timeout_s)
+            if guest is not None:
+                return guest
         return {
             "ok": False,
             "html": "",
@@ -916,6 +1168,21 @@ def resolve_via_http(
         html=str(fetched.get("html") or ""),
         final_url=str(fetched.get("final_url") or job_url),
     )
+    if is_guest_linkedin_fetch(fetched) and decision.get("reason") == "easy_apply":
+        # Guest "Apply" / embedded flags are not reliable — never prune from guest.
+        decision = {
+            "confidence": "low",
+            "url": None,
+            "reason": "no_external_apply",
+            "message": (
+                "Guest LinkedIn page — Easy Apply not confirmed "
+                "(sign in via ChromeLinkedInResolve)."
+            ),
+            "captcha": False,
+            "method": "linkedin_http",
+            "score": 0.0,
+            "needs_browser": True,
+        }
     needs_cdp = bool(decision.get("needs_browser"))
     if decision.get("confidence") == "high" and decision.get("url"):
         needs_cdp = False
@@ -1078,6 +1345,17 @@ def decide_from_snapshot(
             "score": 0.0,
         }
 
+    if is_acceptable_offsite_apply(cur):
+        # Includes Workday/iCIMS: capture apply_url; JD fetch stays Akamai-gated.
+        return {
+            "confidence": "high",
+            "url": normalize_url(cur) or cur,
+            "reason": "linkedin_external_redirect",
+            "captcha": False,
+            "method": "linkedin_session",
+            "score": 1.0,
+        }
+
     if is_unfetchable_ats(cur):
         return {
             "confidence": "low",
@@ -1087,16 +1365,6 @@ def decide_from_snapshot(
             "captcha": False,
             "method": "linkedin_session",
             "score": 0.0,
-        }
-
-    if is_acceptable_offsite_apply(cur):
-        return {
-            "confidence": "high",
-            "url": normalize_url(cur) or cur,
-            "reason": "linkedin_external_redirect",
-            "captcha": False,
-            "method": "linkedin_session",
-            "score": 1.0,
         }
 
     # Prefer copying Apply href / data-* destination — no click needed.
@@ -1719,9 +1987,10 @@ def resolve_linkedin_apply_url(
     """Resolve LinkedIn job → offsite ATS/company apply URL.
 
     Fast path: cookie DB + HTTP GET + HTML/JSON parse (no tab). CDP/Playwright
-    only when ``allow_cdp`` is true (default: ``LINKEDIN_ALLOW_CDP=1`` only)
-    and HTTP authwall / needs_cdp / transport failure. ``session_fn``
-    injectable for tests (still runs when injected even if CDP is off).
+    only when ``allow_cdp`` is true (default: env ``LINKEDIN_ALLOW_CDP=1``
+    **or** live ``cdp_li_at``) and HTTP authwall / needs_cdp / transport
+    failure. ``session_fn`` injectable for tests (still runs when injected
+    even if CDP is off).
 
     ``follow_ats=False`` stays on the LinkedIn listing: href/JSON apply URL
     only — never click Apply or wait for amazon.jobs / Greenhouse.
@@ -1755,6 +2024,7 @@ def resolve_linkedin_apply_url(
             profile_ready=False,
         )
 
+    http_decision: dict | None = None
     # --- Cookie HTTP fast path (no Playwright / no ensure CDP) ---
     if prefer_http and page is None:
         http_decision = resolve_via_http(
@@ -1858,8 +2128,23 @@ def resolve_linkedin_apply_url(
 
     snap = _run(None)
     if snap.get("error") and not snap.get("current_url"):
+        # Prefer a usable HTTP outcome over CDP attach flakes (Windows WS timeout).
+        # Never rewrite authenticated HTTP no_external / easy_apply as browser_error
+        # or not_logged_in — that re-stamps the stale "Resolve: not logged in" UX.
+        if isinstance(http_decision, dict):
+            http_reason = str(http_decision.get("reason") or "")
+            if http_reason in (
+                "no_external_apply",
+                "easy_apply",
+                "blocked_captcha",
+            ) or (http_decision.get("confidence") == "high" and http_decision.get("url")):
+                out = dict(http_decision)
+                out.pop("needs_cdp", None)
+                return out
         reason = str(snap.get("reason") or "browser_error")
-        if reason not in ("profile_in_use", "browser_error"):
+        if reason not in ("profile_in_use", "browser_error", "chrome_not_attached"):
+            reason = "browser_error"
+        if reason == "chrome_not_attached":
             reason = "browser_error"
         err_l = str(snap.get("error") or "").lower()
         if (
@@ -2018,10 +2303,12 @@ def extract_linkedin_job_description(
         if BeautifulSoup is not None:
             soup = BeautifulSoup(blob, "html.parser")
             for selector in (
+                ".show-more-less-html__markup",
                 ".jobs-description__content",
                 ".jobs-box__html-content",
                 "[class*='jobs-description']",
                 "[class*='description__text']",
+                "[class*='show-more-less-html']",
             ):
                 node = soup.select_one(selector)
                 if node is None:
@@ -2059,6 +2346,55 @@ def _usable_linkedin_jd(
     return cleaned
 
 
+def _linkedin_jd_from_guest(
+    job_url: str,
+    *,
+    min_chars: int = _LINKEDIN_DESC_MIN_CHARS,
+    timeout_s: float = DEFAULT_HTTP_TIMEOUT_S,
+) -> tuple[str, str | None, dict]:
+    """JD + posted dates from public ``jobs-guest`` HTML.
+
+    Authenticated LinkedIn job pages are often SDUI shells (apply href present,
+    description lazy). The guest jobPosting API still returns classic HTML with
+    the full description and Posted/Reposted chrome — fetch that for
+    LinkedIn-first JD and early posted stamps (never CAPTCHA).
+    """
+    guest = _http_fetch_linkedin_guest(job_url, timeout_s=timeout_s)
+    if not guest or guest.get("captcha") or guest.get("error") == "captcha":
+        return "", None, {}
+    if guest.get("ok") is False and not guest.get("html"):
+        return "", None, {}
+    html = str(guest.get("html") or "")
+    if not html:
+        return "", None, {}
+    posted = _posted_fields_from_html(html, source="linkedin_guest")
+    posted["_html"] = html
+    text = _usable_linkedin_jd(
+        extract_linkedin_job_description(html), min_chars=min_chars
+    )
+    if not text:
+        return "", None, posted
+    return text, "linkedin_guest", posted
+
+
+def _merge_posted_into_listing(out: dict, posted: dict | None) -> None:
+    """Fill posted fields on a listing payload without weakening apply stamps."""
+    if not posted or not isinstance(out, dict):
+        return
+    if out.get("date_posted"):
+        return
+    if posted.get("date_posted"):
+        out["date_posted"] = posted["date_posted"]
+        out["date_posted_source"] = posted.get("date_posted_source") or "linkedin_guest"
+        out.pop("date_posted_fallback", None)
+        return
+    if out.get("date_posted_fallback"):
+        return
+    if posted.get("date_posted_fallback"):
+        out["date_posted_fallback"] = posted["date_posted_fallback"]
+        out["date_posted_source"] = posted.get("date_posted_source") or "linkedin_guest"
+
+
 def _listing_payload(
     *,
     jd_text: str = "",
@@ -2068,6 +2404,7 @@ def _listing_payload(
     followed_ats: bool = False,
     reason: str | None = None,
     message: str | None = None,
+    posted: dict | None = None,
 ) -> dict:
     apply = apply or {}
     apply_url = apply.get("url")
@@ -2088,6 +2425,7 @@ def _listing_payload(
     for key in ("date_posted", "date_posted_fallback", "date_posted_source"):
         if apply.get(key):
             out[key] = apply[key]
+    _merge_posted_into_listing(out, posted)
     return out
 
 
@@ -2108,8 +2446,8 @@ def extract_linkedin_listing(
     Does **not** crawl amazon.jobs / Greenhouse unless *follow_ats* is true
     **and** the listing yielded no apply URL. Never submit. Never CAPTCHA.
 
-    CDP requires ``LINKEDIN_ALLOW_CDP=1`` even when callers pass
-    ``allow_cdp=True`` (hard kill-switch against unsolicited tab spam).
+    CDP when ``LINKEDIN_ALLOW_CDP=1`` **or** live Resolve Chrome has ``li_at``
+    (attach-only; never auto-launches Chrome).
     """
     allow_cdp = effective_linkedin_allow_cdp(allow_cdp)
     url = (job_url or "").strip()
@@ -2123,15 +2461,50 @@ def extract_linkedin_listing(
         ready = profile_session_ready(profile, allow_cdp=bool(allow_cdp))
 
     http_jd = ""
+    jd_method: str | None = None
     http_apply: dict = {}
 
+    guest_posted: dict = {}
     if prefer_http and session_fn is None:
-        fetched = http_fetch_linkedin_job(url, profile_dir=profile)
+        # One guest GET. If that HTML already has JD + offsite Apply href, stop.
+        guest_jd, guest_method, guest_posted_in = _linkedin_jd_from_guest(
+            url, min_chars=min_chars
+        )
+        guest_html = ""
+        if isinstance(guest_posted_in, dict):
+            guest_html = str(guest_posted_in.pop("_html", "") or "")
+            if guest_posted_in and not guest_posted:
+                guest_posted = guest_posted_in
+        if guest_jd:
+            http_jd = guest_jd
+            jd_method = guest_method
+        if guest_html:
+            offsite = offsite_href_from_html(guest_html, method="linkedin_guest")
+            if http_jd and offsite.get("url"):
+                return _listing_payload(
+                    jd_text=http_jd,
+                    jd_method=jd_method or "linkedin_guest",
+                    apply=offsite,
+                    posted=guest_posted,
+                )
+            if offsite.get("url") and not http_apply.get("url"):
+                http_apply = offsite
+
+        fetched = http_fetch_linkedin_job(
+            url,
+            profile_dir=profile,
+            allow_guest=not bool(guest_html or guest_jd),
+        )
         html = str(fetched.get("html") or "")
-        if fetched.get("ok") and html:
-            http_jd = _usable_linkedin_jd(
+        guest_fetch = is_guest_linkedin_fetch(fetched)
+        if fetched.get("ok") and html and not guest_fetch:
+            # Auth cookies only — guest "Apply" must not drive Easy Apply prune.
+            auth_jd = _usable_linkedin_jd(
                 extract_linkedin_job_description(html), min_chars=min_chars
             )
+            if auth_jd and (not http_jd or len(auth_jd) > len(http_jd) + 80):
+                http_jd = auth_jd
+                jd_method = "linkedin_http"
             http_apply = decide_from_http_html(
                 job_url=url,
                 html=html,
@@ -2139,33 +2512,74 @@ def extract_linkedin_listing(
             )
             if http_apply.get("captcha") or http_apply.get("reason") == "blocked_captcha":
                 return _listing_payload(
-                    apply=http_apply, captcha=True, reason="blocked_captcha"
+                    apply=http_apply,
+                    captcha=True,
+                    reason="blocked_captcha",
+                    posted=guest_posted,
                 )
-            have_apply = http_apply.get("confidence") == "high" and http_apply.get("url")
-            terminal_apply = str(http_apply.get("reason") or "") in (
-                "easy_apply",
-                "blocked_captcha",
-            )
-            if http_jd and (have_apply or terminal_apply):
+            if http_apply.get("reason") == "easy_apply":
+                # Prune path: do not stash JD as Incomplete — enrich soft-deletes.
                 return _listing_payload(
-                    jd_text=http_jd, jd_method="linkedin_http", apply=http_apply
+                    apply=http_apply,
+                    reason="easy_apply",
+                    message=str(
+                        http_apply.get("message")
+                        or "Easy Apply only (stays on LinkedIn) — not automating apply."
+                    ),
+                    posted=guest_posted,
                 )
+            # Accept LinkedIn JD immediately — do not wait on ATS extract.
+            if http_jd:
+                return _listing_payload(
+                    jd_text=http_jd,
+                    jd_method=jd_method or "linkedin_http",
+                    apply=http_apply,
+                    posted=guest_posted,
+                )
+        elif fetched.get("ok") and html and guest_fetch:
+            # Guest HTML: JD + posted only. Never classify Easy Apply from guest.
+            if not guest_posted:
+                guest_posted = _posted_fields_from_html(html, source="linkedin_guest")
+            guest_only_jd = _usable_linkedin_jd(
+                extract_linkedin_job_description(html), min_chars=min_chars
+            )
+            if guest_only_jd and (not http_jd or len(guest_only_jd) > len(http_jd)):
+                http_jd = guest_only_jd
+                jd_method = jd_method or "linkedin_guest"
+
+        # Auth shell failed or thin: still return guest JD / posted when present.
+        if http_jd or guest_posted:
+            return _listing_payload(
+                jd_text=http_jd,
+                jd_method=jd_method or "linkedin_guest",
+                apply=http_apply,
+                posted=guest_posted,
+            )
 
     if not allow_cdp and session_fn is None:
-        if http_jd or http_apply.get("url"):
+        if http_jd or http_apply.get("url") or guest_posted:
             return _listing_payload(
-                jd_text=http_jd, jd_method="linkedin_http" if http_jd else None, apply=http_apply
+                jd_text=http_jd,
+                jd_method=jd_method or ("linkedin_http" if http_jd else None),
+                apply=http_apply,
+                posted=guest_posted,
             )
         reason = "not_logged_in" if not ready else "none"
-        return _listing_payload(reason=reason, apply=http_apply)
+        return _listing_payload(reason=reason, apply=http_apply, posted=guest_posted)
 
     if session_fn is None and not ready:
-        if http_jd:
+        if http_jd or guest_posted:
             return _listing_payload(
-                jd_text=http_jd, jd_method="linkedin_http", apply=http_apply
+                jd_text=http_jd,
+                jd_method=jd_method or "linkedin_http",
+                apply=http_apply,
+                posted=guest_posted,
             )
         return _listing_payload(
-            reason="not_logged_in", message=login_required_message(), apply=http_apply
+            reason="not_logged_in",
+            message=login_required_message(),
+            apply=http_apply,
+            posted=guest_posted,
         )
 
     def _run_snap(click_label: str | None = None) -> dict:
@@ -2183,27 +2597,37 @@ def extract_linkedin_listing(
     cur = str(snap.get("current_url") or url)
     html = str(snap.get("page_html") or "")
     if snap.get("error") and not snap.get("current_url"):
-        if http_jd or http_apply.get("url"):
+        if http_jd or http_apply.get("url") or guest_posted:
             return _listing_payload(
-                jd_text=http_jd, jd_method="linkedin_http" if http_jd else None, apply=http_apply
+                jd_text=http_jd,
+                jd_method=jd_method or ("linkedin_http" if http_jd else None),
+                apply=http_apply,
+                posted=guest_posted,
             )
         return _listing_payload(
             reason=str(snap.get("reason") or "browser_error"),
             message=str(snap.get("error") or "")[:300],
+            posted=guest_posted,
         )
     if page_looks_like_captcha(page_text):
         return _listing_payload(
             captcha=True,
             reason="blocked_captcha",
             message="CAPTCHA / bot check on LinkedIn — stopped (never solve).",
+            posted=guest_posted,
         )
     if page_looks_like_signin_wall(page_text, cur):
-        if http_jd:
+        if http_jd or guest_posted:
             return _listing_payload(
-                jd_text=http_jd, jd_method="linkedin_http", apply=http_apply
+                jd_text=http_jd,
+                jd_method=jd_method or "linkedin_http",
+                apply=http_apply,
+                posted=guest_posted,
             )
         return _listing_payload(
-            reason="not_logged_in", message=login_required_message()
+            reason="not_logged_in",
+            message=login_required_message(),
+            posted=guest_posted,
         )
 
     snap_jd = _usable_linkedin_jd(
@@ -2213,10 +2637,8 @@ def extract_linkedin_listing(
     jd = snap_jd or http_jd
     if snap_jd:
         jd_method = "linkedin_cdp"
-    elif http_jd:
+    elif http_jd and not jd_method:
         jd_method = "linkedin_http"
-    else:
-        jd_method = None
 
     decision = decide_from_snapshot(
         job_url=url,
@@ -2247,18 +2669,35 @@ def extract_linkedin_listing(
         )
         decision.pop("action", None)
         decision.pop("click_label", None)
+        _stamp_posted_from_html(
+            decision, str(snap2.get("page_html") or ""), source="linkedin_session"
+        )
     else:
         decision.pop("action", None)
         decision.pop("click_label", None)
+        _stamp_posted_from_html(decision, html, source="linkedin_session")
 
     if not decision.get("url") and http_apply.get("url") and http_apply.get("confidence") == "high":
         decision = http_apply
+
+    if str(decision.get("reason") or "") == "easy_apply":
+        return _listing_payload(
+            apply=decision,
+            reason="easy_apply",
+            message=str(
+                decision.get("message")
+                or "Easy Apply only (stays on LinkedIn) — not automating apply."
+            ),
+            followed_ats=followed,
+            posted=guest_posted,
+        )
 
     return _listing_payload(
         jd_text=jd,
         jd_method=jd_method,
         apply=decision,
         followed_ats=followed,
+        posted=guest_posted,
     )
 
 
@@ -2270,7 +2709,8 @@ def fetch_linkedin_jd(
 ) -> tuple[str, str]:
     """Fetch JD from a LinkedIn job page (HTTP cookies, then CDP). Never submit.
 
-    CDP only when ``LINKEDIN_ALLOW_CDP=1`` (see ``effective_linkedin_allow_cdp``).
+    CDP when env allows or live Resolve Chrome has ``li_at``
+    (see ``effective_linkedin_allow_cdp``).
     """
     listing = extract_linkedin_listing(
         job_url, allow_cdp=allow_cdp, follow_ats=False, min_chars=min_chars

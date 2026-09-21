@@ -572,6 +572,32 @@ def test_parse_skills_from_tex():
     assert "Work Experience" not in de_skills
 
 
+def test_skills_sanitization_strips_latex_vspace_artifacts():
+    """Resume skill lines often end with \\\\[3pt]; that must not leak into Fast Copy."""
+    ck = _load_copy_kit()
+    # PartyRock-style skills: category + mboxes + line-break vertical space.
+    tex = r"""
+\section*{Skills}
+\textbf{Languages \& Frameworks:} \mbox{Python}, \mbox{PyTorch}, \mbox{TensorFlow}\\[3pt]
+\textbf{AI/ML:} \mbox{Large language models}, \mbox{transformers}\\[3pt]
+\textbf{Platform \& MLOps:} \mbox{Docker}, \mbox{Airflow}\\[0.5em]
+\textbf{Tools \& Practices:} \mbox{Git}, \mbox{Grafana}\\*[1ex]
+"""
+    skills = ck.parse_skills_from_tex(tex)
+    assert "Languages & Frameworks:" in skills
+    assert "Python" in skills
+    assert "AI/ML:" in skills
+    assert "Platform & MLOps:" in skills
+    assert "Tools & Practices:" in skills
+    assert "[3pt]" not in skills
+    assert "[0.5em]" not in skills
+    assert "[1ex]" not in skills
+    assert "\\[" not in skills
+    # Orphan path: if [3pt] already survived a partial strip, still clean it.
+    assert "[3pt]" not in ck.latex_to_plain(r"Python, FastAPI [3pt]")
+    assert ck.latex_to_plain(r"Python, FastAPI\\[3pt]") == "Python, FastAPI"
+
+
 def test_copy_kit_includes_skills_section():
     ck = _load_copy_kit()
     kit = ck.build_copy_kit(
@@ -757,6 +783,9 @@ if __name__ == "__main__":
     test_copy_kit_api_404_unknown_job()
     test_copy_kit_api_requires_test_mode()
     test_copy_kit_api_test_mode_returns_dummy_and_tex_roles()
+    test_parse_skills_from_tex()
+    test_skills_sanitization_strips_latex_vspace_artifacts()
+    test_copy_kit_includes_skills_section()
     test_fast_copy_ui_contract()
     test_dossier_action_icons_one_delete_tick_only()
     print("OK test_copy_kit")

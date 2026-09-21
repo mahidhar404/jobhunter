@@ -19,7 +19,7 @@ official docs, since none exist:
   When the embedded apply field is not a real http(s) company URL, this
   scraper resolves the company's public ATS via GraphQL
   `companyATSDetails` (Greenhouse / Lever / Ashby / Workday CXS /
-  Aspentech XML feeds) and exact-title-matches the posting. isEasyApply
+  Aspentech XML feeds / iCIMS public search) and exact-title-matches the posting. isEasyApply
   is still skipped unconditionally — never use Built In's hosted apply.
 - The full job description isn't in that JSON - it's the first
   `bg-midnight` section header's next sibling div ("The Role"), which in
@@ -149,14 +149,45 @@ EXPERIENCE_LEVEL_ALIASES = ["entry-level", "junior", "mid-level", "senior"]
 # real per-request delay, plus retry-with-backoff specifically for 429s
 # (a transient "slow down", not "this page doesn't exist" - conflating
 # the two would wrongly drop real jobs that just got rate-limited).
-FETCH_DELAY_S = 1.2
-SEARCH_PAGE_DELAY_S = 1.0
-DELAY_CAP_S = 8.0
+FETCH_DELAY_S = 1.5  # was 1.2; slightly politer baseline across ticks
+SEARCH_PAGE_DELAY_S = 1.2
+DELAY_CAP_S = 12.0  # was 8; hold elevated delay longer after 429 storms
 DELAY_GROWTH = 1.6
-SUCCESS_STREAK_TO_DECAY = 5
-DELAY_DECAY = 0.85
+SUCCESS_STREAK_TO_DECAY = 8  # was 5; decay slower so inter-tick cools less
+DELAY_DECAY = 0.9
 MAX_429_RETRIES = 3
-RETRY_BACKOFF_S = (3, 8, 20)
+RETRY_BACKOFF_S = (5, 12, 30)  # was (3, 8, 20)
+# Persist adaptive delay across poll ticks so each subprocess does not
+# restart at FETCH_DELAY_S and re-burn the 429 budget.
+PACING_STATE_NAME = "builtin_pacing.json"
+PACING_STATE_MAX_AGE_S = 6 * 3600
+# After this many exhausted-429 hits in one run, abort remaining detail
+# fetches (circuit opens via continuous_poll blocker markers).
+MAX_EXHAUSTED_429_PER_RUN = 8
+# After a detail pass for a search fingerprint yields 0 usable rows, do not
+# re-crawl the same URL set until this cool-down (matches Built In circuit).
+DETAIL_EXHAUSTED_RETRY_S = 3 * 3600
+# Consecutive job-page login/challenge hits before aborting the detail crawl.
+DETAIL_BLOCKER_STREAK_STOP = 3
+# Sidecar next to --search-fp-out (or ROOT/logs) so empty-listing recovery
+# only forces detail once per search fingerprint.
+DETAIL_DONE_FP_NAME = "builtin_detail_done_fp.json"
+# Never solve CAPTCHA / login — detect and abort so poll can circuit-open.
+_BUILTIN_BLOCKER_RE = re.compile(
+    r"(sign\s*in\s+to\s+(continue|apply|view)"
+    r"|log\s*in\s+to\s+(continue|apply|view)"
+    r"|create\s+(an\s+)?account\s+to\s+apply"
+    r"|cf-browser-verification"
+    r"|/cdn-cgi/challenge-platform/(?!scripts/jsd/)"
+    r"|cf-turnstile\b"
+    r"|attention\s+required|access\s+denied|unusual\s+traffic"
+    r"|just\s+a\s+moment\.{0,3}\s*</title>"
+    r"|checking\s+your\s+browser"
+    r"|please\s+verify\s+you\s+are\s+a\s+human"
+    r"|captcha)",
+    re.I,
+)
+_last_search_blocker: str | None = None
 
 
 def normalize_days_since_updated(value) -> int:
@@ -172,6 +203,99 @@ def normalize_days_since_updated(value) -> int:
             f"days_since_updated must be one of {SUPPORTED_DAYS_SINCE_UPDATED}, got {days}"
         )
     return days
+
+
+def looks_like_builtin_blocker(html: str | None) -> str | None:
+    """Return a short blocker reason, or None. Never solves CAPTCHA/login."""
+    if not html:
+        return None
+    if _BUILTIN_BLOCKER_RE.search(html):
+        low = html.lower()
+        if "captcha" in low or "turnstile" in low:
+            return "captcha"
+        if "sign in" in low or "log in" in low or "create an account" in low:
+            return "login_wall"
+        return "challenge"
+    return None
+
+
+def detail_done_fp_path(search_fp_out: str | Path | None = None) -> Path:
+    """Sidecar path for 'detail already attempted for this search FP'."""
+    if search_fp_out:
+        return Path(search_fp_out).resolve().parent / DETAIL_DONE_FP_NAME
+    return Path(__file__).resolve().parent.parent / "logs" / DETAIL_DONE_FP_NAME
+
+
+def read_detail_done_record(
+    search_fp_out: str | Path | None = None,
+) -> dict | None:
+    path = detail_done_fp_path(search_fp_out)
+    try:
+        if not path.is_file():
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def write_detail_done_fp(
+    fingerprint: str | None,
+    *,
+    listing_count: int = 0,
+    search_fp_out: str | Path | None = None,
+) -> None:
+    if not fingerprint:
+        return
+    path = detail_done_fp_path(search_fp_out)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "search_fingerprint": str(fingerprint),
+                    "listing_count": int(listing_count),
+                    "updated_at": datetime.now().astimezone().isoformat(),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        log(f"warn: could not write detail-done FP: {exc}", err=True)
+
+
+def detail_exhausted_for_fp(
+    fingerprint: str | None,
+    *,
+    search_fp_out: str | Path | None = None,
+    now: datetime | None = None,
+    retry_after_s: int = DETAIL_EXHAUSTED_RETRY_S,
+) -> bool:
+    """True when we already detail-crawled this search set recently (no thrash)."""
+    if not fingerprint:
+        return False
+    rec = read_detail_done_record(search_fp_out)
+    if not rec:
+        return False
+    if str(rec.get("search_fingerprint") or "") != str(fingerprint):
+        return False
+    # Non-empty prior detail for this FP means hash_skip should keep listings;
+    # exhausted only applies when that pass left 0 usable rows.
+    if int(rec.get("listing_count") or 0) > 0:
+        return False
+    ts_raw = rec.get("updated_at")
+    if not ts_raw:
+        return True
+    try:
+        ts = datetime.fromisoformat(str(ts_raw).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    now = now or datetime.now().astimezone()
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=now.tzinfo)
+    age_s = (now - ts).total_seconds()
+    return age_s < max(60, int(retry_after_s))
 
 
 def build_search_url(
@@ -207,6 +331,57 @@ def build_search_url(
 _current_delay_s = FETCH_DELAY_S
 _success_streak = 0
 _pw_fallback_hits = 0
+_exhausted_429_hits = 0
+_abort_on_429 = False
+
+
+def _pacing_state_path() -> Path:
+    return Path(__file__).resolve().parent.parent / "logs" / PACING_STATE_NAME
+
+
+def load_persisted_pacing() -> None:
+    """Restore delay from prior tick so we do not re-hammer after 429."""
+    global _current_delay_s, _success_streak
+    path = _pacing_state_path()
+    if not path.is_file():
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return
+    if not isinstance(data, dict):
+        return
+    try:
+        saved_at = float(data.get("saved_at") or 0)
+    except (TypeError, ValueError):
+        return
+    if saved_at <= 0 or (time.time() - saved_at) > PACING_STATE_MAX_AGE_S:
+        return
+    try:
+        delay = float(data.get("delay_s") or FETCH_DELAY_S)
+    except (TypeError, ValueError):
+        return
+    _current_delay_s = max(FETCH_DELAY_S, min(DELAY_CAP_S, delay))
+    _success_streak = 0
+    if _current_delay_s > FETCH_DELAY_S:
+        log(f"pacing: restored delay {_current_delay_s:.1f}s from prior tick")
+
+
+def save_persisted_pacing() -> None:
+    path = _pacing_state_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({
+                "delay_s": round(float(_current_delay_s), 3),
+                "saved_at": time.time(),
+                "exhausted_429": int(_exhausted_429_hits),
+            })
+            + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
 
 
 def log(msg: str, *, err: bool = False) -> None:
@@ -219,6 +394,7 @@ def _bump_delay_after_429() -> None:
     _success_streak = 0
     _current_delay_s = min(DELAY_CAP_S, max(_current_delay_s, FETCH_DELAY_S) * DELAY_GROWTH)
     log(f"pacing: delay raised to {_current_delay_s:.1f}s after 429")
+    save_persisted_pacing()
 
 
 def _note_fetch_success() -> None:
@@ -228,6 +404,25 @@ def _note_fetch_success() -> None:
         _current_delay_s = max(FETCH_DELAY_S, _current_delay_s * DELAY_DECAY)
         _success_streak = 0
         log(f"pacing: delay cooled to {_current_delay_s:.1f}s")
+
+
+def _note_exhausted_429() -> bool:
+    """Count exhausted 429s; return True when the run should abort."""
+    global _exhausted_429_hits, _abort_on_429
+    _exhausted_429_hits += 1
+    save_persisted_pacing()
+    if _exhausted_429_hits >= MAX_EXHAUSTED_429_PER_RUN:
+        _abort_on_429 = True
+        log(
+            "failed: builtin_blocker:http 429 exhausted — aborting remaining fetches",
+            err=True,
+        )
+        return True
+    return False
+
+
+def should_abort_for_429() -> bool:
+    return bool(_abort_on_429)
 
 
 def adaptive_sleep(*, search: bool = False) -> None:
@@ -276,6 +471,7 @@ def _fetch_html_scrapling_http(url: str) -> tuple[str | None, bool]:
                 time.sleep(wait_s)
                 continue
             log(f"warn: scrapling HTTP 429 exhausted for {url}", err=True)
+            _note_exhausted_429()
             return None, True
         if result.status in (404, 410):
             return None, False
@@ -324,6 +520,7 @@ def _fetch_html_http(url: str) -> tuple[str | None, bool]:
                     time.sleep(wait_s)
                     continue
                 log(f"warn: HTTP 429 exhausted for {url}", err=True)
+                _note_exhausted_429()
                 return None, True
             log(f"warn: fetch failed for {url}: {exc}", err=True)
             return None, False
@@ -372,6 +569,8 @@ def fetch_html(url: str) -> str | None:
     stays HTTP-only (no Playwright on the poll path).
     """
     global _pw_fallback_hits
+    if should_abort_for_429():
+        return None
     html, hit_429 = _fetch_html_http(url)
     if html is not None and not _http_needs_browser(html, hit_429=hit_429):
         return html
@@ -427,10 +626,16 @@ def fetch_search_html(url: str) -> str | None:
     Poll (JOBHUNTER_SCRAPLING=0) never escalates an empty search page to
     Playwright — 0 hrefs is a failed collect, not a browser crawl.
     """
+    global _last_search_blocker
     html, _hit_429 = _fetch_html_http(url)
     found = extract_job_urls(html or "")
     if found:
+        _last_search_blocker = None
         return html
+    blocker = looks_like_builtin_blocker(html)
+    if blocker:
+        _last_search_blocker = blocker
+        log(f"builtin_blocker:{blocker} on search {url.split('?', 1)[0]}", err=True)
     if not browser_fallback_allowed():
         return html
     return fetch_html(url)
@@ -676,6 +881,82 @@ def _load_ashby_titles(slug: str) -> dict[str, str]:
     return _index_title_urls(pairs)
 
 
+_ICIMS_TITLE_PREFIX_RE = re.compile(r"^\d+\s*-\s*")
+_ICIMS_JOB_HREF_TITLE_RE = re.compile(
+    r'href="((?:https?://[^"]+)?/jobs/\d+/[^"]+/job[^"]*)"[^>]*title="([^"]+)"',
+    re.I,
+)
+_ICIMS_JOB_HREF_H3_RE = re.compile(
+    r'href="((?:https?://[^"]+)?/jobs/\d+/[^"]+/job[^"]*)"[^>]*>\s*'
+    r'<span[^>]*>\s*Title\s*</span>\s*<h3[^>]*>\s*([^<]+)',
+    re.I | re.S,
+)
+
+
+def _icims_portal_base(ats_url: str) -> str | None:
+    """Build https://{portal}.icims.com from a Built In atsUrl slug or URL."""
+    raw = (ats_url or "").strip()
+    if not raw:
+        return None
+    if raw.startswith(("http://", "https://")):
+        from urllib.parse import urlparse
+
+        parsed = urlparse(raw)
+        if not parsed.netloc:
+            return None
+        return f"{parsed.scheme}://{parsed.netloc}"
+    # Built In stores bare portal ids like "careers-healthedge" or "peraton".
+    slug = raw.strip("/").split("/")[0]
+    if not slug:
+        return None
+    if slug.endswith(".icims.com"):
+        return f"https://{slug}"
+    if "." in slug:
+        return None
+    return f"https://{slug}.icims.com"
+
+
+def _normalize_icims_job_title(title: str) -> str:
+    """Strip iCIMS '1234 - Title' anchor chrome down to the posting title."""
+    return _ICIMS_TITLE_PREFIX_RE.sub("", (title or "").strip()).strip()
+
+
+def _load_icims_titles(ats_url: str, search_text: str) -> dict[str, str]:
+    """Title→apply URL from a public iCIMS careers search page.
+
+    Built In ``icims_public`` boards expose no JSON board API we can call
+    without auth. Keyword search HTML includes ``/jobs/<id>/<slug>/job``
+    anchors with the posting title — enough for exact-title rematch.
+    """
+    base = _icims_portal_base(ats_url)
+    if not base:
+        return {}
+    q = quote((search_text or "").strip())
+    search_url = f"{base}/jobs/search?ss=1&searchKeyword={q}&in_iframe=1"
+    req = Request(
+        search_url,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml",
+        },
+    )
+    try:
+        with urlopen(req, timeout=45) as resp:
+            html = resp.read().decode("utf-8", errors="replace")
+    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+        log(f"warn: iCIMS search fetch failed for {base}: {exc}", err=True)
+        return {}
+
+    pairs: list[tuple[str, str]] = []
+    for href, title in _ICIMS_JOB_HREF_TITLE_RE.findall(html):
+        full = href if href.startswith("http") else f"{base}{href}"
+        pairs.append((_normalize_icims_job_title(title), full.split("?", 1)[0]))
+    for href, title in _ICIMS_JOB_HREF_H3_RE.findall(html):
+        full = href if href.startswith("http") else f"{base}{href}"
+        pairs.append((_normalize_icims_job_title(title), full.split("?", 1)[0]))
+    return _index_title_urls(pairs)
+
+
 def _load_workday_cxs_titles(ats_url: str, search_text: str) -> dict[str, str]:
     """Workday public CXS jobs endpoint; ats_url ends with /jobs."""
     from urllib.parse import urlparse
@@ -728,7 +1009,11 @@ def _ats_title_map(ats: dict, *, title_hint: str = "") -> dict[str, str]:
     ats_url = (ats.get("atsUrl") or "").strip()
     if not ats_url:
         return {}
-    cache_key = f"{ats_type}|{ats_url}|{normalize_title_key(title_hint) if ats_type == 'workday_public_feed' else ''}"
+    title_keyed = ats_type in ("workday_public_feed", "icims_public", "icims")
+    cache_key = (
+        f"{ats_type}|{ats_url}|"
+        f"{normalize_title_key(title_hint) if title_keyed else ''}"
+    )
     if cache_key in _ats_title_url_cache:
         return _ats_title_url_cache[cache_key]
 
@@ -743,9 +1028,11 @@ def _ats_title_map(ats: dict, *, title_hint: str = "") -> dict[str, str]:
         mapping = _load_ashby_titles(ats_url)
     elif ats_type == "workday_public_feed" and ats_url.startswith("http"):
         mapping = _load_workday_cxs_titles(ats_url, title_hint)
+    elif ats_type in ("icims_public", "icims"):
+        mapping = _load_icims_titles(ats_url, title_hint)
     elif ats_url.startswith("http") and ats_url.rstrip("/").endswith(".xml"):
         mapping = _load_aspentech_xml_titles(ats_url)
-    # icims_public / rippling / others: no reliable HTTP title index yet.
+    # rippling / keka / oraclecloud / workable_no_auth: no reliable HTTP title index yet.
 
     _ats_title_url_cache[cache_key] = mapping
     return mapping
@@ -789,6 +1076,9 @@ def parse_job_page(url: str, search_term: str) -> dict | None:
 
     data = _extract_job_init_json(html)
     if not data:
+        blocker = looks_like_builtin_blocker(html)
+        if blocker:
+            raise RuntimeError(f"builtin_blocker:{blocker}")
         return None
     job = data.get("job") or {}
 
@@ -807,8 +1097,12 @@ def parse_job_page(url: str, search_term: str) -> dict | None:
     apply_url = resolve_external_apply_url(
         title=title, html=html, embedded_apply=embedded,
     )
+    unresolved_apply = False
     if not apply_url:
-        return None  # no real external apply route (login wall / unmatched ATS)
+        # Bot wall / unmatched ATS: keep the listing. Drip retries the Apply URL.
+        # Do not substitute Built In's hosted apply form. Easy Apply already returned.
+        unresolved_apply = True
+        apply_url = url
 
     location = None
     m = _META_DESC_RE.search(html)
@@ -826,7 +1120,17 @@ def parse_job_page(url: str, search_term: str) -> dict | None:
     if not description:
         return None
 
-    return {
+    # Keep sub-day relative ISO beside date-only schema datePosted so Open-list
+    # age/sort is better than calendar-day / pull-time (Built In chrome is often
+    # "Posted 3 Hours Ago" while ld+json is YYYY-MM-DD).
+    fallback = None
+    if date_posted_approx:
+        if not date_posted:
+            fallback = date_posted_approx
+        elif "T" not in str(date_posted) and "T" in str(date_posted_approx):
+            fallback = date_posted_approx
+
+    out = {
         "title": title,
         "company": company,
         "site": "builtin",
@@ -834,11 +1138,16 @@ def parse_job_page(url: str, search_term: str) -> dict | None:
         "job_url_direct": apply_url,
         "description": description,
         "date_posted": date_posted,  # from schema.org ld+json "datePosted" (YYYY-MM-DD); None only if absent
-        "date_posted_fallback": date_posted_approx if not date_posted else None,
+        "date_posted_fallback": fallback,
         "job_type": "fulltime",
         "location": location,
         "search_term": search_term,
     }
+    if unresolved_apply:
+        out["unresolved_apply_url"] = True
+        out["apply_resolve_status"] = "failed"
+        out["apply_resolve_reason"] = "builtin_apply_unresolved"
+    return out
 
 
 def collect_job_urls(
@@ -859,6 +1168,8 @@ def collect_job_urls(
     days = normalize_days_since_updated(days_since_updated)
     search_terms = list(terms) if terms is not None else list(SEARCH_TERMS)
     urls: dict[str, str] = {}
+    global _last_search_blocker
+    _last_search_blocker = None
     for term in search_terms:
         consecutive_empty = 0
         for page in range(1, max_pages_per_term + 1):
@@ -893,6 +1204,13 @@ def collect_job_urls(
                     break
                 continue
             found = extract_job_urls(html)
+            if not found and _last_search_blocker and not urls:
+                # Login/challenge on first empty search — abort whole collect.
+                log(
+                    f"  {term!r}: abort collect on builtin_blocker:{_last_search_blocker}",
+                    err=True,
+                )
+                return urls
             new = 0
             for path in found:
                 full = BASE + path
@@ -980,6 +1298,7 @@ def main() -> None:
     )
     args = parser.parse_args()
     days_since_updated = normalize_days_since_updated(args.days_since_updated)
+    load_persisted_pacing()
 
     out_path = Path(args.out) if args.out else Path(__file__).parent.parent / "listings" / f"{date.today().isoformat()}-builtin.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1018,7 +1337,11 @@ def main() -> None:
             encoding="utf-8",
         )
     if status == "failed":
-        log("failed: 0 search URLs collected — not hash_skip")
+        blocker = _last_search_blocker
+        if blocker:
+            log(f"failed: builtin_blocker:{blocker} — not hash_skip", err=True)
+        else:
+            log("failed: 0 search URLs collected — not hash_skip")
         try:
             from poll_log import emit_metrics
 
@@ -1029,6 +1352,7 @@ def main() -> None:
                 "outcome": "failed",
                 "url_count": 0,
                 "detail_skipped": True,
+                "blocker": blocker,
             })
         except Exception:
             pass
@@ -1036,9 +1360,34 @@ def main() -> None:
         raise SystemExit(2)
     if status == "hash_skip":
         # Prior runs could fingerprint a healthy search set then still write
-        # ``[]`` (apply-URL resolve miss). Do not hash_skip over an empty
-        # listing — force the detail/ATS resolve pass.
+        # ``[]`` (apply-URL resolve miss). Force detail/ATS resolve once per
+        # search FP. Do not thrash: if we already detail-crawled this FP and
+        # it stayed empty, keep hash_skip until DETAIL_EXHAUSTED_RETRY_S.
         if not listings:
+            if detail_exhausted_for_fp(fp, search_fp_out=args.search_fp_out):
+                log(
+                    "hash_skip: empty listing but detail already exhausted "
+                    "for this search FP — skip re-crawl (no empty-detail thrash)"
+                )
+                try:
+                    from poll_log import emit_metrics
+
+                    emit_metrics({
+                        "type": "builtin_stage",
+                        "source_id": "builtin",
+                        "stage": "search",
+                        "outcome": "hash_skip",
+                        "url_count": len(url_to_term),
+                        "detail_skipped": True,
+                        "detail_exhausted": True,
+                    })
+                except Exception:
+                    pass
+                log(
+                    f"left {out_path} unchanged (hash_skip/exhausted) "
+                    f"(total {time.monotonic() - run_start:.1f}s)"
+                )
+                return
             log("hash_skip suppressed: on-disk listing empty — run detail crawl")
             status = "ok"
         else:
@@ -1064,6 +1413,8 @@ def main() -> None:
 
     skipped_unusable = 0  # Easy Apply, or no real apply link - a genuine "don't want this one"
     fetch_failed = 0  # 404/malformed/exhausted 429 retries - not the same thing, don't conflate in the log
+    blocker_streak = 0
+    detail_blocker: str | None = None
     # Only fetch detail pages we don't already have.
     to_fetch = {
         url: term for url, term in url_to_term.items()
@@ -1074,25 +1425,39 @@ def main() -> None:
         log(f"skipping {skipped_known} URL(s) already known / previously collected")
     total = len(to_fetch)
     for i, (url, term) in enumerate(to_fetch.items(), start=1):
+        if should_abort_for_429():
+            detail_blocker = detail_blocker or "http 429 exhausted"
+            log("abort detail: 429 budget exhausted for this tick", err=True)
+            break
         try:
             job = parse_job_page(url, term)
+        except RuntimeError as exc:
+            msg = str(exc)
+            if msg.startswith("builtin_blocker:"):
+                detail_blocker = msg.split(":", 1)[1] or "challenge"
+                blocker_streak += 1
+                log(f"warn: {msg} for {url}", err=True)
+                if blocker_streak >= DETAIL_BLOCKER_STREAK_STOP:
+                    log(
+                        f"abort detail: {blocker_streak} consecutive "
+                        f"builtin_blocker:{detail_blocker}",
+                        err=True,
+                    )
+                    break
+                continue
+            log(f"warn: parse failed for {url}: {exc}", err=True)
+            fetch_failed += 1
+            continue
         except Exception as exc:
             log(f"warn: parse failed for {url}: {exc}", err=True)
             fetch_failed += 1
             continue
         if job:
             listings.append(job)
+            blocker_streak = 0
         elif job is None:
-            # parse_job_page returns None both when the page just wasn't
-            # usable (Easy Apply/no link) and when the fetch itself failed
-            # after retries - fetch_html already logged the failure case,
-            # so anything reaching here without a prior fetch-failure log
-            # line is the "unusable" case. Simplest reliable signal: check
-            # whether the page was fetchable at all, one more time isn't
-            # worth it - just bucket both under skipped_unusable, the
-            # per-URL warn lines above already distinguish real fetch
-            # failures for anyone reading the log.
             skipped_unusable += 1
+            blocker_streak = 0
         if total and (i % 20 == 0 or i == total):
             log(f"  processed {i}/{total} ({len(listings)} usable so far)")
             # Written periodically, not just at the end - if this run gets
@@ -1103,6 +1468,12 @@ def main() -> None:
             adaptive_sleep(search=False)
 
     out_path.write_text(json.dumps(listings, indent=2, default=str))
+    write_detail_done_fp(
+        fp,
+        listing_count=len(listings),
+        search_fp_out=args.search_fp_out,
+    )
+    save_persisted_pacing()
     log(f"skipped {skipped_unusable} (Easy Apply, no usable apply link, or fetch failure)")
     if skipped_known:
         log(f"skipped {skipped_known} (already known / collected)")
@@ -1116,13 +1487,20 @@ def main() -> None:
             "type": "builtin_stage",
             "source_id": "builtin",
             "stage": "detail",
-            "outcome": "ok",
+            "outcome": "failed" if detail_blocker and not listings else "ok",
             "url_count": len(url_to_term),
             "listing_count": len(listings),
             "detail_skipped": False,
+            "blocker": detail_blocker,
         })
     except Exception:
         pass
+    if should_abort_for_429() and not listings:
+        log("failed: builtin_blocker:http 429 exhausted during detail", err=True)
+        raise SystemExit(2)
+    if detail_blocker and not listings:
+        log(f"failed: builtin_blocker:{detail_blocker} during detail", err=True)
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

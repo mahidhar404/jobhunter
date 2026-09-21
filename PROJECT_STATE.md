@@ -4,7 +4,7 @@
 
 | Field | Value |
 |-------|--------|
-| **As of** | Monday Sep 14, 2026 (~05:15 ET — RAM RMW + poll grades + ship-set) |
+| **As of** | Friday Sep 18, 2026 (cleanup v1 in progress — scratch/dead/docs/SSOT) |
 | **Mac edit tree** | `/Users/job/Projects/job-hunter` (also `~/.openclaw/workspace/job-hunter` → same path) |
 | **Windows prod tree** | `C:\Users\yoges\job-hunter` |
 | **Mac branch / HEAD** | (secondary) — primary ops is Windows |
@@ -17,6 +17,8 @@
 ---
 
 ## 0. Handoff (Mon Sep 14, 2026)
+
+**Cleanup v1 in progress** (scratch / dead / docs / SSOT). This file stays the hub.
 
 Windows Remote-SSH Cursor is primary ops; **B1 = PartyRock / OmniDex product**. Poll stays **On** — do not stop or casually recycle.
 
@@ -34,6 +36,7 @@ Windows Remote-SSH Cursor is primary ops; **B1 = PartyRock / OmniDex product**. 
 - **Reboot notes** — prior VIDEO_TDR / dirty reboot thrash tied to GPU + pinned jobs hydrates; after code ship, recycle **web only** (supervisor respawns) and keep poll sticky On.
 - **Do not dual-own `jobs.db`** — Windows owns prod SQLite; never `python -m jobhunter start` on Mac while Windows owns the DB; never native+WSL both on `:8787`.
 - **Do not start WSL** / `JobHunterWSLWatchdog`.
+- **Before recycle / ship** of any breakable surface (not only PartyRock/fit/resolve): `JOBHUNTER_TEST_PYTHON=.venv-win/Scripts/python.exe ./scripts/run_critical_tests.sh` (offline unit/contract gate). Live PartyRock signed-in, headed CAPTCHA, Tailscale e2e, and live ATS scrapes stay manual. Do not own `app.js` snappiness here (parallel agent).
 
 ---
 
@@ -73,9 +76,10 @@ Fill detail: [`.cursor/skills/job-hunter-fill-safety/SKILL.md`](.cursor/skills/j
 | **Recover (no desktop)** | Windows | **`JobHunterNativeRecover`** (S4U; startup + every 10 min) or `scripts\windows_jobhunter_recover.ps1` |
 | **Job store** | Windows | **`data\jobs.db`** (SQLite WAL). `JOBS_STORE=sqlite`. Leave `JOBS_JSON_EXPORT` unset. Intentional export: `scripts\jobs_db.py export`. Keep `jobs.db.bak-native-*`. |
 | **UI** | Any Tailscale client | **`https://spiderman.tail393012.ts.net`** (Tailscale Serve → Windows `:8787`). Desktop **OmniDex** = thin client; does **not** start a Mac-local dashboard. |
+| **Mac Desktop resumes** | Mac Finder | `~/Desktop/Resumes/Company (Title YYYY-MM-DD).pdf` + `latex/<same-stem>.tex` via `scripts/sync_resumes_to_mac_desktop.py` (SSH). **Not** the same as Windows `resumes/by_company/Company_resume_#####.pdf` (OmniDex/tracker). |
 | **Fill client** | Mac | Tailscale `100.88.62.64` · fill worker **`:8791`** (`scripts/run_fill_worker_supervised.sh` / LaunchAgent `com.jobhunter.fill-worker.plist`) |
 | **Mac loopback** | Mac debug only | `http://127.0.0.1:8787` — local debug; **not** prod |
-| **WSL Ubuntu** | `/home/yoges/job-hunter` | **DISABLED** — do not start systemd trio; do not enable `JobHunterWSLWatchdog` |
+| **WSL Ubuntu** | `/home/yoges/job-hunter` | **DISABLED** — leftover systemd start scripts deleted; do not start; do not enable `JobHunterWSLWatchdog`; do not revive |
 
 ### Hard ops rules
 
@@ -104,8 +108,7 @@ Full device / browser matrix: [`ARCHITECTURE.md`](ARCHITECTURE.md). Ops specific
 | **Windows Remote-SSH chat** (Cursor on `spiderman`) | **Primary ops** — disk on `C:\Users\yoges\job-hunter`; live prod edits; NativeStart / recover when needed; poll observe/ship when Yogesh asks | Mac-only fill profile; committing unless asked | **Takes over** after Mac Cursor retirement (Sep 10) |
 | **B1 Grokbot** | **PartyRock** / OmniDex product lead (UI, tailor UX, resume widgets, dashboard product) | Continuous-poll On/Off; soak recycles; cadence SLA theater | Not the poll operator |
 | **Mac Cursor** | ~~Coordination~~ — **RETIRED** (coord ended Sep 10). Mac edit tree still exists at `/Users/job/Projects/job-hunter` for git / fill client | Must not dual-start prod against Windows `jobs.db` | Do not reopen this chat for ops; use Windows Remote-SSH |
-| **Claude Code** (peer) | Same repo peer as Cursor; own branch `claude/<topic>`; see [`CLAUDE.md`](CLAUDE.md) | Not a manager of Cursor; no inbox unless Yogesh asks for manager bridge | Split areas; don’t edit same file simultaneously; note in `memory/YYYY-MM-DD.md` |
-| **Optional manager bridge** | `skyvern_runtime/manager_bridge/` | Default off | Only if Yogesh says “manager bridge” / “post a bridge task” |
+| **Claude Code** (peer) | Same repo peer as Cursor; own branch `claude/<topic>`; see [`CLAUDE.md`](CLAUDE.md) | Not a manager of Cursor | Split areas; don’t edit same file simultaneously; note in `memory/YYYY-MM-DD.md` |
 
 **Yogesh rule:** changes land on Windows. Prefer identical content on Mac git tree so the branch can commit later.
 
@@ -215,7 +218,7 @@ From CERTAINTY / SOAK — do **not**:
 | Tabs | [`scripts/partyrock_tabs.py`](scripts/partyrock_tabs.py) — per-job CDP tab registry; sweep closes idle PartyRock app tabs; keep Chrome alive with **one** leftover app tab when cleaning extras |
 | Session | Must run on **interactive desktop Session 1+**, not Session 0 (Recover/S4U). PS1 uses schtasks `/IT` so the window is visible |
 
-Signed in **2026-09-02**. Mac is **not** the PartyRock browser for prod. More: [`TOOLS.md`](TOOLS.md) PartyRock sections; hunt notes [`ats_notes/CHROME_PARTYROCK_HUNT.md`](ats_notes/CHROME_PARTYROCK_HUNT.md).
+Signed in **2026-09-02**. Mac is **not** the PartyRock browser for prod. More: [`TOOLS.md`](TOOLS.md) PartyRock sections; archived hunt notes [`docs/archive/ats_notes/CHROME_PARTYROCK_HUNT.md`](docs/archive/ats_notes/CHROME_PARTYROCK_HUNT.md).
 
 ---
 
@@ -275,7 +278,7 @@ Sync helper notes: `scripts/sync_to_wsl.sh` (Mac↔Windows; `--restart` opt-in).
 | `poll_opt_20260909/*` | Authoritative Wed mid-soak | |
 | `poll_grok_20260906/*` | Authoritative research | CERTAINTY overrides GOLDEN rhetoric |
 | `poll_opt_20260906/` / `poll_opt_20260903/` | Authoritative baselines **when present** | **May be missing on Mac** — see §5 |
-| `ats_notes/*` | Situational | Hunt / bug status; check date |
+| `docs/archive/` | Archived | Stale CLEANUP_AUDIT, ats_notes, sota/superpowers |
 
 ---
 
@@ -322,26 +325,21 @@ Sync helper notes: `scripts/sync_to_wsl.sh` (Mac↔Windows; `--restart` opt-in).
 | `scripts/open_partyrock_windows.ps1` | Windows PartyRock Session 1 launcher |
 | `scripts/windows_jobhunter_start.bat` / `windows_jobhunter_recover.ps1` | Prod start / recover |
 | `scripts/jobs_lock.py` / `jobs_db.py` | Job store access |
-| `scripts/run_critical_tests.sh` / `run_thorough_tests.sh` | Test gates |
+| `scripts/run_critical_tests.sh` / `run_thorough_tests.sh` | **Critical = must-pass full-product regression gate** (safety/store/poll/discover/resolve/Adzuna/resume/fill/HTTP/cleanup/posted-date/queue, offline). Thorough adds more. Run critical before recycle. |
 
 ### Poll research + soak
 
 | Path | What |
 |------|------|
-| `skyvern_runtime/poll_opt_20260910/` | Current soak (SOAK.md, analyzers) |
-| `skyvern_runtime/poll_opt_20260909/` | Wed mid-soak |
-| `skyvern_runtime/poll_grok_20260906/` | CERTAINTY, GOLDEN_PLAN, RESEARCH_GAPS, per-source md |
-| `skyvern_runtime/poll_opt_20260906/` | Saturday analysis (often Windows-only) |
-| `skyvern_runtime/poll_opt_20260903/` | Sep 3 304 baseline (often Windows-only) |
-| `skyvern_runtime/manager_bridge/` | Optional Manager/Executor bridge |
+| `skyvern_runtime/scripts/hybrid_fill.py` + `real_job_test.py` | Fill fallback pair (not a skyvern owner) |
 
-### ATS / Chrome notes
+### Docs
 
 | Path | What |
 |------|------|
-| `ats_notes/` | Platform hunts, bug status |
-| `ats_notes/CHROME_PARTYROCK_HUNT.md` | Chrome / PartyRock incidents |
-| `ats_notes/BUG_FIX_STATUS_PLAGUE.md` | Fix ledger |
+| This file | Onboarding hub |
+| `PLAYBOOK.md` | Hard safety rules |
+| `docs/archive/` | Stale audits, `ats_notes/`, sota/superpowers |
 | `scripts/manual_e2e_checklist.md` | Manual e2e including PartyRock / Tailscale |
 
 ### Data (prod on Windows)

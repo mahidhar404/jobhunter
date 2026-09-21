@@ -38,18 +38,30 @@ def pid_alive(pid: int) -> bool:
 
 
 def _win_pid_alive(pid: int) -> bool:
+    """True only while the process is still running (exit code STILL_ACTIVE).
+
+    ``OpenProcess`` can succeed after taskkill until the kernel drops the
+    object; ``GetExitCodeProcess`` distinguishes that from a live PID.
+    """
     try:
         import ctypes
+        from ctypes import wintypes
 
         kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
-        if handle:
+        if not handle:
+            return False
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return int(code.value) == STILL_ACTIVE
+        finally:
             kernel32.CloseHandle(handle)
-            return True
     except Exception:
         return False
-    return False
 
 
 def invalidate_process_snapshot() -> None:

@@ -2,6 +2,8 @@
 
 Web process enqueues and returns; extract/backfill run in the worker.
 Inline fallback is the caller's problem (tests / JOBHUNTER_INLINE_WORKER).
+
+Also serves GET /api/work-queue/<id> so the UI can poll after a 202 soft-wait.
 """
 
 from __future__ import annotations
@@ -28,3 +30,29 @@ def try_enqueue_job_action(
         )
         return True
     return False
+
+
+def try_handle_work_queue_get(handler: Any, parts: list[str]) -> bool:
+    """GET /api/work-queue/<id> — poll enrich/resolve/fetch-jd after 202 accepted."""
+    if len(parts) != 3 or parts[0:2] != ["api", "work-queue"]:
+        return False
+    if handler._reject_if_unauthenticated():
+        return True
+    raw_id = parts[2]
+    try:
+        task_id = int(raw_id)
+    except (TypeError, ValueError):
+        handler._send_json({"error": "bad task id"}, 400)
+        return True
+    if task_id < 1:
+        handler._send_json({"error": "bad task id"}, 400)
+        return True
+    from jobhunter import queue as work_queue
+
+    task = work_queue.get_task(task_id)
+    view = work_queue.public_task_view(task)
+    if view is None:
+        handler._send_json({"error": "not found"}, 404)
+        return True
+    handler._send_json({"ok": True, **view})
+    return True

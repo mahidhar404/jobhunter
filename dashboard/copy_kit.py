@@ -137,9 +137,18 @@ def latex_to_plain(text: str) -> str:
         " ",
         s,
     )
-    s = s.replace(r"\\", "\n")
+    # Line break with optional * / [dim] BEFORE bare \\ → newline.
+    # Otherwise \\[3pt] becomes "\n[3pt]" and the orphan leaks into SKILLS.
+    s = re.sub(r"\\\\\*?(?:\[[^\]]*\])?", "\n", s)
     s = re.sub(r"\\[a-zA-Z]+\*?(?:\[[^\]]*\])?(?:\{[^{}]*\})?", " ", s)
     s = s.replace("{", "").replace("}", "")
+    # Safety net: orphaned TeX dimension brackets (e.g. leftover [3pt], [0.5em]).
+    s = re.sub(
+        r"\[\s*[+-]?\d*\.?\d+\s*(?:pt|em|ex|mu|bp|dd|pc|sp|cm|mm|in)\s*\]",
+        " ",
+        s,
+        flags=re.I,
+    )
     s = re.sub(r"[ \t]+", " ", s)
     s = re.sub(r" *\n *", "\n", s)
     return s.strip()

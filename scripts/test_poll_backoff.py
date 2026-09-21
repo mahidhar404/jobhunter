@@ -51,7 +51,8 @@ class ExponentialIntervalTests(unittest.TestCase):
         self.assertEqual(pu.source_floor_interval_s("rss_feeds"), pu.FLOOR_TIER0_S)
         self.assertEqual(pu.source_backoff_max_s("himalayas", pu.FLOOR_TIER0_S), pu.DRIP_CEILING_S)
         self.assertEqual(pu.source_backoff_max_s("rss_feeds", 25 * 60), pu.DRIP_CEILING_S)
-        self.assertEqual(pu.source_backoff_max_s("jobicy", 3600), pu.source_tmax_s("jobicy"))
+        self.assertEqual(pu.source_backoff_max_s("jobicy", 3600), pu.SHALLOW_FEED_CEILING_S)
+        self.assertLess(pu.source_backoff_max_s("jobicy", 3600), pu.source_tmax_s("jobicy"))
         self.assertLess(pu.source_backoff_max_s("rss_feeds", 25 * 60), 24 * 3600)
 
     def test_permanent_http_not_retried(self):

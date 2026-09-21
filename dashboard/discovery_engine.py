@@ -2076,7 +2076,16 @@ def _discovery_status_in_memory() -> dict:
         _enrich_discovery_progress_from_sources_unlocked()
         _enrich_discovery_progress_from_logs_unlocked()
         state = dict(_discovery_state)
-        state["sources"] = [dict(s) for s in (_discovery_state.get("sources") or [])]
+        sources = [dict(s) for s in (_discovery_state.get("sources") or [])]
+        if not sources:
+            enabled_now = _discovery_state.get("enabled_sources")
+            enabled_set = (
+                set(enabled_now)
+                if isinstance(enabled_now, (list, set, tuple))
+                else set(DISCOVERY_SOURCE_IDS)
+            )
+            sources = _empty_discovery_sources(enabled_set)
+        state["sources"] = sources
         prog = {
             **_discovery_progress_defaults(),
             **dict(_discovery_state.get("progress") or {}),
@@ -2527,7 +2536,7 @@ def _run_subprocess_step(cmd: list[str], log_name: str, timeout_s: int,
     global _discovery_protect_proc
     ROOT.joinpath("logs").mkdir(exist_ok=True)
     log_path = ROOT / "logs" / log_name
-    log_file = open(log_path, "w")
+    log_file = open(log_path, "w", encoding="utf-8", errors="replace")
     step_start = time.monotonic()
     workdir = str(cwd) if cwd is not None else str(ROOT)
     # New session = own process group so abort can kill children (JobSpy, etc.).
@@ -3878,6 +3887,108 @@ def _backfill_salary_once() -> None:
         print(f"completion tag sweep: salary changed={changed}")
 
 
+def _run_completion_linkedin_enrich() -> bool:
+    """Last-stage Resolve & Fetch for pending new LinkedIn jobs only.
+
+    Selects rows with ``linkedin_auto_enrich_pending`` — never bulk-backfills
+    existing Open LinkedIn. Easy Apply → soft-delete via run_enrich.
+    """
+    if _discovery_abort_requested():
+        return False
+    _set_discovery_phase("linkedin_enrich")
+    try:
+        from linkedin_auto_enrich import (
+            enrich_linkedin_job_once,
+            linkedin_auto_enrich_enabled,
+            should_auto_enrich_linkedin_job,
+        )
+        from jobs_lock import locked_jobs_for_read
+    except Exception as e:
+        print(f"warn: completion linkedin_enrich import failed: {e}")
+        return not _discovery_abort_requested()
+    if not linkedin_auto_enrich_enabled():
+        print("completion: skip linkedin_enrich (JOBHUNTER_LINKEDIN_AUTO_ENRICH=0)")
+        return not _discovery_abort_requested()
+    candidates: list[str] = []
+    with locked_jobs_for_read() as data:
+        for job in data.get("jobs") or []:
+            if should_auto_enrich_linkedin_job(job):
+                jid = str(job.get("id") or "")
+                if jid:
+                    candidates.append(jid)
+    attempted = pruned = ok_n = 0
+    for jid in candidates:
+        if _discovery_abort_requested():
+            return False
+        attempted += 1
+        try:
+            out = enrich_linkedin_job_once(jid)
+        except Exception as e:
+            print(f"warn: completion linkedin_enrich {jid}: {e}")
+            continue
+        if out.get("pruned") or out.get("deleted_reason") == "easy_apply":
+            pruned += 1
+        elif out.get("ok") and not out.get("skipped"):
+            ok_n += 1
+    if attempted:
+        print(
+            f"completion linkedin_enrich: attempted={attempted} "
+            f"enriched={ok_n} pruned_easy_apply={pruned}"
+        )
+    return not _discovery_abort_requested()
+
+
+def _run_completion_adzuna_enrich() -> bool:
+    """Last-stage Resolve & Fetch for pending new Adzuna jobs only.
+
+    Selects rows with ``adzuna_auto_enrich_pending`` — never bulk-backfills
+    existing Open Adzuna. Easy Apply badge → soft-delete via run_enrich.
+    """
+    if _discovery_abort_requested():
+        return False
+    _set_discovery_phase("adzuna_enrich")
+    try:
+        from adzuna_auto_enrich import (
+            enrich_adzuna_job_once,
+            adzuna_auto_enrich_enabled,
+            should_auto_enrich_adzuna_job,
+        )
+        from jobs_lock import locked_jobs_for_read
+    except Exception as e:
+        print(f"warn: completion adzuna_enrich import failed: {e}")
+        return not _discovery_abort_requested()
+    if not adzuna_auto_enrich_enabled():
+        print("completion: skip adzuna_enrich (JOBHUNTER_ADZUNA_AUTO_ENRICH=0)")
+        return not _discovery_abort_requested()
+    candidates: list[str] = []
+    with locked_jobs_for_read() as data:
+        for job in data.get("jobs") or []:
+            if should_auto_enrich_adzuna_job(job):
+                jid = str(job.get("id") or "")
+                if jid:
+                    candidates.append(jid)
+    attempted = pruned = ok_n = 0
+    for jid in candidates:
+        if _discovery_abort_requested():
+            return False
+        attempted += 1
+        try:
+            out = enrich_adzuna_job_once(jid)
+        except Exception as e:
+            print(f"warn: completion adzuna_enrich {jid}: {e}")
+            continue
+        if out.get("pruned") or out.get("deleted_reason") == "easy_apply":
+            pruned += 1
+        elif out.get("ok") and not out.get("skipped"):
+            ok_n += 1
+    if attempted:
+        print(
+            f"completion adzuna_enrich: attempted={attempted} "
+            f"enriched={ok_n} pruned_easy_apply={pruned}"
+        )
+    return not _discovery_abort_requested()
+
+
 def _run_completion_prune() -> bool:
     """Post-ingest event prune after JD/tag — no title/location/stale rescan.
 
@@ -3932,7 +4043,7 @@ def _run_discovery_completion_pipeline(
     merges_ok: int | None = None,
     abort_skips: frozenset[str] | None = None,
 ) -> bool:
-    """Idempotent post-scrape pipeline: merge → dedup → backfill → [resolve?] → tag → prune.
+    """Idempotent post-scrape pipeline: merge → dedup → backfill → [resolve?] → tag → prune → linkedin_enrich → adzuna_enrich.
 
     Apply-URL resolve runs only when ``JOBHUNTER_DISCOVERY_AUTO_RESOLVE=1``;
     otherwise the resolve phase is marked done without work (manual Resolve).
@@ -4109,6 +4220,20 @@ def _run_discovery_completion_pipeline(
                     _flush_discovery_checkpoint("incomplete")
                     return False
                 print("warn: completion prune failed (soft — continuing)")
+
+        elif phase == "linkedin_enrich":
+            if not _run_completion_linkedin_enrich():
+                if _discovery_abort_requested():
+                    _flush_discovery_checkpoint("incomplete")
+                    return False
+                print("warn: completion linkedin_enrich failed (soft — continuing)")
+
+        elif phase == "adzuna_enrich":
+            if not _run_completion_adzuna_enrich():
+                if _discovery_abort_requested():
+                    _flush_discovery_checkpoint("incomplete")
+                    return False
+                print("warn: completion adzuna_enrich failed (soft — continuing)")
 
         _mark_completion_phase_done(phase)
         completion = _checkpoint_completion()
@@ -5050,6 +5175,7 @@ def run_scout_scrape_then_dedup() -> None:
                     merges_ok=merges_ok,
                     abort_skips=frozenset({
                         "backfill_jd", "resolve", "tag", "prune",
+                        "linkedin_enrich", "adzuna_enrich",
                     }),
                 )
             _finish_discovery(merges_ok > 0, "Aborted by user" if merges_ok <= 0 else None)
@@ -5067,7 +5193,14 @@ def run_scout_scrape_then_dedup() -> None:
                     )
                 _stop_discovery_streaming_pool()
                 if stream_pending <= 0:
-                    for phase in ("backfill_jd", "resolve", "tag", "prune"):
+                    for phase in (
+                        "backfill_jd",
+                        "resolve",
+                        "tag",
+                        "prune",
+                        "linkedin_enrich",
+                        "adzuna_enrich",
+                    ):
                         _mark_completion_phase_done(phase)
             _run_discovery_completion_pipeline(
                 skip_file=skip_file, today=today, merges_ok=merges_ok,
@@ -6122,10 +6255,28 @@ def _backfill_yoe_work_mode_loop() -> None:
                         force_undetermined
                         and _has_jd_full_for_backfill(j)
                     )
+                    or (
+                        _has_jd_full_for_backfill(j)
+                        and int(j.get("tag_stamp_jd_len") or 0)
+                        < max(len(str(j.get("job_description") or "")), 1)
+                        and (
+                            j.get("work_mode") in (None, "unknown")
+                            or (
+                                j.get("min_yoe") is None
+                                and "min_yoe" in j
+                            )
+                        )
+                    )
                     for j in jobs
                 )
                 needs_fallback = force_fallback or any(
-                    "min_yoe_fallback" not in j or "work_mode_fallback" not in j
+                    "min_yoe_fallback" not in j
+                    or "work_mode_fallback" not in j
+                    or (
+                        _has_jd_full_for_backfill(j)
+                        and j.get("work_mode") in (None, "unknown")
+                        and j.get("work_mode_fallback") in (None, "unknown", "")
+                    )
                     for j in jobs
                 )
                 if not needs_strict and not force_undetermined and not needs_fallback:
@@ -6135,11 +6286,40 @@ def _backfill_yoe_work_mode_loop() -> None:
                     location = job.get("location") or ""
                     missing_yoe = "min_yoe" not in job
                     missing_mode = "work_mode" not in job
-                    refresh = force_undetermined and _has_jd_full_for_backfill(job)
+                    has_full = _has_jd_full_for_backfill(job)
+                    # After marker: still upgrade unknown/null when jd_full is
+                    # richer than the truncated jobs.json preview (e.g. #LI-Remote).
+                    preview_len = len(str(job.get("job_description") or ""))
+                    stamped_len = int(job.get("tag_stamp_jd_len") or 0)
+                    refresh = bool(
+                        has_full
+                        and (
+                            force_undetermined
+                            or (
+                                job.get("work_mode") in (None, "unknown")
+                                and stamped_len < max(preview_len, 1)
+                            )
+                            or (
+                                job.get("min_yoe") is None
+                                and "min_yoe" in job
+                                and stamped_len < max(preview_len, 1)
+                            )
+                        )
+                    )
                     want_strict = missing_yoe or missing_mode or refresh
                     missing_yoe_fb = "min_yoe_fallback" not in job
                     missing_mode_fb = "work_mode_fallback" not in job
-                    want_fallback = force_fallback or missing_yoe_fb or missing_mode_fb
+                    # Also refresh fallback when stored as the string "unknown".
+                    want_fallback = (
+                        force_fallback
+                        or missing_yoe_fb
+                        or missing_mode_fb
+                        or (
+                            has_full
+                            and job.get("work_mode") in (None, "unknown")
+                            and job.get("work_mode_fallback") in (None, "unknown", "")
+                        )
+                    )
                     if not want_strict and not want_fallback:
                         continue
                     desc = _job_desc_for_backfill(job)
@@ -6166,6 +6346,8 @@ def _backfill_yoe_work_mode_loop() -> None:
                                         yoe_fixed += 1
                                     changed += 1
                                 job["min_yoe"] = yoe
+                        if desc.strip():
+                            job["tag_stamp_jd_len"] = len(desc)
                     if want_fallback:
                         # Re-read after possible strict stamps in this same pass.
                         strict_yoe = job.get("min_yoe")

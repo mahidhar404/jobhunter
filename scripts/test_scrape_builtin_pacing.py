@@ -17,6 +17,8 @@ def setup_function() -> None:
     sb._current_delay_s = sb.FETCH_DELAY_S
     sb._success_streak = 0
     sb._pw_fallback_hits = 0
+    sb._exhausted_429_hits = 0
+    sb._abort_on_429 = False
 
 
 def test_bump_delay_after_429() -> None:

@@ -6,8 +6,8 @@ Remotive as the source (see API legal notice on the endpoint).
 
 Query params (official): category, company_name, search, limit (omit limit =
 all matching). Live sha is identical across category feeds (2026-08-31), so
-Discover and poll both use one untagged GET, then apply ``RELEVANT_KEYWORDS``
-on title so PM/design/marketing still drop.
+Discover and poll both use one untagged GET, then apply the shared title
+gate so PM/design/marketing still drop.
 
 Usage:
   python3 scrape_remotive.py [--out PATH]
@@ -25,7 +25,9 @@ from urllib.parse import urlencode
 
 from india_scrape_common import (
     ROOT,
+    count_fetch_results,
     dedup_by_url,
+    exit_if_all_fetches_failed,
     fetch_json_many,
     log,
     write_listings,
@@ -36,7 +38,7 @@ from known_job_urls import (  # noqa: E402
     load_skip_urls_file,
 )
 
-from scrape_ats import RELEVANT_KEYWORDS, clean_html_content  # noqa: E402
+from scrape_ats import clean_html_content  # noqa: E402
 
 SITE = "remotive"
 API_URL = "https://remotive.com/api/remote-jobs"
@@ -58,8 +60,10 @@ CATEGORIES = (
 
 
 def is_relevant(title: str) -> bool:
-    t = (title or "").lower()
-    return any(kw in t for kw in RELEVANT_KEYWORDS)
+    """Same title gate as ATS / dedup. See scrape_remoteok.is_relevant."""
+    from listing_relevance import is_relevant as _lr_relevant
+
+    return bool(_lr_relevant(title))
 
 
 def category_url(category: str) -> str:
@@ -113,17 +117,27 @@ def normalize_jobs(rows: list, *, skip_keys: set[str] | None = None) -> list[dic
     return out
 
 
-def scrape(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> list[dict]:
+def scrape(
+    *,
+    skip_keys: set[str] | None = None,
+    poll_mode: bool = False,
+) -> tuple[list[dict], int, int]:
+    """Return (jobs, fetch_ok, fetch_fail)."""
     log(f"  {ATTRIBUTION}")
     raw: list = []
-    for _url, data in fetch_json_many(query_urls(poll_mode=poll_mode)):
+    fetched = fetch_json_many(query_urls(poll_mode=poll_mode))
+    fetch_ok, fetch_fail = count_fetch_results(fetched)
+    for _url, data in fetched:
         if isinstance(data, dict):
             rows = data.get("jobs") or []
             if isinstance(rows, list):
                 raw.extend(rows)
     jobs = dedup_by_url(normalize_jobs(raw, skip_keys=skip_keys))
-    log(f"  got {len(jobs)} relevant results from {SITE}/api")
-    return jobs
+    log(
+        f"  got {len(jobs)} relevant results from {SITE}/api "
+        f"(raw={len(raw)}, fetch_ok={fetch_ok}, fetch_fail={fetch_fail})"
+    )
+    return jobs, fetch_ok, fetch_fail
 
 
 def main() -> None:
@@ -147,12 +161,17 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(skip_keys=skip_keys, poll_mode=args.poll_mode)
+    listings, fetch_ok, fetch_fail = scrape(
+        skip_keys=skip_keys, poll_mode=args.poll_mode,
+    )
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")
     write_listings(out_path, listings)
     log(f"wrote {len(listings)} listings -> {out_path}")
+    exit_if_all_fetches_failed(
+        site=SITE, fetch_ok=fetch_ok, fetch_fail=fetch_fail, wrote=len(listings),
+    )
 
 
 if __name__ == "__main__":

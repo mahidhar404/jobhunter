@@ -41,8 +41,12 @@ class TestUrlHelpers(unittest.TestCase):
             lra.is_acceptable_offsite_apply("https://careers.acme.com/jobs/ml-engineer")
         )
         self.assertFalse(lra.is_acceptable_offsite_apply(LINKEDIN_JOB))
-        self.assertFalse(lra.is_acceptable_offsite_apply("https://www.indeed.com/viewjob?jk=1"))
-        self.assertFalse(
+        # Apply hop may land on Dice / Indeed / Jooble — keep as apply_url.
+        self.assertTrue(lra.is_acceptable_offsite_apply("https://www.indeed.com/viewjob?jk=1"))
+        self.assertTrue(lra.is_acceptable_offsite_apply("https://www.dice.com/job-detail/abc"))
+        self.assertTrue(lra.is_acceptable_offsite_apply("https://jooble.org/desc/123"))
+        # Workday/iCIMS: valid apply_url (store link); JD fetch remains gated.
+        self.assertTrue(
             lra.is_acceptable_offsite_apply(
                 "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/x"
             )
@@ -157,12 +161,22 @@ class TestApplyHrefExtraction(unittest.TestCase):
             GREENHOUSE,
         )
 
-    def test_workday_href_not_picked(self):
+    def test_workday_href_is_picked(self):
         wd = "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/x"
         html = f'<a href="{wd}">Apply on company website</a>'
-        self.assertIsNone(
-            lra.pick_offsite_apply_href(lra.extract_apply_href_candidates_from_html(html))
+        picked = lra.pick_offsite_apply_href(lra.extract_apply_href_candidates_from_html(html))
+        self.assertEqual(picked, lra.normalize_url(wd) or wd.lower())
+
+    def test_offsite_apply_url_json_extracted(self):
+        wd = "https://umb.wd1.myworkdayjobs.com/UMBExternal/job/Kansas-City-MO/AI-Cloud-Data-Scientist_R-9399"
+        html = (
+            '<script type="application/json">'
+            f'{{"offsiteApplyUrl":"{wd}","applicantTrackingSystemName":"Workday"}}'
+            "</script>"
         )
+        self.assertIn(wd, lra.extract_embedded_apply_urls(html))
+        picked = lra.pick_offsite_apply_href(lra.extract_apply_href_candidates_from_html(html))
+        self.assertEqual(picked, lra.normalize_url(wd) or wd.lower())
 
     def test_decide_prefers_href_over_click(self):
         out = lra.decide_from_snapshot(
@@ -257,6 +271,19 @@ class TestHttpCookieFastPath(unittest.TestCase):
         self.assertRegex(str(out.get("date_posted_fallback") or ""), r"^\d{4}-\d{2}-\d{2}$")
         self.assertEqual(out.get("date_posted_source"), "linkedin_http")
 
+    def test_decide_from_http_html_relative_hours_iso(self):
+        html = (
+            "<html><body>"
+            f'<a href="{GREENHOUSE}">Apply on company website</a>'
+            "<span>Posted 2 hours ago</span>"
+            "</body></html>"
+        )
+        out = lra.decide_from_http_html(job_url=LINKEDIN_JOB, html=html, final_url=LINKEDIN_JOB)
+        self.assertNotIn("date_posted", out)
+        fb = str(out.get("date_posted_fallback") or "")
+        self.assertRegex(fb, r"^\d{4}-\d{2}-\d{2}T")
+        self.assertEqual(out.get("date_posted_source"), "linkedin_http")
+
     def test_decide_from_http_html_easy_apply_only(self):
         html = (
             "<html><body>"
@@ -348,9 +375,10 @@ class TestHttpCookieFastPath(unittest.TestCase):
 
         src = inspect.getsource(lrp.load_linkedin_cookies)
         self.assertNotIn("print(", src)
-        # Structure: name->str mapping; empty when no db
+        # Structure: name->str mapping; empty when no db (and CDP not providing).
         with tempfile.TemporaryDirectory() as td:
-            cookies = lrp.load_linkedin_cookies(Path(td))
+            with patch.object(lrp, "cdp_linkedin_cookies", return_value={}):
+                cookies = lrp.load_linkedin_cookies(Path(td))
             self.assertEqual(cookies, {})
 
     def test_cdp_fallback_skips_networkidle(self):
@@ -465,9 +493,36 @@ class TestHttpCookieFastPath(unittest.TestCase):
         with patch.dict(os.environ, {"LINKEDIN_ALLOW_CDP": "0"}):
             self.assertFalse(lra.linkedin_allow_cdp_from_env())
 
+    def test_session_ready_requires_cdp_li_at_not_just_port(self):
+        """CDP listening on the login page must not count as logged in."""
+        with patch.object(lrp, "profile_cookies_readable", return_value=False), patch.object(
+            lrp, "cdp_port_open", return_value=True
+        ), patch.object(lrp, "profile_looks_initialized", return_value=True), patch.object(
+            lrp, "cdp_has_li_at", return_value=False
+        ):
+            self.assertFalse(lrp.profile_session_ready(allow_cdp=True))
+        with patch.object(lrp, "profile_cookies_readable", return_value=False), patch.object(
+            lrp, "cdp_has_li_at", return_value=True
+        ):
+            self.assertTrue(lrp.profile_session_ready(allow_cdp=True))
+
+    def test_load_cookies_falls_back_to_cdp_when_disk_undecryptable(self):
+        with patch.object(lrp, "_chromium_master_key_windows", return_value=None), patch.object(
+            lrp, "_chromium_safe_storage_password", return_value=None
+        ), patch.object(
+            lrp,
+            "cdp_linkedin_cookies",
+            return_value={"li_at": "dummy-session", "JSESSIONID": "x"},
+        ):
+            jar = lrp.load_linkedin_cookies(Path("/tmp/fake-li-profile"))
+        self.assertEqual(jar.get("li_at"), "dummy-session")
+        self.assertIn("JSESSIONID", jar)
+
     def test_cdp_up_without_readable_li_at_still_resolves(self):
         """Locked Windows cookie DB must not block CDP when browser is running."""
-        with patch.object(lra, "profile_session_ready", return_value=True), patch.object(
+        with patch.dict(os.environ, {"LINKEDIN_ALLOW_CDP": "1"}), patch.object(
+            lra, "profile_session_ready", return_value=True
+        ), patch.object(
             lra,
             "resolve_via_http",
             return_value={
@@ -497,6 +552,12 @@ class TestHttpCookieFastPath(unittest.TestCase):
         self.assertEqual(result.get("url"), GREENHOUSE)
 
     def test_default_http_only_skips_playwright_on_authwall(self):
+        """No Playwright when env is off and Resolve Chrome is not live.
+
+        Product attaches on LINKEDIN_ALLOW_CDP=1, cdp_has_li_at, or
+        cdp_port_open (cookie DB often locked). Live-CDP cases are pinned
+        separately; this test holds port/li_at closed.
+        """
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LINKEDIN_ALLOW_CDP", None)
             with patch.object(
@@ -510,7 +571,11 @@ class TestHttpCookieFastPath(unittest.TestCase):
                     "needs_cdp": True,
                     "message": "authwall",
                 },
-            ), patch.object(lra, "playwright_session_fn") as pw:
+            ), patch.object(lra, "cdp_has_li_at", return_value=False), patch.object(
+                lra, "cdp_port_open", return_value=False
+            ), patch.object(
+                lra, "playwright_session_fn"
+            ) as pw:
                 result = lra.resolve_linkedin_apply_url(
                     LINKEDIN_JOB,
                     profile_dir=Path("/tmp/fake-li-profile"),
@@ -518,7 +583,116 @@ class TestHttpCookieFastPath(unittest.TestCase):
                 )
         pw.assert_not_called()
         self.assertEqual(result.get("reason"), "not_logged_in")
-        self.assertIn("open_linkedin_resolve", (result.get("message") or "").lower())
+        msg = (result.get("message") or "").lower()
+        self.assertTrue(
+            "open_linkedin_resolve" in msg or "open_linkedin_windows" in msg,
+            msg,
+        )
+
+    def test_live_cdp_li_at_enables_attach_without_env(self):
+        """Open logged-in ChromeLinkedInResolve must allow CDP attach (env off)."""
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LINKEDIN_ALLOW_CDP", None)
+            with patch.object(lra, "cdp_has_li_at", return_value=True), patch.object(
+                lra,
+                "resolve_via_http",
+                return_value={
+                    "confidence": "low",
+                    "url": None,
+                    "reason": "authwall",
+                    "method": "linkedin_http",
+                    "needs_cdp": True,
+                    "message": "authwall",
+                },
+            ), patch.object(
+                lra,
+                "playwright_session_fn",
+                return_value={
+                    "current_url": GREENHOUSE,
+                    "page_text": "apply",
+                    "apply_labels": [],
+                    "apply_href_candidates": [],
+                    "page_html": "",
+                },
+            ) as pw:
+                result = lra.resolve_linkedin_apply_url(
+                    LINKEDIN_JOB,
+                    profile_dir=Path("/tmp/fake-li-profile"),
+                    profile_ready=True,
+                )
+        pw.assert_called_once()
+        self.assertEqual(result.get("url"), GREENHOUSE)
+
+    def test_cdp_port_open_enables_attach_without_li_at(self):
+        """Visible ChromeLinkedInResolve (CDP up, cookie DB locked) still attaches."""
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LINKEDIN_ALLOW_CDP", None)
+            with patch.object(lra, "cdp_has_li_at", return_value=False), patch.object(
+                lra, "cdp_port_open", return_value=True
+            ), patch.object(
+                lra,
+                "resolve_via_http",
+                return_value={
+                    "confidence": "low",
+                    "url": None,
+                    "reason": "authwall",
+                    "method": "linkedin_http",
+                    "needs_cdp": True,
+                    "message": "authwall",
+                },
+            ), patch.object(
+                lra,
+                "playwright_session_fn",
+                return_value={
+                    "current_url": "https://www.dice.com/job-detail/abc",
+                    "page_text": "apply",
+                    "apply_labels": [],
+                    "apply_href_candidates": [],
+                    "page_html": "",
+                },
+            ) as pw:
+                result = lra.resolve_linkedin_apply_url(
+                    LINKEDIN_JOB,
+                    profile_dir=Path("/tmp/fake-li-profile"),
+                    profile_ready=True,
+                )
+        pw.assert_called_once()
+        self.assertIn("dice.com/job-detail/abc", str(result.get("url") or ""))
+        self.assertEqual(result.get("confidence"), "high")
+
+    def test_cdp_attach_fail_keeps_http_no_external(self):
+        """Playwright CDP timeout must not overwrite authenticated HTTP no_external."""
+        with patch.dict(os.environ, {"LINKEDIN_ALLOW_CDP": "1"}), patch.object(
+            lra,
+            "resolve_via_http",
+            return_value={
+                "confidence": "low",
+                "url": None,
+                "reason": "no_external_apply",
+                "method": "linkedin_http",
+                "needs_cdp": True,
+                "message": "Apply control needs click",
+                "captcha": False,
+            },
+        ), patch.object(
+            lra,
+            "playwright_session_fn",
+            return_value={
+                "current_url": "",
+                "page_text": "",
+                "apply_labels": [],
+                "error": "Chrome not attached: Timeout",
+                "reason": "chrome_not_attached",
+            },
+        ):
+            result = lra.resolve_linkedin_apply_url(
+                LINKEDIN_JOB,
+                profile_dir=Path("/tmp/fake-li-profile"),
+                profile_ready=True,
+            )
+        self.assertEqual(result.get("reason"), "no_external_apply")
+        self.assertEqual(result.get("method"), "linkedin_http")
+        self.assertNotEqual(result.get("reason"), "not_logged_in")
 
     def test_http_timeout_default_is_snappy(self):
         self.assertGreaterEqual(lra.DEFAULT_HTTP_TIMEOUT_S, 8.0)
@@ -532,6 +706,60 @@ class TestHttpCookieFastPath(unittest.TestCase):
         with patch.dict(os.environ, {"JOBHUNTER_SCRAPLING_LINKEDIN": "0"}):
             self.assertFalse(lra.scrapling_linkedin_http_enabled())
 
+    def test_http_fetch_guest_when_no_li_at(self):
+        """Without cookies, try public guest fetch before not_logged_in."""
+        html = (
+            '<div class="jobs-description__content">'
+            + ("About the role. " * 40)
+            + "</div>"
+            + f'<a href="{GREENHOUSE}">Apply on company website</a>'
+        )
+        with patch.object(lra, "load_linkedin_cookies", return_value={}), patch.object(
+            lra,
+            "_http_fetch_linkedin_guest",
+            return_value={
+                "ok": True,
+                "html": html,
+                "final_url": LINKEDIN_JOB,
+                "status_code": 200,
+                "authwall": False,
+                "error": None,
+                "backend": "linkedin_guest_api",
+            },
+        ) as guest:
+            out = lra.http_fetch_linkedin_job(LINKEDIN_JOB, profile_dir=Path("/tmp/fake"))
+        guest.assert_called_once()
+        self.assertTrue(out.get("ok"))
+        self.assertEqual(out.get("backend"), "linkedin_guest_api")
+
+    def test_guest_api_keeps_jd_despite_signin_chrome(self):
+        """jobs-guest HTML often has Sign in + full JD — do not discard as authwall."""
+        html = (
+            "<html><body><a href='/login'>Sign in</a>"
+            '<div class="show-more-less-html__markup">'
+            + ("Build agentic AI platforms with Slalom clients. " * 25)
+            + "</div></body></html>"
+        )
+        with patch("requests.get") as req_get:
+            resp = mock.Mock()
+            resp.status_code = 200
+            resp.text = html
+            resp.url = (
+                "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4452248501"
+            )
+            req_get.return_value = resp
+            with patch.object(lra, "page_looks_like_signin_wall", return_value=True), patch.object(
+                lra, "page_looks_like_captcha", return_value=False
+            ):
+                out = lra._http_fetch_linkedin_guest(LINKEDIN_JOB)
+                jd, method, posted = lra._linkedin_jd_from_guest(LINKEDIN_JOB)
+        self.assertIsNotNone(out)
+        self.assertTrue(out.get("ok"))
+        self.assertIn("agentic AI", out.get("html") or "")
+        self.assertEqual(method, "linkedin_guest")
+        self.assertGreaterEqual(len(jd), lra._LINKEDIN_DESC_MIN_CHARS)
+        self.assertIn("Slalom", jd)
+        self.assertIsInstance(posted, dict)
     def test_http_fetch_prefers_scrapling_then_falls_back(self):
         """Scrapling success short-circuits requests; empty Scrapling falls through."""
         html = f'<a href="{GREENHOUSE}">Apply on company website</a>'
@@ -572,8 +800,12 @@ class TestHttpCookieFastPath(unittest.TestCase):
 class TestProfilePaths(unittest.TestCase):
     def test_default_profile_under_workspace(self):
         path = lrp.linkedin_resolve_profile_dir()
-        self.assertTrue(str(path).endswith("linkedin_resolve_profile"))
-        self.assertIn("job-hunter", str(path))
+        if sys.platform == "win32":
+            self.assertIn("ChromeLinkedInResolve", str(path))
+            self.assertIn("JobHunter", str(path))
+        else:
+            self.assertTrue(str(path).endswith("linkedin_resolve_profile"))
+            self.assertIn("job-hunter", str(path))
 
     def test_env_override(self):
         with tempfile.TemporaryDirectory() as td:
@@ -586,14 +818,17 @@ class TestProfilePaths(unittest.TestCase):
     def test_login_hint_mentions_cli(self):
         hint = lrp.login_required_message()
         self.assertIn("linkedin_resolve_profile.py --login", hint)
-        self.assertIn("open_linkedin_resolve.sh", hint)
+        if sys.platform == "win32":
+            self.assertIn("open_linkedin_windows.ps1", hint)
+        else:
+            self.assertIn("open_linkedin_resolve.sh", hint)
         self.assertIn(str(lrp.linkedin_resolve_profile_dir()), hint)
 
     def test_profile_in_use_message(self):
         msg = lrp.profile_in_use_message(Path("/tmp/fake-li-profile"))
         self.assertIn("without CDP", msg)
         self.assertIn("open_linkedin_resolve.sh", msg)
-        self.assertIn("/tmp/fake-li-profile", msg)
+        self.assertIn(str(Path("/tmp/fake-li-profile")), msg)
 
     def test_cdp_port_default(self):
         with patch.dict("os.environ", {}, clear=False):
@@ -626,13 +861,14 @@ class TestProfilePaths(unittest.TestCase):
     def test_login_browser_cmd_headed_persistent_with_cdp(self):
         with tempfile.TemporaryDirectory() as td:
             profile = Path(td)
-            cmd = lrp.login_browser_cmd(Path("/fake/cft"), profile, url="https://www.linkedin.com/login")
+            cft = Path("/fake/cft")
+            cmd = lrp.login_browser_cmd(cft, profile, url="https://www.linkedin.com/login")
+        self.assertEqual(cmd[0], str(cft))
         joined = " ".join(cmd)
         self.assertIn(f"--user-data-dir={profile}", joined)
         self.assertIn("--remote-debugging-port=", joined)
         self.assertNotIn("--headless", joined)
         self.assertNotIn("--incognito", joined)
-        self.assertTrue(joined.startswith("/fake/cft"))
 
     def test_ensure_refuses_live_browser_without_cdp(self):
         with patch.object(lrp, "profile_has_live_browser", return_value=True):
@@ -778,16 +1014,18 @@ class TestDecideFromSnapshot(unittest.TestCase):
         self.assertEqual(out.get("action"), "click_external_apply")
         self.assertEqual(out.get("click_label"), "Apply on company website")
 
-    def test_workday_offsite_rejected(self):
+    def test_workday_offsite_accepted(self):
+        wd = "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/x"
         out = lra.decide_from_snapshot(
             job_url=LINKEDIN_JOB,
-            current_url="https://acme.wd5.myworkdayjobs.com/en-US/careers/job/x",
+            current_url=wd,
             page_text="Workday",
             apply_labels=[],
             profile_ready=True,
         )
-        self.assertEqual(out["reason"], "unfetchable_ats")
-        self.assertEqual(out["confidence"], "low")
+        self.assertEqual(out["reason"], "linkedin_external_redirect")
+        self.assertEqual(out["confidence"], "high")
+        self.assertEqual(out["url"], lra.normalize_url(wd) or wd.lower())
 
 
 class TestResolveWithSessionFn(unittest.TestCase):
@@ -904,7 +1142,9 @@ class TestResolveWithSessionFn(unittest.TestCase):
                 "apply_labels": [],
             }
 
-        with patch.object(lra, "playwright_session_fn", side_effect=fake_pw):
+        with patch.dict(os.environ, {"LINKEDIN_ALLOW_CDP": "1"}), patch.object(
+            lra, "playwright_session_fn", side_effect=fake_pw
+        ):
             result = lra.resolve_linkedin_apply_url(
                 LINKEDIN_JOB,
                 profile_dir=Path("/tmp/fake-li-profile"),
@@ -944,7 +1184,8 @@ class TestResolveWithSessionFn(unittest.TestCase):
         """On-demand LinkedIn CDP must fail in 8–15s, not wait 30–120s."""
         import inspect
 
-        self.assertLessEqual(lra.CDP_CONNECT_TIMEOUT_MS, 5_000)
+        self.assertLessEqual(lra.CDP_CONNECT_TIMEOUT_MS, 8_000)
+        self.assertGreaterEqual(lra.CDP_CONNECT_TIMEOUT_MS, 5_000)
         self.assertGreaterEqual(lra.EXTRACT_NAV_TIMEOUT_MS, 8_000)
         self.assertLessEqual(lra.EXTRACT_NAV_TIMEOUT_MS, 15_000)
         self.assertLessEqual(lra.CDP_SEMA_WAIT_S, 5.0)
@@ -1250,6 +1491,196 @@ class TestLinkedInJdExtract(unittest.TestCase):
         )
         text = lra.extract_linkedin_job_description("", page_text=page_text)
         self.assertIn("trustworthy AI systems", text)
+
+    def test_extract_from_guest_show_more_markup(self):
+        html = (
+            '<div class="show-more-less-html__markup">'
+            + ("<p>Co-create agentic AI systems with clients. </p>" * 20)
+            + "</div>"
+        )
+        text = lra.extract_linkedin_job_description(html)
+        self.assertIn("agentic AI systems", text)
+        self.assertGreaterEqual(len(text), lra._LINKEDIN_DESC_MIN_CHARS)
+
+    def test_listing_uses_guest_jd_when_auth_sdui_has_no_description(self):
+        """SDUI /jobs/view often has apply href but no JD — guest API supplies JD first."""
+        sdui_html = (
+            '<html><body data-sdui-screen="JobDetails">'
+            f'<a href="{GREENHOUSE}">Apply on company website</a>'
+            "</body></html>"
+        )
+        with patch.object(
+            lra,
+            "_linkedin_jd_from_guest",
+            return_value=(
+                ("Who you will work with at Slalom on agentic AI. " * 30).strip(),
+                "linkedin_guest",
+                {},
+            ),
+        ) as guest_jd, patch.object(
+            lra,
+            "http_fetch_linkedin_job",
+            return_value={
+                "ok": True,
+                "html": sdui_html,
+                "final_url": LINKEDIN_JOB,
+                "status_code": 200,
+                "authwall": False,
+                "error": None,
+                "backend": "requests",
+            },
+        ), patch.object(lra, "effective_linkedin_allow_cdp", return_value=False), patch.object(
+            lra, "profile_session_ready", return_value=True
+        ):
+            out = lra.extract_linkedin_listing(
+                LINKEDIN_JOB,
+                profile_dir=Path("/tmp/fake-li-profile"),
+                allow_cdp=False,
+                follow_ats=False,
+            )
+        guest_jd.assert_called_once()
+        self.assertTrue(out.get("jd_text"))
+        self.assertIn("Slalom", out.get("jd_text") or "")
+        self.assertEqual(out.get("jd_method"), "linkedin_guest")
+        self.assertEqual(out.get("apply_url"), GREENHOUSE)
+        self.assertEqual(out.get("confidence"), "high")
+        # Guest JD must be accepted without CDP / ATS crawl.
+        self.assertFalse(out.get("followed_ats"))
+
+    def test_html_easy_apply_markers_text_control_and_sdui(self):
+        self.assertTrue(
+            lra.html_has_easy_apply_markers(
+                '<button data-control-name="easy_apply_button">Easy Apply</button>'
+            )
+        )
+        self.assertTrue(
+            lra.html_has_easy_apply_markers(
+                '<button data-control-name="easy_apply_button"></button>'
+            )
+        )
+        self.assertTrue(
+            lra.html_has_easy_apply_markers('{"easyApply":true,"companyApplyUrl":null}')
+        )
+        self.assertFalse(
+            lra.html_has_easy_apply_markers("<button>Apply</button>")
+        )
+        self.assertEqual(lra.classify_apply_control("Apply"), "external_or_unknown")
+
+    def test_decide_sdui_easy_apply_json_without_button_text(self):
+        html = (
+            "<html><body data-sdui-screen=\"JobDetails\">"
+            '<script type="application/json">{"easyApply":true}</script>'
+            "<button>Apply</button>"
+            "</body></html>"
+        )
+        out = lra.decide_from_http_html(
+            job_url=LINKEDIN_JOB, html=html, final_url=LINKEDIN_JOB
+        )
+        self.assertEqual(out.get("reason"), "easy_apply")
+        self.assertIsNone(out.get("url"))
+
+    def test_decide_guest_apply_label_alone_is_not_easy_apply(self):
+        """Signed-out pages show plain Apply — must not prune as Easy Apply."""
+        html = "<html><body><button>Apply</button></body></html>"
+        out = lra.decide_from_http_html(
+            job_url=LINKEDIN_JOB, html=html, final_url=LINKEDIN_JOB
+        )
+        self.assertNotEqual(out.get("reason"), "easy_apply")
+
+    def test_listing_auth_easy_apply_skips_jd_and_returns_reason(self):
+        auth_html = (
+            "<html><body>"
+            '<button data-control-name="easy_apply_button">Easy Apply</button>'
+            "</body></html>"
+        )
+        with patch.object(
+            lra,
+            "_linkedin_jd_from_guest",
+            return_value=(
+                ("Guest description that must not leave Incomplete JD. " * 20).strip(),
+                "linkedin_guest",
+                {},
+            ),
+        ), patch.object(
+            lra,
+            "http_fetch_linkedin_job",
+            return_value={
+                "ok": True,
+                "html": auth_html,
+                "final_url": LINKEDIN_JOB,
+                "status_code": 200,
+                "authwall": False,
+                "error": None,
+                "backend": "requests",
+            },
+        ), patch.object(lra, "effective_linkedin_allow_cdp", return_value=False), patch.object(
+            lra, "profile_session_ready", return_value=True
+        ):
+            out = lra.extract_linkedin_listing(
+                LINKEDIN_JOB,
+                profile_dir=Path("/tmp/fake-li-profile"),
+                allow_cdp=False,
+                follow_ats=False,
+            )
+        self.assertEqual(out.get("reason"), "easy_apply")
+        self.assertFalse(out.get("jd_text"))
+        self.assertIsNone(out.get("apply_url"))
+
+    def test_listing_guest_fetch_does_not_prune_easy_apply(self):
+        """jobs-guest backend must not classify Easy Apply even if JSON says so."""
+        guest_html = (
+            "<html><body>"
+            '<script>{"easyApply":true}</script>'
+            "<button>Apply</button>"
+            '<div class="show-more-less-html__markup">'
+            + ("<p>About the job guest description text. </p>" * 30)
+            + "</div></body></html>"
+        )
+        with patch.object(
+            lra, "_linkedin_jd_from_guest", return_value=("", None, {})
+        ), patch.object(
+            lra,
+            "http_fetch_linkedin_job",
+            return_value={
+                "ok": True,
+                "html": guest_html,
+                "final_url": LINKEDIN_JOB,
+                "status_code": 200,
+                "authwall": False,
+                "error": None,
+                "backend": "linkedin_guest_api",
+            },
+        ), patch.object(lra, "effective_linkedin_allow_cdp", return_value=False), patch.object(
+            lra, "profile_session_ready", return_value=False
+        ):
+            out = lra.extract_linkedin_listing(
+                LINKEDIN_JOB,
+                profile_dir=Path("/tmp/fake-li-profile"),
+                allow_cdp=False,
+                follow_ats=False,
+            )
+        self.assertNotEqual(out.get("reason"), "easy_apply")
+        self.assertTrue(out.get("jd_text"))
+        self.assertIn("guest description", (out.get("jd_text") or "").lower())
+
+    def test_resolve_via_http_strips_easy_apply_from_guest_backend(self):
+        guest_html = (
+            '<button data-control-name="easy_apply_button">Easy Apply</button>'
+        )
+        with patch.object(
+            lra,
+            "http_fetch_linkedin_job",
+            return_value={
+                "ok": True,
+                "html": guest_html,
+                "final_url": LINKEDIN_JOB,
+                "status_code": 200,
+                "backend": "linkedin_guest_api",
+            },
+        ):
+            out = lra.resolve_via_http(LINKEDIN_JOB)
+        self.assertNotEqual(out.get("reason"), "easy_apply")
+        self.assertTrue(out.get("needs_cdp"))
 
 
 class TestListingExtractNoAtsHop(unittest.TestCase):

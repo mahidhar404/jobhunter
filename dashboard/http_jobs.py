@@ -7,12 +7,14 @@ GET /api/jobs is stamp-only (never opens jd_full.txt). JD search is
 from __future__ import annotations
 
 import re
+import select
+import socket
 import time
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, unquote
 
-from jobs_list import JobsListQuery, QUEUE_PAGE_SIZE
+from jobs_list import QUEUE_PAGE_SIZE, JobsListBusy, JobsListQuery
 
 # Shown in the PDF iframe / new-tab viewer instead of raw JSON 404.
 RESUME_EMPTY_HTML = """<!doctype html>
@@ -40,6 +42,47 @@ def _http_jobs_list_limit(page: JobsListQuery) -> int:
     return int(QUEUE_PAGE_SIZE)
 
 
+def _request_client_gone(handler: Any) -> bool:
+    """True when the browser already aborted (reload). Do not start a stamp build."""
+    conn = getattr(handler, "connection", None)
+    if conn is None:
+        return False
+    try:
+        readable, _, _ = select.select([conn], [], [], 0)
+    except (OSError, ValueError):
+        return True
+    if not readable:
+        return False
+    try:
+        peek = conn.recv(1, socket.MSG_PEEK)
+    except BlockingIOError:
+        return False
+    except OSError as exc:
+        win = getattr(exc, "winerror", None)
+        if win in (10035, 10036):
+            return False
+        err = getattr(exc, "errno", None)
+        if err in (11, 35):
+            return False
+        return True
+    return peek == b""
+
+
+def _jobs_list_or_busy(handler: Any, cached_response: Callable[..., tuple[bytes, str]], **kwargs: Any):
+    """Build the stamp list, or 503 when a reload storm is already coalesced."""
+    if _request_client_gone(handler):
+        return None
+    try:
+        return cached_response(**kwargs)
+    except JobsListBusy:
+        handler._send_json(
+            {"error": "busy", "retry": True},
+            503,
+            headers={"Retry-After": "1", "Cache-Control": "no-store"},
+        )
+        return None
+
+
 def handle_head_jobs(
     handler: Any,
     parsed: Any,
@@ -55,14 +98,24 @@ def handle_head_jobs(
         return
     if handler._reject_if_unauthenticated():
         return
+    if _request_client_gone(handler):
+        return
     page = parse_query(parse_qs(parsed.query))
-    body, etag = cached_response(
-        limit=_http_jobs_list_limit(page),
-        offset=page.offset,
-        since_rev=page.since_rev,
-        queue=page.queue,
-        filters=page.filters or None,
-    )
+    try:
+        body, etag = cached_response(
+            limit=_http_jobs_list_limit(page),
+            offset=page.offset,
+            since_rev=page.since_rev,
+            queue=page.queue,
+            filters=page.filters or None,
+        )
+    except JobsListBusy:
+        handler.send_response(503)
+        handler.send_header("Retry-After", "1")
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+        return
     handler.send_response(200)
     handler.send_header("Content-Type", "application/json")
     handler.send_header("Content-Length", str(len(body)))
@@ -78,16 +131,23 @@ def handle_get_jobs(
     cached_response: Callable[..., tuple[bytes, str]],
 ) -> None:
     """GET /api/jobs — stamp-only, never takes the jobs exclusive lock."""
+    if _request_client_gone(handler):
+        return
     if handler._reject_if_unauthenticated():
         return
     page = parse_query(parse_qs(parsed.query))
-    body, etag = cached_response(
+    got = _jobs_list_or_busy(
+        handler,
+        cached_response,
         limit=_http_jobs_list_limit(page),
         offset=page.offset,
         since_rev=page.since_rev,
         queue=page.queue,
         filters=page.filters or None,
     )
+    if got is None:
+        return
+    body, etag = got
     headers = {"ETag": etag}
     if handler.headers.get("If-None-Match") == etag:
         handler._send_json(status=304, headers=headers, body_bytes=b"")
@@ -464,11 +524,38 @@ def _handle_job_delete(self, job_id):
         "blocked_urls": blocked,
     })
 
+def _run_submit_followup(followup) -> None:
+    """HTTP owns fill/agent Threads. Store only returns the command."""
+    if not followup:
+        return
+    action = followup.get("action")
+    if action == "retry_fill":
+        threading.Thread(
+            target=run_tailor_then_fill,
+            args=(followup["job_id"],),
+            kwargs=followup.get("kwargs") or {},
+            daemon=True,
+        ).start()
+        return
+    if action == "agent_message":
+        threading.Thread(
+            target=run_agent_message,
+            args=(followup["session_key"], followup["answer"]),
+            daemon=True,
+        ).start()
+
+
 def _handle_answer(self, job_id, payload):
     answer = payload.get("answer", "")
-    if not submit_job_answer(job_id, answer):
+    result = submit_job_answer(job_id, answer)
+    if isinstance(result, tuple):
+        ok, followup = result
+    else:
+        ok, followup = bool(result), None
+    if not ok:
         self._send_json({"error": "not found"}, 404)
         return
+    _run_submit_followup(followup)
     self._send_json({"ok": True})
 
 def _handle_approve_command(self, job_id, payload):
@@ -863,6 +950,9 @@ def _job_needs_enrich_resolve(job: dict) -> bool:
     except ImportError:
         return False
     if rau.is_easy_apply_job(job):
+        return False
+    apply = str(job.get("apply_url") or "").strip()
+    if rau.apply_url_is_accepted_hop_destination(apply):
         return False
     if job.get("unresolved_apply_url"):
         return True
@@ -1349,6 +1439,8 @@ def _handle_resume_upload(self, job_id: str, content_length: int) -> None:
     }
     if published is not None:
         payload["resume_by_company_path"] = job.get("resume_by_company_path")
+    if dest.suffix.lower() == ".pdf":
+        _enqueue_mac_desktop_resume_sync(job_id)
     self._send_json(payload)
 
 def _handle_resume_latex_save(self, job_id: str, payload: dict) -> None:
@@ -1427,6 +1519,10 @@ def _handle_resume_latex_save(self, job_id: str, payload: dict) -> None:
     }
     if result.get("warning"):
         payload["warning"] = result["warning"]
+    # Dashboard/by_company (Company_resume_#####) already updated above.
+    # Mac Desktop/Resumes: wait for a targeted fast push so Finder shows
+    # this compile immediately (no background sweep / listdir lag).
+    _sync_mac_desktop_resume_now(job_id)
     self._send_json(payload)
 
 def _handle_resume_clear(self, job_id: str) -> None:
@@ -1636,9 +1732,36 @@ def _handle_jobs_export_xlsx(self, payload):
 def _handle_empty_deleted(self):
     """Hard-purge visible Deleted rows; keep excessive_yoe until category Empty.
 
-    Silent prune leftovers (management/stale/non-US) are also purged here;
+    Silent prune leftovers (management/stale/non-US) are also kept here;
     URL/identity tombstones stay in blocked_urls.
     """
+    if _sqlite_empty_deleted():
+        slim = _jobs_db_mod.list_deleted_slim_jobs()
+        to_purge = [
+            j
+            for j in slim
+            if str(j.get("status") or "").strip().lower() == "deleted"
+            and not is_kept_on_empty_deleted(j)
+        ]
+        blocked_n = _block_purged_deleted_jobs(to_purge)
+        purge_ids = {j.get("id") for j in to_purge if j.get("id")}
+        purged = _finish_sqlite_purge(purge_ids)
+        remaining_deleted = sum(
+            1
+            for j in slim
+            if str(j.get("status") or "").strip().lower() == "deleted"
+            and j.get("id") not in purge_ids
+        )
+        self._send_json(
+            {
+                "ok": True,
+                "purged": purged,
+                "blocked_keys": blocked_n,
+                "remaining_deleted": remaining_deleted,
+                "emptied": remaining_deleted == 0,
+            }
+        )
+        return
     keep = KEEP_ON_BULK_EMPTY_DELETED_REASONS
     with _lock:
         data = read_jobs()
@@ -1648,33 +1771,26 @@ def _handle_empty_deleted(self):
         to_purge = [
             j
             for j in deleted
-            if _job_deleted_reason_group_key(j) not in keep
+            if not is_kept_on_empty_deleted(j)
+            and _job_deleted_reason_group_key(j) not in keep
         ]
-    blocked_n = 0
-    try:
-        keys = block_deleted_jobs_batch(to_purge, keep_tombstone=True)
-        blocked_n = len(keys or [])
-    except TypeError:
-        for j in to_purge:
-            try:
-                blocked_n += len(block_deleted_job(j, keep_tombstone=True) or [])
-            except TypeError:
-                blocked_n += len(block_deleted_job(j) or [])
-            except Exception as e:
-                print(f"warn: empty-deleted block failed for {j.get('id')}: {e}")
-    except Exception as e:
-        print(f"warn: empty-deleted batch block failed: {e}")
+    blocked_n = _block_purged_deleted_jobs(to_purge)
     purge_ids = {j.get("id") for j in to_purge if j.get("id")}
     with _lock:
         with locked_jobs_for_write(allow_purge=True) as data:
             remaining_jobs = []
             purged = 0
             for j in data.get("jobs") or []:
-                if j.get("status") == "deleted" and (
-                    (j.get("id") in purge_ids)
+                drop = (
+                    j.get("id") in purge_ids
                     if purge_ids
-                    else _job_deleted_reason_group_key(j) not in keep
-                ):
+                    else (
+                        j.get("status") == "deleted"
+                        and not is_kept_on_empty_deleted(j)
+                        and _job_deleted_reason_group_key(j) not in keep
+                    )
+                )
+                if drop:
                     purged += 1
                     continue
                 remaining_jobs.append(j)
@@ -1693,33 +1809,44 @@ def _handle_empty_deleted(self):
     )
 
 def _handle_empty_deleted_reason(self, payload=None):
-    """Hard-purge deleted jobs whose sidebar reason-group matches ``reason``."""
+    """Hard-purge deleted jobs whose sidebar reason-group matches ``reason``.
+
+    SQLite path deletes by id from the hot status column. It does not
+    hydrate every job (that held the dashboard lock, stalled polls, and
+    turned the header sync dot yellow) and it does not trust body status
+    (quarantine rows are column=deleted, body=discovered, blank reason).
+    """
     payload = payload or {}
     reason_raw = payload.get("reason")
     reason = _normalize_deleted_reason_code(
         "" if reason_raw is None else str(reason_raw)
     )
+
+    def _matches(j) -> bool:
+        return (
+            _job_matches_empty_deleted_reason(j, reason)
+            and not is_permanent_prune_tombstone(j)
+        )
+
+    if _sqlite_empty_deleted():
+        matched = [j for j in _jobs_db_mod.list_deleted_slim_jobs() if _matches(j)]
+        blocked_n = _block_purged_deleted_jobs(matched)
+        purge_ids = [j.get("id") for j in matched if j.get("id")]
+        purged = _finish_sqlite_purge(purge_ids)
+        self._send_json(
+            {
+                "ok": True,
+                "purged": purged,
+                "reason": reason,
+                "blocked_keys": blocked_n,
+            }
+        )
+        return
+
     with _lock:
         data = read_jobs()
-        matched = [
-            j
-            for j in (data.get("jobs") or [])
-            if _job_matches_empty_deleted_reason(j, reason)
-        ]
-    blocked_n = 0
-    try:
-        keys = block_deleted_jobs_batch(matched, keep_tombstone=True)
-        blocked_n = len(keys or [])
-    except TypeError:
-        for j in matched:
-            try:
-                blocked_n += len(block_deleted_job(j, keep_tombstone=True) or [])
-            except TypeError:
-                blocked_n += len(block_deleted_job(j) or [])
-            except Exception as e:
-                print(f"warn: empty-deleted-reason block failed for {j.get('id')}: {e}")
-    except Exception as e:
-        print(f"warn: empty-deleted-reason batch block failed: {e}")
+        matched = [j for j in (data.get("jobs") or []) if _matches(j)]
+    blocked_n = _block_purged_deleted_jobs(matched)
     purge_ids = {j.get("id") for j in matched if j.get("id")}
     with _lock:
         with locked_jobs_for_write(allow_purge=True) as data:
@@ -1728,12 +1855,9 @@ def _handle_empty_deleted_reason(self, payload=None):
                 j
                 for j in (data.get("jobs") or [])
                 if not (
-                    j.get("status") == "deleted"
-                    and (
-                        (j.get("id") in purge_ids)
-                        if purge_ids
-                        else _job_matches_empty_deleted_reason(j, reason)
-                    )
+                    (j.get("id") in purge_ids)
+                    if purge_ids
+                    else _matches(j)
                 )
             ]
             purged = before - len(data["jobs"])
@@ -1767,18 +1891,19 @@ def _handle_start(self, job_id, payload=None):
                 "0", "false", "no", "off", "",
             )
     resume_only = _parse_resume_only(payload)
-    # Generate-resume-only always re-runs PartyRock even if a PDF exists,
-    # then stops before fill.
-    if resume_only:
-        force_partyrock = True
     job = self._job(read_jobs(), job_id)
     if job is None:
         self._send_json({"error": "not found"}, 404)
         return
     # Skip PartyRock when resume already on disk (upload or prior tailor),
     # or when Test Mode toggle disables PartyRock — unless Tailor + fill
-    # explicitly forces PartyRock regeneration.
+    # / explicit regenerate forces PartyRock.
     has_resume = resolve_job_resume_file(job) is not None
+    # Generate-only forces PartyRock only when there is no PDF yet. An
+    # existing resume stays usable; client must send force_partyrock to
+    # regenerate (UI confirms first).
+    if resume_only and not has_resume:
+        force_partyrock = True
     if force_partyrock:
         skip_partyrock = False
     else:

@@ -22,9 +22,6 @@ check "claude CLI on PATH" command -v claude >/dev/null 2>&1
 check "cwd is job-hunter repo" test -f AGENTS.md -a -f PLAYBOOK.md
 check "main venv (.venv)" test -x "$ROOT/.venv/bin/python3"
 check "fastfill venv" test -x "$ROOT/skyvern_runtime/venv/bin/python"
-check "manager_bridge/inbox" test -d "$ROOT/skyvern_runtime/manager_bridge/inbox"
-check "manager_bridge/outbox" test -d "$ROOT/skyvern_runtime/manager_bridge/outbox"
-check "manager_bridge/in_progress" test -d "$ROOT/skyvern_runtime/manager_bridge/in_progress"
 
 if [ "$fail" -eq 0 ]; then
   echo "READY ($ok checks passed)"

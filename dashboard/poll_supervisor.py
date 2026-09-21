@@ -275,6 +275,21 @@ def _continuous_poll_health_snapshot() -> dict:
     try:
         if not CONTINUOUS_POLL_STATE_FILE.is_file():
             return out
+        # Multi-MB state JSON holds the web GIL for tens of seconds and stalls
+        # Resolve & Fetch. Peek the header only.
+        try:
+            if CONTINUOUS_POLL_STATE_FILE.stat().st_size >= 350_000:
+                with CONTINUOUS_POLL_STATE_FILE.open("r", encoding="utf-8", errors="replace") as fh:
+                    head = fh.read(4096)
+                import re as _re_peek
+
+                for key in ("updated_at", "started_at"):
+                    m = _re_peek.search(rf'"{key}"\s*:\s*"([^"]+)"', head)
+                    if m:
+                        out["state_updated_at" if key == "updated_at" else "poll_started_at"] = m.group(1)
+                return out
+        except OSError:
+            return out
         raw = json.loads(CONTINUOUS_POLL_STATE_FILE.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             return out
@@ -1045,6 +1060,54 @@ def _compact_poll_event(row: dict) -> dict:
     return out
 
 
+def _activity_jsonl_tail(path, *, max_lines: int = 400, max_bytes: int = 262144) -> list:
+    """Last JSONL rows without reading a multi-MB file into the web process."""
+    import json as _json
+
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return []
+    try:
+        with path.open("rb") as fh:
+            fh.seek(max(0, size - max_bytes))
+            blob = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    lines = [ln for ln in blob.splitlines() if ln.strip()]
+    if size > max_bytes and lines:
+        lines = lines[1:]
+    rows = []
+    for ln in lines[-max_lines:]:
+        try:
+            row = _json.loads(ln)
+        except _json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def _day_totals_from_daily_file() -> dict | None:
+    """Small poll_daily JSON instead of re-aggregating multi-MB metrics."""
+    import json as _json
+    from datetime import datetime as _dt
+    from datetime import timezone as _tz
+
+    try:
+        day = _dt.now(_tz.utc).strftime("%Y-%m-%d")
+    except Exception:
+        return None
+    path = _poll_daily_log_path(day)
+    if not path.is_file():
+        return None
+    try:
+        raw = _json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, _json.JSONDecodeError, UnicodeError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
 def continuous_poll_activity(*, limit: int = 80) -> dict:
     """Recent continuous-poll activity for the live dashboard panel.
 
@@ -1072,25 +1135,49 @@ def continuous_poll_activity(*, limit: int = 80) -> dict:
     metrics_rows: list[dict] = []
     # Large tail so request totals / 10m window stay accurate (file rotates ~10MB).
     metrics_scan_rows: list[dict] = []
+    activity_heavy = False
     try:
-        from poll_log import read_rotated_metrics
+        state_n = (
+            CONTINUOUS_POLL_STATE_FILE.stat().st_size
+            if CONTINUOUS_POLL_STATE_FILE.is_file()
+            else 0
+        )
+    except OSError:
+        state_n = 0
+    try:
+        metrics_n = POLL_METRICS_FILE.stat().st_size if POLL_METRICS_FILE.is_file() else 0
+    except OSError:
+        metrics_n = 0
+    activity_heavy = state_n >= 350_000 or metrics_n >= 350_000
+    try:
+        if activity_heavy:
+            # Do not json-parse rotated multi-MB logs on the HTTP thread.
+            metrics_scan_rows = _activity_jsonl_tail(POLL_METRICS_FILE, max_lines=400)
+            metrics_rows = metrics_scan_rows
+        else:
+            from poll_log import read_rotated_metrics
 
-        metrics_scan_rows = read_rotated_metrics(POLL_METRICS_FILE)
-        metrics_rows = metrics_scan_rows[-max(limit * 4, 200):] if metrics_scan_rows else []
+            metrics_scan_rows = read_rotated_metrics(POLL_METRICS_FILE)
+            metrics_rows = metrics_scan_rows[-max(limit * 4, 200):] if metrics_scan_rows else []
     except Exception:
         metrics_rows = []
         metrics_scan_rows = []
 
     request_counts = _count_poll_requests(metrics_scan_rows or metrics_rows)
-    day_totals = _aggregate_poll_day_totals(metrics_scan_rows or metrics_rows)
-    try:
-        day_totals = _enrich_day_totals_jobs_new(day_totals)
-    except Exception as e:
-        print(f"warn: poll day open_pulled enrich skipped: {e}")
-    try:
-        _persist_poll_day_totals(day_totals)
-    except Exception as e:
-        print(f"warn: poll_daily persist skipped: {e}")
+    if activity_heavy:
+        day_totals = _day_totals_from_daily_file() or _aggregate_poll_day_totals(
+            metrics_scan_rows or metrics_rows
+        )
+    else:
+        day_totals = _aggregate_poll_day_totals(metrics_scan_rows or metrics_rows)
+        try:
+            day_totals = _enrich_day_totals_jobs_new(day_totals)
+        except Exception as e:
+            print(f"warn: poll day open_pulled enrich skipped: {e}")
+        try:
+            _persist_poll_day_totals(day_totals)
+        except Exception as e:
+            print(f"warn: poll_daily persist skipped: {e}")
 
     preferred: list[dict] = []
     request_summary: list[dict] = []
@@ -1124,7 +1211,7 @@ def continuous_poll_activity(*, limit: int = 80) -> dict:
     recent_sources: list[dict] = []
     state_updated_at = None
     try:
-        if CONTINUOUS_POLL_STATE_FILE.is_file():
+        if (not activity_heavy) and CONTINUOUS_POLL_STATE_FILE.is_file():
             raw_state = json.loads(
                 CONTINUOUS_POLL_STATE_FILE.read_text(encoding="utf-8")
             )

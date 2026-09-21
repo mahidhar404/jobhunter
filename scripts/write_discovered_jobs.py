@@ -187,7 +187,7 @@ def write_full_description(job_id: str, full_text: str) -> None:
     job_dir = RESUMES_DIR / job_id
     try:
         job_dir.mkdir(parents=True, exist_ok=True)
-        (job_dir / "jd_full.txt").write_text(full_text)
+        (job_dir / "jd_full.txt").write_text(full_text, encoding="utf-8")
     except OSError as e:
         # Never fail the whole merge batch on one pathological title/path.
         log(f"warn: jd_full write failed for {job_id[:96]}: {e}")
@@ -249,7 +249,13 @@ def _is_active_match_candidate(job: dict) -> bool:
 
 
 def _normalized_url_keys(record: dict) -> set[str]:
-    return {normalize_url(u) for u in collect_all_urls(record) if normalize_url(u)}
+    try:
+        from posting_identity import owned_job_urls
+
+        urls = owned_job_urls(record)
+    except Exception:
+        urls = collect_all_urls(record)
+    return {normalize_url(u) for u in urls if normalize_url(u)}
 
 
 class _JobIdentityIndex:
@@ -620,10 +626,18 @@ def _item_blocked_by_sets(
     blocked_ids: set,
     blocked_identities: set | None = None,
 ) -> bool:
-    """True when URL keys, base id, or org+title identity hit the blocklist."""
+    """True when URL keys, base id, or org+title identity hit the blocklist.
+
+    Company+title ``job_id_base`` collisions are ignored when the listing has a
+    distinct ATS ``posting_key`` (Lever UUID, etc.). Aggregator boards such as
+    ``jobs.lever.co/jobgether/`` reuse titles across different postings; a prior
+    base-id block must not swallow a new Lever id. URL / posting block keys and
+    inactive org+title tombs still apply.
+    """
     company = item.get("company") or ""
     base_id = job_id_base(company, item.get("title"))
-    if base_id in blocked_ids:
+    pk = posting_key(item)
+    if base_id in blocked_ids and not pk:
         return True
     blocked_keys: set[str] = set()
     for u in collect_all_urls(item):
@@ -695,6 +709,19 @@ def _prep_listing_for_ingest(
         job_type=item.get("job_type"),
         date_posted=date_posted,
     )
+    # Path 1: prune from signals already on the listing (Easy Apply, dead
+    # link, existing filters). Path 2: no reason yet → stay Open; the drip
+    # resolves/fetches and prunes only after that new information arrives.
+    try:
+        from jobhunter.apply_resolve_drain import finalize_ingest_prune_reason
+
+        prune_reason = finalize_ingest_prune_reason(
+            item,
+            filter_reason=prune_reason,
+            description=full_description,
+        )
+    except Exception:
+        pass
     work_mode = detect_work_mode(
         title=title, location=location, description=full_description
     )
@@ -1150,6 +1177,12 @@ def _ingest_prepared(
             entry["deleted_reason"] = prune_reason
             entry["deleted_at"] = now
             entry["status_detail"] = f"Pruned at discovery ({prune_reason})."
+            if prune_reason == "easy_apply":
+                entry["easy_apply"] = True
+                entry["apply_resolve_status"] = "easy_apply"
+                entry["apply_resolve_reason"] = "easy_apply"
+            elif prune_reason == "closed_posting":
+                entry["closed_posting"] = True
             skipped_filtered[prune_reason] = skipped_filtered.get(prune_reason, 0) + 1
             to_block.append({
                 "id": job_id,
@@ -1159,6 +1192,34 @@ def _ingest_prepared(
                 "job_url": url or apply_url,
                 "alternate_urls": list(entry.get("alternate_urls") or []),
             })
+        else:
+            # New LinkedIn / Adzuna survivors only — never stamp deleted-at-write
+            # or existing Open rows (those lack these flags).
+            try:
+                from linkedin_auto_enrich import should_stamp_pending_on_write
+
+                if should_stamp_pending_on_write(entry):
+                    entry["linkedin_auto_enrich_pending"] = True
+            except ImportError:
+                pass
+            try:
+                from adzuna_auto_enrich import (
+                    should_stamp_pending_on_write as should_stamp_adzuna_pending,
+                )
+
+                if should_stamp_adzuna_pending(entry):
+                    entry["adzuna_auto_enrich_pending"] = True
+            except ImportError:
+                pass
+            if item.get("unresolved_apply_url"):
+                entry["unresolved_apply_url"] = True
+                for key in (
+                    "apply_resolve_status",
+                    "apply_resolve_reason",
+                    "apply_resolve_message",
+                ):
+                    if item.get(key):
+                        entry[key] = item[key]
         if upgrading_recovered and existing_match is not None:
             preserved = {
                 "created_at": existing_match.get("created_at"),

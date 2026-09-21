@@ -171,7 +171,7 @@ class DueSelectionTests(unittest.TestCase):
             state, "b", ok=True, outcome="changed",
             base_interval_s=60, now=now - timedelta(hours=1),
         )
-        # c never checked → sorts as epoch → first
+        # c never checked -> sorts as epoch -> first
         due = cp.due_sources(
             state, now=now, intervals=intervals, enabled=["a", "b", "c"],
         )
@@ -180,7 +180,7 @@ class DueSelectionTests(unittest.TestCase):
     def test_lookback_clamped(self):
         state = cp.default_state()
         now = datetime(2026, 8, 31, 12, 0, tzinfo=timezone.utc)
-        # Never checked → cap
+        # Never checked -> cap
         self.assertEqual(
             cp.lookback_days_for_source("adzuna_us", state, now=now),
             cp.POLL_LOOKBACK_DAYS_CAP,
@@ -203,7 +203,7 @@ class DueSelectionTests(unittest.TestCase):
             cp.save_state(state, path)
             now = datetime(2026, 9, 2, 12, 0, tzinfo=timezone.utc)
             with mock.patch(
-                "poll_units.load_hot_slugs",
+                "poll_units.load_poll_ats_slugs",
                 return_value=[("greenhouse", "acme")],
             ), mock.patch("poll_units._active_set", return_value=set()):
                 cp.seed_poll_freshness_after_catchup(
@@ -274,7 +274,7 @@ class CatalogGatingTests(unittest.TestCase):
         now = datetime(2026, 8, 31, 12, 0, tzinfo=timezone.utc)
         state = cp.default_state()
         slugs = [("greenhouse", "acme"), ("lever", "okta")]
-        with mock.patch.object(pu, "load_hot_slugs", return_value=slugs), \
+        with mock.patch.object(pu, "load_poll_ats_slugs", return_value=slugs), \
              mock.patch.object(pu, "_active_set", return_value=set()), \
              mock.patch.object(pu, "is_circuit_open", return_value=False), \
              mock.patch.object(pu, "compute_tier", return_value="HOT"), \
@@ -303,7 +303,7 @@ class CatalogGatingTests(unittest.TestCase):
             ck.write_text(json.dumps({"status": "incomplete"}), encoding="utf-8")
             self.assertIsNone(cp.discovery_blocks_poll(ck, pause_path=pause))
 
-            # Live running + fresh heartbeat → block.
+            # Live running + fresh heartbeat -> block.
             now = datetime(2026, 9, 2, 12, 0, tzinfo=timezone.utc)
             ck.write_text(json.dumps({
                 "status": "running",
@@ -314,7 +314,7 @@ class CatalogGatingTests(unittest.TestCase):
                 "running",
             )
 
-            # Pause file active → block.
+            # Pause file active -> block.
             ck.write_text(json.dumps({"status": "done"}), encoding="utf-8")
             pause.write_text(json.dumps({"active": True, "restore": True}), encoding="utf-8")
             self.assertEqual(
@@ -322,14 +322,14 @@ class CatalogGatingTests(unittest.TestCase):
                 "pause_active",
             )
 
-            # Orphaned pause (Discover not live) → heal clears it.
+            # Orphaned pause (Discover not live) -> heal clears it.
             self.assertTrue(
                 cp.heal_stale_discovery_pause(pause_path=pause, checkpoint_path=ck)
             )
             self.assertFalse(pause.exists())
             self.assertIsNone(cp.discovery_blocks_poll(ck, pause_path=pause))
 
-            # Live Discover + pause → heal must NOT clear.
+            # Live Discover + pause -> heal must NOT clear.
             pause.write_text(json.dumps({"active": True, "restore": True}), encoding="utf-8")
             ck.write_text(json.dumps({
                 "status": "running",
@@ -359,11 +359,17 @@ class CatalogGatingTests(unittest.TestCase):
         self.assertIn("data scientist", ADZUNA_CONTINUOUS_TERMS)
         self.assertIn("ai engineer", ADZUNA_CONTINUOUS_TERMS)
         self.assertNotIn("nlp engineer", ADZUNA_CONTINUOUS_TERMS)
-        # Stronger non-DS prune: drop devops / engineering / admin flood tags.
-        self.assertEqual(set(REMOTEOK_CONTINUOUS_TAGS), {"python", "data", "ml"})
-        self.assertEqual(set(JOBICY_CONTINUOUS_INDUSTRIES), {"data-science"})
+        # Lean RemoteOK tags + Jobicy industries (poll unions untagged /api too).
+        self.assertEqual(
+            set(REMOTEOK_CONTINUOUS_TAGS),
+            {"python", "data", "ml", "ai", "datascience"},
+        )
+        self.assertEqual(
+            set(JOBICY_CONTINUOUS_INDUSTRIES),
+            {"data-science", "engineering"},
+        )
         self.assertNotIn("devops", REMOTEOK_CONTINUOUS_TAGS)
-        self.assertNotIn("engineering", JOBICY_CONTINUOUS_INDUSTRIES)
+        self.assertNotIn("admin", JOBICY_CONTINUOUS_INDUSTRIES)
 
     def test_himalayas_and_rss_accept_poll_mode(self):
         import scrape_himalayas as him
@@ -395,11 +401,25 @@ class BuildCmdTests(unittest.TestCase):
             adzuna_term="machine learning engineer",
         )
         self.assertIn("--max-days", cmd)
-        self.assertIn("1", cmd)
+        idx = cmd.index("--max-days")
+        self.assertEqual(cmd[idx + 1], "2")
         self.assertIn("--terms", cmd)
         self.assertIn("--country", cmd)
         self.assertIn("us", cmd)
         self.assertIn("--skip-urls", cmd)
+
+    def test_adzuna_cmd_max_days_floors_and_caps(self):
+        listing = Path("/tmp/adzuna-poll.json")
+        cmd1 = cp.build_scrape_cmd(
+            "adzuna_us", listing, lookback_days=1, skip_urls=None,
+            adzuna_term="data engineer",
+        )
+        self.assertEqual(cmd1[cmd1.index("--max-days") + 1], "1")
+        cmd3 = cp.build_scrape_cmd(
+            "adzuna_us", listing, lookback_days=9, skip_urls=None,
+            adzuna_term="data engineer",
+        )
+        self.assertEqual(cmd3[cmd3.index("--max-days") + 1], "3")
 
     def test_ats_cmd_no_guess(self):
         cmd = cp.build_scrape_cmd(
@@ -411,12 +431,19 @@ class BuildCmdTests(unittest.TestCase):
 
     def test_builtin_days_since_updated(self):
         cmd = cp.build_scrape_cmd(
-            "builtin", Path("/tmp/bi.json"), lookback_days=2, skip_urls=None,
+            "builtin", Path("/tmp/bi.json"), lookback_days=1, skip_urls=None,
         )
         self.assertIn("--days-since-updated", cmd)
-        self.assertIn("1", cmd)
+        # Healthy lean: Past 24h (floor=1), aligned with Scout hours_old=24.
+        days_idx = cmd.index("--days-since-updated")
+        self.assertEqual(cmd[days_idx + 1], "1")
+        self.assertEqual(cmd[days_idx + 1], str(cp.BUILTIN_POLL_DAYS_FLOOR))
+        pages_idx = cmd.index("--max-pages-per-term")
+        self.assertEqual(cmd[pages_idx + 1], str(cp.BUILTIN_POLL_MAX_PAGES))
+        self.assertEqual(cp.BUILTIN_POLL_MAX_PAGES, 9)
         self.assertIn("--terms", cmd)
-        # 1 term/tick (not the full K=7) while search is returning [].
+        # Default fallback when no builtin_terms passed: first continuous term only.
+        # Live ticks pass next_builtin_terms() (2 terms) via run_one_source.
         idx = cmd.index("--terms")
         terms = []
         for tok in cmd[idx + 1:]:
@@ -424,6 +451,14 @@ class BuildCmdTests(unittest.TestCase):
                 break
             terms.append(tok)
         self.assertEqual(len(terms), 1)
+
+    def test_builtin_days_respects_lookback_above_floor(self):
+        cmd = cp.build_scrape_cmd(
+            "builtin", Path("/tmp/bi.json"), lookback_days=3, skip_urls=None,
+        )
+        days_idx = cmd.index("--days-since-updated")
+        # Gap lookback widens Past 24h → Past 3 days.
+        self.assertEqual(cmd[days_idx + 1], "3")
 
     def test_builtin_cmd_uses_passed_term(self):
         cmd = cp.build_scrape_cmd(
@@ -434,6 +469,10 @@ class BuildCmdTests(unittest.TestCase):
         idx = cmd.index("--terms")
         self.assertEqual(cmd[idx + 1], "analytics engineer")
         self.assertNotIn("data scientist", cmd[idx + 1:])
+        pages_idx = cmd.index("--max-pages-per-term")
+        self.assertEqual(cmd[pages_idx + 1], str(cp.BUILTIN_POLL_MAX_PAGES))
+        days_idx = cmd.index("--days-since-updated")
+        self.assertEqual(cmd[days_idx + 1], str(cp.BUILTIN_POLL_DAYS_FLOOR))
 
     def test_scout_lean_hours_old_always_24(self):
         """Lean poll Scout stays past-24h even when lookback_days > 1."""
@@ -451,7 +490,8 @@ class BuildCmdTests(unittest.TestCase):
             self.assertIn("data scientist", cmd)
             self.assertIn("--results-per-term", cmd)
             rpt_idx = cmd.index("--results-per-term")
-            self.assertEqual(cmd[rpt_idx + 1], "15")
+            from poll_units import scout_results_per_term
+            self.assertEqual(cmd[rpt_idx + 1], str(scout_results_per_term()))
         li = cp.build_scrape_cmd(
             "linkedin", Path("/tmp/li-poll.json"), lookback_days=1, skip_urls=None,
             scout_terms=["data scientist"],
@@ -467,8 +507,8 @@ class BuildCmdTests(unittest.TestCase):
         self.assertEqual(cmd[idx + 1], "72")
 
     def test_scout_intervals_staggered(self):
-        self.assertEqual(cp.DEFAULT_INTERVALS_S["indeed"], 3 * 3600)
-        self.assertEqual(cp.DEFAULT_INTERVALS_S["linkedin"], 4 * 3600)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["indeed"], 60 * 60)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["linkedin"], 60 * 60)
         self.assertTrue(cp.continuous_poll_scout_enabled())
 
     def test_adzuna_interval_45m(self):
@@ -493,17 +533,28 @@ class BuildCmdTests(unittest.TestCase):
         self.assertGreaterEqual(INTERVAL_DRIP_HIMALAYAS_S, FLOOR_TIER0_S)
         self.assertGreaterEqual(INTERVAL_DRIP_RSS_S, FLOOR_TIER0_S)
         self.assertLessEqual(INTERVAL_DRIP_HIMALAYAS_S, 30 * 60)
-        # RSS is the slow drip lane (2h), not the 20–30m Himalayas cadence.
-        self.assertEqual(INTERVAL_DRIP_RSS_S, 2 * 3600)
+        # RSS mean is 30m (staggered vs Himalayas 15m); empty backoff still caps at DRIP_CEILING 2h.
+        self.assertEqual(INTERVAL_DRIP_RSS_S, 30 * 60)
         self.assertNotEqual(INTERVAL_DRIP_HIMALAYAS_S, INTERVAL_DRIP_RSS_S)
         self.assertEqual(cp.DEFAULT_INTERVALS_S["jobicy"], INTERVAL_SHALLOW_FEED_S)
         self.assertEqual(cp.DEFAULT_INTERVALS_S["remotive"], INTERVAL_REMOTIVE_S)
+        # Remotive: cheap one-GET API -> 1h mean (was 4h); 8h tmax for blocker backoff.
+        self.assertEqual(INTERVAL_REMOTIVE_S, 60 * 60)
+        self.assertEqual(INTERVAL_REMOTIVE_S, INTERVAL_SHALLOW_FEED_S)
+        from poll_units import SHALLOW_FEED_FULL_TMAX_S, source_tmax_s
+
+        self.assertEqual(source_tmax_s("remotive"), SHALLOW_FEED_FULL_TMAX_S)
+        self.assertEqual(SHALLOW_FEED_FULL_TMAX_S, 8 * 3600)
         self.assertEqual(cp.DEFAULT_INTERVALS_S["remoteok"], INTERVAL_REMOTEOK_S)
-        self.assertEqual(cp.DEFAULT_INTERVALS_S["expresskaam"], 4 * 3600)
-        self.assertEqual(cp.DEFAULT_INTERVALS_S["indeed"], 3 * 3600)
-        self.assertEqual(cp.DEFAULT_INTERVALS_S["linkedin"], 4 * 3600)
-        self.assertEqual(cp.DEFAULT_INTERVALS_S["builtin"], 30 * 60)
+        self.assertEqual(INTERVAL_REMOTEOK_S, 60 * 60)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["expresskaam"], 60 * 60)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["internshala"], 60 * 60)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["indeed"], 60 * 60)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["linkedin"], 60 * 60)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["builtin"], 60 * 60)
         self.assertEqual(cp.DEFAULT_INTERVALS_S["greenhouse"], 20 * 60)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["workable"], 60 * 60)
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["recruitee"], 60 * 60)
 
 
 class PollOnceDryRunTests(unittest.TestCase):
@@ -678,6 +729,37 @@ class MergeYieldOutcomeTests(unittest.TestCase):
             self.assertEqual(result.get("detail_stage"), "skipped")
             merge.assert_not_called()
 
+    def test_builtin_login_blocker_opens_circuit(self):
+        import poll_units as pu
+
+        with tempfile.TemporaryDirectory() as td:
+            listing = Path(td) / "builtin.json"
+            listing.write_text("[]", encoding="utf-8")
+            state = cp.default_state()
+            now = datetime(2026, 9, 10, 18, 0, tzinfo=timezone.utc)
+            proc = __import__("subprocess").CompletedProcess(
+                ["fake"],
+                2,
+                stdout="",
+                stderr="failed: builtin_blocker:login_wall -> not hash_skip",
+            )
+            with mock.patch.object(cp, "listing_path_for", return_value=listing), \
+                 mock.patch.object(cp, "build_scrape_cmd", return_value=["fake"]), \
+                 mock.patch.object(cp, "merge_listing") as merge:
+                result = cp.run_one_source(
+                    "builtin",
+                    state,
+                    merge=True,
+                    now=now,
+                    run_cmd=lambda _cmd: proc,
+                )
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["outcome"], "failed")
+            rec = state["sources"]["builtin"]
+            self.assertTrue(pu.is_circuit_open(rec, now))
+            self.assertIn("login_wall", (rec.get("circuit_reason") or "").lower())
+            merge.assert_not_called()
+
     def test_poll_scrape_env_builtin_disables_scrapling(self):
         env = cp.poll_scrape_env("builtin", {"PATH": "/x", "PYTHONUTF8": "1"})
         self.assertEqual(env["JOBHUNTER_SCRAPLING"], "0")
@@ -738,7 +820,14 @@ class MergeYieldOutcomeTests(unittest.TestCase):
             self.assertNotEqual(cp.listing_url_fingerprint(a), cp.listing_url_fingerprint(c))
 
     def test_drip_empty_stretch_caps_at_2h_then_hit_pulls_back(self):
-        from poll_units import DRIP_CEILING_S, INTERVAL_DRIP_RSS_S, update_source_after_check
+        from poll_units import (
+            DRIP_CEILING_S,
+            DRIP_JITTER_MAX_MULT,
+            DRIP_JITTER_MIN_MULT,
+            FLOOR_TIER0_S,
+            INTERVAL_DRIP_RSS_S,
+            update_source_after_check,
+        )
 
         rec = cp.empty_source_state()
         rec["interval_s"] = INTERVAL_DRIP_RSS_S
@@ -762,10 +851,11 @@ class MergeYieldOutcomeTests(unittest.TestCase):
             base_interval_s=INTERVAL_DRIP_RSS_S,
             relevant_new=2,
         )
-        self.assertGreaterEqual(int(rec["interval_s"]), 15 * 60)
-        self.assertLessEqual(int(rec["interval_s"]), DRIP_CEILING_S)
-        # RSS mean is the 2h ceiling — a hit snaps to that base, not a stretch above it.
-        self.assertEqual(int(rec["interval_s"]), INTERVAL_DRIP_RSS_S)
+        wait = int(rec["interval_s"])
+        # Yield hit: jittered around 30m mean, pulled back under empty-backoff 2h ceiling.
+        self.assertLess(wait, DRIP_CEILING_S)
+        self.assertGreaterEqual(wait, max(FLOOR_TIER0_S, int(INTERVAL_DRIP_RSS_S * DRIP_JITTER_MIN_MULT)))
+        self.assertLessEqual(wait, min(DRIP_CEILING_S, int(INTERVAL_DRIP_RSS_S * DRIP_JITTER_MAX_MULT)))
         self.assertEqual(int(rec.get("consecutive_unchanged") or 0), 0)
 
 
@@ -802,19 +892,19 @@ class PerBoardAtsOutcomeTests(unittest.TestCase):
                  mock.patch.object(cp, "LISTINGS_POLL", td_path), \
                  mock.patch.object(cp, "SLUG_BATCH_FILE", td_path / "slugs.json"), \
                  mock.patch("poll_units.compute_tier", side_effect=lambda p, s: "ACTIVE"):
-                # Point listing path used inside run_ats_batch via date-based name —
-                # run_ats_batch builds LISTINGS_POLL / f"{date}-ats-batch-poll.json".
-                # Patch date.today to a fixed day and write outcomes next to that path.
+                # Point listing path used inside run_ats_batch via date-based name
+                # + stable time_ns so the board_outcomes sidecar matches --out.
                 from datetime import date as date_cls
                 day = date_cls(2026, 9, 2)
-                target = td_path / f"{day.isoformat()}-ats-batch-poll.json"
-                target.write_text(listing.read_text(encoding="utf-8"), encoding="utf-8")
-                target.with_name(target.stem + ".board_outcomes.json").write_text(
-                    json.dumps(outcomes), encoding="utf-8",
-                )
                 with mock.patch.object(cp, "date") as date_mod, \
+                     mock.patch.object(cp.time, "time_ns", return_value=42), \
                      mock.patch("http_cache.promote_fingerprint", return_value=None):
                     date_mod.today.return_value = day
+                    target = td_path / f"{day.isoformat()}-ats-batch-poll-42.json"
+                    target.write_text(listing.read_text(encoding="utf-8"), encoding="utf-8")
+                    target.with_name(target.stem + ".board_outcomes.json").write_text(
+                        json.dumps(outcomes), encoding="utf-8",
+                    )
                     cp.run_ats_batch(
                         state,
                         [("greenhouse", "quiet"), ("lever", "noisy")],
@@ -1129,14 +1219,14 @@ class EncodingPoisonHealTests(unittest.TestCase):
                 },
             }), encoding="utf-8")
             loaded = cp.load_state(path)
-            self.assertEqual(loaded["sources"]["indeed"]["interval_s"], 3 * 3600)
+            self.assertEqual(loaded["sources"]["indeed"]["interval_s"], 60 * 60)
             self.assertEqual(loaded["sources"]["indeed"]["consecutive_failed"], 0)
             self.assertEqual(loaded["sources"]["indeed"]["ewma"]["empty_streak"], 0)
             self.assertEqual(loaded["sources"]["adzuna_us"]["interval_s"], 45 * 60)
             self.assertEqual(loaded["sources"]["remoteok"]["interval_s"], cp.INTERVAL_REMOTEOK_S)
             self.assertEqual(loaded["sources"]["rss_feeds"]["interval_s"], cp.INTERVAL_DRIP_RSS_S)
-            self.assertEqual(loaded["sources"]["himalayas"]["interval_s"], 20 * 60)
-            self.assertEqual(loaded["sources"]["linkedin"]["interval_s"], 4 * 3600)
+            self.assertEqual(loaded["sources"]["himalayas"]["interval_s"], cp.INTERVAL_DRIP_HIMALAYAS_S)
+            self.assertEqual(loaded["sources"]["linkedin"]["interval_s"], 60 * 60)
             self.assertEqual(loaded["sources"]["builtin"]["interval_s"], 1800)
             self.assertEqual(loaded["sources"]["greenhouse"]["interval_s"], 86400)
             vip = loaded["units"]["greenhouse:acme"]
@@ -1144,13 +1234,60 @@ class EncodingPoisonHealTests(unittest.TestCase):
             self.assertEqual(vip["ewma"]["relevant_new"], 2.5)
             self.assertEqual(vip["ewma"]["error_rate"], 0.1)
 
-    def test_linkedin_unchanged_stretch_not_healed(self):
+    def test_himalayas_failed_backoff_not_healed(self):
+        """Blocker stretch must stick; empty stretch may still snap for recency."""
+        empty = {
+            "interval_s": 40 * 60,
+            "consecutive_failed": 0,
+            "last_error": None,
+        }
+        self.assertTrue(cp.source_interval_is_poisoned("himalayas", empty))
+        blocked = {
+            "interval_s": 40 * 60,
+            "consecutive_failed": 2,
+            "last_error": "HTTP 429",
+        }
+        self.assertFalse(cp.source_interval_is_poisoned("himalayas", blocked))
+        blocked_default = {
+            "interval_s": cp.INTERVAL_DRIP_HIMALAYAS_S,
+            "consecutive_failed": 3,
+            "last_error": "too many requests",
+        }
+        self.assertFalse(cp.source_interval_is_poisoned("himalayas", blocked_default))
+
+    def test_remoteok_failed_backoff_not_healed(self):
+        """Fail stretch up to tmax sticks; leftover empty stretch above mean snaps."""
+        empty_old = {
+            "interval_s": 8 * 3600,
+            "consecutive_failed": 0,
+            "last_error": None,
+        }
+        self.assertTrue(cp.source_interval_is_poisoned("remoteok", empty_old))
+        blocked = {
+            "interval_s": 8 * 3600,
+            "consecutive_failed": 2,
+            "last_error": "HTTP 429",
+        }
+        self.assertFalse(cp.source_interval_is_poisoned("remoteok", blocked))
+        parked_24h = {
+            "interval_s": 24 * 3600,
+            "consecutive_failed": 2,
+            "last_error": "HTTP 429",
+        }
+        self.assertTrue(cp.source_interval_is_poisoned("remoteok", parked_24h))
+
+    def test_linkedin_above_default_is_healed(self):
+        """Former 4h parks snap to 1h DEFAULT (tmax == mean; no empty stretch above)."""
         rec = {
             "interval_s": 8 * 3600,
             "consecutive_failed": 0,
             "last_error": None,
         }
-        self.assertFalse(cp.source_interval_is_poisoned("linkedin", rec))
+        self.assertTrue(cp.source_interval_is_poisoned("linkedin", rec))
+        self.assertEqual(cp.DEFAULT_INTERVALS_S["linkedin"], 60 * 60)
+        state = {"sources": {"linkedin": dict(rec)}}
+        self.assertEqual(cp.heal_poisoned_source_intervals(state), ["linkedin"])
+        self.assertEqual(state["sources"]["linkedin"]["interval_s"], 60 * 60)
 
     def test_encoding_error_does_not_fail_stretch(self):
         state = cp.default_state()
@@ -1161,10 +1298,10 @@ class EncodingPoisonHealTests(unittest.TestCase):
             ok=False,
             error="charmap codec can't encode character",
             now=now,
-            base_interval_s=4 * 3600,
+            base_interval_s=cp.INTERVAL_REMOTEOK_S,
         )
         rec = state["sources"]["remoteok"]
-        self.assertEqual(rec["interval_s"], 4 * 3600)
+        self.assertEqual(rec["interval_s"], cp.INTERVAL_REMOTEOK_S)
         self.assertEqual(rec["consecutive_failed"], 0)
         self.assertTrue(cp.is_encoding_poison_error(rec["last_error"]))
 
@@ -1275,10 +1412,108 @@ class AtsProbeMetaTests(unittest.TestCase):
         }
         scratch = cp._scratch_from_state(state)
         self.assertEqual(scratch["builtin_term_idx"], 4)
-        dst = {"units": {}, "sources": {}}
+        dst = {"units": {}, "sources": {}, "adzuna_term_idx": 2}
         cp._apply_scratch_state(dst, scratch)
         self.assertEqual(dst["builtin_term_idx"], 4)
+        # Untouched Adzuna cursor must not be rewritten (cross-family clobber).
         self.assertEqual(dst["adzuna_term_idx"], 2)
+        self.assertNotIn("_adzuna_term_idx_dirty", scratch)
+
+    def test_adzuna_term_idx_only_persists_when_dirty(self):
+        dst = {"units": {}, "sources": {}, "adzuna_term_idx": 5}
+        clean = cp._scratch_from_state({"adzuna_term_idx": 5, "units": {}, "sources": {}})
+        clean["adzuna_term_idx"] = 9  # would clobber if applied blindly
+        cp._apply_scratch_state(dst, clean)
+        self.assertEqual(dst["adzuna_term_idx"], 5)
+
+        dirty = {"adzuna_term_idx": 6, "_adzuna_term_idx_dirty": True, "units": {}, "sources": {}}
+        cp._apply_scratch_state(dst, dirty)
+        self.assertEqual(dst["adzuna_term_idx"], 6)
+
+    def test_scout_term_idx_only_persists_when_dirty(self):
+        """ATS/feeds scratch must not rewind Indeed/LinkedIn term rotation."""
+        dst = {
+            "units": {},
+            "sources": {},
+            "scout_term_idx": {"indeed": 5, "linkedin": 12},
+        }
+        clean = cp._scratch_from_state(
+            {
+                "units": {},
+                "sources": {},
+                "scout_term_idx": {"indeed": 5, "linkedin": 12},
+            }
+        )
+        clean["scout_term_idx"] = {"indeed": 2, "linkedin": 12}  # stale ATS snapshot
+        cp._apply_scratch_state(dst, clean)
+        self.assertEqual(dst["scout_term_idx"]["indeed"], 5)
+        self.assertNotIn("_scout_term_idx_dirty", clean)
+
+        dirty = {
+            "units": {},
+            "sources": {},
+            "scout_term_idx": {"indeed": 8, "linkedin": 12},
+            "_scout_term_idx_dirty": True,
+        }
+        cp._apply_scratch_state(dst, dirty)
+        self.assertEqual(dst["scout_term_idx"]["indeed"], 8)
+
+    def test_run_family_work_marks_scout_term_idx_dirty(self):
+        state = cp.default_state()
+        state["scout_term_idx"] = {"indeed": 2}
+        now = datetime(2026, 9, 15, 12, 0, tzinfo=timezone.utc)
+        with mock.patch.object(cp, "run_one_source", return_value={"ok": True, "source": "indeed"}):
+            cp.run_family_work(
+                "scouts",
+                {"family": "scouts", "ats_tasks": [], "deferred": 0, "sources": ["indeed"]},
+                state,
+                dry_run=True,
+                now=now,
+                merge=False,
+            )
+        self.assertTrue(state.get("_scout_term_idx_dirty"))
+        # Cursor advances by scout_terms_per_run() (default 8).
+        from poll_units import scout_terms_per_run
+
+        self.assertEqual(
+            state["scout_term_idx"]["indeed"],
+            2 + scout_terms_per_run(),
+        )
+
+    def test_next_adzuna_term_marks_dirty(self):
+        state = {"adzuna_term_idx": 5}
+        term = cp._next_adzuna_term(state)
+        self.assertEqual(term, "applied scientist")
+        self.assertEqual(state["adzuna_term_idx"], 6)
+        self.assertTrue(state["_adzuna_term_idx_dirty"])
+
+    def test_adzuna_gate_skip_does_not_advance_term(self):
+        state = cp.default_state()
+        state["adzuna_term_idx"] = 5
+        now = datetime(2026, 9, 14, 12, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            with mock.patch.object(cp, "claim_adzuna_fetch_gate", return_value=False), \
+                 mock.patch.object(cp, "LISTINGS_POLL", td_path), \
+                 mock.patch.object(cp, "listing_path_for",
+                                   return_value=td_path / "adzuna.json"):
+                result = cp.run_one_source(
+                    "adzuna_us", state, dry_run=False, merge=False, now=now,
+                )
+        self.assertEqual(result.get("skipped"), "adzuna_gate")
+        self.assertEqual(state["adzuna_term_idx"], 5)
+        self.assertFalse(state.get("_adzuna_term_idx_dirty"))
+
+    def test_redact_adzuna_circuit_reason_strips_keys(self):
+        raw = (
+            "failed: Adzuna HTTP 503 for "
+            "https://api.adzuna.com/v1/api/jobs/us/search/1?"
+            "app_id=secretid&app_key=secretkey&what=ml"
+        )
+        red = cp._redact_adzuna_circuit_reason(raw)
+        self.assertNotIn("secretid", red)
+        self.assertNotIn("secretkey", red)
+        self.assertIn("REDACTED", red)
 
     def test_run_ats_batch_emits_coverage_slot_probe(self):
         emitted: list[dict] = []
@@ -1359,7 +1594,7 @@ class Breezy304AndRollupTests(unittest.TestCase):
             fake_proc = mock.Mock(returncode=0, stdout="", stderr="")
             from datetime import date as date_cls
             day = date_cls(2026, 9, 14)
-            target = td_path / f"{day.isoformat()}-ats-batch-poll.json"
+            target = td_path / f"{day.isoformat()}-ats-batch-poll-42.json"
             target.write_text("[]\n", encoding="utf-8")
             outcomes = {
                 "breezy:alpha": "skipped_304",
@@ -1373,6 +1608,7 @@ class Breezy304AndRollupTests(unittest.TestCase):
                  mock.patch.object(cp, "LISTINGS_POLL", td_path), \
                  mock.patch.object(cp, "SLUG_BATCH_FILE", td_path / "slugs.json"), \
                  mock.patch.object(cp, "date") as date_mod, \
+                 mock.patch.object(cp.time, "time_ns", return_value=42), \
                  mock.patch("http_cache.promote_fingerprint", return_value=None):
                 date_mod.today.return_value = day
                 cp.run_ats_batch(

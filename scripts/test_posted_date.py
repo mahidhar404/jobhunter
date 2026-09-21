@@ -23,7 +23,7 @@ class TestExtractDatePosted(unittest.TestCase):
             "</script>"
         )
         exact, approx = extract_date_posted(html)
-        self.assertEqual(exact, "2026-08-04")
+        self.assertEqual(exact, "2026-08-04T09:00:00Z")
         self.assertIsNone(approx)
 
     def test_relative_approx(self):
@@ -43,6 +43,60 @@ class TestExtractDatePosted(unittest.TestCase):
         self.assertEqual(exact, "2026-08-04")
         # approx still computed by extractor; callers drop it when exact present
         self.assertIsNotNone(approx)
+
+
+    def test_relative_hours_utc_iso(self):
+        from datetime import datetime, timezone
+        from posted_date import relative_posted_approx
+
+        now = datetime(2026, 9, 17, 15, 30, 0, tzinfo=timezone.utc)
+        approx = relative_posted_approx("Posted 2 hours ago", now=now)
+        self.assertEqual(approx, "2026-09-17T13:30:00Z")
+
+    def test_relative_compact_h(self):
+        from datetime import datetime, timezone
+        from posted_date import relative_posted_approx
+
+        now = datetime(2026, 9, 17, 15, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(
+            relative_posted_approx("<span>Posted 5h ago</span>", now=now),
+            "2026-09-17T10:00:00Z",
+        )
+
+    def test_relative_an_hour_ago(self):
+        """Built In chrome uses 'Posted An Hour Ago' (word form, not digit)."""
+        from datetime import datetime, timezone
+        from posted_date import relative_posted_approx
+
+        now = datetime(2026, 9, 17, 15, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(
+            relative_posted_approx("<span>Posted An Hour Ago</span>", now=now),
+            "2026-09-17T14:00:00Z",
+        )
+        self.assertEqual(
+            relative_posted_approx("Posted a minute ago", now=now),
+            "2026-09-17T14:59:00Z",
+        )
+
+    def test_date_only_exact_keeps_subday_fallback(self):
+        job = {}
+        self.assertTrue(
+            apply_posted_dates(
+                job, "2026-09-17", "2026-09-17T14:00:00Z", source="builtin_page"
+            )
+        )
+        self.assertEqual(job["date_posted"], "2026-09-17")
+        self.assertEqual(job["date_posted_fallback"], "2026-09-17T14:00:00Z")
+        self.assertEqual(job["date_posted_source"], "builtin_page")
+
+    def test_relative_days_still_date_only(self):
+        from datetime import datetime, timezone, timedelta
+        from posted_date import extract_date_posted
+
+        now = datetime(2026, 9, 17, 15, 0, 0, tzinfo=timezone.utc)
+        exact, approx = extract_date_posted("<span>Posted 2 Days Ago</span>", now=now)
+        self.assertIsNone(exact)
+        self.assertEqual(approx, (now.date() - timedelta(days=2)).isoformat())
 
     def test_empty(self):
         self.assertEqual(extract_date_posted("<html>nothing</html>"), (None, None))

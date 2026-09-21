@@ -109,6 +109,30 @@ class BlockDeletedJobsBatchTests(unittest.TestCase):
         # Bare path-only keys are poison and must not enter the set.
         self.assertNotIn("https://indeed.com/viewjob", blocked)
 
+    def test_flexon_job_query_block_is_id_scoped(self):
+        """One deleted Flexon ``?job=`` URL must not tombstone the whole /jobs board."""
+        a = "https://flexontechnologies.com/jobs?job=aaa111"
+        b = "https://flexontechnologies.com/jobs?job=bbb222"
+        bu.block_deleted_job({
+            "id": "flexon-a",
+            "company": "Flexon Technologies",
+            "title": "Data Engineer",
+            "job_url": a,
+        })
+        blocked = bu.load_blocked_url_set()
+        self.assertTrue(bu.is_url_blocked(a, blocked))
+        self.assertFalse(bu.is_url_blocked(b, blocked))
+        keys_a = bu.block_keys_for_url(a)
+        self.assertTrue(any("job=aaa111" in k for k in keys_a))
+        self.assertNotIn("https://flexontechnologies.com/jobs", keys_a)
+        self.assertNotIn("https://flexontechnologies.com/jobs", blocked)
+
+    def test_path_id_ats_url_still_gets_path_only_key(self):
+        """Greenhouse-style path ids still strip tracking query via path-only key."""
+        url = "https://boards.greenhouse.io/acme/jobs/999?gh_src=track"
+        keys = bu.block_keys_for_url(url)
+        self.assertIn("https://boards.greenhouse.io/acme/jobs/999", keys)
+
     def test_purge_poison_indeed_viewjob_keys(self):
         bu.BLOCKED_URLS_FILE.write_text(json.dumps({
             "urls": [
@@ -124,6 +148,52 @@ class BlockDeletedJobsBatchTests(unittest.TestCase):
         self.assertEqual(removed, 2)
         data = json.loads(bu.BLOCKED_URLS_FILE.read_text())
         self.assertEqual(data["urls"], ["https://indeed.com/viewjob?jk=keepme"])
+
+    def test_purge_poison_bare_query_board_keys_flexon(self):
+        bu.BLOCKED_URLS_FILE.write_text(json.dumps({
+            "urls": [
+                "https://flexontechnologies.com/jobs",
+                "https://flexontechnologies.com/jobs?job=keepme",
+                "https://boards.greenhouse.io/acme/jobs/999",
+                # Real posting paths that happen to end in /apply must stay.
+                "https://account.amazon.jobs/jobs/10512074/apply",
+            ],
+            "ids": [],
+            "tombstones": [],
+            "updated_at": None,
+        }) + "\n")
+        removed = bu.purge_poison_bare_query_board_keys()
+        self.assertEqual(removed, 1)
+        data = json.loads(bu.BLOCKED_URLS_FILE.read_text())
+        self.assertEqual(
+            sorted(data["urls"]),
+            [
+                "https://account.amazon.jobs/jobs/10512074/apply",
+                "https://boards.greenhouse.io/acme/jobs/999",
+                "https://flexontechnologies.com/jobs?job=keepme",
+            ],
+        )
+        blocked = bu.load_blocked_url_set()
+        self.assertFalse(
+            bu.is_url_blocked(
+                "https://flexontechnologies.com/jobs?job=newjob", blocked
+            )
+        )
+        self.assertTrue(
+            bu.is_url_blocked(
+                "https://flexontechnologies.com/jobs?job=keepme", blocked
+            )
+        )
+        self.assertTrue(
+            bu.is_url_blocked(
+                "https://account.amazon.jobs/jobs/10512074/apply", blocked
+            )
+        )
+
+    def test_apply_suffix_path_only_key_preserved(self):
+        url = "https://account.amazon.jobs/jobs/10512074/apply?utm_source=x"
+        keys = bu.block_keys_for_url(url)
+        self.assertIn("https://account.amazon.jobs/jobs/10512074/apply", keys)
 
 
 if __name__ == "__main__":

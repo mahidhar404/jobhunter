@@ -113,7 +113,7 @@ def test_hierarchical_fixture_commits_leaf_chip() -> None:
 
 
 def test_accenture_auth_gate_documented() -> None:
-    wd_notes = ROOT.parents[1] / "ats_notes" / "workday.md"
+    wd_notes = ROOT.parents[1] / "docs" / "archive" / "ats_notes" / "workday.md"
     text = wd_notes.read_text(encoding="utf-8")
     assert "Accenture" in text
     assert "blocker" in text.lower() or "auth" in text.lower()

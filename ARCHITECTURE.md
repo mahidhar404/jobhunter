@@ -54,17 +54,9 @@ WSL systemd trio is **DISABLED** — do not start; do not enable `JobHunterWSLWa
 `GET /api/jobs` stamp/ETag contract unchanged.  
 Clients: `https://spiderman.tail393012.ts.net`.
 
-## WSL rollback (DISABLED — not prod)
+## WSL (DISABLED — not prod)
 
-Do **not** start or enable these unless rolling back:
-
-| Unit | Command |
-|------|---------|
-| `jobhunter-dashboard.service` | `dashboard/server.py` (`JOBHUNTER_SEPARATE_WORKER=1`) |
-| `jobhunter-poll.service` | `scripts/continuous_poll.py` |
-| `jobhunter-worker.service` | `python -m jobhunter.worker` |
-
-Rollback recipe (from cutover notes): enable WSL units (`install_wsl_systemd.sh`) + portproxy (`windows_portproxy_dashboard.ps1`) + watchdog (`windows_install_wsl_keepalive_task.ps1` / `JobHunterWSLWatchdog`). See `TOOLS.md`.
+Do **not** start or enable `jobhunter-dashboard` / `jobhunter-poll` / `jobhunter-worker` or `JobHunterWSLWatchdog`. Start/watchdog scripts were deleted; Ubuntu distro + `data\jobs.db.bak-*` remain as a last-resort restore only. See `TOOLS.md`.
 
 ## Sync
 

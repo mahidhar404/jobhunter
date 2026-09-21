@@ -9,6 +9,9 @@ template): geometry's margin and setspace's line-stretch factor. This is
 a plain regex substitution + recompile loop, not a rewrite - the same
 "deterministic script, not judgment" pattern as everything else here.
 
+Also strips em/en dashes (``---`` / ``--`` / Unicode) on every run so
+fitted resumes never keep typographic dashes (deleted, not hyphenated).
+
 Also checks for horizontal overflow (a real one observed live: a dense
 "Cloud & DevOps" skills line, packed with several \\mbox{}-wrapped
 multi-word tools, ran 55pt past the right margin - the PDF isn't a
@@ -96,6 +99,19 @@ def page_count(pdf_path: Path) -> int:
     return len(PdfReader(str(pdf_path)).pages)
 
 
+def strip_latex_dashes(tex_text: str) -> tuple[str, int]:
+    """Delete em/en dash separators (do not replace with ASCII hyphen).
+
+    Handles Unicode em/en/minus and LaTeX ligatures ``---`` / ``--``.
+    Glued forms become a single space (``abc—cde`` → ``abc cde``);
+    spaced forms drop the dash and collapse whitespace. ASCII ``-`` is
+    never modified. See ``dash_cleanup.strip_dash_separators``.
+    """
+    from dash_cleanup import strip_dash_separators
+
+    return strip_dash_separators(tex_text, latex_ligatures=True)
+
+
 def apply_step(tex_text: str, margin: float, stretch: float) -> str:
     tex_text = re.sub(
         r"\\usepackage\[margin=[0-9.]+in\]\{geometry\}",
@@ -129,13 +145,16 @@ def main() -> None:
         log(f"error: {pdf_path} doesn't exist - compile once with tectonic before running this")
         sys.exit(1)
 
-    original_text = tex_path.read_text()
+    original_text, dash_n = strip_latex_dashes(tex_path.read_text(encoding="utf-8"))
+    if dash_n:
+        log(f"stripped {dash_n} em/en dash(es)")
 
     # Recompile once up front at the original settings (STEPS[0]) even
     # though a .pdf already exists - only a fresh log reveals overfull
     # hbox, and the existing PDF's page count alone isn't enough to know
-    # whether this resume is actually fine.
-    tex_path.write_text(apply_step(original_text, *STEPS[0]))
+    # whether this resume is actually fine. Dash stripping is always
+    # written here so even an early "already fits" exit keeps dashes stripped.
+    tex_path.write_text(apply_step(original_text, *STEPS[0]), encoding="utf-8")
     exit_code, output = compile_tex(tex_path)
     if exit_code != 0:
         log(f"error: tectonic failed recompiling at the original settings (exit {exit_code}) - leaving as-is")
@@ -144,12 +163,15 @@ def main() -> None:
     overfull = max_overfull_pt(output)
     log(f"original settings -> {pages} page(s), max overfull hbox {overfull:.1f}pt")
     if pages <= 2 and overfull <= OVERFULL_THRESHOLD_PT:
-        log("already fits with no significant horizontal overflow, nothing to do")
+        log(
+            "already fits with no significant horizontal overflow"
+            + (", dashes stripped" if dash_n else ", nothing to do")
+        )
         return
 
     log("trying tighter layout (margin/line-spacing only) to fix page count and/or horizontal overflow")
     for margin, stretch in STEPS[1:]:  # STEPS[0] just got tried above
-        tex_path.write_text(apply_step(original_text, margin, stretch))
+        tex_path.write_text(apply_step(original_text, margin, stretch), encoding="utf-8")
         exit_code, output = compile_tex(tex_path)
         if exit_code != 0:
             log(f"warn: tectonic failed at margin={margin}in stretch={stretch} (exit {exit_code}), trying next step")

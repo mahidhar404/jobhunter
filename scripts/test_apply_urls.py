@@ -14,9 +14,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from apply_urls import (  # noqa: E402
+    apply_url_is_accepted_hop_destination,
     enrich_listing_urls,
     is_aggregator_url,
     is_ats_or_company_apply,
+    is_easy_apply_job,
     is_intermediate_board_url,
     is_known_ats_url,
     merge_listing_pair,
@@ -106,6 +108,14 @@ class TestUrlClassify(unittest.TestCase):
             self.assertTrue(is_aggregator_url(u), msg=u)
             self.assertFalse(is_ats_or_company_apply(u), msg=u)
             self.assertEqual(url_preference_rank(u), RANK_AGGREGATOR)
+
+    def test_appcast_click_tracker_is_intermediate(self):
+        appcast = (
+            "https://click.appcast.io/t/abc123?ppt=eyJhbGciOiJIUzI1NiJ9.token"
+        )
+        self.assertTrue(is_intermediate_board_url(appcast))
+        self.assertTrue(is_aggregator_url(appcast))
+        self.assertFalse(is_ats_or_company_apply(appcast))
 
     def test_ats_or_company(self):
         self.assertTrue(is_known_ats_url("https://boards.greenhouse.io/acme/jobs/1"))
@@ -208,6 +218,70 @@ class TestMergeFixture(unittest.TestCase):
             "https://boards.greenhouse.io/other/jobs/2",
         )
         self.assertIn("greenhouse", a)
+
+
+class TestEasyApplySSot(unittest.TestCase):
+    """apply_urls.is_easy_apply_job is the only Easy Apply predicate."""
+
+    def test_flag_and_status_shapes(self):
+        self.assertTrue(is_easy_apply_job({"easy_apply": True}))
+        self.assertTrue(is_easy_apply_job({"deleted_reason": "easy_apply"}))
+        self.assertTrue(is_easy_apply_job({"status": "skipped_easy_apply"}))
+        self.assertTrue(is_easy_apply_job({"apply_kind": "easy-apply"}))
+        self.assertTrue(
+            is_easy_apply_job(
+                {"status": "deleted", "status_detail": "LinkedIn Easy Apply — pruned"}
+            )
+        )
+        self.assertFalse(is_easy_apply_job({}))
+        self.assertFalse(
+            is_easy_apply_job(
+                {
+                    "apply_url": "https://www.linkedin.com/jobs/view/1",
+                    "status": "discovered",
+                }
+            )
+        )
+
+    def test_resolve_and_export_reexport_same_function(self):
+        import resolve_apply_urls as rau
+
+        self.assertIs(rau.is_easy_apply_job, is_easy_apply_job)
+        self.assertIs(
+            rau.apply_url_is_accepted_hop_destination,
+            apply_url_is_accepted_hop_destination,
+        )
+        export_src = (
+            Path(__file__).resolve().parents[1] / "dashboard" / "jobs_export.py"
+        ).read_text(encoding="utf-8")
+        block = export_src.split("from apply_urls import", 1)[1].split(")", 1)[0]
+        self.assertIn("is_easy_apply_job", block)
+        self.assertIn("apply_url_is_accepted_hop_destination", block)
+
+
+class TestHopDestinationSSot(unittest.TestCase):
+    def test_company_ats_and_dice_accepted_linkedin_adzuna_not(self):
+        self.assertTrue(
+            apply_url_is_accepted_hop_destination(
+                "https://boards.greenhouse.io/acme/jobs/1"
+            )
+        )
+        self.assertTrue(
+            apply_url_is_accepted_hop_destination(
+                "https://www.dice.com/job-detail/abc123"
+            )
+        )
+        self.assertFalse(
+            apply_url_is_accepted_hop_destination(
+                "https://www.linkedin.com/jobs/view/1"
+            )
+        )
+        self.assertFalse(
+            apply_url_is_accepted_hop_destination(
+                "https://www.adzuna.com/details/123"
+            )
+        )
+        self.assertFalse(apply_url_is_accepted_hop_destination(""))
 
 
 class TestManualApplyUrl(unittest.TestCase):
