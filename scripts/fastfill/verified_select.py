@@ -1580,6 +1580,88 @@ async def force_close_how_heard_widget(page, *, hide_portal: bool | None = None)
             pass
 
 
+async def dismiss_how_heard_listbox_portal(page) -> None:
+    """Dismiss a How-Heard prompt portal before Contact Next.
+
+    Escape and click-away first (CAPTCHA-gated). If the body portal ignores
+    those, hide leftover listboxes that are not inside School/FoS/other
+    form fields.     Never ``display:none`` a menu that still belongs to another
+    prompt — that sticks and blocks reclaim.
+    """
+    fos_open = False
+    try:
+        fos_open = await fos_widget_expanded(page)
+    except Exception:
+        fos_open = False
+    await force_close_how_heard_widget(page)
+    try:
+        if await listbox_still_open(page) or await how_heard_widget_expanded(page):
+            await page.mouse.click(2, 2)
+            await page.wait_for_timeout(80)
+    except Exception:
+        pass
+    try:
+        if await listbox_still_open(page) or await how_heard_widget_expanded(page):
+            from captcha_pause import press_escape_unless_captcha
+
+            await press_escape_unless_captcha(page)
+            await page.wait_for_timeout(60)
+    except Exception:
+        pass
+    try:
+        if not await listbox_still_open(page) and not await how_heard_widget_expanded(page):
+            return
+        if fos_open or await fos_widget_expanded(page):
+            return
+        await page.evaluate(
+            """() => {
+              const vis = (el) => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                const cs = window.getComputedStyle(el);
+                return r.width > 0 && r.height > 0
+                  && cs.visibility !== 'hidden' && cs.display !== 'none';
+              };
+              const otherField = (el) => {
+                const w = el.closest('[data-automation-id*="formField"]');
+                if (!w) return false;
+                const id = (w.getAttribute('data-automation-id') || '').toLowerCase();
+                return !(
+                  id.includes('source')
+                  || id.includes('how_heard')
+                  || id.includes('howdidyouhear')
+                  || id.includes('candidatesource')
+                );
+              };
+              document.querySelectorAll(
+                '[role="listbox"],[data-automation-id="promptList"]'
+              ).forEach((lb) => {
+                if (!vis(lb) || otherField(lb)) return;
+                // Author display:block beats the hidden attribute. Committed
+                // How-Heard only — School/FoS menus are otherField and stay.
+                lb.style.display = 'none';
+                lb.setAttribute('hidden', 'true');
+                lb.setAttribute('aria-hidden', 'true');
+              });
+              document.querySelectorAll('[aria-expanded="true"]').forEach((el) => {
+                const w = el.closest('[data-automation-id]');
+                const id = (w && w.getAttribute('data-automation-id') || '').toLowerCase();
+                const txt = (w && (w.innerText || w.textContent) || '').toLowerCase();
+                if (
+                  id.includes('formfield-source') || id.includes('how_heard')
+                  || id.includes('howdidyouhear') || id.includes('candidatesource')
+                  || txt.includes('how did you hear')
+                ) {
+                  if (el.blur) el.blur();
+                  el.setAttribute('aria-expanded', 'false');
+                }
+              });
+            }"""
+        )
+    except Exception:
+        pass
+
+
 async def how_heard_chip_committed_on_page(page) -> bool:
     """True when How-Heard wrap shows a valid source leaf chip (any sibling)."""
     try:
@@ -1629,6 +1711,118 @@ async def close_how_heard_before_advance(page) -> dict[str, Any]:
         except Exception:
             detail["still_open"] = True
     return detail
+
+
+def how_heard_report_chip_allows_advance(report: dict | None) -> bool:
+    """True when ``filled`` already shows a committed How-Heard chip.
+
+    DOM probes miss while the prompt portal stays open (Generac contact
+    ``listbox_still_open``). Mirrors the report-backed FoS chip override.
+    Uncommitted chrome (``0 items selected``, bare filter text) does not count.
+    """
+    if not isinstance(report, dict):
+        return False
+    for row in report.get("filled") or []:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("type") or "").upper() != "HOW_HEARD":
+            continue
+        if not (
+            row.get("verified")
+            or row.get("ok")
+            or row.get("skipped_already_correct")
+            or row.get("committed")
+        ):
+            continue
+        rb = " ".join(
+            str(row.get(k) or "")
+            for k in ("readback", "value", "picked", "option_text")
+        )
+        if how_heard_source_committed(rb):
+            return True
+    return False
+
+
+async def page_has_how_heard_field(page) -> bool:
+    """True when this page still has a How-Heard / source control."""
+    try:
+        return bool(
+            await page.evaluate(
+                """() => !!document.querySelector(
+                  '[data-automation-id="formField-source"], '
+                  + '[data-automation-id*="formField-source"], '
+                  + '[data-automation-id*="howDidYouHear"], '
+                  + '[data-automation-id*="how_heard"], '
+                  + '[data-automation-id*="candidateSource"], '
+                  + 'input[name="source--source"]'
+                )"""
+            )
+        )
+    except Exception:
+        return False
+
+
+async def how_heard_selected_pill_on_page(page) -> bool:
+    """True when the source wrap has a selected pill, even without N-items chrome.
+
+    Advance-only. Does not treat typed filter text as a chip.
+    """
+    try:
+        text = await page.evaluate(
+            """() => {
+              const wrap = document.querySelector(
+                '[data-automation-id="formField-source"], '
+                + '[data-automation-id*="formField-source"], '
+                + '[data-automation-id*="howDidYouHear"], '
+                + '[data-automation-id*="how_heard"], '
+                + '[data-automation-id*="candidateSource"]'
+              );
+              if (!wrap) return '';
+              const pill = wrap.querySelector(
+                '[data-automation-id*="selectedItem"], [data-automation-id="deleteSelected"]'
+              );
+              if (!pill) return '';
+              return (pill.innerText || pill.textContent || '').replace(/\\s+/g, ' ').trim();
+            }"""
+        )
+    except Exception:
+        return False
+    text = str(text or "").strip()
+    if not text or is_multiselect_uncommitted(text):
+        return False
+    if looks_like_phone_country_or_address_chip(text):
+        return False
+    if re.search(r"select\s+one", text, re.I):
+        return False
+    if how_heard_source_committed(text) or how_heard_source_committed(
+        f"1 item selected, {text}"
+    ):
+        return True
+    return False
+
+
+async def how_heard_chip_present_for_advance(page, report: dict | None = None) -> bool:
+    """Chip on the page or in the report — enough to dismiss the portal and advance."""
+    if await how_heard_chip_committed_on_page(page):
+        return True
+    if await how_heard_selected_pill_on_page(page):
+        return True
+    return how_heard_report_chip_allows_advance(report)
+
+
+async def how_heard_chip_clears_listbox(page, report: dict | None = None) -> bool:
+    """How-Heard chip should clear ``listbox_still_open`` (FoS menus stay gated)."""
+    try:
+        if await fos_widget_expanded(page):
+            return False
+    except Exception:
+        pass
+    try:
+        if not await page_has_how_heard_field(page):
+            return False
+    except Exception:
+        return False
+    return await how_heard_chip_present_for_advance(page, report)
 
 
 async def listbox_still_open(page) -> bool:
@@ -1742,10 +1936,17 @@ async def settle_before_advance(page, report: dict | None = None) -> dict:
         await settle_fos_widget_until_closed(
             page, candidates=fos_cands or None, intent=fos_intent
         )
-        # How-Heard listbox left open steals State keystrokes (NXP 0842Z / 2244Z).
-        hh_chip = await how_heard_chip_committed_on_page(page)
+        # How-Heard portal left open blocks Contact Next (Generac listbox_still_open).
+        hh_chip = await how_heard_chip_present_for_advance(page, report)
         if hh_chip or await how_heard_widget_expanded(page) or await listbox_still_open(page):
-            await force_close_how_heard_widget(page)
+            if (
+                hh_chip
+                and await page_has_how_heard_field(page)
+                and not await fos_widget_expanded(page)
+            ):
+                await dismiss_how_heard_listbox_portal(page)
+            else:
+                await force_close_how_heard_widget(page)
         open_now = await listbox_still_open(page)
         expanded_now = await fos_widget_expanded(page)
         hh_exp = await how_heard_widget_expanded(page)
@@ -1822,19 +2023,19 @@ async def settle_before_advance(page, report: dict | None = None) -> dict:
                     detail["fos_chip_override"] = True
                     still = False
             if still:
-                # 1843Z: any How-Heard chip + leftover hierarchical portal —
-                # force-close (Escape / click outside / aria-expanded=false /
-                # hide promptList) before Contact Next. FAIL only if the chip
-                # is missing or the listbox is still open after close attempts.
+                # Force-close after any chip, then clear listbox_still_open so
+                # Contact Next is not stuck on a leftover How-Heard portal.
                 hh_close = await close_how_heard_before_advance(page)
-                if hh_close.get("chip") and not hh_close.get("still_open"):
-                    still_lb = await listbox_still_open(page)
-                    still_hh = await how_heard_widget_expanded(page)
-                    still_exp = await fos_widget_expanded(page)
-                    still = still_lb or still_exp or still_hh
-                    if not still_lb and not still_hh:
-                        detail["how_heard_chip_override"] = True
-                        still = still_exp
+                hh_ok = (
+                    bool(hh_close.get("chip"))
+                    or hh_chip
+                    or await how_heard_chip_clears_listbox(page, report)
+                )
+                if hh_ok:
+                    if hh_close.get("still_open"):
+                        await dismiss_how_heard_listbox_portal(page)
+                    detail["how_heard_chip_override"] = True
+                    still = False
                 elif hh_close.get("still_open"):
                     still = True
             detail["still_open"] = still

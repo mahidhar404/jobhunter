@@ -333,12 +333,189 @@ def test_gym_portaled_school_chip_and_empty_blocks_advance() -> None:
     assert reason == "school_uncommitted", reason
 
 
+def _hh_open_portal_html(*, chip: str | None) -> str:
+    """Body portal stays open unless the How-Heard dismiss path hides it.
+
+    Escape and click-away are ignored so a committed chip must take the
+    listbox override (empty How-Heard must not).
+    """
+    if chip:
+        chrome = f"1 item selected, {chip}"
+        pill = (
+            f'<span id="chip-chrome" data-automation-id="selectedItem">{chrome}</span>'
+        )
+    else:
+        chrome = "0 items selected"
+        pill = f'<span id="chip-chrome">{chrome}</span>'
+    return f"""
+<!DOCTYPE html>
+<html><body>
+<div data-automation-id="contactInformationPage">
+  <div data-automation-id="formField-source" id="hh-field">
+    <label for="hh-input">How Did You Hear About Us?*</label>
+    {pill}
+    <input id="hh-input" name="source--source" data-automation-id="source--source"
+           role="combobox" aria-required="true" aria-expanded="true" value="" />
+  </div>
+  <button data-automation-id="bottom-navigation-next-button">Save and Continue</button>
+</div>
+<div id="portal" role="listbox" data-automation-id="promptList"
+     style="display:block; position:absolute; left:8px; top:80px; width:220px; background:#fff; border:1px solid #ccc;">
+  <div role="option" data-automation-id="promptOption">Staffing Partner</div>
+  <div role="option" data-automation-id="promptOption">Campus Event Booth</div>
+</div>
+<script>
+  document.addEventListener('keydown', (e) => {{
+    if (e.key === 'Escape') e.stopImmediatePropagation();
+  }}, true);
+  document.addEventListener('click', (e) => {{
+    e.stopPropagation();
+  }}, true);
+</script>
+</body></html>
+"""
+
+
+def test_how_heard_report_chip_requires_committed_chrome() -> None:
+    from verified_select import how_heard_report_chip_allows_advance
+
+    assert how_heard_report_chip_allows_advance(None) is False
+    assert how_heard_report_chip_allows_advance({"filled": []}) is False
+    assert (
+        how_heard_report_chip_allows_advance(
+            {
+                "filled": [
+                    {
+                        "type": "HOW_HEARD",
+                        "verified": True,
+                        "readback": "0 items selected",
+                    }
+                ]
+            }
+        )
+        is False
+    )
+    assert (
+        how_heard_report_chip_allows_advance(
+            {
+                "filled": [
+                    {
+                        "type": "HOW_HEARD",
+                        "verified": True,
+                        "readback": "1 item selected, Staffing Partner",
+                    }
+                ]
+            }
+        )
+        is True
+    )
+
+
+def test_hh_chip_closes_listbox_and_can_advance() -> None:
+    """Chip + open portal → dismiss → Contact Next. Empty How-Heard still STOP."""
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from fill_contract import advance_page_if_ready
+        from verified_select import listbox_still_open
+
+        chip_report = {
+            "filled": [
+                {
+                    "type": "HOW_HEARD",
+                    "verified": True,
+                    "ok": True,
+                    "committed": True,
+                    "readback": "1 item selected, Staffing Partner",
+                    "value": "Staffing Partner",
+                    "picked": "Staffing Partner",
+                }
+            ],
+            "platform": "workday",
+            "fill_values": {"HOW_HEARD": "Staffing Partner"},
+        }
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(_hh_open_portal_html(chip="Staffing Partner"))
+            assert await listbox_still_open(page), "chip fixture starts with open portal"
+            clicks = await wd._click_next_advance(page, chip_report)
+            closed = not await listbox_still_open(page)
+            clicked = any(c.get("action") == "clicked" for c in clicks)
+            blocked = any(c.get("reason") == "listbox_still_open" for c in clicks)
+
+            page2 = await browser.new_page()
+            await page2.set_content(_hh_open_portal_html(chip="Staffing Partner"))
+            decision = await advance_page_if_ready(page2, dict(chip_report))
+            closed_contract = not await listbox_still_open(page2)
+
+            empty = await browser.new_page()
+            await empty.set_content(_hh_open_portal_html(chip=None))
+            assert await listbox_still_open(empty), "empty fixture starts open"
+            empty_report: dict = {"filled": [], "platform": "workday"}
+            empty_clicks = await wd._click_next_advance(empty, empty_report)
+            empty_still = await listbox_still_open(empty)
+            empty_contract = await browser.new_page()
+            await empty_contract.set_content(_hh_open_portal_html(chip=None))
+            empty_decision = await advance_page_if_ready(
+                empty_contract, {"filled": [], "platform": "workday"}
+            )
+            await browser.close()
+            return {
+                "clicks": clicks,
+                "closed": closed,
+                "clicked": clicked,
+                "blocked": blocked,
+                "decision": decision,
+                "closed_contract": closed_contract,
+                "empty_clicks": empty_clicks,
+                "empty_decision": empty_decision,
+                "empty_still": empty_still,
+                "empty_reason": empty_report.get("advance_blocked_reason"),
+            }
+
+    out = asyncio.run(_run())
+    assert out["closed"], out["clicks"]
+    assert out["clicked"], out["clicks"]
+    assert out["blocked"] is False, out["clicks"]
+    assert out["closed_contract"], out["decision"]
+    assert out["decision"].reason != "listbox_still_open", out["decision"]
+    assert out["decision"].ready is True, out["decision"]
+    assert out["empty_still"] is True
+    assert any(c.get("reason") == "listbox_still_open" for c in out["empty_clicks"]), out[
+        "empty_clicks"
+    ]
+    assert not any(c.get("action") == "clicked" for c in out["empty_clicks"])
+    assert out["empty_decision"].ready is False
+    assert out["empty_decision"].reason == "listbox_still_open", out["empty_decision"]
+
+
+def test_policy_any_how_heard_chip() -> None:
+    from dummy_answers import SHARED_FILL_POLICY, how_heard_accepts_any_committed_chip
+    from verified_select import how_heard_source_committed
+
+    pref = SHARED_FILL_POLICY["custom_question_answers"]["how_heard_preference"]
+    assert pref == "first_committable_chip"
+    assert how_heard_accepts_any_committed_chip() is True
+    assert how_heard_source_committed(
+        "1 item selected, Campus Event Booth", ["LinkedIn"]
+    )
+    assert not how_heard_source_committed("Campus Event Booth", ["LinkedIn"])
+    assert not how_heard_source_committed("0 items selected", ["LinkedIn"])
+    assert not how_heard_source_committed("LinkedIn", ["LinkedIn"])
+
+
 def main() -> int:
     test_never_invent_gate_flips_only_for_required_role_description()
     test_gym_invent_orphan_roles_and_school_chip()
     test_school_filter_text_is_not_a_commit()
     test_school_filter_tokens_prefer_university_of_alabama()
     test_gym_portaled_school_chip_and_empty_blocks_advance()
+    test_policy_any_how_heard_chip()
+    test_how_heard_report_chip_requires_committed_chrome()
+    test_hh_chip_closes_listbox_and_can_advance()
     print("test_generac_school_role_hh: OK")
     return 0
 

@@ -4725,6 +4725,34 @@ async def try_advance_if_page_complete(page, report: dict | None = None) -> dict
         from verified_select import settle_before_advance
 
         settle = await settle_before_advance(page, report)
+        if settle.get("still_open") and (
+            settle.get("how_heard_chip_override") or settle.get("fos_chip_override")
+        ):
+            settle["still_open"] = False
+            if report is not None:
+                report["listbox_open"] = False
+                report["mid_widget_open"] = False
+                if settle.get("how_heard_chip_override"):
+                    report["how_heard_chip_override"] = True
+                if report.get("advance_blocked_reason") == "listbox_still_open":
+                    report.pop("advance_blocked_reason", None)
+        if settle.get("still_open"):
+            try:
+                from verified_select import (
+                    dismiss_how_heard_listbox_portal,
+                    how_heard_chip_clears_listbox,
+                )
+
+                if await how_heard_chip_clears_listbox(page, report):
+                    await dismiss_how_heard_listbox_portal(page)
+                    settle["still_open"] = False
+                    settle["how_heard_chip_override"] = True
+                    if report is not None:
+                        report["how_heard_chip_override"] = True
+                        report["listbox_open"] = False
+                        report["mid_widget_open"] = False
+            except Exception:
+                pass
         if settle.get("still_open"):
             result["advance_blocked_reason"] = "listbox_still_open"
             result["attempted"] = False

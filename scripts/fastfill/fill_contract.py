@@ -548,8 +548,19 @@ async def advance_page_if_ready(page, report: dict | None) -> AdvanceDecision:
     try:
         from verified_select import settle_before_advance
 
-        # Shared settle path (FoS chip override + phone-country override).
+        # Shared settle path (FoS + How-Heard chip override + phone-country).
         settle = await settle_before_advance(page, report)
+        if settle.get("still_open") and (
+            settle.get("fos_chip_override") or settle.get("how_heard_chip_override")
+        ):
+            # Chip override already decided the portal must not STOP Next.
+            report["listbox_open"] = False
+            report["mid_widget_open"] = False
+            if settle.get("fos_chip_override"):
+                report["fos_chip_override"] = True
+            if settle.get("how_heard_chip_override"):
+                report["how_heard_chip_override"] = True
+            settle["still_open"] = False
         if settle.get("still_open") and not settle.get("fos_chip_override"):
             # Report-backed FoS commit: DOM chip probe can miss while listbox chrome
             # still reads open (2237Z advance_contract listbox_still_open).
@@ -567,16 +578,34 @@ async def advance_page_if_ready(page, report: dict | None) -> AdvanceDecision:
                 settle["still_open"] = False
                 settle["fos_chip_override"] = True
             else:
-                from verified_select import fos_skip_allows_advance, fos_widget_expanded
+                hh_cleared = False
+                try:
+                    from verified_select import (
+                        dismiss_how_heard_listbox_portal,
+                        how_heard_chip_clears_listbox,
+                    )
 
-                if fos_skip_allows_advance(report) and not await fos_widget_expanded(
-                    page
-                ):
-                    report["fos_skip_override"] = True
-                    report["listbox_open"] = False
-                    report["mid_widget_open"] = False
-                    settle["still_open"] = False
-                    settle["fos_skip_override"] = True
+                    if await how_heard_chip_clears_listbox(page, report):
+                        await dismiss_how_heard_listbox_portal(page)
+                        report["how_heard_chip_override"] = True
+                        report["listbox_open"] = False
+                        report["mid_widget_open"] = False
+                        settle["still_open"] = False
+                        settle["how_heard_chip_override"] = True
+                        hh_cleared = True
+                except Exception:
+                    hh_cleared = False
+                if not hh_cleared:
+                    from verified_select import fos_skip_allows_advance, fos_widget_expanded
+
+                    if fos_skip_allows_advance(report) and not await fos_widget_expanded(
+                        page
+                    ):
+                        report["fos_skip_override"] = True
+                        report["listbox_open"] = False
+                        report["mid_widget_open"] = False
+                        settle["still_open"] = False
+                        settle["fos_skip_override"] = True
         if settle.get("still_open"):
             from verified_select import close_how_heard_before_advance
 

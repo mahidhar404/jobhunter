@@ -6667,15 +6667,44 @@ async def _click_next_advance(page, report: dict | None = None) -> list[dict]:
                 report["mid_widget_open"] = False
                 if report.get("advance_blocked_reason") == "listbox_still_open":
                     report.pop("advance_blocked_reason", None)
-        elif hh_close.get("still_open"):
+        elif hh_close.get("still_open") and not (
+            settle.get("how_heard_chip_override") or settle.get("fos_chip_override")
+        ):
             settle["still_open"] = True
+        if settle.get("still_open") and (
+            settle.get("how_heard_chip_override") or settle.get("fos_chip_override")
+        ):
+            settle["still_open"] = False
+            if report is not None:
+                report["listbox_open"] = False
+                report["mid_widget_open"] = False
+                if settle.get("how_heard_chip_override"):
+                    report["how_heard_chip_override"] = True
+                if report.get("advance_blocked_reason") == "listbox_still_open":
+                    report.pop("advance_blocked_reason", None)
         if settle.get("still_open"):
-            from verified_select import fos_skip_allows_advance, fos_widget_expanded
+            from verified_select import (
+                fos_skip_allows_advance,
+                fos_widget_expanded,
+                how_heard_chip_clears_listbox,
+            )
 
             if fos_skip_allows_advance(report) and not await fos_widget_expanded(page):
                 settle["still_open"] = False
                 if report is not None:
                     report["fos_skip_override"] = True
+                    report["listbox_open"] = False
+                    report["mid_widget_open"] = False
+                    if report.get("advance_blocked_reason") == "listbox_still_open":
+                        report.pop("advance_blocked_reason", None)
+            elif await how_heard_chip_clears_listbox(page, report):
+                from verified_select import dismiss_how_heard_listbox_portal
+
+                await dismiss_how_heard_listbox_portal(page)
+                settle["still_open"] = False
+                settle["how_heard_chip_override"] = True
+                if report is not None:
+                    report["how_heard_chip_override"] = True
                     report["listbox_open"] = False
                     report["mid_widget_open"] = False
                     if report.get("advance_blocked_reason") == "listbox_still_open":
@@ -6687,17 +6716,27 @@ async def _click_next_advance(page, report: dict | None = None) -> list[dict]:
                     report["advance_blocked_reason"] = "listbox_still_open"
                 return blocked
         # Settle error / partial: re-probe; never ADVANCE mid-widget.
+        # A committed How-Heard chip is the same override as FoS — dismiss, then Next.
         if settle.get("error") and await listbox_still_open(page):
-            if report is not None:
-                report["listbox_open"] = True
-                report["mid_widget_open"] = True
-                report["advance_blocked_reason"] = "listbox_still_open"
-            return blocked
+            from verified_select import how_heard_chip_clears_listbox
+
+            if not await how_heard_chip_clears_listbox(page, report):
+                if report is not None:
+                    report["listbox_open"] = True
+                    report["mid_widget_open"] = True
+                    report["advance_blocked_reason"] = "listbox_still_open"
+                return blocked
     except Exception:
         try:
-            from verified_select import listbox_still_open
+            from verified_select import (
+                dismiss_how_heard_listbox_portal,
+                how_heard_chip_clears_listbox,
+                listbox_still_open,
+            )
 
-            if await listbox_still_open(page):
+            if await how_heard_chip_clears_listbox(page, report):
+                await dismiss_how_heard_listbox_portal(page)
+            elif await listbox_still_open(page):
                 if report is not None:
                     report["listbox_open"] = True
                     report["mid_widget_open"] = True
