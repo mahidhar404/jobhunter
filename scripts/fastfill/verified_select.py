@@ -1225,8 +1225,9 @@ def how_heard_source_committed(
     never enough — Walmart hierarchical menus leave that text without a chip.
 
     Any *valid* source leaf (LinkedIn, Indeed, CareerBuilder, Glassdoor, …) is
-    done — do not reopen to swap siblings. Unknown chips (Antal Talent) still
-    fail when callers passed priority leaves.
+    done — do not reopen to swap siblings. With how_heard_preference
+    first_committable_chip, any other chip that has N-items chrome is done too.
+    Bare filter text and "0 items selected" still fail.
 
     Country Phone Code / Address Country chips must never count as how-heard.
     """
@@ -1241,6 +1242,15 @@ def how_heard_source_committed(
     # Chip present + known valid source → done (CareerBuilder vs Glassdoor: keep).
     if committed_how_heard_leaf(s):
         return True
+    # Policy: first chip that sticks is done, including leaves outside the
+    # LinkedIn list. Bare filter text and "0 items selected" already returned.
+    try:
+        from dummy_answers import how_heard_accepts_any_committed_chip
+
+        if how_heard_accepts_any_committed_chip():
+            return True
+    except Exception:
+        pass
     cands = [str(c).strip() for c in (candidates or []) if str(c or "").strip()]
     if not cands:
         return True

@@ -52,6 +52,9 @@ SHARED_FILL_POLICY: dict = {
     },
     "custom_question_answers": {
         "how_did_you_hear_about_this_job": "Internet job board",
+        # Any option that commits chip chrome is done. LinkedIn is not required.
+        # FAIL before ADVANCE only when the live control is empty / has no chip.
+        "how_heard_preference": "first_committable_chip",
         "why_interested": (
             "I'm interested in this role based on the posted description and "
             "how it aligns with my relevant experience."
@@ -278,6 +281,12 @@ DEGREE_ALIASES = (
     "M.S.",
     "MS",
 )
+
+
+def how_heard_accepts_any_committed_chip() -> bool:
+    """True when a How-Heard chip of any leaf is enough (not LinkedIn-only)."""
+    custom = SHARED_FILL_POLICY.get("custom_question_answers") or {}
+    return str(custom.get("how_heard_preference") or "") == "first_committable_chip"
 
 
 def answer_for(field_type: str, default: str = "") -> str:

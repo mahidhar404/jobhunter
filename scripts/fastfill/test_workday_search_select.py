@@ -94,9 +94,9 @@ def test_how_heard_probe_keep_exported():
         "How Did You Hear About Us?*\n1 item selected, Indeed",
         ["Indeed", "LinkedIn"],
     )
-    # Valid sibling leaf is done (CareerBuilder vs Indeed) — unknown agency is not.
+    # Valid sibling leaf is done. Any other chip with chrome is done too.
     assert how_heard_source_committed("1 item selected, CareerBuilder", ["Indeed"])
-    assert not how_heard_source_committed("1 item selected, Antal Talent", ["Indeed"])
+    assert how_heard_source_committed("1 item selected, Antal Talent", ["Indeed"])
     assert not how_heard_source_committed("0 items selected", ["Indeed"])
     assert not how_heard_source_committed("", ["Indeed"])
 
