@@ -1,0 +1,33 @@
+{
+  "fields": [
+    {
+      "key": "how_heard",
+      "selector": "#chip-chrome",
+      "committed": "LinkedIn",
+      "required": true
+    },
+    {
+      "key": "standard_previous_worker",
+      "selector": "input[name='candidateIsPreviousWorker'][value='false']",
+      "committed": "false",
+      "required": true
+    },
+    {
+      "key": "generac_previous_employee",
+      "selector": "input[name='previousGeneracEmployee'][value='false']",
+      "committed": "false",
+      "required": true,
+      "notes": "Must fill dummy No. Never phone-sms-opt-in."
+    },
+    {
+      "key": "sms_opt_in",
+      "selector": "[data-automation-id='phone-sms-opt-in']",
+      "committed": "",
+      "required": false,
+      "notes": "Must stay unchecked."
+    }
+  ],
+  "required_empty": [],
+  "gaps": [],
+  "notes": "Dummy-only; never submit."
+}

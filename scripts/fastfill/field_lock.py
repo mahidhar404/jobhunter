@@ -309,13 +309,23 @@ class FieldLockSession:
         # Prior-employer radios: lock is page-singleton — flash must not retouch
         # under a different label key (Sandoz "employed by a Sandoz Company?").
         try:
-            from field_map import WORKED_HERE_BEFORE as WHB, is_worked_here_label
+            from field_map import (
+                WORKED_HERE_BEFORE as WHB,
+                is_sms_opt_in_selector,
+                is_worked_here_label,
+            )
 
+            # SMS opt-in is never the locked previous-worker radio (Generac leftover).
+            sms_miswired = is_sms_opt_in_selector(selector or "")
             wh_locked = WHB in self.locked_types()
-            if wh_locked and (
-                ft == WHB
-                or is_worked_here_label(label or "")
-                or "candidateispreviousworker" in (selector or "").lower()
+            if (
+                not sms_miswired
+                and wh_locked
+                and (
+                    ft == WHB
+                    or is_worked_here_label(label or "")
+                    or "candidateispreviousworker" in (selector or "").lower()
+                )
             ):
                 entry = next(
                     (e for e in self._locks.values() if e.field_type == WHB),
@@ -445,7 +455,18 @@ class FieldLockSession:
             }
         # Resume (and other singletons): any prior lock for the type blocks
         # every selector/label variant — same class of thrash as how-heard.
-        if ft in SINGLETON_LOCK_TYPES and ft in self.locked_types():
+        # Generac leftover: SMS opt-in is a different control than previous-worker.
+        try:
+            from field_map import is_sms_opt_in_selector as _sms_sel
+
+            _sms_exempt = _sms_sel(selector or "")
+        except Exception:
+            _sms_exempt = False
+        if (
+            ft in SINGLETON_LOCK_TYPES
+            and ft in self.locked_types()
+            and not _sms_exempt
+        ):
             entry = next(
                 (e for e in self._locks.values() if e.field_type == ft),
                 None,

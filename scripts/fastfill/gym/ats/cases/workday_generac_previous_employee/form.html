@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Gym — Generac previous employee vs SMS opt-in</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; }
+    label { display: block; margin: 6px 0; }
+    .field { margin-bottom: 1.25rem; }
+    input[type=text] {
+      border: 1px solid #ccc; border-radius: 4px; padding: 8px 12px; width: 100%;
+      box-sizing: border-box;
+    }
+    button.nav { margin-top: 1.5rem; padding: 8px 16px; }
+  </style>
+</head>
+<body>
+  <h1>My Information — Generac previous employee + How-Heard chip</h1>
+  <p>Dummy only. Never submit. Standard previous-worker is already No; custom Generac question is empty; SMS must stay unchecked.</p>
+
+  <div data-automation-id="applyFlowMyInfoPage">
+    <div class="field" data-automation-id="formField-source" id="hh-field">
+      <label>How Did You Hear About Us?*</label>
+      <div id="chip-wrap">
+        <span id="chip-chrome">1 item selected, LinkedIn</span>
+      </div>
+    </div>
+
+    <div class="field" data-automation-id="formField-candidateIsPreviousWorker" aria-required="true">
+      <legend>Have you previously been employed by a Generac company?*</legend>
+      <label>
+        <input type="radio" name="candidateIsPreviousWorker" value="true" /> Yes
+      </label>
+      <label>
+        <input type="radio" name="candidateIsPreviousWorker" value="false" checked /> No
+      </label>
+    </div>
+
+    <div class="field" data-automation-id="formField-previousGeneracEmployee" aria-required="true">
+      <legend>Are you a previous Generac or Generac Subsidiary employee*</legend>
+      <label>
+        <input type="checkbox" name="previousGeneracEmployee" value="true"
+               aria-required="true" /> Yes
+      </label>
+      <label>
+        <input type="checkbox" name="previousGeneracEmployee" value="false"
+               aria-required="true" /> No
+      </label>
+    </div>
+
+    <div class="field">
+      <label>
+        <input type="checkbox" data-automation-id="phone-sms-opt-in"
+               id="phone-sms-opt-in" name="phoneSmsOptIn" />
+        I agree to receive SMS updates about my application
+      </label>
+    </div>
+
+    <button class="nav" data-automation-id="pageFooterNextButton" type="button">Next</button>
+  </div>
+</body>
+</html>

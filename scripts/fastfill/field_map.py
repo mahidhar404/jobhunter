@@ -530,6 +530,9 @@ PATTERNS = {
                         r"previously[\s_-]*(employed|held)|"
                         r"ever[\s_-]*been[\s_-]*employed|employed[\s_-]*by|"
                         r"prior[\s_-]*worker|previous[\s_-]*worker|"
+                        # Generac / custom WD: "Are you a previous {Company} employee*"
+                        # Must not match "previous employer" (noncompete).
+                        r"previous.{0,80}\bemployee\b|"
                         r"candidateispreviousworker|"
                         r"former[\s_-]*employee|held[\s_-]*a[\s_-]*position|"
                         r"relatives?[\s_-]*(or[\s_-]*friends?[\s_-]*)?(currently[\s_-]*)?(work|employ)|"
@@ -833,6 +836,37 @@ HONEYPOT_TEXT = re.compile(
 )
 
 
+_SMS_OPT_IN_RE = re.compile(
+    r"phone-sms-opt-in|sms[\s_-]*opt[\s_-]*in",
+    re.I,
+)
+_PREVIOUS_EMPLOYEE_RE = re.compile(
+    r"previous.{0,80}\bemployee\b",
+    re.I,
+)
+
+
+def is_sms_opt_in_selector(sel: str = "") -> bool:
+    """True for Workday SMS opt-in — never a previous-employee control."""
+    return bool(_SMS_OPT_IN_RE.search(str(sel or "")))
+
+
+def is_previous_employee_label(label: str = "") -> bool:
+    """True for 'Are you a previous {Company} employee' (not 'previous employer')."""
+    return bool(_PREVIOUS_EMPLOYEE_RE.search(str(label or "")))
+
+
+def leftover_is_sms_miswired_previous_employee(row: dict | None) -> bool:
+    """Extract bound a previous-employee leftover to phone-sms-opt-in."""
+    if not isinstance(row, dict):
+        return False
+    sel = str(row.get("selector") or row.get("id") or "")
+    if not is_sms_opt_in_selector(sel):
+        return False
+    lab = str(row.get("label") or "")
+    return is_previous_employee_label(lab) or is_worked_here_label(lab)
+
+
 def is_worked_here_label(label: str = "", *, name: str = "", automation_id: str = "") -> bool:
     """True for prior-employer / worked-here screening questions (Sandoz, Owens, etc.)."""
     blob = " ".join(
@@ -840,7 +874,11 @@ def is_worked_here_label(label: str = "", *, name: str = "", automation_id: str 
     ).strip()
     if not blob:
         return False
+    if is_sms_opt_in_selector(blob) and not is_previous_employee_label(blob):
+        return False
     if re.search(r"candidateispreviousworker|previousworker|worked_here", blob, re.I):
+        return True
+    if is_previous_employee_label(blob):
         return True
     ftype, _ = classify_field({"label": label, "name": name, "id": automation_id})
     return ftype == WORKED_HERE_BEFORE

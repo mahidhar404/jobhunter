@@ -1084,9 +1084,9 @@ async def run_inpage_flash_leftovers(
         except Exception:
             pass
         try:
-            from leftover_miss_scan import _verified_worked_here
+            from leftover_miss_scan import should_skip_worked_here_leftover
 
-            if ftype == WORKED_HERE_BEFORE and _verified_worked_here(report):
+            if ftype == WORKED_HERE_BEFORE and should_skip_worked_here_leftover(row, report):
                 attempted.append(
                     {
                         **row,
@@ -1112,19 +1112,38 @@ async def run_inpage_flash_leftovers(
                 continue
         except Exception:
             pass
-        # Workday prior-worker: use pack radio helper (never flash-native on value=true).
+        # Workday prior-worker: rematch SMS-miswired leftovers by label.
         if ftype == WORKED_HERE_BEFORE and str(report.get("platform") or "").lower() == "workday":
             try:
-                from exp_workday_selectors import _fill_radio_yes_no
+                from exp_workday_selectors import (
+                    _fill_previous_employee_by_label,
+                    _fill_radio_yes_no,
+                )
+                from field_map import (
+                    is_previous_employee_label,
+                    leftover_is_sms_miswired_previous_employee,
+                )
 
                 wh_val = str(values.get(WORKED_HERE_BEFORE) or "No")
-                rr = await _fill_radio_yes_no(page, "worked_here_before", wh_val)
+                rr = {}
+                if leftover_is_sms_miswired_previous_employee(row) or is_previous_employee_label(
+                    label
+                ):
+                    rr = await _fill_previous_employee_by_label(page, label, wh_val)
+                if not rr.get("verified"):
+                    rr = await _fill_radio_yes_no(page, "worked_here_before", wh_val)
                 if rr.get("verified"):
+                    used_sel = str(rr.get("selector") or "")
+                    if leftover_is_sms_miswired_previous_employee(
+                        {"label": label, "selector": used_sel or sel}
+                    ):
+                        still.append({**row, "reason": "sms_selector_rejected"})
+                        continue
                     _record_ok(
                         label=label or "worked_here_before",
                         ftype=WORKED_HERE_BEFORE,
                         val=wh_val,
-                        sel=str(rr.get("selector") or sel or "worked_here_before"),
+                        sel=used_sel or sel or "worked_here_before",
                         readback=str(rr.get("readback") or wh_val),
                         essayish=False,
                         via="inpage_flash_workday_radio",
@@ -1200,6 +1219,12 @@ async def run_inpage_flash_leftovers(
                 continue
             # Soft identity: same policy type already locked (referral=No revisit)
             sess = get_field_locks(resolve_lock_report(report))
+            try:
+                from field_map import leftover_is_sms_miswired_previous_employee as _sms_wh
+
+                _sms_wh_exempt = _sms_wh({"label": label, "selector": sel})
+            except Exception:
+                _sms_wh_exempt = False
             if (
                 sess is not None
                 and ftype
@@ -1211,6 +1236,7 @@ async def run_inpage_flash_leftovers(
                     "RACE",
                 )
                 and ftype in sess.locked_types()
+                and not _sms_wh_exempt
             ):
                 sess.note_retouch(
                     sess.identity_key(field_type=ftype, label=label, selector=sel)
@@ -8105,6 +8131,54 @@ async def fill_from_extract(
                 sel = f"#{field['id']}"
             elif field.get("name"):
                 sel = f"[name={json.dumps(field['name'])}]"
+        try:
+            from field_map import (
+                leftover_is_sms_miswired_previous_employee as _sms_prev,
+                is_previous_employee_label as _prev_emp_lab,
+                is_sms_opt_in_selector as _sms_sel,
+            )
+
+            if ftype == WORKED_HERE_BEFORE and (
+                _sms_sel(sel) or _sms_prev({"label": label, "selector": sel})
+                or (platform == "workday" and _prev_emp_lab(label) and _sms_sel(sel))
+            ):
+                from exp_workday_selectors import _fill_previous_employee_by_label
+
+                rr = await _fill_previous_employee_by_label(
+                    page, str(label), str(val or "No")
+                )
+                if rr.get("verified"):
+                    used = str(rr.get("selector") or "")
+                    if not _sms_sel(used):
+                        filled.append(
+                            {
+                                "via": "extract+classify",
+                                "layer": layer,
+                                "label": str(label)[:60],
+                                "type": ftype,
+                                "selector": used,
+                                "value": str(val or "No"),
+                                "readback": str(rr.get("readback") or val or "No"),
+                                "ok": True,
+                                "verified": True,
+                                "mode": rr.get("mode") or "previous_employee_label",
+                            }
+                        )
+                        filled_types.add(ftype)
+                        continue
+                leftovers.append(
+                    {
+                        "index": idx,
+                        "label": str(label)[:100],
+                        "type": ftype,
+                        "selector": sel,
+                        "reason": "previous_employee_unfilled",
+                        "flash_candidate": True,
+                    }
+                )
+                continue
+        except Exception:
+            pass
 
         # Cap: after 2 fails stop rewriting this field (UNFILLABLE_AFTER_2)
         if _field_capped_unfillable(

@@ -261,6 +261,12 @@ WD_CONTACT_SELECTORS: dict[str, list[str]] = {
         'div:has-text("employed previously"):has(input[type="radio"])',
         'div:has-text("Have you been employed"):has(input[type="radio"])',
         'div:has-text("employed by Quantiphi"):has(input[type="radio"])',
+        'fieldset:has-text("previous")',
+        'div:has-text("previous"):has-text("employee"):has(input[type="radio"])',
+        'div:has-text("previous"):has-text("employee"):has(input[type="checkbox"])',
+        '[data-automation-id*="previousEmployee" i]',
+        '[data-automation-id*="previousGenerac" i]',
+        '[data-automation-id="formField-previousGeneracEmployee"]',
     ],
     # Education — Field of Study is often a typable searchSelect (Elanco), not
     # a bare Select One button. Prefer formField-* wrappers + nested input.
@@ -376,6 +382,12 @@ def _is_contact_core_required_empty(row: dict) -> bool:
         return False
     if "worked" in blob and "before" in blob:
         return False
+    # Generac custom previous-employee is required and distinct from
+    # candidateIsPreviousWorker. SMS opt-in is never this control.
+    if "sms" in blob and "opt" in blob:
+        return False
+    if re.search(r"previous.{0,80}\bemployee\b", blob):
+        return True
     if "firstname" in compact or ("first" in blob and "name" in blob):
         return True
     if "lastname" in compact or ("last" in blob and "name" in blob):
@@ -3553,6 +3565,10 @@ async def _fill_radio_yes_no(page, automation_id: str, value: str) -> dict:
         'div:has-text("employed by Quantiphi")',
         'fieldset:has-text("Have you been employed")',
         'fieldset:has-text("employed previously")',
+        'div:has-text("previous"):has-text("employee")',
+        'fieldset:has-text("previous"):has-text("employee")',
+        '[data-automation-id="formField-previousGeneracEmployee"]',
+        '[data-automation-id*="previousEmployee" i]',
         'fieldset',
     ]
 
@@ -3715,6 +3731,196 @@ async def _fill_radio_yes_no(page, automation_id: str, value: str) -> dict:
         "value": value,
         "verified": False,
     }
+
+
+_PREV_EMP_LABEL_RE = re.compile(r"previous.{0,80}\bemployee\b", re.I)
+
+_PREV_EMP_EMPTY_JS = """() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+    return r.width > 0 && r.height > 0;
+  };
+  const wraps = document.querySelectorAll(
+    '[data-automation-id*="formField"], fieldset, [role="group"], [role="radiogroup"]'
+  );
+  const out = [];
+  for (const wrap of wraps) {
+    const aid = (wrap.getAttribute('data-automation-id') || '').toLowerCase();
+    if (aid.includes('phone-sms-opt-in') || aid.includes('sms-opt-in')) continue;
+    if (wrap.querySelector('[data-automation-id="phone-sms-opt-in"]')
+        && !/previous.{0,80}\\bemployee\\b/i.test(wrap.innerText || '')) continue;
+    const txt = (wrap.innerText || wrap.textContent || '').replace(/\\s+/g, ' ').trim();
+    if (!/previous.{0,80}\\bemployee\\b/i.test(txt)) continue;
+    const inputs = [...wrap.querySelectorAll(
+      'input[type="radio"], input[type="checkbox"], [role="radio"]'
+    )].filter(isVisible);
+    if (!inputs.length) continue;
+    const answered = inputs.some((el) =>
+      el.checked || el.getAttribute('aria-checked') === 'true'
+    );
+    if (answered) continue;
+    out.push({
+      id: aid || 'previous_employee',
+      label: txt.slice(0, 160),
+      reason: 'empty_required_choice_group',
+    });
+  }
+  return out;
+}"""
+
+
+async def _unanswered_previous_employee_rows(page) -> list[dict]:
+    """Live unanswered previous-employee groups — never SMS opt-in."""
+    try:
+        raw = await page.evaluate(_PREV_EMP_EMPTY_JS)
+    except Exception:
+        return []
+    return [r for r in (raw or []) if isinstance(r, dict)]
+
+
+async def _live_previous_employee_unanswered(page) -> bool:
+    """True when a required previous-employee Yes/No group is still empty."""
+    return bool(await _unanswered_previous_employee_rows(page))
+
+
+async def _fill_previous_employee_by_label(page, label: str, value: str = "No") -> dict:
+    """Fill dummy No on a previous-employee group. Never touch SMS opt-in."""
+    want = (value or "No").strip()
+    want_no = want.lower() in ("no", "false", "n", "0")
+    pick_lab = "No" if want_no else "Yes"
+    bool_vals = ("false", "no", "n", "0") if want_no else ("true", "yes", "y", "1")
+    result = {
+        "automation_id": "previous_employee",
+        "type": WORKED_HERE_BEFORE,
+        "status": "missed",
+        "reason": "previous_employee_not_found",
+        "value": pick_lab,
+        "verified": False,
+        "ok": False,
+    }
+    scopes = [
+        '[data-automation-id="formField-previousGeneracEmployee"]',
+        '[data-automation-id*="previousEmployee" i]',
+        '[data-automation-id*="previousGenerac" i]',
+        'fieldset, [data-automation-id*="formField"], [role="group"], [role="radiogroup"]',
+    ]
+    for scope_sel in scopes:
+        try:
+            loc = page.locator(scope_sel)
+            n = await loc.count()
+        except Exception:
+            continue
+        for i in range(min(n, 24)):
+            wrap = loc.nth(i)
+            try:
+                if not await wrap.is_visible(timeout=250):
+                    continue
+            except Exception:
+                continue
+            try:
+                aid = (await wrap.get_attribute("data-automation-id") or "").lower()
+            except Exception:
+                aid = ""
+            if "phone-sms-opt-in" in aid or "sms-opt-in" in aid:
+                continue
+            try:
+                txt = await wrap.inner_text()
+            except Exception:
+                txt = ""
+            if label and not _PREV_EMP_LABEL_RE.search(label) and label.lower() not in (txt or "").lower():
+                if not _PREV_EMP_LABEL_RE.search(txt or ""):
+                    continue
+            elif not _PREV_EMP_LABEL_RE.search(txt or "") and not _PREV_EMP_LABEL_RE.search(label or ""):
+                continue
+            if "phone-sms-opt-in" in (txt or "").lower() and not _PREV_EMP_LABEL_RE.search(txt or ""):
+                continue
+            clicked = None
+            used_sel = ""
+            for cand, csel in (
+                (wrap.locator('input[value="false"]'), 'input[value="false"]'),
+                (wrap.locator('input[value="No"]'), 'input[value="No"]'),
+                (
+                    wrap.get_by_role("radio", name=re.compile(rf"^{pick_lab}$", re.I)),
+                    f"role=radio[name={pick_lab}]",
+                ),
+                (
+                    wrap.get_by_role("checkbox", name=re.compile(rf"^{pick_lab}$", re.I)),
+                    f"role=checkbox[name={pick_lab}]",
+                ),
+                (wrap.locator(f'label:has-text("{pick_lab}")'), f'label:has-text("{pick_lab}")'),
+                (wrap.get_by_text(pick_lab, exact=True), pick_lab),
+            ):
+                try:
+                    el = cand.first
+                    if await el.count() == 0:
+                        continue
+                    try:
+                        el_aid = (await el.get_attribute("data-automation-id") or "").lower()
+                    except Exception:
+                        el_aid = ""
+                    if "phone-sms-opt-in" in el_aid or "sms-opt-in" in el_aid:
+                        continue
+                    await el.scroll_into_view_if_needed()
+                    try:
+                        await el.check(timeout=2000, force=True)
+                    except Exception:
+                        await el.click(timeout=2500, force=True)
+                    clicked = el
+                    used_sel = csel
+                    break
+                except Exception:
+                    continue
+            if clicked is None:
+                continue
+            await page.wait_for_timeout(150)
+            verified = False
+            try:
+                verified = bool(
+                    await wrap.evaluate(
+                        """(root) => {
+                          const inputs = [...root.querySelectorAll(
+                            'input[type="radio"], input[type="checkbox"], [role="radio"]'
+                          )];
+                          return inputs.some((el) => {
+                            const aid = (el.getAttribute('data-automation-id') || '').toLowerCase();
+                            if (aid.includes('phone-sms-opt-in') || aid.includes('sms-opt-in')) return false;
+                            const on = el.checked || el.getAttribute('aria-checked') === 'true';
+                            if (!on) return false;
+                            const v = (el.value || '').toLowerCase();
+                            const lab = ((el.labels && el.labels[0] && el.labels[0].innerText)
+                              || el.getAttribute('aria-label')
+                              || (el.parentElement && el.parentElement.innerText) || '')
+                              .replace(/\\s+/g, ' ').trim().toLowerCase();
+                            return v === 'false' || v === 'no' || v === '0'
+                              || /^no\\b/.test(lab);
+                          });
+                        }"""
+                    )
+                )
+            except Exception:
+                verified = False
+            if not verified:
+                try:
+                    verified = await clicked.is_checked()
+                except Exception:
+                    verified = False
+            if verified:
+                return {
+                    "automation_id": aid or "previous_employee",
+                    "type": WORKED_HERE_BEFORE,
+                    "status": "filled",
+                    "mode": "previous_employee_label",
+                    "value": pick_lab,
+                    "readback": pick_lab,
+                    "selector": used_sel or scope_sel,
+                    "verified": True,
+                    "ok": True,
+                }
+            result["reason"] = "previous_employee_unverified"
+    return result
 
 
 async def _validation_banner_present(page) -> dict | None:
@@ -4048,7 +4254,24 @@ async def _required_empty_on_page(page) -> list[dict]:
     try:
         empties = await page.evaluate(REQUIRED_EMPTY_JS)
     except Exception:
-        return []
+        empties = []
+    if not isinstance(empties, list):
+        empties = []
+    try:
+        prev_rows = await _unanswered_previous_employee_rows(page)
+        seen = {
+            (str(e.get("id") or ""), str(e.get("label") or "")[:40])
+            for e in empties
+            if isinstance(e, dict)
+        }
+        for row in prev_rows:
+            key = (str(row.get("id") or ""), str(row.get("label") or "")[:40])
+            if key in seen:
+                continue
+            empties.append(row)
+            seen.add(key)
+    except Exception:
+        pass
     try:
         from field_done import filter_phone_country_false_empties
         from verified_select import read_phone_country_field_snip
@@ -4056,7 +4279,7 @@ async def _required_empty_on_page(page) -> list[dict]:
         snip = await read_phone_country_field_snip(page)
         return filter_phone_country_false_empties(empties, snip)
     except Exception:
-        return empties if isinstance(empties, list) else []
+        return empties
 
 
 def _contact_pack_blocking_misses(
@@ -6974,6 +7197,13 @@ async def _fill_contact_extras(page, values: dict, report: dict | None = None) -
                     )
                 except Exception:
                     pass
+            if ftype == WORKED_HERE_BEFORE:
+                extra = await _fill_previous_employee_by_label(
+                    page, "", str(val)
+                )
+                if extra.get("verified"):
+                    extra.setdefault("type", ftype)
+                    results.append(extra)
             continue
         if widget == "text":
             result = await _fill_automation_id(
@@ -7503,6 +7733,14 @@ async def _phase_b_contact(page, fill_plan: list[tuple[str, str, bool]], report:
                 report["required_empty_before_advance"] = required_empty
         except Exception:
             pass
+    try:
+        prev_rows = await _unanswered_previous_employee_rows(page)
+        if prev_rows:
+            required_empty = list(required_empty or []) + prev_rows
+            phase["required_empty_before_advance"] = required_empty
+            report["required_empty_before_advance"] = required_empty
+    except Exception:
+        pass
     can_advance = not pack_missed and not required_empty and not hh_block
     if not can_advance:
         reason = (
@@ -7727,6 +7965,8 @@ def _advance_block_reason(required_empty: list[dict]) -> str:
         return "how_heard_uncommitted"
     if "currently_work_here_checked" in reasons:
         return "currently_work_here_checked"
+    if reasons & {"empty_required_choice_group", "previous_employee_unanswered"}:
+        return "previous_employee_unanswered"
     if reasons & {
         "empty_required_date_spin",
         "empty_required_date_display",
