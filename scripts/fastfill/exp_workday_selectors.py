@@ -10144,8 +10144,8 @@ def _school_filter_tokens(school: str) -> list[str]:
     return out[:4]
 
 
-def _school_chip_text(raw: str) -> str:
-    """Committed school chip text. Filter-box text is not a chip."""
+def _school_chip_text(raw: str, *, require_chrome: bool = True) -> str:
+    """Committed school chip text. Filter-box / wrap label text is not a chip."""
     t = re.sub(r"\s+", " ", (raw or "")).strip()
     if not t or re.search(r"^select(\s+one)?$", t, re.I):
         return ""
@@ -10154,26 +10154,32 @@ def _school_chip_text(raw: str) -> str:
     m = re.search(r"\b[1-9]\d*\s+items?\s+selected\s*,\s*(.+)$", t, re.I)
     if m:
         return m.group(1).strip()
-    m2 = re.search(r"\b[1-9]\d*\s+items?\s+selected\b", t, re.I)
-    if m2:
+    if re.search(r"\b[1-9]\d*\s+items?\s+selected\b", t, re.I):
         return t
+    if require_chrome:
+        return ""
     return t
 
 
 def _school_chip_matches(chip: str, school: str) -> bool:
     """True when chip/readback is a committed school, not leftover filter text."""
-    c = _school_chip_text(chip)
-    if not c:
+    c = re.sub(r"\s+", " ", (chip or "")).strip()
+    if not c or re.search(r"^select(\s+one)?$", c, re.I):
+        return False
+    if re.search(r"\b0\s+items?\s+selected\b", c, re.I):
+        return False
+    if re.search(r"\b[1-9]\d*\s+items?\s+selected\b", c, re.I):
+        return True
+    # Wrap dump "School or University* <filter value>" is not a chip.
+    if re.search(r"school or university", c, re.I):
+        return False
+    if len(c) > 160:
         return False
     s = (school or "University of Alabama, Tuscaloosa").lower()
     cl = c.lower()
     if "alabama" in cl or "tuscaloosa" in cl:
         return True
     if s in cl or cl in s:
-        return True
-    if re.search(r"\b[1-9]\d*\s+items?\s+selected\b", cl) and (
-        "university" in cl or "college" in cl or "school" in cl
-    ):
         return True
     return False
 
@@ -10234,7 +10240,7 @@ async def _read_school_chip_on_page(page) -> str:
         )
     except Exception:
         raw = ""
-    return _school_chip_text(str(raw or ""))
+    return _school_chip_text(str(raw or ""), require_chrome=False)
 
 
 async def _live_school_uncommitted(page) -> bool:
@@ -10339,17 +10345,14 @@ async def _commit_school_or_university(
         if chip:
             return chip
         try:
-            wrap = loc.locator(
-                'xpath=ancestor::*[@data-automation-id="formField-school" or '
-                'contains(@data-automation-id, "formField-school")][1]'
-            )
-            if await wrap.count():
-                wt = _school_chip_text(await wrap.inner_text() or "")
-                if wt:
-                    return wt
-            sib = page.locator("#school-chip, [id*='school-chip']").first
+            sib = page.locator(
+                "#school-chip, [id*='school-chip'], "
+                "[data-automation-id='selectedItem']"
+            ).first
             if await sib.count():
-                t = _school_chip_text(await sib.inner_text() or "")
+                t = _school_chip_text(
+                    await sib.inner_text() or "", require_chrome=False
+                )
                 if t:
                     return t
         except Exception:
