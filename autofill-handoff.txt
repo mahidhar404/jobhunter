@@ -1,0 +1,46 @@
+AUTOFILL HANDOFF
+Audience: the next coding agents taking over autofill.
+Repo: https://github.com/botman5/job-hunter.git
+Yogesh restated the hard stops on 21 Sep 2026.
+
+WHAT AUTOFILL IS
+Prepare a form up to ready-for-review. Stop there.
+Hard stops: never submit. Never solve CAPTCHA.
+Reports stay never_submit true and submit_clicked false.
+If CAPTCHA appears, stop and leave it for the human.
+
+DATA
+EEO, demographics, and work-auth may be filled from the dummy
+profile or the shared policy in scripts/fastfill/dummy_answers.py
+(SHARED_FILL_POLICY / shared_values()).
+Do not invent a value that is not in policy. If policy has no
+value, leave the field blank.
+Do not read real profile.json unless Yogesh explicitly turns
+real mode on. Automation stays on dummy/fixture data
+(DUMMY_PROFILE plus fixture resumes).
+
+FILL PATH (keep this; do not replace it with a new model)
+Layer 0/1 heuristics first, values from the dummy/shared policy,
+leftovers only after that.
+  scripts/fastfill/fast_fill.py       orchestrator
+  scripts/fastfill/field_map.py       label/name/id heuristics
+  scripts/fastfill/dummy_answers.py   dummy + shared policy values
+  scripts/fastfill/button_gate.py     click gate; never FINAL/submit
+Order: entry pre-pass through the button gate, selector pack,
+replay, extract and classify via field_map, learned allow-list,
+then leftovers.
+
+DECISION MODELS (experiment only; not wired in)
+Needle 3 (cactus-needle, separate .venv-needle, base weights)
+was tried on dummy fields. Live visual demo is local only at
+logs/needle3_demo/live.html (gitignored, not on GitHub).
+Result: 1 released (LinkedIn), 11 withheld, 6 ask.
+Not good enough to drive a real form.
+Jev is TypeSafe's hosted Choice API (needs a key; do not add one).
+Qwen-jeff-B2 is a community local scorer and a worse fit.
+Do not integrate Needle, Jev, or Qwen-jeff-B2 unless a fixture
+test beats the current label matcher.
+
+SCOPE
+Do not start a second poll or recycle production from this file.
+Autofill handoff only.
