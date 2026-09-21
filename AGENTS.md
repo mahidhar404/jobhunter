@@ -135,6 +135,5 @@ This is a starting point. Add your own conventions, style, and rules as you figu
 
 ## Related
 
-- [Default AGENTS.md](/reference/AGENTS.default)
-- [Scheduled tasks vs heartbeat](/automation#scheduled-tasks-cron-vs-heartbeat)
-- [Heartbeat](/gateway/heartbeat)
+- [`PROJECT_STATE.md`](PROJECT_STATE.md) — prod hub
+- [`PLAYBOOK.md`](PLAYBOOK.md) — workflow + hard rules

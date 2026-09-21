@@ -30,6 +30,8 @@ def apply_poll_child_env(env: dict[str, str]) -> dict[str, str]:
     env["JOBHUNTER_CONTINUOUS_POLL"] = env.get("JOBHUNTER_CONTINUOUS_POLL") or "1"
     env["JOBHUNTER_LISTING_CONDITIONAL"] = "1"
     env["JOBHUNTER_FINGERPRINT_GATE"] = "0"
+    # Same cadence day and night. Do not inherit a quiet-hours stretch.
+    env["JOBHUNTER_NIGHT_QUIET"] = "0"
     env["PYTHONUTF8"] = "1"
     return env
 

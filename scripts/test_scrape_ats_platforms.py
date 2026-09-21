@@ -38,6 +38,27 @@ class RegistryNormalizeTests(unittest.TestCase):
         self.assertEqual(out["lever"], ["foo"])
         self.assertEqual(out["tried_and_failed"]["ashby"], ["ghost"])
 
+    def test_normalize_parks_ashby_whitespace_slug(self):
+        reg = {
+            "ashby": ["acme", "p-1 ai"],
+            "tried_and_failed": {"ashby": []},
+        }
+        for ats in sa.SLUG_PATTERNS:
+            reg.setdefault(ats, [])
+            reg["tried_and_failed"].setdefault(ats, [])
+        out = sa.normalize_registry_slugs(reg)
+        self.assertEqual(out["ashby"], ["acme"])
+        self.assertIn("p-1 ai", out["tried_and_failed"]["ashby"])
+
+    def test_ashby_slug_is_pollable(self):
+        self.assertTrue(sa.ashby_slug_is_pollable("ambient.ai"))
+        self.assertTrue(sa.ashby_slug_is_pollable("edison%20scientific"))
+        self.assertFalse(sa.ashby_slug_is_pollable("p-1 ai"))
+
+    def test_scrape_ashby_rejects_whitespace_slug(self):
+        with self.assertRaises(sa.SlugNotFound):
+            sa.scrape_ashby("p-1 ai")
+
     def test_recruitee_location_appends_country_code(self):
         self.assertEqual(
             sa._recruitee_location({
@@ -474,6 +495,24 @@ class FixtureScrapeTests(unittest.TestCase):
         self.assertEqual(jobs[0]["company"], "Spokeo")
         self.assertIn("Build data pipelines", jobs[0]["description"])
 
+    def test_teamtailor_short_slug_uses_careers_host(self):
+        seen: dict[str, str] = {}
+
+        def fake(url, **kwargs):
+            seen["url"] = url
+            return {"title": "Acme", "items": []}
+
+        with mock.patch.object(sa, "_listing_fetch_json", side_effect=fake), \
+                mock.patch.object(
+                    sa, "_record_board_listing_fingerprint", return_value=(None, False),
+                ):
+            sa.scrape_teamtailor("grouponede")
+        self.assertEqual(seen["url"], "https://grouponede.teamtailor.com/jobs.json")
+        self.assertEqual(
+            sa.teamtailor_board_host("spokeo.na.teamtailor.com"),
+            "spokeo.na.teamtailor.com",
+        )
+
     def test_jazzhr_fixture(self):
         board_html = '''
         <html><head>
@@ -655,6 +694,55 @@ class FixtureScrapeTests(unittest.TestCase):
         self.assertIn("Train models", jobs[0]["description"])
         self.assertIn("/job/99", jobs[0]["job_url"])
 
+    def test_personio_falls_back_to_com_tld(self):
+        xml = """<?xml version="1.0"?>
+        <workzag-jobs>
+          <position>
+            <id>7</id>
+            <name>Data Scientist</name>
+            <subcompany>Acme US</subcompany>
+            <office>Austin</office>
+            <createdAt>2026-08-01T00:00:00+00:00</createdAt>
+            <jobDescriptions>
+              <jobDescription>
+                <name>Role</name>
+                <value>Build ML models for production ranking systems.</value>
+              </jobDescription>
+            </jobDescriptions>
+          </position>
+        </workzag-jobs>
+        """
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(xml)
+
+        def _fetch(url):
+            if "personio.de" in url:
+                return None
+            if "personio.com" in url:
+                return root
+            return None
+
+        with mock.patch.object(sa, "fetch_xml", side_effect=_fetch):
+            jobs = sa.scrape_personio("acme-us")
+        self.assertEqual(len(jobs), 1)
+        self.assertIn("personio.com/job/7", jobs[0]["job_url"])
+
+    def test_personio_probe_tries_com_after_de_miss(self):
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring("<workzag-jobs></workzag-jobs>")
+        calls = []
+
+        def _fetch(url):
+            calls.append(url)
+            if "personio.com" in url:
+                return root
+            return None
+
+        with mock.patch.object(sa, "fetch_xml", side_effect=_fetch):
+            self.assertTrue(sa.probe_slug("personio", "acme-us"))
+        self.assertTrue(any("personio.de" in u for u in calls))
+        self.assertTrue(any("personio.com" in u for u in calls))
+
     def test_probe_smartrecruiters_rejects_empty_unknown(self):
         with mock.patch.object(
             sa, "fetch_json",
@@ -717,10 +805,13 @@ class OrchestrationTests(unittest.TestCase):
         self.assertEqual(sa.effective_fetch_workers("personio", 2), 2)
         self.assertEqual(sa.effective_fetch_workers("workable", 16), 4)
         self.assertEqual(sa.effective_fetch_workers("workable", 2), 2)
+        self.assertEqual(sa.effective_fetch_workers("lever", 16), 4)
+        self.assertEqual(sa.effective_fetch_workers("lever", 2), 2)
 
     def test_group_fetch_tasks_by_worker_class(self):
         tasks = [
             ("greenhouse", "acme"),
+            ("lever", "zoox"),
             ("bamboohr", "peer"),
             ("personio", "tensor"),
             ("jazzhr", "emed"),
@@ -728,12 +819,14 @@ class OrchestrationTests(unittest.TestCase):
         ]
         groups = sa._group_fetch_tasks(tasks)
         self.assertEqual(groups["json"], [("greenhouse", "acme")])
+        self.assertEqual(groups["lever"], [("lever", "zoox")])
         self.assertEqual(groups["html"], [("bamboohr", "peer"), ("jazzhr", "emed")])
         self.assertEqual(groups["personio"], [("personio", "tensor")])
         self.assertEqual(groups["workable"], [("workable", "node")])
 
     def test_ats_fetch_worker_class(self):
         self.assertEqual(sa.ats_fetch_worker_class("greenhouse"), "json")
+        self.assertEqual(sa.ats_fetch_worker_class("lever"), "lever")
         self.assertEqual(sa.ats_fetch_worker_class("bamboohr"), "html")
         self.assertEqual(sa.ats_fetch_worker_class("personio"), "personio")
         self.assertEqual(sa.ats_fetch_worker_class("workable"), "workable")

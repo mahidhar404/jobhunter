@@ -25,6 +25,7 @@ const DAY = 86400000;
 
 const ctx = vm.createContext({
   jobPostedDisplay,
+  URL,
   Date: class extends Date {
     static now() {
       return NOW;
@@ -120,6 +121,7 @@ for (const name of [
   "jobMatchesSalaryFilter",
   "normalizeDeletedReasonCode",
   "isClosedPostingReasonKey",
+  "isAcceptedApplyHopDestination",
   "jobIsUnresolvedApplyUrl",
   "jobHasResolvedAtsUrl",
   "jobHasAggregatorApplyUrl",
@@ -236,6 +238,24 @@ assert.strictEqual(
       unresolved_apply_url: true,
     })),
   true,
+);
+assert.strictEqual(
+  withFilter("applyFilter", "unresolved_url", () =>
+    ctx.jobMatchesApplyFilter({
+      apply_url: "https://jobright.ai/jobs/info/1",
+      unresolved_apply_url: true,
+    })),
+  false,
+  "Jobright apply hop must not match Unresolved URL",
+);
+assert.strictEqual(
+  withFilter("applyFilter", "unresolved_url", () =>
+    ctx.jobMatchesApplyFilter({
+      apply_url: "https://www.dice.com/job-detail/abc",
+      unresolved_apply_url: true,
+    })),
+  false,
+  "Dice apply hop must not match Unresolved URL",
 );
 assert.strictEqual(
   withFilter("applyFilter", "resolved_ats", () =>

@@ -8,6 +8,7 @@ import sys
 import time
 from typing import Any
 
+from jobhunter import apply_resolve_drain
 from jobhunter import queue as work_queue
 from jobhunter import roles
 from jobhunter.platform.paths import repo_root
@@ -49,15 +50,56 @@ def process_task(task: dict[str, Any]) -> None:
             http_status=400,
         )
         return
+    call_payload = dict(payload)
+    browser_phase = bool(call_payload.get("browser_phase"))
+    # HTTP first. Browser only if the link was not in the response, and only
+    # when no other job is already waiting — a WAF click must not hold the
+    # fast path.
+    if kind in ("enrich", "resolve-apply") and not browser_phase:
+        call_payload["allow_browser"] = False
     try:
-        status, body = fn(str(job_id or ""), payload)
+        status, body = fn(str(job_id or ""), call_payload)
     except Exception as e:
         work_queue.complete(
             tid, ok=False, result={"error": str(e)[:300]}, error=str(e)[:300],
             http_status=500,
         )
         return
+    if (
+        kind in ("enrich", "resolve-apply")
+        and not browser_phase
+        and isinstance(body, dict)
+        and body.get("needs_browser")
+    ):
+        if work_queue.depth("pending") > 0:
+            released = work_queue.release_running(
+                tid,
+                {
+                    **payload,
+                    "browser_phase": True,
+                    "allow_browser": True,
+                    "priority": 1,
+                },
+            )
+            if released:
+                return
+        try:
+            status, body = fn(
+                str(job_id or ""),
+                {**payload, "allow_browser": True, "browser_phase": True},
+            )
+        except Exception as e:
+            work_queue.complete(
+                tid, ok=False, result={"error": str(e)[:300]}, error=str(e)[:300],
+                http_status=500,
+            )
+            return
     ok = 200 <= int(status) < 300
+    if isinstance(body, dict):
+        try:
+            apply_resolve_drain.maybe_note_wall_from_result(body)
+        except Exception:
+            pass
     work_queue.complete(tid, ok=ok, result=body, error=None if ok else str(body.get("error") or "")[:300], http_status=status)
 
 
@@ -99,9 +141,17 @@ def main(argv: list[str] | None = None) -> int:
             signal.signal(sig, _request_stop)
         except (ValueError, OSError):
             pass
-    print("jobhunter worker: listening for enrich/fetch-jd/resolve/backfill", flush=True)
+    print(
+        "jobhunter worker: listening for enrich/fetch-jd/resolve/backfill "
+        "+ apply_resolve_drain (all sources)",
+        flush=True,
+    )
     last_beat = 0.0
     last_backfill = time.monotonic() - (_BACKFILL_INTERVAL_S - 15)
+    # Stagger first drip so boot settle + LinkedIn session probe are not immediate.
+    last_resolve_drain = time.monotonic() - max(
+        0.0, apply_resolve_drain.drain_interval_s() - 25.0
+    )
     while not _STOP:
         now = time.monotonic()
         if now - last_beat >= 10:
@@ -111,6 +161,12 @@ def main(argv: list[str] | None = None) -> int:
         if time.monotonic() - last_backfill >= _BACKFILL_INTERVAL_S:
             roles.write_heartbeat("worker")
             last_backfill = _maybe_backfill(last_backfill)
+            roles.write_heartbeat("worker")
+            last_beat = time.monotonic()
+        # Unresolved Apply URLs, any source. Wall backoff lives inside maybe_drain.
+        if apply_resolve_drain.due(last_resolve_drain):
+            roles.write_heartbeat("worker")
+            last_resolve_drain = apply_resolve_drain.maybe_drain(last_resolve_drain)
             roles.write_heartbeat("worker")
             last_beat = time.monotonic()
         if not did:

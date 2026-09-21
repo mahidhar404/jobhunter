@@ -63,7 +63,8 @@ def etld1(host: str) -> str:
 # Per eTLD+1 token buckets (tokens per minute)
 BUCKET_RATES: dict[str, float] = {
     "greenhouse.io": 60.0,
-    "lever.co": 60.0,
+    # Lever megaboards (jobgether-class) are heavy; stay below GH concurrency.
+    "lever.co": 30.0,
     "ashbyhq.com": 60.0,
     "smartrecruiters.com": 60.0,
     "recruitee.com": 10.0,
@@ -119,6 +120,21 @@ def _decompress(raw: bytes, encoding: str | None) -> bytes:
     return decode_http_body(raw, encoding)
 
 
+
+def _note_greenhouse_304(url: str, platform: str | None, entry: dict) -> None:
+    """Count Greenhouse listing 304s so sticky ETags eventually force a body GET."""
+    if (platform or "").strip().lower() != "greenhouse":
+        return
+    try:
+        streak = int((entry or {}).get("etag_useless_streak") or 0) + 1
+    except (TypeError, ValueError):
+        streak = 1
+    try:
+        update_validators(url, etag_useless_streak=streak)
+    except Exception:
+        pass
+
+
 def fetch_conditional(
     url: str,
     *,
@@ -136,6 +152,14 @@ def fetch_conditional(
     host = parsed.hostname or ""
     bucket_key = etld1(host)
 
+    # Lever-only: honor eTLD+1 token bucket so megaboard GETs do not stampede.
+    if platform == "lever" or bucket_key == "lever.co":
+        wait_ms = get_bucket().wait_ms_for("lever.co")
+        if wait_ms > 0:
+            time.sleep(min(2.0, wait_ms / 1000.0))
+            # Re-acquire after sleep so the token is consumed.
+            get_bucket().try_acquire("lever.co")
+
     entry = get_entry(key) or {}
     headers = {
         "User-Agent": USER_AGENT,
@@ -148,6 +172,15 @@ def fetch_conditional(
     validator_sent = False
     # SQLite stores disable_etag as 0/1; treat any truthy value as disabled.
     etag_disabled = bool(entry.get("disable_etag"))
+    plat_l = (platform or "").strip().lower()
+    if not force_body and plat_l == "greenhouse":
+        try:
+            from poll_greenhouse import should_force_listing_body
+
+            if should_force_listing_body(entry):
+                force_body = True
+        except Exception:
+            pass
     if not force_body and not etag_disabled:
         etag = (entry.get("etag") or "").strip()
         last_mod = (entry.get("last_modified") or "").strip()
@@ -178,6 +211,7 @@ def fetch_conditional(
                 resp_lm = resp.headers.get("Last-Modified")
                 if status == 304:
                     duration_ms = int((time.monotonic() - t0) * 1000)
+                    _note_greenhouse_304(url, platform, entry)
                     _log_request(
                         url, host, bucket_key, url_class, platform, source_id, unit_id,
                         status=304, bytes_wire=0, bytes_plain=0, was_304=True,
@@ -197,6 +231,7 @@ def fetch_conditional(
         except HTTPError as exc:
             if exc.code == 304:
                 duration_ms = int((time.monotonic() - t0) * 1000)
+                _note_greenhouse_304(url, platform, entry)
                 _log_request(
                     url, host, bucket_key, url_class, platform, source_id, unit_id,
                     status=304, bytes_wire=0, bytes_plain=0, was_304=True,
@@ -230,7 +265,13 @@ def fetch_conditional(
     etag_changed = bool(entry.get("etag") and resp_etag and entry.get("etag") != resp_etag)
     useless = int(entry.get("etag_useless_streak") or 0)
     disable_etag = bool(entry.get("disable_etag"))
-    if validator_sent and validator_type == "etag" and status == 200 and not bh_changed:
+    if plat_l == "greenhouse" and status == 200:
+        # Body obtained — clear 304 streak. Sticky weak ETag (same validator,
+        # different body) gets disabled so future polls do not 304-mask misses.
+        if entry.get("etag") and resp_etag and entry.get("etag") == resp_etag and bh_changed:
+            disable_etag = True
+        useless = 0
+    elif validator_sent and validator_type == "etag" and status == 200 and not bh_changed:
         useless += 1
         if useless >= WWR_ETAG_DISABLE_AFTER and "weworkremotely" in host:
             disable_etag = True

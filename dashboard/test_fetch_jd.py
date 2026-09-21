@@ -51,6 +51,11 @@ def test_fetch_jd_is_posted_job_action():
     assert takes_payload is True
 
 
+def _force_inline_fetch():
+    """Bypass live worker enqueue so inline 200/400/404/504 contracts run."""
+    return mock.patch("server._try_enqueue_job_action", return_value=False)
+
+
 def test_handle_fetch_jd_writes_jd():
     handler = _FakeHandler()
     job = {
@@ -66,7 +71,7 @@ def test_handle_fetch_jd_writes_jd():
         "text": "Senior ML Engineer\n\nRequirements\n" + ("Python. " * 200),
     }
     _mock_locked_job(handler, job=job)
-    with mock.patch("server.read_jobs", return_value={"jobs": [job]}), mock.patch(
+    with _force_inline_fetch(), mock.patch("server.read_jobs", return_value={"jobs": [job]}), mock.patch(
         "backfill_missing_jds.fetch_jd_for_job_record", return_value=fake_fetch
     ) as fn, mock.patch("backfill_missing_jds.write_full_description") as wwrite, mock.patch(
         "backfill_missing_jds.apply_jd_fields", return_value=None
@@ -85,7 +90,7 @@ def test_handle_fetch_jd_writes_jd():
 def test_handle_fetch_jd_skip_linkedin_is_400():
     handler = _FakeHandler()
     job = {"id": "li-1", "apply_url": "https://www.linkedin.com/jobs/view/1"}
-    with mock.patch("server.read_jobs", return_value={"jobs": [job]}), mock.patch(
+    with _force_inline_fetch(), mock.patch("server.read_jobs", return_value={"jobs": [job]}), mock.patch(
         "backfill_missing_jds.fetch_jd_for_job_record",
         return_value={
             "ok": False,
@@ -177,7 +182,7 @@ def test_handle_resolve_apply_separate_worker_does_not_run_in_process():
 
 def test_handle_fetch_jd_missing_job_is_404():
     handler = _FakeHandler()
-    with mock.patch("server.read_jobs", return_value={"jobs": []}):
+    with _force_inline_fetch(), mock.patch("server.read_jobs", return_value={"jobs": []}):
         handler._handle_fetch_jd("ghost", {})
     status, _payload = handler.last
     assert status == 404
@@ -206,7 +211,7 @@ def test_handle_fetch_jd_timeout_is_504():
             fut.result = mock.Mock(side_effect=srv.concurrent.futures.TimeoutError())
             return fut
 
-    with mock.patch("server.read_jobs", return_value={"jobs": [job]}), mock.patch(
+    with _force_inline_fetch(), mock.patch("server.read_jobs", return_value={"jobs": [job]}), mock.patch(
         "server.concurrent.futures.ThreadPoolExecutor", _SlowPool
     ):
         handler._handle_fetch_jd("adz-1", {})
@@ -262,7 +267,7 @@ def test_ui_exposes_fetch_jd_action():
 
 
 def test_ui_clears_working_on_202_timeout_without_waiting_for_poll():
-    """WORKING must drop on 202/504/abort; do not wait for the jobs-list poll."""
+    """WORKING must drop on worker_down 202 / abort; accepted 202 polls the task."""
     src = APP_JS.read_text(encoding="utf-8")
     enrich_fn = src.split("async function enrichJob(", 1)[1].split(
         "\nasync function ", 1
@@ -272,13 +277,16 @@ def test_ui_clears_working_on_202_timeout_without_waiting_for_poll():
     ][0]
     timeout_ms = int(timeout_line.split("=")[1].strip().rstrip(";").replace("_", ""))
     assert timeout_ms <= 30_000
+    assert "ENRICH_POLL_BUDGET_MS" in src
+    assert "pollWorkQueueTask" in src
+    assert "/api/work-queue/" in src
     assert "res.status === 202" in enrich_fn or "res.status == 202" in enrich_fn
-    # Error / queued / abort paths return before the success-path poll.
-    before_success = enrich_fn.split("stampResolveApplyFields", 1)[0]
-    assert "await poll()" not in before_success
+    assert 'reason === "accepted"' in enrich_fn or "reason === 'accepted'" in enrich_fn
+    # worker_down path still paints failure before the success-path poll.
+    assert "Worker is down" in enrich_fn
     assert "enrichInflight.delete(jobId)" in enrich_fn.split("finally {", 1)[1]
-    assert "jdCache.set" in before_success
     assert "AbortError" in enrich_fn
+    assert "jdCache.set" in enrich_fn
 
 
 def test_ui_fetch_jd_action_always_when_url():

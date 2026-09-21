@@ -67,6 +67,39 @@ def test_slim_list_never_enriches_from_jd_full():
     assert "work_mode" not in slim or slim.get("work_mode") is None
 
 
+def test_slim_deleted_keeps_chip_stamps():
+    """Deleted allowlist must keep YOE/salary/mode chips (not strip for bloat)."""
+    srv = _load_server()
+    slim = srv.slim_job_for_list(
+        {
+            "id": "jj-excessive",
+            "status": "deleted",
+            "title": "Senior Data & Applied AI Engineer",
+            "company": "Johnson & Johnson",
+            "deleted_reason": "excessive_yoe",
+            "min_yoe": 6,
+            "salary_min": 94000,
+            "salary_max": 94000,
+            "work_mode": "hybrid",
+            "staffing_agency": True,
+            "clearance": False,
+            "sources": [{"name": "x", "apply_url": "https://example.com/a"} for _ in range(20)],
+            "alternate_urls": [f"https://alt.example/{i}" for i in range(20)],
+            "session_key": "secret",
+            "job_description": "6+ years of engineering experience",
+        }
+    )
+    assert slim["min_yoe"] == 6
+    assert slim["salary_min"] == 94000
+    assert slim["work_mode"] == "hybrid"
+    assert slim["staffing_agency"] is True
+    assert slim["deleted_reason"] == "excessive_yoe"
+    assert "sources" not in slim
+    assert "alternate_urls" not in slim
+    assert "session_key" not in slim
+    assert "job_description" not in slim
+
+
 def test_slim_uses_stamped_chips_without_reading_jd_full():
     """Hot path: stamped jobs.json chips must not open jd_full.txt."""
     srv = _load_server()
@@ -186,6 +219,7 @@ def test_slim_keeps_existing_strict_salary_stamp():
 if __name__ == "__main__":
     test_slim_list_never_enriches_from_jd_full()
     test_slim_uses_stamped_chips_without_reading_jd_full()
+    test_slim_deleted_keeps_chip_stamps()
     test_slim_does_not_reparse_when_unknown_stamps_exist()
     test_slim_list_tags_need_jd_parse_always_false()
     test_persist_jd_invalidates_jobs_list_cache()

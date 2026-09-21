@@ -67,16 +67,19 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+import http.cookiejar
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from apply_urls import (  # noqa: E402
+    apply_url_is_accepted_hop_destination,
     enrich_listing_urls,
     is_aggregator_url,
     is_ats_or_company_apply,
+    is_easy_apply_job,
     is_intermediate_board_url,
     is_known_ats_url,
     normalize_url,
@@ -119,6 +122,7 @@ _REASON_STATUS = {
     "ats_board_api": "ok",
     "public_search": "ok",
     "board_unwrap": "ok",
+    "careers_search": "ok",
 }
 
 # Terminal outcomes — discovery auto-resolve skips these unless apply_url is
@@ -135,6 +139,17 @@ DISCOVERY_SEARCH_MAX_WORKERS = 24
 _JOB_APPLY_PATH_RE = re.compile(
     r"/(?:jobs?|job-detail|positions?|openings?|careers|opportunit(?:y|ies)|"
     r"requisitions?|apply)(?:/|$)",
+    re.I,
+)
+# Static / CDN paths that contain "/jobs/" (Adzuna og:image, logos) — not apply URLs.
+_STATIC_PATH_NOISE_RE = re.compile(
+    r"/(?:images?|img|static|assets?|media|cdn|css|js|fonts?|icons?|logos?)"
+    r"(?:/|$)",
+    re.I,
+)
+_STATIC_ASSET_EXT_RE = re.compile(
+    r"\.(?:png|jpe?g|gif|webp|svg|ico|css|js|mjs|map|woff2?|ttf|eot|pdf|"
+    r"mp4|webm|mp3|zip|gz)(?:\?|#|$)",
     re.I,
 )
 _GH_JID_RE = re.compile(r"(?:^|&)gh_jid=\d+", re.I)
@@ -242,6 +257,18 @@ _STOPWORDS = frozenset(
 
 _HTTP_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
 _UDDG_RE = re.compile(r"[?&]uddg=([^&\"'#]+)")
+_ADZUNA_AD_ID_RE = re.compile(
+    r"https?://(?:www\.)?adzuna\.[^/]+/(?:land/ad|details)/(\d+)",
+    re.I,
+)
+
+# Product / brand names that post on a parent company's ATS board.
+# search_ats_boards probes these slugs after the company's own slug guesses.
+COMPANY_ATS_BOARD_ALIASES: dict[str, tuple[str, ...]] = {
+    # Fin.ai roles are listed on Intercom's Greenhouse board.
+    "fin": ("intercom",),
+    "finai": ("intercom",),
+}
 
 
 def now_iso() -> str:
@@ -262,12 +289,40 @@ def _host(url: str) -> str:
     return host
 
 
+def adzuna_details_url(url: str) -> str | None:
+    """Map Adzuna land/details URL → canonical ``/details/{id}`` (Apply UI lives here).
+
+    Preserves the original query string when present — Adzuna API ``utm_*`` /
+    ``aztt`` tokens often unlock the Apply / ``apply-capture-skip`` controls.
+    """
+    m = _ADZUNA_AD_ID_RE.search(str(url or ""))
+    if not m:
+        return None
+    host = _host(url) or "adzuna.com"
+    # Keep regional Adzuna hosts when present.
+    if not host.startswith("adzuna.") and "adzuna." not in host:
+        host = "www.adzuna.com"
+    elif not host.startswith("www."):
+        # www.adzuna.com vs adzuna.co.uk — prefer www for .com
+        if host == "adzuna.com":
+            host = "www.adzuna.com"
+    base = f"https://{host}/details/{m.group(1)}"
+    try:
+        q = (urlparse(str(url or "")).query or "").strip()
+    except ValueError:
+        q = ""
+    return f"{base}?{q}" if q else base
+
+
 def is_adzuna_landing_url(url) -> bool:
     """True for Adzuna details/land pages that front a real apply destination."""
     host = _host(url)
     if not host:
         return False
-    return "adzuna.com" in host or "adzuna.in" in host
+    # Any Adzuna TLD (com / co.uk / in / …) — never a final employer ATS.
+    return host == "adzuna.com" or host.endswith(".adzuna.com") or host.startswith(
+        "adzuna."
+    ) or ".adzuna." in host
 
 
 def is_landing_unwrap_url(url) -> bool:
@@ -282,10 +337,40 @@ def is_unfetchable_ats(url) -> bool:
     return any(h in host for h in UNFETCHABLE_HOST_HINTS)
 
 
+def is_static_asset_url(url) -> bool:
+    """True for images/CSS/JS/fonts — never treat as an apply destination.
+
+    Adzuna details pages embed ``…/images/global/jobs/fb_share.png`` (og:image).
+    The path contains ``/jobs/``, which used to match ``_JOB_APPLY_PATH_RE`` and
+    poison board-unwrap with a CDN PNG (medium "ok", apply_url unchanged).
+    """
+    s = str(url or "").strip()
+    if not s:
+        return False
+    try:
+        p = urlparse(s)
+    except ValueError:
+        return False
+    path = p.path or ""
+    if _STATIC_ASSET_EXT_RE.search(path) or _STATIC_ASSET_EXT_RE.search(s):
+        return True
+    if _STATIC_PATH_NOISE_RE.search(path):
+        return True
+    host = (p.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    # Known Adzuna static CDN hosts (kxcdn share images / logos).
+    if "zunastatic" in host or host.endswith(".kxcdn.com"):
+        return True
+    return False
+
+
 def looks_like_job_apply_url(url) -> bool:
     """True for known ATS hosts or company career URLs that look like a job post."""
     s = str(url or "").strip()
     if not s:
+        return False
+    if is_static_asset_url(s):
         return False
     if is_known_ats_url(s):
         return True
@@ -316,7 +401,7 @@ def looks_like_job_apply_url(url) -> bool:
 def is_acceptable_resolve_target(url) -> bool:
     """ATS or company job URL usable as apply_url (not aggregator / Workday / iCIMS)."""
     s = str(url or "").strip()
-    if not s or is_aggregator_url(s) or is_unfetchable_ats(s):
+    if not s or is_aggregator_url(s) or is_unfetchable_ats(s) or is_static_asset_url(s):
         return False
     if is_known_ats_url(s):
         return True
@@ -326,7 +411,7 @@ def is_acceptable_resolve_target(url) -> bool:
 def is_resolved_apply_url(url) -> bool:
     """True when apply_url is already a company/ATS destination (not aggregator)."""
     s = str(url or "").strip()
-    if not s or is_aggregator_url(s):
+    if not s or is_aggregator_url(s) or is_static_asset_url(s):
         return False
     return bool(is_ats_or_company_apply(s))
 
@@ -341,14 +426,59 @@ def is_unwrap_destination_url(url) -> bool:
 
     Accepts known ATS including Workday/iCIMS (valid apply_url even though we
     do not fetch their JD HTML for scoring), plus company career job URLs.
-    Never accepts aggregators or intermediate mirrors.
+    Never accepts aggregators, intermediate mirrors, or static CDN assets.
     """
     s = str(url or "").strip()
     if not s or is_aggregator_url(s) or is_intermediate_board_url(s):
         return False
+    if is_static_asset_url(s):
+        return False
     if is_known_ats_url(s):
         return True
     return bool(is_ats_or_company_apply(s) and looks_like_job_apply_url(s))
+
+
+def is_linkedin_apply_hop_destination_url(url) -> bool:
+    """True for any post-Apply landing LinkedIn resolve may store as apply_url.
+
+    Yogesh (2026-09-18): after the Apply control, Dice / Jooble / Indeed /
+    company sites / ATS are all valid. Only reject empty/non-http, static
+    assets, and still-on-LinkedIn destinations (Easy Apply stays prune).
+    """
+    s = str(url or "").strip()
+    if not s.startswith(("http://", "https://")):
+        return False
+    if is_static_asset_url(s):
+        return False
+    host = _host(s)
+    if not host or "linkedin.com" in host:
+        return False
+    return True
+
+
+# Canonical hop predicate lives in apply_urls (re-exported for rau.* callers).
+
+
+def is_adzuna_apply_hop_destination_url(url) -> bool:
+    """True for any post-Apply landing Adzuna unwrap may store as apply_url.
+
+    Yogesh (2026-09-16): the Apply → "No thanks, take me to the job" hop
+    destination is valid even when it is still an aggregator (LinkedIn,
+    Indeed, Jooble/Jobly, …), a company site, or an Appcast final. Only reject
+    empty/non-http, static assets, still-on-Adzuna shells, and mid-hop
+    ``click.appcast.io`` trackers (keep following those).
+    """
+    s = _sanitize_unwrap_url(url)
+    if not s.startswith(("http://", "https://")):
+        return False
+    if is_static_asset_url(s):
+        return False
+    if is_adzuna_landing_url(s):
+        return False
+    host = _host(s)
+    if host == "click.appcast.io" or host.endswith(".click.appcast.io"):
+        return False
+    return True
 
 
 _META_REFRESH_RE = re.compile(
@@ -365,8 +495,19 @@ _HREF_APPLY_ATTR_RE = re.compile(
 )
 
 
+def _sanitize_unwrap_url(url: str) -> str:
+    """Decode HTML entities / whitespace in redirect and Apply hrefs."""
+    import html as html_lib
+
+    s = html_lib.unescape(str(url or "").strip())
+    # Common double-encoding from Appcast / Adzuna shells.
+    if "&amp;" in s:
+        s = html_lib.unescape(s)
+    return s.strip()
+
+
 def _absolutize_url(base: str, href: str) -> str:
-    href = str(href or "").strip()
+    href = _sanitize_unwrap_url(href)
     if not href:
         return ""
     if href.startswith("http://") or href.startswith("https://"):
@@ -379,14 +520,76 @@ def _absolutize_url(base: str, href: str) -> str:
         return href
 
 
+def _make_http_get_follow(
+    *,
+    referer: str | None = None,
+) -> Callable[[str], tuple[str, str]]:
+    """Cookie-jar GET follower so Adzuna details → /land/ad/ hops share session."""
+    jar = http.cookiejar.CookieJar()
+    opener = build_opener(HTTPCookieProcessor(jar))
+    last_url = {"u": str(referer or "").strip()}
+
+    def _fetch(url: str, timeout: int = 15) -> tuple[str, str]:
+        hdrs = {
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        if last_url["u"]:
+            hdrs["Referer"] = last_url["u"]
+        req = Request(str(url), headers=hdrs)
+        with opener.open(req, timeout=timeout) as resp:
+            final = str(resp.geturl() or url)
+            body = resp.read(512_000).decode("utf-8", errors="replace")
+            last_url["u"] = final
+            return final, body
+
+    return _fetch
+
+
 def _http_get_follow(url: str, timeout: int = 15) -> tuple[str, str]:
     """GET url following redirects. Returns (final_url, html). Raises on error."""
-    hdrs = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"}
-    req = Request(str(url), headers=hdrs)
-    with urlopen(req, timeout=timeout) as resp:
-        final = str(resp.geturl() or url)
-        body = resp.read(512_000).decode("utf-8", errors="replace")
-        return final, body
+    return _make_http_get_follow()(url)
+
+
+def _html_looks_like_challenge(html: str) -> bool:
+    try:
+        from block_page import looks_like_challenge_page
+
+        return bool(looks_like_challenge_page(html))
+    except ImportError:
+        low = (html or "")[:8000].lower()
+        return any(
+            m in low
+            for m in (
+                "awsWafCookieDomainList".lower(),
+                "awswaf",
+                "cf-browser-verification",
+                "cdn-cgi/challenge",
+                "just a moment",
+                "checking your browser",
+            )
+        )
+
+
+def _prefer_land_ad_hops(candidates: list[str]) -> list[str]:
+    """Put Adzuna /land/ad/ and Appcast click-tracker URLs first for redirect hops."""
+    land: list[str] = []
+    trackers: list[str] = []
+    other: list[str] = []
+    for raw in candidates or []:
+        u = str(raw or "").strip()
+        if not u:
+            continue
+        path = (urlparse(u).path or "").lower()
+        host = _host(u)
+        if "/land/ad/" in path:
+            land.append(u)
+        elif "appcast" in host:
+            trackers.append(u)
+        else:
+            other.append(u)
+    return land + trackers + other
 
 
 def extract_apply_destinations_from_board_html(html: str, page_url: str) -> list[str]:
@@ -398,6 +601,8 @@ def extract_apply_destinations_from_board_html(html: str, page_url: str) -> list
     def _add(raw: str) -> None:
         u = _absolutize_url(page_url, raw)
         if not u.startswith("http"):
+            return
+        if is_static_asset_url(u):
             return
         key = normalize_url(u) or u.lower()
         if key in seen:
@@ -462,19 +667,31 @@ def pick_unwrap_destination(
     *,
     company: str = "",
     board_url: str = "",
+    accept_aggregators: bool = False,
 ) -> str | None:
-    """Pick best ATS/company destination from unwrap candidates."""
+    """Pick best ATS/company destination from unwrap candidates.
+
+    When ``accept_aggregators`` is True (Adzuna Apply hop), LinkedIn / Indeed /
+    Jooble / Jobly landings are eligible — Yogesh treats those as resolved.
+    """
     company = str(company or "").strip()
     preferred: list[str] = []
     other: list[str] = []
     for raw in candidates or []:
-        u = str(raw or "").strip()
-        if not u or not is_unwrap_destination_url(u):
+        u = _sanitize_unwrap_url(raw)
+        if not u:
             continue
-        # Skip destinations that are still the same intermediate board.
+        if accept_aggregators:
+            if not is_adzuna_apply_hop_destination_url(u):
+                continue
+        else:
+            if not is_unwrap_destination_url(u):
+                continue
+            # Skip destinations that are still the same intermediate board.
+            if is_intermediate_board_url(u):
+                continue
+        # Skip destinations that are still the same board URL.
         if board_url and normalize_url(u) == normalize_url(board_url):
-            continue
-        if is_intermediate_board_url(u):
             continue
         company_ok = (
             not company
@@ -486,7 +703,7 @@ def pick_unwrap_destination(
             preferred.append(u)
         else:
             other.append(u)
-    # Prefer known ATS in the company-ok bucket.
+    # Prefer known ATS, then any hop destination (incl. aggregators when allowed).
     for bucket in (preferred, other if not preferred else []):
         ats = [u for u in bucket if is_known_ats_url(u)]
         if ats:
@@ -502,20 +719,15 @@ def _unwrap_result(
     company: str,
     board_url: str,
 ) -> dict | None:
-    if not dest or not is_unwrap_destination_url(dest):
-        return None
-    if company and not (
-        company_matches_url(company, dest)
-        or company_matches_url(company, board_url)
-        or companies_match(company, _host(dest).split(".")[0] if _host(dest) else "")
+    dest = _sanitize_unwrap_url(dest)
+    # Adzuna Apply hop may land on LinkedIn/Jooble/Indeed — still high confidence.
+    if not dest or not (
+        is_unwrap_destination_url(dest) or is_adzuna_apply_hop_destination_url(dest)
     ):
-        return {
-            "confidence": "medium",
-            "url": dest,
-            "reason": "board_unwrap",
-            "method": "board_unwrap",
-            "score": 0.5,
-        }
+        return None
+    # Apply hop is authoritative. Aggregators often truncate legal suffixes
+    # ("Synergy Recruitment Pty Ltd" → "Pty"), so company-host mismatch must not
+    # downgrade the destination (Resolve used to drop it as medium → no ATS).
     return {
         "confidence": "high",
         "url": dest,
@@ -526,14 +738,21 @@ def _unwrap_result(
 
 
 def unwrap_adzuna_playwright(url: str, *, timeout_ms: int = 14000) -> str | None:
-    """Headless hop: dismiss Adzuna cookie/email interstitial, follow Apply.
+    """Last-resort headless hop when HTML+HTTP redirect unwrap fails.
 
-    Separate Chromium (not LinkedIn CDP). Never fills fields, never submits,
-    never solves CAPTCHA. Stops as soon as the URL is a real ATS.
+    Prefer `unwrap_intermediate_board_url` / HTML extract first. This path
+    opens the Adzuna **details** page (Apply UI), dismisses the email-alert
+    modal, then follows `data-js=apply-capture-skip` ("No thanks, take me to
+    the job") / Apply → land/ad → Appcast → employer ATS. Never fills, never
+    submits, never CAPTCHA. Uses system Chrome via channel= when Playwright
+    browsers are missing (common on Windows prod).
     """
     board = str(url or "").strip()
     if not board or not is_adzuna_landing_url(board):
         return None
+    # Apply interstitial + skip link live on /details/{id}, not /land/ad shell.
+    # Keep query tokens from the board URL (API utm/aztt unlock Apply controls).
+    start = adzuna_details_url(board) or board
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -547,7 +766,13 @@ def unwrap_adzuna_playwright(url: str, *, timeout_ms: int = 14000) -> str | None
     except ImportError:
         return None
 
-    def _click_text(page, names: tuple[str, ...], *, timeout: int = 1800) -> bool:
+    def _click_text(
+        page,
+        names: tuple[str, ...],
+        *,
+        timeout: int = 1800,
+        force: bool = False,
+    ) -> bool:
         for name in names:
             try:
                 loc = page.get_by_text(name, exact=False)
@@ -557,11 +782,193 @@ def unwrap_adzuna_playwright(url: str, *, timeout_ms: int = 14000) -> str | None
             if n <= 0:
                 continue
             try:
-                loc.first.click(timeout=timeout)
+                loc.first.click(timeout=timeout, force=force)
                 return True
             except Exception:
                 continue
         return False
+
+    def _dismiss_email_alert(page) -> None:
+        """Close Adzuna magnify popup that intercepts Apply clicks."""
+        for sel in (
+            "button.mfp-close",
+            ".mfp-close",
+            "a:has-text('No, thanks')",
+            "button:has-text('No, thanks')",
+        ):
+            try:
+                loc = page.locator(sel)
+                if loc.count() <= 0:
+                    continue
+                if not loc.first.is_visible():
+                    continue
+                loc.first.click(timeout=1500, force=True)
+                return
+            except Exception:
+                continue
+        _click_text(page, ("No, thanks",), timeout=1200, force=True)
+
+    def _follow_offsite(page, deadline_ms: int) -> str | None:
+        """Wait through Appcast until any post-Apply landing URL appears.
+
+        LinkedIn / Indeed / Jooble / Jobly / company / ATS are all accepted
+        (Adzuna Apply hop rule). Only Adzuna shells and click.appcast mid-hops
+        keep polling.
+        """
+        import time
+
+        t0 = time.monotonic()
+        last_html = ""
+        while (time.monotonic() - t0) * 1000 < deadline_ms:
+            current = _sanitize_unwrap_url(page.url or "")
+            if current and is_adzuna_apply_hop_destination_url(current):
+                return current
+            try:
+                last_html = page.content() or ""
+            except Exception:
+                last_html = ""
+            if last_html and not looks_like_challenge_page(last_html):
+                picked = pick_unwrap_destination(
+                    extract_apply_destinations_from_board_html(
+                        last_html, current or start
+                    ),
+                    board_url=board,
+                    accept_aggregators=True,
+                )
+                if picked:
+                    return _sanitize_unwrap_url(picked)
+            # Still on Adzuna or click.appcast — keep waiting for auto-redirect.
+            if current and is_adzuna_apply_hop_destination_url(current):
+                return current
+            if current and not (
+                is_adzuna_landing_url(current)
+                or _host(current) == "click.appcast.io"
+                or _host(current).endswith(".click.appcast.io")
+                or is_intermediate_board_url(current)
+            ):
+                # Left trackers but gate rejected — stop.
+                break
+            try:
+                page.wait_for_timeout(500)
+            except Exception:
+                break
+        current = _sanitize_unwrap_url(page.url or "")
+        if current and is_adzuna_apply_hop_destination_url(current):
+            return current
+        if last_html and not looks_like_challenge_page(last_html):
+            picked = pick_unwrap_destination(
+                extract_apply_destinations_from_board_html(
+                    last_html, current or start
+                ),
+                board_url=board,
+                accept_aggregators=True,
+            )
+            return _sanitize_unwrap_url(picked) if picked else None
+        return None
+
+    def _hop_from_apply_controls(page, context) -> str | None:
+        """Click Apply / No-thanks (same-tab or popup), else goto skip href."""
+        follow_budget = max(timeout_ms, 16000)
+
+        def _try_click(locator) -> str | None:
+            if locator.count() <= 0:
+                return None
+            # Prefer real click — Appcast affiliates often open a popup tab.
+            try:
+                with context.expect_page(timeout=5000) as new_page_info:
+                    locator.first.click(timeout=3000, force=True)
+                np = new_page_info.value
+                try:
+                    np.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+                except Exception:
+                    pass
+                dest = _follow_offsite(np, follow_budget)
+                if dest:
+                    return dest
+            except Exception:
+                pass
+            try:
+                locator.first.click(timeout=3000, force=True)
+            except Exception:
+                # Hidden magnify-modal skip link: JS click bypasses visibility.
+                try:
+                    locator.first.evaluate("el => el.click()")
+                except Exception:
+                    return None
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=8000)
+            except Exception:
+                pass
+            return _follow_offsite(page, follow_budget)
+
+        for sel in ("a[data-js='apply-capture-skip']", "a[data-js='apply']"):
+            try:
+                dest = _try_click(page.locator(sel))
+            except Exception:
+                dest = None
+            if dest:
+                return dest
+
+        # Href goto fallback (some shells bind navigation only via location=).
+        skip_href = ""
+        try:
+            skip = page.locator("a[data-js='apply-capture-skip']")
+            if skip.count() > 0:
+                skip_href = str(skip.first.get_attribute("href") or "").strip()
+        except Exception:
+            skip_href = ""
+        if not skip_href:
+            try:
+                apply = page.locator("a[data-js='apply']")
+                if apply.count() > 0:
+                    skip_href = str(apply.first.get_attribute("href") or "").strip()
+            except Exception:
+                skip_href = ""
+        if skip_href:
+            hop = _absolutize_url(start, skip_href)
+            if hop.startswith("http"):
+                try:
+                    page.goto(hop, wait_until="domcontentloaded", timeout=timeout_ms)
+                except Exception:
+                    pass
+                dest = _follow_offsite(page, follow_budget)
+                if dest:
+                    return dest
+
+        # Visible-text fallback (modal may still block data-js controls).
+        _click_text(
+            page,
+            ("No thanks, take me to the job",),
+            timeout=2500,
+            force=True,
+        )
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=4000)
+        except Exception:
+            pass
+        _click_text(page, ("Apply for this job",), timeout=2500, force=True)
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=8000)
+        except Exception:
+            pass
+        return _follow_offsite(page, follow_budget)
+
+    def _run(page, context) -> str | None:
+        page.set_default_timeout(timeout_ms)
+        try:
+            page.add_init_script(
+                "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
+            )
+        except Exception:
+            pass
+        page.goto(start, wait_until="domcontentloaded", timeout=timeout_ms)
+        try:
+            page.wait_for_load_state("networkidle", timeout=min(4000, timeout_ms))
+        except Exception:
+            pass
+        _click_text(page, ("Decline All", "DECLINE ALL", "Reject All", "Reject all"))
+        _dismiss_email_alert(page)
+        return _hop_from_apply_controls(page, context)
 
     ensure_playwright_browsers_path()
     exe = resolve_chromium_executable()
@@ -571,65 +978,85 @@ def unwrap_adzuna_playwright(url: str, *, timeout_ms: int = 14000) -> str | None
                 "headless": True,
                 "args": ["--disable-blink-features=AutomationControlled"],
             }
+            browser = None
             if exe:
                 launch_kwargs["executable_path"] = exe
-            browser = p.chromium.launch(**launch_kwargs)
+                browser = p.chromium.launch(**launch_kwargs)
+            else:
+                try:
+                    browser = p.chromium.launch(channel="chrome", **launch_kwargs)
+                except Exception:
+                    browser = p.chromium.launch(**launch_kwargs)
             try:
                 context = browser.new_context(
                     user_agent=(
-                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                         "AppleWebKit/537.36 (KHTML, like Gecko) "
-                        "Chrome/120.0.0.0 Safari/537.36"
+                        "Chrome/122.0.0.0 Safari/537.36"
                     ),
-                    viewport={"width": 1280, "height": 900},
+                    viewport={"width": 1400, "height": 900},
+                    locale="en-US",
                 )
-                page = context.new_page()
-                page.set_default_timeout(timeout_ms)
-                page.goto(board, wait_until="domcontentloaded", timeout=timeout_ms)
-                try:
-                    page.wait_for_load_state("networkidle", timeout=min(4000, timeout_ms))
-                except Exception:
-                    pass
-                # Cookie banner first so the email interstitial / Apply is clickable.
-                _click_text(page, ("Decline All", "DECLINE ALL", "Reject All", "Reject all"))
-                _click_text(page, ("No thanks, take me to the job",))
-                try:
-                    page.wait_for_load_state("domcontentloaded", timeout=4000)
-                except Exception:
-                    pass
-                current = str(page.url or "").strip()
-                if current and is_unwrap_destination_url(current):
-                    return current
-                html = page.content() or ""
-                if looks_like_challenge_page(html):
-                    return None
-                picked = pick_unwrap_destination(
-                    extract_apply_destinations_from_board_html(html, current or board),
-                    board_url=board,
-                )
-                if picked:
-                    return picked
-                # Apply is behind the interstitial; never Create alert / submit.
-                _click_text(page, ("Apply for this job",))
-                try:
-                    page.wait_for_load_state("domcontentloaded", timeout=5000)
-                except Exception:
-                    pass
-                current = str(page.url or "").strip()
-                if current and is_unwrap_destination_url(current):
-                    return current
-                html = page.content() or ""
-                if looks_like_challenge_page(html):
-                    return None
-                return pick_unwrap_destination(
-                    extract_apply_destinations_from_board_html(html, current or board),
-                    board_url=board,
-                )
+                return _run(context.new_page(), context)
             finally:
                 browser.close()
     except Exception as exc:
-        log(f"adzuna playwright unwrap failed: {exc}")
+        # Avoid Windows console UnicodeEncodeError on Playwright tips.
+        try:
+            log(f"adzuna playwright unwrap failed: {exc}")
+        except Exception:
+            log("adzuna playwright unwrap failed")
         return None
+
+
+
+_ADZUNA_APPLY_CONTROL_RE = re.compile(
+    r"""<a\b[^>]*\bdata-js=["'](apply|apply-capture-skip)["'][^>]*>""",
+    re.I,
+)
+_TAG_HREF_RE = re.compile(r"""\bhref=["']([^"']+)["']""", re.I)
+
+
+def adzuna_apply_control_hrefs(html: str, page_url: str) -> tuple[list[str], list[str]]:
+    """(button_hrefs, text_hrefs) from an Adzuna details page.
+
+    Button hrefs are ``data-js=apply`` / ``apply-capture-skip`` only — the
+    control a human clicks. Text hrefs are ``Apply for this job`` anchors
+    used when that attribute is absent. Order is document order.
+    """
+    blob = html or ""
+    buttons: list[str] = []
+    text: list[str] = []
+    seen: set[str] = set()
+
+    def _add(bucket: list[str], raw: str) -> None:
+        u = _absolutize_url(page_url, raw)
+        if not u.startswith("http") or is_static_asset_url(u):
+            return
+        key = (normalize_url(u) or u).lower()
+        if key in seen:
+            return
+        seen.add(key)
+        bucket.append(u)
+
+    ranked: list[tuple[int, str]] = []
+    for m in _ADZUNA_APPLY_CONTROL_RE.finditer(blob):
+        kind = (m.group(1) or "").lower()
+        hm = _TAG_HREF_RE.search(m.group(0))
+        if not hm:
+            continue
+        rank = 0 if kind == "apply" else 1
+        ranked.append((rank, hm.group(1)))
+    for _rank, href in sorted(ranked, key=lambda item: item[0]):
+        _add(buttons, href)
+    for m in _APPLY_ANCHOR_RE.finditer(blob):
+        _add(text, m.group(1))
+    return buttons, text
+
+
+def _note_apply_hop_challenge(notes: dict | None) -> None:
+    if notes is not None:
+        notes["apply_hop_challenge"] = True
 
 
 def unwrap_intermediate_board_url(
@@ -637,35 +1064,75 @@ def unwrap_intermediate_board_url(
     *,
     company: str = "",
     fetch_follow_fn: Callable[[str], tuple[str, str]] | None = None,
+    notes: dict | None = None,
+    prefetched: tuple[str, str] | None = None,
 ) -> str | None:
-    """Follow HTTP redirects + Apply hrefs on a board/Adzuna landing → ATS.
+    """Follow HTTP redirects + Apply hrefs on a board/Adzuna landing → apply URL.
 
-    Free path only (stdlib urlopen). Never submits, never CAPTCHA. Returns None
-    when unwrap fails or lands on another mirror/aggregator.
+    HTML-first (stdlib urlopen + cookie jar). Never submits, never CAPTCHA.
+    For Adzuna, aggregator landings (LinkedIn/Indeed/Jooble/…) are accepted.
+    For other intermediate boards, still require ATS/company careers.
     """
     board = str(url or "").strip()
     if not board or not is_landing_unwrap_url(board):
         return None
-    fetch = fetch_follow_fn or _http_get_follow
-    try:
-        final_url, html = fetch(board)
-    except (URLError, HTTPError, TimeoutError, OSError, ValueError):
-        return None
-    final_url = str(final_url or board).strip()
-    # Redirect already landed on a real ATS / company careers page.
-    if final_url and is_unwrap_destination_url(final_url):
+    adzuna_mode = is_adzuna_landing_url(board)
+    fetch = fetch_follow_fn or _make_http_get_follow(referer=board)
+    if prefetched and str(prefetched[1] or "").strip():
+        final_url, html = prefetched
+    else:
+        try:
+            final_url, html = fetch(board)
+        except (URLError, HTTPError, TimeoutError, OSError, ValueError):
+            return None
+    final_url = _sanitize_unwrap_url(final_url or board)
+    # Redirect already left the board.
+    if final_url and (
+        is_adzuna_apply_hop_destination_url(final_url)
+        if adzuna_mode
+        else is_unwrap_destination_url(final_url)
+    ):
         picked = pick_unwrap_destination(
-            [final_url], company=company, board_url=board
+            [final_url],
+            company=company,
+            board_url=board,
+            accept_aggregators=adzuna_mode,
         )
         if picked:
             return picked
+        if adzuna_mode:
+            return final_url
     candidates = extract_apply_destinations_from_board_html(html or "", final_url or board)
-    if final_url and final_url not in candidates:
+    if final_url and final_url not in candidates and not is_static_asset_url(final_url):
         candidates.insert(0, final_url)
-    picked = pick_unwrap_destination(candidates, company=company, board_url=board)
+    # Apply-button href is the destination even when it is not a known ATS
+    # and the path is not job-shaped (company site, Workday, Dice, Jobright).
+    # Only the Apply control — not sidebar LinkedIn chrome.
+    button_hrefs: list[str] = []
+    if adzuna_mode:
+        button_hrefs, text_hrefs = adzuna_apply_control_hrefs(
+            html or "", final_url or board
+        )
+        for href in button_hrefs:
+            if is_adzuna_apply_hop_destination_url(href):
+                return href
+        if not button_hrefs:
+            for href in text_hrefs:
+                if is_adzuna_apply_hop_destination_url(href):
+                    return href
+        for href in button_hrefs:
+            if href not in candidates:
+                candidates.append(href)
+    candidates = _prefer_land_ad_hops(candidates)
+    # Strict pick from HTML first (prefer ATS). Adzuna mode also allows aggregators
+    # only after following /land/ad/ hops — avoids Adzuna-page LinkedIn chrome links.
+    picked = pick_unwrap_destination(
+        candidates, company=company, board_url=board, accept_aggregators=False
+    )
     if picked:
         return picked
-    # Adzuna Apply often points at /land/ad/{id} which 302s to the ATS.
+    # Adzuna Apply often points at /land/ad/{id} which 302s to the employer/aggregator.
+    # Thin AWS WAF shells on hop responses are skipped below (never CAPTCHA).
     seen_hop: set[str] = set()
     for raw in (board, final_url):
         key = normalize_url(raw) or str(raw or "").lower()
@@ -687,19 +1154,42 @@ def unwrap_intermediate_board_url(
         hops += 1
         try:
             hop_final, hop_html = fetch(u)
-        except (URLError, HTTPError, TimeoutError, OSError, ValueError):
+        except HTTPError as exc:
+            if adzuna_mode and getattr(exc, "code", 0) in (401, 403, 429):
+                _note_apply_hop_challenge(notes)
             continue
-        hop_final = str(hop_final or "").strip()
-        if hop_final and is_unwrap_destination_url(hop_final):
+        except (URLError, TimeoutError, OSError, ValueError):
+            continue
+        hop_final = _sanitize_unwrap_url(hop_final or "")
+        hop_ok = (
+            is_adzuna_apply_hop_destination_url(hop_final)
+            if adzuna_mode
+            else is_unwrap_destination_url(hop_final)
+        )
+        if _html_looks_like_challenge(hop_html or "") and not hop_ok:
+            if adzuna_mode:
+                _note_apply_hop_challenge(notes)
+            continue
+        if hop_final and hop_ok:
             picked = pick_unwrap_destination(
-                [hop_final], company=company, board_url=board
+                [hop_final],
+                company=company,
+                board_url=board,
+                accept_aggregators=adzuna_mode,
             )
             if picked:
                 return picked
+            if adzuna_mode:
+                return hop_final
         nested = extract_apply_destinations_from_board_html(
             hop_html or "", hop_final or u
         )
-        picked = pick_unwrap_destination(nested, company=company, board_url=board)
+        picked = pick_unwrap_destination(
+            nested,
+            company=company,
+            board_url=board,
+            accept_aggregators=adzuna_mode,
+        )
         if picked:
             return picked
     return None
@@ -711,7 +1201,11 @@ def try_intermediate_board_unwrap(
     fetch_follow_fn: Callable[[str], tuple[str, str]] | None = None,
     playwright_unwrap_fn: Callable[[str], str | None] | None = None,
 ) -> dict | None:
-    """If apply/job URL is an intermediate mirror or Adzuna, unwrap to ATS."""
+    """If apply/job URL is an intermediate mirror or Adzuna, unwrap to ATS.
+
+    HTML/HTTP first. Playwright only when HTTP misses and a pw fn is provided
+    (on-demand Resolve & Fetch) — never the happy path for discovery.
+    """
     if not isinstance(job, dict):
         return None
     company = str(job.get("company") or "").strip()
@@ -728,7 +1222,10 @@ def try_intermediate_board_unwrap(
             u, company=company, fetch_follow_fn=fetch_follow_fn
         )
         result = _unwrap_result(dest or "", company=company, board_url=u)
-        if result:
+        # Only accept high-confidence HTTP unwrap immediately. Medium
+        # (company mismatch / weak CDN false positives historically) must not
+        # short-circuit Playwright or public search.
+        if result and str(result.get("confidence") or "") == "high":
             return result
         if playwright_unwrap_fn and is_adzuna_landing_url(u):
             try:
@@ -736,9 +1233,13 @@ def try_intermediate_board_unwrap(
             except Exception as exc:
                 log(f"adzuna playwright unwrap failed: {exc}")
                 pw_dest = None
-            result = _unwrap_result(pw_dest or "", company=company, board_url=u)
-            if result:
-                return result
+            pw_result = _unwrap_result(pw_dest or "", company=company, board_url=u)
+            if pw_result and str(pw_result.get("confidence") or "") == "high":
+                return pw_result
+            if pw_result:
+                return pw_result
+        if result:
+            return result
     return None
 
 
@@ -1112,6 +1613,13 @@ def search_ats_boards(
     for ats, slug in registry_slugs_matching_company(company, reg):
         _add_pair(ats, slug)
 
+    # Brand → parent ATS board early (Fin.ai → Intercom) so max_probes is not
+    # spent only on empty product-brand boards (ashby/fin has no FDDS role).
+    alias_key = normalize_company(company)
+    for alias in COMPANY_ATS_BOARD_ALIASES.get(alias_key, ()):
+        for ats in ("ashby", "greenhouse", "lever"):
+            _add_pair(ats, alias)
+
     # Slug guesses only for the big three (cheap, high hit-rate).
     for slug in company_ats_slug_candidates(company):
         for ats in ("ashby", "greenhouse", "lever"):
@@ -1280,23 +1788,7 @@ def jd_overlap_score(in_hand: str, candidate: str) -> float:
     return 0.7 * phrase + 0.3 * token
 
 
-def is_easy_apply_job(job: dict) -> bool:
-    if not isinstance(job, dict):
-        return False
-    if job.get("easy_apply") is True:
-        return True
-    if str(job.get("deleted_reason") or "").strip().lower() == "easy_apply":
-        return True
-    status = str(job.get("status") or "").strip().lower()
-    if status in ("skipped_easy_apply",):
-        return True
-    kind = str(job.get("apply_kind") or "").strip().lower().replace("-", "_")
-    if kind == "easy_apply":
-        return True
-    detail = str(job.get("status_detail") or "").lower()
-    if "easy apply" in detail and status in ("deleted", "skipped_easy_apply"):
-        return True
-    return False
+# is_easy_apply_job re-exported from apply_urls (import above).
 
 
 def needs_apply_resolution(job: dict) -> bool:
@@ -1314,6 +1806,33 @@ def needs_apply_resolution(job: dict) -> bool:
         res.get("url") or apply
     ):
         return False
+    # Successful Apply hop (LinkedIn or Adzuna) → keep Dice/Jooble/etc.; no SERP.
+    hop_url = str(res.get("url") or apply or "").strip()
+    reason = str(
+        res.get("reason") or job.get("apply_resolve_reason") or ""
+    ).strip().lower()
+    method = str(res.get("method") or "").strip().lower()
+    resolve_status = str(job.get("apply_resolve_status") or "").strip().lower()
+    high_or_ok = str(res.get("confidence") or "") == "high" or resolve_status == "ok"
+    if high_or_ok:
+        linkedin_hop = reason in (
+            "linkedin_external_redirect",
+            "linkedin_apply_href",
+        ) or method in (
+            "linkedin_session",
+            "linkedin_listing",
+        )
+        adzuna_hop = reason in ("board_unwrap",) or method in (
+            "board_unwrap",
+            "playwright_unwrap",
+            "adzuna_listing",
+        )
+        if linkedin_hop and is_linkedin_apply_hop_destination_url(hop_url):
+            return False
+        if adzuna_hop and is_adzuna_apply_hop_destination_url(hop_url):
+            return False
+        if apply_url_is_accepted_hop_destination(apply) and resolve_status == "ok":
+            return False
     primary = apply or job_url
     if not primary:
         return False
@@ -1567,12 +2086,22 @@ def maybe_upgrade_jd_from_ats_url(job: dict, ats_url: str) -> bool:
 
 
 def apply_scored_resolution(job: dict, scored: dict) -> dict:
-    """High → overwrite apply_url. Medium → record candidate only. Low → no-op on URL.
+    """High → overwrite apply_url. Medium → record candidate only. Low → clear bad candidate.
 
     Never overwrites a good apply_url with a challenge/block interstitial URL.
     """
     conf = str((scored or {}).get("confidence") or "low")
     if conf == "low":
+        # Drop stale medium CDN / aggregator false positives from prior runs.
+        old = job.get("apply_url_resolution")
+        if isinstance(old, dict):
+            old_url = str(old.get("url") or "")
+            if (
+                is_static_asset_url(old_url)
+                or is_adzuna_landing_url(old_url)
+                or is_aggregator_url(old_url)
+            ):
+                job.pop("apply_url_resolution", None)
         return job
     url = str((scored or {}).get("url") or "").strip()
     if conf == "high" and url:
@@ -1654,11 +2183,12 @@ def classify_apply_resolve_status(result: dict | None) -> str:
     reason = str(result.get("reason") or "").strip()
     if conf == "high" and result.get("url"):
         return "ok"
+    # Medium must not inherit reason→ok (e.g. board_unwrap on a CDN og:image).
+    if conf == "medium":
+        return "skipped"
     mapped = _REASON_STATUS.get(reason)
     if mapped:
         return mapped
-    if conf == "medium":
-        return "skipped"
     return "failed"
 
 
@@ -1757,11 +2287,13 @@ UNRESOLVED_APPLY_RESOLVE_STATUSES = frozenset({"failed", "no_external", "easy_ap
 
 
 def apply_url_still_unresolved_aggregator(job: dict) -> bool:
-    """True when apply_url is still LinkedIn/aggregator (not ATS/company careers)."""
+    """True when apply_url is still LinkedIn/unwrap-landing (not an accepted hop)."""
     if not isinstance(job, dict):
         return False
     apply = str(job.get("apply_url") or "").strip()
     job_url = str(job.get("job_url") or "").strip()
+    if apply_url_is_accepted_hop_destination(apply):
+        return False
     if is_resolved_apply_url(apply):
         return False
     primary = apply or job_url
@@ -1934,12 +2466,15 @@ def find_sibling_resolved_apply_url(
     """Return another job's company/ATS apply_url for the same company+title.
 
     Fast restore path when a duplicate/sibling row already has a good URL —
-    no public search required.
+    no public search required. Uses ``companies_match`` (substring aliases like
+    ``UMB Bank`` / ``UMB Banks``) and accepts Workday/iCIMS apply URLs via
+    ``is_resolved_apply_url`` (valid apply destination; JD fetch still gated).
     """
     if not isinstance(job, dict) or not jobs:
         return None
-    key = _company_title_key(job.get("company") or "", job.get("title") or "")
-    if not key[0] or not key[1]:
+    company = str(job.get("company") or "").strip()
+    title_key = normalize_title(job.get("title") or "")
+    if not company or not title_key:
         return None
     jid = str(job.get("id") or "")
     for other in jobs:
@@ -1948,10 +2483,15 @@ def find_sibling_resolved_apply_url(
         oid = str(other.get("id") or "")
         if oid and oid == jid:
             continue
-        if _company_title_key(other.get("company") or "", other.get("title") or "") != key:
+        if normalize_title(other.get("title") or "") != title_key:
+            continue
+        if not companies_match(company, str(other.get("company") or "")):
             continue
         url = str(other.get("apply_url") or "").strip()
-        if url and is_acceptable_resolve_target(url):
+        # Prefer fetchable ATS; also accept Workday/iCIMS (resolved apply_url).
+        if url and (
+            is_acceptable_resolve_target(url) or is_resolved_apply_url(url)
+        ):
             return url
     return None
 
@@ -2956,14 +3496,14 @@ def try_linkedin_session_resolve(
     """Opt-in LinkedIn profile path for offsite Apply redirect capture.
 
     Always headed (visible CfT) — ``headless`` is ignored / coerced False.
-    HTTP-first; CDP only when ``LINKEDIN_ALLOW_CDP=1``. Returns a result dict
-    when the job has a LinkedIn URL; None if not LinkedIn (caller should use
-    public search only). Never submits / never CAPTCHA.
+    HTTP-first; CDP when env allows **or** live Resolve Chrome has ``li_at``
+    (attach-only). Returns a result dict when the job has a LinkedIn URL;
+    None if not LinkedIn (caller should use public search only). Never
+    submits / never CAPTCHA.
     """
     try:
         from linkedin_resolve_apply import (
             job_linkedin_url,
-            linkedin_allow_cdp_from_env,
             resolve_linkedin_apply_url,
         )
     except ImportError as e:
@@ -2974,10 +3514,13 @@ def try_linkedin_session_resolve(
         return None
     try:
         # Force headed: headless Playwright hits LinkedIn authwall and can wipe li_at.
+        # allow_cdp=None → effective_linkedin_allow_cdp (env OR live cdp_li_at).
+        # Do not pass linkedin_allow_cdp_from_env() as allow_cdp — False hard-offs
+        # CDP even when ChromeLinkedInResolve is already logged in.
         result = resolve_linkedin_apply_url(
             li_url,
             headless=False,
-            allow_cdp=linkedin_allow_cdp_from_env(),
+            allow_cdp=None,
         )
     except Exception as e:
         log(f"linkedin session resolve failed: {e}")
@@ -2991,27 +3534,8 @@ def try_linkedin_session_resolve(
         }
     if not isinstance(result, dict):
         return result
-    reason = str(result.get("reason") or "").strip().lower()
-    # Soft site block / HTTP flake: one short retry. Never retry CAPTCHA solve.
-    if reason in ("http_error", "site_blocked", "browser_error") and not result.get(
-        "captcha"
-    ):
-        time.sleep(1.5)
-        try:
-            retry = resolve_linkedin_apply_url(
-                li_url,
-                headless=False,
-                allow_cdp=linkedin_allow_cdp_from_env(),
-            )
-            if isinstance(retry, dict) and (
-                retry.get("url")
-                or str(retry.get("reason") or "")
-                not in ("http_error", "site_blocked", "browser_error")
-            ):
-                result = retry
-        except Exception:
-            pass
-    # Ensure CAPTCHA / block messages are clear for the dashboard toast.
+    # CAPTCHA / block messages are clear for the dashboard toast.
+    # Retry later via the per-host drip backoff — no extra pause here.
     final_reason = str(result.get("reason") or "").strip().lower()
     if result.get("captcha") or final_reason == "blocked_captcha":
         result.setdefault("reason", "blocked_captcha")
@@ -3295,9 +3819,10 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
     HTTP HTML parse), merge them with exact-beats-approx rules.
 
     After an unresolved stamp (failed / no_external / easy_apply) on a
-    discovered job still on LinkedIn/aggregator, stamps the Unresolved URL
+    discovered job still on LinkedIn/unwrap-landing, stamps the Unresolved URL
     chip and leaves the job in Open for manual Resolve ATS — does NOT
-    auto-delete. Successful ATS upgrades clear the chip.
+    auto-delete. Accepted Apply hops (company, ATS, Dice, Jobright, …) and
+    successful ATS upgrades clear the chip.
     """
     with locked_jobs_for_write() as data:
         job = next((j for j in data.get("jobs") or [] if j.get("id") == job_id), None)
@@ -3338,12 +3863,40 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
         )
         if posted_changed or after_posted != before_posted:
             posted_changed = True
-        # Clear chip when apply_url upgraded to known ATS / company careers.
-        if is_resolved_apply_url(str(job.get("apply_url") or "").strip()):
+        # Clear chip when apply_url is already an accepted Apply hop (company,
+        # ATS, Dice, Jobright, … — anything off LinkedIn that is not an unwrap
+        # landing). Do not require the *current* scored result's method/reason:
+        # a later failed re-resolve must not re-tag a job that already hopped.
+        # Adzuna Apply hop may land on LinkedIn; that still counts as resolved.
+        apply_now = str(job.get("apply_url") or "").strip()
+        reason_now = str((scored or {}).get("reason") or "").strip().lower()
+        method_now = str((scored or {}).get("method") or "").strip().lower()
+        adzuna_hop_ok = (
+            reason_now in ("board_unwrap",)
+            or method_now in ("board_unwrap", "playwright_unwrap")
+        ) and is_adzuna_apply_hop_destination_url(apply_now)
+        if apply_url_is_accepted_hop_destination(apply_now) or adzuna_hop_ok:
             stamp_unresolved_apply_url_tag(job, on=False)
-        elif should_prune_unresolved_apply_url(job):
-            # Tag only — Yogesh deletes personally if Resolve ATS fails.
-            stamp_unresolved_apply_url_tag(job, on=True)
+        elif str(job.get("apply_resolve_status") or "").strip().lower() == "easy_apply":
+            pass
+        else:
+            try:
+                from jobhunter.apply_resolve_drain import (
+                    keep_open_after_resolve_miss,
+                    result_is_bot_wall,
+                )
+            except Exception:
+                keep_open_after_resolve_miss = None  # type: ignore[assignment]
+                result_is_bot_wall = lambda _r: False  # type: ignore[assignment]
+            if keep_open_after_resolve_miss is not None and (
+                result_is_bot_wall(scored)
+                or needs_apply_resolution(job)
+                or should_prune_unresolved_apply_url(job)
+            ):
+                keep_open_after_resolve_miss(job, scored)
+            elif should_prune_unresolved_apply_url(job):
+                # Tag only — Yogesh deletes personally if Resolve ATS fails.
+                stamp_unresolved_apply_url_tag(job, on=True)
         status_changed = job.get("status") != before_status
         tag_changed = bool(job.get("unresolved_apply_url")) != before_tag
         if (

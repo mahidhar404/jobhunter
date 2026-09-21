@@ -29,7 +29,7 @@ Fill detail: `.cursor/skills/job-hunter-fill-safety/SKILL.md`
 ## Working alongside Cursor (peer mode)
 
 You and **Cursor** are **peers** — both implement directly in this repo. Neither
-is a manager; neither waits on an inbox unless Yogesh asks for the bridge.
+is a manager; neither waits on an inbox.
 
 ### Before you touch code
 
@@ -49,11 +49,7 @@ is a manager; neither waits on an inbox unless Yogesh asks for the bridge.
 - If you need the other's attention, leave a **one-line note** in
   `memory/YYYY-MM-DD.md` (today's date) — not a task queue.
 
-### When Yogesh wants coordination
-
-Optional file-based bridge (Manager/Executor) lives under
-`skyvern_runtime/manager_bridge/` — use only if Yogesh explicitly says
-"manager bridge" or "post a bridge task". Default is **peer mode** (this section).
+**manager_bridge** is deleted. Peer mode only; do not revive.
 
 ### Git
 
@@ -75,8 +71,8 @@ Or `get_job.py` / `update_job.py` / `write_discovered_jobs.py`.
 
 | Work | Interpreter |
 |------|-------------|
-| Main scripts | `.venv/bin/python3` |
-| Fastfill + manager_bridge CLI | `skyvern_runtime/venv/bin/python` |
+| Main scripts | `.venv/bin/python3` (Windows prod: `.venv-win`) |
+| Fastfill | `skyvern_runtime/venv/bin/python` |
 
 ### Dashboard
 
@@ -95,7 +91,7 @@ Windows owns `jobs.db`. Mac OmniDex is a thin browser client. Loopback
 `resumes/`, `listings/`, `logs/` (unless Yogesh asks).
 
 **Don't run without approval:** real-profile fills, headed fills when Chrome cap
-is met (`heartbeat.py --check-chrome`), destructive git, cron changes.
+is met, destructive git, cron changes.
 
 ## Preflight
 

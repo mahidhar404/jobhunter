@@ -6,7 +6,7 @@ link back to the job URL on RemoteOK and mention RemoteOK as the source.
 
 The untagged ``/api`` feed is recent-only. Tagged feeds (``?tag=ai`` etc.)
 surface more of that tag; we union a small set of data/ML/software tags,
-dedup by URL, then apply ``RELEVANT_KEYWORDS`` so designer/PM titles drop.
+dedup by URL, then apply the shared title gate so designer/PM titles drop.
 No recency query param — do not client-filter by date (would drop unseen older rows).
 
 Usage:
@@ -25,7 +25,9 @@ from urllib.parse import urlencode
 
 from india_scrape_common import (
     ROOT,
+    count_fetch_results,
     dedup_by_url,
+    exit_if_all_fetches_failed,
     fetch_json_many,
     log,
     write_listings,
@@ -38,7 +40,7 @@ from known_job_urls import (  # noqa: E402
 
 # Reuse the ATS scraper's keyword list — dedup_listings applies the same filter
 # downstream, but filtering here keeps volume sane on a broad remote feed.
-from scrape_ats import RELEVANT_KEYWORDS, clean_html_content  # noqa: E402
+from scrape_ats import clean_html_content  # noqa: E402
 
 SITE = "remoteok"
 API_URL = "https://remoteok.com/api"
@@ -48,8 +50,14 @@ TAGS = ("ai", "python", "data", "devops", "ml", "datascience")
 
 
 def is_relevant(title: str) -> bool:
-    t = (title or "").lower()
-    return any(kw in t for kw in RELEVANT_KEYWORDS)
+    """Title gate shared with ATS / dedup (listing_relevance, not raw substrings).
+
+    Substring ``RELEVANT_KEYWORDS`` missed titles like "AI agent engineer"
+    (no exact "ai engineer" span) that the rest of discovery already keeps.
+    """
+    from listing_relevance import is_relevant as _lr_relevant
+
+    return bool(_lr_relevant(title))
 
 
 def tag_url(tag: str) -> str:
@@ -59,7 +67,9 @@ def tag_url(tag: str) -> str:
 def query_urls(*, poll_mode: bool = False) -> list[str]:
     if poll_mode:
         from poll_units import REMOTEOK_CONTINUOUS_TAGS
-        return [tag_url(t) for t in REMOTEOK_CONTINUOUS_TAGS]
+        # Untagged recent feed + lean tags — tagged-only starved yield when
+        # those slices were already known while /api still had fresh rows.
+        return [API_URL, *[tag_url(t) for t in REMOTEOK_CONTINUOUS_TAGS]]
     return [API_URL, *[tag_url(t) for t in TAGS]]
 
 
@@ -102,14 +112,24 @@ def normalize_jobs(rows: list, *, skip_keys: set[str] | None = None) -> list[dic
     return out
 
 
-def scrape(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> list[dict]:
+def scrape(
+    *,
+    skip_keys: set[str] | None = None,
+    poll_mode: bool = False,
+) -> tuple[list[dict], int, int, int]:
+    """Return (jobs, fetch_ok, fetch_fail, raw_rows)."""
     raw: list = []
-    for _url, data in fetch_json_many(query_urls(poll_mode=poll_mode)):
+    fetched = fetch_json_many(query_urls(poll_mode=poll_mode))
+    fetch_ok, fetch_fail = count_fetch_results(fetched)
+    for _url, data in fetched:
         if isinstance(data, list):
             raw.extend(data)
     jobs = dedup_by_url(normalize_jobs(raw, skip_keys=skip_keys))
-    log(f"  got {len(jobs)} relevant results from {SITE}/api")
-    return jobs
+    log(
+        f"  got {len(jobs)} relevant results from {SITE}/api "
+        f"(raw={len(raw)}, fetch_ok={fetch_ok}, fetch_fail={fetch_fail})"
+    )
+    return jobs, fetch_ok, fetch_fail, len(raw)
 
 
 def main() -> None:
@@ -121,7 +141,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--poll-mode", action="store_true",
-        help="Continuous poll: 4 tags only (python,data,devops,ml)",
+        help="Continuous poll: untagged + lean tags (python,data,ml,ai,datascience)",
     )
     args = parser.parse_args()
 
@@ -133,12 +153,19 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(skip_keys=skip_keys, poll_mode=args.poll_mode)
+    listings, fetch_ok, fetch_fail, raw_n = scrape(
+        skip_keys=skip_keys, poll_mode=args.poll_mode,
+    )
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")
+    if raw_n > 0 and not listings and skipped:
+        log(f"  API live but all relevant rows known (raw={raw_n})")
     write_listings(out_path, listings)
     log(f"wrote {len(listings)} listings -> {out_path}")
+    exit_if_all_fetches_failed(
+        site=SITE, fetch_ok=fetch_ok, fetch_fail=fetch_fail, wrote=len(listings),
+    )
 
 
 if __name__ == "__main__":

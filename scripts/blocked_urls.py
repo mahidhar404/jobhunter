@@ -57,14 +57,44 @@ def _indeed_host(host: str) -> bool:
     return h == "indeed.com" or h.endswith(".indeed.com")
 
 
+# Query params that identify a single posting (keep in path-only keys).
+# Stripping these to a bare ``/jobs`` / ``/viewjob`` path tombstones every
+# listing on that board after one delete (Flexon ``job=``, Indeed ``jk=``).
+_IDENTITY_QUERY_KEYS = frozenset({
+    "jk",
+    "job",
+    "jobid",
+    "job_id",
+    "gh_jid",
+    "requisitionid",
+    "requisition_id",
+    "postingid",
+    "posting_id",
+})
+
+# Tracking / analytics noise — safe to drop when building path-only keys.
+_TRACKING_QUERY_KEYS = frozenset({
+    "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term",
+    "gh_src", "source", "ref", "referrer", "spread", "vs", "ss", "si",
+    "mc_cid", "mc_eid", "fbclid", "gclid",
+})
+
+# Path tails where job identity usually lives in the querystring (not the path).
+# A bare key ending in one of these (no query) is poison after a single delete.
+_QUERY_BOARD_PATH_TAILS = frozenset({
+    "jobs", "job", "viewjob", "search", "apply", "openings", "positions",
+})
+
+
 def _path_only_key(url: str) -> str:
     """Scheme+host+path (+ identity query) — catches the same posting when
     tracking query params (gh_src, etc.) differ between scrapes.
 
-    Indeed job identity lives in ``jk=`` (path is always ``/viewjob``). Emitting
-    a bare ``https://indeed.com/viewjob`` key would tombstone *every* Indeed
-    listing after a single delete — keep ``jk`` in the key, and never emit the
-    bare path when ``jk`` is missing.
+    Indeed job identity lives in ``jk=`` (path is always ``/viewjob``). Flexon
+    (and similar boards) use ``?job=<id>`` on a shared ``/jobs`` path. Emitting
+    a bare path key would tombstone *every* listing after a single delete —
+    keep identity query params, and never emit a bare query-board path when
+    identity is missing.
     """
     from urllib.parse import parse_qs, urlencode
 
@@ -80,15 +110,54 @@ def _path_only_key(url: str) -> str:
         host = host[4:]
     path = (p.path or "").rstrip("/")
     scheme = (p.scheme or "https").lower()
-    query = ""
+    qs = parse_qs(p.query or "", keep_blank_values=False)
+
+    # Drop tracking noise; keep the rest for identity decisions.
+    kept: dict[str, list[str]] = {}
+    for raw_k, vals in qs.items():
+        if raw_k.lower() in _TRACKING_QUERY_KEYS:
+            continue
+        kept[raw_k] = vals
+
+    identity: dict[str, str] = {}
+    for raw_k, vals in kept.items():
+        if raw_k.lower() in _IDENTITY_QUERY_KEYS and vals and vals[0]:
+            # Prefer canonical lower-case names for stable keys.
+            canon = raw_k.lower()
+            if canon == "jobid":
+                canon = "job"
+            identity[canon] = vals[0]
+
     if _indeed_host(host):
-        qs = parse_qs(p.query or "", keep_blank_values=False)
-        jk = (qs.get("jk") or [None])[0]
+        jk = identity.get("jk")
         if not jk:
             # Bare /viewjob with no jk is not a stable identity — skip.
             return ""
         query = urlencode({"jk": jk})
-    return urlunparse((scheme, host, path, "", query, ""))
+        return urlunparse((scheme, host, path, "", query, ""))
+
+    if identity:
+        # Stable order for identity keys.
+        query = urlencode({k: identity[k] for k in sorted(identity)})
+        return urlunparse((scheme, host, path, "", query, ""))
+
+    if kept:
+        # Unknown non-tracking query — keep it rather than emit a bare path
+        # that could poison a whole board.
+        flat = {k: vals[0] for k, vals in kept.items() if vals}
+        query = urlencode({k: flat[k] for k in sorted(flat)})
+        return urlunparse((scheme, host, path, "", query, ""))
+
+    # No useful query left. Only skip when the *entire* path is a board-list
+    # segment (``/jobs``) — never skip real posting paths that merely end in
+    # ``/apply`` (Amazon, Workable, Breezy, …).
+    segments = [s for s in path.split("/") if s]
+    if (
+        len(segments) == 1
+        and segments[0].lower() in _QUERY_BOARD_PATH_TAILS
+    ):
+        return ""
+    return urlunparse((scheme, host, path, "", "", ""))
 
 
 def block_keys_for_url(url: str) -> list[str]:
@@ -159,7 +228,7 @@ def _write_blocked_atomic(data: dict) -> None:
 
 def _is_poison_indeed_viewjob_key(key: str) -> bool:
     """True for legacy bare ``…/viewjob`` keys that matched every Indeed job."""
-    if not key or "jk=" in key:
+    if not key or "?" in key:
         return False
     try:
         p = urlparse(key)
@@ -167,7 +236,31 @@ def _is_poison_indeed_viewjob_key(key: str) -> bool:
         return False
     host = (p.hostname or "").lower()
     path = (p.path or "").rstrip("/")
-    return _indeed_host(host) and path.endswith("/viewjob")
+    segments = [s for s in path.split("/") if s]
+    return _indeed_host(host) and len(segments) == 1 and segments[0].lower() == "viewjob"
+
+
+def _is_poison_bare_query_board_key(key: str) -> bool:
+    """True for bare board-list paths that tombstone a whole query-id board.
+
+    Only flags paths whose *entire* path is one board-list segment
+    (``/jobs``, ``/viewjob``, ``/search``). URLs like
+    ``…/jobs/12345/apply`` or Breezy ``…/p/<id>/apply`` are real posting
+    identities and must not be purged.
+    """
+    if not key or "?" in key or str(key).startswith("posting:"):
+        return False
+    if _is_poison_indeed_viewjob_key(key):
+        return True
+    try:
+        p = urlparse(key)
+    except ValueError:
+        return False
+    path = (p.path or "").rstrip("/")
+    segments = [s for s in path.split("/") if s]
+    if len(segments) != 1:
+        return False
+    return segments[0].lower() in _QUERY_BOARD_PATH_TAILS
 
 
 def load_blocked_url_set() -> set[str]:
@@ -178,13 +271,21 @@ def load_blocked_url_set() -> set[str]:
     out: set[str] = set()
     for u in data["urls"]:
         for key in block_keys_for_url(u):
-            if key and not _is_poison_indeed_viewjob_key(key):
+            if key and not _is_poison_bare_query_board_key(key):
                 out.add(key)
     return out
 
 
 def purge_poison_indeed_viewjob_keys() -> int:
     """Remove bare Indeed ``/viewjob`` poison keys from blocked_urls.json.
+
+    Returns the number of URL entries removed. Safe no-op if none present.
+    """
+    return purge_poison_bare_query_board_keys()
+
+
+def purge_poison_bare_query_board_keys() -> int:
+    """Remove bare query-board path poison keys (Indeed /viewjob, Flexon /jobs, …).
 
     Returns the number of URL entries removed. Safe no-op if none present.
     """
@@ -195,7 +296,7 @@ def purge_poison_indeed_viewjob_keys() -> int:
         try:
             data = _read_unlocked()
             before = list(data.get("urls") or [])
-            kept = [u for u in before if not _is_poison_indeed_viewjob_key(u)]
+            kept = [u for u in before if not _is_poison_bare_query_board_key(u)]
             removed = len(before) - len(kept)
             if removed:
                 data["urls"] = kept

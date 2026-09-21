@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from chrome_for_testing import (  # noqa: E402
     CFT_QUIET_QUIT_ARGS,
     OPENCLAW_USER_DATA,
+    WIN_PARTYROCK_USER_DATA,
     WSL_PARTYROCK_USER_DATA,
     _clear_stale_singleton,
     cft_quiet_quit_env,
@@ -68,8 +69,8 @@ class ChromeMarkerTests(unittest.TestCase):
         )
 
     def test_path_for_chrome_argv_win_exe(self):
-        ud = Path("/mnt/c/Users/yoges/AppData/Local/JobHunter/ChromePartyRock")
-        browser = Path("/mnt/c/Program Files/Google/Chrome/Application/chrome.exe")
+        ud = "/mnt/c/Users/yoges/AppData/Local/JobHunter/ChromePartyRock"
+        browser = "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"
         self.assertTrue(path_for_chrome_argv(ud, browser=browser).startswith("C:\\"))
 
     def test_cft_quiet_quit_args_disable_crash_reporter(self):
@@ -117,11 +118,11 @@ class ChromeMarkerTests(unittest.TestCase):
         self.assertIn("/IT", ps1)
         self.assertIn("JobHunterPartyRockChrome", ps1)
         self.assertIn("Session 0", ps1)
-        # Interactive CDP already up must not schtasks /Run another tab.
-        already = ps1.split("if ($cdpUp) {", 1)[1].split("Write-Host \"Opening PartyRock", 1)[0]
-        self.assertIn("no extra tab", already)
-        self.assertNotIn("opening PartyRock tab", already)
-        self.assertNotIn('Invoke-Schtasks @("/Run"', already)
+        # CDP already up: open the PartyRock URL via /IT (Session 1), not a
+        # second Session-0 Chrome. /Run is how the existing task is kicked.
+        already = ps1.split("if ($cdpUp) {", 1)[1].split("exit 0", 1)[0]
+        self.assertIn("opening PartyRock tab", already)
+        self.assertIn("/IT", ps1)
         self.assertIn("NoWait", ps1)
         self.assertNotIn("Start-Sleep -Seconds 8", ps1)
 
@@ -182,7 +183,10 @@ class PartyRockProfileTests(unittest.TestCase):
         with mock.patch("chrome_for_testing.is_wsl", return_value=True), \
              mock.patch("chrome_for_testing.is_windows_partyrock_host", return_value=True):
             p = partyrock_user_data_dir()
-        self.assertEqual(p, WSL_PARTYROCK_USER_DATA)
+        if sys.platform == "win32":
+            self.assertEqual(p, Path(WIN_PARTYROCK_USER_DATA))
+        else:
+            self.assertEqual(p, WSL_PARTYROCK_USER_DATA)
         self.assertIn("ChromePartyRock", str(p))
 
     def test_default_macos_profile_is_openclaw(self):

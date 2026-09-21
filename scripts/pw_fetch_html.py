@@ -69,7 +69,7 @@ _JOB_SIGNAL_RE = re.compile(
 
 
 def resolve_chromium_executable() -> str | None:
-    """Prefer an existing Chromium / Chrome-for-Testing binary."""
+    """Prefer an existing Chromium / Chrome-for-Testing / system Chrome binary."""
     env = (os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE") or "").strip()
     if env and Path(env).exists():
         return env
@@ -84,6 +84,7 @@ def resolve_chromium_executable() -> str | None:
     for default in (
         Path.home() / "Library/Caches/ms-playwright",
         Path.home() / ".cache/ms-playwright",
+        Path.home() / "AppData/Local/ms-playwright",
     ):
         if default not in search_roots:
             search_roots.append(default)
@@ -111,11 +112,25 @@ def resolve_chromium_executable() -> str | None:
                         candidates.append(
                             (arch if "arm" in linux_name else "x64", linux_cand)
                         )
+                for win_name in (f"chrome-win64", "chrome-win", f"chrome-win-{arch}"):
+                    win_cand = root / win_name / "chrome.exe"
+                    if win_cand.is_file():
+                        candidates.append(("x64", win_cand))
 
     for arch in prefer:
         for a, cand in candidates:
             if a == arch:
                 return str(cand)
+
+    # System Chrome (Windows prod) — Playwright channel=chrome also works;
+    # executable_path is useful when channel launch is blocked.
+    for system in (
+        Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+        Path.home() / "AppData/Local/Google/Chrome/Application/chrome.exe",
+    ):
+        if system.is_file():
+            return str(system)
 
     try:
         from playwright.sync_api import sync_playwright

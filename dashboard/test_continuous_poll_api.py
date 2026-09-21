@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import sys
 import tempfile
 import time
@@ -45,16 +44,69 @@ def _isolated_poll_paths():
         mock.patch.object(srv, "CONTINUOUS_POLL_ORCHESTRATOR_FILE", orch_file),
         mock.patch.object(srv, "_find_orphan_continuous_poll_pid", return_value=None),
         mock.patch.object(srv, "_supervisor_poll_heartbeat", return_value=(None, False)),
+        mock.patch.object(srv, "_systemd_jobhunter_poll_pid", return_value=None),
+        mock.patch.object(srv, "_systemd_jobhunter_poll_enabled", return_value=False),
+        mock.patch(
+            "jobhunter.poll_singleton.live_poll_holder", return_value=None
+        ),
         mock.patch.object(srv, "_schedule_stale_catchup_heal_if_needed"),
         mock.patch.object(srv, "_heal_stale_catchup_if_needed", return_value=None),
         mock.patch.object(srv, "_schedule_poll_wedge_heal_if_needed"),
         mock.patch.object(srv, "_heal_wedged_poll_if_needed", return_value=None),
     ]
+    # Dashboard-owned start execs /bin/bash (Unix helper). Windows prod uses
+    # supervisor — do not change that. Always stand in on nt: Git Bash may
+    # expose /bin/bash, but echo $$ is an MSYS pid, not a Win32 pid, so
+    # stop/teardown cannot reap the child (and must not taskkill a random PID).
+    if os.name == "nt":
+        real_popen = srv.subprocess.Popen
+
+        def _win_supervised_popen(args, *a, **kw):
+            if args and str(args[0]) == "/bin/bash":
+                raw = (os.environ.get("JOBHUNTER_SUPERVISOR") or "").strip().lower()
+                if raw in ("1", "true", "yes", "on"):
+                    raise AssertionError(
+                        f"bash start must not run under supervisor: {args}"
+                    )
+                child = [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import os, pathlib, time;"
+                        f"pathlib.Path(r'''{pid_file}''').write_text(str(os.getpid()));"
+                        "time.sleep(60)"
+                    ),
+                ]
+                return real_popen(
+                    child,
+                    cwd=kw.get("cwd"),
+                    stdout=kw.get("stdout"),
+                    stderr=kw.get("stderr"),
+                    env=kw.get("env"),
+                    start_new_session=bool(kw.get("start_new_session")),
+                )
+            return real_popen(args, *a, **kw)
+
+        patches.append(
+            mock.patch.object(srv.subprocess, "Popen", side_effect=_win_supervised_popen)
+        )
     return td, pid_file, script, patches, pause_file
+
+
+def _reset_isolated_poll_module_state() -> None:
+    """Drop Discover/catchup leftovers so later cases do not inherit them."""
+    try:
+        with srv._discovery_lock:
+            srv._discovery_state["running"] = False
+    except Exception:
+        pass
+    if hasattr(srv, "_catchup_active"):
+        srv._catchup_active = False
 
 
 def _enter_poll_patches(stack: ExitStack, patches: list, *extra):
     """Enter isolated poll path patches (+ optional extras) on an ExitStack."""
+    _reset_isolated_poll_module_state()
     for p in patches:
         stack.enter_context(p)
     for p in extra:
@@ -71,7 +123,26 @@ def _isolated_poll_context():
         try:
             yield td, pid_file, script, patches, pause_file
         finally:
+            child = None
+            try:
+                raw = pid_file.read_text(encoding="utf-8").strip()
+                child = int(raw) if raw else None
+            except (OSError, ValueError):
+                child = None
             srv._stop_continuous_poll_supervised()
+            if child and srv._pid_is_alive(child) and child != os.getpid():
+                from jobhunter.platform.spawn import terminate_pid
+
+                terminate_pid(child, graceful_s=2.0)
+
+
+def _clear_activity_cache() -> None:
+    """Product caches /activity ~2.5s; tests must not share a prior payload."""
+    cache = getattr(srv, "_activity_response_cache", None)
+    if isinstance(cache, dict):
+        cache["payload"] = None
+        cache["limit"] = None
+        cache["mono"] = 0.0
 
 
 def _assert_poll_status(status: dict, *, running: bool, pid=None) -> None:
@@ -125,14 +196,18 @@ def test_isolated_poll_context_stops_child_on_failure() -> None:
     """Temporary poll children are stopped even when a test assertion fails."""
     child_pid = None
     try:
-        with _isolated_poll_context() as (_td, _pid_file, _script, _patches, _pause):
+        with _isolated_poll_context() as (_td, pid_file, _script, _patches, _pause):
             body, code = srv._start_continuous_poll_supervised()
             assert code == 200, body
-            child_pid = body["pid"]
+            assert body.get("already_running") is not True
+            child_pid = int(pid_file.read_text(encoding="utf-8").strip() or "0") or body["pid"]
             raise RuntimeError("intentional test failure")
     except RuntimeError as exc:
         assert str(exc) == "intentional test failure"
     assert child_pid is not None
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline and srv._pid_is_alive(child_pid):
+        time.sleep(0.05)
     assert not srv._pid_is_alive(child_pid)
 
 
@@ -381,6 +456,7 @@ def test_continuous_poll_status_recovers_orphan_pid() -> None:
 
 
 def test_continuous_poll_activity_from_metrics_and_state() -> None:
+    _clear_activity_cache()
     td = tempfile.TemporaryDirectory()
     base = Path(td.name)
     metrics = base / "poll_metrics.jsonl"
@@ -478,6 +554,7 @@ def test_continuous_poll_activity_from_metrics_and_state() -> None:
 
 
 def test_continuous_poll_activity_empty_files() -> None:
+    _clear_activity_cache()
     td = tempfile.TemporaryDirectory()
     base = Path(td.name)
     with td, \
@@ -500,6 +577,7 @@ def test_continuous_poll_activity_empty_files() -> None:
 
 def test_continuous_poll_activity_does_not_hydrate_jobs() -> None:
     """/activity must not load_all / read_jobs on the HTTP thread."""
+    _clear_activity_cache()
     td = tempfile.TemporaryDirectory()
     base = Path(td.name)
     metrics = base / "poll_metrics.jsonl"
@@ -639,6 +717,7 @@ def test_poll_day_totals_midnight_et_and_daily_log() -> None:
 
 def test_continuous_poll_activity_request_counts() -> None:
     """Activity API exposes total + 10m request counters from type=request lines."""
+    _clear_activity_cache()
     td = tempfile.TemporaryDirectory()
     base = Path(td.name)
     metrics = base / "poll_metrics.jsonl"

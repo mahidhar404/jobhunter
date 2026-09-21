@@ -94,6 +94,8 @@ def test_ui_exposes_resolve_ats_action():
     assert "meta-host unresolved" in src
     assert "not_logged_in" in src
     assert "open_linkedin_resolve.sh" in src
+    assert "linkedinResolveSession" in src
+    assert "session ready — retry" in src
     assert "blocked_captcha" in src
     assert "applyResolveLabel" in src
     assert "applyResolveNoteHtml" in src
@@ -114,6 +116,11 @@ def test_ui_resolve_button_only_when_needs_attention():
     assert "unresolved_apply_url" in attn
     assert "applyUrlNeedsResolution" in attn
     assert 'status === "failed"' in attn
+    assert "isAcceptedApplyHopDestination" in src
+    attn_full = src[src.index("function jobIsUnresolvedApplyUrl"):src.index("function jobHasResolvedAtsUrl")]
+    assert "isAcceptedApplyHopDestination" in attn_full
+    needs = src[src.index("function applyUrlNeedsResolution"):src.index("function applicationHref")]
+    assert "isAcceptedApplyHopDestination" in needs
     # Button hidden unless attention (or in-flight busy).
     btn = src[src.index("function resolveApplyButtonHtml"):src.index("function resolveApplyResultFeedback")]
     assert "jobCanResolveApplyUrl" in btn

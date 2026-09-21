@@ -43,7 +43,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import fcntl
 import hashlib
 import json
 import logging
@@ -60,6 +59,9 @@ from urllib.parse import urlparse
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock  # noqa: E402
 _log = logging.getLogger("fast_fill")
 
 from button_gate import (  # noqa: E402
@@ -8954,11 +8956,11 @@ def _headed_chrome_launch_lock() -> Iterator[None]:
     """
     HEADED_CHROME_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(HEADED_CHROME_LOCK_PATH, "a+", encoding="utf-8") as lockfile:
-        fcntl.flock(lockfile.fileno(), fcntl.LOCK_EX)
+        flock(lockfile, LOCK_EX)
         try:
             yield
         finally:
-            fcntl.flock(lockfile.fileno(), fcntl.LOCK_UN)
+            flock(lockfile, LOCK_UN)
 
 
 def fill_hold_or_captcha_active() -> bool:

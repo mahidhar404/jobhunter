@@ -102,6 +102,25 @@ def test_helpers_exported() -> None:
     assert callable(tr.wait_for_partyrock_ui)
     assert callable(tr.wait_for_cdp_http)
     assert callable(tr.sanitize_titlesec_corruption)
+    assert callable(tr.partyrock_page_blocker)
+
+
+def test_partyrock_page_blocker_detects_flow_not_found() -> None:
+    page = mock.MagicMock()
+    page.locator.return_value.inner_text.return_value = (
+        "Error 404, Flow not found\n\nThe Flow you are trying to open does not exist."
+    )
+    msg = tr.partyrock_page_blocker(page)
+    assert msg is not None
+    assert "Flow not found" in msg
+
+
+def test_partyrock_page_blocker_none_when_jd_ready() -> None:
+    page = mock.MagicMock()
+    page.locator.return_value.inner_text.return_value = (
+        "Paste the complete job description here\nPlay App"
+    )
+    assert tr.partyrock_page_blocker(page) is None
 
 
 def test_paste_play_marker_and_no_fixed_ready_wait() -> None:
@@ -152,6 +171,35 @@ def test_reused_tab_missing_play_true_when_stale() -> None:
         assert tr.reused_tab_missing_play(page, reused=True) is False
 
 
+def test_find_latex_code_scores_paragraph_resume_over_bypass_rules() -> None:
+    """PartyRock may emit LaTeX as <p> chunks with zero <code> nodes."""
+    resume = (
+        "\\documentclass[11pt,letterpaper]{article}\n"
+        "\\begin{document}\nDummy\n\\end{document}\n"
+    )
+    rules = (
+        "LATEX PREAMBLE & PARTYROCK BYPASS RULES\n"
+        "\\documentclass((11pt,letterpaper)){article}\n"
+        "\\end{document}\n"
+    )
+    assert tr._score_latex_candidate(resume) > 0
+    assert tr._score_latex_candidate(rules) < 0
+
+    class _EmptyLoc:
+        def all(self):
+            return []
+
+    class _Page:
+        def locator(self, _sel: str):
+            return _EmptyLoc()
+
+        def evaluate(self, _script: str):
+            return [rules, resume]
+
+    got = tr.find_latex_code(_Page())
+    assert got == resume
+
+
 def test_paste_jd_then_play_fills_at_earliest_interactive() -> None:
     page = mock.MagicMock()
     box = mock.MagicMock()
@@ -182,5 +230,6 @@ if __name__ == "__main__":
     test_play_app_control_falls_back_to_aria_selector()
     test_play_app_control_marks_dom_when_locators_miss()
     test_reused_tab_missing_play_true_when_stale()
+    test_find_latex_code_scores_paragraph_resume_over_bypass_rules()
     test_paste_jd_then_play_fills_at_earliest_interactive()
     print("OK test_tailor_resume_partyrock_ui")

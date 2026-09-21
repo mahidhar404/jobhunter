@@ -113,5 +113,60 @@ class Conditional304Tests(unittest.TestCase):
         self.assertEqual(headers.get("if-none-match"), 'W/"xyz"')
 
 
+
+class GreenhouseForceBodyTests(unittest.TestCase):
+    def test_greenhouse_304_bumps_streak(self):
+        from unittest import mock
+        from urllib.error import HTTPError
+
+        url = "https://boards-api.greenhouse.io/v1/boards/acme/jobs"
+        err = HTTPError(url, 304, "Not Modified", hdrs={}, fp=None)
+        with mock.patch.object(hc, "get_entry", return_value={"etag": '"abc"', "etag_useless_streak": 2}), \
+             mock.patch.object(hc, "update_validators") as upd, \
+             mock.patch.object(hc, "_log_request"), \
+             mock.patch.object(hc, "urlopen", side_effect=err):
+            result = hc.fetch_conditional(url, platform="greenhouse")
+        self.assertTrue(result.was_304)
+        upd.assert_called()
+        self.assertEqual(upd.call_args.kwargs.get("etag_useless_streak"), 3)
+
+    def test_greenhouse_force_skips_if_none_match(self):
+        from unittest import mock
+
+        url = "https://boards-api.greenhouse.io/v1/boards/acme/jobs"
+        captured = {}
+
+        class FakeResp:
+            status = 200
+            headers = {"ETag": 'W/"new"', "Content-Encoding": None}
+
+            def read(self):
+                return b'{"jobs":[]}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=25):
+            captured["headers"] = dict(req.headers)
+            return FakeResp()
+
+        entry = {
+            "etag": 'W/"old"',
+            "etag_useless_streak": 6,
+            "fingerprint": "fp1",
+            "pending_fingerprint": "fp1",
+        }
+        with mock.patch.object(hc, "get_entry", return_value=entry), \
+             mock.patch.object(hc, "update_validators"), \
+             mock.patch.object(hc, "_log_request"), \
+             mock.patch.object(hc, "urlopen", side_effect=fake_urlopen):
+            result = hc.fetch_conditional(url, platform="greenhouse")
+        self.assertFalse(result.was_304)
+        headers = {k.lower(): v for k, v in captured["headers"].items()}
+        self.assertNotIn("if-none-match", headers)
+
 if __name__ == "__main__":
     unittest.main()

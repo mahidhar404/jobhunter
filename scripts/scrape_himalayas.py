@@ -5,8 +5,8 @@ Himalayas exposes a JSON feed of remote jobs. Credit Himalayas and link back
 to the job URL on himalayas.app when surfacing listings.
 
 We fetch the latest page(s) via cursor pagination, keep US-eligible rows
-(locationRestrictions includes United States), then apply RELEVANT_KEYWORDS on
-title so PM/design/marketing still drop.
+(locationRestrictions includes United States), then apply the shared title
+gate so PM/design/marketing still drop.
 
 Usage:
   python3 scrape_himalayas.py [--out PATH]
@@ -22,7 +22,6 @@ from urllib.parse import urlencode
 from india_scrape_common import (
     ROOT,
     dedup_by_url,
-    fetch_json,
     log,
     write_listings,
 )
@@ -37,7 +36,7 @@ from incremental_scrape import (  # noqa: E402
     update_no_new_streak,
 )
 
-from scrape_ats import RELEVANT_KEYWORDS, clean_html_content  # noqa: E402
+from scrape_ats import clean_html_content  # noqa: E402
 
 SITE = "himalayas"
 API_URL = "https://himalayas.app/jobs/api"
@@ -46,7 +45,8 @@ ATTRIBUTION = (
 )
 REQUEST_DELAY_S = 0.35
 PAGE_LIMIT = 100
-MAX_PAGES = 2
+# Dig a bit deeper when page-1 has mixed fresh; early-stop still caps quiet cost.
+MAX_PAGES = 3
 # Untagged latest feed is mostly non-ML. ``q=`` actually ranks relevant titles
 # (verified 2026-08: "AI Pipeline Engineer", "Lead Data Analyst").
 SEARCH_QUERIES = (
@@ -63,9 +63,19 @@ SEARCH_QUERIES = (
 CONSECUTIVE_NO_NEW_STOP = DEFAULT_CONSECUTIVE_NO_NEW_STOP
 
 
+class HimalayasFetchError(RuntimeError):
+    """Raised when the public API is blocked or totally unreachable."""
+
+    def __init__(self, message: str, *, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
 def is_relevant(title: str) -> bool:
-    t = (title or "").lower()
-    return any(kw in t for kw in RELEVANT_KEYWORDS)
+    """Same title gate as ATS / dedup. See scrape_remoteok.is_relevant."""
+    from listing_relevance import is_relevant as _lr_relevant
+
+    return bool(_lr_relevant(title))
 
 
 def _us_eligible(job: dict) -> bool:
@@ -144,17 +154,84 @@ def normalize_jobs(rows: list) -> list[dict]:
     return out
 
 
+def _fetch_api_page(url: str, *, query: str) -> tuple[dict | None, int | None, str | None]:
+    """Himalayas-local GET so 429/5xx surface as blockers (not silent empty)."""
+    import json
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    from india_scrape_common import USER_AGENT
+
+    req = Request(
+        url,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json",
+            "Accept-Encoding": "gzip, deflate",
+        },
+    )
+    status: int | None = None
+    err_type = "none"
+    data: dict | None = None
+    err_msg: str | None = None
+    try:
+        with urlopen(req, timeout=20) as resp:
+            status = int(getattr(resp, "status", None) or resp.getcode() or 200)
+            from http_decode import decode_http_body
+
+            raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                data = parsed
+            else:
+                err_type = "parse"
+                err_msg = "non-object JSON"
+    except HTTPError as exc:
+        status = int(exc.code)
+        err_type = (
+            "http_429" if status == 429
+            else "http_5xx" if 500 <= status < 600
+            else "http_404" if status in (404, 410)
+            else "other"
+        )
+        err_msg = f"HTTP {status}"
+        log(f"warn: himalayas fetch failed for {url}: {exc}", err=True)
+    except (URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+        status = 0
+        err_type = "timeout" if isinstance(exc, TimeoutError) else "other"
+        err_msg = str(exc)[:200]
+        log(f"warn: himalayas fetch failed for {url}: {exc}", err=True)
+    try:
+        from poll_log import emit_metrics
+
+        emit_metrics({
+            "type": "request",
+            "url_class": "aggregator_list",
+            "source_id": "himalayas",
+            "platform": "himalayas",
+            "query": query,
+            "status": status or 0,
+            "error_type": err_type,
+        })
+    except Exception:
+        pass
+    return data, status, err_msg
+
+
 def _fetch_cursor_pages(
     *,
     q: str | None = None,
     skip_keys: set[str] | None = None,
     early_stop: bool = True,
-) -> list[dict]:
+) -> tuple[list[dict], int | None, str | None]:
     """One cursor walk (latest or ``q=`` search)."""
     rows: list[dict] = []
     cursor: str | None = None
     known = skip_keys or set()
     no_new_streak = 0
+    first_status: int | None = None
+    first_err: str | None = None
+    query = q if q else "latest"
     for _ in range(MAX_PAGES):
         params: dict[str, str] = {"limit": str(PAGE_LIMIT)}
         if q:
@@ -162,22 +239,11 @@ def _fetch_cursor_pages(
         if cursor:
             params["cursor"] = cursor
         url = f"{API_URL}?{urlencode(params)}"
-        data = fetch_json(url)
-        try:
-            from poll_log import emit_metrics
-
-            emit_metrics({
-                "type": "request",
-                "url_class": "aggregator_list",
-                "source_id": "himalayas",
-                "platform": "himalayas",
-                "query": q if q else "latest",
-                "status": 200 if data else 0,
-                "error_type": "none" if data else "other",
-            })
-        except Exception:
-            pass
+        data, status, err_msg = _fetch_api_page(url, query=query)
         if not isinstance(data, dict):
+            if not rows:
+                first_status = status
+                first_err = err_msg or "fetch_failed"
             break
         batch = data.get("jobs") or []
         if not isinstance(batch, list):
@@ -205,25 +271,35 @@ def _fetch_cursor_pages(
         cursor = data.get("nextCursor")
         if not cursor or not batch:
             break
-    return rows
+    return rows, first_status, first_err
 
 
 def fetch_pages(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> list[dict]:
     """Latest pages plus targeted ``q=`` searches, then union.
 
     Untagged latest is newest-first — early-stop on consecutive all-known
-    pages is safe. ``q=`` walks are relevance-ranked historically, but live
-    2026-08-31 probes showed ``q=`` ignored (identical guids to latest) —
-    continuous ``--poll-mode`` therefore skips ``q=`` walks.
-    """
-    rows: list[dict] = []
-    rows.extend(_fetch_cursor_pages(skip_keys=skip_keys, early_stop=True))
-    if poll_mode:
-        return rows
-    for q in SEARCH_QUERIES:
-        rows.extend(_fetch_cursor_pages(q=q, skip_keys=skip_keys, early_stop=False))
-    return rows
+    pages is safe. ``q=`` walks are relevance-ranked (not chrono), so
+    early-stop is unsafe there; always walk ``SEARCH_QUERIES`` with
+    ``early_stop=False`` (still capped by ``MAX_PAGES``).
 
+    ``poll_mode`` is retained for CLI / continuous_poll compatibility. A
+    2026-09-15 live probe showed ``q=`` guids disjoint from latest (e.g. US
+    DataOps Engineer only via ``q=``), so drip must keep the same ``q=``
+    coverage as Discover — do not short-circuit after latest.
+    """
+    del poll_mode  # signature stable; behavior matches Discover for q=
+    rows: list[dict] = []
+    latest, status, err = _fetch_cursor_pages(skip_keys=skip_keys, early_stop=True)
+    if err and not latest:
+        raise HimalayasFetchError(
+            err if status is None else f"{err} (status={status})",
+            status=status,
+        )
+    rows.extend(latest)
+    for q in SEARCH_QUERIES:
+        more, _, _ = _fetch_cursor_pages(q=q, skip_keys=skip_keys, early_stop=False)
+        rows.extend(more)
+    return rows
 
 def scrape(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> list[dict]:
     log(f"  {ATTRIBUTION}")
@@ -247,7 +323,7 @@ def main() -> None:
     parser.add_argument(
         "--poll-mode",
         action="store_true",
-        help="Lean continuous poll: latest+cursor only (skip redundant q= walks)",
+        help="Continuous-poll flag (retained); still runs latest+q= SEARCH_QUERIES",
     )
     args = parser.parse_args()
 
@@ -259,7 +335,11 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(skip_keys=skip_keys, poll_mode=args.poll_mode)
+    try:
+        listings = scrape(skip_keys=skip_keys, poll_mode=args.poll_mode)
+    except HimalayasFetchError as exc:
+        log(f"  {SITE}: blocked/failed — {exc}", err=True)
+        raise SystemExit(2) from exc
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")

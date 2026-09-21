@@ -115,7 +115,7 @@ class NightQuietHoursTests(unittest.TestCase):
             pu.effective_interval_s(25 * 60, night, source_id="rss_feeds"), 25 * 60
         )
         self.assertEqual(
-            pu.effective_interval_s(20 * 60, night, source_id="himalayas"), 20 * 60
+            pu.effective_interval_s(15 * 60, night, source_id="himalayas"), 15 * 60
         )
         self.assertEqual(
             pu.effective_interval_s(4 * 3600, night, source_id="indeed"), 12 * 3600
@@ -172,7 +172,7 @@ class ContinuousPollNightDueTests(unittest.TestCase):
         state = cp.default_state()
         # 19:00 ET = 23:00 UTC in September (EDT, UTC-4)
         now = datetime(2026, 9, 1, 23, 0, tzinfo=ZoneInfo("UTC"))
-        # last check 90 minutes ago; day interval 60m → due by day, not due at 3x night
+        # last check 90 minutes ago; day interval 60m -> due by day, not due at 3x night
         last = datetime(2026, 9, 1, 21, 30, tzinfo=ZoneInfo("UTC"))
         cp.mark_checked(state, "remoteok", ok=True, now=last, base_interval_s=60 * 60)
         state["sources"]["remoteok"]["interval_s"] = 60 * 60
@@ -185,7 +185,8 @@ class ContinuousPollNightDueTests(unittest.TestCase):
         state = cp.default_state()
         now = datetime(2026, 9, 1, 23, 0, tzinfo=ZoneInfo("UTC"))
         last = datetime(2026, 9, 1, 21, 30, tzinfo=ZoneInfo("UTC"))
-        cp.mark_checked(state, "builtin", ok=True, now=last)
+        cp.mark_checked(state, "builtin", ok=True, now=last, base_interval_s=60 * 60)
+        state["sources"]["builtin"]["interval_s"] = 60 * 60
         intervals = {"builtin": 60 * 60}
         self.assertTrue(cp.is_due("builtin", state, now=now, intervals=intervals))
 
@@ -193,7 +194,7 @@ class ContinuousPollNightDueTests(unittest.TestCase):
         state = cp.default_state()
         now = datetime(2026, 9, 1, 23, 0, tzinfo=ZoneInfo("UTC"))
         last = datetime(2026, 9, 1, 21, 30, tzinfo=ZoneInfo("UTC"))
-        for sid, interval in (("rss_feeds", 25 * 60), ("himalayas", 20 * 60)):
+        for sid, interval in (("rss_feeds", 25 * 60), ("himalayas", 15 * 60)):
             cp.mark_checked(state, sid, ok=True, now=last, base_interval_s=interval)
             state["sources"][sid]["interval_s"] = interval
             self.assertTrue(
@@ -244,7 +245,7 @@ class CircuitBreakerTests(unittest.TestCase):
             "interval_s": 60,
             "last_checked_at": "2020-01-01T00:00:00+00:00",
         }
-        with mock.patch("poll_units.load_hot_slugs", return_value=[
+        with mock.patch("poll_units.load_poll_ats_slugs", return_value=[
             ("greenhouse", "open"),
             ("greenhouse", "ok"),
         ]), mock.patch("poll_units.compute_tier", return_value="ACTIVE"), mock.patch(
@@ -279,7 +280,7 @@ class ZeroYieldSkipTests(unittest.TestCase):
             )
 
     def test_due_ats_zero_yield_stale_still_selected(self):
-        """Ghosts past t_max stay in oldest-first — skip is defer, not disable."""
+        """Ghosts past t_max stay in oldest-first -> skip is defer, not disable."""
         now = datetime(2026, 9, 14, 16, 0, tzinfo=ZoneInfo("UTC"))
         state = cp.default_state()
         state["units"]["workable:ghost"] = {
@@ -293,7 +294,7 @@ class ZeroYieldSkipTests(unittest.TestCase):
             "last_ok_at": (now - timedelta(minutes=10)).isoformat(),
         }
         slugs = [("workable", "ghost"), ("workable", "fresh_ghost")]
-        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+        with mock.patch("poll_units.load_poll_ats_slugs", return_value=slugs), mock.patch(
             "poll_units.compute_tier", return_value="WARM"
         ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
             "poll_units.should_skip_zero_yield_unit", return_value=True
@@ -320,7 +321,7 @@ class ZeroYieldSkipTests(unittest.TestCase):
             "last_ok_at": "2026-09-01T00:00:00+00:00",
         }
         slugs = [("workable", "newer"), ("workable", "older")]
-        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+        with mock.patch("poll_units.load_poll_ats_slugs", return_value=slugs), mock.patch(
             "poll_units.compute_tier", return_value="WARM"
         ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
             "poll_units.should_skip_zero_yield_unit", return_value=True
@@ -345,7 +346,7 @@ class ZeroYieldSkipTests(unittest.TestCase):
         def tier_side_effect(plat, slug, **kwargs):
             return "ACTIVE" if slug == "active" else "WARM"
 
-        with mock.patch("poll_units.load_hot_slugs", return_value=[
+        with mock.patch("poll_units.load_poll_ats_slugs", return_value=[
             ("greenhouse", "warm"),
             ("greenhouse", "active"),
         ]), mock.patch("poll_units.compute_tier", side_effect=tier_side_effect), mock.patch(
@@ -374,7 +375,7 @@ class ZeroYieldSkipTests(unittest.TestCase):
             "last_checked_at": "2020-01-01T00:00:00+00:00",
         }
 
-        with mock.patch("poll_units.load_hot_slugs", return_value=[
+        with mock.patch("poll_units.load_poll_ats_slugs", return_value=[
             ("greenhouse", "cold"),
         ]), mock.patch("poll_units.compute_tier", return_value="COLD"), mock.patch(
             "poll_units._active_set", return_value=set()
@@ -396,7 +397,7 @@ class ZeroYieldSkipTests(unittest.TestCase):
         def tier_side_effect(plat, slug, **kwargs):
             return "WARM" if slug == "warm" else "COLD"
 
-        with mock.patch("poll_units.load_hot_slugs", return_value=[
+        with mock.patch("poll_units.load_poll_ats_slugs", return_value=[
             ("breezy", "warm"),
             ("breezy", "cold"),
         ]), mock.patch("poll_units.compute_tier", side_effect=tier_side_effect), mock.patch(
@@ -414,16 +415,29 @@ class ScoutSlowLaneTests(unittest.TestCase):
             "JOBHUNTER_CONTINUOUS_POLL_SCOUT_TERMS_PER_RUN",
             "JOBHUNTER_SCOUT_CIRCUIT_OPEN_S",
             "JOBHUNTER_CONTINUOUS_POLL_SCOUT",
+            "JOBHUNTER_CONTINUOUS_POLL_BUILTIN_TERMS_PER_RUN",
         ):
             os.environ.pop(key, None)
 
-    def test_builtin_drip_one_term_per_tick(self):
+    def test_builtin_drip_two_terms_per_tick(self):
         state: dict = {}
         first = pu.next_builtin_terms(state)
-        self.assertEqual(first, [pu.BUILTIN_CONTINUOUS_TERMS[0]])
+        self.assertEqual(
+            first,
+            [pu.BUILTIN_CONTINUOUS_TERMS[0], pu.BUILTIN_CONTINUOUS_TERMS[1]],
+        )
         second = pu.next_builtin_terms(state)
-        self.assertEqual(second, [pu.BUILTIN_CONTINUOUS_TERMS[1]])
-        self.assertEqual(state["builtin_term_idx"], 2)
+        self.assertEqual(
+            second,
+            [pu.BUILTIN_CONTINUOUS_TERMS[2], pu.BUILTIN_CONTINUOUS_TERMS[3]],
+        )
+        self.assertEqual(state["builtin_term_idx"], 4)
+
+    def test_builtin_terms_per_run_env_clamp(self):
+        os.environ["JOBHUNTER_CONTINUOUS_POLL_BUILTIN_TERMS_PER_RUN"] = "1"
+        state: dict = {}
+        self.assertEqual(pu.next_builtin_terms(state), [pu.BUILTIN_CONTINUOUS_TERMS[0]])
+        self.assertEqual(state["builtin_term_idx"], 1)
 
     def test_builtin_failed_streak_opens_circuit(self):
         from datetime import timezone
@@ -453,8 +467,77 @@ class ScoutSlowLaneTests(unittest.TestCase):
         self.assertGreaterEqual(pu.BUILTIN_CIRCUIT_OPEN_S, 2 * 3600)
         self.assertLessEqual(pu.BUILTIN_CIRCUIT_OPEN_S, 4 * 3600)
 
+    def test_builtin_blocker_opens_circuit_immediately(self):
+        from datetime import timezone
+
+        now = datetime(2026, 9, 11, 12, 0, tzinfo=timezone.utc)
+        rec = {
+            "interval_s": 30 * 60,
+            "consecutive_failed": 1,
+            "consecutive_unchanged": 0,
+        }
+        self.assertTrue(pu.builtin_error_is_blocker("failed: builtin_blocker:login_wall"))
+        self.assertTrue(pu.builtin_error_is_blocker("HTTP 429 exhausted for url"))
+        self.assertFalse(pu.builtin_error_is_blocker("empty listing -> 0 search URLs"))
+        pu.open_builtin_circuit(rec, now, reason="builtin_blocker:login_wall")
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        self.assertIn("login_wall", rec.get("circuit_reason") or "")
+        later = now + timedelta(seconds=pu.BUILTIN_BLOCKER_CIRCUIT_OPEN_S + 1)
+        self.assertFalse(pu.is_circuit_open(rec, later))
+
+    def test_builtin_blocker_circuit_survives_partial_changed(self):
+        """429/login open must not clear when the same tick merges a partial yield."""
+        from datetime import timezone
+
+        now = datetime(2026, 9, 18, 9, 27, tzinfo=timezone.utc)
+        rec = {
+            "interval_s": 60 * 60,
+            "consecutive_failed": 1,
+            "consecutive_unchanged": 0,
+        }
+        pu.open_builtin_circuit(rec, now, reason="HTTP 429 exhausted for url")
+        until = rec.get("circuit_open_until")
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        pu.update_source_after_check(
+            rec,
+            source_id="builtin",
+            outcome="changed",
+            now=now,
+            base_interval_s=60 * 60,
+            relevant_new=3,
+        )
+        self.assertEqual(rec.get("circuit_open_until"), until)
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        self.assertEqual(int(rec["interval_s"]), 60 * 60)
+        # Empty/failed streak circuits still clear on a real hit.
+        rec2 = {
+            "interval_s": 60 * 60,
+            "consecutive_failed": 0,
+            "consecutive_unchanged": 0,
+        }
+        for _ in range(pu.BUILTIN_CIRCUIT_FAILURES):
+            pu.update_source_after_check(
+                rec2,
+                source_id="builtin",
+                outcome="failed",
+                now=now,
+                base_interval_s=60 * 60,
+            )
+        self.assertTrue(pu.is_circuit_open(rec2, now))
+        self.assertEqual(rec2.get("circuit_reason"), "empty_or_failed_search")
+        pu.update_source_after_check(
+            rec2,
+            source_id="builtin",
+            outcome="changed",
+            now=now,
+            base_interval_s=60 * 60,
+            relevant_new=1,
+        )
+        self.assertIsNone(rec2.get("circuit_open_until"))
+        self.assertFalse(pu.is_circuit_open(rec2, now))
+
     def test_changed_outcome_resets_empty_streak_without_yield(self):
-        """Listing hash changed is a hit — do not empty-stretch even at 0 relevant."""
+        """Listing hash changed is a hit -> do not empty-stretch even at 0 relevant."""
         from datetime import timezone
 
         now = datetime(2026, 9, 11, 16, 0, tzinfo=timezone.utc)
@@ -474,6 +557,46 @@ class ScoutSlowLaneTests(unittest.TestCase):
         self.assertEqual(rec["consecutive_unchanged"], 0)
         self.assertEqual(int(rec["interval_s"]), 1200)
 
+    def test_remoteok_empty_keeps_mean_fail_backs_off(self):
+        """RemoteOK: unchanged stays at 1h mean; failures stretch toward 12h tmax."""
+        from datetime import timezone
+
+        now = datetime(2026, 9, 14, 12, 0, tzinfo=timezone.utc)
+        mean = pu.INTERVAL_REMOTEOK_S
+        self.assertEqual(mean, 60 * 60)
+        self.assertEqual(pu.REMOTEOK_TMAX_S, 12 * 3600)
+        rec = {
+            "interval_s": mean,
+            "consecutive_unchanged": 0,
+            "consecutive_failed": 0,
+        }
+        pu.update_source_after_check(
+            rec,
+            source_id="remoteok",
+            outcome="unchanged",
+            now=now,
+            base_interval_s=mean,
+            relevant_new=0,
+        )
+        self.assertEqual(int(rec["interval_s"]), mean)
+        self.assertEqual(int(rec["consecutive_unchanged"]), 1)
+        pu.update_source_after_check(
+            rec,
+            source_id="remoteok",
+            outcome="failed",
+            now=now,
+            base_interval_s=mean,
+        )
+        self.assertEqual(int(rec["interval_s"]), 2 * 3600)
+        pu.update_source_after_check(
+            rec,
+            source_id="remoteok",
+            outcome="failed",
+            now=now,
+            base_interval_s=mean,
+        )
+        self.assertEqual(int(rec["interval_s"]), 4 * 3600)
+
     def test_term_rotation_advances_cursor(self):
         state: dict = {}
         first = pu.next_scout_terms(state, "indeed", n=3)
@@ -488,10 +611,10 @@ class ScoutSlowLaneTests(unittest.TestCase):
         self.assertEqual(state["scout_term_idx"]["linkedin"], 2)
 
     def test_terms_per_run_clamped(self):
-        os.environ["JOBHUNTER_CONTINUOUS_POLL_SCOUT_TERMS_PER_RUN"] = "9"
-        self.assertEqual(pu.scout_terms_per_run(), 4)
+        os.environ["JOBHUNTER_CONTINUOUS_POLL_SCOUT_TERMS_PER_RUN"] = "99"
+        self.assertEqual(pu.scout_terms_per_run(), pu.SCOUT_TERMS_PER_RUN_MAX)
         os.environ["JOBHUNTER_CONTINUOUS_POLL_SCOUT_TERMS_PER_RUN"] = "1"
-        self.assertEqual(pu.scout_terms_per_run(), 2)
+        self.assertEqual(pu.scout_terms_per_run(), pu.SCOUT_TERMS_PER_RUN_MIN)
 
     def test_challenge_opens_circuit_and_blocks_due(self):
         from datetime import timezone
@@ -500,10 +623,12 @@ class ScoutSlowLaneTests(unittest.TestCase):
         state = cp.default_state()
         self.assertTrue(pu.scout_error_is_challenge("HTTP 429 too many requests"))
         self.assertTrue(pu.scout_error_is_challenge("blocked by captcha wall"))
+        self.assertTrue(pu.scout_error_is_challenge("indeed login_wall -> stop"))
+        self.assertTrue(pu.scout_error_is_challenge("login wall detected"))
         self.assertFalse(pu.scout_error_is_challenge("timeout after 90s"))
         cp.mark_checked(
             state, "linkedin", ok=False,
-            error="LinkedIn 429 Blocked — too many requests",
+            error="LinkedIn 429 Blocked -> too many requests",
             now=now,
         )
         rec = state["sources"]["linkedin"]
@@ -519,21 +644,33 @@ class ScoutSlowLaneTests(unittest.TestCase):
         )
 
     def test_scout_intervals_match_slow_lane(self):
-        self.assertEqual(pu.INTERVAL_SCOUT_INDEED_S, 3 * 3600)
-        self.assertEqual(pu.INTERVAL_SCOUT_LINKEDIN_S, 4 * 3600)
+        self.assertEqual(pu.INTERVAL_SCOUT_INDEED_S, 60 * 60)
+        self.assertEqual(pu.INTERVAL_SCOUT_LINKEDIN_S, 60 * 60)
+        self.assertEqual(pu.FLOOR_WARM_S, 60 * 60)
+        self.assertEqual(pu.INTERVAL_BUILTIN_S, 60 * 60)
         self.assertEqual(pu.SCOUT_LEAN_HOURS_OLD, 24)
+        self.assertEqual(pu.SCOUT_POLL_RESULTS_PER_TERM, 40)
 
     def test_continuous_feed_terms_drop_noisy_buckets(self):
-        self.assertEqual(pu.JOBICY_CONTINUOUS_INDUSTRIES, ("data-science",))
-        self.assertEqual(pu.REMOTEOK_CONTINUOUS_TAGS, ("python", "data", "ml"))
+        self.assertEqual(
+            pu.JOBICY_CONTINUOUS_INDUSTRIES,
+            ("data-science", "engineering"),
+        )
+        self.assertEqual(
+            pu.REMOTEOK_CONTINUOUS_TAGS,
+            ("python", "data", "ml", "ai", "datascience"),
+        )
         self.assertNotIn("devops", pu.REMOTEOK_CONTINUOUS_TAGS)
-        self.assertNotIn("engineering", pu.JOBICY_CONTINUOUS_INDUSTRIES)
         self.assertNotIn("admin", pu.JOBICY_CONTINUOUS_INDUSTRIES)
+        self.assertEqual(pu.SCOUT_TERMS_PER_RUN_DEFAULT, 8)
+        self.assertEqual(pu.PEAK_END_HM, (19, 0))
+        self.assertIn((18, 20), pu.FLOOR_ANCHORS_HM)
+        self.assertIn((20, 10), pu.FLOOR_ANCHORS_HM)
 
 
 class AtsSlotSplitTests(unittest.TestCase):
-    def test_64_is_56_plus_8(self):
-        self.assertEqual(pu.ats_slot_split(64), (56, 8))
+    def test_64_is_52_plus_12(self):
+        self.assertEqual(pu.ats_slot_split(64), (52, 12))
         self.assertEqual(pu.ATS_VIP_SLOTS + pu.ATS_COVERAGE_SLOTS, 64)
 
     def test_adapted_coverage_slots_max(self):
@@ -556,7 +693,7 @@ class AtsSlotSplitTests(unittest.TestCase):
         def tier_side_effect(plat, slug, **kwargs):
             return "COLD" if plat == "workable" else "ACTIVE"
 
-        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+        with mock.patch("poll_units.load_poll_ats_slugs", return_value=slugs), mock.patch(
             "poll_units.compute_tier", side_effect=tier_side_effect
         ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
             "poll_units.should_skip_zero_yield_unit", return_value=False
@@ -564,8 +701,8 @@ class AtsSlotSplitTests(unittest.TestCase):
             due, deferred = cp._due_ats_units(state, now, limit=64)
         vip = [(p, s) for p, s in due if p == "greenhouse"]
         cov = [(p, s) for p, s in due if p == "workable"]
-        self.assertEqual(len(vip), 56, due)
-        self.assertEqual(len(cov), 8, due)
+        self.assertEqual(len(vip), 52, due)
+        self.assertEqual(len(cov), 12, due)
         self.assertEqual(len(due), 64)
         self.assertGreater(deferred, 0)
 
@@ -589,7 +726,7 @@ class AtsSlotSplitTests(unittest.TestCase):
         def tier_side_effect(plat, slug, **kwargs):
             return "COLD" if plat == "workable" else "ACTIVE"
 
-        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+        with mock.patch("poll_units.load_poll_ats_slugs", return_value=slugs), mock.patch(
             "poll_units.compute_tier", side_effect=tier_side_effect
         ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
             "poll_units.should_skip_zero_yield_unit", return_value=False
@@ -617,6 +754,133 @@ class FlakyAtsCircuitTests(unittest.TestCase):
         self.assertTrue(pu.is_circuit_open(rec, now))
         self.assertEqual(rec.get("circuit_reason"), "flaky_ats_failures")
 
+    def test_personio_http_429_opens_coverage_circuit(self):
+        now = datetime(2026, 9, 14, 12, 0, tzinfo=ZoneInfo("UTC"))
+        rec = pu.empty_unit_state(interval_s=2 * 3600)
+        rec["unit_key"] = "personio:salesforce"
+        pu.update_unit_after_check(
+            rec, outcome="http_429", tier="WARM", now=now, platform="personio",
+        )
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        self.assertEqual(rec.get("circuit_reason"), "http_429")
+        self.assertEqual(rec.get("consecutive_failed"), 1)
+        later = now + __import__("datetime").timedelta(
+            seconds=pu.COVERAGE_ATS_429_CIRCUIT_OPEN_S + 1
+        )
+        self.assertFalse(pu.is_circuit_open(rec, later))
+
+    def test_coverage_ats_fail_circuit_sets_reason(self):
+        now = datetime(2026, 9, 14, 12, 0, tzinfo=ZoneInfo("UTC"))
+        rec = pu.empty_unit_state(interval_s=2 * 3600)
+        rec["unit_key"] = "bamboohr:acme"
+        for _ in range(pu.CIRCUIT_FAILURES):
+            pu.update_unit_after_check(
+                rec, outcome="failed", tier="WARM", now=now, platform="bamboohr",
+            )
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        self.assertEqual(rec.get("circuit_reason"), "consecutive_failures")
+
+
+class AshbyCircuitTests(unittest.TestCase):
+    def test_ashby_slug_pollable_rejects_whitespace(self):
+        self.assertTrue(pu.ashby_slug_is_pollable("p-1ai"))
+        self.assertTrue(pu.ashby_slug_is_pollable("edison%20scientific"))
+        self.assertFalse(pu.ashby_slug_is_pollable("p-1 ai"))
+        self.assertFalse(pu.ashby_slug_is_pollable(""))
+        self.assertTrue(pu.should_skip_ashby_unit("ashby", "p-1 ai"))
+        self.assertFalse(pu.should_skip_ashby_unit("ashby", "acme"))
+        self.assertFalse(pu.should_skip_ashby_unit("greenhouse", "p-1 ai"))
+
+    def test_teamtailor_short_slug_circuit_heal_once(self):
+        state = {
+            "units": {
+                "teamtailor:grouponede": {
+                    "circuit_open_until": "2099-01-01T00:00:00+00:00",
+                    "circuit_reason": "flaky_ats_failures",
+                    "consecutive_failed": 5,
+                    "outcome": "failed",
+                },
+                "teamtailor:spokeo.na.teamtailor.com": {
+                    "circuit_open_until": "2099-01-01T00:00:00+00:00",
+                    "circuit_reason": "flaky_ats_failures",
+                    "consecutive_failed": 5,
+                    "outcome": "failed",
+                },
+            }
+        }
+        n = pu.heal_teamtailor_short_slug_circuits(state)
+        self.assertEqual(n, 1)
+        short = state["units"]["teamtailor:grouponede"]
+        self.assertIsNone(short["circuit_open_until"])
+        self.assertEqual(short["consecutive_failed"], 0)
+        host = state["units"]["teamtailor:spokeo.na.teamtailor.com"]
+        self.assertEqual(host["circuit_reason"], "flaky_ats_failures")
+        self.assertEqual(pu.heal_teamtailor_short_slug_circuits(state), 0)
+        self.assertTrue(state["teamtailor_short_slug_healed"])
+
+    def test_ashby_circuits_after_three_failures(self):
+        now = datetime(2026, 9, 14, 12, 0, tzinfo=ZoneInfo("UTC"))
+        rec = pu.empty_unit_state(interval_s=20 * 60)
+        rec["unit_key"] = "ashby:acme"
+        for i in range(pu.ASHBY_CIRCUIT_FAILURES - 1):
+            pu.update_unit_after_check(
+                rec, outcome="failed", tier="WARM", now=now, platform="ashby",
+            )
+            self.assertFalse(pu.is_circuit_open(rec, now), i)
+        pu.update_unit_after_check(
+            rec, outcome="failed", tier="WARM", now=now, platform="ashby",
+        )
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        self.assertEqual(rec.get("circuit_reason"), "ashby_failures")
+
+    def test_ashby_challenge_opens_day_circuit(self):
+        now = datetime(2026, 9, 14, 12, 0, tzinfo=ZoneInfo("UTC"))
+        rec = pu.empty_unit_state(interval_s=20 * 60)
+        rec["unit_key"] = "ashby:acme"
+        pu.update_unit_after_check(
+            rec, outcome="challenge", tier="WARM", now=now, platform="ashby",
+        )
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        self.assertEqual(rec.get("circuit_reason"), "ashby_challenge")
+        later = now + __import__("datetime").timedelta(
+            seconds=pu.ASHBY_CHALLENGE_CIRCUIT_OPEN_S + 1
+        )
+        self.assertFalse(pu.is_circuit_open(rec, later))
+
+    def test_ashby_invalid_slug_demotes(self):
+        now = datetime(2026, 9, 14, 12, 0, tzinfo=ZoneInfo("UTC"))
+        rec = pu.empty_unit_state(interval_s=20 * 60)
+        rec["unit_key"] = "ashby:p-1 ai"
+        pu.update_unit_after_check(
+            rec, outcome="failed", tier="WARM", now=now, platform="ashby",
+        )
+        self.assertEqual(rec.get("circuit_reason"), "ashby_invalid_slug")
+        self.assertTrue(pu.is_http_404_demoted(rec))
+        self.assertTrue(pu.is_circuit_open(rec, now))
+
+    def test_due_ats_skips_invalid_ashby_slug(self):
+        now = datetime(2026, 9, 14, 15, 0, tzinfo=ZoneInfo("UTC"))
+        state = cp.default_state()
+        state["units"]["ashby:p-1 ai"] = {
+            "interval_s": 60,
+            "last_checked_at": "2020-01-01T00:00:00+00:00",
+        }
+        state["units"]["ashby:ok"] = {
+            "interval_s": 60,
+            "last_checked_at": "2020-01-01T00:00:00+00:00",
+        }
+        with mock.patch("poll_units.load_poll_ats_slugs", return_value=[
+            ("ashby", "p-1 ai"),
+            ("ashby", "ok"),
+        ]), mock.patch("poll_units.compute_tier", return_value="ACTIVE"), mock.patch(
+            "poll_units._active_set", return_value=set()
+        ):
+            due, deferred = cp._due_ats_units(state, now, limit=10)
+        self.assertEqual(due, [("ashby", "ok")])
+        self.assertEqual(deferred, 0)
+
+
+class NightQuietMetaTests(unittest.TestCase):
     def test_clear_stale_night_quiet_meta_when_off(self):
         prev = os.environ.pop("JOBHUNTER_NIGHT_QUIET", None)
         try:
@@ -668,7 +932,7 @@ class TmaxAndWatchdogTests(unittest.TestCase):
         )
 
     def test_watchdog_respects_scheduled_interval(self):
-        """VIP boards backed off to 2h must not be force-due at 3×20m (1h)."""
+        """VIP boards backed off to 2h must not be force-due at 3Ã—20m (1h)."""
         now = datetime(2026, 9, 4, 16, 0, tzinfo=ZoneInfo("UTC"))
         rec = {
             "last_ok_at": "2026-09-04T14:50:00+00:00",  # 70m ago
@@ -699,7 +963,7 @@ class VipWatchdogBudgetTests(unittest.TestCase):
             slugs.append(("greenhouse", key_slug))
             state["units"][f"greenhouse:{key_slug}"] = {
                 "interval_s": 20 * 60,
-                "last_checked_at": "2026-09-04T15:30:00+00:00",  # 30m ago → due
+                "last_checked_at": "2026-09-04T15:30:00+00:00",  # 30m ago -> due
                 "last_ok_at": "2026-09-04T15:30:00+00:00",
             }
         for i in range(40):
@@ -710,8 +974,8 @@ class VipWatchdogBudgetTests(unittest.TestCase):
                 "last_checked_at": "2026-09-04T14:50:00+00:00",  # 70m ago
                 "last_ok_at": "2026-09-04T14:50:00+00:00",
             }
-        slugs += [("workable", f"cov{i}") for i in range(10)]
-        for i in range(10):
+        slugs += [("workable", f"cov{i}") for i in range(16)]
+        for i in range(16):
             state["units"][f"workable:cov{i}"] = {
                 "interval_s": 4 * 3600,
                 "last_checked_at": "2020-01-01T00:00:00+00:00",
@@ -721,7 +985,7 @@ class VipWatchdogBudgetTests(unittest.TestCase):
         def tier_side_effect(plat, slug, **kwargs):
             return "COLD" if plat == "workable" else "ACTIVE"
 
-        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+        with mock.patch("poll_units.load_poll_ats_slugs", return_value=slugs), mock.patch(
             "poll_units.compute_tier", side_effect=tier_side_effect
         ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
             "poll_units.should_skip_zero_yield_unit", return_value=False
@@ -733,13 +997,13 @@ class VipWatchdogBudgetTests(unittest.TestCase):
         cov = [(p, s) for p, s in due if p == "workable"]
         self.assertEqual(len(hot), 20, due)
         self.assertEqual(len(quiet), 0, "backed-off VIP must wait full interval")
-        # Reserved coverage slots stay 8; leftover VIP capacity may pull more
-        # long-tail boards (not counted as coverage_slot).
+        # Reserved coverage slots stay at ATS_COVERAGE_SLOTS; leftover VIP
+        # capacity may pull more long-tail boards (not counted as coverage_slot).
         self.assertEqual(
             sum(1 for p, s in due if meta.get(f"{p}:{s}", {}).get("coverage_slot")),
-            8,
+            pu.ATS_COVERAGE_SLOTS,
         )
-        self.assertGreaterEqual(len(cov), 8)
+        self.assertGreaterEqual(len(cov), pu.ATS_COVERAGE_SLOTS)
         for p, s in hot:
             self.assertFalse(meta[f"{p}:{s}"].get("watchdog"), meta[f"{p}:{s}"])
             self.assertTrue(meta[f"{p}:{s}"].get("interval_due"))
@@ -750,10 +1014,10 @@ class VipWatchdogBudgetTests(unittest.TestCase):
         slugs = [("lever", "acme")]
         state["units"]["lever:acme"] = {
             "interval_s": 2 * 3600,
-            "last_checked_at": "2026-09-04T13:00:00+00:00",  # 3h → interval due
+            "last_checked_at": "2026-09-04T13:00:00+00:00",  # 3h -> interval due
             "last_ok_at": "2026-09-04T13:00:00+00:00",
         }
-        with mock.patch("poll_units.load_hot_slugs", return_value=slugs), mock.patch(
+        with mock.patch("poll_units.load_poll_ats_slugs", return_value=slugs), mock.patch(
             "poll_units.compute_tier", return_value="ACTIVE"
         ), mock.patch("poll_units._active_set", return_value=set()), mock.patch(
             "poll_units.should_skip_zero_yield_unit", return_value=False
@@ -769,25 +1033,60 @@ class ScoutDelayVsPeakTests(unittest.TestCase):
     def tearDown(self) -> None:
         os.environ.pop("JOBHUNTER_NIGHT_QUIET", None)
 
-    def test_overnight_due_is_delayed(self):
+    def _overdue(self, sid: str, now: datetime, *, hours_ago: int = 3) -> dict:
         state = cp.default_state()
-        # 02:00 ET Thursday — scouts still wait for peak/anchor (not night quiet).
-        now = datetime(2026, 9, 3, 6, 0, tzinfo=ZoneInfo("UTC"))
-        last = datetime(2026, 9, 2, 20, 0, tzinfo=ZoneInfo("UTC"))
-        cp.mark_checked(state, "indeed", ok=True, now=last, base_interval_s=3 * 3600)
-        state["sources"]["indeed"]["interval_s"] = 3 * 3600
-        self.assertFalse(pu.in_night_quiet_hours(now))  # default OFF
-        self.assertFalse(cp.is_due("indeed", state, now=now, intervals={"indeed": 3 * 3600}))
+        last = now - timedelta(hours=hours_ago)
+        cp.mark_checked(state, sid, ok=True, now=last, base_interval_s=60 * 60)
+        state["sources"][sid]["interval_s"] = 60 * 60
+        return state
 
-    def test_overnight_due_delayed_when_night_quiet_enabled(self):
-        os.environ["JOBHUNTER_NIGHT_QUIET"] = "1"
+    def test_scout_due_saturday_2am_and_friday_9pm_et(self):
+        """Normal interval stays due overnight and on weekends (no peak gate)."""
+        sat_2am = datetime(2026, 9, 19, 2, 0, tzinfo=ET)
+        fri_9pm = datetime(2026, 9, 18, 21, 0, tzinfo=ET)
+        self.assertEqual(sat_2am.strftime("%A"), "Saturday")
+        self.assertEqual(fri_9pm.strftime("%A"), "Friday")
+        for now in (sat_2am, fri_9pm):
+            self.assertFalse(pu.in_peak_hours(now), now.isoformat())
+            self.assertFalse(pu.floor_blitz_allowed(now), now.isoformat())
+            self.assertFalse(pu.in_night_quiet_hours(now))
+            for sid in ("linkedin", "indeed", "builtin"):
+                state = self._overdue(sid, now)
+                self.assertTrue(
+                    cp.is_due(sid, state, now=now, intervals={sid: 60 * 60}),
+                    msg=f"{sid} {now.isoformat()}",
+                )
+                self.assertTrue(pu.scout_due_now(now, True, sid))
+            # Coverage ATS keeps the weekday interval (no weekend 4h clamp).
+            self.assertEqual(
+                pu.effective_interval_s(60 * 60, now, platform="workable"),
+                60 * 60,
+            )
+            self.assertEqual(
+                pu.effective_interval_s(20 * 60, now, platform="greenhouse"),
+                20 * 60,
+            )
+
+    def test_scout_not_due_before_interval_overnight(self):
+        now = datetime(2026, 9, 19, 2, 0, tzinfo=ET)
         state = cp.default_state()
-        now = datetime(2026, 9, 3, 6, 0, tzinfo=ZoneInfo("UTC"))
-        last = datetime(2026, 9, 2, 20, 0, tzinfo=ZoneInfo("UTC"))
-        cp.mark_checked(state, "indeed", ok=True, now=last, base_interval_s=3 * 3600)
-        state["sources"]["indeed"]["interval_s"] = 3 * 3600
+        last = now - timedelta(minutes=20)
+        cp.mark_checked(state, "linkedin", ok=True, now=last, base_interval_s=60 * 60)
+        state["sources"]["linkedin"]["interval_s"] = 60 * 60
+        self.assertFalse(
+            cp.is_due("linkedin", state, now=now, intervals={"linkedin": 60 * 60})
+        )
+
+    def test_night_quiet_does_not_hard_skip_scouts(self):
+        """Opt-in quiet may stretch non-exempt intervals; it must not zero the due bit."""
+        os.environ["JOBHUNTER_NIGHT_QUIET"] = "1"
+        now = datetime(2026, 9, 19, 2, 0, tzinfo=ET)
         self.assertTrue(pu.in_night_quiet_hours(now))
-        self.assertFalse(cp.is_due("indeed", state, now=now, intervals={"indeed": 3 * 3600}))
+        state = self._overdue("indeed", now, hours_ago=5)
+        self.assertTrue(pu.scout_due_now(now, True, "indeed"))
+        self.assertTrue(
+            cp.is_due("indeed", state, now=now, intervals={"indeed": 60 * 60})
+        )
 
     def test_peak_due_runs_now(self):
         state = cp.default_state()
@@ -797,6 +1096,39 @@ class ScoutDelayVsPeakTests(unittest.TestCase):
         state["sources"]["indeed"]["interval_s"] = 3 * 3600
         self.assertTrue(pu.in_peak_hours(now))
         self.assertTrue(cp.is_due("indeed", state, now=now, intervals={"indeed": 3 * 3600}))
+
+
+
+    def test_linkedin_waits_15m_after_indeed_when_both_overdue(self):
+        """Peak: Indeed wins when both due; LinkedIn clears 15m after Indeed check."""
+        state = cp.default_state()
+        enabled = ["linkedin", "indeed"]
+        fri = datetime(2026, 9, 11, 13, 37, tzinfo=ZoneInfo("UTC"))
+        cp.mark_checked(state, "linkedin", ok=True, now=fri, base_interval_s=4 * 3600)
+        cp.mark_checked(state, "indeed", ok=True, now=fri, base_interval_s=3 * 3600)
+        state["sources"]["linkedin"]["interval_s"] = 4 * 3600
+        state["sources"]["indeed"]["interval_s"] = 3 * 3600
+
+        peak = datetime(2026, 9, 14, 13, 35, tzinfo=ZoneInfo("UTC"))  # 09:35 ET Mon
+        self.assertTrue(pu.in_peak_hours(peak))
+        self.assertTrue(cp.is_due("linkedin", state, now=peak))
+        self.assertTrue(cp.is_due("indeed", state, now=peak))
+        work = cp.select_family_work("scouts", state, now=peak, enabled=enabled)
+        self.assertEqual(work.get("sources"), ["indeed"])
+
+        ind_done = datetime(2026, 9, 14, 13, 22, tzinfo=ZoneInfo("UTC"))
+        state["sources"]["indeed"]["last_checked_at"] = ind_done.isoformat()
+        state["sources"]["indeed"]["last_ok_at"] = ind_done.isoformat()
+
+        still_gated = datetime(2026, 9, 14, 13, 36, tzinfo=ZoneInfo("UTC"))  # 09:36 ET
+        self.assertTrue(cp.is_due("linkedin", state, now=still_gated))
+        self.assertFalse(cp.is_due("indeed", state, now=still_gated))
+        work = cp.select_family_work("scouts", state, now=still_gated, enabled=enabled)
+        self.assertEqual(work.get("sources"), [])
+
+        clear = datetime(2026, 9, 14, 13, 37, tzinfo=ZoneInfo("UTC"))  # 09:37 ET
+        work = cp.select_family_work("scouts", state, now=clear, enabled=enabled)
+        self.assertEqual(work.get("sources"), ["linkedin"])
 
 
 class DripJitterBoundsTests(unittest.TestCase):
@@ -814,11 +1146,13 @@ class DripJitterBoundsTests(unittest.TestCase):
         rng = __import__("random").Random(1)
         mean = pu.INTERVAL_DRIP_RSS_S
         samples = [pu.drip_next_wait_s("rss_feeds", mean_s=mean, rng=rng) for _ in range(80)]
+        self.assertEqual(mean, 30 * 60)
         self.assertTrue(min(samples) >= pu.FLOOR_TIER0_S)
         self.assertTrue(max(samples) <= pu.DRIP_CEILING_S)
-        # RSS mean equals the 2h ceiling, so jitter can only go down from mean.
-        self.assertLessEqual(max(samples), mean)
-        self.assertTrue(min(samples) < mean or min(samples) == max(samples) == mean)
+        # 30m mean has headroom under 2h ceiling -> jitter both sides of mean.
+        self.assertLess(min(samples), mean)
+        self.assertGreater(max(samples), mean)
+        self.assertLessEqual(max(samples), int(mean * pu.DRIP_JITTER_MAX_MULT))
 
 
 class AnchorJitterTests(unittest.TestCase):
@@ -826,7 +1160,7 @@ class AnchorJitterTests(unittest.TestCase):
         offsets = {pu.anchor_offset_s(f"remoteok:{i}", "2026-09-04") for i in range(40)}
         self.assertGreater(len(offsets), 5)
         self.assertTrue(all(0 <= o <= pu.FLOOR_ANCHOR_JITTER_S for o in offsets))
-        # No exact :00 hour metronome — anchors themselves are 9:10 / 12:15 / 15:40.
+        # No exact :00 hour metronome -> anchors themselves are 9:10 / 12:15 / 15:40.
         for hour, minute in pu.FLOOR_ANCHORS_HM:
             self.assertNotEqual(minute, 0)
 

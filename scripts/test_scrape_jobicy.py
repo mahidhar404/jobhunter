@@ -53,9 +53,11 @@ class JobicyTests(unittest.TestCase):
             "fetch_json_many",
             return_value=[("https://jobicy.com/api/v2/remote-jobs?count=100", payload)],
         ):
-            jobs = sj.scrape()
+            jobs, ok, fail = sj.scrape()
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["title"], "Data Scientist")
+        self.assertEqual(ok, 1)
+        self.assertEqual(fail, 0)
 
     def test_query_urls_use_count_100_and_industries(self):
         urls = sj.query_urls()
@@ -94,9 +96,10 @@ class JobicyTests(unittest.TestCase):
             return out
 
         with mock.patch.object(sj, "fetch_json_many", side_effect=fake_many):
-            jobs = sj.scrape()
+            jobs, ok, fail = sj.scrape()
         titles = {j["title"] for j in jobs}
         self.assertEqual(titles, {"Data Engineer", "ML Engineer"})
+        self.assertGreater(ok, 0)
 
 
 if __name__ == "__main__":

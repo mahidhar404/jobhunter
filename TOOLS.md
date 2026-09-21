@@ -9,6 +9,7 @@ Skills define _how_ tools work. This file is for _your_ specifics — the stuff 
 | **Server (source of truth)** | Windows 10 `C:\Users\yoges\job-hunter` · `.venv-win` · Tailscale `100.105.181.12` · LAN `10.0.0.110` | **JobHunterNativeStart** (web `:8787` + poll + worker), `data\jobs.db` (SQLite), Discover, **PartyRock** (ChromePartyRock) |
 | **Fill client** | Mac · Tailscale `100.88.62.64` | `scripts/run_fill_worker_supervised.sh` on `:8791` (headed fast_fill only) |
 | **UI thin client** | Mac Desktop **OmniDex** · phone | Opens `https://spiderman.tail393012.ts.net` — does **not** start a Mac-local dashboard |
+| **Mac Desktop resumes** | Mac Finder `~/Desktop/Resumes` | `Company (Title YYYY-MM-DD).pdf` + `latex/<same-stem>.tex` via `scripts/sync_resumes_to_mac_desktop.py` (SSH key `~/.ssh/jobhunter_mac`). Separate from Windows `resumes/by_company/Company_resume_#####.pdf`. |
 
 **This host (Windows native):** Task Scheduler `JobHunterNativeStart` (InteractiveToken; AtStartup + AtLogon + SessionUnlock — **no 5-min calendar repeat**) → `scripts\windows_jobhunter_start.bat` (loads `logs\dashboard.env` + `logs\fill-worker.env` + `logs\fill_worker_token`; skip only if `/api/build` is ours; if lock held and build is down: `python -m jobhunter stop` then start) → `.venv-win\Scripts\python.exe -m jobhunter start`.
 
@@ -28,7 +29,7 @@ Get-Content C:\Users\yoges\job-hunter\logs\run_locks\continuous_poll.pid
 
 Pref Off → 0 pairs. Pref On → 1 pair. Do not flip `JOBHUNTER_CONTINUOUS_POLL` default. Do not kill ChromePartyRock.
 
-**WSL is rollback only — never start it for prod.** Keep Ubuntu installed (and `data\jobs.db.bak-*`) for rollback, but do **not** `wsl` / start Ubuntu, do **not** start `jobhunter-dashboard` / `jobhunter-poll` / `jobhunter-worker`, do **not** run `python -m jobhunter start` inside WSL, and do **not** recreate `JobHunterWSLWatchdog` or `jobhunter_wsl_*.bat` keepalive loops. Prod tasks are `JobHunterNativeStart` + `JobHunterNativeRecover` only. Do **not** run `python -m jobhunter start` on Mac while Windows owns `jobs.db`. `%USERPROFILE%\.wslconfig` `vmIdleTimeout` is `60000` — never `-1` (that pins ~6GB idle). `wsl --manage Ubuntu --set-sparse` is VHD compaction, not autostart; skip it. Windows has no separate “don’t auto-start Ubuntu” knob; Windows Terminal default profile is PowerShell and has no `startOnUserLogin` — leave Terminal alone. If `vmmemWSL` is present while native `:8787` already returns 200, `wsl --shutdown` (do not uninstall the distro or WSL itself).
+**WSL start scripts are deleted.** Keep Ubuntu installed (and `data\jobs.db.bak-*`) as a last-resort restore, but do **not** `wsl` / start Ubuntu, do **not** start `jobhunter-dashboard` / `jobhunter-poll` / `jobhunter-worker`, do **not** run `python -m jobhunter start` inside WSL, and do **not** recreate `JobHunterWSLWatchdog` or `jobhunter_wsl_*.bat` keepalive loops. Prod tasks are `JobHunterNativeStart` + `JobHunterNativeRecover` only. Do **not** run `python -m jobhunter start` on Mac while Windows owns `jobs.db`. `%USERPROFILE%\.wslconfig` `vmIdleTimeout` is `60000` — never `-1` (that pins ~6GB idle). `wsl --manage Ubuntu --set-sparse` is VHD compaction, not autostart; skip it. Windows has no separate “don’t auto-start Ubuntu” knob; Windows Terminal default profile is PowerShell and has no `startOnUserLogin` — leave Terminal alone. If `vmmemWSL` is present while native `:8787` already returns 200, `wsl --shutdown` (do not uninstall the distro or WSL itself).
 
 `JOBS_STORE=sqlite` in prod. Leave `JOBS_JSON_EXPORT` unset (dual-write thrash). Intentional backup: `.venv-win\Scripts\python.exe scripts\jobs_db.py export`. Keep `data\jobs.db.bak-native-*`.
 
@@ -41,18 +42,6 @@ Fill worker URL on Windows: `JOBHUNTER_FILL_WORKER_URL=http://100.88.62.64:8791`
 Mac LaunchAgent: `scripts/com.jobhunter.fill-worker.plist`
 Device map: `ARCHITECTURE.md`. Debt: `TECH_DEBT.md`.
 
-**Rollback to WSL** (last resort only — never for prod): stop `JobHunterNativeStart`, then enable WSL units + portproxy + watchdog:
-
-```bash
-wsl -d Ubuntu -u yoges -- ~/job-hunter/scripts/install_wsl_systemd.sh
-wsl -d Ubuntu -u yoges -- sudo systemctl start jobhunter-dashboard jobhunter-poll jobhunter-worker
-# elevated PowerShell on Windows:
-#   powershell -ExecutionPolicy Bypass -File scripts\windows_portproxy_dashboard.ps1
-#   powershell -ExecutionPolicy Bypass -File scripts\windows_install_wsl_keepalive_task.ps1
-```
-
-Then verify `https://spiderman.tail393012.ts.net/api/build`. Do not leave native + WSL both owning `:8787` / `jobs.db`.
-
 ## Canonical scripts (one entry point per function)
 
 | Function | Command | Host |
@@ -62,11 +51,9 @@ Then verify `https://spiderman.tail393012.ts.net/api/build`. Do not leave native
 | **Mac fill worker** | `./scripts/run_fill_worker_supervised.sh` or LaunchAgent `com.jobhunter.fill-worker.plist` | Mac |
 | **Critical tests** | `./scripts/run_critical_tests.sh` | Mac |
 | **Thorough tests** | `./scripts/run_thorough_tests.sh` | Mac |
-| **Rollback: install WSL trio** | `wsl -d Ubuntu -u yoges -- ~/job-hunter/scripts/install_wsl_systemd.sh` | Windows/WSL (rollback only) |
-| **Rollback: portproxy** | `powershell -ExecutionPolicy Bypass -File scripts\windows_portproxy_dashboard.ps1` | Windows (elevated; rollback only) |
-| **Rollback: watchdog** | `powershell -ExecutionPolicy Bypass -File scripts\windows_install_wsl_keepalive_task.ps1` | Windows (elevated; rollback only) |
+| **Rollback: portproxy** | `powershell -ExecutionPolicy Bypass -File scripts\windows_portproxy_dashboard.ps1` | Windows (elevated; last-resort only) |
 
-**Not production:** WSL systemd trio, `JobHunterWSLWatchdog` (deleted; do not recreate unless rolling back), `run_dashboard_wsl.sh`, `run_dashboard_wsl_supervised.sh`, `run_continuous_poll_supervised.sh`, Mac `python -m jobhunter start`, `dashboard/launch_dashboard.sh`, `dashboard/run_dashboard_supervised.sh`. Do not reinstall `JobHunterWSLKeepAlive*` bat loops or `JobHunterWSLWatchdogBoot`.
+**Not production:** WSL systemd trio (start scripts deleted — do not revive), `JobHunterWSLWatchdog` (do not recreate), `run_continuous_poll_supervised.sh`, Mac `python -m jobhunter start`, `dashboard/launch_dashboard.sh`, `dashboard/run_dashboard_supervised.sh`. Do not reinstall `JobHunterWSLKeepAlive*` bat loops or `JobHunterWSLWatchdogBoot`.
 
 ## Dashboard desktop app
 
@@ -131,7 +118,7 @@ Same quiet-quit flags + `BREAKPAD_DUMP_LOCATION` apply to PartyRock CfT (`script
 
 `dashboard_ui_profile/` is a new directory on purpose: the old `dashboard_chrome_profile/` was written by Chrome stable 151, and Chromium refuses to open a profile from a newer build. The legacy path stays in the teardown patterns so any old window still gets closed.
 
-**Quit dialogs:** clean quit (shell exit 0) and Dock Cmd+Q (shell killed by signal) are silent. Only real non-zero launcher failures show an alert — the applet must not pop “exited with status 0”. Launcher is single-instance (`logs/dashboard_launcher.lockdir`); double-click / `--restart` while already running exits 0 without tearing down Chrome — it **focuses** the existing UI via System Events (PID). Dock click while the applet is running hits AppleScript `on reopen` → `launch_dashboard.sh --focus-ui`. Never use `tell application "Google Chrome for Testing" to activate` for focus (Launch Services blank windows); see `ats_notes/DASHBOARD_DOCK_ICON.md`.
+**Quit dialogs:** clean quit (shell exit 0) and Dock Cmd+Q (shell killed by signal) are silent. Only real non-zero launcher failures show an alert — the applet must not pop “exited with status 0”. Launcher is single-instance (`logs/dashboard_launcher.lockdir`); double-click / `--restart` while already running exits 0 without tearing down Chrome — it **focuses** the existing UI via System Events (PID). Dock click while the applet is running hits AppleScript `on reopen` → `launch_dashboard.sh --focus-ui`. Never use `tell application "Google Chrome for Testing" to activate` for focus (Launch Services blank windows); see `docs/archive/ats_notes/DASHBOARD_DOCK_ICON.md`.
 
 **Quit / Cmd+Q / header X / last window close:** Desktop OmniDex defaults to `JOB_HUNTER_UI_LIFECYCLE=1` — `/api/shutdown` stops the **Mac-local** debug server (if you started one) and the launcher tears down JH browsers. Production phone/Tailscale is the **Windows native** dashboard (`JOB_HUNTER_UI_LIFECYCLE=0`); quitting OmniDex must not stop Windows `JobHunterNativeStart`.
 
@@ -589,7 +576,7 @@ PRE∥ATS, write chunking) applies to both tracks without blocking import.
 
 ### Speed ceiling (Discover + Cleanup)
 
-Full plan: `docs/superpowers/plans/2026-08-25-discover-cleanup-speed-ceiling.md`.
+Full plan: `docs/archive/superpowers/plans/2026-08-25-discover-cleanup-speed-ceiling.md`.
 
 **Do not hang the box:** ThreadingHTTPServer + GIL (keep `/api/jobs` stamp+ETag
 only), short SQLite write windows, JobSpy `PER_CALL_TIMEOUT_S=90`, Built In
@@ -643,7 +630,7 @@ JOBHUNTER_ATS_FETCH_MODE=full JOBHUNTER_ATS_COLD_TIER1_ONLY=1 JOBHUNTER_ATS_COLD
 ```
 
 **Community adaptations — validation & tuning** (phases A/B/C; spec:
-`docs/superpowers/specs/2026-08-26-community-adaptations-design.md`):
+`docs/archive/superpowers/specs/2026-08-26-community-adaptations-design.md`):
 
 ```bash
 # Capture baseline once before registry/HOT changes
@@ -667,9 +654,9 @@ JOBHUNTER_ATS_FETCH_MODE=full JOBHUNTER_ATS_COLD_TIER1_ONLY=1 JOBHUNTER_ATS_COLD
 .venv/bin/python3 scripts/backfill_salary_location_stamps.py --dry-run --limit 500
 ```
 
-Gate checklist: `docs/superpowers/specs/2026-08-26-adaptation-gates.md`.
+Gate checklist: `docs/archive/superpowers/specs/2026-08-26-adaptation-gates.md`.
 
-Master plan: `docs/superpowers/plans/2026-08-25-coverage-speed-master.md`.
+Master plan: `docs/archive/superpowers/plans/2026-08-25-coverage-speed-master.md`.
 Cleanup: queue-when-busy partial (`cleanup_pending`); full idle gate pending;
 auto-maintenance stays off unless explicitly enabled.
 
@@ -915,19 +902,16 @@ lives in `scripts/discovery_filters.py` (mirrored in `app.js` — keep in sync).
 When India is on: `scout.py` adds an India pass (`location=India`,
 `country_indeed=india`, same `--out` file), the ATS boards keep India roles
 (India-heavy slugs seeded in `ats_companies.json`), and the India-only sources
-run — `scripts/scrape_internshala.py`, `scripts/scrape_hirist.py`,
-`scripts/scrape_cutshort.py`, `scripts/scrape_adzuna.py` (shared helpers in
-`scripts/india_scrape_common.py`). **Hirist / Cutshort are soft-disabled
-(2026-08):** Hirist's public search JSON returns 404 (auth API only) and
-Cutshort's jobs API returns 401 without a key — Discover marks them `failed`
-with a broken reason in `source_health` instead of silent 0 forever; scrapers
-accept `--force` to re-probe. Adzuna needs `ADZUNA_APP_ID`/`ADZUNA_APP_KEY`
+run — `scripts/scrape_internshala.py`, `scripts/scrape_adzuna.py` (shared
+helpers in `scripts/india_scrape_common.py`). **Hirist / Cutshort scrapers
+were deleted (2026-09):** public APIs were 404/401; they are not in Discover
+or poll catalogs. Adzuna needs `ADZUNA_APP_ID`/`ADZUNA_APP_KEY`
 (env wins) or the same values as `adzuna_app_id`/`adzuna_app_key` in git-ignored
 repo-root `web_keys.json`; with no keys it skips loud (UI shows skipped / missing
 keys, no crash — do not invent credentials). Built In stays US-only. Ops
 **Region** filter = `All`/`US`/`India`; jobs carry a `region` stamp; INR/LPA
-parsed display-only (never prunes). Full notes + Wave B backlog:
-`ats_notes/INDIA_DISCOVERY.md`.
+parsed display-only (never prunes). Archived notes:
+`docs/archive/ats_notes/INDIA_DISCOVERY.md`.
 
 ### Discovery — Indeed tombstones
 Indeed job identity is the ``jk=`` query param (path is always `/viewjob`).
@@ -959,30 +943,9 @@ unset PLAYWRIGHT_BROWSERS_PATH   # or point at ~/Library/Caches/ms-playwright
 # writes scripts/scrapling_bench_results.json
 ```
 
-## Manager bridge (Claude Manager ↔ Cursor Executor)
+## Manager bridge
 
-File-based task queue for fastfill improvement — no APIs.
-
-| Item | Path |
-|------|------|
-| Protocol | `skyvern_runtime/manager_bridge/PROTOCOL.md` |
-| Claude Manager prompt (paste into Claude Code) | `skyvern_runtime/manager_bridge/CLAUDE_MANAGER_PROMPT.md` |
-| Cursor executor instructions | `skyvern_runtime/manager_bridge/CURSOR_EXECUTOR.md` |
-| Living status | `skyvern_runtime/manager_bridge/STATUS.md` |
-| Post task (Manager) | `scripts/manager_bridge/post_task.py` |
-| List inbox | `scripts/manager_bridge/list_inbox.py` |
-| Ack task (Executor) | `scripts/manager_bridge/ack_task.py` |
-| Post result (Executor) | `scripts/manager_bridge/post_result.py` |
-| Heartbeat | `scripts/manager_bridge/heartbeat.py` |
-
-```bash
-# from repo root
-PY=skyvern_runtime/venv/bin/python
-$PY scripts/manager_bridge/list_inbox.py
-$PY scripts/manager_bridge/heartbeat.py --check-gates --check-chrome
-```
-
-Yogesh: paste `CLAUDE_MANAGER_PROMPT.md` into Claude Code as Manager; tell Cursor **"Execute manager bridge inbox task"** to run Executor.
+**Deleted.** Peer mode only; do not revive.
 
 ## Reliability contracts — how to verify
 
@@ -1174,7 +1137,7 @@ the public internet — use Tailscale.
 
 1. Install [Tailscale for Windows](https://tailscale.com/download/windows); sign in.
 2. Runtime is `C:\Users\yoges\job-hunter` + `.venv-win` + `JobHunterNativeStart`. Set password files (above).
-3. Do **not** start Ubuntu/WSL or the systemd trio, and do **not** recreate `JobHunterWSLWatchdog`. (Rollback only: units + portproxy + watchdog — see Production run.)
+3. Do **not** start Ubuntu/WSL or the systemd trio, and do **not** recreate `JobHunterWSLWatchdog`. WSL start scripts were deleted.
 4. **Firewall:** allow inbound TCP **8787** on **Private** profile and/or
    Tailscale adapter — **not** exposed to the public internet.
 5. Note Windows tailnet IP: `tailscale ip -4` → e.g. `100.x.y.z`.

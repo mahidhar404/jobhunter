@@ -56,6 +56,26 @@ class TitlesecSanitizerTests(unittest.TestCase):
         out = tr.fix_known_latex_bugs(body)
         self.assertIn(tr.TITLESEC_FIXED, out)
 
+    def test_fix_known_latex_bugs_deletes_em_en_dashes(self) -> None:
+        # Spaced Unicode dashes -> remove + collapse spaces.
+        body = "Led team — shipped A – B − C"
+        out = tr.fix_known_latex_bugs(body)
+        self.assertNotIn("—", out)
+        self.assertNotIn("–", out)
+        self.assertNotIn("−", out)
+        self.assertNotIn("-", out)  # must delete, not hyphenate
+        self.assertEqual(out, "Led team shipped A B C")
+
+    def test_fix_known_latex_bugs_glued_em_en_leave_space(self) -> None:
+        body = "abc—cde and X---Y and A--B"
+        out = tr.fix_known_latex_bugs(body)
+        self.assertEqual(out, "abc cde and X Y and A B")
+
+    def test_fix_known_latex_bugs_preserves_ascii_hyphen(self) -> None:
+        body = "co-op and abc-cde stay"
+        out = tr.fix_known_latex_bugs(body)
+        self.assertEqual(out, body)
+
     def test_paren_brace_corruption_variant(self) -> None:
         # Google 2026-09-09 real failure: Missing \begin{document} at titleformat
         bad = r"\titleformat{\section}{\large\bfseries}{}{0pt}{\MakeUppercase}(\vspace{1pt}\titlerule)}"
@@ -79,7 +99,7 @@ class TailorHotPathTests(unittest.TestCase):
         self.assertIn("wait_for_cdp_http", main)
         self.assertIn("PASTE_PLAY_MARKER", main)
         self.assertIn("PASTE_PLAY_STARTED", src)
-        self.assertIn("paste_jd_and_resolve_play", main)
+        self.assertIn("paste_jd_and_resolve_play", src)
         self.assertIn("opening a fresh PartyRock app tab", src)
         self.assertIn("force_new=True", src)
 
@@ -178,8 +198,13 @@ class ChromeEnsureHotPathTests(unittest.TestCase):
         self.assertNotIn("Start-Sleep -Seconds 8", ps1)
         self.assertIn("ChromePartyRock", ps1)
         self.assertIn("NEVER wipe", ps1)
-        self.assertNotIn("\u2014", ps1)
-        self.assertNotIn("\u2013", ps1)
+        # Executable body (skip comment lines) must stay ASCII — em/en dashes
+        # break older Windows PowerShell parsers.
+        body = "\n".join(
+            ln for ln in ps1.splitlines() if not ln.lstrip().startswith("#")
+        )
+        self.assertNotIn("\u2014", body)
+        self.assertNotIn("\u2013", body)
         self.assertIn("NoWait - Python/tailor_resume", ps1)
 
 

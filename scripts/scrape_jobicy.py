@@ -8,7 +8,7 @@ The public API returns at most ``count=100`` jobs per request and has **no
 pagination** and **no recency/date filter**. Default (no count) is a tiny first page, so we always pass
 count=100 and union relevant industry slugs (data-science, engineering, …)
 so ML/data titles are not drowned by the latest mixed remotes. Title filter
-(``RELEVANT_KEYWORDS``) still drops PM/design/marketing roles.
+(shared title gate) still drops PM/design/marketing roles.
 
 Usage:
   python3 scrape_jobicy.py [--out PATH]
@@ -26,7 +26,9 @@ from urllib.parse import urlencode
 
 from india_scrape_common import (
     ROOT,
+    count_fetch_results,
     dedup_by_url,
+    exit_if_all_fetches_failed,
     fetch_json_many,
     log,
     write_listings,
@@ -37,7 +39,7 @@ from known_job_urls import (  # noqa: E402
     load_skip_urls_file,
 )
 
-from scrape_ats import RELEVANT_KEYWORDS, clean_html_content  # noqa: E402
+from scrape_ats import clean_html_content  # noqa: E402
 
 SITE = "jobicy"
 API_URL = "https://jobicy.com/api/v2/remote-jobs"
@@ -55,8 +57,10 @@ INDUSTRIES = (
 
 
 def is_relevant(title: str) -> bool:
-    t = (title or "").lower()
-    return any(kw in t for kw in RELEVANT_KEYWORDS)
+    """Same title gate as ATS / dedup. See scrape_remoteok.is_relevant."""
+    from listing_relevance import is_relevant as _lr_relevant
+
+    return bool(_lr_relevant(title))
 
 
 def api_query_url(*, industry: str | None = None) -> str:
@@ -134,13 +138,23 @@ def _rows_from_payload(data, *, log_notice: bool = False) -> list:
     return rows if isinstance(rows, list) else []
 
 
-def scrape(*, skip_keys: set[str] | None = None, poll_mode: bool = False) -> list[dict]:
+def scrape(
+    *,
+    skip_keys: set[str] | None = None,
+    poll_mode: bool = False,
+) -> tuple[list[dict], int, int]:
+    """Return (jobs, fetch_ok, fetch_fail)."""
     raw: list = []
-    for i, (_url, data) in enumerate(fetch_json_many(query_urls(poll_mode=poll_mode))):
+    fetched = fetch_json_many(query_urls(poll_mode=poll_mode))
+    fetch_ok, fetch_fail = count_fetch_results(fetched)
+    for i, (_url, data) in enumerate(fetched):
         raw.extend(_rows_from_payload(data, log_notice=(i == 0)))
     jobs = dedup_by_url(normalize_jobs(raw, skip_keys=skip_keys))
-    log(f"  got {len(jobs)} relevant results from {SITE}/api")
-    return jobs
+    log(
+        f"  got {len(jobs)} relevant results from {SITE}/api "
+        f"(raw={len(raw)}, fetch_ok={fetch_ok}, fetch_fail={fetch_fail})"
+    )
+    return jobs, fetch_ok, fetch_fail
 
 
 def main() -> None:
@@ -152,7 +166,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--poll-mode", action="store_true",
-        help="Continuous poll: 3 industries only",
+        help="Continuous poll: lean industries (data-science + engineering)",
     )
     args = parser.parse_args()
 
@@ -164,12 +178,17 @@ def main() -> None:
     skip_keys = load_skip_urls_file(Path(args.skip_urls) if args.skip_urls else None)
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s)")
-    listings = scrape(skip_keys=skip_keys, poll_mode=args.poll_mode)
+    listings, fetch_ok, fetch_fail = scrape(
+        skip_keys=skip_keys, poll_mode=args.poll_mode,
+    )
     listings, skipped = filter_out_known_listings(listings, skip_keys)
     if skipped:
         log(f"skipped {skipped} already-known URL(s)")
     write_listings(out_path, listings)
     log(f"wrote {len(listings)} listings -> {out_path}")
+    exit_if_all_fetches_failed(
+        site=SITE, fetch_ok=fetch_ok, fetch_fail=fetch_fail, wrote=len(listings),
+    )
 
 
 if __name__ == "__main__":

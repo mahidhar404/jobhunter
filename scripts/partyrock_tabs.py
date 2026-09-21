@@ -55,8 +55,8 @@ def read_tab_meta(job_dir: Path | str) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
     if not isinstance(data, dict):
         return None
@@ -88,7 +88,7 @@ def write_tab_meta(
     }
     if in_use:
         payload["pid"] = int(pid) if pid is not None else os.getpid()
-    path.write_text(json.dumps(payload, indent=2) + "\n")
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return path
 
 
@@ -147,8 +147,8 @@ def in_use_target_ids(resumes_dir: Path | str) -> set[str]:
         return out
     for meta_path in root.glob(f"*/{TAB_META_NAME}"):
         try:
-            data = json.loads(meta_path.read_text())
-        except (OSError, json.JSONDecodeError):
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             continue
         if not isinstance(data, dict) or not data.get("in_use"):
             continue

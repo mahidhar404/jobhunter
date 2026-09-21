@@ -181,6 +181,23 @@ def test_copy_tex_beside_pdf_persists_job_source(tmp_path):
     assert copied.read_text(encoding="utf-8") == _DUMMY_TEX
 
 
+def test_copy_tex_beside_pdf_uses_latex_subdir_when_present(tmp_path):
+    """Desktop/Resumes layout: if latex/ exists, never write .tex at root."""
+    srv = _load_server()
+    root = tmp_path / "Resumes"
+    latex = root / "latex"
+    latex.mkdir(parents=True)
+    src = tmp_path / "resume.tex"
+    src.write_text(_DUMMY_TEX, encoding="utf-8")
+    # New Mac Desktop stem: Company (Title YYYY-MM-DD) — same basename under latex/
+    pdf = root / "LawPro (AI Engineer 2026-09-15).pdf"
+    pdf.write_bytes(b"%PDF-1.4 dummy")
+    copied = srv._copy_tex_beside_pdf(pdf, tex_path=src)
+    assert copied == latex / "LawPro (AI Engineer 2026-09-15).tex"
+    assert not (root / "LawPro (AI Engineer 2026-09-15).tex").exists()
+    assert copied.read_text(encoding="utf-8") == _DUMMY_TEX
+
+
 def test_resume_latex_get_returns_on_disk_tex_for_saved_pdf(tmp_path):
     srv = _load_server()
     job_id = "dummy-job-tex"
@@ -313,6 +330,11 @@ def test_latex_resume_ui_contract():
     assert "resume-latex-editor" in app
     assert "/resume-latex" in app
     assert ".resume-latex-panel" in html
+    jobs_http = (HERE / "http_jobs.py").read_text(encoding="utf-8")
+    fill_engine = (HERE / "fill_engine.py").read_text(encoding="utf-8")
+    assert "_sync_mac_desktop_resume_now(job_id)" in jobs_http
+    assert "--fast" in fill_engine
+    assert "def _sync_mac_desktop_resume_now" in fill_engine
 
 
 def test_open_latex_handler_uses_api_body_not_empty_success():
@@ -379,6 +401,7 @@ if __name__ == "__main__":
     _with_mp(test_compile_failure_keeps_previous_resume_and_returns_log)
     _with_mp(test_fit_best_effort_still_saves)
     _with_tmp(test_copy_tex_beside_pdf_persists_job_source)
+    _with_tmp(test_copy_tex_beside_pdf_uses_latex_subdir_when_present)
     test_latex_resume_ui_contract()
     test_open_latex_handler_uses_api_body_not_empty_success()
     test_open_latex_refetches_after_resume_identity_change()

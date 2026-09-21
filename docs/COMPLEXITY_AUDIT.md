@@ -1,7 +1,7 @@
 # Complexity Audit — job-hunter
 
-**Date:** 2026-08-08 · **Type:** READ-ONLY analysis (nothing edited/refactored except this file).
-**Scope:** find code that IS used but is *more complex than it needs to be* — over-engineering and needless complexity. This is distinct from the dead-code sweep in `docs/CLEANUP_AUDIT.md` (commit `d20c339`); already-deleted/unused items are **not** re-flagged here.
+**Date:** 2026-08-08 · **Type:** READ-ONLY snapshot (not live tree truth).
+**Scope:** find code that IS used but is *more complex than it needs to be* — over-engineering and needless complexity. This is distinct from the dead-code sweep archived at [`docs/archive/CLEANUP_AUDIT.md`](archive/CLEANUP_AUDIT.md) (commit `d20c339`). Hub: [`PROJECT_STATE.md`](../PROJECT_STATE.md). Hirist/Cutshort scrapers named below were deleted 2026-09.
 **Method:** Glob/Grep/Read + four parallel per-area exploration passes (server, frontend+runtime, fastfill engine, discovery+scrapers), then hand-verification of the headline counts and AST-accurate function line counts. Every quantitative claim below was spot-checked against the source.
 
 ---

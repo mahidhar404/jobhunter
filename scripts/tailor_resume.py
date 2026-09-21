@@ -344,10 +344,15 @@ def fix_known_latex_bugs(text: str) -> str:
                 out_chars.append(ch)
         fixed.append("".join(out_chars))
     result = "\n".join(fixed)
-    # The Latin Modern text font used here can't render a raw Unicode
-    # em-dash (observed: "Missing character" warnings in tectonic) - the
-    # LaTeX em-dash ligature (---) renders correctly and looks identical.
-    return sanitize_titlesec_corruption(result.replace("—", "---"))
+    # Latin Modern can't render raw Unicode em/en dashes (tectonic
+    # "Missing character"). Delete em/en separators (do not hyphenate);
+    # glued forms leave a space so words do not concatenate. Same rules
+    # as fit_resume_pages.strip_latex_dashes (incl. LaTeX ---/--).
+    # ASCII hyphen is never modified.
+    from dash_cleanup import strip_dash_separators
+
+    result, _ = strip_dash_separators(result, latex_ligatures=True)
+    return sanitize_titlesec_corruption(result)
 
 
 def sanitize_titlesec_corruption(text: str) -> str:
@@ -381,11 +386,52 @@ def wait_for_cdp_http(cdp_http: str, timeout_s: float = CDP_WAIT_S) -> bool:
     return False
 
 
+def partyrock_page_blocker(page) -> str | None:
+    """Detect hard PartyRock page failures that never expose a JD textbox.
+
+    Observed 2026-09-16 (e-source Databricks): Real+Testing Ultron URLs rendered
+    ``Error 404, Flow not found`` while ChromePartyRock was logged out (home
+    showed Join / Cognito). Without this check, tailor waits the full UI timeout
+    and reports a misleading "could not find the job description textbox".
+    """
+    try:
+        body = (page.locator("body").inner_text(timeout=1500) or "").strip()
+    except Exception:
+        body = ""
+    lowered = body.lower()
+    if "flow not found" in lowered or "error 404, flow not found" in lowered:
+        return (
+            "PartyRock Flow not found (404) for the configured Ultron URL — "
+            "app unpublished/deleted or session cannot see private Flows. "
+            "Sign in via scripts\\open_partyrock_windows.ps1 (ChromePartyRock), "
+            "confirm Ultron-Resume-v3 (+ Testing) exists under @yo68749, update "
+            "partyrock.json if the URL changed, then Retry."
+        )
+    if "sign in to join the party" in lowered:
+        return (
+            "PartyRock showed a sign-in wall — ChromePartyRock session expired. "
+            "Re-auth with scripts\\open_partyrock_windows.ps1 (never wipe profile), "
+            "then Retry."
+        )
+    # Logged-out marketing home / Join CTA (no Flow UI).
+    if (
+        "join partyrock" in lowered
+        and "paste the complete job description here" not in lowered
+        and ("for educators" in lowered or "ai fluency" in lowered)
+    ):
+        return (
+            "PartyRock looks logged out (Join / marketing home, no JD box). "
+            "Sign in with scripts\\open_partyrock_windows.ps1, then Retry."
+        )
+    return None
+
+
 def wait_for_partyrock_ui(page, timeout_s: float = UI_READY_TIMEOUT_S):
     """Return the JD box as soon as the PartyRock app can accept input.
 
     Polls overlays + placeholder — no long READY_WAIT / idle-tab sweep.
     Paste happens at earliest interactive; Play is resolved separately.
+    Raises RuntimeError when the page is a hard blocker (404 / sign-in).
     """
     deadline = time.monotonic() + max(0.0, timeout_s)
     last_err = None
@@ -393,14 +439,22 @@ def wait_for_partyrock_ui(page, timeout_s: float = UI_READY_TIMEOUT_S):
         try:
             ensure_desktop_viewport(page)
             dismiss_partyrock_overlays(page)
+            blocker = partyrock_page_blocker(page)
+            if blocker:
+                raise RuntimeError(blocker)
             jd_box = find_jd_box(page)
             if jd_box.count() > 0:
                 return jd_box
+        except RuntimeError:
+            raise
         except Exception as e:
             last_err = e
         time.sleep(UI_READY_POLL_S)
     if last_err:
         log(f"warn: PartyRock UI poll ended with {last_err!r}")
+    blocker = partyrock_page_blocker(page)
+    if blocker:
+        raise RuntimeError(blocker)
     return find_jd_box(page)
 
 
@@ -423,6 +477,31 @@ def _load_partyrock_page(page, url: str, *, needs_navigate: bool) -> None:
             page.wait_for_load_state("domcontentloaded", timeout=8000)
     except Exception as e:
         log(f"warn: PartyRock load wait: {e} — polling for JD box")
+
+
+def _paste_or_exit(page, partyrock_input: str, out_path: Path):
+    """Paste JD + resolve Play, or exit(1) with a clear blocker / missing-box error."""
+    try:
+        jd_box, play_button = paste_jd_and_resolve_play(page, partyrock_input)
+    except RuntimeError as e:
+        log(f"error: {e}")
+        try:
+            page.screenshot(path=str(out_path.with_suffix(".ui_blocker.png")))
+        except Exception:
+            pass
+        sys.exit(1)
+    if _locator_count(jd_box) == 0:
+        blocker = partyrock_page_blocker(page)
+        if blocker:
+            log(f"error: {blocker}")
+        else:
+            log("error: could not find the job description textbox on the page")
+        try:
+            page.screenshot(path=str(out_path.with_suffix(".no_jd_box.png")))
+        except Exception:
+            pass
+        sys.exit(1)
+    return jd_box, play_button
 
 
 def open_fresh_partyrock_tab(
@@ -465,15 +544,118 @@ def open_fresh_partyrock_tab(
     return page, tab_info
 
 
+def _score_latex_candidate(text: str) -> int:
+    """Rank scraped PartyRock blobs; prefer a real resume over prompt/rules text."""
+    if not text or "documentclass" not in text or "\\end{document}" not in text:
+        return -1
+    if "\\begin{document}" not in text:
+        return -1
+    lowered = text.lower()
+    # Prompt / rules widgets also mention \\documentclass (often with (( bypass).
+    if "partyrock bypass" in lowered or "latex preamble" in lowered:
+        return -1
+    if "\\documentclass((" in text:
+        return -1
+    score = 100
+    stripped = text.lstrip()
+    if stripped.startswith("\\documentclass"):
+        score += 50
+    if "\\documentclass[" in text or "\\documentclass{" in text:
+        score += 20
+    # Prefer complete-looking resumes without swallowing the whole page.
+    n = len(text)
+    if 1500 <= n <= 40000:
+        score += 30
+    elif n > 40000:
+        score -= 20
+    return score
+
+
 def find_latex_code(page) -> str | None:
-    for code_el in page.locator("code").all():
+    """Pull completed LaTeX from the PartyRock output widget.
+
+    Ultron historically wrapped output in ``<code>``. Live PartyRock (2026-09)
+    often renders the same resume as consecutive ``<p>`` nodes inside a
+    ``_content_*`` div with **zero** ``<code>`` / ``<pre>`` nodes — LawPro
+    sat "Play running" for 6+ minutes with body text containing a full
+    ``\\documentclass``…``\\end{document}`` while this scraper returned None.
+    """
+    candidates: list[str] = []
+
+    for sel in ("code", "pre"):
         try:
-            text = code_el.inner_text()
+            els = page.locator(sel).all()
         except Exception:
-            continue
-        if "documentclass" in text:
-            return text
-    return None
+            els = []
+        for el in els:
+            try:
+                text = el.inner_text()
+            except Exception:
+                continue
+            if text and "documentclass" in text:
+                candidates.append(text)
+
+    try:
+        js_hits = page.evaluate(
+            """() => {
+              const out = [];
+              const nodes = document.querySelectorAll(
+                'div, article, section, pre, code, p, [class*="content"]'
+              );
+              for (const el of nodes) {
+                const t = el.innerText || '';
+                if (!t.includes('documentclass') || !t.includes('\\\\end{document}')) {
+                  continue;
+                }
+                let childHas = false;
+                for (const c of el.children) {
+                  const ct = c.innerText || '';
+                  if (
+                    ct.includes('documentclass') &&
+                    ct.includes('\\\\end{document}')
+                  ) {
+                    childHas = true;
+                    break;
+                  }
+                }
+                if (!childHas) out.push(t);
+              }
+              // Sibling <p> join: first documentclass para → end{document} para.
+              const paras = [...document.querySelectorAll('p')];
+              let start = -1;
+              let end = -1;
+              for (let i = 0; i < paras.length; i++) {
+                const t = paras[i].innerText || '';
+                if (start < 0 && t.includes('\\\\documentclass')) start = i;
+                if (start >= 0 && t.includes('\\\\end{document}')) {
+                  end = i;
+                  break;
+                }
+              }
+              if (start >= 0 && end >= start) {
+                out.push(
+                  paras
+                    .slice(start, end + 1)
+                    .map((p) => p.innerText || '')
+                    .join('\\n')
+                );
+              }
+              return out;
+            }"""
+        )
+        if isinstance(js_hits, list):
+            candidates.extend(str(x) for x in js_hits if x)
+    except Exception:
+        pass
+
+    best: str | None = None
+    best_score = -1
+    for text in candidates:
+        score = _score_latex_candidate(text)
+        if score > best_score:
+            best_score = score
+            best = text
+    return best if best_score >= 0 else None
 
 
 def _page_target_id(page) -> str | None:
@@ -566,7 +748,11 @@ def main() -> None:
         log("error: --jd-file and --out are required (unless --print-url)")
         sys.exit(2)
 
-    job_description = Path(args.jd_file).read_text()
+    # Windows default locale is cp1252 ("charmap"); JD/latex often contain
+    # UTF-8 smart quotes (byte 0x9d in U+201D sequences). Always use UTF-8.
+    job_description = Path(args.jd_file).read_text(
+        encoding="utf-8", errors="replace"
+    )
     partyrock_input = build_partyrock_input(
         job_description,
         args.location,
@@ -592,13 +778,17 @@ def main() -> None:
             )
             sys.exit(1)
         log(f"CDP ready in {time.monotonic() - cdp_wait_start:.2f}s")
-        # One tab per job: reuse live registry entry when present (dedupe retries).
+        # Always a fresh PartyRock app tab. Reuse under parallel Generate is
+        # unsafe: leftover Pause can pass the "Play started" check while
+        # find_latex_code never sees new output (LawPro 2026-09-15: 6+ min
+        # "not started yet" while Autodesk/ClickUp fresh tabs succeeded).
         if job_id:
             tab_info = open_job_partyrock_tab(
                 job_dir,
                 job_id,
                 url,
                 cdp_http=cdp_http,
+                force_new=True,
             )
         else:
             from partyrock_tabs import create_tab
@@ -624,10 +814,9 @@ def main() -> None:
                 _load_partyrock_page(
                     page, url, needs_navigate=bool(tab_info.get("needs_navigate"))
                 )
-                jd_box, play_button = paste_jd_and_resolve_play(page, partyrock_input)
-                if _locator_count(jd_box) == 0:
-                    log("error: could not find the job description textbox on the page")
-                    sys.exit(1)
+                jd_box, play_button = _paste_or_exit(
+                    page, partyrock_input, out_path
+                )
                 log(f"PartyRock UI ready in {time.monotonic() - ui_wait_start:.2f}s")
 
                 # Reused leftover tabs often have the JD box but a stale SPA
@@ -638,8 +827,8 @@ def main() -> None:
                         "reused tab missing Play App — reloading PartyRock app URL"
                     )
                     _load_partyrock_page(page, url, needs_navigate=True)
-                    jd_box, play_button = paste_jd_and_resolve_play(
-                        page, partyrock_input
+                    jd_box, play_button = _paste_or_exit(
+                        page, partyrock_input, out_path
                     )
                     log(
                         f"PartyRock UI ready after reload in "
@@ -662,15 +851,9 @@ def main() -> None:
                         sys.exit(1)
                     target_id = str(fresh["id"])
                     reused = False
-                    jd_box, play_button = paste_jd_and_resolve_play(
-                        page, partyrock_input
+                    jd_box, play_button = _paste_or_exit(
+                        page, partyrock_input, out_path
                     )
-                    if _locator_count(jd_box) == 0:
-                        log(
-                            "error: could not find the job description textbox "
-                            "on the fresh PartyRock tab"
-                        )
-                        sys.exit(1)
                     log(
                         f"PartyRock UI ready on fresh tab in "
                         f"{time.monotonic() - ui_wait_start:.2f}s"
@@ -771,7 +954,7 @@ def main() -> None:
                     sys.exit(1)
 
                 cleaned = fix_known_latex_bugs(strip_line_numbers(latex_text))
-                out_path.write_text(cleaned)
+                out_path.write_text(cleaned, encoding="utf-8")
                 log(f"wrote tailored resume -> {args.out} (total {time.monotonic() - run_start:.0f}s)")
                 success = True
 

@@ -136,6 +136,8 @@ def main() -> None:
                 except Exception as e:
                     print(f"warn: by_company publish failed: {e}", file=sys.stderr)
                 try:
+                    # Mac Desktop: Company (Title YYYY-MM-DD).pdf via SSH
+                    # (separate from resumes/by_company Company_resume_#####).
                     from sync_resumes_to_mac_desktop import enqueue_background
 
                     enqueue_background(args.job_id)

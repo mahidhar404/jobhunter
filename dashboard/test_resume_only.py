@@ -141,8 +141,8 @@ def test_handle_start_resume_only_forces_tailor_and_skips_fill_handoff():
             srv._release_fill_job(job_id)
 
 
-def test_resume_only_forces_partyrock_despite_skip_flags():
-    """Generate-only must open PartyRock even when skip_partyrock / on-disk resume."""
+def test_resume_only_reuses_on_disk_resume_without_partyrock():
+    """Generate-only with an existing PDF skips PartyRock unless force_partyrock."""
     job = _dummy_job("j-skip")
     resume = srv.ROOT / "resumes" / "j-skip" / "resume.pdf"
     rec = {
@@ -166,9 +166,124 @@ def test_resume_only_forces_partyrock_despite_skip_flags():
             force_partyrock=False,
             resume_only=True,
         )
+    rec["_fill_skipping_partyrock"].assert_called_once()
+    rec["run_hybrid_fill_dummy"].assert_not_called()
+    skip_kw = rec["_fill_skipping_partyrock"].call_args.kwargs
+    assert skip_kw.get("resume_only") is True
+    assert skip_kw.get("existing_resume") == resume
+
+
+def test_resume_only_forces_partyrock_despite_skip_flags():
+    """Explicit force_partyrock still regenerates even when a PDF exists."""
+    job = _dummy_job("j-force")
+    resume = srv.ROOT / "resumes" / "j-force" / "resume.pdf"
+    rec = {
+        "read_jobs": mock.MagicMock(return_value={"jobs": [job]}),
+        "write_jobs": mock.MagicMock(),
+        "resolve_job_resume_file": mock.MagicMock(return_value=resume),
+        "clear_fill_activity": mock.MagicMock(),
+        "append_fill_activity": mock.MagicMock(),
+        "pipeline_milestone": mock.MagicMock(),
+        "run_hybrid_fill_dummy": mock.MagicMock(),
+        "_fill_skipping_partyrock": mock.MagicMock(),
+        "_ensure_openclaw_managed_browser": mock.MagicMock(return_value={"ok": True}),
+        "_pipeline_stop_if_aborted": mock.MagicMock(return_value=True),
+    }
+
+    with mock.patch.multiple(srv, **rec):
+        srv._run_tailor_then_fill_body(
+            "j-force",
+            test_mode=True,
+            skip_partyrock=True,
+            force_partyrock=True,
+            resume_only=True,
+        )
     rec["_fill_skipping_partyrock"].assert_not_called()
     rec["run_hybrid_fill_dummy"].assert_not_called()
 
+
+def test_handle_start_resume_only_skips_partyrock_when_pdf_exists():
+    """Start generate-only with on-disk PDF must not force PartyRock."""
+    job_id = "start-resume-only-exists"
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        jobs_file = td_path / "jobs.json"
+        lock_file = td_path / "jobs.json.lock"
+        resumes = td_path / "resumes" / job_id
+        resumes.mkdir(parents=True)
+        pdf = resumes / "resume.pdf"
+        pdf.write_bytes(
+            b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+        )
+        jobs_file.write_text(
+            json.dumps(
+                {
+                    "revision": 1,
+                    "jobs": [
+                        _dummy_job(
+                            job_id,
+                            resume_path=f"resumes/{job_id}/resume.pdf",
+                            resume_on_disk=False,  # stale stamp
+                        )
+                    ],
+                }
+            )
+        )
+        lock_file.touch()
+        captured = {}
+
+        class _CaptureThread:
+            def __init__(self, target=None, args=(), kwargs=None, daemon=None):
+                captured["target"] = target
+                captured["args"] = args
+                captured["kwargs"] = dict(kwargs or {})
+
+            def start(self):
+                captured["started"] = True
+
+        handler = _FakeStartHandler()
+        with (
+            mock.patch.object(srv, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv, "JOBS_LOCK_FILE", lock_file),
+            mock.patch.object(srv._jobs_lock_mod, "JOBS_FILE", jobs_file),
+            mock.patch.object(srv._jobs_lock_mod, "LOCK_FILE", lock_file),
+            mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+            mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
+            mock.patch.object(srv, "ROOT", td_path),
+            mock.patch.object(srv, "RESUMES_DIR", td_path / "resumes"),
+            mock.patch.object(srv, "_session_running_local", return_value=False),
+            mock.patch.object(srv, "_prewarm_openclaw_browser_async"),
+            mock.patch.object(srv, "clear_fill_activity"),
+            mock.patch.object(srv, "append_fill_activity"),
+            mock.patch.object(srv.threading, "Thread", _CaptureThread),
+        ):
+            handler._handle_start(
+                job_id,
+                {
+                    "test_mode": True,
+                    "resume_only": True,
+                    "skip_partyrock": True,
+                    "force_partyrock": False,
+                },
+            )
+
+        try:
+            status, payload = handler.last
+            assert status == 200, payload
+            assert payload.get("ok") is True
+            assert payload.get("resume_only") is True
+            assert payload.get("force_partyrock") is False
+            assert payload.get("skip_partyrock") is True
+            assert payload.get("partyrock") is False
+            assert payload.get("resume_on_disk") is True
+            assert payload.get("fill_after_tailor") == "none"
+            assert captured.get("started") is True
+            kw = captured["kwargs"]
+            assert kw.get("resume_only") is True
+            assert kw.get("force_partyrock") is False
+            assert kw.get("skip_partyrock") is True
+        finally:
+            srv._release_fill_job(job_id)
 
 def test_pipeline_resume_only_stops_before_fill():
     """Stubbed PartyRock/tectonic: generate-only publishes PDF and does not fill."""
@@ -373,6 +488,7 @@ def test_app_js_generate_resume_only_menu_and_payload():
     )[0]
     assert "resume-only" in start_mode
     assert "resumeOnly: true" in start_mode or "resumeOnly:true" in start_mode
+    assert "forceRegenerate" in start_mode
     start_fn = src.split("async function startJob(jobId", 1)[1].split(
         "\nfunction toggleTestMode(", 1
     )[0]
@@ -382,11 +498,18 @@ def test_app_js_generate_resume_only_menu_and_payload():
     )[0]
     assert "showToast" in exec_only
     assert "Generate resume" in exec_only
+    assert "jobHasDiskResume(job)" in exec_only
+    assert "Regenerate with PartyRock" in exec_only
+    assert "forceRegenerate" in exec_only
+    assert "previewJobResume" in exec_only
     # Leftover tailoring/navigating after web restart / failed Play is
     # reclaimable; only live fill/resuming (and CAPTCHA hold) hard-blocks.
     assert 'job.status === "filling"' in exec_only
     assert 'job.status === "resuming"' in exec_only
     assert "ACTIVE_PROGRESS_STATUSES.has(job.status)" not in exec_only
+    assert "refreshJobResumeFromServer" in src
+    select_fn = src.split("function selectJob", 1)[1].split("\nfunction ", 1)[0]
+    assert "refreshJobResumeFromServer(id)" in select_fn
     pop_handlers = src.split("function bindDossierPopoverHandlers", 1)[1].split(
         "const _fillFaceBusyJobs", 1
     )[0]
@@ -467,7 +590,10 @@ def test_orphan_stuck_retry_requeues_pipeline_not_agent():
             mock.patch.object(srv, "append_fill_activity"),
             mock.patch.object(srv.threading, "Thread", _CaptureThread),
         ):
-            assert srv.submit_job_answer(job_id, "retry") is True
+            ok, followup = srv.submit_job_answer(job_id, "retry")
+            assert ok is True
+            assert captured.get("started") is not True
+            srv._run_submit_followup(followup)
 
         assert captured.get("started") is True
         assert captured["target"] is srv.run_tailor_then_fill
@@ -539,7 +665,10 @@ def test_orphan_stuck_retry_compile_only_when_tex_exists():
             mock.patch.object(srv, "append_fill_activity"),
             mock.patch.object(srv.threading, "Thread", _CaptureThread),
         ):
-            assert srv.submit_job_answer(job_id, "retry") is True
+            ok, followup = srv.submit_job_answer(job_id, "retry")
+            assert ok is True
+            assert captured.get("started") is not True
+            srv._run_submit_followup(followup)
 
         assert captured.get("started") is True
         kw = captured["kwargs"]
@@ -584,7 +713,9 @@ def test_orphan_stuck_skip_returns_to_open():
             mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
             mock.patch.object(srv._jobs_lock_mod, "use_jobs_db", return_value=False),
         ):
-            assert srv.submit_job_answer(job_id, "skip") is True
+            ok, followup = srv.submit_job_answer(job_id, "skip")
+            assert ok is True
+            assert followup is None
         saved = json.loads(jobs_file.read_text())["jobs"][0]
         assert saved["status"] == "discovered"
         assert saved.get("question") is None
@@ -752,18 +883,8 @@ def test_resume_only_partyrock_failure_skips_agent_fallback_in_source() -> None:
 
 
 if __name__ == "__main__":
-    test_parse_resume_only_accepts_resume_only_and_skip_fill()
-    test_handle_start_resume_only_forces_tailor_and_skips_fill_handoff()
-    test_handle_start_reclaims_stale_tailoring_without_live_pipeline()
-    test_handle_start_409s_when_pipeline_still_live()
-    test_resume_only_forces_partyrock_despite_skip_flags()
-    test_fill_pipeline_live_uses_claim_or_session()
-    test_resume_only_leftover_tex_still_runs_partyrock()
-    test_pipeline_resume_only_stops_before_fill()
-    test_persist_compiled_resume_only_does_not_prepare_fill()
-    test_app_js_generate_resume_only_menu_and_payload()
-    test_orphan_stuck_retry_requeues_pipeline_not_agent()
-    test_orphan_stuck_retry_compile_only_when_tex_exists()
-    test_orphan_stuck_skip_returns_to_open()
-    test_resume_only_partyrock_failure_skips_agent_fallback_in_source()
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            print(f"ok {name}")
     print("OK test_resume_only")

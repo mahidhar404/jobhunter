@@ -43,6 +43,7 @@ const ctx = vm.createContext({
   selectedId: null,
   activityEvents: [],
   expandedGroups: new Set(),
+  expandedDeletedReasons: new Set(),
   queueViewStateByQueue: Object.create(null),
   jobs: [
     { id: "open-1", status: "discovered", company: "Fixture Open Co" },
@@ -167,6 +168,7 @@ function test_last_good_jobs_by_queue() {
     lastJobsJSON: "[open]",
     fillHoldActive: false,
     jobsListCounts: { open: 450 },
+    deletedReasonCounts: null,
     Object,
     Array,
     Number,
@@ -186,4 +188,30 @@ function test_last_good_jobs_by_queue() {
 }
 
 test_last_good_jobs_by_queue();
+
+function test_deleted_reason_expand_round_trip() {
+  ctx.jobs = [
+    { id: "del-1", status: "deleted", company: "Fixture Deleted Co", deleted_reason: "excessive_yoe" },
+  ];
+  ctx.jobMatchesQueue = (j) => j.status === "deleted" && ctx.queue === "deleted";
+  ctx.queue = "deleted";
+  ctx.selectedId = "del-1";
+  ctx.expandedGroups = new Set();
+  ctx.expandedDeletedReasons = new Set(["excessive_yoe"]);
+  listEl.scrollTop = 88;
+  ctx.saveQueueViewState("deleted");
+
+  ctx.queue = "open";
+  ctx.selectedId = null;
+  ctx.expandedDeletedReasons = new Set();
+  listEl.scrollTop = 0;
+
+  ctx.queue = "deleted";
+  const scroll = ctx.applyQueueViewState("deleted");
+  assert.strictEqual(scroll, 88);
+  assert.strictEqual(ctx.selectedId, "del-1");
+  assert.ok(ctx.expandedDeletedReasons.has("excessive_yoe"));
+}
+
+test_deleted_reason_expand_round_trip();
 console.log("OK test_queue_view_state");

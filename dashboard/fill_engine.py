@@ -66,54 +66,82 @@ def _persist_compiled_resume_after_tectonic(
     compile_log: Path | str | None = None,
     resume_only: bool = False,
 ) -> None:
-    """Post-tectonic jobs.json handoff under ``_lock`` + EX flock.
+    """Post-tectonic single-row handoff (SQLite ``locked_job_for_write`` via ``_patch_job``).
 
-    Intended lock order: ``_lock`` then ``locked_jobs_for_write``. Stale-gen
-    checks MUST pass ``fill_gen=`` from the in-lock job dict — never call bare
-    ``_fill_run_stale(job_id)`` here (non-reentrant ``_lock`` self-deadlock).
+    Must **not** take a full-store ``locked_jobs_for_write`` under ``_lock`` —
+    that wedges :8787 under discovery load and leaves a no-``_running_procs``
+    gap where orphan reconcile false-stucks after successful PartyRock+tectonic
+    (Wayve 2026-09-17: PDF on disk, status orphan-stuck before fit/resume_ready).
     """
     log_name = Path(compile_log).name if compile_log else "tectonic.log"
-    with _lock:
-        with locked_jobs_for_write() as data:
-            job = next((j for j in data["jobs"] if j["id"] == job_id), None)
-            if job is None or job.get("status") in FILL_ABORT_STATUSES:
-                return
-            # fill_gen from locked job — never bare _fill_run_stale(job_id).
-            if _fill_run_stale(job_id, fill_gen=int(job.get("fill_gen") or 0)):
-                return
-            if compile_ok and resume_pdf.exists():
-                job["resume_path"] = str(resume_pdf.relative_to(ROOT))
-                sync_job_resume_on_disk(job)
-                stamp_applied_email_if_missing(job)
-                job["question"] = None
-                if resume_only:
-                    # Stay in tailoring until the pipeline parks on resume_ready.
-                    job["status_detail"] = (
-                        "Resume tailored and compiled."
-                        if compile_exit == 0
-                        else "Resume PDF fixed after tectonic failure."
-                    )
+    # Stale check outside ``_lock`` — ``_patch_job`` acquires it itself.
+    if _fill_run_stale(job_id):
+        return
+    if _job_fill_aborted(job_id):
+        return
+    if compile_ok and resume_pdf.exists():
+        try:
+            rel = str(resume_pdf.relative_to(ROOT))
+        except ValueError:
+            rel = str(resume_pdf)
+        fields: dict = {
+            "resume_path": rel,
+            "question": None,
+        }
+        if resume_only:
+            # Stay in tailoring until the pipeline parks on resume_ready.
+            fields["status_detail"] = (
+                "Resume tailored and compiled."
+                if compile_exit == 0
+                else "Resume PDF fixed after tectonic failure."
+            )
+        else:
+            fields["status"] = "navigating"
+            fields["status_detail"] = (
+                "Resume tailored and compiled. Preparing fill…"
+                if compile_exit == 0
+                else "Resume PDF fixed after tectonic failure. Preparing fill…"
+            )
+        _patch_job(job_id, **fields)
+        # applied-email stamp is best-effort and needs the job dict.
+        try:
+            with _lock:
+                if _jl_use_jobs_db():
+                    from jobs_lock import locked_job_for_write
+
+                    with locked_job_for_write(job_id) as job:
+                        if job is not None:
+                            stamp_applied_email_if_missing(job)
                 else:
-                    job["status"] = "navigating"
-                    job["status_detail"] = (
-                        "Resume tailored and compiled. Preparing fill…"
-                        if compile_exit == 0
-                        else "Resume PDF fixed after tectonic failure. Preparing fill…"
-                    )
-            else:
-                job["status"] = "stuck"
-                job["question"] = (
-                    f"resume.tex was produced but tectonic failed to "
-                    f"compile it (exit {compile_exit}, see {log_name}). The LaTeX likely has "
-                    "a real syntax error - can you check it, or should I have the agent fix it?"
-                )
-            job["updated_at"] = now_iso()
+                    with locked_jobs_for_write() as data:
+                        job = next(
+                            (j for j in data["jobs"] if j["id"] == job_id), None
+                        )
+                        if job is not None:
+                            stamp_applied_email_if_missing(job)
+        except Exception as e:
+            print(f"warn: stamp_applied_email after tectonic for {job_id}: {e}")
+    else:
+        _patch_job(
+            job_id,
+            status="stuck",
+            question=(
+                f"resume.tex was produced but tectonic failed to "
+                f"compile it (exit {compile_exit}, see {log_name}). The LaTeX likely has "
+                "a real syntax error - can you check it, or should I have the agent fix it?"
+            ),
+        )
     # Mac Desktop resume sync waits for page-fit / final publish — not this
     # mid-pipeline tectonic handoff (incomplete PDFs must not sync).
 
 
 def _enqueue_mac_desktop_resume_sync(job_id: str) -> None:
-    """Best-effort: copy this job's resume.pdf/.tex to Mac Desktop/Resumes."""
+    """Best-effort: sync this job's resume to Mac ``~/Desktop/Resumes``.
+
+    Remote names come from ``sync_resumes_to_mac_desktop``:
+    ``Company (Title YYYY-MM-DD).pdf`` + ``latex/<same-stem>.tex``.
+    Does not touch Windows ``resumes/by_company/``.
+    """
     try:
         root = ROOT  # noqa: F821 — server adopt injects ROOT
     except NameError:
@@ -127,7 +155,7 @@ def _enqueue_mac_desktop_resume_sync(job_id: str) -> None:
         import sys as _sys
         import subprocess as _sp
 
-        args = [_sys.executable, str(script), "--job-id", str(job_id), "--quiet"]
+        args = [_sys.executable, str(script), "--job-id", str(job_id), "--fast", "--quiet"]
         kwargs: dict = {
             "args": args,
             "cwd": str(root),
@@ -143,6 +171,39 @@ def _enqueue_mac_desktop_resume_sync(job_id: str) -> None:
         _sp.Popen(**kwargs)
     except OSError:
         pass
+
+
+def _sync_mac_desktop_resume_now(job_id: str, *, timeout_s: float = 40.0) -> dict:
+    """Wait briefly for a targeted Mac Desktop push of this job's latest resume.
+
+    Fit+Recompile uses this so Finder shows the new PDF before the save
+    response returns. Falls back to detached ``--fast`` enqueue on failure.
+    """
+    try:
+        import sys as _sys
+
+        try:
+            root = ROOT  # noqa: F821 — server adopt injects ROOT
+        except NameError:
+            from pathlib import Path as _Path
+
+            root = _Path(__file__).resolve().parent.parent
+        scripts = str(root / "scripts")
+        if scripts not in _sys.path:
+            _sys.path.insert(0, scripts)
+        from sync_resumes_to_mac_desktop import sync_job_immediate
+
+        result = sync_job_immediate(str(job_id), timeout_s=timeout_s, quiet=True)
+        if isinstance(result, dict) and result.get("ok"):
+            return result
+        err = (result or {}).get("error") if isinstance(result, dict) else None
+        print(f"warn: mac desktop immediate sync: {err or result}")
+        _enqueue_mac_desktop_resume_sync(job_id)
+        return result if isinstance(result, dict) else {"ok": False}
+    except Exception as exc:
+        print(f"warn: mac desktop immediate sync failed: {exc}")
+        _enqueue_mac_desktop_resume_sync(job_id)
+        return {"ok": False, "error": str(exc)}
 
 
 def _claim_fill_job(job_id: str) -> bool:
@@ -192,7 +253,7 @@ def playbook_preamble() -> str:
     likely to be turn 0 of a job's session - a continuation message on an
     already-running session already has this in its own history."""
     try:
-        text = PLAYBOOK_FILE.read_text()
+        text = PLAYBOOK_FILE.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
     return (
@@ -1149,8 +1210,10 @@ def pipeline_milestone(
             persist=False,
         )
         return
-    # Hot path: PartyRock/PDF intermediate milestones must not EX-flock jobs.db
-    # (Stripe Generate 2026-09-09: ~20–30s gaps per persist while tectonic/fit were 1–4s).
+    # Timeline persist: skip hot PartyRock/PDF chatter (activity buffer is enough).
+    # Job patches use SQLite single-row ``_patch_job`` — cheap enough to keep
+    # status_detail + updated_at fresh so orphan reconcile does not false-stuck
+    # mid-compile after PartyRock wrote LaTeX (Wayve 2026-09-17).
     terminal = status in {
         "resume_ready",
         "stuck",
@@ -1160,9 +1223,6 @@ def pipeline_milestone(
     }
     persist = bool(terminal) or event not in {"partyrock", "pdf", "resume", "log"}
     append_fill_activity(job_id, event=event, detail=detail, persist=persist)
-    # status_detail-only patches also EX-flock the whole jobs store (~20s+ under
-    # load). For Generate hot-path chatter, Live activity is enough; only patch
-    # when status actually changes or we hit a terminal outcome.
     patch: dict = {}
     if status is not None:
         patch["status"] = status
@@ -1170,8 +1230,7 @@ def pipeline_milestone(
         patch["status_detail"] = status_detail
     elif detail and (terminal or status is not None):
         patch["status_detail"] = detail
-    hot = event in {"partyrock", "pdf", "resume", "log"}
-    if patch and (not hot or status is not None or terminal):
+    if patch:
         _patch_job(job_id, **patch)
 
 
@@ -1617,16 +1676,31 @@ def _rel_resume_label(path: Path) -> str:
 
 
 def _copy_tex_beside_pdf(pdf_path: Path, *, tex_path: Path | None = None) -> Path | None:
-    """Keep a matching .tex next to a saved resume PDF (job dir or by_company)."""
+    """Keep a matching .tex next to a saved resume PDF (job dir or by_company).
+
+    Uses the PDF stem for the .tex basename (so a Desktop-style
+    ``Company (Title YYYY-MM-DD).pdf`` gets the same stem under ``latex/``).
+
+    If the PDF parent already has a ``latex/`` subdirectory (Mac Desktop/Resumes
+    layout, or a rare by_company symlink into that tree), write the .tex there
+    so it never lands beside root PDFs. Windows OmniDex by_company normally has
+    no ``latex/`` and keeps ``Company_resume_#####.tex`` beside the PDF; Mac
+    Finder naming is owned by ``sync_resumes_to_mac_desktop.py``.
+    """
     pdf_path = Path(pdf_path)
     if not pdf_path.is_file() or pdf_path.suffix.lower() != ".pdf":
         return None
     src = Path(tex_path) if tex_path is not None else pdf_path.with_suffix(".tex")
     if not src.is_file():
         return None
-    dest = pdf_path.with_suffix(".tex")
+    latex_dir = pdf_path.parent / "latex"
+    if latex_dir.is_dir():
+        dest = latex_dir / f"{pdf_path.stem}.tex"
+    else:
+        dest = pdf_path.with_suffix(".tex")
     try:
         if dest.resolve() != src.resolve():
+            dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dest)
         return dest
     except OSError as e:
@@ -1806,6 +1880,8 @@ def _compile_resume_latex(job_dir: Path, latex_source: str) -> dict:
                 [TECTONIC_BIN, temp_tex.name],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=90,
                 cwd=str(job_dir),
             )
@@ -1829,6 +1905,8 @@ def _compile_resume_latex(job_dir: Path, latex_source: str) -> dict:
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=120,
                 cwd=str(job_dir),
                 env=fit_env,
@@ -2442,7 +2520,7 @@ def _run_hybrid_fill_dummy_body(
     report_ready = False
     if use_playwright and out_path.is_file():
         try:
-            rep = json.loads(out_path.read_text())
+            rep = json.loads(out_path.read_text(encoding="utf-8"))
             headed_cap_blocked = str((rep or {}).get("blocker") or "") == "headed_cap"
             report_ready = _report_allows_ready(rep)
         except Exception:
@@ -2468,7 +2546,7 @@ def _run_hybrid_fill_dummy_body(
         # Prefer Ready only when report honestly allows it (not hold alone).
         if not report_ready and use_playwright and out_path.is_file() and rep is None:
             try:
-                rep = json.loads(out_path.read_text())
+                rep = json.loads(out_path.read_text(encoding="utf-8"))
                 report_ready = _report_allows_ready(rep)
             except Exception:
                 pass
@@ -2504,7 +2582,7 @@ def _dummy_fill_result_detail(
     report = None
     if use_playwright and out_path.is_file():
         try:
-            report = json.loads(out_path.read_text())
+            report = json.loads(out_path.read_text(encoding="utf-8"))
         except Exception:
             report = None
     elif not use_playwright:
@@ -2515,7 +2593,7 @@ def _dummy_fill_result_detail(
         for hybrid_out in hybrid_candidates:
             if hybrid_out.is_file():
                 try:
-                    report = json.loads(hybrid_out.read_text())
+                    report = json.loads(hybrid_out.read_text(encoding="utf-8"))
                     break
                 except Exception:
                     report = None
@@ -2816,12 +2894,10 @@ def _run_tailor_then_fill_body(
 ) -> None:
     fill_restore = _dummy_restore_status(restore_status or "discovered")
     resume_only = bool(resume_only) or _parse_resume_only(fill_options)
-    # Generate-resume-only always re-runs PartyRock even if a PDF exists.
-    if resume_only:
-        force_partyrock = True
     # Skip PartyRock when a resume is already on disk (upload or prior tailor),
     # or when Test Mode explicitly bypasses PartyRock — unless the dashboard
-    # requested force_partyrock (Tailor + fill / regenerate / generate-only).
+    # requested force_partyrock (Tailor + fill / explicit regenerate).
+    # Generate-only without force reuses an on-disk PDF (no PartyRock).
     with _lock:
         data = read_jobs()
         job0 = next((j for j in data["jobs"] if j["id"] == job_id), None)
@@ -2829,6 +2905,9 @@ def _run_tailor_then_fill_body(
             return
         existing_resume = resolve_job_resume_file(job0)
         apply_url0 = (job0.get("apply_url") or job0.get("job_url") or "").strip()
+
+    if resume_only and existing_resume is None:
+        force_partyrock = True
 
     skip_for_resume = existing_resume is not None and not force_partyrock
     if skip_for_resume or (test_mode and skip_partyrock and not force_partyrock):
@@ -2879,7 +2958,12 @@ def _run_tailor_then_fill_body(
         # discovery scale (see write_discovered_jobs.py) - the full text
         # PartyRock actually needs to tailor against lives in its own file.
         full_jd_file = RESUMES_DIR / job_id / "jd_full.txt"
-        job_description = full_jd_file.read_text() if full_jd_file.exists() else (job.get("job_description") or "")
+        if full_jd_file.exists():
+            job_description = full_jd_file.read_text(
+                encoding="utf-8", errors="replace"
+            )
+        else:
+            job_description = job.get("job_description") or ""
         job_title = (job.get("title") or "").strip()
         job_company = (job.get("company") or "").strip()
         job_location = (job.get("location") or "").strip()
@@ -2907,6 +2991,8 @@ def _run_tailor_then_fill_body(
                     ],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=45,
                 )
                 if proc.returncode == 0 and proc.stdout.strip():
@@ -2915,7 +3001,9 @@ def _run_tailor_then_fill_body(
                     if description:
                         job_dir = RESUMES_DIR / job_id
                         job_dir.mkdir(parents=True, exist_ok=True)
-                        (job_dir / "jd_full.txt").write_text(description)
+                        (job_dir / "jd_full.txt").write_text(
+                            description, encoding="utf-8"
+                        )
                         preview = description if len(description) <= 500 else (
                             description[: description.rfind(" ", 0, 500)]
                             + " … [full text in resumes/<id>/jd_full.txt]"
@@ -2975,7 +3063,7 @@ def _run_tailor_then_fill_body(
     job_dir = RESUMES_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     jd_file = job_dir / "jd.txt"
-    jd_file.write_text(job_description)
+    jd_file.write_text(job_description, encoding="utf-8")
     resume_tex = job_dir / "resume.tex"
     resume_pdf = job_dir / "resume.pdf"
     playbook_already_sent = False
@@ -3213,11 +3301,38 @@ def _run_tailor_then_fill_body(
             # Agent turns thrash Whiskers/overlays, hit max-steps, and leave
             # jobs stuck without resume.tex — Retry Generate resume is clearer.
             if resume_only:
+                tailor_err = ""
+                try:
+                    log_text = Path(tailor_log).read_text(encoding="utf-8", errors="replace")
+                    for line in reversed(log_text.splitlines()):
+                        if "error:" in line.lower():
+                            # Drop leading [HH:MM:SS] if present.
+                            tailor_err = line.split("]", 1)[-1].strip()
+                            if tailor_err.lower().startswith("error:"):
+                                tailor_err = tailor_err[6:].strip()
+                            break
+                except Exception:
+                    tailor_err = ""
                 detail = (
                     f"PartyRock generate-resume failed (exit {tailor_exit}). "
-                    f"See {Path(tailor_log).name}. Use Retry or open "
+                    + (f"{tailor_err} " if tailor_err else "")
+                    + f"See {Path(tailor_log).name}. Use Retry or open "
                     "scripts\\open_partyrock_windows.ps1 "
                     "(schtasks /IT interactive Chrome) then Retry."
+                )
+                question = (
+                    "PartyRock Flow not found or session logged out. "
+                    "Sign in via open_partyrock_windows.ps1, confirm Ultron "
+                    "apps exist, then Retry."
+                    if tailor_err and (
+                        "flow not found" in tailor_err.lower()
+                        or "logged out" in tailor_err.lower()
+                        or "sign-in" in tailor_err.lower()
+                    )
+                    else (
+                        "Generate resume failed in PartyRock. Check the tailor "
+                        "log / PartyRock tab, then Retry or Skip."
+                    )
                 )
                 append_fill_activity(job_id, event="error", detail=detail)
                 if not _job_fill_aborted(job_id):
@@ -3225,10 +3340,7 @@ def _run_tailor_then_fill_body(
                         job_id,
                         status="stuck",
                         status_detail=detail,
-                        question=(
-                            "Generate resume failed in PartyRock. Check the tailor "
-                            "log / PartyRock tab, then Retry or Skip."
-                        ),
+                        question=question,
                     )
                 return
             # Used to also tell the agent to "continue the pipeline: fill the
@@ -3430,16 +3542,41 @@ def _run_tailor_then_fill_body(
     # (symlink → resumes/by_company/). After fit so the published PDF is final.
     published_name = None
     if resume_pdf.exists():
-        with _lock:
-            with locked_jobs_for_write() as data:
-                job = next((j for j in data["jobs"] if j["id"] == job_id), None)
-                if job is not None:
-                    pub = _publish_resume_by_company(job, resume_pdf, data)
-                    job["updated_at"] = now_iso()
-                    if pub is not None:
-                        published_name = pub.name
-                    else:
-                        published_name = conventional_resume_filename(job) or None
+        # Single-row publish — avoid full-store EX write under ``_lock`` (same
+        # wedge class as post-tectonic persist).
+        pub = None
+        try:
+            with _lock:
+                if _jl_use_jobs_db():
+                    from jobs_lock import locked_job_for_write
+
+                    with locked_job_for_write(job_id) as job:
+                        if job is not None:
+                            pub = _publish_resume_by_company(job, resume_pdf, None)
+                            job["updated_at"] = now_iso()
+                            if pub is not None:
+                                published_name = pub.name
+                            else:
+                                published_name = (
+                                    conventional_resume_filename(job) or None
+                                )
+                else:
+                    with locked_jobs_for_write() as data:
+                        job = next(
+                            (j for j in data["jobs"] if j["id"] == job_id), None
+                        )
+                        if job is not None:
+                            pub = _publish_resume_by_company(job, resume_pdf, data)
+                            job["updated_at"] = now_iso()
+                            if pub is not None:
+                                published_name = pub.name
+                            else:
+                                published_name = (
+                                    conventional_resume_filename(job) or None
+                                )
+        except Exception as e:
+            print(f"warn: resume publish after fit for {job_id}: {e}")
+            published_name = None
         if published_name is not None:
             append_fill_activity(
                 job_id,
@@ -3598,7 +3735,7 @@ def run_agent_message(session_key: str, message: str, timeout_s: int = 1200,
     log_path = ROOT / "logs" / f"agent_turn_{log_name}.log"
     # Truncate the human log at the start of each turn (Popen used mode "w").
     try:
-        log_path.write_text("")
+        log_path.write_text("", encoding="utf-8")
     except OSError:
         pass
     # Cross-process backstop for the double-start guarantee (in-process

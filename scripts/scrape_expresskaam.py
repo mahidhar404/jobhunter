@@ -55,6 +55,11 @@ FILTERS_API = f"{API_BASE}/api/jobs/filters"
 DEFAULT_COUNTRY = "USA"
 DEFAULT_JOB_CATEGORY = "Technology"
 DEFAULT_DAYS = 7
+# Healthy continuous poll passes --days 2 (today+yesterday only). A
+# 2026-09-21 probe found keepable US Technology rows posted the day
+# before that window, which is why the newest stored row sat ~1d stale.
+# Floor at the poll cap (3). Discover's default 7 is unchanged.
+POLL_DAYS_FLOOR = 3
 PAGE_SIZE = 100
 REQUEST_DELAY_S = 1.0
 CONSECUTIVE_EMPTY_PAGES_STOP = 3
@@ -75,6 +80,15 @@ def _parse_date(raw: str | None) -> str | None:
         return None
     m = re.match(r"(\d{4}-\d{2}-\d{2})", raw)
     return m.group(1) if m else None
+
+
+def effective_lookback_days(days: int) -> int:
+    """At least ``POLL_DAYS_FLOOR`` so a healthy 2-day poll does not skip D-2."""
+    try:
+        n = int(days)
+    except (TypeError, ValueError):
+        n = POLL_DAYS_FLOOR
+    return max(POLL_DAYS_FLOOR, n)
 
 
 def date_range(days: int) -> tuple[str, str]:
@@ -192,6 +206,7 @@ def scrape(
     so a newer unknown can appear on a later page. We only stop on empty
     pages / max_pages / api totalPages.
     """
+    days = effective_lookback_days(days)
     posted_after, posted_before = date_range(days)
     known = skip_keys or set()
     stats = {

@@ -302,7 +302,7 @@ def session_token_idle_exp(token: str) -> int | None:
 
 def static_files_digest(static_dir: Path) -> str:
     parts: list[str] = []
-    for name in ("index.html", "app.js", "job_sort.js", "discovery-pipeline.js"):
+    for name in ("index.html", "app.js", "job_sort.js", "discovery-pipeline.js", "filters_snapshot.js"):
         path = static_dir / name
         if path.is_file():
             parts.append(hashlib.sha256(path.read_bytes()).hexdigest()[:8])

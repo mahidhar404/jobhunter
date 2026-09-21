@@ -18,6 +18,10 @@ per search term (150/term, ~1s delay between requests, 14 US terms ≈ 42
 calls). India stays 1 page unless ``--max-pages`` is set. Hard cap is 5
 pages so a CLI typo cannot hammer the API.
 
+Transient failures (429/5xx, timeouts, URL errors) are retried with
+backoff and exit 2 on exhaustion — they must never look like an empty
+successful page (that used to early-break pagination and drop jobs).
+
 JD quality: the search API returns a truncated ``description`` (~500 chars,
 often ending in ``…``). There is no fuller detail endpoint; ``/land/ad/{id}``
 is a click-tracker (often Appcast) and ``/details/{id}`` is frequently 404.
@@ -68,20 +72,38 @@ from known_job_urls import (  # noqa: E402
 
 SITE = "adzuna"
 REQUEST_DELAY_S = 1.0
-ADZUNA_FETCH_ATTEMPTS = 3  # 2 retries after the first 503/429
+ADZUNA_FETCH_ATTEMPTS = 3  # 2 retries after the first transient failure
+ADZUNA_BACKOFF_BASE_S = 1.0  # exponential: 1s, 2s, 4s between transient retries
+# Do not treat these as "empty page" — silent break would drop remaining pages.
+ADZUNA_RETRYABLE_HTTP = frozenset({429, 500, 502, 503, 504})
 
 
 class AdzunaTransientError(Exception):
-    """Adzuna origin 503/429 after retries — not an empty-success scrape."""
+    """Adzuna origin/network failure after retries — not an empty-success scrape."""
 
-    def __init__(self, status: int, url: str):
-        self.status = status
+    def __init__(self, status: int, url: str, *, detail: str | None = None):
+        self.status = int(status)
         self.url = url
-        super().__init__(f"Adzuna HTTP {status} for {url}")
+        self.detail = detail
+        if detail:
+            super().__init__(f"Adzuna transient {self.status} for {url}: {detail}")
+        else:
+            super().__init__(f"Adzuna HTTP {self.status} for {url}")
+
+
+def adzuna_retry_backoff_s(attempt: int) -> float:
+    """Sleep before retry attempt ``attempt`` (0-based after a transient failure)."""
+    return ADZUNA_BACKOFF_BASE_S * (2 ** max(0, int(attempt)))
 
 
 def fetch_adzuna_json(url: str):
-    """One Adzuna GET. Raises HTTPError on 503/429; other failures → None."""
+    """One Adzuna GET.
+
+    Raises ``HTTPError`` for retryable statuses (429/5xx), and
+    ``URLError`` / ``TimeoutError`` / ``ValueError`` for network or decode
+    failures. Hard 4xx is logged and returns None (caller must not treat that
+    like a successful empty results page without checking).
+    """
     hdrs = {
         "User-Agent": "Mozilla/5.0 (compatible; job-hunter-agent/1.0)",
         "Accept": "application/json",
@@ -96,13 +118,15 @@ def fetch_adzuna_json(url: str):
             raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
             return _json.loads(raw)
     except HTTPError as exc:
-        if exc.code in (503, 429):
+        if exc.code in ADZUNA_RETRYABLE_HTTP:
             raise
         log(f"warn: fetch_adzuna_json failed for {url}: {exc}", err=True)
         return None
-    except (URLError, TimeoutError, ValueError) as exc:
-        log(f"warn: fetch_adzuna_json failed for {url}: {exc}", err=True)
-        return None
+    except (URLError, TimeoutError, ValueError):
+        # Let scrape() retry; do not map timeouts to empty pages.
+        raise
+
+
 ADZUNA_MAX_RESULTS_PER_PAGE = 50
 ADZUNA_MAX_PAGES_CAP = 5
 US_DEFAULT_MAX_PAGES = 3
@@ -257,27 +281,47 @@ def scrape(
                 params += f"&max_days_old={int(max_days)}"
             url = f"{api_base}/{page}?{params}"
             data = None
-            last_http: HTTPError | None = None
+            last_exc: BaseException | None = None
             for attempt in range(ADZUNA_FETCH_ATTEMPTS):
                 try:
                     data = fetch_adzuna_json(url)
-                    last_http = None
+                    last_exc = None
                     break
                 except HTTPError as exc:
-                    last_http = exc
-                    if exc.code in (503, 429) and attempt < ADZUNA_FETCH_ATTEMPTS - 1:
-                        polite_sleep(REQUEST_DELAY_S)
+                    last_exc = exc
+                    if (
+                        exc.code in ADZUNA_RETRYABLE_HTTP
+                        and attempt < ADZUNA_FETCH_ATTEMPTS - 1
+                    ):
+                        polite_sleep(adzuna_retry_backoff_s(attempt))
                         continue
                     raise AdzunaTransientError(exc.code, url) from exc
-            if last_http is not None:
-                raise AdzunaTransientError(last_http.code, url) from last_http
+                except (URLError, TimeoutError, ValueError) as exc:
+                    last_exc = exc
+                    if attempt < ADZUNA_FETCH_ATTEMPTS - 1:
+                        polite_sleep(adzuna_retry_backoff_s(attempt))
+                        continue
+                    raise AdzunaTransientError(
+                        0, url, detail=f"{type(exc).__name__}: {exc}",
+                    ) from exc
+            if last_exc is not None:
+                if isinstance(last_exc, HTTPError):
+                    raise AdzunaTransientError(last_exc.code, url) from last_exc
+                raise AdzunaTransientError(
+                    0, url, detail=f"{type(last_exc).__name__}: {last_exc}",
+                ) from last_exc
+            # Hard 4xx / unexpected None must not look like end-of-results.
+            if data is None:
+                raise AdzunaTransientError(0, url, detail="empty_response")
+            if not isinstance(data, dict):
+                raise AdzunaTransientError(0, url, detail="non_object_response")
             try:
                 from poll_log import emit_quota
                 emit_quota({
                     "provider": "adzuna",
                     "term": term,
                     "page": page,
-                    "status": "ok" if data else "empty",
+                    "status": "ok" if (data.get("results") or []) else "empty",
                     "calls_today": None,
                     "daily_budget": 45,
                 })

@@ -53,7 +53,6 @@ See **`scripts/manual_e2e_checklist.md`**.
 
 ## Still thin / ops-adjacent (prefer smoke docs)
 
-- `scripts/restart_dashboard_wsl.sh`, `scripts/install_wsl_systemd.sh`
 - `scripts/windows_portproxy_dashboard.ps1`
 - `scripts/open_partyrock_windows.ps1` / `open_partyrock.sh` (manual CDP)
 - Full live ATS board matrix beyond fixture/unit scrapers

@@ -248,6 +248,30 @@
       "street": "3681 Market Street",
       "unit": "Unit 10C",
       "generated": true
+    },
+    {
+      "city": "Salem",
+      "state": "OR",
+      "zip": "97005",
+      "street": "2858 Maple Avenue",
+      "unit": "Apt 10B",
+      "generated": true
+    },
+    {
+      "city": "Flagstaff",
+      "state": "AZ",
+      "zip": "85224",
+      "street": "6532 Maple Avenue",
+      "unit": "Unit 3A",
+      "generated": true
+    },
+    {
+      "city": "Troy",
+      "state": "MI",
+      "zip": "48104",
+      "street": "7346 Oak Lane",
+      "unit": "Unit 11A",
+      "generated": true
     }
   ]
 }

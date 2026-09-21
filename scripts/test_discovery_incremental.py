@@ -12,10 +12,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import scrape_cutshort as sc  # noqa: E402
 import scrape_expresskaam as se  # noqa: E402
 import scrape_himalayas as sh  # noqa: E402
-import scrape_hirist as shi  # noqa: E402
 import scrape_internshala as si  # noqa: E402
 import scrape_remoteok as sr  # noqa: E402
 import scrape_rss_feeds as srf  # noqa: E402
@@ -57,6 +55,21 @@ class AggregatorIdentityTests(unittest.TestCase):
                 "https://remotive.com/remote-jobs/view/99/ml-engineer"
             )[0],
             "remotive.com:99",
+        )
+
+    def test_jobicy_numeric_id(self):
+        a = "https://jobicy.com/jobs/123456-ai-agent-engineer"
+        b = "https://jobicy.com/jobs/654321-sr-data-engineer"
+        self.assertEqual(
+            posting_identity_for_url(a),
+            ("jobicy.com:123456", "jobicy:jobs"),
+        )
+        self.assertNotEqual(
+            posting_identity_for_url(a)[0],
+            posting_identity_for_url(b)[0],
+        )
+        self.assertIsNone(
+            posting_identity_for_url("https://jobicy.com/jobs/not-an-id")[0]
         )
 
 
@@ -105,12 +118,12 @@ class HimalayasEarlyStopTests(unittest.TestCase):
         ]
         calls = {"n": 0}
 
-        def fake_fetch(url: str):
+        def fake_fetch(url: str, *, query: str):
             idx = calls["n"]
             calls["n"] += 1
-            return pages[min(idx, len(pages) - 1)]
+            return pages[min(idx, len(pages) - 1)], 200, None
 
-        with mock.patch.object(sh, "fetch_json", side_effect=fake_fetch), \
+        with mock.patch.object(sh, "_fetch_api_page", side_effect=fake_fetch), \
              mock.patch.object(sh, "CONSECUTIVE_NO_NEW_STOP", 2), \
              mock.patch.object(sh, "MAX_PAGES", 3), \
              mock.patch.object(sh, "SEARCH_QUERIES", ()):
@@ -144,8 +157,9 @@ class HimalayasEarlyStopTests(unittest.TestCase):
             ],
             "nextCursor": None,
         }
-        with mock.patch.object(sh, "fetch_json", return_value=payload), \
-             mock.patch.object(sh, "MAX_PAGES", 1), \
+        with mock.patch.object(
+            sh, "_fetch_api_page", return_value=(payload, 200, None),
+        ), mock.patch.object(sh, "MAX_PAGES", 1), \
              mock.patch.object(sh, "SEARCH_QUERIES", ()):
             jobs = sh.scrape(skip_keys=known)
         self.assertEqual(len(jobs), 1)
@@ -177,18 +191,16 @@ class HimalayasEarlyStopTests(unittest.TestCase):
         }
         calls: list[str] = []
 
-        def fake_fetch(url: str):
+        def fake_fetch(url: str, *, query: str):
             calls.append(url)
             if "cursor=" in url:
-                return page_new
-            return page_known
+                return page_new, 200, None
+            return page_known, 200, None
 
-        with mock.patch.object(sh, "fetch_json", side_effect=fake_fetch), \
+        with mock.patch.object(sh, "_fetch_api_page", side_effect=fake_fetch), \
              mock.patch.object(sh, "MAX_PAGES", 2), \
-             mock.patch.object(sh, "SEARCH_QUERIES", ("machine learning",)), \
-             mock.patch.object(sh, "_fetch_cursor_pages", wraps=sh._fetch_cursor_pages):
-            # Only exercise the q= walk (skip latest by patching fetch_pages body).
-            rows = sh._fetch_cursor_pages(
+             mock.patch.object(sh, "SEARCH_QUERIES", ("machine learning",)):
+            rows, _, _ = sh._fetch_cursor_pages(
                 q="machine learning", skip_keys=known, early_stop=False,
             )
         self.assertEqual(len(calls), 2)
@@ -198,6 +210,14 @@ class HimalayasEarlyStopTests(unittest.TestCase):
 
 
 class ExpresskaamMidSkipTests(unittest.TestCase):
+    def test_lookback_floor_is_three_days(self):
+        self.assertEqual(se.effective_lookback_days(2), 3)
+        self.assertEqual(se.effective_lookback_days(7), 7)
+        start, end = se.date_range(se.effective_lookback_days(2))
+        from datetime import date, timedelta
+        self.assertEqual(end, date.today().isoformat())
+        self.assertEqual(start, (date.today() - timedelta(days=2)).isoformat())
+
     def test_skips_known_keeps_new(self):
         known: set[str] = set()
         add_url_keys(known, "https://boards.greenhouse.io/acme/jobs/1")
@@ -306,44 +326,6 @@ class ExpresskaamMidSkipTests(unittest.TestCase):
 
 
 class IndiaMidSkipTests(unittest.TestCase):
-    def test_cutshort_skips_known_keeps_new(self):
-        known: set[str] = set()
-        add_url_keys(known, "https://cutshort.io/job/old")
-
-        def fake_fetch(url: str):
-            return {
-                "jobs": [
-                    {"title": "ML Engineer", "url": "https://cutshort.io/job/old"},
-                    {"title": "Data Engineer", "url": "https://cutshort.io/job/new"},
-                ]
-            }
-
-        with mock.patch.object(sc, "SEARCH_TERMS", ["ml"]), \
-             mock.patch.object(sc, "fetch_json", side_effect=fake_fetch), \
-             mock.patch.object(sc, "polite_sleep"):
-            listings, _fail = sc.scrape(max_pages=1, skip_keys=known)
-        self.assertEqual(len(listings), 1)
-        self.assertIn("/new", listings[0]["job_url"])
-
-    def test_hirist_skips_known_keeps_new(self):
-        known: set[str] = set()
-        add_url_keys(known, "https://www.hirist.tech/job/old")
-
-        def fake_fetch(url: str, headers=None):
-            return {
-                "jobs": [
-                    {"title": "Backend", "url": "https://www.hirist.tech/job/old"},
-                    {"title": "ML Engineer", "url": "https://www.hirist.tech/job/new"},
-                ]
-            }
-
-        with mock.patch.object(shi, "SEARCH_TERMS", ["ml"]), \
-             mock.patch.object(shi, "fetch_json", side_effect=fake_fetch), \
-             mock.patch.object(shi, "polite_sleep"):
-            listings, _fail = shi.scrape(max_pages=1, skip_keys=known)
-        self.assertEqual(len(listings), 1)
-        self.assertIn("/new", listings[0]["job_url"])
-
     def test_internshala_skips_known_keeps_new(self):
         known: set[str] = set()
         add_url_keys(known, "https://internshala.com/job/detail/old")

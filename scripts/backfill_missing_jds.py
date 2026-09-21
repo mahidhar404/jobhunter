@@ -1115,6 +1115,17 @@ def main() -> int:
             continue
         if not needs_jd(job):
             continue
+        # New LinkedIn / Adzuna pending → last-stage *_enrich (after prune), not here.
+        if job.get("linkedin_auto_enrich_pending") and not job.get(
+            "linkedin_auto_enrich_at"
+        ):
+            skipped_by_reason["linkedin_auto_enrich_pending"] += 1
+            continue
+        if job.get("adzuna_auto_enrich_pending") and not job.get(
+            "adzuna_auto_enrich_at"
+        ):
+            skipped_by_reason["adzuna_auto_enrich_pending"] += 1
+            continue
         before_by_source[src] += 1
         snap = {
             "id": job["id"],

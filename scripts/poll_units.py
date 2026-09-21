@@ -20,11 +20,13 @@ SCRIPTS = ROOT / "scripts"
 # Starting params (tune from logs)
 BACKOFF = 1.15
 FLOOR_ACTIVE_S = 20 * 60
-FLOOR_WARM_S = 2 * 3600
+FLOOR_WARM_S = 60 * 60  # coverage ATS day mean (was 2h)
 FLOOR_COLD_S = 12 * 3600
 # Coverage stretch cap. WARM leftover 12h parked Workable/Recruitee off the
-# 8-slot rotation for days; weekday floor stays 2h, weekend clamp stays 4h.
+# 8-slot rotation for days; floor stays 1h overnight and on weekends too.
 COVERAGE_TMAX_S = 4 * 3600
+# Prior WARM mean — used to snap leftover healthy 2h parks down to FLOOR_WARM_S.
+PREV_FLOOR_WARM_S = 2 * 3600
 # Per-tier ceilings: must be >= floor so COLD can actually reach FLOOR_COLD_S.
 # (Historical bug: global CEILING_S=4h capped COLD below its 12h floor.)
 CEILING_ACTIVE_S = 4 * 3600
@@ -34,10 +36,13 @@ CEILING_S = CEILING_ACTIVE_S  # backward-compat alias (ACTIVE)
 UNITS_PER_TICK_DEFAULT = 64
 UNITS_PER_TICK = UNITS_PER_TICK_DEFAULT  # overridden by units_per_tick()
 # Reserved ATS mix: never "leftover after VIP fills 64".
-ATS_VIP_SLOTS = 56
-ATS_COVERAGE_SLOTS = 8
+ATS_VIP_SLOTS = 52
+ATS_COVERAGE_SLOTS = 12
 # Adaptive max when coverage lag is extreme (poll_adaptive COVERAGE_SLOTS_LEVELS).
 ATS_COVERAGE_SLOTS_MAX = 32
+# Tier1 (and non-VIP registry) boards not on HOT — rotate into coverage ticks.
+COVERAGE_POOL_MAX = 1500
+COVERAGE_POOL_ROTATE_DAYS = 7
 # Watchdog-only VIP probes (silence recovery) may use at most this many of the
 # VIP slots per tick. Interval-due ACTIVE/20m boards fill the rest first so a
 # flood of backed-off boards cannot push median cadence from 20m → 2h.
@@ -50,10 +55,31 @@ CIRCUIT_OPEN_S = 3600
 FLAKY_ATS_PLATFORMS = frozenset({"pinpoint", "teamtailor"})
 FLAKY_CIRCUIT_FAILURES = 3
 FLAKY_CIRCUIT_OPEN_S = 12 * 3600
+# Coverage ATS (personio/workable/…) per-board 429 — longer than generic 1h
+# fail circuit so rate-limited boards stop thrashing the batch.
+COVERAGE_ATS_429_CIRCUIT_OPEN_S = 6 * 3600
+# Ashby VIP: back off blockers faster than generic VIP (was 5x1h hammer).
+# Invalid whitespace slugs demote via http_404 path; rate/challenge -> 24h.
+ASHBY_CIRCUIT_FAILURES = 3
+ASHBY_CIRCUIT_OPEN_S = 6 * 3600
+ASHBY_CHALLENGE_CIRCUIT_OPEN_S = 24 * 3600
 # Built In empty-search circuit: after N consecutive failed/empty ticks,
 # skip the source for 2–4h (HTTP-only; never re-enable Scrapling/Playwright).
 BUILTIN_CIRCUIT_FAILURES = 3
 BUILTIN_CIRCUIT_OPEN_S = 3 * 3600
+# Login / challenge / 429 on Built In: open circuit immediately (never CAPTCHA).
+BUILTIN_BLOCKER_CIRCUIT_OPEN_S = 6 * 3600
+BUILTIN_BLOCKER_MARKERS = (
+    "builtin_blocker:",
+    "login_wall",
+    "login wall",
+    "login_or_challenge",
+    "challenge",
+    "captcha",
+    "authwall",
+    "http 429 exhausted",
+    "too many requests",
+)
 # Dead VIP board listing (HTTP 404/410): drop from hot rotation for a day.
 HTTP_404_COOLDOWN_S = 24 * 3600
 # Skip scheduling boards with N+ consecutive zero-relevant fetches (never ACTIVE).
@@ -68,7 +94,7 @@ VIP_BACKOFF_MAX_S = 2 * 3600
 # morning recency is not a 6h hole. Scouts / fat HTML aggregators still take ×3.
 NIGHT_EXEMPT_SOURCE_IDS = frozenset({"builtin", "rss_feeds", "himalayas"})
 # Cheap 20–30m drips (latest-only). Empty stretch caps at 2h.
-DRIP_SOURCE_IDS = frozenset({"himalayas"})
+DRIP_SOURCE_IDS = frozenset({"himalayas", "rss_feeds"})
 # JSON poll-mode is already one/few GETs — drip hourly, not 20m full crawls.
 SHALLOW_FEED_SOURCE_IDS = frozenset({"jobicy"})
 # Fast recency sources ignore peak floor-anchors (own mean cadence).
@@ -89,11 +115,14 @@ EXPRESSKAAM_TMAX_S = 8 * 3600
 ADZUNA_TMAX_S = 9 * 3600  # full K=12 × 45m
 DRIP_JITTER_MIN_MULT = 0.5
 DRIP_JITTER_MAX_MULT = 1.5
-# Peak merge / scout-run-now window (weekdays).
+# Weekday merge-queue order only. Not a fetch gate — every wired source
+# keeps its interval 24/7, including after 19:00 ET and on weekends.
 PEAK_START_HM = (9, 30)
-PEAK_END_HM = (16, 30)
+PEAK_END_HM = (19, 0)
 # Slow/floor forced-due anchors + up to 20 min deterministic jitter.
-FLOOR_ANCHORS_HM: tuple[tuple[int, int], ...] = ((9, 10), (12, 15), (15, 40))
+FLOOR_ANCHORS_HM: tuple[tuple[int, int], ...] = (
+    (9, 10), (12, 15), (15, 40), (18, 20), (20, 10),
+)
 FLOOR_ANCHOR_JITTER_S = 20 * 60
 FLOOR_ANCHOR_WINDOW_S = 3 * 60
 # LinkedIn floor-anchor after Indeed (same 15m as select_family_work catch-up).
@@ -121,6 +150,9 @@ SCOUT_CHALLENGE_MARKERS = (
     "blocked",
     "/signup",
     "authwall",
+    # Indeed/LinkedIn guest walls — open circuit, never solve CAPTCHA.
+    "login_wall",
+    "login wall",
 )
 
 # Night quiet hours (local wall clock). Opt-in only — default OFF so overnight
@@ -243,11 +275,9 @@ def effective_interval_s(
 
     VIP ATS, Built In, and cheap drips (RSS / Himalayas) are exempt — quiet
     hours must not turn a 20–30m drip into a multi-hour morning hole.
+    Weekends use the same interval as weekdays (no 4h clamp).
     """
     base = max(1, int(interval_s))
-    plat = (platform or source_id or "").strip().lower()
-    if plat and plat not in ATS_VIP_PLATFORMS and _is_ats_platform(plat) and is_weekend(now):
-        return max(base, 4 * 3600)
     if night_quiet_exempt(source_id=source_id, platform=platform):
         return base
     mult = night_interval_multiplier(now)
@@ -296,17 +326,21 @@ BUILTIN_CONTINUOUS_TERMS = [
     "analytics engineer",
 ]
 # Discover-only Built In tails: applied scientist, mlops, CV, BI, generative ai.
-# Lean poll drips 1 term/tick (round-robin). Never send the full K=7 × 2 pages
-# while search is returning empty `[]`.
+# Lean poll drips 2 terms/tick (round-robin). Was 1 term × 2 pages × days=1 —
+# that starved coverage (~36% of same-day search URLs never walked). Still
+# avoid the full K=7 × deep crawl in one tick (429 risk).
 
 # Drop devops — RemoteOK devops tag floods SRE/infra unrelated to ML/data.
-REMOTEOK_CONTINUOUS_TAGS = ("python", "data", "ml")
-# Drop engineering + admin (DevOps) — those industries pull generic SWE/ops.
-JOBICY_CONTINUOUS_INDUSTRIES = ("data-science",)
+# Poll also unions untagged /api (see scrape_remoteok.query_urls).
+REMOTEOK_CONTINUOUS_TAGS = ("python", "data", "ml", "ai", "datascience")
+# data-science alone starved ML/DE titles on engineering boards.
+JOBICY_CONTINUOUS_INDUSTRIES = ("data-science", "engineering")
 
-# Scout slow-lane: rotate 2–4 terms/run through full Discover list (exclusive
+# Scout slow-lane: rotate terms/run through full Discover list (exclusive
 # attr is flat; title-proxy core leads so early slices stay high-recall).
 # Catch-up / Discover still run all SEARCH_TERMS via scout.py default.
+# Do NOT include "staff …" terms — management_track prunes Staff/Principal/Lead
+# at dedup, so those queries burn LinkedIn quota for near-zero relevant_new.
 SCOUT_CONTINUOUS_TERMS = [
     "data scientist",
     "ai engineer",
@@ -322,31 +356,46 @@ SCOUT_CONTINUOUS_TERMS = [
     "ml platform engineer",
     "computer vision engineer",
     "nlp engineer",
-    "staff machine learning engineer",
     "applied machine learning",
 ]
-SCOUT_TERMS_PER_RUN_DEFAULT = 3  # clamp 2–4
-SCOUT_POLL_RESULTS_PER_TERM = 15  # modest vs Discover default 60
-SCOUT_LEAN_HOURS_OLD = 24  # lean poll: past day only (Indeed + LinkedIn)
+# Toward full bank per peak day at 1h ticks (15 terms / 8 per tick ≈ 2h).
+SCOUT_TERMS_PER_RUN_DEFAULT = 8  # clamp 4–10
+SCOUT_TERMS_PER_RUN_MIN = 4
+SCOUT_TERMS_PER_RUN_MAX = 10
+# Depth+date exp 2026-09-17: 15→40 adds ~10–25 URLs/term; 30→40 still +10
+# Indeed / +7–10 LinkedIn novel at ~same novel/s. Keep hours_old=24 — LinkedIn
+# 72h@30 replaced most of the 24h set (worse fresh density); Indeed 72h@30
+# matched 24h@30 (widening alone useless without a higher results cap).
+SCOUT_POLL_RESULTS_PER_TERM = 40
+SCOUT_LEAN_HOURS_OLD = 24  # LinkedIn f_TPR=r86400; Indeed dateOnIndeed 24h
+# Catch-up / post-gap floor when last_ok is stale (was only Monday first-peak).
+SCOUT_CATCHUP_HOURS_OLD_CAP = 72
 # No Early applicant / Under-10 filter: JobSpy has no f_EA (only easy_apply→f_AL).
 
-INTERVAL_BUILTIN_S = 30 * 60
+INTERVAL_BUILTIN_S = 60 * 60  # was 30m; hourly ticks (peak + night-exempt)
 INTERVAL_ADZUNA_TERM_S = 45 * 60
-# Cheap drips: stagger Himalayas vs RSS; never faster than HOT_TIER0 15m.
-INTERVAL_DRIP_HIMALAYAS_S = 20 * 60
-INTERVAL_DRIP_RSS_S = 2 * 3600
+# Cheap drips: Himalayas at floor (15m) for recency; RSS staggered separately.
+# Never faster than HOT_TIER0 15m; empty may stretch to DRIP_CEILING.
+INTERVAL_DRIP_HIMALAYAS_S = FLOOR_TIER0_S
+INTERVAL_DRIP_RSS_S = 30 * 60
 INTERVAL_SHALLOW_FEED_S = 60 * 60  # Jobicy --poll-mode (1 JSON GET)
-INTERVAL_REMOTIVE_S = 4 * 3600
-INTERVAL_REMOTEOK_S = 8 * 3600
-# Stagger Indeed vs LinkedIn so they rarely fire on the same tick.
-INTERVAL_SCOUT_INDEED_S = 3 * 3600
-INTERVAL_SCOUT_LINKEDIN_S = 4 * 3600
+# Remotive: cheap one-GET JSON (peer Jobicy). Mean 1h (was 4h); T_max stays 8h.
+INTERVAL_REMOTIVE_S = 60 * 60
+# RemoteOK: 3 tagged JSON GETs (~1 req/s). Mean 1h (was 4h).
+# Empty stays at mean; failures backoff up to REMOTEOK_TMAX_S (12h).
+INTERVAL_REMOTEOK_S = 60 * 60
+# Indeed + LinkedIn hourly, day and night, including weekends.
+INTERVAL_SCOUT_INDEED_S = 60 * 60
+INTERVAL_SCOUT_LINKEDIN_S = 60 * 60
 
 
 def scout_terms_per_run() -> int:
-    """How many scout terms to walk per lean-poll run (2–4)."""
-    n = _env_int("JOBHUNTER_CONTINUOUS_POLL_SCOUT_TERMS_PER_RUN", SCOUT_TERMS_PER_RUN_DEFAULT)
-    return max(2, min(4, n))
+    """How many scout terms to walk per lean-poll run (4–10)."""
+    n = _env_int(
+        "JOBHUNTER_CONTINUOUS_POLL_SCOUT_TERMS_PER_RUN",
+        SCOUT_TERMS_PER_RUN_DEFAULT,
+    )
+    return max(SCOUT_TERMS_PER_RUN_MIN, min(SCOUT_TERMS_PER_RUN_MAX, n))
 
 
 def scout_results_per_term() -> int:
@@ -366,16 +415,57 @@ def scout_error_is_challenge(text: str | None) -> bool:
     return any(m in blob for m in SCOUT_CHALLENGE_MARKERS)
 
 
+def builtin_error_is_blocker(text: str | None) -> bool:
+    """True when Built In hit login / challenge / CAPTCHA / hard 429."""
+    blob = (text or "").lower()
+    if not blob:
+        return False
+    return any(m in blob for m in BUILTIN_BLOCKER_MARKERS)
+
+
+def open_builtin_circuit(
+    rec: dict[str, Any],
+    now: datetime,
+    *,
+    open_s: int | None = None,
+    reason: str | None = None,
+) -> None:
+    """Open Built In circuit immediately on login/challenge (never solves CAPTCHA)."""
+    from poll_backoff import log_backoff_event
+
+    secs = (
+        BUILTIN_BLOCKER_CIRCUIT_OPEN_S
+        if open_s is None
+        else max(3600, int(open_s))
+    )
+    until = (now + timedelta(seconds=secs)).replace(tzinfo=timezone.utc)
+    rec["circuit_open_until"] = until.isoformat()
+    rec["circuit_reason"] = str(reason or "builtin_blocker")[:300]
+    log_backoff_event(
+        kind="builtin_circuit_open",
+        source_id="builtin",
+        failures=int(rec.get("consecutive_failed") or 1),
+        interval_s=int(secs),
+        outcome="failed",
+    )
+
+
+def builtin_terms_per_run() -> int:
+    """How many Built In search terms to walk per lean-poll tick (1–3)."""
+    n = _env_int("JOBHUNTER_CONTINUOUS_POLL_BUILTIN_TERMS_PER_RUN", 2)
+    return max(1, min(3, n))
+
+
 def next_builtin_terms(
     state: dict[str, Any],
     *,
-    n: int = 1,
+    n: int | None = None,
 ) -> list[str]:
-    """Round-robin 1 Built In term per poll tick; advance persistent cursor."""
+    """Round-robin Built In terms per poll tick; advance persistent cursor."""
     terms = BUILTIN_CONTINUOUS_TERMS
     if not terms:
         return []
-    n = 1  # hard 1/tick while search is broken
+    n = builtin_terms_per_run() if n is None else max(1, min(3, int(n)))
     idx = int(state.get("builtin_term_idx") or 0) % len(terms)
     out = [terms[(idx + i) % len(terms)] for i in range(n)]
     state["builtin_term_idx"] = (idx + n) % len(terms)
@@ -389,7 +479,11 @@ def next_scout_terms(
     n: int | None = None,
 ) -> list[str]:
     """Round-robin ``n`` terms for one scout source; advance persistent cursor."""
-    n = scout_terms_per_run() if n is None else max(2, min(4, int(n)))
+    n = (
+        scout_terms_per_run()
+        if n is None
+        else max(1, min(SCOUT_TERMS_PER_RUN_MAX, int(n)))
+    )
     terms = SCOUT_CONTINUOUS_TERMS
     if not terms:
         return []
@@ -490,10 +584,79 @@ def load_hot_slugs() -> list[tuple[str, str]]:
     return out
 
 
+def load_coverage_pool_slugs(
+    *,
+    now: datetime | None = None,
+    max_n: int | None = None,
+) -> list[tuple[str, str]]:
+    """Tier1 boards missing from HOT — rotate a capped set into coverage ticks.
+
+    Does not promote into the HOT allowlist (VIP 20m lane stays intact). Day
+    buckets rotate so long-tail boards get coverage slots over a week.
+    """
+    try:
+        from scrape_ats import load_cold_tier1, load_hot_allowlist
+        hot = load_hot_allowlist()
+        tier1 = load_cold_tier1()
+    except Exception:
+        return []
+    missing: list[tuple[str, str]] = []
+    for plat, slugs in sorted(tier1.items()):
+        hot_set = hot.get(plat) or set()
+        for slug in sorted(slugs):
+            if slug not in hot_set:
+                missing.append((plat, slug))
+    if not missing:
+        return []
+    cap = COVERAGE_POOL_MAX if max_n is None else max(0, int(max_n))
+    if cap <= 0:
+        return []
+    ts = now or datetime.now(timezone.utc)
+    day_i = int(ts.astimezone(timezone.utc).timestamp() // 86400)
+    rotate = max(1, int(COVERAGE_POOL_ROTATE_DAYS))
+    bucket = day_i % rotate
+    # Stable shuffle into rotate buckets, then take first ``cap``.
+    ranked: list[tuple[int, str, str]] = []
+    for plat, slug in missing:
+        h = int(hashlib.sha256(f"{plat}:{slug}".encode()).hexdigest()[:8], 16)
+        ranked.append((h % rotate, plat, slug))
+    ranked.sort(key=lambda t: (0 if t[0] == bucket else 1, t[0], t[1], t[2]))
+    out: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for _b, plat, slug in ranked:
+        key = (plat, slug)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+        if len(out) >= cap:
+            break
+    return out
+
+
+def load_poll_ats_slugs(*, now: datetime | None = None) -> list[tuple[str, str]]:
+    """HOT allowlist ∪ rotating coverage pool (deduped)."""
+    seen: set[tuple[str, str]] = set()
+    out: list[tuple[str, str]] = []
+    for plat, slug in load_hot_slugs():
+        key = (plat, slug)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+    for plat, slug in load_coverage_pool_slugs(now=now):
+        key = (plat, slug)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+    return out
+
+
 def build_ats_units() -> list[tuple[str, str, str]]:
     """Return (source_id, unit_id, platform) for ATS boards."""
     units: list[tuple[str, str, str]] = []
-    for plat, slug in load_hot_slugs():
+    for plat, slug in load_poll_ats_slugs():
         sid = plat if plat in _ats_source_ids() else f"ats-{plat}"
         units.append((plat, slug, plat))
     return units
@@ -626,9 +789,25 @@ def unit_backoff_base_s(tier: str, platform: str) -> int:
     """Starting interval for exponential unit backoff.
 
     VIP boards: 20m ACTIVE. Coverage ATS never inherit the VIP 20m floor
-    even when jobs.db marks the slug ACTIVE.
+    even when jobs.db marks the slug ACTIVE. Greenhouse / Lever ACTIVE are
+    15m (``poll_greenhouse`` / ``poll_lever``); Ashby stays on the shared
+    VIP base.
     """
     plat = (platform or "").strip().lower()
+    if plat == "greenhouse":
+        try:
+            from poll_greenhouse import unit_base_s as gh_unit_base_s
+
+            return int(gh_unit_base_s(tier))
+        except Exception:
+            return min(floor_for_tier(tier, plat), VIP_UNIT_BASE_S)
+    if plat == "lever":
+        try:
+            from poll_lever import unit_base_s as lever_unit_base_s
+
+            return int(lever_unit_base_s(tier))
+        except Exception:
+            return min(floor_for_tier(tier, plat), VIP_UNIT_BASE_S)
     if plat in ATS_VIP_PLATFORMS:
         return min(floor_for_tier(tier, plat), VIP_UNIT_BASE_S)
     if _is_ats_platform(plat) and (tier or "").upper() == "ACTIVE":
@@ -644,9 +823,17 @@ def source_floor_interval_s(source_id: str) -> int:
 
 
 def source_backoff_max_s(source_id: str, base_s: int) -> int:
-    """Ceiling for per-source adaptive interval — never above T_max."""
+    """Ceiling for per-source adaptive interval — never above T_max.
+
+    Shallow JSON drips (Jobicy) keep full-crawl T_max at 8h, but poll-mode
+    empty/hash_skip stretch caps at SHALLOW_FEED_CEILING_S so a quiet streak
+    cannot park the cheap GET at the full-crawl SLA.
+    """
     _ = base_s
-    return source_tmax_s(source_id)
+    sid = (source_id or "").strip().lower()
+    if sid in SHALLOW_FEED_SOURCE_IDS:
+        return min(SHALLOW_FEED_CEILING_S, source_tmax_s(sid))
+    return source_tmax_s(sid)
 
 
 def next_interval(
@@ -746,7 +933,7 @@ def local_minutes(now: datetime | None = None) -> int:
 
 
 def in_peak_hours(now: datetime | None = None) -> bool:
-    """Weekday 9:30–16:30 America/New_York (merge-priority + scout run-now)."""
+    """Weekday 9:30–19:00 America/New_York. Merge-queue order only, not a fetch gate."""
     local = _local_et(now)
     if local.weekday() >= 5:
         return False
@@ -800,7 +987,7 @@ def ats_slot_split(
 ) -> tuple[int, int]:
     """Return (vip_slots, coverage_slots). Coverage is reserved, not leftover.
 
-    ``coverage_slots`` overrides the default 8 when coverage-lag adaptation
+    ``coverage_slots`` overrides the default 12 when coverage-lag adaptation
     raises capacity (up to ATS_COVERAGE_SLOTS_MAX). Under a throttled limit,
     adapted targets take a larger share of the tick instead of inventing a
     fake 20m VIP SLA for thousands of boards.
@@ -833,6 +1020,22 @@ def ats_slot_split(
 
 def source_mean_s(source_id: str) -> int:
     sid = (source_id or "").strip().lower()
+    # Greenhouse / Lever watchdog silence uses WARM 20m mean (not ACTIVE 15m)
+    # so quiet boards are not force-probed harder than peers.
+    if sid == "greenhouse":
+        try:
+            from poll_greenhouse import warm_base_s
+
+            return int(warm_base_s())
+        except Exception:
+            return VIP_UNIT_BASE_S
+    if sid == "lever":
+        try:
+            from poll_lever import warm_base_s as lever_warm_base_s
+
+            return int(lever_warm_base_s())
+        except Exception:
+            return VIP_UNIT_BASE_S
     if sid in ATS_VIP_PLATFORMS:
         return VIP_UNIT_BASE_S
     mapping = {
@@ -844,14 +1047,14 @@ def source_mean_s(source_id: str) -> int:
         "jobicy": INTERVAL_SHALLOW_FEED_S,
         "remotive": INTERVAL_REMOTIVE_S,
         "remoteok": INTERVAL_REMOTEOK_S,
-        "expresskaam": 4 * 3600,
+        "expresskaam": 60 * 60,
         "indeed": INTERVAL_SCOUT_INDEED_S,
         "linkedin": INTERVAL_SCOUT_LINKEDIN_S,
-        "internshala": 6 * 3600,
+        "internshala": 60 * 60,
     }
     if sid in mapping:
         return int(mapping[sid])
-    # Other ATS boards: 2h day mean.
+    # Other ATS boards: 1h day mean.
     return FLOOR_WARM_S
 
 
@@ -956,6 +1159,8 @@ def clamp_interval_to_tmax(interval_s: int, tmax_s: int, *, floor_s: int = 1) ->
 def snap_coverage_intervals(units: dict[str, Any] | None) -> int:
     """Clamp leftover 12h coverage intervals down to today's tmax (4h).
 
+    Also snaps healthy boards still parked at the prior 2h WARM mean down to
+    today's 1h floor (fail/circuit backoff above PREV_FLOOR_WARM_S is kept).
     VIP rows are untouched. Returns the number of rows changed.
     """
     n = 0
@@ -973,9 +1178,51 @@ def snap_coverage_intervals(units: dict[str, Any] | None) -> int:
         except (TypeError, ValueError):
             stored = 0
         snapped = clamp_interval_to_tmax(stored, tmax, floor_s=min(base, tmax))
+        try:
+            failed = int(rec.get("consecutive_failed") or 0)
+        except (TypeError, ValueError):
+            failed = 0
+        if (
+            failed == 0
+            and not is_circuit_open(rec, datetime.now(timezone.utc))
+            and stored > base
+            and stored <= int(PREV_FLOOR_WARM_S)
+        ):
+            snapped = int(base)
         if snapped != stored:
             rec["interval_s"] = snapped
             n += 1
+    return n
+
+
+def heal_teamtailor_short_slug_circuits(state: dict[str, Any]) -> int:
+    """One-shot reopen of Teamtailor boards stored as bare subdomains.
+
+    Those units requested ``https://{slug}/jobs.json`` and opened flaky
+    circuits. Full-host rows (``*.teamtailor.com``) are left alone. The flag
+    sticks so a later real failure is not cleared on every state load.
+    """
+    if state.get("teamtailor_short_slug_healed"):
+        return 0
+    n = 0
+    units = state.get("units")
+    if isinstance(units, dict):
+        for key, rec in units.items():
+            if not isinstance(rec, dict):
+                continue
+            raw_key = str(key)
+            if not raw_key.startswith("teamtailor:"):
+                continue
+            slug = raw_key.split(":", 1)[1]
+            if "." in slug:
+                continue
+            if not rec.get("circuit_open_until") and str(rec.get("outcome") or "") != "failed":
+                continue
+            rec["circuit_open_until"] = None
+            rec["circuit_reason"] = None
+            rec["consecutive_failed"] = 0
+            n += 1
+    state["teamtailor_short_slug_healed"] = True
     return n
 
 
@@ -985,6 +1232,25 @@ def is_http_404_demoted(rec: dict[str, Any] | None) -> bool:
         return int((rec or {}).get("http_404_circuits") or 0) >= 3
     except (TypeError, ValueError):
         return False
+
+
+def ashby_slug_is_pollable(slug: str) -> bool:
+    """Ashby-only: reject raw-whitespace board ids (see scrape_ats)."""
+    try:
+        from scrape_ats import ashby_slug_is_pollable as _ok
+
+        return bool(_ok(slug))
+    except Exception:
+        s = str(slug or "")
+        return bool(s.strip()) and not any(ch.isspace() for ch in s)
+
+
+def should_skip_ashby_unit(platform: str, slug: str, rec: dict[str, Any] | None = None) -> bool:
+    """Ashby-only gate: raw-whitespace board ids never occupy VIP slots."""
+    del rec  # reserved for future ashby demote flags
+    if (platform or "").strip().lower() != "ashby":
+        return False
+    return not ashby_slug_is_pollable(slug)
 
 
 def drip_next_wait_s(
@@ -1052,16 +1318,14 @@ def is_fast_poll_source(source_id: str | None, platform: str | None = None) -> b
 
 
 def scout_due_now(now: datetime, interval_due: bool, source_id: str) -> bool:
-    """Overnight due → delay to next weekday ~9:10. Peak 9:30–16:30 → run now."""
-    if not interval_due:
-        return False
-    if in_night_quiet_hours(now):
-        return False
-    if in_peak_hours(now):
-        return True
-    if in_floor_anchor_window(now, source_id):
-        return True
-    return False
+    """Interval (or watchdog) due is enough — day, night, and weekend.
+
+    Peak 9:30–19:00 ET used to hold LinkedIn/Indeed until the next weekday
+    window, so scouts went silent after 19:00 and all weekend. Circuits are
+    checked by the caller before this runs.
+    """
+    del now, source_id
+    return bool(interval_due)
 
 
 def wants_full_feed_scrape(
@@ -1115,7 +1379,7 @@ def merge_priority(source_id: str | None, family: str | None = None) -> int:
 
 
 def is_coverage_ats(platform: str, tier: str) -> bool:
-    """COLD boards and non-VIP ATS occupy the reserved 8 coverage slots."""
+    """COLD boards and non-VIP ATS occupy the reserved coverage slots."""
     plat = (platform or "").strip().lower()
     if plat not in ATS_VIP_PLATFORMS:
         return True
@@ -1188,13 +1452,70 @@ def update_unit_after_check(
     if fingerprint is not None:
         rec["fingerprint"] = fingerprint
     prev_interval = int(rec.get("interval_s") or unit_backoff_base_s(tier, plat))
+    slug = ""
+    uk = str(rec.get("unit_key") or "")
+    if ":" in uk:
+        slug = uk.split(":", 1)[1]
+    # Ashby-only: invalid whitespace slug -> permanent demote (same as 3x404).
+    if plat == "ashby" and slug and not ashby_slug_is_pollable(slug):
+        rec["consecutive_failed"] = int(rec.get("consecutive_failed") or 0) + 1
+        rec["http_404_circuits"] = 3
+        rec["interval_s"] = ceiling_for_tier(tier, plat)
+        rec["circuit_open_until"] = (
+            now + timedelta(seconds=HTTP_404_COOLDOWN_S)
+        ).replace(tzinfo=timezone.utc).isoformat()
+        rec["circuit_reason"] = "ashby_invalid_slug"
+        log_backoff_event(
+            kind="unit_ashby_invalid_slug",
+            unit_key=rec.get("unit_key") or f"ashby:{slug}",
+            failures=int(rec["consecutive_failed"]),
+            interval_s=int(HTTP_404_COOLDOWN_S),
+            tier=tier,
+            outcome=outcome or "http_404",
+        )
+        return
+    if outcome == "challenge" and plat == "ashby":
+        # Never solve CAPTCHA; Ashby rate/challenge -> day-long unit circuit.
+        rec["consecutive_failed"] = int(rec.get("consecutive_failed") or 0) + 1
+        rec["consecutive_unchanged"] = 0
+        rec["interval_s"] = ceiling_for_tier(tier, plat)
+        rec["circuit_open_until"] = (
+            now + timedelta(seconds=ASHBY_CHALLENGE_CIRCUIT_OPEN_S)
+        ).replace(tzinfo=timezone.utc).isoformat()
+        rec["circuit_reason"] = "ashby_challenge"
+        log_backoff_event(
+            kind="unit_ashby_challenge",
+            unit_key=rec.get("unit_key") or "ashby",
+            failures=int(rec["consecutive_failed"]),
+            interval_s=int(ASHBY_CHALLENGE_CIRCUIT_OPEN_S),
+            tier=tier,
+            outcome=outcome,
+        )
+        return
     if outcome == "skipped_304":
-        # Cheap If-None-Match recency: keep VIP mean 20m. Stretch to t_max only
-        # after a full GET with 0 added ids (unchanged / hash_skip).
+        # Cheap If-None-Match: Greenhouse/Lever ACTIVE stay tight; quiet WARM
+        # stretches (see poll_greenhouse / poll_lever). Ashby keeps VIP 20m.
         rec["consecutive_failed"] = 0
         rec["http_404_circuits"] = 0
         rec["last_ok_at"] = rec["last_checked_at"]
-        rec["interval_s"] = unit_backoff_base_s(tier, plat)
+        if plat == "greenhouse":
+            try:
+                from poll_greenhouse import interval_after_skipped_304
+
+                rec["interval_s"] = interval_after_skipped_304(rec, tier)
+            except Exception:
+                rec["interval_s"] = unit_backoff_base_s(tier, plat)
+        elif plat == "lever":
+            try:
+                from poll_lever import interval_after_skipped_304 as lever_304
+
+                rec["interval_s"] = lever_304(rec, tier)
+            except Exception:
+                rec["interval_s"] = unit_backoff_base_s(tier, plat)
+        else:
+            if "consecutive_304" in rec:
+                rec["consecutive_304"] = 0
+            rec["interval_s"] = unit_backoff_base_s(tier, plat)
         try:
             from poll_adaptive import observe_ewma
 
@@ -1216,6 +1537,8 @@ def update_unit_after_check(
     if outcome in ("http_404", "http_410"):
         rec["consecutive_failed"] = int(rec.get("consecutive_failed") or 0) + 1
         rec["consecutive_unchanged"] = 0
+        if "consecutive_304" in rec:
+            rec["consecutive_304"] = 0
         rec["http_404_circuits"] = int(rec.get("http_404_circuits") or 0) + 1
         rec["interval_s"] = ceiling_for_tier(tier, plat)
         rec["circuit_open_until"] = (
@@ -1230,9 +1553,55 @@ def update_unit_after_check(
             outcome=outcome,
         )
         return
+    if outcome == "http_429":
+        # Per-board 429 circuit — never family-wide.
+        rec["consecutive_failed"] = int(rec.get("consecutive_failed") or 0) + 1
+        rec["consecutive_unchanged"] = 0
+        if "consecutive_304" in rec:
+            rec["consecutive_304"] = 0
+        rec["interval_s"] = next_interval(
+            prev_interval,
+            "failed",
+            tier,
+            streak=int(rec["consecutive_failed"]),
+            platform=plat or None,
+        )
+        try:
+            if plat == "lever":
+                from poll_lever import apply_failed_circuit
+                apply_failed_circuit(rec, now, rate_limited=True)
+            elif plat == "greenhouse":
+                from poll_greenhouse import apply_failed_circuit
+                apply_failed_circuit(rec, now, rate_limited=True)
+            else:
+                rec["circuit_open_until"] = (
+                    now + timedelta(seconds=COVERAGE_ATS_429_CIRCUIT_OPEN_S)
+                ).replace(tzinfo=timezone.utc).isoformat()
+                rec["circuit_reason"] = "http_429"
+        except Exception:
+            open_s = (
+                COVERAGE_ATS_429_CIRCUIT_OPEN_S
+                if plat not in ("greenhouse", "lever")
+                else CIRCUIT_OPEN_S
+            )
+            rec["circuit_open_until"] = (
+                now + timedelta(seconds=open_s)
+            ).replace(tzinfo=timezone.utc).isoformat()
+            rec["circuit_reason"] = "http_429"
+        log_backoff_event(
+            kind="unit_http_429",
+            unit_key=rec.get("unit_key") or f"{plat}",
+            failures=int(rec["consecutive_failed"]),
+            interval_s=int(rec.get("interval_s") or 0),
+            tier=tier,
+            outcome=outcome,
+        )
+        return
     if relevant_new > 0 or outcome == "changed":
         rec["consecutive_unchanged"] = 0
         rec["consecutive_failed"] = 0
+        if "consecutive_304" in rec:
+            rec["consecutive_304"] = 0
         rec["http_404_circuits"] = 0
         rec["last_change_at"] = rec["last_checked_at"]
         rec["interval_s"] = next_interval(
@@ -1241,6 +1610,8 @@ def update_unit_after_check(
     elif outcome in ("unchanged", "hash_skip"):
         rec["consecutive_unchanged"] = int(rec.get("consecutive_unchanged") or 0) + 1
         rec["consecutive_failed"] = 0
+        if "consecutive_304" in rec:
+            rec["consecutive_304"] = 0
         rec["http_404_circuits"] = 0
         streak = int(rec["consecutive_unchanged"])
         rec["interval_s"] = next_interval(
@@ -1261,6 +1632,8 @@ def update_unit_after_check(
             )
     else:  # failed
         rec["consecutive_failed"] = int(rec.get("consecutive_failed") or 0) + 1
+        if "consecutive_304" in rec:
+            rec["consecutive_304"] = 0
         streak = int(rec["consecutive_failed"])
         rec["interval_s"] = next_interval(
             prev_interval,
@@ -1278,30 +1651,92 @@ def update_unit_after_check(
                 tier=tier,
                 outcome=outcome,
             )
-        fail_need = (
-            FLAKY_CIRCUIT_FAILURES
-            if plat in FLAKY_ATS_PLATFORMS
-            else CIRCUIT_FAILURES
-        )
-        open_s = (
-            FLAKY_CIRCUIT_OPEN_S
-            if plat in FLAKY_ATS_PLATFORMS
-            else CIRCUIT_OPEN_S
-        )
-        if rec["consecutive_failed"] >= fail_need:
-            rec["circuit_open_until"] = (
-                now + timedelta(seconds=open_s)
-            ).replace(tzinfo=timezone.utc).isoformat()
-            if plat in FLAKY_ATS_PLATFORMS:
-                rec["circuit_reason"] = "flaky_ats_failures"
+        if plat == "greenhouse":
+            try:
+                from poll_greenhouse import apply_failed_circuit, circuit_open_s
+
+                if apply_failed_circuit(rec, now, rate_limited=False):
+                    log_backoff_event(
+                        kind="unit_gh_circuit",
+                        unit_key=rec.get("unit_key") or f"{plat}",
+                        failures=streak,
+                        interval_s=int(circuit_open_s(rate_limited=False)),
+                        tier=tier,
+                        outcome=outcome,
+                    )
+            except Exception:
+                if streak >= CIRCUIT_FAILURES:
+                    rec["circuit_open_until"] = (
+                        now + timedelta(seconds=CIRCUIT_OPEN_S)
+                    ).replace(tzinfo=timezone.utc).isoformat()
+        elif plat == "lever":
+            try:
+                from poll_lever import apply_failed_circuit as lever_circuit
+                from poll_lever import circuit_open_s as lever_circuit_open_s
+
+                if lever_circuit(rec, now, rate_limited=False):
+                    log_backoff_event(
+                        kind="unit_lever_circuit",
+                        unit_key=rec.get("unit_key") or f"{plat}",
+                        failures=streak,
+                        interval_s=int(lever_circuit_open_s(rate_limited=False)),
+                        tier=tier,
+                        outcome=outcome,
+                    )
+            except Exception:
+                if streak >= CIRCUIT_FAILURES:
+                    rec["circuit_open_until"] = (
+                        now + timedelta(seconds=CIRCUIT_OPEN_S)
+                    ).replace(tzinfo=timezone.utc).isoformat()
+        elif plat == "ashby":
+            if streak >= ASHBY_CIRCUIT_FAILURES:
+                rec["circuit_open_until"] = (
+                    now + timedelta(seconds=ASHBY_CIRCUIT_OPEN_S)
+                ).replace(tzinfo=timezone.utc).isoformat()
+                rec["circuit_reason"] = "ashby_failures"
                 log_backoff_event(
-                    kind="unit_flaky_circuit",
+                    kind="unit_ashby_circuit",
                     unit_key=rec.get("unit_key") or f"{plat}",
                     failures=streak,
-                    interval_s=int(open_s),
+                    interval_s=int(ASHBY_CIRCUIT_OPEN_S),
                     tier=tier,
                     outcome=outcome,
                 )
+        else:
+            fail_need = (
+                FLAKY_CIRCUIT_FAILURES
+                if plat in FLAKY_ATS_PLATFORMS
+                else CIRCUIT_FAILURES
+            )
+            open_s = (
+                FLAKY_CIRCUIT_OPEN_S
+                if plat in FLAKY_ATS_PLATFORMS
+                else CIRCUIT_OPEN_S
+            )
+            if rec["consecutive_failed"] >= fail_need:
+                rec["circuit_open_until"] = (
+                    now + timedelta(seconds=open_s)
+                ).replace(tzinfo=timezone.utc).isoformat()
+                if plat in FLAKY_ATS_PLATFORMS:
+                    rec["circuit_reason"] = "flaky_ats_failures"
+                    log_backoff_event(
+                        kind="unit_flaky_circuit",
+                        unit_key=rec.get("unit_key") or f"{plat}",
+                        failures=streak,
+                        interval_s=int(open_s),
+                        tier=tier,
+                        outcome=outcome,
+                    )
+                else:
+                    rec["circuit_reason"] = "consecutive_failures"
+                    log_backoff_event(
+                        kind="unit_fail_circuit",
+                        unit_key=rec.get("unit_key") or f"{plat}",
+                        failures=streak,
+                        interval_s=int(open_s),
+                        tier=tier,
+                        outcome=outcome,
+                    )
     hit = relevant_new > 0 or outcome == "changed"
     try:
         from poll_adaptive import apply_learned_interval, observe_ewma
@@ -1310,8 +1745,8 @@ def update_unit_after_check(
             rec,
             relevant_new=int(relevant_new or 0),
             latency_ms=latency_ms,
-            failed=outcome == "failed",
-            empty=not hit and outcome != "failed",
+            failed=outcome in ("failed", "http_429"),
+            empty=not hit and outcome not in ("failed", "http_429"),
         )
         if not hit:
             apply_learned_interval(
@@ -1357,24 +1792,36 @@ def update_source_after_check(
     if relevant_new > 0 or outcome == "changed":
         rec["consecutive_unchanged"] = 0
         rec["consecutive_failed"] = 0
-        rec["circuit_open_until"] = None
-        rec["circuit_reason"] = None
+        # Built In 429/login circuits must ride out their open window even when
+        # the same tick merges a partial listing. Clearing here re-armed thrash
+        # (open blocker → relevant_new>0 → circuit None → scrape again).
+        keep_blocker = False
+        if source_id == "builtin" and is_circuit_open(rec, now):
+            reason = str(rec.get("circuit_reason") or "")
+            keep_blocker = builtin_error_is_blocker(reason)
+        if not keep_blocker:
+            rec["circuit_open_until"] = None
+            rec["circuit_reason"] = None
         rec["interval_s"] = floor
     elif outcome in ("unchanged", "hash_skip", "skipped_304"):
         rec["consecutive_unchanged"] = int(rec.get("consecutive_unchanged") or 0) + 1
         rec["consecutive_failed"] = 0
-        streak = int(rec["consecutive_unchanged"])
-        rec["interval_s"] = exponential_interval_s(
-            floor, streak, max_s=ceiling, floor_s=floor,
-        )
-        if rec["interval_s"] > prev:
-            log_backoff_event(
-                kind="source_zero_yield",
-                source_id=source_id,
-                failures=streak,
-                interval_s=int(rec["interval_s"]),
-                outcome=outcome,
+        # RemoteOK empty is normal (all-known); do not park toward tmax.
+        if source_id == "remoteok":
+            rec["interval_s"] = floor
+        else:
+            streak = int(rec["consecutive_unchanged"])
+            rec["interval_s"] = exponential_interval_s(
+                floor, streak, max_s=ceiling, floor_s=floor,
             )
+            if rec["interval_s"] > prev:
+                log_backoff_event(
+                    kind="source_zero_yield",
+                    source_id=source_id,
+                    failures=streak,
+                    interval_s=int(rec["interval_s"]),
+                    outcome=outcome,
+                )
     elif outcome == "failed":
         rec["consecutive_failed"] = int(rec.get("consecutive_failed") or 0) + 1
         streak = int(rec["consecutive_failed"])
@@ -1401,7 +1848,27 @@ def update_source_after_check(
                 interval_s=int(BUILTIN_CIRCUIT_OPEN_S),
                 outcome=outcome,
             )
+        if source_id in ("remoteok", "remotive", "jobicy", "rss_feeds") and streak >= 3:
+            open_s = 6 * 3600 if source_id == "remoteok" else 3 * 3600
+            rec["circuit_open_until"] = (
+                now + timedelta(seconds=open_s)
+            ).replace(tzinfo=timezone.utc).isoformat()
+            rec["circuit_reason"] = "feed_fetch_dead"
+            log_backoff_event(
+                kind="feed_circuit_open",
+                source_id=source_id,
+                failures=streak,
+                interval_s=int(open_s),
+                outcome=outcome,
+            )
     hit = relevant_new > 0 or outcome == "changed"
+    # RemoteOK: empty/hash_skip stay at mean (lag fix). Failures still stretch
+    # via the branch above; skip EWMA pull that would re-park on zero-yield.
+    remoteok_keep_mean = (
+        source_id == "remoteok"
+        and not hit
+        and outcome in ("unchanged", "hash_skip", "skipped_304")
+    )
     try:
         from poll_adaptive import apply_learned_interval, observe_ewma
 
@@ -1412,7 +1879,7 @@ def update_source_after_check(
             failed=outcome == "failed",
             empty=not hit and outcome != "failed",
         )
-        if not hit:
+        if not hit and source_id != "remoteok":
             apply_learned_interval(
                 rec,
                 floor_s=floor,
@@ -1425,7 +1892,9 @@ def update_source_after_check(
         pass
     tmax = source_tmax_s(source_id)
     floor_s = max(int(base_interval_s), source_floor_interval_s(source_id))
-    if source_id in DRIP_SOURCE_IDS and relevant_new > 0:
+    if remoteok_keep_mean:
+        rec["interval_s"] = floor_s
+    elif source_id in DRIP_SOURCE_IDS and relevant_new > 0:
         rec["interval_s"] = drip_next_wait_s(source_id, mean_s=floor_s)
     elif source_id in DRIP_SOURCE_IDS:
         rec["interval_s"] = clamp_interval_to_tmax(

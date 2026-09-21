@@ -138,9 +138,7 @@ for mod in \
   scripts.test_scrape_ats_platforms \
   scripts.test_scrape_builtin \
   scripts.test_scrape_builtin_url \
-  scripts.test_scrape_cutshort \
   scripts.test_scrape_himalayas \
-  scripts.test_scrape_hirist \
   scripts.test_scrape_internshala \
   scripts.test_scrape_jobicy \
   scripts.test_scrape_remoteok \

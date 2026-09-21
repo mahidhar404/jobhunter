@@ -131,6 +131,24 @@ def test_filter_jobs_for_export_unresolved_apply_filter():
             "apply_url": "https://boards.greenhouse.io/v/j/1",
             "job_description": "Build.",
         },
+        {
+            "id": "u3",
+            "company": "Jobright.ai",
+            "title": "Analytics Engineer",
+            "status": "discovered",
+            "apply_url": "https://jobright.ai/jobs/info/b2b_fixture",
+            "unresolved_apply_url": True,
+            "job_description": "Build.",
+        },
+        {
+            "id": "u4",
+            "company": "DiceCo",
+            "title": "Analytics Engineer",
+            "status": "discovered",
+            "apply_url": "https://www.dice.com/job-detail/abc",
+            "unresolved_apply_url": True,
+            "job_description": "Build.",
+        },
     ]
     matched = exp.filter_jobs_for_export(
         jobs,

@@ -16,6 +16,7 @@ _AGGREGATOR_BOARD_ORGS = frozenset({
     "builtin:jobs",
     "remoteok:jobs",
     "remotive:jobs",
+    "jobicy:jobs",
 })
 
 _UUID_RE = re.compile(
@@ -162,6 +163,13 @@ def posting_identity_for_url(url: str) -> tuple[str | None, str | None]:
         if lower[0] == "l" and path[1].isdigit():
             return f"remoteok.com:{path[1]}", "remoteok:jobs"
 
+    # Jobicy /jobs/{id}-{slug}. The numeric id is the posting; a prior
+    # company+title base-id block must not swallow a different id.
+    if host.endswith("jobicy.com") and len(path) >= 2 and lower[0] == "jobs":
+        m = re.match(r"(\d{4,})", path[1])
+        if m:
+            return f"jobicy.com:{m.group(1)}", "jobicy:jobs"
+
     # Remotive /remote-jobs/view/{id}/...
     if host.endswith("remotive.com") and len(path) >= 3:
         if lower[0] == "remote-jobs" and lower[1] == "view" and path[2].isdigit():
@@ -223,3 +231,49 @@ def ats_org_key(item: dict) -> str | None:
 def same_ats_org(a: dict, b: dict) -> bool:
     a_org = ats_org_key(a)
     return bool(a_org and a_org == ats_org_key(b))
+
+
+def is_foreign_ats_sibling_url(
+    url: str,
+    primary_posting: str | None,
+    primary_org: str | None = None,
+) -> bool:
+    """True when ``url`` is another posting on the same ATS org as the job.
+
+    Used to ignore polluted ``alternate_urls`` that accidentally collected
+    sibling Ashby/Greenhouse/Lever UUIDs from JD-fingerprint merges. Aggregator
+    alts (LinkedIn/Indeed) stay owned so rediscovery still collapses.
+    """
+    if not primary_posting or not url:
+        return False
+    url_posting, url_org = posting_identity_for_url(url)
+    if not url_posting or url_posting == primary_posting:
+        return False
+    if not url_org or is_aggregator_board_org(url_org):
+        return False
+    if primary_org and url_org == primary_org:
+        return True
+    # Derive org family from posting token host when primary_org missing.
+    # e.g. jobs.ashbyhq.com:uuid ↔ ashby:slug sibling via matching host prefix.
+    if ":" not in primary_posting or ":" not in url_posting:
+        return False
+    return primary_posting.rsplit(":", 1)[0] == url_posting.rsplit(":", 1)[0]
+
+
+def owned_job_urls(job: dict | None) -> list[str]:
+    """URLs that identify this job — exclude foreign same-org ATS siblings."""
+    if not isinstance(job, dict):
+        return []
+    primary = posting_key(job)
+    org = ats_org_key(job)
+    out: list[str] = []
+    seen: set[str] = set()
+    for u in collect_all_urls(job):
+        if is_foreign_ats_sibling_url(u, primary, org):
+            continue
+        key = str(u or "").strip().lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(u)
+    return out

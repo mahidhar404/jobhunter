@@ -43,6 +43,7 @@ resumes/
 # Python / local envs
 .venv/
 .venv-win/
+.venv-needle/
 venv/
 **/__pycache__/
 *.py[cod]

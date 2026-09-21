@@ -28,6 +28,18 @@ def test_app_js_connection_banner_grace_not_first_paint():
     )[0]
     assert "_isSupersededPollAbort" in poll_fn
     assert "_jobsPollTimedOut" in poll_fn
+    assert "_noteJobsUnreachable" in poll_fn
+    assert "jhRetry" in poll_fn
+    assert "_healthLooksReachable" in src
+    assert "cancelInflightDashboardFetches" in src
+    grace_fn = src.split("function _armUnreachableGrace()", 1)[1].split(
+        "function _notePollSuccess(", 1
+    )[0]
+    assert "_pollInFlight" in grace_fn
+    assert "_pollFailCount" in grace_fn
+    assert 'setSyncState("error")' in grace_fn
+    # Grace alone must not mark the server dead; only after confirmed fails.
+    assert "if (_pollEverSucceeded) return;\n    setSyncState(\"error\")" not in grace_fn
     banner_fn = src.split("function showConnectionBanner(", 1)[1].split(
         "\nfunction renderSiblingPanel(", 1
     )[0]

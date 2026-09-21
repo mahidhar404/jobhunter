@@ -73,6 +73,7 @@ const DELETED_REASON_ORDER = [
   "easy_apply",
   "unresolved_apply_url",
   "duplicate",
+  "repost",
   "closed_posting",
   "skipped_manual",
   "user",
@@ -114,40 +115,9 @@ const IN_PROGRESS_OR_NEEDS_ATTENTION = [
 // "staffing". Office of the CTO is stripped first so it is not a false
 // C-level hit. Member of Technical Staff / MTS prune.
 // Precision: principal ≠ "principal component"; lead ≠ "lead gen(eration)".
-const OFFICE_OF_CXO_RE = /office\s+of\s+the\s+(?:cto|ceo|cpo|cfo|coo|cio)\b/i;
-const SENIORITY_EXCLUDE_RE = /\b(principal(?!\s+component)|staff|lead(?![\s\-]*(?:gen(?:eration|erating)?|scoring|magnet|nurture)\b)|mts|fellow|distinguished|manager|mgr|director|vp|svp|evp|vice[\s-]+president|head\s+of|chief|founder|supervisor|architect|cto|ceo|cpo|cfo|coo|cio)\b/i;
-const NON_US_LOCATION_RE = /\b(india|japan|china|singapore|philippines|germany|france|poland|mexico|brazil|australia|vietnam|indonesia|malaysia|thailand|canada|united\s+kingdom|\buk\b|england|scotland|ireland|wales|netherlands|nederland|holland|zuid[\s\-]?holland|noord[\s\-]?holland|noord[\s\-]?brabant|spain|italy|sweden|norway|denmark|switzerland|belgium|portugal|austria|finland|israel|south\s+korea|\bkorea\b|taiwan|hong\s+kong|dubai|u\.?a\.?e\.?|united\s+arab\s+emirates|new\s+zealand|argentina|colombia|chile|peru|ecuador|bolivia|uruguay|paraguay|venezuela|guatemala|honduras|nicaragua|costa\s+rica|panama|dominican\s+republic|saudi\s+arabia|\bksa\b|qatar|kuwait|bahrain|oman|jordan|lebanon|egypt|morocco|tunisia|nigeria|kenya|ghana|ethiopia|south\s+africa|ukraine|romania|serbia|slovakia|slovenia|croatia|hungary|czech(\s+republic)?|\bczechia\b|bulgaria|lithuania|latvia|estonia|greece|turkey|turkiye|pakistan|bangladesh|sri\s+lanka|nepal|cambodia|myanmar|armenia|azerbaijan|kazakhstan|uzbekistan|tajikistan|north\s+macedonia|macedonia|belarus|moldova|europe|european(\s+union)?|emea|apac|latam|\basia\b|africa|middle\s+east|worldwide|\bglobal\b|ontario|quebec|alberta|manitoba|saskatchewan|british\s+columbia|nova\s+scotia|new\s+brunswick|newfoundland|prince\s+edward|karnataka|telangana|maharashtra|tamil\s+nadu|kerala|gujarat|haryana|uttar\s+pradesh|west\s+bengal|andhra\s+pradesh|rajasthan|madhya\s+pradesh|odisha|assam|jharkhand|bangalore|bengaluru|mumbai|delhi|hyderabad|pune|chennai|kolkata|gurgaon|gurugram|noida|ahmedabad|jaipur|coimbatore|kochi|thiruvananthapuram|trivandrum|indore|bhubaneswar|vadodara|nagpur|mysuru|visakhapatnam|lucknow|chandigarh|kuala\s+lumpur|penang|bangkok|hanoi|ho\s+chi\s+minh|istanbul|athens|zagreb|gdansk|wroclaw|tokyo|osaka|shanghai|beijing|shenzhen|manila|jakarta|toronto|vancouver|montreal|ottawa|calgary|edmonton|kitchener|kitchener-waterloo|mississauga|winnipeg|halifax|markham|burnaby|brampton|vaughan|scarborough|etobicoke|kanata|oakville|gatineau|laval|richmond\s+hill|london|paris|munich|berlin|amsterdam|dublin|zurich|geneva|stockholm|copenhagen|oslo|helsinki|lisbon|madrid|barcelona|rotterdam|eindhoven|utrecht|den\s+haag|the\s+hague|groningen|tilburg|breda|nijmegen|enschede|haarlem|arnhem|maastricht|leiden|dordrecht|zwolle|gouda|delft|hilversum|rome|milan|prague|budapest|vienna|brussels|warsaw|krakow|bucharest|sofia|belgrade|bratislava|vilnius|tallinn|riga|edinburgh|glasgow|melbourne|sydney|brisbane|perth|adelaide|auckland|wellington|seoul|taipei|tel\s+aviv|jerusalem|haifa|sao\s+paulo|rio\s+de\s+janeiro|bogota|medellin|santiago|buenos\s+aires|lima|quito|montevideo|mexico\s+city|ciudad\s+de\s+mexico|guadalajara|monterrey|dubai|abu\s+dhabi|doha|riyadh|jeddah|cape\s+town|johannesburg|lagos|nairobi|almaty|astana|nur-sultan|san\s+salvador|stuttgart|frankfurt|hamburg|cologne|dusseldorf|lyon|marseille|toulouse|lille|\bgbr\b|\bcan\b|\bind\b|\baus\b|\bdeu\b|\bfra\b|\bnld\b|\bsgp\b|\birl\b|\bnzl\b|\bpol\b|\bmex\b|\bbra\b|\besp\b|\bita\b|\bswe\b|\bnor\b|\bdnk\b|\bche\b|\bbel\b|\bprt\b|\baut\b|\bfin\b|\bisr\b|\bkor\b|\btwn\b|\bphl\b|\bare\b|\brou\b|\buae\b|\bsau\b|\bqat\b)\b/i;
-// u.s(?!\w) — not u.s. + \b; trailing "." is non-word so \b after u.s. never matches.
-const US_LOCATION_STRONG_RE = /\b(united\s+states|u\.s\.a\.?|u\.s(?!\w)|\busa\b|\bus\b|remote[,\s\/-]*us|us[,\s\/-]*remote|us[-\s]?based|us[-\s]?only|alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new\s+hampshire|new\s+jersey|new\s+mexico|new\s+york|north\s+carolina|north\s+dakota|ohio|oklahoma|oregon|pennsylvania|rhode\s+island|south\s+carolina|south\s+dakota|tennessee|texas|utah|vermont|virginia|washington|west\s+virginia|wisconsin|wyoming|district\s+of\s+columbia|san\s+francisco|seattle|austin|boston|chicago|denver|atlanta|dallas|houston|miami|phoenix|portland|salt\s+lake|los\s+angeles|san\s+diego|san\s+jose|palo\s+alto|mountain\s+view|sunnyvale|redmond|bellevue|cupertino|menlo\s+park|foster\s+city|oakland|irvine|raleigh|durham|charlotte|nashville|minneapolis|pittsburgh|philadelphia|washington,\s*dc|new\s+york\s+city|\bnyc\b|bay\s+area|silicon\s+valley)\b/i;
-// Bare ", XX" state abbreviations are a weaker US signal: ATS region codes
-// collide with them ("Chennai, TN, in" - TN is Tamil Nadu). Ignored once an
-// ISO-2 country tail resolves the location.
-const US_STATE_ABBREV_RE = /,\s*(?:AL|AK|AZ|AR|CA|CO|CT|DC|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)\b/i;
-// Canadian province / territory abbrevs (no US-state collisions).
-const CA_PROVINCE_ABBREV_RE = /,\s*(?:ON|BC|AB|QC|MB|SK|NS|NB|NL|PE|NT|YT|NU)\b/i;
-const US_LOCATION_RE = new RegExp(
-  `(?:${US_LOCATION_STRONG_RE.source}|${US_STATE_ABBREV_RE.source})`,
-  "i",
-);
-// ATS location dumps append an ISO-3166 alpha-2 country ("Bengaluru, KA, in").
-// Half of those codes collide with US state abbreviations, so the tail is
-// resolved explicitly before the state-abbreviation signal runs.
-const US_STATE_ABBREVS = new Set([
-  "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DC", "DE", "FL", "GA", "HI",
-  "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN",
-  "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH",
-  "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA",
-  "WV", "WI", "WY", "PR", "VI", "GU", "AS", "MP",
-]);
-const NON_US_ISO2_CODES = new Set([
-  "ae", "ar", "at", "au", "bd", "be", "bg", "bh", "br", "by", "ca", "ch",
-  "cl", "cn", "co", "cr", "cz", "de", "dk", "do", "eg", "es", "fi", "fr",
-  "gb", "gr", "gt", "hk", "hr", "hu", "id", "ie", "il", "in", "it", "jo",
-  "jp", "ke", "kr", "kw", "kz", "lk", "lt", "lu", "lv", "ma", "mg", "mx", "my",
-  "ng", "nl", "no", "nz", "pa", "pe", "ph", "pk", "pl", "pt", "qa", "ro", "rs",
-  "ru", "sa", "se", "sg", "si", "sk", "sv", "th", "tr", "tw", "ua", "uk", "uy",
-  "ve", "vn", "za",
-]);
+// OFFICE_OF_CXO_RE, SENIORITY_EXCLUDE_RE, NON_US_LOCATION_RE,
+// US_LOCATION_* , CA_PROVINCE_ABBREV_RE, US_STATE_ABBREVS, NON_US_ISO2_CODES
+// load from /filters_snapshot.js (generated from scripts/discovery_filters.py).
 // India region heuristics — keep in sync with scripts/discovery_filters.py
 // (INDIA_LOCATION_RE / INDIA_REMOTE_RE). Used for the region-aware hide of
 // untouched discovered jobs and the Ops Region filter.
@@ -252,12 +222,12 @@ const NO_VISA_SPONSORSHIP_RE = /(\bno\s+(?:visa\s+|h-?1b\s+|immigration\s+)?spon
 const SPONSORS_VISA_RE = /(\bwe\s+(?:do\s+)?sponsor(?:s)?\s+(?:h-?1b|visas?|work\s+visas?)?\b|\b(?:company|employer)\s+sponsors?\s+(?:h-?1b|visas?)\b|\b(?:visa|h-?1b|immigration)\s+sponsorship\s+(?:is\s+)?(?:available|provided|offered|ok|okay)\b|\bh-?1b\s+sponsorship\b|\b(?:will|can|may)\s+sponsor(?:\s+(?:h-?1b|visas?|work\s+visas?))?\b|\bsponsorship\s+(?:is\s+)?(?:available|provided|offered)\b|\bopen\s+to\s+(?:visa|h-?1b|immigration)\s+sponsorship\b|\bprovides?\s+(?:visa|h-?1b)\s+sponsorship\b)/i;
 const US_PERSON_PREFERRED_ONLY_RE = /(\b(?:u\.?s\.?|us)\s+persons?(?:\s+status)?\s+(?:is\s+)?preferred\b|\bpreferred[\s:]+(?:a\s+)?(?:u\.?s\.?|us)\s+person(?:\s+status)?\b)/gi;
 const US_PERSON_IF_EXPORT_BOILERPLATE_RE = /\bif\s+access\s+to\s+export[\s\-]?controlled\b[\s\S]{0,280}?\bis\s+required\b/gi;
-const US_PERSON_REQUIRED_RE = /(\b(?:u\.?s\.?|us)\s+persons?(?:\s+status)?\s+(?:is\s+)?required\b|\brequire[sd]?\s+(?:a\s+)?(?:u\.?s\.?|us)\s+person(?:\s+status)?\b|\bmust\s+be\s+(?:a\s+)?(?:u\.?s\.?|us)\s+person\b|\bonly\s+(?:u\.?s\.?|us)\s+persons?\b|\b(?:u\.?s\.?|us)\s+persons?\s+only\b|\bitar\s+requirements?\b|\bitar[\s\-]controlled\b|\bsubject\s+to\s+itar\b|\bitar\b.{0,48}(?:required|restricted|compliance)\b|\b(?:requires?|requiring|needs?|needing|must\s+have)\s+access\s+to\s+(?:u\.?s\.?\s+)?export[\s\-]?controlled\b|\baccess(?:es|ing)?(?:\s+to)?\s+export[\s\-]?controlled\s+(?:data|information|items?|material|technology|source)\b)/i;
+const US_PERSON_REQUIRED_RE = /(\b(?:u\.?s\.?|us)\s+persons?(?:\s+status)?\s+(?:is\s+)?required\b|\brequire[sd]?\s+(?:a\s+)?(?:u\.?s\.?|us)\s+person(?:\s+status)?\b|\bmust\s+be\s+(?:a\s+)?(?:u\.?s\.?|us)\s+person\b|\bonly\s+(?:u\.?s\.?|us)\s+persons?\b|\b(?:u\.?s\.?|us)\s+persons?\s+only\b|\b(?:u\.?s\.?|us)\s+person(?:\s+status)?\s*,?\s*and\s*\/?\s*or\s+citizenship\s+status\b|\bcontingent\s+upon\b.{0,160}?\b(?:u\.?s\.?|us)\s+person(?:\s+status)?\b|\bverif(?:y|ying|ication\s+of)\b.{0,100}?\b(?:u\.?s\.?|us)\s+person(?:\s+status)?\b|\bitar\s+requirements?\b|\bitar[\s\-]controlled\b|\bsubject\s+to\s+itar\b|\bitar\b.{0,48}(?:required|restricted|compliance)\b|\b(?:requires?|requiring|needs?|needing|must\s+have)\s+access\s+to\s+(?:u\.?s\.?\s+)?export[\s\-]?controlled\b|\baccess(?:es|ing)?(?:\s+to)?\s+export[\s\-]?controlled\s+(?:data|information|items?|material|technology|source)\b)/i;
 /** Visibility-only visa/work-auth phrases (does not prune). */
 const JD_VISA_VISIBILITY_RE = /(\b(?:h-?1-?b|h1b)s?\b|\b(?:stem\s+)?opt\b|\bcpt\b|\bead\b|\btn(?:\s+visa)?\b|\bl-?1(?:[ab])?\b|\bo-?1\b|\busc\b|\bgc\b|\bgreen\s*cards?\b|\b(?:u\.?s\.?|us|united\s+states)\s+citizens?\b|\b(?:u\.?s\.?|us)\s+persons?\b|\bitar\b|\bexport[\s\-]?controlled\b|\btop[\s\-]*secret\b|\bts[\s_\/.\-]*sci\b|\bcitizens?\s+only\b|\bcitizenship\b|\bvisas?\b|\b(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship\b|\bsponsors?(?:\s+(?:h-?1b|visas?|work\s+visas?))?\b|\bwork[\s-]?auth(?:orization)?\b|\bwork[\s-]?visas?\b|\bpermanent\s+residents?\b)/i;
-const WORK_MODE_HYBRID_RE = /(\bhybrid\b|\bremote\s+and\s+(?:in[\s\-]?office|on[\s\-]?site|onsite)\b|\b(?:in[\s\-]?office|on[\s\-]?site|onsite)\s+and\s+remote\b|\b\d+\s*(?:days?|x)\s+(?:a|per)\s+week\s+in\s+(?:the\s+)?(?:office|on[\s\-]?site)\b|\b(?:partially|part[\s\-]?time)\s+remote\b)/i;
-const WORK_MODE_REMOTE_RE = /(\bfully\s+remote\b|\bremote[\s\-]?first\b|\bwork\s+from\s+home\b|\bwfh\b|\bremote\b)/i;
-const WORK_MODE_ONSITE_RE = /(\bon[\s\-]?site\b|\bonsite\b|\bin[\s\-]?person\b|\bin[\s\-]?office\b|\bmust\s+relocate\b|\brelocation\s+required\b|\bon[\s\-]?campus\b)/i;
+const WORK_MODE_HYBRID_RE = /(\bhybrid\b|#?\s*LI[\s\-]?Hybrid\b|\bremote\s+and\s+(?:in[\s\-]?office|on[\s\-]?site|onsite)\b|\b(?:in[\s\-]?office|on[\s\-]?site|onsite)\s+and\s+remote\b|\b\d+\s*(?:days?|x)\s+(?:a|per)\s+week\s+in\s+(?:the\s+)?(?:office|on[\s\-]?site)\b|\b(?:partially|part[\s\-]?time)\s+remote\b)/i;
+const WORK_MODE_REMOTE_RE = /(\bfully\s+remote\b|\bremote[\s\-]?first\b|\bwork\s+from\s+home\b|\bwfh\b|#?\s*LI[\s\-]?Remote\b|\bremote\b)/i;
+const WORK_MODE_ONSITE_RE = /(\bon[\s\-]?site\b|\bonsite\b|\bin[\s\-]?person\b|\bin[\s\-]?office\b|\bmust\s+relocate\b|\brelocation\s+required\b|\bon[\s\-]?campus\b|#?\s*LI[\s\-]?Onsite\b)/i;
 const WORK_MODE_FALLBACK_HYBRID_RE = /(\bhybrid[\s\-]?(?:preferred|ok|okay|available|possible|friendly|role|position)\b|\bopen\s+to\s+hybrid\b|\bflexible\s+(?:work\s+)?(?:arrangement|location|schedule)\b|\bflex(?:ible)?\s+work\b|\bmix\s+of\s+(?:remote|office|on[\s\-]?site|onsite|in[\s\-]?office)\b|\b\d+\s*(?:[-–—]\s*\d+\s+)?days?\s+(?:a|per)\s+week\s+(?:in|at|from)\s+(?:the\s+)?(?:office|hq|headquarters)\b)/i;
 const WORK_MODE_FALLBACK_REMOTE_RE = /(\bopen\s+to\s+remote\b|\bremote[\s\-]?(?:ok|okay|friendly|preferred|available|possible|optional)\b|\boptional(?:ly)?\s+remote\b|\bwork\s+remotely\b|\bcan\s+be\s+remote\b|\bdistributed\s+team\b|\bwork\s+from\s+anywhere\b|\btelecommute\b|\btelework\b|\bremotely\b|\banywhere\s+in\s+(?:the\s+)?(?:u\.?s\.?|united\s+states)\b)/i;
 const WORK_MODE_FALLBACK_ONSITE_RE = /(\boffice[\s\-]?based\b|\bheadquarters[\s\-]?based\b|\bhq[\s\-]?based\b|\bcome\s+into\s+(?:the\s+)?office\b|\bin\s+our\s+(?:offices?|hq|headquarters)\b|\bnot\s+remote\b|\bno\s+remote\b|\bon[\s\-]?site\s+only\b|\breport(?:ing)?\s+to\s+(?:the\s+)?(?:office|hq)\b|\boffice\s+presence\s+required\b)/i;
@@ -845,6 +815,61 @@ function stampListTagsFromCachedJd(jobId) {
   if (!text) return false;
   let changed = false;
   const title = job.title;
+  const location = job.location;
+  const args = { title, location, description: text };
+
+  // Upgrade undetermined list chips from full JD (preview often truncates
+  // #LI-Remote / YOE / pay). Never downgrade a determined stamp.
+  if (typeof isDeterminedWorkMode === "function"
+      && !isDeterminedWorkMode(job.work_mode)) {
+    const strict = typeof detectWorkMode === "function"
+      ? detectWorkMode(args) : "unknown";
+    if (isDeterminedWorkMode(strict)) {
+      job.work_mode = strict;
+      job.work_mode_fallback = null;
+      changed = true;
+    } else if (!isDeterminedWorkMode(job.work_mode_fallback)
+        && typeof detectWorkModeFallback === "function") {
+      const fb = detectWorkModeFallback(args);
+      if (isDeterminedWorkMode(fb)) {
+        job.work_mode_fallback = fb;
+        changed = true;
+      }
+    }
+  }
+  if ((job.min_yoe == null || job.min_yoe === "")
+      && typeof extractMinRequiredYoe === "function") {
+    const live = extractMinRequiredYoe(null, title, text);
+    if (live != null) {
+      job.min_yoe = live;
+      changed = true;
+    } else if ((job.min_yoe_fallback == null || job.min_yoe_fallback === "")
+        && typeof extractMinRequiredYoeFallback === "function") {
+      const fb = extractMinRequiredYoeFallback(null, title, text);
+      if (fb != null) {
+        job.min_yoe_fallback = fb;
+        changed = true;
+      }
+    }
+  }
+  if ((job.salary_min == null || job.salary_min === "")
+      && typeof extractSalary === "function") {
+    const sal = extractSalary(null, title, text);
+    if (sal && sal.min != null) {
+      job.salary_min = sal.min;
+      job.salary_max = sal.max != null ? sal.max : null;
+      changed = true;
+    } else if ((job.salary_min_fallback == null || job.salary_min_fallback === "")
+        && typeof extractSalaryFallback === "function") {
+      const fb = extractSalaryFallback(null, title, text);
+      if (fb && fb.min != null) {
+        job.salary_min_fallback = fb.min;
+        job.salary_max_fallback = fb.max != null ? fb.max : null;
+        changed = true;
+      }
+    }
+  }
+
   if (!job.clearance) {
     if (requiresSecurityClearance({
       title,
@@ -1004,11 +1029,21 @@ function refreshJobListRow(jobId) {
   list.querySelectorAll(".job-row[data-id]").forEach(el => {
     if (el.getAttribute("data-id") === jobId) row = el;
   });
+  const nested = row ? row.classList.contains("nested") : false;
+  const showCompany = row ? !!row.querySelector(".co") : true;
+  const opts = { nested, showCompany };
+  if (_listRowPlan && _listRowPlan.length) {
+    for (const planRow of _listRowPlan) {
+      if (planRow && planRow.kind === "job"
+        && (planRow.jobId === jobId || (planRow.job && planRow.job.id === jobId))) {
+        const rowOpts = planRow.opts || opts;
+        planRow.html = renderJobRow(planRow.job || job, rowOpts);
+      }
+    }
+  }
   if (!row) return;
-  const nested = row.classList.contains("nested");
-  const showCompany = !!row.querySelector(".co");
   const wrap = document.createElement("div");
-  wrap.innerHTML = renderJobRow(job, { nested, showCompany });
+  wrap.innerHTML = renderJobRow(job, opts);
   const fresh = wrap.firstElementChild;
   if (!fresh) return;
   row.replaceWith(fresh);
@@ -1225,13 +1260,16 @@ function createLruMap(max) {
 const jdCache = createLruMap(200);
 /** In-flight GET /description promises — dedupe click + prefetch. */
 const jdInflight = new Map();
-/** Cap idle prefetch so we never pull ~6k full JDs. */
-const JD_PREFETCH_MAX = 48;
-const JD_PREFETCH_CHUNK = 6;
+/** Cap idle prefetch so we never pull ~6k full JDs. Visible + next N only. */
+const JD_PREFETCH_MAX = 16;
+const JD_PREFETCH_CHUNK = 4;
+/** Neighbors around the selected / last-visible row (ahead = scroll direction). */
+const JD_PREFETCH_AHEAD = 8;
+const JD_PREFETCH_BEHIND = 2;
 /** Page size for GET /api/jobs — one status tab, not the full 11k store. */
 const JOBS_PAGE_SIZE = 80;
-/** Virtualize sidebar list when filtered rows exceed this (avoids 10k+ DOM nodes). */
-const LIST_VIRTUAL_THRESHOLD = 200;
+/** Virtualize sidebar list once a stamp page is full (~4k OPEN). */
+const LIST_VIRTUAL_THRESHOLD = 80;
 const LIST_ROW_EST_JOB = 52;
 const LIST_ROW_EST_GROUP = 56;
 const LIST_ROW_EST_REASON = 48;
@@ -1338,10 +1376,25 @@ let flagsFilter = ""; // stale | closed_dead | clearance | us_person | staffing_
 /** Deleted queue prune/skip reason (normalized code). */
 let deletedReasonFilter = "";
 let expandedGroups = new Set();
+/** Deleted sidebar: which reason-category headers are expanded (multi-open). */
+let expandedDeletedReasons = new Set();
+/** Last category the user opened — its page is fetched before older expanded ones. */
+let deletedCategoryFocus = "";
+/** Header key whose first page is about to load (so expand is not a blank chevron). */
+let deletedCategoryPending = "";
+/** Category key that deletedCategoryNeedsMoreFetch wants fetched (or null). */
+let _deletedCategoryFetchKey = null;
+/** In-flight Deleted-category fetch key, or "". `var` so a render read cannot throw ReferenceError. */
+var _deletedCategoryFetchInFlight = "";
+/** Server offset already consumed per category (not the unfiltered stamp offset). */
+let deletedReasonServerOffset = Object.create(null);
+/** Category key → true once its filtered page reported no further rows (or failed). */
+let deletedReasonCategoryDone = Object.create(null);
 /**
  * Per-queue sidebar/dossier view (session-only): selected job, job-list scrollTop,
- * and expanded company/source group keys. Restored when switching Open / Applied /
- * In Progress / Stuck (etc.) so the list does not jump to the top or drop selection.
+ * and expanded company/source / deleted-reason group keys. Restored when switching
+ * Open / Applied / In Progress / Stuck / Deleted so the list does not jump to the
+ * top or drop selection.
  */
 const queueViewStateByQueue = Object.create(null);
 /** Last-good stamp page per sidebar tab (rows + ETag + total). */
@@ -2043,42 +2096,45 @@ loadFilterState();
 
 const TEST_MODE_STORAGE_KEY = "jobHunterTestMode";
 const PARTYROCK_STORAGE_KEY = "jobHunterPartyRock";
-// India-only discovery sources (mirror server INDIA_ONLY_SOURCE_IDS): only run
-// when the India region is on; greyed/forced-off in the popover otherwise.
-const INDIA_ONLY_SOURCE_IDS = ["internshala", "hirist", "cutshort", "adzuna"];
-// Keep in sync with dashboard/discovery_sources.py DISCOVERY_SOURCE_DEFS.
-const DISCOVERY_SOURCE_CATALOG = [
-  { id: "indeed", label: "Indeed", recency: true },
-  { id: "linkedin", label: "LinkedIn", recency: true },
-  { id: "greenhouse", label: "Greenhouse" },
-  { id: "lever", label: "Lever" },
-  { id: "ashby", label: "Ashby" },
-  { id: "recruitee", label: "Recruitee" },
-  { id: "personio", label: "Personio" },
-  { id: "smartrecruiters", label: "SmartRecruiters" },
-  { id: "workable", label: "Workable" },
-  { id: "rippling", label: "Rippling" },
-  { id: "breezy", label: "Breezy" },
-  { id: "bamboohr", label: "BambooHR" },
-  { id: "teamtailor", label: "Teamtailor" },
-  { id: "jazzhr", label: "JazzHR" },
-  { id: "pinpoint", label: "Pinpoint" },
-  { id: "builtin", label: "Built In", recency: true },
-  { id: "remoteok", label: "RemoteOK" },
-  { id: "remotive", label: "Remotive" },
-  { id: "himalayas", label: "Himalayas" },
-  { id: "jobicy", label: "Jobicy" },
-  { id: "rss_feeds", label: "RSS feeds" },
-  { id: "expresskaam", label: "Expresskaam", recency: true },
-  { id: "adzuna_us", label: "Adzuna (US)", recency: true },
-  { id: "internshala", label: "Internshala", india_only: true },
-  { id: "hirist", label: "Hirist", india_only: true },
-  { id: "cutshort", label: "Cutshort", india_only: true },
-  { id: "adzuna", label: "Adzuna (IN)", india_only: true, recency: true },
-];
+// Catalog SSOT: dashboard/static/filters_snapshot.js (from discovery_sources.py).
+// `var`, not `const`: the snapshot already var-declares this name on the shared
+// classic-script global. A second `const` is a SyntaxError, so app.js never runs.
+var DISCOVERY_SOURCE_CATALOG = Array.isArray(window.DISCOVERY_SOURCE_CATALOG)
+  ? window.DISCOVERY_SOURCE_CATALOG
+  : [];
+const INDIA_ONLY_SOURCE_IDS = DISCOVERY_SOURCE_CATALOG
+  .filter(c => c && c.india_only)
+  .map(c => c.id);
 function isIndiaOnlySource(id) {
   return INDIA_ONLY_SOURCE_IDS.includes(id)
     || DISCOVERY_SOURCE_CATALOG.some(c => c.id === id && c.india_only);
+}
+
+/** Always the full wired catalog; never let a short API/run list shrink Settings. */
+function mergedDiscoverySourceCatalog(disc) {
+  const base = Array.isArray(DISCOVERY_SOURCE_CATALOG) ? DISCOVERY_SOURCE_CATALOG : [];
+  const extra = (disc && Array.isArray(disc.source_catalog)) ? disc.source_catalog : [];
+  const byId = {};
+  for (const row of base) {
+    if (row && row.id) byId[row.id] = { ...row };
+  }
+  for (const row of extra) {
+    if (!row || !row.id) continue;
+    byId[row.id] = { ...(byId[row.id] || {}), ...row };
+  }
+  const ordered = [];
+  const seen = new Set();
+  for (const row of base) {
+    if (!row || !row.id || seen.has(row.id)) continue;
+    ordered.push(byId[row.id]);
+    seen.add(row.id);
+  }
+  for (const row of extra) {
+    if (!row || !row.id || seen.has(row.id)) continue;
+    ordered.push(byId[row.id]);
+    seen.add(row.id);
+  }
+  return ordered;
 }
 const DISCOVERY_SOURCES_STORAGE_KEY = "jobHunterDiscoverySources";
 const SOURCE_DAYS_MIN = 1;
@@ -2551,6 +2607,46 @@ function deletedReasonGroupTotal(key) {
   return null;
 }
 
+/** Jobs already in memory for one sidebar category (hidden prune reasons excluded). */
+function countLoadedDeletedReason(key) {
+  const k = key == null ? "" : String(key);
+  let n = 0;
+  for (const j of jobs || []) {
+    if (!j) continue;
+    if (typeof isHiddenFromDeletedUi === "function" && isHiddenFromDeletedUi(j)) continue;
+    const gk = typeof deletedReasonGroupKey === "function" ? deletedReasonGroupKey(j) : "";
+    if (typeof HIDDEN_FROM_DELETED_UI_REASONS !== "undefined"
+      && HIDDEN_FROM_DELETED_UI_REASONS.has(gk)) {
+      continue;
+    }
+    if (gk === k) n++;
+  }
+  return n;
+}
+
+/**
+ * Fold server count keys through the same aliases as row grouping.
+ * Otherwise a header keyed ``clearance`` has a count and zero children
+ * (rows land under ``clearance_or_intel``).
+ */
+function canonicalizeDeletedReasonCounts(raw) {
+  const out = Object.create(null);
+  if (!raw || typeof raw !== "object") return out;
+  for (const [rawKey, rawN] of Object.entries(raw)) {
+    const n = Number(rawN);
+    if (!Number.isFinite(n) || n <= 0) continue;
+    let key = rawKey == null ? "" : String(rawKey);
+    if (key === "__none__") key = "";
+    if (typeof isClosedPostingReasonKey === "function" && isClosedPostingReasonKey(key)) {
+      key = "closed_posting";
+    } else if (typeof normalizeDeletedReasonCode === "function") {
+      key = normalizeDeletedReasonCode(key);
+    }
+    out[key] = (out[key] || 0) + Math.max(0, n);
+  }
+  return out;
+}
+
 function deletedReasonGroupLabel(key) {
   return deletedReasonLabel(key, { short: true }) || "No reason";
 }
@@ -2728,7 +2824,14 @@ function jobMatchesPostedAccuracyFilter(j) {
 }
 
 function jobIsUnresolvedApplyUrl(job) {
-  return !!(job && (job.unresolved_apply_url || applyUrlNeedsResolution(job)));
+  if (!job) return false;
+  const href = (typeof applicationHref === "function" ? applicationHref(job) : "")
+    || job.apply_url || "";
+  if (href && typeof isAcceptedApplyHopDestination === "function"
+      && isAcceptedApplyHopDestination(href)) {
+    return false;
+  }
+  return !!(job.unresolved_apply_url || applyUrlNeedsResolution(job));
 }
 
 function jobHasResolvedAtsUrl(job) {
@@ -2786,7 +2889,9 @@ function jobMatchesFlagsFilter(j) {
 function jobMatchesDeletedReasonFilter(j) {
   if (!deletedReasonFilter) return true;
   const codes = deletedReasonCodes(j);
-  if (deletedReasonFilter === "__none__") return codes.length === 0;
+  if (deletedReasonFilter === "__none__") {
+    return codes.length === 0 && !(j && j.closed_posting);
+  }
   const want = normalizeDeletedReasonCode(deletedReasonFilter);
   // Umbrella: closed_posting (and concrete dead/404, closed/lever, …) match
   // the same Deleted sidebar group — never zero results for one ATS code.
@@ -3272,22 +3377,51 @@ function sortItems(items, key) {
   return items;
 }
 
+/** Wired Discover sources for the list Source filter — catalog SSOT, not loaded jobs. */
+function discoverySourceFilterEntries() {
+  const catalog = Array.isArray(DISCOVERY_SOURCE_CATALOG) ? DISCOVERY_SOURCE_CATALOG : [];
+  return catalog
+    .filter(c => c && c.id)
+    .map(c => ({ id: String(c.id), label: String(c.label || c.id) }));
+}
+
+/**
+ * Sidebar / Filters `#source-filter` options.
+ * Always the full wired catalog (filters_snapshot / discovery_sources), never a
+ * unique-set of currently loaded stamp rows — otherwise the list grows as
+ * infinite-scroll pages accumulate.
+ * Loaded-job hits may annotate labels as counts only; they must not add/remove rows.
+ */
 function populateSourceFilter() {
   const sel = document.getElementById("source-filter");
   if (!sel) return;
   const current = sourceFilter;
-  const sources = Array.from(new Set(
-    jobs.flatMap(j => jobSourceNames(j)).filter(Boolean)
-  )).sort();
+  const entries = discoverySourceFilterEntries();
+  const counts = Object.create(null);
+  for (const j of (Array.isArray(jobs) ? jobs : [])) {
+    const names = typeof jobSourceNames === "function" ? jobSourceNames(j) : [];
+    for (const n of names) {
+      const key = String(n || "").trim().toLowerCase();
+      if (!key) continue;
+      counts[key] = (counts[key] || 0) + 1;
+    }
+  }
+  const idSet = new Set(entries.map(e => e.id.toLowerCase()));
   sel.innerHTML = '<option value="">All sources</option>' +
-    sources.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("");
-  if (current && !sources.includes(current)) {
+    entries.map(e => {
+      const n = counts[e.id.toLowerCase()] || 0;
+      const label = n > 0 ? `${e.label} (${n})` : e.label;
+      return `<option value="${escapeHtml(e.id)}">${escapeHtml(label)}</option>`;
+    }).join("");
+  // Sticky orphan selection (legacy / non-catalog id) — keep selectable, do not grow from jobs.
+  if (current && !idSet.has(String(current).toLowerCase())) {
     sel.insertAdjacentHTML(
       "beforeend",
       `<option value="${escapeHtml(current)}">${escapeHtml(current)}</option>`
     );
   }
   sel.value = current || "";
+  sel.dataset.catalogCount = String(entries.length);
 }
 
 function populateDeletedReasonFilter() {
@@ -3348,6 +3482,61 @@ function toggleGroup(key) {
   render();
 }
 
+/** True when a Deleted reason category should show its nested jobs. */
+function isDeletedReasonExpanded(key) {
+  const k = key == null ? "" : String(key);
+  if (expandedDeletedReasons.has(k)) return true;
+  // Dropdown filter focuses one category — keep it open without mutating the set.
+  if (!deletedReasonFilter) return false;
+  if (deletedReasonFilter === "__none__") return k === "";
+  return deletedReasonFilter === k;
+}
+
+function toggleDeletedReason(key) {
+  const k = key == null ? "" : String(key);
+  const opening = !expandedDeletedReasons.has(k);
+  if (opening) expandedDeletedReasons.add(k);
+  else expandedDeletedReasons.delete(k);
+  if (opening) {
+    deletedCategoryFocus = k;
+    deletedCategoryPending = k;
+    if (deletedReasonCategoryDone) delete deletedReasonCategoryDone[k];
+    // A previous miss left the cursor mid-list while this header is still empty.
+    if (countLoadedDeletedReason(k) === 0 && deletedReasonServerOffset) {
+      delete deletedReasonServerOffset[k];
+    }
+  }
+  render();
+  if (typeof scrollOpenDeletedCategoryIntoView === "function") {
+    scrollOpenDeletedCategoryIntoView();
+  }
+  if (typeof maybeFetchMoreQueue === "function") maybeFetchMoreQueue();
+}
+
+/** Last category (No reason) expands below the fold; pin its header so rows are visible. */
+function scrollOpenDeletedCategoryIntoView() {
+  if (queue !== "deleted") return;
+  if (typeof deletedCategoryFocus !== "string") return;
+  if (typeof isDeletedReasonExpanded === "function"
+      && !isDeletedReasonExpanded(deletedCategoryFocus)) {
+    return;
+  }
+  const list = document.getElementById("job-list");
+  if (!list) return;
+  const want = deletedCategoryFocus;
+  let header = null;
+  list.querySelectorAll(".job-row.reason-header[data-reason-key]").forEach(el => {
+    if (header) return;
+    if ((el.getAttribute("data-reason-key") || "") === want) header = el;
+  });
+  if (!header) return;
+  const top = header.offsetTop;
+  const viewBottom = list.scrollTop + (list.clientHeight || 0);
+  if (top < list.scrollTop + 2 || top > viewBottom - 96) {
+    list.scrollTop = Math.max(0, top);
+  }
+}
+
 /** Group key for the current groupBy mode (null when ungrouped). */
 function jobGroupKey(job) {
   if (!job || groupBy === "none") return null;
@@ -3359,6 +3548,7 @@ function jobGroupKey(job) {
  * Single source of truth for list tint classes after any render/expand/select.
  * Job row: selected iff id === selectedId.
  * Group header: selected (darker orange) iff expanded OR contains selectedId.
+ * Deleted reason header: selected iff expanded OR contains selectedId.
  */
 function syncListSelection() {
   const list = document.getElementById("job-list");
@@ -3370,6 +3560,17 @@ function syncListSelection() {
   list.querySelectorAll(".job-row.group-header[data-group]").forEach(header => {
     const key = header.getAttribute("data-group");
     header.classList.toggle("selected", expandedGroups.has(key) || (selectedKey != null && key === selectedKey));
+  });
+  const selectedReason = selectedId && queue === "deleted"
+    ? deletedReasonGroupKey(jobs.find(j => j.id === selectedId) || {})
+    : null;
+  list.querySelectorAll(".job-row.reason-header[data-reason-key]").forEach(header => {
+    const key = header.getAttribute("data-reason-key") || "";
+    const open = isDeletedReasonExpanded(key);
+    header.classList.toggle("selected", open || (selectedReason != null && key === selectedReason));
+    header.setAttribute("aria-expanded", open ? "true" : "false");
+    const icon = header.querySelector(".expand-icon");
+    if (icon) icon.textContent = open ? "▾" : "▸";
   });
 }
 
@@ -3922,6 +4123,7 @@ function saveQueueViewState(q) {
     selectedId: selectedId || null,
     scrollTop: list ? list.scrollTop : 0,
     expandedGroups: [...expandedGroups],
+    expandedDeletedReasons: [...expandedDeletedReasons],
   };
 }
 
@@ -3940,12 +4142,17 @@ function applyQueueViewState(q) {
         activityEvents = [];
       }
     }
-    // Leave expandedGroups alone — do not force-collapse on first visit.
+    // Leave expanded sets alone — do not force-collapse on first visit.
     return null;
   }
   expandedGroups = new Set(
     Array.isArray(st.expandedGroups)
       ? st.expandedGroups.filter((k) => typeof k === "string")
+      : [],
+  );
+  expandedDeletedReasons = new Set(
+    Array.isArray(st.expandedDeletedReasons)
+      ? st.expandedDeletedReasons.filter((k) => typeof k === "string")
       : [],
   );
   let nextId = null;
@@ -4469,8 +4676,11 @@ function _armUnreachableGrace() {
   const wait = Math.max(0, POLL_BANNER_GRACE_MS - (Date.now() - _pollWatchStartedAt));
   _bannerGraceTimer = setTimeout(() => {
     _bannerGraceTimer = null;
-    if (_pollEverSucceeded) return;
-    setSyncState("error");
+    // In-flight or aborted boot is not an outage. Banner only after real fails.
+    if (_pollEverSucceeded || _pollInFlight) return;
+    if (_pollFailCount >= POLL_FAILS_BEFORE_BANNER) {
+      setSyncState("error");
+    }
   }, wait);
 }
 
@@ -4496,6 +4706,87 @@ function _notePollSuccess() {
 function _isSupersededPollAbort(err) {
   if (!err || err.name !== "AbortError") return false;
   return !_jobsPollTimedOut;
+}
+
+let _healthProbeInFlight = null;
+let _dashboardBootAbort = null;
+let _dashboardUnloading = false;
+
+/** True when /api/health answers. A slow /api/jobs must not look like a dead server. */
+async function _healthLooksReachable() {
+  if (_healthProbeInFlight) return _healthProbeInFlight;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => {
+    try { ctrl.abort(); } catch (_) { /* ignore */ }
+  }, 2000);
+  const probe = (async () => {
+    try {
+      const res = await fetch("/api/health", {
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: ctrl.signal,
+      });
+      return !!(res && res.ok);
+    } catch (_) {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+  _healthProbeInFlight = probe;
+  try {
+    return await probe;
+  } finally {
+    if (_healthProbeInFlight === probe) _healthProbeInFlight = null;
+  }
+}
+
+/**
+ * Count a jobs-list failure toward the red banner only if /api/health is
+ * also down. Abort, 503 busy, and one slow stamp do not.
+ */
+async function _noteJobsUnreachable() {
+  let healthOk = false;
+  try {
+    healthOk = await _healthLooksReachable();
+  } catch (_) {
+    healthOk = false;
+  }
+  if (healthOk) {
+    _pollFailCount = 0;
+    if (_syncState === "error") {
+      setSyncState(_pollEverSucceeded ? "live" : "stale");
+    }
+    return;
+  }
+  _pollFailCount = Math.min(_pollFailCount + 1, 6);
+  const ready = _pollFailCount >= POLL_FAILS_BEFORE_BANNER
+    && !_pollInFlight
+    && (_pollEverSucceeded || !_bannerGraceActive());
+  if (ready) {
+    setSyncState("error");
+    return;
+  }
+  if (_syncState !== "error") applySyncDotUI("stale");
+  _armUnreachableGrace();
+}
+
+function _schedulePollRecovery() {
+  if (_dashboardUnloading) return;
+  if (_pollBackoffTimer != null) clearTimeout(_pollBackoffTimer);
+  _pollBackoffTimer = setTimeout(() => {
+    _pollBackoffTimer = null;
+    if (_dashboardUnloading) return;
+    poll();
+  }, POLL_RECOVERY_MS);
+}
+
+/** Cmd+R: cancel this document's boot so the next page is not stuck behind it. */
+function cancelInflightDashboardFetches() {
+  _dashboardUnloading = true;
+  _jobsPollTimedOut = false;
+  try { if (_jobsPollAbort) _jobsPollAbort.abort(); } catch (_) { /* ignore */ }
+  try { if (_dashboardBootAbort) _dashboardBootAbort.abort(); } catch (_) { /* ignore */ }
 }
 
 /** Persistent boot/render failure banner (index.html #boot-error-bar). */
@@ -5347,12 +5638,16 @@ function renderDeletedReasonGroups(items) {
     const total = deletedReasonGroupTotal(key);
     const n = total != null ? total : groupItems.length;
     if (n <= 0) return "";
+    const expanded = isDeletedReasonExpanded(key);
+    const containsSelected = groupItems.some(j => j.id === selectedId);
     const title = escapeAttr(
       `Permanently remove ${n} deleted job(s) in “${label}”`
     );
     return `
-    <div class="job-row reason-header" data-reason-key="${reasonAttr}">
-      <div class="reason-rail"></div>
+    <div class="job-row reason-header${expanded || containsSelected ? " selected" : ""}" role="button" tabindex="0"
+      data-reason-key="${reasonAttr}" aria-expanded="${expanded ? "true" : "false"}"
+      title="${escapeAttr(expanded ? `Collapse ${label}` : `Expand ${label}`)}">
+      <div class="expand-icon">${expanded ? "▾" : "▸"}</div>
       <div>
         <div class="co">${escapeHtml(label)} <span class="count">${n}</span></div>
       </div>
@@ -5363,7 +5658,7 @@ function renderDeletedReasonGroups(items) {
           onclick="event.stopPropagation(); emptyDeletedReason('${reasonJs}')">Empty</button>
       </div>
     </div>
-    ${groupItems.map(job => renderJobRow(job, { nested: true })).join("")}
+    ${expanded ? groupItems.map(job => renderJobRow(job, { nested: true })).join("") : ""}
   `;
   }).join("");
 }
@@ -5433,6 +5728,7 @@ let _lastListFilterKey = null;
 let _listScrollBound = false;
 let _listScrollRaf = 0;
 let _listRowPlan = [];
+let _listVirtKey = "";
 
 /** Fingerprint list-driving state (selection changes alone must not rebuild 10k rows). */
 function listFilterKey() {
@@ -5455,6 +5751,7 @@ function listFilterKey() {
     jobs.length,
     lastJobsRevision,
     [...expandedGroups].sort().join("\0"),
+    [...expandedDeletedReasons].sort().join("\0"),
   ].join("\x1e");
 }
 
@@ -5464,7 +5761,9 @@ function buildListRowPlan(visible) {
     rows.push({
       kind: "job",
       est: LIST_ROW_EST_JOB,
-      html: renderJobRow(job, opts),
+      jobId: job && job.id,
+      job,
+      opts,
     });
   };
 
@@ -5500,15 +5799,20 @@ function buildListRowPlan(visible) {
       const total = deletedReasonGroupTotal(key);
       const n = total != null ? total : groupItems.length;
       if (n <= 0) continue;
+      const expanded = isDeletedReasonExpanded(key);
+      const containsSelected = groupItems.some(j => j.id === selectedId);
       const title = escapeAttr(
         `Permanently remove ${n} deleted job(s) in “${label}”`,
       );
       rows.push({
         kind: "reason",
         est: LIST_ROW_EST_REASON,
+        reasonKey: key,
         html: `
-    <div class="job-row reason-header" data-reason-key="${reasonAttr}">
-      <div class="reason-rail"></div>
+    <div class="job-row reason-header${expanded || containsSelected ? " selected" : ""}" role="button" tabindex="0"
+      data-reason-key="${reasonAttr}" aria-expanded="${expanded ? "true" : "false"}"
+      title="${escapeAttr(expanded ? `Collapse ${label}` : `Expand ${label}`)}">
+      <div class="expand-icon">${expanded ? "▾" : "▸"}</div>
       <div>
         <div class="co">${escapeHtml(label)} <span class="count">${n}</span></div>
       </div>
@@ -5520,7 +5824,37 @@ function buildListRowPlan(visible) {
       </div>
     </div>`,
       });
-      for (const job of groupItems) pushJob(job, { nested: true });
+      if (expanded) {
+        for (const job of groupItems) pushJob(job, { nested: true });
+        if (n > groupItems.length) {
+          const fetching = (typeof _deletedCategoryFetchInFlight === "string"
+              && _deletedCategoryFetchInFlight === key)
+            || (typeof deletedCategoryPending === "string"
+              && deletedCategoryPending === key);
+          let moreLabel;
+          // Loading only while a request is actually in flight. An empty
+          // body with no request (or a finished miss) must not spin forever.
+          if (groupItems.length === 0 && fetching) {
+            moreLabel = `Loading ${label}…`;
+          } else if (groupItems.length === 0) {
+            moreLabel = `Couldn't load ${label} — retry`;
+          } else {
+            moreLabel = `Showing ${groupItems.length} of ${n} — load more`;
+          }
+          rows.push({
+            kind: "reason-more",
+            est: LIST_ROW_EST_REASON,
+            reasonKey: key,
+            html: `
+    <div class="job-row reason-more nested" role="button" tabindex="0"
+      data-reason-more="${reasonAttr}">
+      <div class="status-rail deleted"></div>
+      <div><div class="ttl">${escapeHtml(moreLabel)}</div></div>
+      <div class="age"></div>
+    </div>`,
+          });
+        }
+      }
     }
     return rows;
   }
@@ -5613,17 +5947,74 @@ function listVirtualWindow(rows, scrollTop, viewH) {
   return { startIdx, endIdx, topPad, bottomPad };
 }
 
+function listVirtualWindowKey(win, rowCount) {
+  return `${win.startIdx}:${win.endIdx}:${rowCount}`;
+}
+
+/** Paint HTML only for rows in (or about to enter) the window. */
+function rowPlanHtml(row) {
+  if (!row) return "";
+  if (row.html) return row.html;
+  if (row.kind === "job" && row.job) {
+    row.html = renderJobRow(row.job, row.opts || {});
+    return row.html;
+  }
+  return "";
+}
+
+/** Job ids in the estimated viewport, plus extraAhead rows past the window. */
+function listWindowJobIds(rows, scrollTop, viewH, extraAhead = 0, extraBehind = 0) {
+  if (!rows || !rows.length) return [];
+  const { startIdx, endIdx } = listVirtualWindow(rows, scrollTop, viewH);
+  const first = Math.max(0, startIdx - extraBehind);
+  const last = Math.min(rows.length, endIdx + extraAhead);
+  const ids = [];
+  for (let i = first; i < last; i++) {
+    const r = rows[i];
+    const id = r && (r.jobId || (r.job && r.job.id));
+    if (id) ids.push(id);
+  }
+  return ids;
+}
+
+function jdNeighborIds(jobId, orderedIds, { behind = JD_PREFETCH_BEHIND, ahead = JD_PREFETCH_AHEAD } = {}) {
+  const idx = orderedIds.indexOf(jobId);
+  if (idx < 0) return [];
+  const out = [];
+  for (let off = -behind; off <= ahead; off++) {
+    if (off === 0) continue;
+    const id = orderedIds[idx + off];
+    if (id) out.push(id);
+  }
+  return out;
+}
+
 function renderListRowHtml(rows, list) {
+  const paint = (slice) => slice.map(rowPlanHtml).join("");
   if (rows.length <= LIST_VIRTUAL_THRESHOLD) {
-    return rows.map(r => r.html).join("");
+    return paint(rows);
   }
   const scrollTop = list ? list.scrollTop : 0;
   const viewH = list && list.clientHeight ? list.clientHeight : 480;
   const { startIdx, endIdx, topPad, bottomPad } = listVirtualWindow(rows, scrollTop, viewH);
-  const slice = rows.slice(startIdx, endIdx).map(r => r.html).join("");
   return `<div class="list-virtual-pad" style="height:${topPad}px" aria-hidden="true"></div>`
-    + slice
+    + paint(rows.slice(startIdx, endIdx))
     + `<div class="list-virtual-pad" style="height:${bottomPad}px" aria-hidden="true"></div>`;
+}
+
+function paintVirtualListIfNeeded(el) {
+  if (!el || _listRowPlan.length <= LIST_VIRTUAL_THRESHOLD) return false;
+  const viewH = el.clientHeight || 480;
+  const win = listVirtualWindow(_listRowPlan, el.scrollTop, viewH);
+  const key = listVirtualWindowKey(win, _listRowPlan.length);
+  if (key === _listVirtKey && el.querySelector(".list-virtual-pad")) return false;
+  _listVirtKey = key;
+  const savedScroll = el.scrollTop;
+  el.innerHTML = renderListRowHtml(_listRowPlan, el);
+  el.scrollTop = savedScroll;
+  bindJobListRows(el);
+  if (typeof syncListSelection === "function") syncListSelection();
+  return true;
 }
 
 function bindJobListRows(list) {
@@ -5635,26 +6026,36 @@ function bindJobListRows(list) {
       if (e.key === "Enter") toggleGroup(key);
     });
   });
-  // Clicking a Deleted reason header focuses that category (server-filtered
-  // paging) so scroll can exhaust the DB total (e.g. all 712 Excessive YOE).
+  // Clicking a Deleted reason header expands/collapses that category (multi-open).
+  // Use the Deleted reason filter dropdown to server-filter a single category.
   list.querySelectorAll(".job-row.reason-header[data-reason-key]").forEach(row => {
     const key = row.getAttribute("data-reason-key") || "";
-    row.style.cursor = "pointer";
-    row.title = key
-      ? `Show only ${deletedReasonGroupLabel(key)} — scroll loads the full category`
-      : "Show only jobs with no delete reason";
     row.addEventListener("click", (e) => {
       if (e.target.closest(".empty-reason-btn")) return;
       if (queue !== "deleted") return;
-      const filterVal = key === "" ? "__none__" : key;
-      const next = filterVal === deletedReasonFilter ? "" : filterVal;
-      deletedReasonFilter = next;
-      const sel = document.getElementById("deleted-reason-filter");
-      if (sel) sel.value = next;
-      saveFilterState();
-      updateFiltersChrome();
-      render();
-      if (typeof refetchJobsForListFilters === "function") refetchJobsForListFilters();
+      toggleDeletedReason(key);
+    });
+    row.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      if (e.target.closest(".empty-reason-btn")) return;
+      e.preventDefault();
+      if (queue !== "deleted") return;
+      toggleDeletedReason(key);
+    });
+  });
+  list.querySelectorAll(".job-row.reason-more[data-reason-more]").forEach(row => {
+    const key = row.getAttribute("data-reason-more") || "";
+    const load = (e) => {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      if (typeof loadMoreDeletedReason === "function") loadMoreDeletedReason(key);
+    };
+    row.addEventListener("click", load);
+    row.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      load(e);
     });
   });
 }
@@ -5666,18 +6067,17 @@ function bindJobListScroll() {
   _listScrollBound = true;
   list.addEventListener("scroll", () => {
     maybeFetchMoreQueue();
-    if (_listRowPlan.length <= LIST_VIRTUAL_THRESHOLD) return;
     if (_listScrollRaf) cancelAnimationFrame(_listScrollRaf);
     _listScrollRaf = requestAnimationFrame(() => {
       _listScrollRaf = 0;
       const el = document.getElementById("job-list");
-      if (!el || _listRowPlan.length <= LIST_VIRTUAL_THRESHOLD) return;
-      const savedScroll = el.scrollTop;
-      el.innerHTML = renderListRowHtml(_listRowPlan, el);
-      el.scrollTop = savedScroll;
-      bindJobListRows(el);
-      syncListSelection();
-      maybeFetchMoreQueue();
+      if (!el) return;
+      if (_listRowPlan.length > LIST_VIRTUAL_THRESHOLD) {
+        paintVirtualListIfNeeded(el);
+        maybeFetchMoreQueue();
+      }
+      // Viewport + next-N JD warm on idle — never fetch a JD on the scroll rAF.
+      scheduleJdCacheWarm();
     });
   }, { passive: true });
 }
@@ -5719,6 +6119,7 @@ function renderList() {
   const emptyEl = document.getElementById("filter-empty");
   if (!visible.length) {
     _listRowPlan = [];
+    _listVirtKey = "";
     list.innerHTML = "";
     if (emptyEl) {
       emptyEl.classList.add("visible");
@@ -5737,12 +6138,13 @@ function renderList() {
 
   const savedScroll = list.scrollTop;
   _listRowPlan = buildListRowPlan(visible);
+  _listVirtKey = "";
   list.innerHTML = renderListRowHtml(_listRowPlan, list);
   if (savedScroll > 0) list.scrollTop = savedScroll;
   bindJobListScroll();
   bindJobListRows(list);
   syncListSelection();
-  // After first paint: idle-warm JDs for visible/open-queue rows (never blocks /api/jobs).
+  // After first paint: idle-warm JDs for the viewport + next N (never blocks /api/jobs).
   scheduleJdCacheWarm();
 }
 
@@ -5752,6 +6154,10 @@ function selectJob(id, opts = {}) {
   if (job) {
     const key = jobGroupKey(job);
     if (key) expandedGroups.add(key);
+    if (queue === "deleted") {
+      const reasonKey = deletedReasonGroupKey(job);
+      if (reasonKey != null) expandedDeletedReasons.add(reasonKey);
+    }
     if (siblingsPanelCompany && companyKey(job) !== siblingsPanelCompany) {
       siblingsPanelCompany = null;
     }
@@ -5776,6 +6182,8 @@ function selectJob(id, opts = {}) {
   loadActivity();
   loadJobDescription(id);
   prefetchJdNeighbors(id);
+  // Re-check disk stamp on dossier open — do not wait for Generate.
+  refreshJobResumeFromServer(id);
 }
 
 // Keep in sync with scripts/apply_urls.py AGGREGATOR_HOST_HINTS (+ intermediate boards).
@@ -5795,6 +6203,32 @@ function isAggregatorHost(url) {
   try {
     const h = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
     return AGGREGATOR_HOST_HINTS.some((hint) => h.includes(hint));
+  } catch (_) {
+    return false;
+  }
+}
+
+/** Offsite Apply hop: company / ATS / Dice / Jobright / Indeed / … — not LinkedIn. */
+function isAcceptedApplyHopDestination(url) {
+  if (!url) return false;
+  try {
+    const u = new URL(String(url));
+    if (!/^https?:$/.test(u.protocol)) return false;
+    const path = u.pathname || "";
+    if (/\.(png|jpe?g|gif|webp|svg|css|js|mjs|woff2?|ttf|eot|ico)(\?|$)/i.test(path)) return false;
+    const h = (u.hostname || "").replace(/^www\./, "").toLowerCase();
+    if (!h || h.includes("linkedin.com")) return false;
+    if (h === "adzuna.com" || h.endsWith(".adzuna.com") || h.startsWith("adzuna.") || h.includes(".adzuna.")) {
+      return false;
+    }
+    const intermediate = [
+      "pulsjob.com", "nodeflair.com", "gamesjobsdirect.com",
+      "agenticcareers.com", "agenticcareers.io",
+      "sterlingapply.com", "apply.sterling",
+      "appcast.io", "click.appcast.io",
+    ];
+    if (intermediate.some((hint) => h.includes(hint))) return false;
+    return true;
   } catch (_) {
     return false;
   }
@@ -5865,13 +6299,22 @@ function isEasyApplyJob(job) {
   return false;
 }
 
-/** True when the visible apply link is still LinkedIn/Indeed/etc. (not resolved to company ATS). */
+/** True when the visible apply link is still LinkedIn / unwrap-landing (not an accepted hop). */
 function applyUrlNeedsResolution(job) {
   if (!job || isEasyApplyJob(job)) return false;
   const href = applicationHref(job);
-  if (!href || !isAggregatorHost(href)) return false;
+  if (!href) return false;
+  if (typeof isAcceptedApplyHopDestination === "function" && isAcceptedApplyHopDestination(href)) {
+    return false;
+  }
+  if (!isAggregatorHost(href)) return false;
   const res = job.apply_url_resolution;
   if (res && res.confidence === "high" && res.url && !isAggregatorHost(res.url)) return false;
+  if (res && res.confidence === "high" && res.url
+      && typeof isAcceptedApplyHopDestination === "function"
+      && isAcceptedApplyHopDestination(res.url)) {
+    return false;
+  }
   return true;
 }
 
@@ -6078,9 +6521,9 @@ function scheduleJdCacheWarm() {
     _jdPrefetchIdleHandle = null;
   }
   if (typeof requestIdleCallback === "function") {
-    _jdPrefetchIdleHandle = requestIdleCallback(kick, { timeout: 1200 });
+    _jdPrefetchIdleHandle = requestIdleCallback(kick, { timeout: 400 });
   } else {
-    _jdPrefetchIdleHandle = setTimeout(kick, 80);
+    _jdPrefetchIdleHandle = setTimeout(kick, 48);
   }
 }
 
@@ -6091,14 +6534,18 @@ async function warmJdCacheForVisible(gen) {
     ids.push(id);
   };
   push(selectedId);
-  for (const id of _jdRecentlyViewed) push(id);
-  const virtualList = _listRowPlan.length > LIST_VIRTUAL_THRESHOLD;
-  if (!virtualList) {
-    for (const job of visibleJobs()) {
-      if (ids.length >= JD_PREFETCH_MAX) break;
-      push(job.id);
-    }
-  }
+  for (const id of _jdRecentlyViewed.slice(0, 4)) push(id);
+  const list = document.getElementById("job-list");
+  const scrollTop = list ? list.scrollTop : 0;
+  const viewH = list && list.clientHeight ? list.clientHeight : 480;
+  const windowIds = listWindowJobIds(
+    _listRowPlan,
+    scrollTop,
+    viewH,
+    JD_PREFETCH_AHEAD,
+    JD_PREFETCH_BEHIND,
+  );
+  for (const id of windowIds) push(id);
   const need = ids.filter(jdNeedsFetch).slice(0, JD_PREFETCH_MAX);
   for (let i = 0; i < need.length; i += JD_PREFETCH_CHUNK) {
     if (gen !== _jdPrefetchGen) return;
@@ -6110,13 +6557,8 @@ async function warmJdCacheForVisible(gen) {
 
 function prefetchJdNeighbors(jobId) {
   const vis = visibleJobs();
-  const idx = vis.findIndex(j => j.id === jobId);
-  if (idx < 0) return;
-  const neighborIds = [];
-  for (const off of [-2, -1, 1, 2, 3]) {
-    const j = vis[idx + off];
-    if (j) neighborIds.push(j.id);
-  }
+  const ordered = vis.map(j => j && j.id).filter(Boolean);
+  const neighborIds = jdNeighborIds(jobId, ordered);
   for (const id of neighborIds) {
     if (jdNeedsFetch(id)) loadJobDescription(id, { background: true });
   }
@@ -6328,13 +6770,64 @@ function jdFetchButtonHtml(job, { placement = "toolbar" } = {}) {
 }
 
 const ENRICH_TIMEOUT_MS = 28_000;
+/** After Serve-safe 202 accepted, keep polling the worker task (matches enrich budget). */
+const ENRICH_POLL_BUDGET_MS = 150_000;
+
+async function pollWorkQueueTask(taskId, budgetMs, signal) {
+  const deadline = Date.now() + Math.max(1000, Number(budgetMs) || ENRICH_POLL_BUDGET_MS);
+  let last = null;
+  while (Date.now() < deadline) {
+    if (signal && signal.aborted) {
+      const err = new Error("aborted");
+      err.name = "AbortError";
+      throw err;
+    }
+    const res = await fetch(`/api/work-queue/${encodeURIComponent(taskId)}`, {
+      method: "GET",
+      signal,
+    });
+    if (redirectToLoginIfUnauthorized(res)) {
+      return { http_status: 401, body: { ok: false, error: "unauthorized" }, done: true };
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        http_status: res.status,
+        body: data || { ok: false, error: `task poll failed (${res.status})` },
+        done: true,
+      };
+    }
+    last = data;
+    if (data && data.done) {
+      return {
+        http_status: data.http_status || (data.status === "done" ? 200 : 500),
+        body: (data.body && typeof data.body === "object") ? data.body : {},
+        done: true,
+      };
+    }
+    await new Promise((r) => setTimeout(r, 800));
+  }
+  return {
+    http_status: 504,
+    body: {
+      ok: false,
+      reason: "timeout",
+      error: (last && last.error) || "Resolve & Fetch timed out waiting for worker.",
+    },
+    done: true,
+  };
+}
 
 async function enrichJob(jobId) {
   if (enrichInflight.has(jobId)) return;
   enrichInflight.add(jobId);
   if (selectedId === jobId) renderDossier();
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), ENRICH_TIMEOUT_MS);
+  // Soft-wait POST ~18s + poll budget; abort only covers the whole enrich UX.
+  const timeoutId = setTimeout(
+    () => controller.abort(),
+    ENRICH_TIMEOUT_MS + ENRICH_POLL_BUDGET_MS,
+  );
   const paintEnrichFailure = (msg) => {
     const existing = (typeof jdCache !== "undefined" && jdCache.get)
       ? jdCache.get(jobId)
@@ -6353,18 +6846,44 @@ async function enrichJob(jobId) {
       ? jobs.find(j => j && j.id === jobId)
       : null;
     const force = !!(localJob && !jobFetchJdNeedsAttention(localJob));
-    const res = await fetch(
-      `/api/jobs/${encodeURIComponent(jobId)}/enrich`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ write: true, force }),
-        signal: controller.signal,
-      },
-    );
-    if (redirectToLoginIfUnauthorized(res)) return;
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 202 || (data && data.queued)) {
+    const postController = new AbortController();
+    const postTimeoutId = setTimeout(() => postController.abort(), ENRICH_TIMEOUT_MS);
+    let res;
+    let data;
+    try {
+      res = await fetch(
+        `/api/jobs/${encodeURIComponent(jobId)}/enrich`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ write: true, force }),
+          signal: postController.signal,
+        },
+      );
+      if (redirectToLoginIfUnauthorized(res)) return;
+      data = await res.json().catch(() => ({}));
+    } finally {
+      clearTimeout(postTimeoutId);
+    }
+    // 202 accepted (worker still running): poll task — do not treat as failure.
+    if (
+      (res.status === 202 || (data && data.queued))
+      && data
+      && data.task_id
+      && (data.pending || data.reason === "accepted")
+    ) {
+      showToast(
+        data.message || "Still working…",
+        { title: "Resolve & Fetch", ms: 3200 },
+      );
+      const polled = await pollWorkQueueTask(
+        data.task_id,
+        ENRICH_POLL_BUDGET_MS,
+        controller.signal,
+      );
+      res = { ok: (polled.http_status || 500) < 400, status: polled.http_status || 500 };
+      data = polled.body || {};
+    } else if (res.status === 202 || (data && data.queued)) {
       const msg = (data && (data.message || data.error))
         || "Worker is down — queued; retry when Chrome is attached.";
       paintEnrichFailure(msg);
@@ -6399,6 +6918,14 @@ async function enrichJob(jobId) {
     }
     enrichInflight.delete(jobId);
     if (selectedId === jobId) renderDossier();
+    if (data.pruned || data.deleted_reason === "easy_apply" || data.reason === "easy_apply") {
+      showToast(
+        data.message || "Easy Apply only — pruned.",
+        { kind: "ok", title: "Resolve & Fetch", ms: 4200 },
+      );
+      await poll();
+      return;
+    }
     if (data.message && !data.resolved && !data.jd_filled) {
       showToast(data.message, { kind: "ok", title: "Resolve & Fetch", ms: 4200 });
       await poll();
@@ -6640,10 +7167,39 @@ function formatDateFull(d) {
 }
 
 function jobHasDiskResume(job) {
-  // UI-005 / DASH2-005: prefer server disk-truth flag; fall back to path.
+  // Prefer server disk-truth flag; fall back to path when stamp is missing.
+  // Never treat an explicit false stamp as "maybe path" — list slim now
+  // re-resolves disk so false means verified missing.
   if (!job) return false;
   if (typeof job.resume_on_disk === "boolean") return job.resume_on_disk;
   return !!(job.resume_path);
+}
+
+/** Merge resume stamp fields from GET /api/jobs/<id> (repairs stale red Resume). */
+async function refreshJobResumeFromServer(jobId) {
+  if (!jobId) return;
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || data.id !== jobId) return;
+    const job = jobs.find(j => j.id === jobId);
+    if (!job) return;
+    const prevOn = job.resume_on_disk;
+    const prevPath = job.resume_path;
+    if (typeof data.resume_on_disk === "boolean") job.resume_on_disk = data.resume_on_disk;
+    if ("resume_path" in data) job.resume_path = data.resume_path;
+    if ("resume_display_name" in data) job.resume_display_name = data.resume_display_name;
+    if ("resume_by_company_path" in data && data.resume_by_company_path) {
+      job.resume_by_company_path = data.resume_by_company_path;
+    }
+    if (
+      selectedId === jobId
+      && (job.resume_on_disk !== prevOn || job.resume_path !== prevPath)
+    ) {
+      renderDossier();
+    }
+  } catch (_) { /* ignore — poll will refresh */ }
 }
 
 /** Disk PDF, or Test Mode "treat as on file" (skip tailor UX only). */
@@ -6724,17 +7280,34 @@ function pathHintHtml(job) {
   return `<span class="hint-strong">No resume on file</span> · Fill will run PartyRock then apply`;
 }
 
+/** Live LinkedIn resolve session from /api/status (not last job resolve reason). */
+let linkedinResolveSession = null;
+
+function linkedinResolveSessionReady() {
+  const s = linkedinResolveSession;
+  return !!(s && (s.session_ready || s.cdp_li_at || s.cookies_readable));
+}
+
 function applyResolveLabel(job) {
   if (!job) return "";
   const status = String(job.apply_resolve_status || "").trim();
   if (!status || status === "ok") return "";
   const reason = String(job.apply_resolve_reason || "").trim();
+  // Stale auth failure vs live ChromeLinkedInResolve session.
+  if (
+    (reason === "not_logged_in" || reason === "authwall")
+    && linkedinResolveSessionReady()
+  ) {
+    return "Resolve: session ready — retry";
+  }
   const human = {
     no_external_apply: "no external apply",
     easy_apply: "Easy Apply only",
     not_logged_in: "not logged in",
     authwall: "not logged in",
     blocked_captcha: "CAPTCHA",
+    challenge: "bot check",
+    site_blocked: "blocked",
     no_ats_host: "no ATS found",
     unfetchable_ats: "Workday/iCIMS",
     browser_error: "browser error",
@@ -6759,7 +7332,14 @@ function applyResolveNoteHtml(job) {
   const label = applyResolveLabel(job);
   if (!label) return "";
   const status = String(job.apply_resolve_status || "").trim();
-  const title = String(job.apply_resolve_message || label).trim();
+  const reason = String(job.apply_resolve_reason || "").trim();
+  let title = String(job.apply_resolve_message || label).trim();
+  if (
+    (reason === "not_logged_in" || reason === "authwall")
+    && linkedinResolveSessionReady()
+  ) {
+    title = "LinkedIn resolve Chrome is logged in — click Resolve & Fetch to retry";
+  }
   const cls = status === "failed" ? "apply-resolve-note failed" : "apply-resolve-note";
   return `<span class="${cls}" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
 }
@@ -6937,7 +7517,9 @@ function renderFillPopover(job) {
       onclick="${escapeAttr(`event.stopPropagation(); executeFillMenuOption('${jid}', 'with-resume')`)}">Fill</button>
     <button type="button" class="pop-btn" role="menuitem"
       ${resumeOnlyBlocked ? "disabled" : ""}
-      title="PartyRock + compile PDF, then stop — no form fill"
+      title="${jobHasDiskResume(job)
+        ? "Resume already on file — confirms before opening PartyRock to regenerate"
+        : "PartyRock + compile PDF, then stop — no form fill"}"
       onclick="${escapeAttr(`event.stopPropagation(); executeFillMenuOption('${jid}', 'resume-only')`)}">Generate resume only</button>
   </div>`;
 }
@@ -7404,9 +7986,20 @@ function executeResumeOnly(jobId) {
     alert("Generate resume blocked — this job is already running or held Ready/CAPTCHA.");
     return;
   }
+  // PDF already on disk — do not open PartyRock unless the user confirms regenerate.
+  let forceRegenerate = false;
+  if (jobHasDiskResume(job)) {
+    if (!confirm("Resume already on file. Regenerate with PartyRock anyway?")) {
+      closeDossierActionPopovers();
+      previewJobResume(jobId);
+      showToast("Using existing resume on file.", { kind: "ok", ms: 3200 });
+      return;
+    }
+    forceRegenerate = true;
+  }
   closeDossierActionPopovers();
   _fillFaceBusyJobs.add(jobId);
-  Promise.resolve(startJobFillMode(jobId, "resume-only")).finally(() => {
+  Promise.resolve(startJobFillMode(jobId, "resume-only", { forceRegenerate })).finally(() => {
     _fillFaceBusyJobs.delete(jobId);
   });
 }
@@ -7455,21 +8048,24 @@ async function clearJobResume(jobId) {
   await poll();
 }
 
-async function startJobFillMode(jobId, mode) {
+async function startJobFillMode(jobId, mode, opts = {}) {
   // with-resume → skip PartyRock only when resume is usable (on disk) or
   // Test Mode can bypass (dummy fill). Real mode without PDF must not claim
   // skip — use Tailor instead (UI-006).
   // tailor → force PartyRock even if a resume is already on disk
   // resume-only → PartyRock + compile/publish, then stop (no form fill)
+  //   unless a PDF is already on disk and the user did not confirm regenerate
   let normalized = mode === "tailor" || mode === "with-resume" || mode === "resume-only"
     ? mode
     : "tailor";
   if (normalized === "retry") normalized = "with-resume";
   const job = jobs.find(j => j.id === jobId);
   if (normalized === "resume-only") {
+    const hasDisk = jobHasDiskResume(job);
+    const forceRegenerate = !!(opts && opts.forceRegenerate);
     await startJob(jobId, {
-      skipPartyrock: false,
-      forcePartyrock: true,
+      skipPartyrock: hasDisk && !forceRegenerate,
+      forcePartyrock: !hasDisk || forceRegenerate,
       resumeOnly: true,
     });
     return;
@@ -7976,6 +8572,12 @@ function jobCanResolveApplyUrl(job) {
 
 function jobResolveNeedsAttention(job) {
   if (!job) return false;
+  const href = (typeof applicationHref === "function" ? applicationHref(job) : "")
+    || job.apply_url || "";
+  if (href && typeof isAcceptedApplyHopDestination === "function"
+      && isAcceptedApplyHopDestination(href)) {
+    return false;
+  }
   if (job.unresolved_apply_url || applyUrlNeedsResolution(job)) return true;
   const status = String(job.apply_resolve_status || "").trim();
   return status === "failed";
@@ -8026,10 +8628,14 @@ function resolveApplyResultFeedback(data) {
   const reason = data.reason || "";
   let msg = "Could not resolve a company ATS apply URL.";
   if (reason === "easy_apply") {
-    msg = "Easy Apply only (stays on LinkedIn) — not automating apply. Leave as Easy Apply.";
+    msg = "Easy Apply only — pruned (deleted_reason=easy_apply).";
   } else if (reason === "not_logged_in" || reason === "authwall") {
-    msg = data.message
-      || "Open LinkedIn resolve browser first: ./open_linkedin_resolve.sh";
+    if (linkedinResolveSessionReady()) {
+      msg = "LinkedIn resolve Chrome is logged in — click Resolve & Fetch again.";
+    } else {
+      msg = data.message
+        || "Open LinkedIn resolve browser first: ./open_linkedin_resolve.sh";
+    }
   } else if (reason === "blocked_captcha") {
     msg = data.message
       || "CAPTCHA / bot check — stopped (never solve). Try later or open in browser.";
@@ -8657,10 +9263,23 @@ async function emptyDeleted() {
   if (!n) { alert("Deleted is empty."); return; }
   if (!confirm("are u sure")) return;
   const emptyBtn = document.getElementById("empty-deleted-btn");
-  if (emptyBtn) emptyBtn.disabled = true;
+  if (emptyBtn) {
+    emptyBtn.disabled = true;
+    emptyBtn.title = "Emptying…";
+    emptyBtn.setAttribute("aria-busy", "true");
+    emptyBtn.setAttribute("aria-label", "Emptying deleted");
+  }
+  document.querySelectorAll(".empty-reason-btn").forEach(btn => {
+    btn.disabled = true;
+    btn.textContent = "Emptying…";
+  });
+  await yieldForPaint();
   try {
     const { ok, data } = await apiPost("/api/jobs/empty-deleted", {}, { failLabel: "Empty Deleted" });
-    if (!ok) return;
+    if (!ok) {
+      render();
+      return;
+    }
     const remaining = (data && typeof data.remaining_deleted === "number")
       ? data.remaining_deleted : 0;
     const purged = (data && typeof data.purged === "number") ? data.purged : 0;
@@ -8687,14 +9306,49 @@ async function emptyDeleted() {
     render();
     await poll();
   } finally {
-    if (emptyBtn) emptyBtn.disabled = false;
+    document.querySelectorAll(".empty-reason-btn").forEach(btn => {
+      btn.disabled = false;
+      if ((btn.textContent || "") === "Emptying…") btn.textContent = "Empty";
+      btn.removeAttribute("aria-busy");
+    });
+    if (emptyBtn) {
+      emptyBtn.disabled = false;
+      emptyBtn.title = "Empty deleted";
+      emptyBtn.setAttribute("aria-label", "Empty deleted");
+      emptyBtn.removeAttribute("aria-busy");
+    }
   }
 }
 
 function jobMatchesEmptyDeletedReason(job, reason) {
-  if (!job || job.status !== "deleted") return false;
+  if (!job) return false;
+  const st = job.status;
+  if (st !== "deleted" && !LEGACY_SKIPPED_STATUSES.has(st)) return false;
   const want = normalizeDeletedReasonCode(reason) || "";
   return deletedReasonGroupKey(job) === want;
+}
+
+function paintDeletedReasonEmptying(reasonKey) {
+  const list = document.getElementById("job-list");
+  if (!list) return;
+  const want = String(reasonKey || "");
+  list.querySelectorAll(".job-row.reason-header[data-reason-key]").forEach(header => {
+    if ((header.getAttribute("data-reason-key") || "") !== want) return;
+    const btn = header.querySelector(".empty-reason-btn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Emptying…";
+      btn.setAttribute("aria-busy", "true");
+    }
+    const count = header.querySelector(".count");
+    if (count) count.textContent = "…";
+  });
+}
+
+function yieldForPaint() {
+  return new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  });
 }
 
 async function emptyDeletedReason(reason) {
@@ -8719,16 +9373,22 @@ async function emptyDeletedReason(reason) {
   reasonBtns.forEach(btn => { btn.disabled = true; });
   const emptyBtn = document.getElementById("empty-deleted-btn");
   if (emptyBtn) emptyBtn.disabled = true;
+  paintDeletedReasonEmptying(reasonKey);
+  await yieldForPaint();
   try {
     const { ok, data } = await apiPost(
       "/api/jobs/empty-deleted-reason",
       { reason: reasonKey },
       { failLabel: "Empty category" },
     );
-    if (!ok) return;
+    if (!ok) {
+      render();
+      return;
+    }
     const purged = (data && typeof data.purged === "number") ? data.purged : 0;
     if (n > 0 && purged <= 0) {
       alert(`Empty “${label}” did not remove any rows (tombstones kept).`);
+      render();
       return;
     }
     // Server purges the full category (not just loaded page rows).
@@ -8748,7 +9408,11 @@ async function emptyDeletedReason(reason) {
     render();
     await poll();
   } finally {
-    reasonBtns.forEach(btn => { btn.disabled = false; });
+    reasonBtns.forEach(btn => {
+      btn.disabled = false;
+      if ((btn.textContent || "") === "Emptying…") btn.textContent = "Empty";
+      btn.removeAttribute("aria-busy");
+    });
     if (emptyBtn) emptyBtn.disabled = false;
   }
 }
@@ -9482,9 +10146,7 @@ function renderDiscoverPopover(disc) {
   const enabledMap = loadDiscoverySourceSettings();
   const runSources = (disc && disc.sources) || [];
   const byId = Object.fromEntries(runSources.map(s => [s.id, s]));
-  const catalog = (disc && disc.source_catalog && disc.source_catalog.length)
-    ? disc.source_catalog
-    : DISCOVERY_SOURCE_CATALOG;
+  const catalog = mergedDiscoverySourceCatalog(disc);
   const running = discoveryPipelineActive(disc);
   const resolveOnly = !!(disc && disc.resolve_only);
   const cleanupOnly = !!(disc && disc.cleanup_only);
@@ -9664,17 +10326,25 @@ function renderDiscoverPopover(disc) {
     </div>`;
   }).join("");
 
-  const pollCatalog = (continuousPollSources && continuousPollSources.sources && continuousPollSources.sources.length)
+  const pollLive = (continuousPollSources && Array.isArray(continuousPollSources.sources))
     ? continuousPollSources.sources
-    : DISCOVERY_SOURCE_CATALOG
-      .filter(c => c.id !== "hirist" && c.id !== "cutshort")
-      .map(c => ({
-        id: c.id,
-        label: c.label || c.id,
-        enabled: defaultPollSourceEnabled(c.id),
-        kind: isIndiaOnlySource(c.id) ? "india" : ((c.id === "indeed" || c.id === "linkedin") ? "scout" : "feed"),
-        available: !(isIndiaOnlySource(c.id) && !indiaOn),
-      }));
+    : [];
+  const pollById = Object.fromEntries(pollLive.filter(s => s && s.id).map(s => [s.id, s]));
+  const pollCatalog = mergedDiscoverySourceCatalog(disc).map(c => {
+    const live = pollById[c.id];
+    const kind = live && live.kind
+      ? live.kind
+      : (isIndiaOnlySource(c.id) ? "india" : ((c.id === "indeed" || c.id === "linkedin") ? "scout" : (c.lane === "ats" ? "ats" : "feed")));
+    return {
+      id: c.id,
+      label: (live && live.label) || c.label || c.id,
+      enabled: live ? live.enabled !== false : defaultPollSourceEnabled(c.id),
+      kind,
+      available: live && typeof live.available === "boolean"
+        ? live.available
+        : !(isIndiaOnlySource(c.id) && !indiaOn),
+    };
+  });
   const pollRows = pollCatalog.map(c => {
     const indiaOnly = c.kind === "india" || isIndiaOnlySource(c.id);
     const forcedOff = indiaOnly && !indiaOn;
@@ -9693,9 +10363,9 @@ function renderDiscoverPopover(disc) {
     </div>`;
   }).join("");
   const pollSourcesBlock = `<div class="discover-poll-sources-block">
-    <div class="pop-title" style="margin-bottom:6px">Continuous poll sources</div>
-    <div class="pop-hint" style="margin:0 0 8px">OFF skips that source on later ticks (state is kept). ON puts it back in the schedule. Does not change Discover checkboxes below.</div>
-    <div class="poll-src-list">${pollRows}</div>
+    <div class="pop-title" style="margin-bottom:6px">Continuous poll sources <span class="src-catalog-count">(${pollCatalog.length})</span></div>
+    <div class="pop-hint" style="margin:0 0 8px">Same full catalog as Discover Sources above — independent toggles. OFF skips that source on later ticks (state is kept). ON puts it back in the schedule.</div>
+    <div class="poll-src-list" data-catalog-count="${pollCatalog.length}">${pollRows}</div>
   </div>
   <div class="pop-sep" style="border-top:1px solid var(--border);margin:10px 0"></div>`;
 
@@ -9736,17 +10406,18 @@ function renderDiscoverPopover(disc) {
         <div class="dp-settings-panel discover-controls-panel" id="dp-settings-panel" role="dialog" aria-label="Discovery settings">
           <div class="pop-hint" id="continuous-poll-hint" style="margin:0 0 8px">${escapeHtml(pollHint)} Use the CONTINUOUS toggle on the toolbar.</div>
           <div class="pop-sep" style="border-top:1px solid var(--border);margin:0 0 10px"></div>
+          <div class="pop-title" style="margin-bottom:6px">Sources <span class="src-catalog-count">(${catalog.length})</span></div>
+          ${lastRun ? `<div class="pop-hint discover-last-run" style="margin:0 0 8px">${escapeHtml(lastRun)}</div>` : ""}
+          <div class="pop-hint" style="margin:0 0 8px">${mergeOn
+            ? "Full wired catalog (not loaded jobs). CONTINUOUS = catch-up then lean poll. Resolve/Cleanup remain available."
+            : "Full wired catalog (not loaded jobs). Enable sources here. Discover = full catch-up (7–10d); Continuous poll sources are separate below."}</div>
+          <div class="discover-src-list" data-catalog-count="${catalog.length}">${rows}</div>
+          <div class="pop-sep" style="border-top:1px solid var(--border);margin:10px 0"></div>
           ${pollSourcesBlock}
           ${mergeOn ? "" : cronBlock}
           ${regionBlock}
           ${recencyBlock}
           ${atsModeBlock}
-          <div class="pop-title" style="margin-bottom:6px">Sources</div>
-          ${lastRun ? `<div class="pop-hint discover-last-run" style="margin:0 0 8px">${escapeHtml(lastRun)}</div>` : ""}
-          <div class="pop-hint" style="margin:0 0 8px">${mergeOn
-            ? "One coverage toggle: CONTINUOUS = catch-up for off-duration then lean poll. Resolve/Cleanup remain available."
-            : "Counts + Abort live on the diagram. Enable sources here. Discover = full catch-up (7–10d); Continuous = lean delta."}</div>
-          ${rows}
           <div class="resolve-links-feedback" id="resolve-links-feedback" aria-live="polite" style="margin-top:8px">${
             escapeHtml(formatCleanupFeedback(disc) || formatResolveLinksFeedback(disc) || "")
           }</div>
@@ -10117,15 +10788,23 @@ function updateStatusBar(runtime) {
 
 async function pollStatus() {
   try {
-    const res = await fetch("/api/status", { cache: "no-store" });
+    const res = await fetch("/api/status", {
+      cache: "no-store",
+      signal: _dashboardBootAbort ? _dashboardBootAbort.signal : undefined,
+    });
     if (redirectToLoginIfUnauthorized(res)) return;
     if (!res.ok) return;
     const data = await res.json();
+    const prevLiReady = linkedinResolveSessionReady();
+    if (data.linkedin_resolve && typeof data.linkedin_resolve === "object") {
+      linkedinResolveSession = data.linkedin_resolve;
+    }
+    const liReadyChanged = prevLiReady !== linkedinResolveSessionReady();
     const json = JSON.stringify(data);
     const disc = data.discovery || null;
     const runningNow = discoveryPipelineActive(disc);
     const runningChanged = lastDiscoveryRunning !== runningNow;
-    if (json === lastRuntimeJSON && !runningNow) return;
+    if (json === lastRuntimeJSON && !runningNow && !liReadyChanged) return;
     lastRuntimeJSON = json;
     lastDiscoveryRunning = runningNow;
     discoveryState = disc;
@@ -10141,7 +10820,8 @@ async function pollStatus() {
     }
     pushDiscoveryPipelineStatus();
     // Region toggles affect the Open list + mission stats — re-render on change.
-    if (regionsChanged) render();
+    // Live LinkedIn session flips stale "not logged in" dossier note.
+    if (regionsChanged || liReadyChanged) render();
   } catch (e) { /* ignore */ }
 }
 
@@ -10744,7 +11424,7 @@ function checkReadyForReviewAnnouncements(jobList) {
   }
 }
 
-function jobsListUrl({ limit = JOBS_PAGE_SIZE, offset = 0, sinceRev = null, queue: tab = queue } = {}) {
+function jobsListUrl({ limit = JOBS_PAGE_SIZE, offset = 0, sinceRev = null, queue: tab = queue, deletedReason } = {}) {
   const q = new URLSearchParams();
   q.set("limit", String(limit));
   q.set("offset", String(offset));
@@ -10769,10 +11449,8 @@ function jobsListUrl({ limit = JOBS_PAGE_SIZE, offset = 0, sinceRev = null, queu
     "postedAccuracy",
     typeof postedAccuracyFilter === "string" ? postedAccuracyFilter : "",
   );
-  setIf(
-    "deletedReason",
-    typeof deletedReasonFilter === "string" ? deletedReasonFilter : "",
-  );
+  const reason = deletedReason !== undefined ? deletedReason : deletedReasonFilter;
+  setIf("deletedReason", typeof reason === "string" ? reason : "");
   setIf("source", typeof sourceFilter === "string" ? sourceFilter : "");
   setIf("search", typeof searchText === "string" ? searchText.trim() : "");
   return `/api/jobs?${q.toString()}`;
@@ -10789,7 +11467,7 @@ function applyJobsListCounts(data) {
     && data.deleted_reason_counts != null
     && typeof data.deleted_reason_counts === "object"
   ) {
-    deletedReasonCounts = data.deleted_reason_counts;
+    deletedReasonCounts = canonicalizeDeletedReasonCounts(data.deleted_reason_counts);
   }
   if (data && typeof data.total === "number" && Number.isFinite(data.total)) {
     jobsListTotal = data.total;
@@ -10799,6 +11477,10 @@ function applyJobsListCounts(data) {
 function applyJobsPage(incoming, { reset } = {}) {
   const rows = incoming || [];
   if (reset) {
+    // Poll replaces the merged list with stamp page 0. Category cursors
+    // pointed into that merged list and must start over.
+    deletedReasonServerOffset = Object.create(null);
+    deletedReasonCategoryDone = Object.create(null);
     jobs = mergeJobsPreservingListTags(rows);
     return;
   }
@@ -10830,8 +11512,14 @@ async function fetchMoreQueueJobs() {
     lastJobsJSON = JSON.stringify(jobs);
     _queueHasMore = !!data.has_more;
     _jobsPagesComplete = !_queueHasMore;
-    if (typeof render === "function" && !editingAppliedId && !editingApplyUrlId) {
-      render();
+    if (!editingAppliedId && !editingApplyUrlId) {
+      if (typeof renderList === "function") {
+        renderList();
+        if (typeof listFilterKey === "function") _lastListFilterKey = listFilterKey();
+        if (typeof renderStats === "function") renderStats();
+      } else if (typeof render === "function") {
+        render();
+      }
     } else if (typeof syncListSelection === "function") {
       syncListSelection();
     }
@@ -10863,15 +11551,21 @@ function filteredListStillShortOfTotal() {
 }
 
 /**
- * Unfiltered Deleted: category headers show DB totals (e.g. Excessive YOE 712)
- * but early pages may only contain a handful of that reason. Keep fetching
- * while the first underfilled ordered category still has room and the
- * viewport is still in/near that category block (or the list cannot scroll).
+ * Unfiltered Deleted: category badges are full-DB totals, but the stamp
+ * window is created_at order (page 0 is often one or two reasons). Expanding
+ * a category that is not on that page used to render a chevron and no rows.
+ * Pull one filtered page for the opened category (including keys that are
+ * not in DELETED_REASON_ORDER, e.g. repost). Further pages are Load more.
+ * ``list`` is unused; kept so existing callers/tests stay valid.
  */
 function deletedCategoryNeedsMoreFetch(list) {
-  if (queue !== "deleted" || deletedReasonFilter || !_queueHasMore) return false;
-  if (!deletedReasonCounts || typeof deletedReasonCounts !== "object") return false;
+  _deletedCategoryFetchKey = null;
   if (!list) return false;
+  if (queue !== "deleted" || deletedReasonFilter) return false;
+  if (typeof _deletedCategoryFetchInFlight === "string" && _deletedCategoryFetchInFlight) {
+    return false;
+  }
+  if (!deletedReasonCounts || typeof deletedReasonCounts !== "object") return false;
   const loadedBy = Object.create(null);
   for (const j of jobs || []) {
     if (!j || (typeof isHiddenFromDeletedUi === "function" && isHiddenFromDeletedUi(j))) {
@@ -10886,53 +11580,175 @@ function deletedCategoryNeedsMoreFetch(list) {
     }
     loadedBy[key] = (loadedBy[key] || 0) + 1;
   }
-  let focusKey = null;
+  const doneMap = typeof deletedReasonCategoryDone === "object" && deletedReasonCategoryDone
+    ? deletedReasonCategoryDone
+    : null;
+  const offMap = typeof deletedReasonServerOffset === "object" && deletedReasonServerOffset
+    ? deletedReasonServerOffset
+    : null;
+  const seen = new Set();
+  const keys = [];
+  // "" is the No reason group. A truthy check would skip it and fetch some
+  // other expanded category instead.
+  if (typeof deletedCategoryFocus === "string") keys.unshift(deletedCategoryFocus);
   const order = typeof DELETED_REASON_ORDER !== "undefined"
     ? DELETED_REASON_ORDER
-    : Object.keys(deletedReasonCounts);
-  for (const key of order) {
+    : [];
+  for (const key of order) keys.push(key);
+  for (const key of Object.keys(deletedReasonCounts)) keys.push(key);
+  for (const key of keys) {
+    const k = key == null ? "" : String(key);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    if (typeof isDeletedReasonExpanded === "function" && !isDeletedReasonExpanded(k)) {
+      continue;
+    }
+    if (typeof HIDDEN_FROM_DELETED_UI_REASONS !== "undefined"
+      && HIDDEN_FROM_DELETED_UI_REASONS.has(k)) {
+      continue;
+    }
+    if (doneMap && doneMap[k]) continue;
+    // A category page was already merged. Load more asks for the next offset.
+    if (offMap && Object.prototype.hasOwnProperty.call(offMap, k)) continue;
     const total = typeof deletedReasonGroupTotal === "function"
-      ? deletedReasonGroupTotal(key)
-      : Number(deletedReasonCounts[key]);
+      ? deletedReasonGroupTotal(k)
+      : Number(deletedReasonCounts[k]);
     if (total == null || !Number.isFinite(total) || total <= 0) continue;
-    const loaded = loadedBy[key] || 0;
-    if (loaded < total) {
-      focusKey = key;
-      break;
+    const loaded = loadedBy[k] || 0;
+    if (loaded >= total) continue;
+    _deletedCategoryFetchKey = k;
+    return true;
+  }
+  return false;
+}
+
+function deletedReasonApiParam(key) {
+  const k = key == null ? "" : String(key);
+  return k === "" ? "__none__" : k;
+}
+
+function loadMoreDeletedReason(key) {
+  const k = key == null ? "" : String(key);
+  if (queue !== "deleted") return;
+  deletedCategoryFocus = k;
+  if (deletedReasonCategoryDone) delete deletedReasonCategoryDone[k];
+  if (countLoadedDeletedReason(k) === 0 && deletedReasonServerOffset) {
+    delete deletedReasonServerOffset[k];
+  }
+  fetchDeletedCategoryPage(k, { force: true });
+}
+
+/** One filtered page for an expanded Deleted category. Does not reset the queue window. */
+async function fetchDeletedCategoryPage(reasonKey, opts) {
+  const force = !!(opts && opts.force);
+  const k = reasonKey == null ? "" : String(reasonKey);
+  // toggle sets pending before this runs. An early return used to leave
+  // that flag set, so the header stayed on "Loading" with no request.
+  const dropPending = () => {
+    if (deletedCategoryPending === k && _deletedCategoryFetchInFlight !== k) {
+      deletedCategoryPending = "";
+    }
+  };
+  if (queue !== "deleted" || deletedReasonFilter) {
+    dropPending();
+    return;
+  }
+  const catBusy = typeof _deletedCategoryFetchInFlight === "string"
+    && _deletedCategoryFetchInFlight !== "";
+  if (catBusy || _queueFetchInFlight) {
+    dropPending();
+    return;
+  }
+  const total = typeof deletedReasonGroupTotal === "function"
+    ? deletedReasonGroupTotal(k)
+    : null;
+  const before = countLoadedDeletedReason(k);
+  if (total != null && before >= total) {
+    dropPending();
+    return;
+  }
+  const haveCursor = deletedReasonServerOffset
+    && Object.prototype.hasOwnProperty.call(deletedReasonServerOffset, k);
+  if (!force && (deletedReasonCategoryDone[k] || haveCursor)) {
+    dropPending();
+    return;
+  }
+  const offset = haveCursor ? deletedReasonServerOffset[k] : 0;
+  const fillGen = _jobsFillGen;
+  const tab = queue;
+  _deletedCategoryFetchInFlight = k;
+  deletedCategoryPending = k;
+  let shouldPaint = false;
+  try {
+    const res = await fetch(jobsListUrl({
+      offset,
+      queue: "deleted",
+      deletedReason: deletedReasonApiParam(k),
+    }), { credentials: "same-origin" });
+    if (fillGen !== _jobsFillGen || tab !== queue) return;
+    if (!res.ok) {
+      if (typeof redirectToLoginIfUnauthorized === "function") {
+        redirectToLoginIfUnauthorized(res);
+      }
+      deletedReasonCategoryDone[k] = true;
+      shouldPaint = true;
+      return;
+    }
+    const data = await res.json();
+    if (fillGen !== _jobsFillGen || tab !== queue) return;
+    const rows = data.jobs || [];
+    applyJobsPage(rows, { reset: false });
+    const got = rows.length;
+    const after = countLoadedDeletedReason(k);
+    deletedReasonServerOffset[k] = offset + got;
+    // Rows that do not group under this header must not spin the pager.
+    if (got === 0 || after <= before) {
+      deletedReasonCategoryDone[k] = true;
+    } else {
+      deletedReasonCategoryDone[k] = !data.has_more;
+    }
+    lastJobsJSON = JSON.stringify(jobs);
+    shouldPaint = true;
+  } catch (_e) {
+    deletedReasonCategoryDone[k] = true;
+    shouldPaint = true;
+  } finally {
+    if (_deletedCategoryFetchInFlight === k) _deletedCategoryFetchInFlight = "";
+    if (deletedCategoryPending === k) deletedCategoryPending = "";
+    if (
+      shouldPaint
+      && fillGen === _jobsFillGen
+      && tab === queue
+      && !editingAppliedId
+      && !editingApplyUrlId
+      && typeof renderList === "function"
+    ) {
+      try {
+        renderList();
+        if (typeof listFilterKey === "function") _lastListFilterKey = listFilterKey();
+        if (typeof renderStats === "function") renderStats();
+        if (typeof scrollOpenDeletedCategoryIntoView === "function") {
+          scrollOpenDeletedCategoryIntoView();
+        }
+      } catch (_) { /* boot */ }
     }
   }
-  if (focusKey == null) return false;
-  const shortList = list.scrollHeight <= list.clientHeight + 48;
-  if (shortList) return true;
-  // Still in the underfilled category's DOM block (header → next header).
-  const headers = list.querySelectorAll(".reason-header[data-reason-key]");
-  let focusHeader = null;
-  let nextHeader = null;
-  for (let i = 0; i < headers.length; i++) {
-    if ((headers[i].getAttribute("data-reason-key") || "") === focusKey) {
-      focusHeader = headers[i];
-      nextHeader = headers[i + 1] || null;
-      break;
-    }
-  }
-  if (!focusHeader) {
-    // Virtual list may have scrolled the header off-DOM; if near top of list
-    // and first category is underfilled, keep pulling.
-    return list.scrollTop < 240;
-  }
-  const top = focusHeader.offsetTop;
-  const bottom = nextHeader
-    ? nextHeader.offsetTop
-    : (list.scrollTop + list.clientHeight + focusHeader.offsetHeight);
-  const viewBottom = list.scrollTop + list.clientHeight;
-  // Fetch when viewport overlaps the category and is within 320px of its
-  // loaded end (so scrolling inside Excessive YOE keeps paging).
-  return viewBottom >= top - 40 && viewBottom >= bottom - 320;
 }
 
 function maybeFetchMoreQueue() {
   const list = document.getElementById("job-list");
-  if (!list || !_queueHasMore || _queueFetchInFlight) return;
+  // typeof: a missing binding must not ReferenceError the whole render.
+  const catBusy = typeof _deletedCategoryFetchInFlight === "string"
+    && _deletedCategoryFetchInFlight !== "";
+  if (!list || _queueFetchInFlight || catBusy) return;
+  const fillDeletedCategory = typeof deletedCategoryNeedsMoreFetch === "function"
+    && deletedCategoryNeedsMoreFetch(list);
+  if (fillDeletedCategory && _deletedCategoryFetchKey != null
+      && typeof fetchDeletedCategoryPage === "function") {
+    fetchDeletedCategoryPage(_deletedCategoryFetchKey);
+    return;
+  }
+  if (!_queueHasMore) return;
   const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 320;
   // Heavy client filters can leave <1 screen of rows so scroll never fires —
   // keep pulling stamp pages until the queue is exhausted or the list fills.
@@ -10944,14 +11760,18 @@ function maybeFetchMoreQueue() {
   const fillFiltered = filteredListStillShortOfTotal()
     && (nearBottom || shortFiltered
       || (queue === "deleted" && !!deletedReasonFilter));
-  const fillDeletedCategory = typeof deletedCategoryNeedsMoreFetch === "function"
-    && deletedCategoryNeedsMoreFetch(list);
-  if (nearBottom || shortFiltered || fillFiltered || fillDeletedCategory) {
+  // All-collapsed Deleted is a short header list — do not treat nearBottom as
+  // a cue to page every stamp into memory.
+  const deletedCollapsedIdle = queue === "deleted"
+    && !deletedReasonFilter
+    && (!expandedDeletedReasons || expandedDeletedReasons.size === 0);
+  if ((nearBottom && !deletedCollapsedIdle) || shortFiltered || fillFiltered) {
     fetchMoreQueueJobs();
   }
 }
 
 async function poll() {
+  if (_dashboardUnloading) return;
   if (_pollInFlight) {
     _pollWanted = true;
     // Never abort the first Open page-1 fetch — hash/boot overlap used to
@@ -11005,7 +11825,13 @@ async function poll() {
         return;
       }
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status}`);
+      err.jhStatus = res.status;
+      // 503 is the list endpoint's fail-fast while another stamp build runs.
+      if (res.status === 503 || res.status === 429) err.jhRetry = true;
+      throw err;
+    }
     const etag = res.headers.get("ETag");
     if (etag) lastJobsEtag = etag;
     const data = await res.json();
@@ -11063,30 +11889,24 @@ async function poll() {
     render();
   } catch (e) {
     if (stale() || _isSupersededPollAbort(e)) {
-      // Queue change / overlapping poll() — not an outage.
+      // Queue change / navigation abort / overlapping poll — not an outage.
+    } else if (e && e.jhRetry) {
+      // Server asked us to retry; the process is up.
+      _schedulePollRecovery();
+    } else if (e && e.name === "AbortError") {
+      // Timeout or navigation of one in-flight stamp. Not "server down".
+      _schedulePollRecovery();
     } else {
       console.error("poll failed", e);
-      _pollFailCount = Math.min(_pollFailCount + 1, 6);
-      // First slow /api/jobs: grace timer only. After a live session, 3 fails → red.
-      if (_pollEverSucceeded && _pollFailCount >= POLL_FAILS_BEFORE_BANNER) {
-        setSyncState("error");
-      } else {
-        applySyncDotUI("stale");
-        _armUnreachableGrace();
-      }
-      const backoffMs = POLL_RECOVERY_MS;
-      if (_pollBackoffTimer != null) clearTimeout(_pollBackoffTimer);
-      _pollBackoffTimer = setTimeout(() => {
-        _pollBackoffTimer = null;
-        poll();
-      }, backoffMs);
+      _noteJobsUnreachable();
+      _schedulePollRecovery();
     }
   } finally {
     clearTimeout(timeoutId);
     if (_jobsPollAbort === controller) _jobsPollAbort = null;
     _pollInFlight = false;
     if (!stale()) updateSyncAgeIndicator();
-    if (_pollWanted || stale()) {
+    if (!_dashboardUnloading && (_pollWanted || stale())) {
       _pollWanted = false;
       queueMicrotask(() => { if (!_pollInFlight) poll(); });
     }
@@ -11808,7 +12628,7 @@ async function toggleContinuousPoll() {
 window.toggleContinuousPoll = toggleContinuousPoll;
 
 function defaultPollSourceEnabled(id) {
-  if (!id || id === "hirist" || id === "cutshort") return false;
+  if (!id) return false;
   // Scout slow-lane ON by default (Indeed/LinkedIn); server map is source of truth.
   if (isIndiaOnlySource(id)) return false;
   return true;
@@ -11949,6 +12769,7 @@ async function applyDashboardSessionRole() {
       credentials: "same-origin",
       cache: "no-store",
       headers: { Accept: "application/json" },
+      signal: _dashboardBootAbort ? _dashboardBootAbort.signal : undefined,
     });
     if (redirectToLoginIfUnauthorized(res)) return;
     const data = res.ok ? await res.json().catch(() => ({})) : {};
@@ -12022,7 +12843,11 @@ async function checkDashboardBuild() {
       const meta = document.querySelector('meta[name="jh-build"]');
       _clientBuildId = (meta && meta.getAttribute("content") || "").trim();
     }
-    const res = await fetch("/api/build", { cache: "no-store", credentials: "same-origin" });
+    const res = await fetch("/api/build", {
+      cache: "no-store",
+      credentials: "same-origin",
+      signal: _dashboardBootAbort ? _dashboardBootAbort.signal : undefined,
+    });
     if (!res.ok) return;
     const data = await res.json().catch(() => ({}));
     const live = String((data && data.build_id) || "").trim();
@@ -12058,9 +12883,16 @@ function startDashboardBuildWatcher() {
 
 (async () => {
   try {
-    await checkDashboardBuild();
+    _dashboardBootAbort = new AbortController();
+    // Don't let a hung /api/build or /api/session hold the first /api/jobs.
+    await Promise.race([
+      Promise.all([
+        checkDashboardBuild(),
+        applyDashboardSessionRole(),
+      ]),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]);
     startDashboardBuildWatcher();
-    await applyDashboardSessionRole();
     setTimelineCollapsed(timelineCollapsed);
     render();
     markDashboardPainted();
@@ -12317,6 +13149,8 @@ async function quitDashboard() {
 
 sendUiHeartbeat();
 setInterval(sendUiHeartbeat, UI_HEARTBEAT_MS);
+window.addEventListener("pagehide", cancelInflightDashboardFetches);
+window.addEventListener("beforeunload", cancelInflightDashboardFetches);
 window.addEventListener("pagehide", beaconUiShutdown);
 window.addEventListener("beforeunload", beaconUiShutdown);
 // unload as extra belt for Cmd+Q / hard quit when pagehide alone is flaky.

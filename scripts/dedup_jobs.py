@@ -126,7 +126,18 @@ def duplicate_reason(a: dict, b: dict) -> str | None:
             == normalize_company(b.get("company"))
         )
         if same_company or same_ats_org(a, b):
-            return "jd_fingerprint"
+            # Shared JD templates across distinct Ashby roles must not collapse
+            # when titles differ; same-title distinct keys still fingerprint-merge
+            # (or repost when dates prove fresher).
+            if (
+                a_posting
+                and b_posting
+                and a_posting != b_posting
+                and normalize_title(a.get("title")) != normalize_title(b.get("title"))
+            ):
+                pass
+            else:
+                return "jd_fingerprint"
     exact_title = normalize_title(a.get("title"))
     if (
         exact_title

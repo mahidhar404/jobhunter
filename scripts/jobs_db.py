@@ -451,6 +451,37 @@ def _row_tuple(job: dict) -> tuple:
     )
 
 
+def _job_from_stamp_row(row: sqlite3.Row | tuple) -> dict | None:
+    """Parse a list_stamps row and trust the indexed ``status`` column.
+
+    Soft-delete updates the hot ``status`` column (queue counts and the
+    list WHERE) but some blobs still say ``discovered`` with no
+    ``deleted_reason``. Those 492 rows are the entire Deleted "No reason"
+    category; filtering the blob status dropped them and the UI spinner
+    never received a page.
+    """
+    hot = None
+    if isinstance(row, sqlite3.Row):
+        raw = row["payload_json"]
+        keys = row.keys()
+        if "status" in keys:
+            hot = row["status"]
+    else:
+        raw = row[0] if row else None
+        if row is not None and len(row) > 1:
+            hot = row[1]
+    try:
+        job = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(job, dict):
+        return None
+    hot_s = str(hot or "").strip()
+    if hot_s and str(job.get("status") or "") != hot_s:
+        job["status"] = hot_s
+    return job
+
+
 def _payload_from_row(row: sqlite3.Row | tuple) -> dict:
     if isinstance(row, sqlite3.Row):
         raw = row["payload_json"]
@@ -554,6 +585,132 @@ def delete_job(job_id: str, *, path: Path | None = None) -> bool:
             bump_revision(conn)
             return True
         return False
+
+
+def delete_jobs_by_ids(
+    job_ids: Iterable[str],
+    *,
+    path: Path | None = None,
+) -> int:
+    """Delete specific ids. Does not load payloads. Returns rows removed."""
+    ids = []
+    seen: set[str] = set()
+    for raw in job_ids:
+        jid = str(raw or "").strip()
+        if not jid or jid in seen:
+            continue
+        seen.add(jid)
+        ids.append(jid)
+    if not ids:
+        return 0
+    with transaction(path) as conn:
+        n = 0
+        for i in range(0, len(ids), 400):
+            chunk = ids[i : i + 400]
+            placeholders = ",".join("?" * len(chunk))
+            cur = conn.execute(
+                f"DELETE FROM jobs WHERE id IN ({placeholders})",
+                chunk,
+            )
+            n += int(cur.rowcount or 0)
+        if n:
+            bump_revision(conn)
+        return n
+
+
+def _coerce_json_field(raw: Any) -> Any:
+    """Turn a SQLite ``json_extract`` cell into a Python value."""
+    if raw is None:
+        return None
+    if isinstance(raw, (list, dict, int, float, bool)):
+        return raw
+    if not isinstance(raw, str):
+        return raw
+    text = raw.strip()
+    if not text:
+        return ""
+    if text[0] in "[{":
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return raw
+    return raw
+
+
+def _closed_posting_flag(raw: Any) -> bool:
+    if raw in (1, True):
+        return True
+    if isinstance(raw, str) and raw.strip().lower() in ("1", "true"):
+        return True
+    return False
+
+
+def list_deleted_slim_jobs(
+    *,
+    path: Path | None = None,
+    readonly: bool = True,
+) -> list[dict]:
+    """Deleted-queue rows for Empty, without loading JD payloads.
+
+    Trusts the hot ``status`` column (same as the list API). A Sep 2026
+    quarantine left ~492 rows with column ``deleted`` and body
+    ``discovered`` / blank ``deleted_reason``; a full ``payload_json``
+    walk both missed them and froze the dashboard lock.
+    """
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return []
+    wanted = sorted(_DELETED_STATUSES)
+    placeholders = ",".join("?" * len(wanted))
+    sql = (
+        "SELECT id, company, title, status, apply_url, job_url, "
+        "COALESCE(json_extract(payload_json, '$.deleted_reason'), '') "
+        "AS deleted_reason, "
+        "json_extract(payload_json, '$.deleted_reasons') AS deleted_reasons, "
+        "COALESCE(json_extract(payload_json, '$.source_url'), '') AS source_url, "
+        "json_extract(payload_json, '$.closed_posting') AS closed_posting, "
+        "json_extract(payload_json, '$.alternate_urls') AS alternate_urls, "
+        "json_extract(payload_json, '$.also_block_ids') AS also_block_ids "
+        f"FROM jobs WHERE status IN ({placeholders})"
+    )
+    opener = connect_readonly if readonly else connect
+    with opener(p) as conn:
+        rows = conn.execute(sql, wanted).fetchall()
+    out: list[dict] = []
+    for row in rows:
+        status = str(row["status"] or "").strip()
+        if not status:
+            continue
+        job: dict[str, Any] = {
+            "id": row["id"],
+            "company": row["company"],
+            "title": row["title"],
+            "status": status,
+            "apply_url": row["apply_url"] or "",
+            "job_url": row["job_url"] or "",
+        }
+        source_url = str(row["source_url"] or "").strip()
+        if source_url:
+            job["source_url"] = source_url
+        reason = _coerce_json_field(row["deleted_reason"])
+        reasons = _coerce_json_field(row["deleted_reasons"])
+        if isinstance(reason, list):
+            if reason:
+                job["deleted_reason"] = reason
+        elif isinstance(reason, str) and reason.strip():
+            job["deleted_reason"] = reason.strip()
+        elif reasons not in (None, "", []):
+            job["deleted_reason"] = reasons
+        if _closed_posting_flag(row["closed_posting"]):
+            job["closed_posting"] = True
+        alts = _coerce_json_field(row["alternate_urls"])
+        if isinstance(alts, list) and alts:
+            job["alternate_urls"] = alts
+        also = _coerce_json_field(row["also_block_ids"])
+        if isinstance(also, list) and also:
+            job["also_block_ids"] = also
+        out.append(job)
+    return out
 
 
 def delete_jobs_not_in(
@@ -813,7 +970,7 @@ def list_stamps(
         p = Path(path) if path is not None else _db_path
         if not db_file_exists(p):
             return []
-        sql = "SELECT payload_json FROM jobs" + where
+        sql = "SELECT payload_json, status FROM jobs" + where
         params: list[Any] = list(qparams)
         hide_reasons = [
             str(s).strip().lower()
@@ -890,19 +1047,15 @@ def list_stamps(
                 conn.close()
         out: list[dict] = []
         for row in rows:
-            raw = row["payload_json"] if isinstance(row, sqlite3.Row) else row[0]
-            try:
-                job = json.loads(raw)
-            except (TypeError, json.JSONDecodeError):
-                continue
-            if isinstance(job, dict):
+            job = _job_from_stamp_row(row)
+            if job is not None:
                 out.append(job)
         return out
 
     p = Path(path) if path is not None else _db_path
     if not db_file_exists(p):
         return []
-    sql = "SELECT payload_json FROM jobs"
+    sql = "SELECT payload_json, status FROM jobs"
     clauses: list[str] = []
     params: list[Any] = []
     status_list = [str(s) for s in (statuses or ()) if s is not None and str(s) != ""]
@@ -996,7 +1149,12 @@ def list_stamps(
     finally:
         if conn is not None:
             conn.close()
-    return [_payload_from_row(r) for r in rows]
+    out_rows: list[dict] = []
+    for row in rows:
+        job = _job_from_stamp_row(row)
+        if job is not None:
+            out_rows.append(job)
+    return out_rows
 
 
 def count_by_status(

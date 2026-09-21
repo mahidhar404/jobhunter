@@ -20,39 +20,77 @@
 
   const MODE_STORAGE_KEY = "omnidex-discovery-arch-mode";
 
-  const SOURCES = [
-    { id: "indeed", name: "Indeed", hex: "#3b9eff", lane: "scout" },
-    { id: "linkedin", name: "LinkedIn", hex: "#5aadff", lane: "scout" },
-    { id: "builtin", name: "Built In", hex: "#f472b6", lane: "feeds" },
-    { id: "remoteok", name: "RemoteOK", hex: "#fb7185", lane: "feeds" },
-    { id: "himalayas", name: "Himalayas", hex: "#c084fc", lane: "feeds" },
-    { id: "remotive", name: "Remotive", hex: "#2dd4bf", lane: "feeds" },
-    { id: "jobicy", name: "Jobicy", hex: "#67e8f9", lane: "feeds" },
-    { id: "rss_feeds", name: "RSS", hex: "#a3e635", lane: "feeds" },
-    { id: "adzuna_us", name: "Adzuna US", hex: "#86efac", lane: "feeds" },
-    { id: "expresskaam", name: "Expresskaam", hex: "#fbbf24", lane: "feeds" },
-    { id: "greenhouse", name: "Greenhouse", hex: "#3dbf8a", lane: "ats" },
-    { id: "lever", name: "Lever", hex: "#e8913a", lane: "ats" },
-    { id: "ashby", name: "Ashby", hex: "#f5c542", lane: "ats" },
-    { id: "smartrecruiters", name: "SmartRecruiters", hex: "#4ade80", lane: "ats" },
-    { id: "workable", name: "Workable", hex: "#34d399", lane: "ats" },
-    { id: "rippling", name: "Rippling", hex: "#22d3ee", lane: "ats" },
-  ];
+  const SOURCE_HEX = {
+    indeed: "#3b9eff",
+    linkedin: "#5aadff",
+    builtin: "#f472b6",
+    remoteok: "#fb7185",
+    himalayas: "#c084fc",
+    remotive: "#2dd4bf",
+    jobicy: "#67e8f9",
+    rss_feeds: "#a3e635",
+    adzuna_us: "#86efac",
+    adzuna: "#4ade80",
+    expresskaam: "#fbbf24",
+    internshala: "#22d3ee",
+    greenhouse: "#3dbf8a",
+    lever: "#e8913a",
+    ashby: "#f5c542",
+    recruitee: "#818cf8",
+    personio: "#fb923c",
+    smartrecruiters: "#4ade80",
+    workable: "#34d399",
+    rippling: "#22d3ee",
+    breezy: "#38bdf8",
+    bamboohr: "#84cc16",
+    teamtailor: "#f472b6",
+    jazzhr: "#a78bfa",
+    pinpoint: "#f59e0b",
+  };
 
-  const SOURCE_BY_ID = Object.fromEntries(SOURCES.map((s) => [s.id, s]));
+  const ATS_LANE_IDS = new Set([
+    "greenhouse", "lever", "ashby", "recruitee", "personio",
+    "smartrecruiters", "workable", "rippling", "breezy", "bamboohr",
+    "teamtailor", "jazzhr", "pinpoint",
+  ]);
 
-  /** Lane for unknown catalog ids (india feeds, extra ATS, …). */
   function laneForSourceId(id) {
-    const known = SOURCE_BY_ID[id];
-    if (known) return known.lane;
     if (id === "indeed" || id === "linkedin") return "scout";
-    const atsIds = new Set([
-      "greenhouse", "lever", "ashby", "recruitee", "personio",
-      "smartrecruiters", "workable", "rippling", "breezy", "bamboohr",
-      "teamtailor", "jazzhr", "pinpoint",
-    ]);
-    if (atsIds.has(id)) return "ats";
+    if (ATS_LANE_IDS.has(id)) return "ats";
     return "feeds";
+  }
+
+  function catalogToSources(rows) {
+    return (Array.isArray(rows) ? rows : [])
+      .filter((r) => r && r.id)
+      .map((r) => ({
+        id: r.id,
+        name: r.label || r.name || r.id,
+        hex: r.hex || SOURCE_HEX[r.id] || "#7a828c",
+        lane: r.lane || laneForSourceId(r.id),
+      }));
+  }
+
+  function liveSourceCatalog() {
+    const snap = (typeof DISCOVERY_SOURCE_CATALOG !== "undefined" && Array.isArray(DISCOVERY_SOURCE_CATALOG))
+      ? DISCOVERY_SOURCE_CATALOG
+      : [];
+    if (snap.length) return catalogToSources(snap);
+    return catalogToSources(Object.keys(SOURCE_HEX).map((id) => ({
+      id,
+      label: id,
+      lane: laneForSourceId(id),
+    })));
+  }
+
+  let SOURCES = liveSourceCatalog();
+  let SOURCE_BY_ID = Object.fromEntries(SOURCES.map((s) => [s.id, s]));
+
+  function refreshSourceCatalog() {
+    const next = liveSourceCatalog();
+    SOURCES.splice(0, SOURCES.length, ...next);
+    for (const key of Object.keys(SOURCE_BY_ID)) delete SOURCE_BY_ID[key];
+    for (const src of SOURCES) SOURCE_BY_ID[src.id] = src;
   }
 
   /**
@@ -78,6 +116,8 @@
     { id: "resolve", label: "Resolve URL", kind: "fork", fork: "resolve", hint: "Manual — Resolve button" },
     { id: "tag", label: "Tag", kind: "stage", hint: "Stamp from JD" },
     { id: "prune", label: "Prune", kind: "stage", hint: "Rule-based filter" },
+    { id: "linkedin_enrich", label: "LI enrich", kind: "stage", hint: "New LinkedIn Resolve & Fetch after prune" },
+    { id: "adzuna_enrich", label: "Adzuna enrich", kind: "stage", hint: "New Adzuna Resolve & Fetch after prune" },
     { id: "open", label: "Open queue", kind: "sink", hint: "Ready for triage" },
     { id: "dropped", label: "Dropped", kind: "sink", hint: "Off main path" },
   ];
@@ -104,6 +144,8 @@
     tag: ["tag"],
     tagging: ["tag", "prune"],
     prune: ["prune"],
+    linkedin_enrich: ["linkedin_enrich"],
+    adzuna_enrich: ["adzuna_enrich"],
     agent_recovery: ["tracker"],
     aborting: [],
   };
@@ -216,6 +258,8 @@
       resolve: 0.47,
       tag: 0.96,
       prune: 0.72,
+      linkedin_enrich: 0.85,
+      adzuna_enrich: 0.85,
       open: 0.98,
     };
     for (const s of SOURCES) {
@@ -379,7 +423,7 @@
         fork = "resolve";
       }
     }
-    path.push("tag", "prune", "open");
+    path.push("tag", "prune", "linkedin_enrich", "adzuna_enrich", "open");
     return { path, fork };
   }
 
@@ -1336,6 +1380,7 @@
 
   function renderSources(laneEls, state) {
     if (!laneEls || !laneEls.length) return;
+    refreshSourceCatalog();
     const liveExtra = [];
     if (!state.demoMode && state.sourceStatus) {
       for (const id of Object.keys(state.sourceIn || {})) {
@@ -1354,17 +1399,6 @@
       const lane = el.getAttribute("data-lane-srcs");
       const rows = allSources
         .filter((s) => s.lane === lane)
-        .filter((s) => {
-          if (state.demoMode) return SOURCES.some((x) => x.id === s.id);
-          const st = (state.sourceStatus && state.sourceStatus[s.id]) || "";
-          const n = state.sourceIn[s.id] || 0;
-          if (state.liveRunning) return true;
-          if (state.continuousPollRunning && (
-            (state.continuousPollActiveSources || []).includes(s.id) ||
-            (state.continuousPollBySource && state.continuousPollBySource[s.id])
-          )) return true;
-          return n > 0 || !!st || SOURCE_BY_ID[s.id];
-        })
         .map((s) => {
           const n = state.sourceIn[s.id] || 0;
           const st = (state.sourceStatus && state.sourceStatus[s.id]) || "";

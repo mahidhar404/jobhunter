@@ -208,7 +208,7 @@ class ParseJobPageDateTests(unittest.TestCase):
         )
         with mock.patch.object(sb, "fetch_html", return_value=html):
             job = sb.parse_job_page("https://builtin.com/job/x/1", "data engineer")
-        self.assertEqual(job["date_posted"], "2026-08-04")
+        self.assertEqual(job["date_posted"], "2026-08-04T09:00:00Z")
 
     def test_none_when_absent(self):
         html = self._page(date_posted_snippet="")
@@ -236,6 +236,20 @@ class ParseJobPageDateTests(unittest.TestCase):
             job = sb.parse_job_page("https://builtin.com/job/x/1", "data engineer")
         self.assertEqual(job["date_posted"], "2026-08-04")
         self.assertIsNone(job["date_posted_fallback"])
+
+    def test_date_only_exact_keeps_relative_hours_fallback(self):
+        html = self._page(
+            date_posted_snippet='{"datePosted":"2026-09-17"}<span>Posted 3 Hours Ago</span>'
+        )
+        with mock.patch.object(sb, "fetch_html", return_value=html):
+            with mock.patch.object(
+                sb,
+                "extract_date_posted",
+                return_value=("2026-09-17", "2026-09-17T15:00:00Z"),
+            ):
+                job = sb.parse_job_page("https://builtin.com/job/x/1", "data engineer")
+        self.assertEqual(job["date_posted"], "2026-09-17")
+        self.assertEqual(job["date_posted_fallback"], "2026-09-17T15:00:00Z")
 
     def test_apply_url_field_accepted_when_how_to_apply_missing(self):
         html = self._page(
@@ -274,7 +288,7 @@ class ParseJobPageDateTests(unittest.TestCase):
             "/job/x/1?handler=ApplyRedirect",
         )
 
-    def test_unresolved_apply_redirect_drops_job(self):
+    def test_unresolved_apply_redirect_stays_ingestible(self):
         html = self._page(
             date_posted_snippet="",
             apply_field='"howToApply":"","applyUrl":"/job/x/1?handler=ApplyRedirect"',
@@ -284,7 +298,11 @@ class ParseJobPageDateTests(unittest.TestCase):
             mock.patch.object(sb, "resolve_external_apply_url", return_value=None),
         ):
             job = sb.parse_job_page("https://builtin.com/job/x/1", "data engineer")
-        self.assertIsNone(job)
+        self.assertIsNotNone(job)
+        self.assertTrue(job.get("unresolved_apply_url"))
+        self.assertEqual(job.get("apply_resolve_reason"), "builtin_apply_unresolved")
+        self.assertEqual(job["job_url"], "https://builtin.com/job/x/1")
+        self.assertNotIn("ApplyRedirect", job.get("job_url_direct") or "")
 
 
 class ResolveExternalApplyTests(unittest.TestCase):
@@ -320,6 +338,68 @@ class ResolveExternalApplyTests(unittest.TestCase):
                 embedded_apply="/job/x/1?handler=ApplyRedirect",
             )
         self.assertEqual(url, "https://about.nextdoor.com/careers-list/?gh_jid=1")
+
+    def test_icims_public_title_match(self):
+        html = '<a href="/company/healthedge">HealthEdge</a>'
+        feed_map = {
+            sb.normalize_title_key("Machine Learning Engineer"): (
+                "https://careers-healthedge.icims.com/jobs/8601/machine-learning-engineer/job"
+            ),
+        }
+        with (
+            mock.patch.object(
+                sb,
+                "fetch_company_ats_details",
+                return_value={"atsType": "icims_public", "atsUrl": "careers-healthedge"},
+            ),
+            mock.patch.object(sb, "_load_icims_titles", return_value=feed_map) as load,
+        ):
+            url = sb.resolve_external_apply_url(
+                title="Machine Learning Engineer",
+                html=html,
+                embedded_apply="/job/x/1?handler=ApplyRedirect",
+            )
+        self.assertEqual(
+            url,
+            "https://careers-healthedge.icims.com/jobs/8601/machine-learning-engineer/job",
+        )
+        load.assert_called_once_with("careers-healthedge", "Machine Learning Engineer")
+
+    def test_icims_portal_base_and_title_normalize(self):
+        self.assertEqual(
+            sb._icims_portal_base("careers-healthedge"),
+            "https://careers-healthedge.icims.com",
+        )
+        self.assertEqual(
+            sb._normalize_icims_job_title("8601 - Machine Learning Engineer"),
+            "Machine Learning Engineer",
+        )
+
+    def test_load_icims_titles_parses_search_html(self):
+        sample = (
+            '<a href="https://careers-healthedge.icims.com/jobs/8601/'
+            'machine-learning-engineer/job?in_iframe=1" '
+            'title="8601 - Machine Learning Engineer">x</a>'
+        )
+
+        class _Resp:
+            def read(self):
+                return sample.encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        with mock.patch.object(sb, "urlopen", return_value=_Resp()):
+            mapping = sb._load_icims_titles(
+                "careers-healthedge", "Machine Learning Engineer"
+            )
+        self.assertEqual(
+            mapping.get(sb.normalize_title_key("Machine Learning Engineer")),
+            "https://careers-healthedge.icims.com/jobs/8601/machine-learning-engineer/job",
+        )
 
     def test_aspentech_xml_title_match_unwraps_doubleclick(self):
         html = '<a href="/company/optum">Optum</a>'
@@ -363,19 +443,25 @@ class ExtractDatePostedTests(unittest.TestCase):
         return (datetime.now(timezone.utc).date() - timedelta(days=n)).isoformat()
 
     def test_relative_variants(self):
-        cases = {
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime(2026, 9, 17, 18, 0, 0, tzinfo=timezone.utc)
+        day_cases = {
             "Posted Today": 0,
             "Posted Yesterday": 1,
-            "Posted 5 Hours Ago": 0,
             "Posted 3 Days Ago": 3,
             "Reposted 2 Weeks Ago": 14,
             "Posted 30+ Days Ago": 30,
         }
-        for text, days in cases.items():
+        for text, days in day_cases.items():
             with self.subTest(text=text):
-                exact, approx = sb.extract_date_posted(f"<span>{text}</span>")
+                exact, approx = sb.extract_date_posted(f"<span>{text}</span>", now=now)
                 self.assertIsNone(exact)
-                self.assertEqual(approx, self._days_ago(days))
+                self.assertEqual(approx, (now.date() - timedelta(days=days)).isoformat())
+
+        exact, approx = sb.extract_date_posted("<span>Posted 5 Hours Ago</span>", now=now)
+        self.assertIsNone(exact)
+        self.assertEqual(approx, "2026-09-17T13:00:00Z")
 
     def test_no_date_anywhere(self):
         self.assertEqual(sb.extract_date_posted("<html>nothing</html>"), (None, None))
@@ -419,11 +505,13 @@ class EmptySearchMainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "builtin.json"
             out.write_text("[]\n", encoding="utf-8")
+            fp_out = Path(td) / "builtin_search_fp.json"
             argv = [
                 "scrape_builtin.py",
                 "--out", str(out),
                 "--terms", "data scientist",
                 "--prev-fingerprint", fp,
+                "--search-fp-out", str(fp_out),
             ]
             with (
                 mock.patch.object(sb, "collect_job_urls", return_value=urls),
@@ -453,6 +541,58 @@ class EmptySearchMainTests(unittest.TestCase):
             rows = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["job_url_direct"], "https://boards.greenhouse.io/acme/1")
+            done = sb.read_detail_done_record(fp_out)
+            self.assertEqual(done["search_fingerprint"], fp)
+            self.assertEqual(done["listing_count"], 1)
+
+    def test_hash_skip_keeps_empty_when_detail_already_exhausted(self):
+        """No empty-detail thrash: second pass with same FP skips detail."""
+        import tempfile
+
+        urls = {f"{sb.BASE}/job/a/1": "data scientist"}
+        fp = sb.search_url_fingerprint(urls)
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "builtin.json"
+            out.write_text("[]\n", encoding="utf-8")
+            fp_out = Path(td) / "builtin_search_fp.json"
+            sb.write_detail_done_fp(fp, listing_count=0, search_fp_out=fp_out)
+            argv = [
+                "scrape_builtin.py",
+                "--out", str(out),
+                "--terms", "data scientist",
+                "--prev-fingerprint", fp,
+                "--search-fp-out", str(fp_out),
+            ]
+            with (
+                mock.patch.object(sb, "collect_job_urls", return_value=urls),
+                mock.patch.object(sb, "parse_job_page") as parse,
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(sb, "log"),
+            ):
+                sb.main()
+            parse.assert_not_called()
+            self.assertEqual(out.read_text(encoding="utf-8").strip(), "[]")
+
+
+class BuiltinBlockerTests(unittest.TestCase):
+    def test_login_wall_detected(self):
+        html = "<html><title>Sign in to continue</title><body>Log in to apply</body></html>"
+        self.assertEqual(sb.looks_like_builtin_blocker(html), "login_wall")
+
+    def test_challenge_detected(self):
+        html = "<html><title>Just a moment...</title><div>checking your browser</div></html>"
+        self.assertEqual(sb.looks_like_builtin_blocker(html), "challenge")
+
+    def test_normal_job_page_not_blocker(self):
+        html = '<html><body>Builtin.jobPostInit({"job":{"title":"X"}})</body></html>'
+        self.assertIsNone(sb.looks_like_builtin_blocker(html))
+
+    def test_parse_job_raises_on_login_wall(self):
+        html = "<html><title>Sign in to continue</title>Log in to apply</html>"
+        with mock.patch.object(sb, "fetch_html", return_value=html):
+            with self.assertRaises(RuntimeError) as ctx:
+                sb.parse_job_page("https://builtin.com/job/x/1", "data engineer")
+        self.assertIn("builtin_blocker:login_wall", str(ctx.exception))
 
 
 if __name__ == "__main__":

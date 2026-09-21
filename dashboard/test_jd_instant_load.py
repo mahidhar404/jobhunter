@@ -84,6 +84,8 @@ def test_app_js_has_jd_prefetch_and_optimistic_cache():
     assert "function scheduleJdCacheWarm(" in src
     assert "function warmJdCacheForVisible(" in src
     assert "function prefetchJdNeighbors(" in src
+    assert "function listWindowJobIds(" in src
+    assert "function jdNeighborIds(" in src
     assert "jdInflight" in src
     assert "loadJobDescription(id, { background: true })" in src
     # Must not blank the dossier with the long loading copy when text exists.
@@ -91,6 +93,24 @@ def test_app_js_has_jd_prefetch_and_optimistic_cache():
     assert 'class="evidence jd-loading"' in src
     # List paint must schedule idle warm — never put jd_full on /api/jobs.
     assert "scheduleJdCacheWarm()" in src
+    assert "const JD_PREFETCH_AHEAD = 8" in src
+    warm = src.split("async function warmJdCacheForVisible(", 1)[1].split(
+        "\nfunction prefetchJdNeighbors(", 1
+    )[0]
+    assert "listWindowJobIds(" in warm
+    assert "visibleJobs()" not in warm
+
+
+def test_description_on_demand_is_not_the_stamp_list():
+    """GET /api/jobs/<id>/description is the dossier body; list drops JD text."""
+    http_jobs = (HERE / "http_jobs.py").read_text(encoding="utf-8")
+    jobs_list = (HERE / "jobs_list.py").read_text(encoding="utf-8")
+    assert 'parts[3] == "description"' in http_jobs
+    drop = jobs_list.split("_LIST_DROP_KEYS", 1)[1].split(")", 1)[0]
+    assert '"job_description"' in drop
+    slim = jobs_list.split("def slim_job_for_list", 1)[1].split("\ndef ", 1)[0]
+    assert 'k not in _LIST_DROP_KEYS' in slim
+    assert 'out["job_description"]' not in slim
 
 
 if __name__ == "__main__":
@@ -98,4 +118,5 @@ if __name__ == "__main__":
     test_fetch_job_description_falls_back_to_preview()
     test_fetch_job_description_unknown_id_is_none()
     test_app_js_has_jd_prefetch_and_optimistic_cache()
+    test_description_on_demand_is_not_the_stamp_list()
     print("ok")

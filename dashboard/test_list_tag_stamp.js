@@ -7,6 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const src = fs.readFileSync(path.join(__dirname, "static", "app.js"), "utf8");
+const snap = fs.readFileSync(path.join(__dirname, "static", "filters_snapshot.js"), "utf8");
 
 function extractFunction(name) {
   const token = `function ${name}(`;
@@ -41,10 +42,7 @@ const ctx = vm.createContext({
   selectedId: null,
 });
 
-vm.runInContext(
-  extractConstThrough("SENIORITY_EXCLUDE_RE", "US_LOCATION_STRONG_RE"),
-  ctx,
-);
+vm.runInContext(snap, ctx);
 vm.runInContext(
   extractConstThrough("CLEARANCE_REQUIREMENT_RE", "INTEL_AGENCY_COMPANY_RE"),
   ctx,
@@ -154,15 +152,41 @@ function test_stamp_uses_loaded_job_id_not_selectedId() {
   ]);
   const changed = ctx.stampListTagsFromCachedJd("job-a");
   assert.strictEqual(changed, true);
-  // List path trusts server stamps — do not re-parse YOE/salary/work_mode from JD.
-  assert.strictEqual(loaded.salary_min, null);
-  assert.strictEqual(loaded.min_yoe, null);
-  assert.strictEqual(loaded.work_mode, "unknown");
+  // Full JD upgrades undetermined chips (preview often truncates #LI-Remote).
+  assert.strictEqual(loaded.salary_min, 166000);
+  assert.strictEqual(loaded.min_yoe, 3);
+  assert.strictEqual(loaded.work_mode, "remote");
   assert.strictEqual(loaded.us_person, true);
   assert.strictEqual(other.salary_min, null);
   assert.strictEqual(other.min_yoe, null);
   assert.strictEqual(other.work_mode, "unknown");
   assert.strictEqual(other.us_person, false);
+}
+
+function test_stamp_upgrades_li_remote_hashtag() {
+  const job = {
+    id: "cap-li-remote",
+    title: "Data Engineer with AI skills",
+    company: "Fixture Capgemini",
+    location: "Bogota, CO",
+    work_mode: "unknown",
+    work_mode_fallback: "unknown",
+    min_yoe: null,
+    salary_min: null,
+    clearance: false,
+    us_person: false,
+  };
+  ctx.jobs = [job];
+  ctx.jdCache = new Map([
+    ["cap-li-remote", {
+      loading: false,
+      text: "Build pipelines.\n#LI-DC10 #LI-Remote\nCapgemini is global.",
+      error: null,
+    }],
+  ]);
+  assert.strictEqual(ctx.stampListTagsFromCachedJd("cap-li-remote"), true);
+  assert.strictEqual(job.work_mode, "remote");
+  assert.strictEqual(ctx.jobWorkModeDisplay(job).mode, "remote");
 }
 
 function test_loadJobDescription_refreshes_row_for_fetched_id() {
@@ -248,4 +272,5 @@ function test_stamped_null_yoe_ignores_title_years() {
 
 test_stamped_unknown_work_mode_ignores_remote_location();
 test_stamped_null_yoe_ignores_title_years();
+test_stamp_upgrades_li_remote_hashtag();
 console.log("OK test_list_tag_stamp");

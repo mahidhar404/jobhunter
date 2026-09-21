@@ -45,14 +45,27 @@ def _add_posting_key_token(keys: set[str], posting: str | None) -> None:
 
 def _keys_from_jobs(jobs: list) -> set[str]:
     keys: set[str] = set()
+    try:
+        from posting_identity import owned_job_urls, posting_key
+    except Exception:
+        owned_job_urls = None  # type: ignore[assignment]
+        posting_key = None  # type: ignore[assignment]
     for job in jobs or []:
         if not isinstance(job, dict):
             continue
-        for f in ("job_url", "apply_url", "source_url"):
-            add_url_keys(keys, job.get(f))
-        for u in job.get("alternate_urls") or []:
-            add_url_keys(keys, u)
-        _add_posting_key_token(keys, job.get("posting_key"))
+        urls = owned_job_urls(job) if owned_job_urls else []
+        if not urls:
+            for f in ("job_url", "apply_url", "source_url"):
+                add_url_keys(keys, job.get(f))
+            for u in job.get("alternate_urls") or []:
+                add_url_keys(keys, u)
+        else:
+            for u in urls:
+                add_url_keys(keys, u)
+        if posting_key:
+            _add_posting_key_token(keys, posting_key(job))
+        else:
+            _add_posting_key_token(keys, job.get("posting_key"))
     return keys
 
 

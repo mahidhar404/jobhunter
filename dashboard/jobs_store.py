@@ -705,11 +705,33 @@ def _http_read_job_list_for_search() -> list:
 
 
 def _http_load_job_dict(handler, job_id: str) -> dict | None:
-    """Snapshot one job under ``_lock`` for per-job GET routes."""
+    """Snapshot one job under ``_lock`` for per-job GET routes.
+
+    Re-checks disk and repairs a stale ``resume_on_disk`` / ``resume_path``
+    stamp so dossier open does not wait for Generate to discover an existing
+    ``resume.pdf``.
+    """
     with _lock:
         data = read_jobs()
         job = handler._job(data, job_id)
-        return dict(job) if job else None
+        if not job:
+            return None
+        snap = dict(job)
+
+    stamped = bool(snap.get("resume_on_disk"))
+    disk = resolve_job_resume_file(snap)
+    on_disk = disk is not None
+    needs_repair = stamped != on_disk or (on_disk and not (snap.get("resume_path") or "").strip())
+    if not needs_repair:
+        return snap
+
+    with _lock:
+        with locked_jobs_for_write() as data_w:
+            job_w = handler._job(data_w, job_id)
+            if job_w is None:
+                return None
+            sync_job_resume_on_disk(job_w)
+            return dict(job_w)
 
 
 def _http_load_job_stamp(job_id: str) -> dict | None:
@@ -787,15 +809,19 @@ def _is_orphan_stuck_job(job: dict) -> bool:
     return _ORPHAN_STUCK_DETAIL_MARKER in str(job.get("status_detail") or "")
 
 
-def submit_job_answer(job_id: str, answer: str) -> bool:
-    """Shared by the dashboard's own Send-answer button and the desktop
+def submit_job_answer(job_id: str, answer: str):
+    """Persist a stuck-job answer. Does not start fill Threads.
+
+    Shared by the dashboard's own Send-answer button and the desktop
     answer dialog (see _send_answer_dialog).
 
     Normal stuck jobs resume the agent turn with the answer. Orphan stuck
-    jobs (no live fill/tailor proc after restart/crash) Retry → re-queue
-    ``run_tailor_then_fill`` from ``last_start_options``; Skip → Open.
+    jobs (no live fill/tailor proc after restart/crash) Retry → return a
+    ``retry_fill`` command; Skip → Open. HTTP owns Threads via
+    ``_run_submit_followup``.
 
-    Returns False if the job doesn't exist."""
+    Returns ``(ok, followup)`` — ``ok`` is False if the job doesn't exist.
+    """
     answer_l = (answer or "").strip().lower()
     retry_kwargs: dict | None = None
     session_key: str | None = None
@@ -805,7 +831,7 @@ def submit_job_answer(job_id: str, answer: str) -> bool:
         with locked_jobs_for_write() as data:
             job = next((j for j in data["jobs"] if j["id"] == job_id), None)
             if job is None:
-                return False
+                return False, None
             job.setdefault("qa_log", []).append(
                 {"question": job.get("question"), "answer": answer, "ts": now_iso()}
             )
@@ -873,7 +899,7 @@ def submit_job_answer(job_id: str, answer: str) -> bool:
                 session_key = job.get("session_key")
 
     if orphan_skip:
-        return True
+        return True, None
     if retry_kwargs is not None:
         clear_fill_activity(job_id)
         append_fill_activity(
@@ -882,20 +908,18 @@ def submit_job_answer(job_id: str, answer: str) -> bool:
             detail="Orphan retry — re-queued tailor/fill pipeline.",
             persist=True,
         )
-        threading.Thread(
-            target=run_tailor_then_fill,
-            args=(job_id,),
-            kwargs=retry_kwargs,
-            daemon=True,
-        ).start()
-        return True
+        return True, {
+            "action": "retry_fill",
+            "job_id": job_id,
+            "kwargs": retry_kwargs,
+        }
     if session_key:
-        threading.Thread(
-            target=run_agent_message,
-            args=(session_key, answer),
-            daemon=True,
-        ).start()
-    return True
+        return True, {
+            "action": "agent_message",
+            "session_key": session_key,
+            "answer": answer,
+        }
+    return True, None
 
 
 def _ensure_job_hunter_ask_off() -> None:
@@ -1644,11 +1668,70 @@ def _job_deleted_reason_group_key(job: dict | None) -> str:
 
 
 def _job_matches_empty_deleted_reason(job: dict | None, reason) -> bool:
-    """True when a deleted job belongs to the Empty-category reason group."""
-    if not job or job.get("status") != "deleted":
+    """True when a deleted job belongs to the Empty-category reason group.
+
+    Uses the status on the dict. Callers that read SQLite must pass the
+    hot column status (list API overlay), not a stale body ``discovered``.
+    Legacy skipped_* statuses still sit in the Deleted queue.
+    """
+    if not job:
+        return False
+    status = str(job.get("status") or "").strip().lower()
+    # Inline (not a module global): adoption copies functions only.
+    if status not in (
+        "deleted",
+        "skipped_manual",
+        "skipped_duplicate",
+        "skipped_contract",
+        "skipped_easy_apply",
+    ):
         return False
     want = _normalize_deleted_reason_code(reason)
     return _job_deleted_reason_group_key(job) == want
+
+
+def _sqlite_empty_deleted() -> bool:
+    """True when Empty must use the slim SQLite path (never full-store RMW)."""
+    try:
+        return bool(_jl_use_jobs_db())
+    except NameError:
+        return False
+
+
+def _block_purged_deleted_jobs(jobs: list) -> int:
+    """URL/id tombstones before rows are removed. One batch write."""
+    if not jobs:
+        return 0
+    try:
+        keys = block_deleted_jobs_batch(jobs, keep_tombstone=True)
+        return len(keys or [])
+    except TypeError:
+        blocked_n = 0
+        for j in jobs:
+            try:
+                blocked_n += len(block_deleted_job(j, keep_tombstone=True) or [])
+            except TypeError:
+                blocked_n += len(block_deleted_job(j) or [])
+            except Exception as e:
+                print(f"warn: empty-deleted block failed for {j.get('id')}: {e}")
+        return blocked_n
+    except Exception as e:
+        print(f"warn: empty-deleted batch block failed: {e}")
+        return 0
+
+
+def _finish_sqlite_purge(job_ids) -> int:
+    """Delete by id (column + body gone together). No payload hydrate."""
+    n = int(_jobs_db_mod.delete_jobs_by_ids(job_ids) or 0)
+    try:
+        _invalidate_jobs_list_cache()
+    except Exception as e:
+        print(f"warn: empty-deleted cache invalidate failed: {e}")
+    try:
+        _drop_jobs_snapshot(collect=False)
+    except Exception:
+        pass
+    return n
 
 
 def load_prune_settings() -> dict:

@@ -104,7 +104,10 @@ from discovery_normalize import (  # noqa: E402
 )
 import poll_discovery_pause as _poll_discovery_pause  # noqa: E402
 import poll_orchestrator as _poll_orchestrator  # noqa: E402
-from http_enrich import try_enqueue_job_action as _try_enqueue_job_action  # noqa: E402
+from http_enrich import (  # noqa: E402
+    try_enqueue_job_action as _try_enqueue_job_action,
+    try_handle_work_queue_get as _http_work_queue_get,
+)
 from http_health import (  # noqa: E402
     handle_get_build as _http_get_build,
     handle_get_health as _http_get_health,
@@ -371,13 +374,20 @@ def _resolve_bin(env_var: str, name: str, default: str) -> str:
     the macOS Homebrew default. Keeps the existing macOS behavior as the
     final fallback while letting Linux/containers point at their own path
     (or find it on PATH). A missing binary is not fatal here — the value is
-    only invoked on demand, so the dashboard still starts if it's absent."""
+    only invoked on demand, so the dashboard still starts if it's absent.
+
+    On Windows, never fall back to a Homebrew path (``/opt/homebrew/...``) —
+    that produces a confusing WinError 2 and can cascade into agent fallback
+    that then blows up on UTF-8 ``PLAYBOOK.md`` reads under cp1252.
+    """
     override = (os.environ.get(env_var) or "").strip()
     if override:
         return override
     found = shutil.which(name)
     if found:
         return found
+    if os.name == "nt":
+        return name
     return default
 
 
@@ -549,6 +559,48 @@ _runtime_job_snapshots: dict[str, dict] = {}
 # Dedicated lock — never share `_lock` with JD backfills (that hung first paint
 # for minutes while salary/YOE threads held `_lock` and scanned jd_full).
 _jobs_list_cache_lock = threading.Lock()
+# Same stamp bytes are gzipped once. Reload storms used to recompress the
+# list on every thread (GIL) until Tailscale Serve 502'd the new page.
+_response_gzip_lock = threading.Lock()
+_response_gzip_cache: dict[bytes, bytes] = {}
+_response_gzip_wait: dict[bytes, threading.Event] = {}
+
+
+def _gzip_response_body(body: bytes) -> bytes:
+    """Gzip once per body. Waiters reuse the bytes; they do not recompress."""
+    key = hashlib.md5(body).digest()
+    owner = False
+    with _response_gzip_lock:
+        hit = _response_gzip_cache.get(key)
+        if hit is not None:
+            return hit
+        ev = _response_gzip_wait.get(key)
+        if ev is None:
+            ev = threading.Event()
+            _response_gzip_wait[key] = ev
+            owner = True
+    if not owner:
+        ev.wait(20)
+        with _response_gzip_lock:
+            hit = _response_gzip_cache.get(key)
+        if hit is not None:
+            return hit
+        return gzip.compress(body, compresslevel=1)
+    try:
+        # Level 1: JSON still shrinks enough for Serve. Level 6 held the GIL
+        # long enough that a reload storm 502'd the proxy.
+        out = gzip.compress(body, compresslevel=1)
+        with _response_gzip_lock:
+            if len(_response_gzip_cache) >= 12:
+                _response_gzip_cache.clear()
+            _response_gzip_cache[key] = out
+        return out
+    finally:
+        with _response_gzip_lock:
+            _response_gzip_wait.pop(key, None)
+        ev.set()
+
+
 _jobs_list_cache = {
     "mtime": None,
     "body_bytes": None,
@@ -1401,6 +1453,69 @@ def _metrics_timeline_payload() -> dict:
         }
 
 
+_RUNTIME_JOB_SNAPSHOT_MAX = 32
+
+# LinkedIn resolve session for UI (stale "not logged in" vs live Chrome).
+# status_dict hits CDP — cache so /api/status polls stay snappy.
+_LI_RESOLVE_STATUS_LOCK = threading.Lock()
+_LI_RESOLVE_STATUS_CACHE: dict = {"at": 0.0, "payload": None}
+_LI_RESOLVE_STATUS_TTL_S = 20.0
+
+
+def linkedin_resolve_session_status(*, force: bool = False) -> dict:
+    """Slim LinkedIn resolve login status for the dashboard (no cookies/PII)."""
+    now = time.monotonic()
+    with _LI_RESOLVE_STATUS_LOCK:
+        cached = _LI_RESOLVE_STATUS_CACHE.get("payload")
+        at = float(_LI_RESOLVE_STATUS_CACHE.get("at") or 0.0)
+        if (
+            not force
+            and isinstance(cached, dict)
+            and (now - at) < _LI_RESOLVE_STATUS_TTL_S
+        ):
+            return dict(cached)
+    payload = {
+        "session_ready": False,
+        "cdp_up": False,
+        "cdp_li_at": False,
+        "cookies_readable": False,
+    }
+    try:
+        scripts = str(ROOT / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        from linkedin_resolve_profile import status_dict
+
+        raw = status_dict() or {}
+        payload = {
+            "session_ready": bool(raw.get("session_ready") or raw.get("logged_in")),
+            "cdp_up": bool(raw.get("cdp_up")),
+            "cdp_li_at": bool(raw.get("cdp_li_at")),
+            "cookies_readable": bool(raw.get("cookies_readable")),
+        }
+    except Exception:
+        pass
+    try:
+        from jobhunter.linkedin_resolve_drain import drain_status_for_api
+
+        payload["drain"] = drain_status_for_api()
+    except Exception:
+        payload["drain"] = {"enabled": False, "error": "drain_status_unavailable"}
+    try:
+        from jobhunter.apply_resolve_drain import drain_status_for_api as apply_drain_status
+
+        payload["apply_resolve_drain"] = apply_drain_status()
+    except Exception:
+        payload["apply_resolve_drain"] = {
+            "enabled": False,
+            "error": "apply_resolve_drain_unavailable",
+        }
+    with _LI_RESOLVE_STATUS_LOCK:
+        _LI_RESOLVE_STATUS_CACHE["at"] = time.monotonic()
+        _LI_RESOLVE_STATUS_CACHE["payload"] = dict(payload)
+    return payload
+
+
 def runtime_status() -> dict:
     """Dashboard status bar payload: discovery phase + what's actively
     running. Deliberately excludes profile/PII — ids, company, title,
@@ -1451,6 +1566,7 @@ def runtime_status() -> dict:
         "running_jobs": running_jobs,
         "running_job_ids": [j["id"] for j in running_jobs],
         "ui_lifecycle": ui_lifecycle_status(),
+        "linkedin_resolve": linkedin_resolve_session_status(),
     }
 
 
@@ -1493,9 +1609,6 @@ class _StripHtmlTags(HTMLParser):
 
 _JD_PREVIEW_CHARS = 500
 _JD_MAX_CHARS = 200_000
-
-
-_RUNTIME_JOB_SNAPSHOT_MAX = 32
 
 
 @contextmanager
@@ -1854,7 +1967,13 @@ def _send_answer_dialog(job: dict) -> None:
             m = re.search(r"text returned:(.*)$", result.stdout.strip())
             answer = m.group(1).strip() if m else ""
             if answer:
-                submit_job_answer(job_id, answer)
+                result = submit_job_answer(job_id, answer)
+                if isinstance(result, tuple):
+                    ok, followup = result
+                else:
+                    ok, followup = bool(result), None
+                if ok:
+                    _run_submit_followup(followup)
         except Exception as e:
             print(f"warn: answer dialog failed: {e}")
 
@@ -1940,6 +2059,12 @@ def _force_stuck_orphaned_in_progress(*, ignore_age: bool = False) -> list[str]:
                 if job.get("status") in FILL_ABORT_STATUSES:
                     continue
                 session_key = job.get("session_key")
+                jid = str(job.get("id") or "").strip()
+                # Live tailor/fill thread owns the claim even between
+                # subprocesses (PartyRock → tectonic → fit). Orphaning those
+                # false-stucks jobs after successful LaTeX/PDF (Wayve 2026-09-17).
+                if jid and _fill_pipeline_live(jid, session_key):
+                    continue
                 with _running_procs_lock:
                     proc = _running_procs.get(session_key) if session_key else None
                 if proc is not None and proc.poll() is None:
@@ -2031,10 +2156,15 @@ def reconcile_loop():
                     if job.get("status") not in IN_PROGRESS_STATUSES:
                         continue
                     session_key = job.get("session_key")
+                    jid = str(job.get("id") or "").strip()
                     with _running_procs_lock:
                         proc = _running_procs.get(session_key)
                     if proc and proc.poll() is None:
                         continue  # genuinely still running (tracked subprocess)
+                    # Local generate/fill thread still claimed — do not orphan
+                    # during gaps between tailor/tectonic/fit subprocesses.
+                    if jid and _fill_pipeline_live(jid, session_key):
+                        continue
                     # Agent turns run in-process (no Popen); the runner's
                     # active-turn registry is authoritative for those.
                     if session_key and agent_runner.is_turn_active(session_key):
@@ -2225,6 +2355,7 @@ from http_settings import (  # noqa: E402
 )
 from http_jobs import (  # noqa: E402
     _handle_job_delete as _jobs__handle_job_delete,
+    _run_submit_followup as _jobs__run_submit_followup,
     _handle_answer as _jobs__handle_answer,
     _handle_approve_command as _jobs__handle_approve_command,
     _handle_cancel as _jobs__handle_cancel,
@@ -2252,6 +2383,8 @@ from http_jobs import (  # noqa: E402
     _handle_empty_deleted_reason as _jobs__handle_empty_deleted_reason,
     _handle_start as _jobs__handle_start,
 )
+
+_run_submit_followup = _adopt_fn(_jobs__run_submit_followup)
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
@@ -2467,7 +2600,7 @@ class Handler(BaseHTTPRequestHandler):
             and len(body) >= 2048
             and (client_gzip or force_gzip)
         )
-        out = gzip.compress(body, compresslevel=6) if use_gzip else body
+        out = _gzip_response_body(body) if use_gzip else body
         self.send_response(status)
         self._flush_session_cookie_header()
         if status != 304:
@@ -2480,7 +2613,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
         if out:
-            self.wfile.write(out)
+            try:
+                self.wfile.write(out)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
+                return
 
     def _send_file(self, path: Path, content_type: str, inline_filename: str | None = None, *, attachment: bool = False, extra_headers: dict[str, str] | None = None):
         if not path.exists():
@@ -2497,6 +2633,10 @@ class Handler(BaseHTTPRequestHandler):
             body = body.replace(
                 b'src="/discovery-pipeline.js"',
                 b'src="/discovery-pipeline.js?v=' + stamp + b'"',
+            )
+            body = body.replace(
+                b'src="/filters_snapshot.js"',
+                b'src="/filters_snapshot.js?v=' + stamp + b'"',
             )
             body = body.replace(
                 b'src="/app.js"',
@@ -2593,6 +2733,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parts == ["api", "health"]:
             _http_get_health(self)
+            return
+        if _http_work_queue_get(self, parts):
             return
         if _http_discovery_get(
             self,
@@ -2723,6 +2865,7 @@ class Handler(BaseHTTPRequestHandler):
     # ----------------------------------------------------------- handlers
     _handle_job_delete = _adopt_fn(_jobs__handle_job_delete)
 
+    _run_submit_followup = _adopt_fn(_jobs__run_submit_followup)
     _handle_answer = _adopt_fn(_jobs__handle_answer)
 
     _handle_approve_command = _adopt_fn(_jobs__handle_approve_command)

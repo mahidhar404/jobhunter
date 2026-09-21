@@ -305,6 +305,52 @@ class JobsDbTests(unittest.TestCase):
         self.assertIn("connect_readonly_hot", rev_src)
         self.assertNotIn("busy_timeout=60000", rev_src)
 
+    def test_list_deleted_slim_uses_column_status_not_body(self) -> None:
+        """Quarantine split: column deleted, body discovered, blank reason."""
+        jobs_db.init_db(self.db_path)
+        jobs_db.upsert_job(
+            {
+                "id": "split-no-reason",
+                "company": "Fixture Co",
+                "title": "Fixture Role",
+                "status": "discovered",
+                "apply_url": "https://example.com/split",
+                "created_at": "2026-09-10T00:00:00+00:00",
+                "updated_at": "2026-09-10T00:00:00+00:00",
+                "description": "x" * 5000,
+            },
+            path=self.db_path,
+        )
+        jobs_db.upsert_job(
+            {
+                "id": "keep-easy",
+                "status": "deleted",
+                "deleted_reason": "easy_apply",
+                "apply_url": "https://example.com/easy",
+                "created_at": "2026-09-10T00:00:00+00:00",
+                "updated_at": "2026-09-10T00:00:00+00:00",
+            },
+            path=self.db_path,
+        )
+        with jobs_db.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE jobs SET status = 'deleted' WHERE id = ?",
+                ("split-no-reason",),
+            )
+        slim = jobs_db.list_deleted_slim_jobs(path=self.db_path)
+        by_id = {j["id"]: j for j in slim}
+        self.assertEqual(by_id["split-no-reason"]["status"], "deleted")
+        self.assertNotIn("deleted_reason", by_id["split-no-reason"])
+        self.assertNotIn("description", by_id["split-no-reason"])
+        self.assertEqual(by_id["keep-easy"]["deleted_reason"], "easy_apply")
+        body = jobs_db.get_job("split-no-reason", path=self.db_path)
+        assert body is not None
+        self.assertEqual(body["status"], "discovered")
+        n = jobs_db.delete_jobs_by_ids(["split-no-reason"], path=self.db_path)
+        self.assertEqual(n, 1)
+        self.assertIsNone(jobs_db.get_job("split-no-reason", path=self.db_path))
+        self.assertIsNotNone(jobs_db.get_job("keep-easy", path=self.db_path))
+
 
 if __name__ == "__main__":
     unittest.main()

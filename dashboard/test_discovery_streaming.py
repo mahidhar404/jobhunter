@@ -199,6 +199,83 @@ def test_flush_source_streaming_enqueues_from_log(tmp_path: Path) -> None:
     assert enqueued == [("test-job-1", "indeed")]
 
 
+
+def test_linkedin_enrich_last_after_prune_when_pending() -> None:
+    """Pending LinkedIn: skip early backfill/resolve; enrich after prune."""
+    job = {
+        "id": "li-new-1",
+        "status": "discovered",
+        "source_names": ["linkedin"],
+        "apply_url": "https://www.linkedin.com/jobs/view/999",
+        "job_description": "stub",
+        "jd_incomplete": True,
+        "linkedin_auto_enrich_pending": True,
+    }
+    steps = ds.job_completion_steps(
+        job, "linkedin", backfill_enabled=True, resolve_enabled=True,
+    )
+    assert "backfill_jd" not in steps
+    assert "resolve" not in steps
+    assert steps.index("prune") < steps.index("linkedin_enrich")
+    assert steps.index("linkedin_enrich") < steps.index("open")
+    assert steps == ["tag", "prune", "linkedin_enrich", "open"]
+
+
+def test_linkedin_enrich_skipped_without_pending_stamp() -> None:
+    """Existing Open LinkedIn (no pending) must not auto-enrich."""
+    job = {
+        "id": "li-old-1",
+        "status": "discovered",
+        "source_names": ["linkedin"],
+        "apply_url": "https://www.linkedin.com/jobs/view/111",
+        "job_description": "stub",
+        "jd_incomplete": True,
+    }
+    steps = ds.job_completion_steps(
+        job, "linkedin", backfill_enabled=True, resolve_enabled=False,
+    )
+    assert "linkedin_enrich" not in steps
+    assert "backfill_jd" in steps  # generic path still allowed for old rows
+
+
+def test_adzuna_enrich_last_after_prune_when_pending() -> None:
+    """Pending Adzuna: skip early backfill/resolve; enrich after prune."""
+    job = {
+        "id": "az-new-1",
+        "status": "discovered",
+        "source_names": ["adzuna_us"],
+        "apply_url": "https://www.adzuna.com/details/999",
+        "job_description": "stub",
+        "jd_incomplete": True,
+        "adzuna_auto_enrich_pending": True,
+    }
+    steps = ds.job_completion_steps(
+        job, "adzuna_us", backfill_enabled=True, resolve_enabled=True,
+    )
+    assert "backfill_jd" not in steps
+    assert "resolve" not in steps
+    assert steps.index("prune") < steps.index("adzuna_enrich")
+    assert steps.index("adzuna_enrich") < steps.index("open")
+    assert steps == ["tag", "prune", "adzuna_enrich", "open"]
+
+
+def test_adzuna_enrich_skipped_without_pending_stamp() -> None:
+    """Existing Open Adzuna (no pending) must not auto-enrich."""
+    job = {
+        "id": "az-old-1",
+        "status": "discovered",
+        "source_names": ["adzuna_us"],
+        "apply_url": "https://www.adzuna.com/details/111",
+        "job_description": "stub",
+        "jd_incomplete": True,
+    }
+    steps = ds.job_completion_steps(
+        job, "adzuna_us", backfill_enabled=True, resolve_enabled=False,
+    )
+    assert "adzuna_enrich" not in steps
+    assert "backfill_jd" in steps
+
+
 if __name__ == "__main__":
     test_streaming_enabled_default_on()
     test_parse_added_job_ids_from_log()
@@ -206,6 +283,10 @@ if __name__ == "__main__":
     test_job_completion_steps_skips_resolve_by_default()
     test_job_completion_steps_resolve_when_enabled()
     test_job_completion_steps_backfill_when_incomplete()
+    test_linkedin_enrich_last_after_prune_when_pending()
+    test_linkedin_enrich_skipped_without_pending_stamp()
+    test_adzuna_enrich_last_after_prune_when_pending()
+    test_adzuna_enrich_skipped_without_pending_stamp()
     test_completion_pool_counts_and_routes()
     test_enqueue_does_not_deadlock_on_pool_lock()
     test_status_exposes_pipeline_counts_when_pool_active()

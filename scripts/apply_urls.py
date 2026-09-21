@@ -34,6 +34,8 @@ AGGREGATOR_HOST_HINTS = (
     "jobicy.com",
     "adzuna.com",
     "adzuna.in",
+    "adzuna.co.uk",
+    "adzuna.",  # any Adzuna TLD / subdomain (never final employer ATS)
     "weworkremotely.com",
     "authenticjobs.com",
     "jobspresso.co",
@@ -64,6 +66,10 @@ INTERMEDIATE_BOARD_HOST_HINTS = (
     # Sterling-style apply portals / mirrors that front Workday (not final ATS).
     "sterlingapply.com",
     "apply.sterling",
+    # Adzuna Apply often meta-refresh / JS-redirects through Appcast click trackers
+    # before the employer ATS (HTTP often 403; Playwright follows the hop).
+    "appcast.io",
+    "click.appcast.io",
 )
 
 # Known ATS / hosted apply platforms (prefer these over bare company career pages).
@@ -101,6 +107,8 @@ ATS_HOST_HINTS = (
     "jobs.lever.co",
     "boards.greenhouse.io",
     "job-boards.greenhouse.io",
+    # Bullhorn CATS One (common Adzuna → Appcast employer ATS).
+    "catsone.com",
 )
 
 # Rank: lower = better Application link.
@@ -534,3 +542,50 @@ def merge_listing_pair(a: dict, b: dict) -> dict:
     if sources:
         out["sources"] = sources
     return out
+
+
+def is_easy_apply_job(job: dict) -> bool:
+    """True when the row is LinkedIn Easy Apply (prune, never fill)."""
+    if not isinstance(job, dict):
+        return False
+    if job.get("easy_apply") is True:
+        return True
+    if str(job.get("deleted_reason") or "").strip().lower() == "easy_apply":
+        return True
+    status = str(job.get("status") or "").strip().lower()
+    if status in ("skipped_easy_apply",):
+        return True
+    kind = str(job.get("apply_kind") or "").strip().lower().replace("-", "_")
+    if kind == "easy_apply":
+        return True
+    detail = str(job.get("status_detail") or "").lower()
+    if "easy apply" in detail and status in ("deleted", "skipped_easy_apply"):
+        return True
+    return False
+
+
+def apply_url_is_accepted_hop_destination(url) -> bool:
+    """True when apply_url is a real offsite Apply hop (not LinkedIn / unwrap landing).
+
+    Company careers, known ATS, and aggregators LinkedIn Apply may land on
+    (Dice, Jobright, Indeed, Jooble, …) all count. Still-on-LinkedIn (Easy
+    Apply stays prune), Adzuna landings, and intermediate board mirrors are
+    not accepted destinations — those still need unwrap.
+
+    Helpers that know landing/unwrap hosts live in resolve_apply_urls; imported
+    lazily to avoid the apply_urls ↔ resolve cycle.
+    """
+    s = str(url or "").strip()
+    if not s:
+        return False
+    from resolve_apply_urls import (
+        is_landing_unwrap_url,
+        is_linkedin_apply_hop_destination_url,
+        is_resolved_apply_url,
+    )
+
+    if is_landing_unwrap_url(s):
+        return False
+    if is_resolved_apply_url(s):
+        return True
+    return is_linkedin_apply_hop_destination_url(s)

@@ -53,9 +53,11 @@ class RemotiveTests(unittest.TestCase):
             "fetch_json_many",
             return_value=[("https://remotive.com/api/remote-jobs", payload)],
         ):
-            jobs = sr.scrape()
+            jobs, ok, fail = sr.scrape()
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["title"], "Data Scientist")
+        self.assertEqual(ok, 1)
+        self.assertEqual(fail, 0)
 
     def test_query_urls_single_untagged(self):
         urls = sr.query_urls()
@@ -92,9 +94,11 @@ class RemotiveTests(unittest.TestCase):
             return [(sr.API_URL, payload)]
 
         with mock.patch.object(sr, "fetch_json_many", side_effect=fake_many):
-            jobs = sr.scrape()
+            jobs, ok, fail = sr.scrape()
         titles = {j["title"] for j in jobs}
         self.assertEqual(titles, {"Data Engineer", "Machine Learning Engineer"})
+        self.assertEqual(ok, 1)
+        self.assertEqual(fail, 0)
 
 
 if __name__ == "__main__":

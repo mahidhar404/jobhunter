@@ -190,6 +190,9 @@ class ProcessAdapterTests(unittest.TestCase):
         finally:
             proc.kill()
             proc.wait(timeout=3)
+        from jobhunter.platform.process import pid_alive
+
+        self.assertFalse(pid_alive(proc.pid))
 
 
 class SpawnAdapterTests(unittest.TestCase):
@@ -545,9 +548,9 @@ class EnrichWorkerTests(unittest.TestCase):
         self.assertTrue(got["result"]["body"]["resolved"])
 
     def test_enrich_wait_timeout_matches_cdp_budget(self) -> None:
-        """Web must not wait 3 minutes for a LinkedIn CDP tab that should finish in ~15s."""
-        self.assertLessEqual(runtime._KIND_TIMEOUT["enrich"], 30.0)
-        self.assertGreaterEqual(runtime._KIND_TIMEOUT["enrich"], 15.0)
+        """Enrich = LinkedIn CDP resolve + optional JD fetch; keep headroom over ~40s runs."""
+        self.assertGreaterEqual(runtime._KIND_TIMEOUT["enrich"], 90.0)
+        self.assertLessEqual(runtime._KIND_TIMEOUT["enrich"], 180.0)
 
     def test_enqueue_and_wait_uses_worker_result(self) -> None:
         def _worker() -> None:
@@ -649,6 +652,39 @@ class EnrichWorkerTests(unittest.TestCase):
             self.assertEqual(work_queue.depth("pending"), 1)
         finally:
             os.environ.pop("JOBHUNTER_SEPARATE_WORKER", None)
+
+    def test_serve_safe_wait_returns_202_when_worker_slow(self) -> None:
+        """Long enrich must not hold the HTTP thread past Serve-safe soft wait."""
+        os.environ["JOBHUNTER_SEPARATE_WORKER"] = "1"
+        sent = []
+
+        class H:
+            def _send_json(self, body, status=200):
+                sent.append((status, body))
+
+        try:
+            with mock.patch("jobhunter.roles.is_alive", return_value=True):
+                with mock.patch.object(runtime, "_SERVE_SAFE_WAIT_S", {"enrich": 0.15}):
+                    # Do not claim the task — soft wait expires → 202 accepted.
+                    handled = runtime.try_dispatch(H(), "enrich", "job-slow", {})
+            self.assertTrue(handled)
+            self.assertEqual(sent[0][0], 202)
+            self.assertTrue(sent[0][1].get("pending"))
+            self.assertEqual(sent[0][1].get("reason"), "accepted")
+            self.assertIsInstance(sent[0][1].get("task_id"), int)
+            self.assertEqual(work_queue.depth("pending"), 1)
+        finally:
+            os.environ.pop("JOBHUNTER_SEPARATE_WORKER", None)
+
+    def test_public_task_view_hides_payload(self) -> None:
+        tid = work_queue.enqueue("enrich", "job-view", {"secret": "nope"})
+        task = work_queue.get_task(tid)
+        view = work_queue.public_task_view(task)
+        assert view is not None
+        self.assertEqual(view["id"], tid)
+        self.assertEqual(view["status"], "pending")
+        self.assertNotIn("payload", view)
+        self.assertFalse(view["done"])
 
     def test_enrich_calls_resolve_before_jd(self) -> None:
         from jobhunter import tasks
@@ -774,6 +810,63 @@ class EnrichWorkerTests(unittest.TestCase):
         fetch.assert_not_called()
         self.assertIn("Chrome not attached", body.get("error") or "")
         self.assertEqual(body.get("reason"), "chrome_not_attached")
+
+    def test_enrich_easy_apply_prunes_deleted_reason(self) -> None:
+        """Resolve & Fetch must soft-delete Easy Apply — not leave Incomplete JD."""
+        from jobhunter import tasks
+
+        snap = {
+            "id": "li-easy-1",
+            "source": "linkedin",
+            "status": "discovered",
+            "apply_url": "https://www.linkedin.com/jobs/view/999",
+            "job_url": "https://www.linkedin.com/jobs/view/999",
+            "job_description": "",
+            "jd_incomplete": True,
+        }
+        listing = {
+            "ok": False,
+            "jd_text": "",
+            "apply_url": None,
+            "confidence": "low",
+            "reason": "easy_apply",
+            "message": "Easy Apply only (stays on LinkedIn) — not automating apply.",
+            "captcha": False,
+            "followed_ats": False,
+        }
+        pruned = {
+            **snap,
+            "status": "deleted",
+            "deleted_reason": "easy_apply",
+            "easy_apply": True,
+            "apply_resolve_status": "easy_apply",
+        }
+        with mock.patch.object(tasks, "_read_job", return_value=dict(snap)):
+            with mock.patch(
+                "linkedin_resolve_apply.extract_linkedin_listing",
+                return_value=listing,
+            ):
+                with mock.patch.object(
+                    tasks, "_prune_easy_apply_job", return_value=pruned
+                ) as prune:
+                    with mock.patch.object(tasks, "run_resolve") as resolve:
+                        with mock.patch.object(tasks, "run_fetch_jd") as fetch:
+                            with mock.patch.object(
+                                tasks, "_persist_linkedin_listing"
+                            ) as persist:
+                                code, body = tasks.run_enrich(
+                                    "li-easy-1", {"force": False}
+                                )
+        self.assertEqual(code, 200)
+        prune.assert_called_once()
+        persist.assert_not_called()
+        resolve.assert_not_called()
+        fetch.assert_not_called()
+        self.assertTrue(body.get("pruned"))
+        self.assertEqual(body.get("deleted_reason"), "easy_apply")
+        self.assertEqual(body.get("reason"), "easy_apply")
+        self.assertEqual((body.get("job") or {}).get("status"), "deleted")
+        self.assertFalse(body.get("jd_filled"))
 
 
 class ServerImportHygieneTests(unittest.TestCase):

@@ -104,6 +104,56 @@ def test_listing_relevance_prunes_clear_non_ds_titles():
     assert not_relevant_prune_reason("Machine Learning Engineer", "") is None
 
 
+def test_listing_relevance_keeps_data_integration_and_analytics_titles():
+    """Regression: compound data titles must not prune as not_relevant.
+
+    Standard Bank 'Data Integration Analyst' was deleted because neither
+    contiguous 'data analyst' nor 'data integration' matched, and the JD
+    head truncated mid 'Data & Analytics'.
+    """
+    assert is_relevant_listing("Data Integration Analyst", "") is True
+    assert is_relevant_listing(
+        "Data Integration Analyst",
+        "Experience Required: 5 - 7 years experience in Data & Analytics.",
+    ) is True
+    assert is_relevant_listing(
+        "Credit, Reporting & Analytics - Analyst",
+        "",
+    ) is True
+    assert is_relevant_listing("Senior Data Integration Software Engineer", "") is True
+    assert is_relevant_listing("Data Services Analyst", "") is True
+    assert is_relevant_listing("Managing Consultant - Data & Analytics - Healthcare", "") is True
+    assert is_relevant_listing("Laboratory Data Auditor (2nd Shift)", "") is True
+    assert is_relevant_listing("Project Co-ordinator - Data Collection", "") is True
+    # Data-track SWE markers keep; bare SWE + JD data noise still drops.
+    assert is_relevant_listing("Software Engineer (Data)", "") is True
+    assert is_relevant_listing("Senior Software Engineer - Data Onboarding", "") is True
+    assert is_relevant_listing(
+        "Software Engineer",
+        "Own our data platform and analytics stack.",
+    ) is False
+    # Still prune clear non-data roles even when JD mentions analytics.
+    assert is_relevant_listing("Registered Nurse", "Uses data analytics dashboards.") is False
+    assert is_relevant_listing("Inside Sales Associate", "CRM data integration tools.") is False
+    assert is_relevant_listing(
+        "Sr Clin Data Abstractor Temp to Hire",
+        "Experiences in data management and medical coding.",
+    ) is False
+    assert is_relevant_listing(
+        "Clinical Data Operator - Pleasanton, CA",
+        "Accessions patient samples. data management.",
+    ) is False
+    from discovery_filters import not_relevant_prune_reason
+    assert not_relevant_prune_reason("Data Integration Analyst", "") is None
+    assert (
+        not_relevant_prune_reason(
+            "Data Integration Analyst",
+            "5 - 7 years experience in Data & Analytics.",
+        )
+        is None
+    )
+
+
 def test_senior_engineer_keeps():
     """IC 'Senior Engineer' is not management_track; managers still prune."""
     assert not is_excluded_title("Senior Engineer")
@@ -765,6 +815,48 @@ def test_anduril_us_person_and_ts_eligibility_prunes_and_tags():
             "applicant must be a U.S. citizen or national."
         )
     )
+    # Stack AV–style: contingent verify U.S. person / citizenship (export control)
+    stack_av = (
+        "Please Note: Pursuant to its business activities and use of technology, "
+        "Stack AV complies with all applicable U.S. national security laws. "
+        "As such, this position may be contingent upon Stack AV verifying a "
+        "candidate's residence, U.S. person status, and/or citizenship status. "
+        "This position may also involve working with software and technologies "
+        "subject to U.S. export control regulations. If Stack AV determines that "
+        "a candidate's residence, U.S. person status, and/or citizenship status "
+        "will require a license, prohibit the candidate from working in this "
+        "position, Stack AV reserves the right to decline to move forward."
+    )
+    assert requires_us_person(description=stack_av)
+    assert requires_us_citizen_or_greencard(description=stack_av)
+    assert (
+        auto_delete_reason(
+            title="Senior Machine Learning Engineer, Static World",
+            company="stackav",
+            location="Pittsburgh, PA or Remote",
+            description=stack_av,
+        )
+        == "citizenship_or_greencard"
+    )
+    assert stamp_clearance_us_person_tags(
+        title="Senior Machine Learning Engineer, Static World",
+        company="stackav",
+        location="Pittsburgh, PA or Remote",
+        description=stack_av,
+    )["us_person"] is True
+    # Soft EOE / regardless-of-citizenship must not prune
+    assert not requires_us_person(
+        description=(
+            "Equal opportunity employer. We hire regardless of race, religion, "
+            "sex, national origin, or citizenship status."
+        )
+    )
+    assert not requires_us_citizen_or_greencard(
+        description=(
+            "EOE. Employment decisions are made without regard to citizenship "
+            "status or any other protected characteristic."
+        )
+    )
     # Preferred-only Secret (no obtain/maintain) still stays
     assert not requires_security_clearance(
         description="An active Secret clearance is preferred."
@@ -1049,6 +1141,13 @@ def test_work_mode_fallback():
     # Bare hybrid in title is strict (not fallback)
     assert detect_work_mode(title="Hybrid Research Engineer") == "hybrid"
     assert detect_work_mode_fallback(title="Hybrid Research Engineer") == "unknown"
+    # LinkedIn recruiter tags (#LI-Remote) must stamp remote even with a city location
+    assert detect_work_mode(
+        title="Data Engineer with AI skills",
+        location="Bogota, CO",
+        description="Build pipelines. #LI-DC10 #LI-Remote Capgemini is global.",
+    ) == "remote"
+    assert detect_work_mode(description="#LI-Hybrid role with office days") == "hybrid"
 
 
 def test_citizenship_and_greencard():
@@ -1743,6 +1842,7 @@ if __name__ == "__main__":
     test_listing_relevance_description_head()
     test_listing_relevance_synonyms()
     test_listing_relevance_prunes_clear_non_ds_titles()
+    test_listing_relevance_keeps_data_integration_and_analytics_titles()
     print("ok")
 
 
