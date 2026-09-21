@@ -225,10 +225,120 @@ def test_school_filter_text_is_not_a_commit() -> None:
     assert not chip
 
 
+PORTAL_GYM = ROOT / "gym/ats/cases/workday_generac_school_portal/form.html"
+
+
+def test_school_filter_tokens_prefer_university_of_alabama() -> None:
+    import exp_workday_selectors as wd
+
+    toks = wd._school_filter_tokens("University of Alabama, Tuscaloosa")
+    assert toks[0] == "University of Alabama", toks
+    assert "Alabama" in toks
+    assert "University" not in toks
+    src = inspect.getsource(wd._phase_c_experience)
+    assert "school_uncommitted" in src
+    assert "_commit_school_or_university" in src
+    edu_src = inspect.getsource(wd._phase_education_page)
+    assert "school_uncommitted" in edu_src
+
+
+def test_gym_portaled_school_chip_and_empty_blocks_advance() -> None:
+    """1857Z: type-filter → portaled promptOption click → chip; empty FAILs Next."""
+    html = PORTAL_GYM.read_text(encoding="utf-8")
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_map import SCHOOL as SCHOOL_TYPE
+
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            live0 = await wd._live_school_uncommitted(page)
+            empties0 = await wd._required_empty_on_page(page)
+            sr = await wd._commit_school_or_university(
+                page, {SCHOOL_TYPE: SCHOOL}, report={}
+            )
+            chip = await page.locator("#school-chip").inner_text()
+            filt = await page.locator("#school-input").input_value()
+            live1 = await wd._live_school_uncommitted(page)
+            empties1 = await wd._required_empty_on_page(page)
+            await page.set_content(html)
+            report: dict = {}
+            phase = await wd._phase_education_page(
+                page, {SCHOOL_TYPE: SCHOOL}, report
+            )
+            # Empty school on a dedicated education-looking page, or live probe.
+            empty_page = await browser.new_page()
+            empty_html = html.replace(
+                'id="school-chip"></span>',
+                'id="school-chip">0 items selected</span>',
+            )
+            await empty_page.set_content(empty_html)
+            live_empty = await wd._live_school_uncommitted(empty_page)
+            reason = wd._advance_block_reason(
+                [
+                    {
+                        "id": "schoolName",
+                        "label": "School or University*",
+                        "reason": "empty_required_input",
+                    }
+                ]
+            )
+            await browser.close()
+            return (
+                live0,
+                empties0,
+                sr,
+                chip,
+                filt,
+                live1,
+                empties1,
+                phase,
+                live_empty,
+                reason,
+            )
+
+    (
+        live0,
+        empties0,
+        sr,
+        chip,
+        filt,
+        live1,
+        empties1,
+        phase,
+        live_empty,
+        reason,
+    ) = asyncio.run(_run())
+    assert live0 is True
+    assert any(
+        "school" in str(e.get("id") or "").lower()
+        or "school" in str(e.get("label") or "").lower()
+        for e in empties0
+    ), empties0
+    assert sr.get("verified") is True, sr
+    assert sr.get("option_clicked") is True, sr
+    assert "Alabama" in chip, chip
+    assert filt == "", filt
+    assert live1 is False
+    assert not any(
+        "schoolName" in str(e.get("id") or "")
+        and str(e.get("reason") or "").startswith("empty_required")
+        for e in empties1
+    ), empties1
+    assert live_empty is True
+    assert reason == "school_uncommitted", reason
+
+
 def main() -> int:
     test_never_invent_gate_flips_only_for_required_role_description()
     test_gym_invent_orphan_roles_and_school_chip()
     test_school_filter_text_is_not_a_commit()
+    test_school_filter_tokens_prefer_university_of_alabama()
+    test_gym_portaled_school_chip_and_empty_blocks_advance()
     print("test_generac_school_role_hh: OK")
     return 0
 

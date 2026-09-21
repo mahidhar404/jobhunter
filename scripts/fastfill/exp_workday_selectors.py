@@ -4080,6 +4080,19 @@ REQUIRED_EMPTY_JS = """() => {
       if (isSource && /\\b([1-9]\\d*)\\s+items?\\s+selected\\b/.test(wt)) {
         return;
       }
+      const elAid = (el.getAttribute('data-automation-id') || '').toLowerCase();
+      const isSchool = aid.includes('formfield-school') || aid.includes('schoolname')
+        || elAid === 'schoolname' || /school or university/.test(wt);
+      if (isSchool && /\\b([1-9]\\d*)\\s+items?\\s+selected\\b/.test(wt)) {
+        return;
+      }
+      if (isSchool) {
+        const schoolChip = wrap.querySelector(
+          '[data-automation-id="deleteSelected"], [data-automation-id*="selectedItem"], '
+          + '[data-automation-id*="promptSelection"], #school-chip, [id*="school-chip"]'
+        );
+        if (schoolChip) return;
+      }
       if (isSource) {
         const hasChip = wrap.querySelector(
           '[data-automation-id="deleteSelected"], [data-automation-id*="selectedItem"], '
@@ -7990,6 +8003,8 @@ def _advance_block_reason(required_empty: list[dict]) -> str:
     reasons = {str(r.get("reason") or "") for r in required_empty}
     if any(_is_how_heard_miss_row(r) for r in required_empty or []):
         return "how_heard_uncommitted"
+    if _school_miss_blocks_advance(required_empty):
+        return "school_uncommitted"
     if reasons & {
         "empty_required_multiselect",
         "hierarchical_no_chip",
@@ -10107,7 +10122,11 @@ async def _invent_required_role_descriptions(
 
 
 def _school_filter_tokens(school: str) -> list[str]:
-    """Type-filter tokens for School or University* (dummy catalog, not PII)."""
+    """Type-filter tokens for School or University* (dummy catalog, not PII).
+
+    Live Generac: type ``University of Alabama`` then ``Alabama``. Bare
+    ``University`` is too generic and is not used.
+    """
     s = (school or "").strip() or "University of Alabama, Tuscaloosa"
     out: list[str] = []
 
@@ -10117,11 +10136,12 @@ def _school_filter_tokens(school: str) -> list[str]:
             out.append(t)
 
     if re.search(r"alabama", s, re.I):
+        _add("University of Alabama")
         _add("Alabama")
+    if "," in s:
+        _add(s.split(",", 1)[0].strip())
     _add(s)
-    if "university" in s.lower():
-        _add("University")
-    return out[:3]
+    return out[:4]
 
 
 def _school_chip_text(raw: str) -> str:
@@ -10134,7 +10154,28 @@ def _school_chip_text(raw: str) -> str:
     m = re.search(r"\b[1-9]\d*\s+items?\s+selected\s*,\s*(.+)$", t, re.I)
     if m:
         return m.group(1).strip()
+    m2 = re.search(r"\b[1-9]\d*\s+items?\s+selected\b", t, re.I)
+    if m2:
+        return t
     return t
+
+
+def _school_chip_matches(chip: str, school: str) -> bool:
+    """True when chip/readback is a committed school, not leftover filter text."""
+    c = _school_chip_text(chip)
+    if not c:
+        return False
+    s = (school or "University of Alabama, Tuscaloosa").lower()
+    cl = c.lower()
+    if "alabama" in cl or "tuscaloosa" in cl:
+        return True
+    if s in cl or cl in s:
+        return True
+    if re.search(r"\b[1-9]\d*\s+items?\s+selected\b", cl) and (
+        "university" in cl or "college" in cl or "school" in cl
+    ):
+        return True
+    return False
 
 
 async def commit_school_prompt(
@@ -10148,15 +10189,110 @@ async def commit_school_prompt(
     return await _commit_school_or_university(page, values, report)
 
 
+async def _read_school_chip_on_page(page) -> str:
+    """Committed School chip anywhere on the education wrap (portal-safe)."""
+    try:
+        raw = await page.evaluate(
+            """() => {
+              const vis = (el) => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                const cs = window.getComputedStyle(el);
+                return r.width > 0 && r.height > 0
+                  && cs.visibility !== 'hidden' && cs.display !== 'none'
+                  && !el.hasAttribute('hidden');
+              };
+              const roots = [
+                ...document.querySelectorAll(
+                  '[data-automation-id="formField-school"],'
+                  + '[data-automation-id*="formField-school"],'
+                  + '[data-automation-id="educationSection"],'
+                  + '[id="school-field"]'
+                )
+              ];
+              if (!roots.length) roots.push(document.body);
+              for (const root of roots) {
+                const chip = root.querySelector(
+                  '[data-automation-id="selectedItem"],'
+                  + '[data-automation-id*="promptSelection"],'
+                  + '#school-chip, [id*="school-chip"]'
+                );
+                if (chip && vis(chip)) {
+                  const t = (chip.innerText || '').replace(/\\s+/g, ' ').trim();
+                  if (t && !/^select(\\s+one)?$/i.test(t)) return t;
+                }
+                const txt = (root.innerText || '').replace(/\\s+/g, ' ').trim();
+                const m = txt.match(/\\b([1-9]\\d*)\\s+items?\\s+selected\\s*,\\s*([^\\n]+)/i);
+                if (m) return m[2].trim();
+                if (/\\b([1-9]\\d*)\\s+items?\\s+selected\\b/i.test(txt)
+                    && /alabama|tuscaloosa|university|college/i.test(txt)) {
+                  return txt;
+                }
+              }
+              return '';
+            }"""
+        )
+    except Exception:
+        raw = ""
+    return _school_chip_text(str(raw or ""))
+
+
+async def _live_school_uncommitted(page) -> bool:
+    """True when required School or University* is present with no chip."""
+    loc = page.locator(
+        '[data-automation-id="schoolName"], '
+        '[data-automation-id="formField-school"], '
+        'label:has-text("School or University")'
+    )
+    try:
+        if not await loc.count():
+            return False
+        if not await loc.first.is_visible(timeout=400):
+            return False
+    except Exception:
+        return False
+    chip = await _read_school_chip_on_page(page)
+    if _school_chip_matches(chip, "University of Alabama, Tuscaloosa"):
+        return False
+    return True
+
+
+def _school_miss_blocks_advance(rows: list | None) -> bool:
+    """True when a missed/empty School row must FAIL before education Next."""
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        blob = " ".join(
+            str(row.get(k) or "")
+            for k in ("automation_id", "id", "label", "type", "name")
+        )
+        if not re.search(
+            r"schoolname|school or university|formfield-school|/school\b",
+            blob,
+            re.I,
+        ):
+            continue
+        if row.get("verified") or row.get("skipped_already_correct"):
+            continue
+        if str(row.get("reason") or "") in ("not_in_dom", "not_prompt"):
+            continue
+        return True
+    return False
+
+
 async def _commit_school_or_university(
     page, values: dict | None = None, report: dict | None = None
 ) -> dict:
-    """Type-filter a School prompt, click promptOption, require a chip."""
+    """Type-filter a School prompt, click promptOption, require a chip.
+
+    Workday portals ``promptOption`` under ``body``. Wait for the list, click
+    checkbox/option, then require chip/readback. Filter text is not a commit.
+    """
     school = str(
         (values or {}).get(SCHOOL) or "University of Alabama, Tuscaloosa"
     ).strip() or "University of Alabama, Tuscaloosa"
     result: dict = {
-        "automation_id": "education/school",
+        "automation_id": "schoolName",
         "type": SCHOOL,
         "status": "missed",
         "verified": False,
@@ -10178,7 +10314,7 @@ async def _commit_school_or_university(
     ):
         cand = page.locator(sel).first
         try:
-            if await cand.count() and await cand.is_visible(timeout=400):
+            if await cand.count() and await cand.is_visible(timeout=800):
                 loc = cand
                 break
         except Exception:
@@ -10186,29 +10322,32 @@ async def _commit_school_or_university(
     if loc is None:
         try:
             labeled = page.get_by_label(re.compile(r"school or university", re.I)).first
-            if await labeled.count() and await labeled.is_visible(timeout=400):
+            if await labeled.count() and await labeled.is_visible(timeout=800):
                 loc = labeled
         except Exception:
             loc = None
     if loc is None:
         result["reason"] = "not_in_dom"
         return result
+    try:
+        await loc.scroll_into_view_if_needed(timeout=1500)
+    except Exception:
+        pass
 
     async def _read() -> str:
+        chip = await _read_school_chip_on_page(page)
+        if chip:
+            return chip
         try:
-            wrap = loc.locator("xpath=ancestor::*[@data-automation-id][1]")
-            chip = wrap.locator(
-                '[data-automation-id="selectedItem"], [data-automation-id*="promptSelection"]'
-            ).first
-            if await chip.count():
-                t = _school_chip_text(await chip.inner_text() or "")
-                if t:
-                    return t
-            wt = _school_chip_text(await wrap.inner_text() or "")
-            if re.search(r"\b[1-9]\d*\s+items?\s+selected\b", wt, re.I):
-                return wt
-            # Gym / live chip sibling (not the filter input).
-            sib = wrap.locator("#school-chip, [id*='school-chip']").first
+            wrap = loc.locator(
+                'xpath=ancestor::*[@data-automation-id="formField-school" or '
+                'contains(@data-automation-id, "formField-school")][1]'
+            )
+            if await wrap.count():
+                wt = _school_chip_text(await wrap.inner_text() or "")
+                if wt:
+                    return wt
+            sib = page.locator("#school-chip, [id*='school-chip']").first
             if await sib.count():
                 t = _school_chip_text(await sib.inner_text() or "")
                 if t:
@@ -10218,9 +10357,7 @@ async def _commit_school_or_university(
         return ""
 
     existing = await _read()
-    if existing and (
-        school.lower() in existing.lower() or existing.lower() in school.lower()
-    ):
+    if _school_chip_matches(existing, school):
         result.update(
             {
                 "status": "filled",
@@ -10245,19 +10382,21 @@ async def _commit_school_or_university(
         except Exception:
             pass
         try:
-            await loc.press_sequentially(tok, delay=25)
+            await loc.press_sequentially(tok, delay=30)
         except Exception:
             try:
-                await page.keyboard.type(tok, delay=25)
+                await page.keyboard.type(tok, delay=30)
             except Exception:
                 continue
-        await page.wait_for_timeout(180)
         opts = page.locator(
-            '[data-automation-id="formField-school"] [data-automation-id="promptOption"], '
-            '[data-automation-id="formField-school"] [role="option"], '
+            '[data-automation-id="promptList"] [data-automation-id="promptOption"], '
             '[role="listbox"] [role="option"], '
             '[data-automation-id="promptOption"]'
         )
+        try:
+            await opts.first.wait_for(state="visible", timeout=2200)
+        except Exception:
+            await page.wait_for_timeout(250)
         try:
             n = await opts.count()
         except Exception:
@@ -10265,7 +10404,7 @@ async def _commit_school_or_university(
         best = None
         school_l = school.lower()
         tok_l = tok.lower()
-        for i in range(min(n, 30)):
+        for i in range(min(n, 40)):
             el = opts.nth(i)
             try:
                 if not await el.is_visible(timeout=200):
@@ -10276,9 +10415,15 @@ async def _commit_school_or_university(
             if not text or re.search(r"^select(\s+one)?$", text, re.I):
                 continue
             tl = text.lower()
-            if school_l in tl or tl in school_l or tok_l in tl:
+            if (
+                school_l in tl
+                or tl in school_l
+                or tok_l in tl
+                or "alabama" in tl
+            ):
                 best = (el, text)
-                break
+                if "alabama" in tl and "university" in tl:
+                    break
         if best is None:
             continue
         el, text = best
@@ -10287,29 +10432,21 @@ async def _commit_school_or_university(
                 await page.evaluate(
                     """(label) => {
                       const want = (label || '').trim().toLowerCase();
-                      const roots = [
-                        ...document.querySelectorAll(
-                          '[data-automation-id="formField-school"], [data-automation-id*="formField-school"]'
-                        )
-                      ];
-                      if (!roots.length) roots.push(document.body);
-                      for (const root of roots) {
-                        const opts = [...root.querySelectorAll(
-                          '[data-automation-id="promptOption"], [role="option"]'
-                        )];
-                        const row = opts.find((o) => {
-                          const t = (o.innerText || '').trim().toLowerCase();
-                          return t && (t.includes(want) || want.includes(t));
-                        });
-                        if (!row) continue;
-                        const cb = row.querySelector(
-                          'input[type="checkbox"], [role="checkbox"], [data-automation-id="promptCheckbox"]'
-                        );
-                        if (cb) { cb.click(); return true; }
-                        row.click();
-                        return true;
-                      }
-                      return false;
+                      const opts = [...document.querySelectorAll(
+                        '[data-automation-id="promptOption"], [role="option"]'
+                      )];
+                      const row = opts.find((o) => {
+                        const t = (o.innerText || '').trim().toLowerCase();
+                        return t && (t.includes(want) || want.includes(t)
+                          || t.includes('alabama'));
+                      });
+                      if (!row) return false;
+                      const cb = row.querySelector(
+                        'input[type="checkbox"], [role="checkbox"], [data-automation-id="promptCheckbox"]'
+                      );
+                      if (cb) { cb.click(); return true; }
+                      row.click();
+                      return true;
                     }""",
                     text,
                 )
@@ -10331,16 +10468,14 @@ async def _commit_school_or_university(
                 continue
         clicked = text
         result["option_clicked"] = True
-        await page.wait_for_timeout(150)
+        for _ in range(12):
+            await page.wait_for_timeout(120)
+            if _school_chip_matches(await _read(), school):
+                break
         break
 
     readback = await _read()
-    chip = _school_chip_text(readback)
-    ok = bool(chip) and (
-        school.lower() in chip.lower()
-        or chip.lower() in school.lower()
-        or "alabama" in chip.lower()
-    )
+    ok = _school_chip_matches(readback, school)
     try:
         from verified_select import settle_open_listbox
 
@@ -10366,6 +10501,7 @@ async def _commit_school_or_university(
             "committed": ok,
             "reason": "filled" if ok else "empty_required",
             "mode": "school_prompt_option",
+            "automation_id": "schoolName",
         }
     )
     if ok and report is not None:
@@ -10376,7 +10512,7 @@ async def _commit_school_or_university(
                 report,
                 result,
                 field_type=SCHOOL,
-                automation_id="education/school",
+                automation_id="schoolName",
                 via="school_or_university",
             )
         except Exception:
@@ -11804,6 +11940,39 @@ async def _phase_c_experience(page, values: dict, report: dict) -> dict:
     ]
     if dates_done:
         date_misses = []
+    try:
+        sr = await _commit_school_or_university(page, values, report)
+        if sr.get("verified") or sr.get("skipped_already_correct"):
+            if sr not in (phase.get("filled") or []):
+                phase.setdefault("filled", []).append(sr)
+        elif sr.get("reason") not in ("not_in_dom", "not_prompt"):
+            if sr not in (phase.get("missed") or []):
+                phase.setdefault("missed", []).append(sr)
+        if await _live_school_uncommitted(page) or _school_miss_blocks_advance(
+            phase.get("missed")
+        ):
+            reason = "school_uncommitted"
+            phase["advance_blocked_reason"] = reason
+            report["advance_blocked_reason"] = reason
+            report["blocker"] = report.get("blocker") or "page_incomplete"
+            report["verdict"] = "FAIL"
+            report["advanced_incomplete"] = False
+            phase["advanced"] = False
+            return phase
+    except Exception as e:
+        phase.setdefault("errors", []).append(f"school_gate:{str(e)[:80]}")
+        try:
+            if await _live_school_uncommitted(page):
+                reason = "school_uncommitted"
+                phase["advance_blocked_reason"] = reason
+                report["advance_blocked_reason"] = reason
+                report["blocker"] = report.get("blocker") or "page_incomplete"
+                report["verdict"] = "FAIL"
+                report["advanced_incomplete"] = False
+                phase["advanced"] = False
+                return phase
+        except Exception:
+            pass
     if date_misses or (present_checked and not dates_done):
         reason = (
             "currently_work_here_checked"
@@ -13985,6 +14154,20 @@ async def _phase_education_page(page, values: dict, report: dict) -> dict:
         report["advanced_incomplete"] = False
         phase["advanced"] = False
         return phase
+    try:
+        if await _live_school_uncommitted(page) or _school_miss_blocks_advance(
+            phase.get("missed")
+        ):
+            reason = "school_uncommitted"
+            phase["advance_blocked_reason"] = reason
+            report["advance_blocked_reason"] = reason
+            report["blocker"] = report.get("blocker") or "page_incomplete"
+            report["verdict"] = "FAIL"
+            report["advanced_incomplete"] = False
+            phase["advanced"] = False
+            return phase
+    except Exception:
+        pass
     await _contract_advance_page(page, report, phase)
     return phase
 

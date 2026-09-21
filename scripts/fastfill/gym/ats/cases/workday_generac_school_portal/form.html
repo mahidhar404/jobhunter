@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Gym — Generac schoolName portaled prompt</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; }
+    label { display: block; font-weight: 600; margin-bottom: 0.25rem; }
+    .field { margin: 1rem 0; }
+    input[type=text] { width: 100%; box-sizing: border-box; padding: 8px; }
+    #school-portal {
+      border: 1px solid #333; background: #fff; padding: 8px;
+      position: absolute; top: 220px; left: 32px; width: 320px;
+    }
+    [role="option"] { display: flex; gap: 8px; padding: 6px 8px; }
+    button.nav { margin-top: 8rem; padding: 8px 16px; }
+  </style>
+</head>
+<body>
+  <h1>My Experience — School or University*</h1>
+  <p>Dummy only. Never submit. Options portal under body after type-filter.</p>
+
+  <div data-automation-id="myExperiencePage">
+    <section data-automation-id="educationSection">
+      <div class="field" data-automation-id="formField-school" id="school-field">
+        <label for="school-input">School or University*</label>
+        <div id="chip-wrap">
+          <span id="school-chip"></span>
+        </div>
+        <input id="school-input" type="text" role="combobox" aria-required="true"
+               data-automation-id="schoolName" name="school" value="" autocomplete="off" />
+      </div>
+    </section>
+    <button class="nav" data-automation-id="pageFooterNextButton" type="button">Next</button>
+  </div>
+  <script>
+    const inp = document.getElementById('school-input');
+    const chip = document.getElementById('school-chip');
+    let portal = null;
+    let timer = null;
+    const ROWS = [
+      'University of Alabama, Tuscaloosa',
+      'University of Alabama at Birmingham'
+    ];
+    function closePortal() {
+      if (portal) { portal.remove(); portal = null; }
+    }
+    function render(q) {
+      closePortal();
+      const needle = (q || '').toLowerCase();
+      if (!needle) return;
+      const rows = ROWS.filter(s => s.toLowerCase().includes(needle));
+      if (!rows.length) return;
+      portal = document.createElement('div');
+      portal.id = 'school-portal';
+      portal.setAttribute('role', 'listbox');
+      portal.setAttribute('data-automation-id', 'promptList');
+      rows.forEach(label => {
+        const el = document.createElement('div');
+        el.setAttribute('role', 'option');
+        el.setAttribute('data-automation-id', 'promptOption');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.setAttribute('data-automation-id', 'promptCheckbox');
+        cb.addEventListener('click', (e) => {
+          e.stopPropagation();
+          inp.value = '';
+          chip.textContent = '1 item selected, ' + label;
+          chip.setAttribute('data-automation-id', 'selectedItem');
+          closePortal();
+        });
+        el.appendChild(cb);
+        el.appendChild(document.createTextNode(label));
+        portal.appendChild(el);
+      });
+      document.body.appendChild(portal);
+    }
+    inp.addEventListener('focus', () => {
+      inp.setAttribute('aria-expanded', 'true');
+    });
+    inp.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => render(inp.value), 280);
+    });
+  </script>
+</body>
+</html>

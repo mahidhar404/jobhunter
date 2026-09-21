@@ -1,0 +1,9 @@
+{
+  "id": "workday_generac_school_portal",
+  "platform": "workday",
+  "fail_class": "school_uncommitted",
+  "playbook": "school",
+  "description": "School or University* schoolName prompt: type-filter Alabama, click portaled promptOption/checkbox, require chip. Filter text is not a commit.",
+  "fidelity": "low",
+  "live_signoff": false
+}
