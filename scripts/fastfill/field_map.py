@@ -154,6 +154,8 @@ EMPLOYEE_REFERRAL = "EMPLOYEE_REFERRAL"
 REFERRAL_EMAIL = "REFERRAL_EMAIL"
 # Short "why interested / why this company" — dummy-safe canned line only.
 INTEREST = "INTEREST"
+# Workday Work Experience Role Description* textarea — invent-dummy paragraph.
+EXPERIENCE_DESCRIPTION = "EXPERIENCE_DESCRIPTION"
 # "Do you live within N miles of a talent hub / office?" (Ashby Socure-style)
 TALENT_HUB = "TALENT_HUB"
 
@@ -1005,6 +1007,8 @@ def classify_field(field: dict) -> tuple[str | None, str]:
     """Returns (canonical_type_or_None, which_layer_resolved_it)."""
     if is_honeypot(field):
         return None, "honeypot_skipped"
+    if is_experience_role_description(field):
+        return EXPERIENCE_DESCRIPTION, "layer1_role_description"
     t = classify_by_input_type(field)
     if t:
         return t, "layer0_input_type"
@@ -1670,6 +1674,10 @@ def build_unique_values(profile: dict, address_text: str = "") -> dict:
         CURRENT_COMPANY: profile.get("experience", {}).get("current_company", "") or "",
         CURRENT_TITLE: title,
         APPLYING_FOR: title or ("Applied AI/ML Analyst" if is_dummy_like else ""),
+        EXPERIENCE_DESCRIPTION: (
+            "Applied AI/ML analysis supporting production models, data pipelines, "
+            "and stakeholder reporting for Example Corp. Dummy Workday Role Description."
+        ),
         SCHOOL: school,
         DEGREE: degree,
         DISCIPLINE: discipline,

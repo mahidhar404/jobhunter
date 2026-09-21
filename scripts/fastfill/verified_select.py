@@ -1224,10 +1224,9 @@ def how_heard_source_committed(
     text (``Indeed`` typed into the search box, ``Internet job board``) are
     never enough — Walmart hierarchical menus leave that text without a chip.
 
-    Any *valid* source leaf (LinkedIn, Indeed, CareerBuilder, Glassdoor, …) is
-    done — do not reopen to swap siblings. With how_heard_preference
-    first_committable_chip, any other chip that has N-items chrome is done too.
-    Bare filter text and "0 items selected" still fail.
+    Any committed chip (LinkedIn, Indeed, Career Fair, Antal Talent, …) is
+    done — do not reopen to swap siblings. FAIL only when chrome still shows
+    ``0 items selected``. LinkedIn is not required.
 
     Country Phone Code / Address Country chips must never count as how-heard.
     """
@@ -1239,29 +1238,7 @@ def how_heard_source_committed(
     if not multiselect_has_chip(s):
         # No chip chrome → typed filter / category header / single-value lookalike
         return False
-    # Chip present + known valid source → done (CareerBuilder vs Glassdoor: keep).
-    if committed_how_heard_leaf(s):
-        return True
-    # Policy: first chip that sticks is done, including leaves outside the
-    # LinkedIn list. Bare filter text and "0 items selected" already returned.
-    try:
-        from dummy_answers import how_heard_accepts_any_committed_chip
-
-        if how_heard_accepts_any_committed_chip():
-            return True
-    except Exception:
-        pass
-    cands = [str(c).strip() for c in (candidates or []) if str(c or "").strip()]
-    if not cands:
-        return True
-    leaf_cands = [c for c in cands if not is_how_heard_category_option(c)] or cands
-    sl = s.lower()
-    for c in leaf_cands:
-        if soft_value_match(c, s) or c.lower() in sl:
-            return True
-    # Callers passed priority leaves — unrelated chips (e.g. Antal Talent when
-    # LinkedIn was intended) are NOT committed; do not stop thrash on wrong chip.
-    return False
+    return True
 
 
 
@@ -1489,8 +1466,23 @@ async def how_heard_widget_expanded(page) -> bool:
         return False
 
 
-async def force_close_how_heard_widget(page) -> None:
-    """Close How-Heard/source dropdown chrome so it cannot steal State/Next."""
+async def force_close_how_heard_widget(page, *, hide_portal: bool | None = None) -> None:
+    """Close How-Heard/source dropdown chrome so it cannot steal State/Next.
+
+    Workday hierarchical menus portal ``promptList`` / ``[role=listbox]`` under
+    ``body``. Blur + ``aria-expanded=false`` + body click is not enough when
+    the portal ignores outside-click (Generac ``listbox_still_open`` after a
+    LinkedIn chip, ``generac_role_school_A_20260921T1843Z``).
+
+    After a committed chip, hide leftover non-Skills portals so Contact Next
+    is not blocked. Do not hide before a chip exists — hierarchical fill
+    still needs the open menu.
+    """
+    if hide_portal is None:
+        try:
+            hide_portal = await how_heard_chip_committed_on_page(page)
+        except Exception:
+            hide_portal = False
     try:
         await page.evaluate(
             """() => {
@@ -1517,6 +1509,10 @@ async def force_close_how_heard_widget(page) -> None:
                 if (active.blur) active.blur();
                 active.setAttribute('aria-expanded', 'false');
               }
+              const outside = document.querySelector(
+                'h1, h2, [data-automation-id="contactInformationPage"] label'
+              );
+              if (outside && outside.click) outside.click();
               document.body.click();
             }"""
         )
@@ -1528,9 +1524,60 @@ async def force_close_how_heard_widget(page) -> None:
 
         await press_escape_unless_captcha(page)
         await page.wait_for_timeout(60)
+        await press_escape_unless_captcha(page)
+        await page.wait_for_timeout(40)
+    except Exception:
+        pass
+    try:
+        await page.keyboard.press("Tab")
+        await page.wait_for_timeout(40)
     except Exception:
         pass
     await settle_open_listbox(page)
+    if hide_portal:
+        try:
+            await page.evaluate(
+                """() => {
+                  const vis = (el) => {
+                    if (!el) return false;
+                    const r = el.getBoundingClientRect();
+                    const cs = window.getComputedStyle(el);
+                    return r.width > 0 && r.height > 0
+                      && cs.visibility !== 'hidden' && cs.display !== 'none'
+                      && !el.hasAttribute('hidden');
+                  };
+                  const isSkills = (el) => {
+                    let n = el;
+                    for (let i = 0; i < 8 && n; i++, n = n.parentElement) {
+                      const aid = ((n.getAttribute && n.getAttribute('data-automation-id')) || '').toLowerCase();
+                      const cls = (n.className || '').toString().toLowerCase();
+                      if (/\\bskills?\\b|suggested.?skill|skill.?chip|formfield-skill/.test(aid + ' ' + cls))
+                        return true;
+                    }
+                    return false;
+                  };
+                  const menus = document.querySelectorAll(
+                    '[role="listbox"],[data-automation-id="promptList"]'
+                  );
+                  for (const lb of menus) {
+                    if (!vis(lb) || isSkills(lb)) continue;
+                    lb.setAttribute('hidden', '');
+                    lb.setAttribute('aria-hidden', 'true');
+                    lb.style.visibility = 'hidden';
+                  }
+                  document.querySelectorAll('[aria-expanded="true"]').forEach((el) => {
+                    const aid = ((el.getAttribute && el.getAttribute('data-automation-id')) || '').toLowerCase();
+                    const name = (el.getAttribute('name') || '').toLowerCase();
+                    if (aid.includes('source') || name.includes('source')
+                        || el.getAttribute('role') === 'combobox') {
+                      el.setAttribute('aria-expanded', 'false');
+                    }
+                  });
+                }"""
+            )
+            await page.wait_for_timeout(60)
+        except Exception:
+            pass
 
 
 async def how_heard_chip_committed_on_page(page) -> bool:
@@ -1542,6 +1589,46 @@ async def how_heard_chip_committed_on_page(page) -> bool:
     if how_heard_source_committed(snip):
         return True
     return False
+
+
+async def close_how_heard_before_advance(page) -> dict[str, Any]:
+    """Force-close How-Heard portal after any chip, before Contact Next.
+
+    Escape, click outside, ``aria-expanded=false``, then hide leftover
+    ``promptList`` / ``[role=listbox]`` when a chip is committed. FAIL only
+    when the chip is missing or the listbox is still open after close
+    attempts — do not leave hierarchical chrome open.
+    """
+    detail: dict[str, Any] = {"chip": False, "still_open": False, "settled": False}
+    try:
+        chip = await how_heard_chip_committed_on_page(page)
+        detail["chip"] = bool(chip)
+        await force_close_how_heard_widget(page, hide_portal=bool(chip))
+        try:
+            await page.wait_for_timeout(80)
+        except Exception:
+            pass
+        still = bool(
+            await listbox_still_open(page) or await how_heard_widget_expanded(page)
+        )
+        if still:
+            await force_close_how_heard_widget(page, hide_portal=bool(chip))
+            try:
+                await page.wait_for_timeout(80)
+            except Exception:
+                pass
+            still = bool(
+                await listbox_still_open(page) or await how_heard_widget_expanded(page)
+            )
+        detail["still_open"] = still
+        detail["settled"] = bool(chip) and not still
+    except Exception as e:
+        detail["error"] = str(e)[:80]
+        try:
+            detail["still_open"] = await listbox_still_open(page)
+        except Exception:
+            detail["still_open"] = True
+    return detail
 
 
 async def listbox_still_open(page) -> bool:
@@ -1735,13 +1822,21 @@ async def settle_before_advance(page, report: dict | None = None) -> dict:
                     detail["fos_chip_override"] = True
                     still = False
             if still:
-                # 0842Z: valid How-Heard leaf chip committed but portal listbox
-                # still open — close and do not block other fields / Next.
-                hh_ok = hh_chip or await how_heard_chip_committed_on_page(page)
-                if hh_ok:
-                    await force_close_how_heard_widget(page)
-                    detail["how_heard_chip_override"] = True
-                    still = False
+                # 1843Z: any How-Heard chip + leftover hierarchical portal —
+                # force-close (Escape / click outside / aria-expanded=false /
+                # hide promptList) before Contact Next. FAIL only if the chip
+                # is missing or the listbox is still open after close attempts.
+                hh_close = await close_how_heard_before_advance(page)
+                if hh_close.get("chip") and not hh_close.get("still_open"):
+                    still_lb = await listbox_still_open(page)
+                    still_hh = await how_heard_widget_expanded(page)
+                    still_exp = await fos_widget_expanded(page)
+                    still = still_lb or still_exp or still_hh
+                    if not still_lb and not still_hh:
+                        detail["how_heard_chip_override"] = True
+                        still = still_exp
+                elif hh_close.get("still_open"):
+                    still = True
             detail["still_open"] = still
             detail["settled"] = not still
             if report is not None:
@@ -3373,11 +3468,17 @@ async def _list_how_heard_options(page, *, max_n: int = 40) -> list[dict[str, An
                           const chevron = !!(
                             el.querySelector('[data-automation-id*="icon" i], svg, [class*="caret" i], [class*="chevron" i], [class*="arrow" i]')
                           );
+                          const hasCheckbox = !!(
+                            el.querySelector(
+                              'input[type="checkbox"], [data-automation-id="promptCheckbox"], [role="checkbox"]'
+                            )
+                          );
                           return {
                             ariaExpanded: ariaExp,
                             hasPopup: hasPopup,
                             role: role,
                             chevron: chevron,
+                            hasCheckbox: hasCheckbox,
                             classHint: cls.slice(0, 80),
                           };
                         }"""
@@ -3405,7 +3506,12 @@ async def _list_how_heard_options(page, *, max_n: int = 40) -> list[dict[str, An
                 }
                 if not leafish:
                     is_cat = True
+            # Yogesh: a checkbox row is a commitable leaf even if the label
+            # looks like a category (Career Fair / Campus / Agency).
+            if meta.get("hasCheckbox"):
+                is_cat = False
             meta["is_category"] = bool(is_cat)
+            meta["has_checkbox"] = bool(meta.get("hasCheckbox"))
             out.append(meta)
         if out:
             break
@@ -3722,8 +3828,9 @@ async def commit_how_heard_option_click(
     if await _click_checkbox():
         return True
     try:
-        await el.focus()
-        await page.keyboard.press("Space")
+        if await el.is_visible(timeout=200):
+            await el.focus(timeout=400)
+            await page.keyboard.press("Space")
         return True
     except Exception:
         return True
@@ -3983,8 +4090,29 @@ async def fill_hierarchical_how_heard(
         subsection: str = "",
     ) -> bool:
         texts = [str(o.get("text") or "") for o in opts if not o.get("is_category")]
+        if not texts:
+            texts = [
+                str(o.get("text") or "")
+                for o in opts
+                if o.get("has_checkbox") or o.get("hasCheckbox")
+            ]
+        if not texts:
+            texts = [str(o.get("text") or "") for o in opts]
+        # Yogesh: first visible leaf that checkbox-commits wins. LinkedIn not required.
+        # Cap attempts — a long taxonomy must not hang the fill.
+        for text in texts[:5]:
+            if not text:
+                continue
+            detail["attempted_leaf"] = text
+            if await _commit_leaf(
+                text,
+                path=path,
+                subsection=subsection,
+                canonical=text,
+            ):
+                return True
         picked = _pick_priority_leaf_option(texts, leaves)
-        if not picked:
+        if not picked or picked in texts:
             return False
         detail["attempted_leaf"] = picked
         return await _commit_leaf(
@@ -4066,6 +4194,31 @@ async def fill_hierarchical_how_heard(
             await page.wait_for_timeout(wait_ms)
         except Exception:
             pass
+        ok_cat, snip_cat = await _chip_ok(cat)
+        if ok_cat:
+            # Flat list: the "category" row checkbox-committed a chip.
+            try:
+                await force_close_how_heard_widget(page)
+            except Exception:
+                try:
+                    await settle_open_listbox(page)
+                except Exception:
+                    pass
+            leaf_c = committed_how_heard_leaf(snip_cat) or cat
+            detail.update(
+                {
+                    "status": "picked",
+                    "ok": True,
+                    "verified": True,
+                    "committed": True,
+                    "readback": snip_cat[:120],
+                    "picked": leaf_c,
+                    "value": leaf_c,
+                    "path": "category_was_leaf",
+                    "option_clicked": True,
+                }
+            )
+            return detail
         sub_opts = await _wait_for_how_heard_options(
             page, filter_input=filter_input, wait_ms=wait_ms
         )
@@ -4712,7 +4865,7 @@ async def _how_heard_type_filter_then_click(
         _opts, texts = await wait_for_option_texts(
             page,
             selectors=option_selectors or _HOW_HEARD_OPTION_SELS,
-            timeout_ms=min(int(timeout_ms or 5000), 2800),
+            timeout_ms=min(int(timeout_ms or 5000), 1200),
             filter_input=None,
             nudge=False,
             root=root,
@@ -4761,7 +4914,7 @@ async def _how_heard_type_filter_then_click(
             page,
             picked,
             root=root,
-            timeout_ms=timeout_ms,
+            timeout_ms=min(int(timeout_ms or 4000), 1800),
         )
         if not clicked:
             return False
@@ -4825,9 +4978,11 @@ async def _how_heard_type_filter_then_click(
     tokens = how_heard_filter_tokens(intent, cands) if use_type else []
 
     if filt is not None and tokens:
-        for tok in tokens:
+        for tok in tokens[:1]:
             detail["typed_frag"] = tok
-            ok_type = await _type_into_filter(filt, tok, timeout_ms=timeout_ms)
+            ok_type = await _type_into_filter(
+                filt, tok, timeout_ms=min(int(timeout_ms or 4000), 2000)
+            )
             if not ok_type:
                 try:
                     await page.keyboard.type(tok[:28], delay=25)
@@ -4842,6 +4997,8 @@ async def _how_heard_type_filter_then_click(
                 pass
             if await _wait_and_pick(f"filter:{tok}"):
                 return detail
+            # Typed + clicked but no chip (filter-text gym) — stop token thrash.
+            break
     elif await _wait_and_pick("visible_only"):
         return detail
 
@@ -5533,6 +5690,14 @@ async def fill_typable_dropdown(
     first = await _attempt(use_type=True)
     detail.update(first)
     if detail.get("ok"):
+        return detail
+    # How-Heard: one type-filter pass only. Hierarchical is the caller's job.
+    if ftype_u == "HOW_HEARD":
+        try:
+            await force_close_how_heard_widget(page)
+            await settle_open_listbox(page)
+        except Exception:
+            pass
         return detail
     if ftype_u in _FOS_TYPES:
         try:

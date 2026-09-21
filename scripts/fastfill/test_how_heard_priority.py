@@ -34,21 +34,6 @@ def test_pick_linkedin_over_indeed() -> None:
     assert pick_how_heard_from_options(opts) == "LinkedIn"
 
 
-def test_pick_first_committable_chip_when_no_priority_leaf() -> None:
-    """Generac: a menu with no LinkedIn still yields the first non-category chip."""
-    from dummy_answers import how_heard_accepts_any_committed_chip
-    from fill_verify import pick_how_heard_from_options
-
-    assert how_heard_accepts_any_committed_chip() is True
-    opts = ["Campus Event Booth", "Staffing Partner"]
-    assert pick_how_heard_from_options(opts) == "Campus Event Booth"
-    # Category headers are navigation, not a chip. Job Board is a special-case
-    # priority label, so use a plain category (Website) here.
-    assert pick_how_heard_from_options(["Website", "Campus Event Booth"]) == (
-        "Campus Event Booth"
-    )
-
-
 def test_pick_indeed_when_linkedin_missing() -> None:
     from fill_verify import pick_how_heard_from_options
 
@@ -124,7 +109,7 @@ def test_any_valid_leaf_chip_is_committed() -> None:
     assert how_heard_source_committed(gd, ["CareerBuilder", "LinkedIn"])
     assert committed_how_heard_leaf(cb) == "CareerBuilder"
     assert committed_how_heard_leaf(gd) == "Glassdoor"
-    # Empty / category / filter text still not done. A real chip of any leaf is.
+    # Empty / category still not done. Any 1+ chip is done (LinkedIn not required).
     assert not how_heard_source_committed("0 items selected", ["Glassdoor"])
     assert not how_heard_source_committed("Internet job board", ["Glassdoor"])
     assert how_heard_source_committed(
@@ -149,14 +134,14 @@ def test_verified_accepts_sibling_valid_how_heard_chip() -> None:
 
 
 def test_verified_accepts_any_how_heard_chip() -> None:
-    """Policy: any chip with N-items chrome is done, including a non-LinkedIn leaf."""
+    """Yogesh: first committed chip is done — LinkedIn not required."""
     from fill_verify import is_verified_fill_row
 
     row = {
         "type": "HOW_HEARD",
         "value": "LinkedIn",
-        "picked": "Campus Event Booth",
-        "readback": "1 item selected, Antal Talent",
+        "picked": "Career Fair",
+        "readback": "1 item selected, Career Fair",
         "option_clicked": True,
         "verified": True,
         "ok": True,
@@ -257,7 +242,6 @@ def main() -> None:
     test_priority_list_order()
     test_pick_linkedin_over_glassdoor_other()
     test_pick_linkedin_over_indeed()
-    test_pick_first_committable_chip_when_no_priority_leaf()
     test_pick_indeed_when_linkedin_missing()
     test_pick_builtin_aliases()
     test_miss_falls_back_to_other()

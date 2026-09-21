@@ -1113,6 +1113,57 @@ async def run_inpage_flash_leftovers(
         except Exception:
             pass
         try:
+            from field_map import EXPERIENCE_DESCRIPTION, is_experience_role_description
+            from exp_workday_selectors import _invent_required_role_descriptions
+
+            if ftype == EXPERIENCE_DESCRIPTION or is_experience_role_description(
+                {**row, "label": label, "name": str(row.get("name") or ""), "id": str(row.get("id") or "")}
+            ):
+                role_phase: dict = {"filled": [], "missed": []}
+                await _invent_required_role_descriptions(page, role_phase, report)
+                filled_rd = False
+                for fr in role_phase.get("filled") or []:
+                    if not fr.get("verified"):
+                        continue
+                    _record_ok(
+                        label=label or "Role Description",
+                        ftype=EXPERIENCE_DESCRIPTION,
+                        val=str(fr.get("value") or "")[:160],
+                        sel=str(fr.get("automation_id") or "roleDescription"),
+                        readback=str(fr.get("readback") or "")[:160],
+                        essayish=False,
+                        via="deterministic_reclaim_role_description",
+                    )
+                    filled_rd = True
+                if filled_rd:
+                    continue
+        except Exception:
+            pass
+        try:
+            from field_map import SCHOOL as SCHOOL_TYPE
+
+            school_blob = f"{label} {row.get('automation_id') or ''} {sel}"
+            if ftype == SCHOOL_TYPE or re.search(
+                r"school|universit", school_blob, re.I
+            ):
+                from exp_workday_selectors import commit_school_prompt
+
+                sr = await commit_school_prompt(page, values, report)
+                if sr.get("verified"):
+                    _record_ok(
+                        label=label or "School or University",
+                        ftype=SCHOOL_TYPE,
+                        val=str(sr.get("value") or values.get(SCHOOL_TYPE) or ""),
+                        sel=str(sr.get("automation_id") or sel or "school"),
+                        readback=str(sr.get("readback") or "")[:120],
+                        essayish=False,
+                        via="deterministic_reclaim_school",
+                        extra={"picked": sr.get("picked")},
+                    )
+                    continue
+        except Exception:
+            pass
+        try:
             from workday_date_readback import is_required_experience_date_leftover
             from exp_workday_selectors import reclaim_workday_date_leftover
 

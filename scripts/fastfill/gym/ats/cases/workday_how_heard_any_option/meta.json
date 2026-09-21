@@ -1,0 +1,9 @@
+{
+  "id": "workday_how_heard_any_option",
+  "platform": "workday",
+  "fail_class": "how_heard_linkedin_required",
+  "playbook": "how_heard",
+  "description": "How-Heard has no LinkedIn; first visible leaf (Career Fair) must checkbox-commit.",
+  "fidelity": "low",
+  "live_signoff": false
+}
