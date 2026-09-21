@@ -1112,6 +1112,35 @@ async def run_inpage_flash_leftovers(
                 continue
         except Exception:
             pass
+        try:
+            from workday_date_readback import is_required_experience_date_leftover
+            from exp_workday_selectors import reclaim_workday_date_leftover
+
+            if is_required_experience_date_leftover(
+                {**row, "type": ftype or row.get("type")}
+            ):
+                dr = await reclaim_workday_date_leftover(
+                    page, {**row, "type": ftype or row.get("type")}, values, report
+                )
+                if dr.get("verified") or dr.get("skipped_already_correct"):
+                    _record_ok(
+                        label=label or str(dr.get("automation_id") or "date"),
+                        ftype=ftype or "EXPERIENCE_DATE",
+                        val=str(dr.get("value") or f"{dr.get('month')}/{dr.get('year')}"),
+                        sel=str(dr.get("automation_id") or sel or "date_spin"),
+                        readback=str(dr.get("readback") or dr.get("value") or "")[:120],
+                        essayish=False,
+                        via="deterministic_reclaim_date_spin",
+                        extra={
+                            "mode": "date_spin",
+                            "automation_id": dr.get("automation_id"),
+                            "month": dr.get("month"),
+                            "year": dr.get("year"),
+                        },
+                    )
+                    continue
+        except Exception:
+            pass
         # Workday prior-worker: rematch SMS-miswired leftovers by label.
         if ftype == WORKED_HERE_BEFORE and str(report.get("platform") or "").lower() == "workday":
             try:

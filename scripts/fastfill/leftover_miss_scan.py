@@ -429,9 +429,16 @@ def is_invented_leftover(row: dict | None, report: dict | None = None) -> bool:
 
     try:
         from workday_date_readback import (
+            date_leftover_already_committed,
             is_date_spin_theater_label,
             is_optional_gpa_label,
+            is_required_experience_date_leftover,
         )
+
+        # Real From/To leftovers stay leftovers until dummy digits commit.
+        # Do not demote empty offscreen_skip dates as invented theater.
+        if is_required_experience_date_leftover(row):
+            return date_leftover_already_committed(row, report)
 
         blob = " ".join(
             str(row.get(k) or "")

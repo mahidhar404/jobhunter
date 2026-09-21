@@ -363,6 +363,13 @@ def is_deterministic_leftover(
             r"phone[\s_-]*ext(?:ension)?", label, re.I
         ):
             return True
+    try:
+        from workday_date_readback import is_required_experience_date_leftover
+
+        if is_required_experience_date_leftover(row):
+            return True
+    except Exception:
+        pass
     if row.get("essay") or is_essay_leftover(row):
         # Still forbid contact steal if mis-tagged essay
         t_check = t

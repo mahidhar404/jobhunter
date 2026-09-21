@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Gym — Generac Workday experience/education dates</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; }
+    .panel[hidden] { display: none !important; }
+    .field { margin: 0.75rem 0; }
+    label { display: block; font-weight: 600; margin-bottom: 0.25rem; }
+    input[data-automation-id] {
+      width: 5rem; padding: 6px 8px; border: 1px solid #888; border-radius: 4px;
+    }
+    button.nav { margin-top: 1.5rem; padding: 8px 16px; }
+    .spacer { height: 2200px; }
+  </style>
+</head>
+<body>
+  <h1>My Experience — collapsed + below-fold dates</h1>
+  <p>Dummy only. Never submit. Date spins start hidden; expand + scroll must reveal them.</p>
+
+  <div data-automation-id="myExperiencePage">
+    <section data-automation-id="workExperienceSection">
+      <button type="button" id="we-toggle" aria-expanded="false">Work Experience</button>
+      <button type="button" id="we-add">Add Work Experience</button>
+      <div id="we-panel" class="panel" hidden data-automation-id="workExperiencePanel">
+        <div data-automation-id="workExperience-1">
+          <div class="field" data-automation-id="formField-jobTitle">
+            <label>Job Title*</label>
+            <input data-automation-id="jobTitle" name="jobTitle" value="Applied AI/ML Analyst" />
+          </div>
+          <div class="spacer" aria-hidden="true"></div>
+          <div class="field" data-automation-id="formField-startDate">
+            <label>From*</label>
+            <input data-automation-id="dateSectionMonth-input" aria-label="Month — From"
+                   inputmode="numeric" value="" />
+            <input data-automation-id="dateSectionYear-input" aria-label="Year — From"
+                   inputmode="numeric" value="" />
+          </div>
+          <div class="field" data-automation-id="formField-endDate">
+            <label>To*</label>
+            <input data-automation-id="dateSectionMonth-input" aria-label="Month — To"
+                   inputmode="numeric" value="" />
+            <input data-automation-id="dateSectionYear-input" aria-label="Year — To"
+                   inputmode="numeric" value="" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section data-automation-id="educationSection">
+      <button type="button" id="edu-toggle" aria-expanded="false">Education</button>
+      <button type="button" id="edu-add">Add Education</button>
+      <div id="edu-panel" class="panel" hidden data-automation-id="educationPanel">
+        <div class="field" data-automation-id="formField-school">
+          <label>School*</label>
+          <input data-automation-id="schoolName" name="school" value="University of Alabama, Tuscaloosa" />
+        </div>
+        <div class="spacer" aria-hidden="true"></div>
+        <div class="field" data-automation-id="formField-startDate">
+          <label>From*</label>
+          <input data-automation-id="dateSectionMonth-input" aria-label="Education Month — From"
+                 inputmode="numeric" value="" />
+          <input data-automation-id="dateSectionYear-input" aria-label="Education Year — From"
+                 inputmode="numeric" value="" />
+        </div>
+        <div class="field" data-automation-id="formField-endDate">
+          <label>To*</label>
+          <input data-automation-id="dateSectionMonth-input" aria-label="Education Month — To"
+                 inputmode="numeric" value="" />
+          <input data-automation-id="dateSectionYear-input" aria-label="Education Year — To"
+                 inputmode="numeric" value="" />
+        </div>
+      </div>
+    </section>
+
+    <button class="nav" data-automation-id="pageFooterNextButton" type="button">Next</button>
+  </div>
+
+  <script>
+    (function () {
+      function openPanel(btn, panel) {
+        panel.hidden = false;
+        btn.setAttribute("aria-expanded", "true");
+      }
+      document.getElementById("we-toggle").addEventListener("click", function () {
+        openPanel(this, document.getElementById("we-panel"));
+      });
+      document.getElementById("we-add").addEventListener("click", function () {
+        openPanel(document.getElementById("we-toggle"), document.getElementById("we-panel"));
+      });
+      document.getElementById("edu-toggle").addEventListener("click", function () {
+        openPanel(this, document.getElementById("edu-panel"));
+      });
+      document.getElementById("edu-add").addEventListener("click", function () {
+        openPanel(document.getElementById("edu-toggle"), document.getElementById("edu-panel"));
+      });
+    })();
+  </script>
+</body>
+</html>

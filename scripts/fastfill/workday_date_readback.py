@@ -131,6 +131,60 @@ def date_spin_field_meta(field_type: str = "", intent: str | None = None) -> dic
     return meta
 
 
+_REQUIRED_DATE_AID_RE = re.compile(
+    r"(workexperience|education).{0,16}(start|end)date|formfield-(start|end)date",
+    re.I,
+)
+
+
+def is_required_experience_date_leftover(row: dict | None) -> bool:
+    """True for real Workday From/To leftovers — not Month/Year spin chrome.
+
+    Live Generac: workExperience-1/startDate + education/endDate with
+    ``offscreen_skip`` are required dates, not invented theater.
+    """
+    if not isinstance(row, dict):
+        return False
+    aid = str(row.get("automation_id") or "")
+    blob = " ".join(
+        str(row.get(k) or "")
+        for k in ("automation_id", "id", "name", "label", "selector", "type")
+    )
+    if _REQUIRED_DATE_AID_RE.search(aid) or _REQUIRED_DATE_AID_RE.search(blob):
+        return True
+    t = str(row.get("type") or "").strip().upper()
+    if t in ("EXPERIENCE_DATE", "EDUCATION_DATE"):
+        return True
+    return False
+
+
+def date_leftover_already_committed(row: dict | None, report: dict | None) -> bool:
+    """True when filled[] already has verified digits for this From/To leftover."""
+    if not isinstance(row, dict) or not isinstance(report, dict):
+        return False
+    want = str(row.get("automation_id") or row.get("id") or row.get("label") or "")
+    want_l = want.lower()
+    is_end = "enddate" in want_l or re.search(r"\bto\b", want_l)
+    is_start = "startdate" in want_l or "from" in want_l
+    for filled in report.get("filled") or []:
+        if not isinstance(filled, dict):
+            continue
+        if not (
+            filled.get("verified")
+            or filled.get("ok")
+            or filled.get("skipped_already_correct")
+        ):
+            continue
+        aid = str(filled.get("automation_id") or "").lower()
+        if want_l and want_l == aid:
+            return True
+        if is_start and "startdate" in aid:
+            return True
+        if is_end and "enddate" in aid:
+            return True
+    return False
+
+
 def is_date_spin_theater_label(text: str | None) -> bool:
     """True for unclassified Month / Month — From* spin chrome — not a real leftover.
 

@@ -8641,13 +8641,278 @@ async def _locator_in_viewport(loc) -> bool:
         return False
 
 
+async def _reveal_experience_education_for_dates(
+    page, *, automation_id: str | None = None
+) -> dict:
+    """Open collapsed Work Experience / Education so date spins can receive focus.
+
+    Live Generac: month/year widgets sit in collapsed or below-fold panels.
+    ``offscreen_skip`` after a single scroll is too aggressive — expand + Add
+    first, then center-scroll the section.
+    """
+    actions: list[str] = []
+    blob = str(automation_id or "").lower()
+    want_edu = "education" in blob
+    want_we = (not want_edu) or "workexperience" in blob
+    if not blob:
+        want_edu = True
+        want_we = True
+
+    async def _click_first(sels: list[str]) -> bool:
+        for sel in sels:
+            loc = page.locator(sel).first
+            try:
+                if await loc.count() == 0:
+                    continue
+                try:
+                    visible = await loc.is_visible(timeout=400)
+                except Exception:
+                    visible = True
+                if not visible:
+                    continue
+                await loc.click(timeout=2000, force=True)
+                await page.wait_for_timeout(220)
+                actions.append(sel)
+                return True
+            except Exception:
+                continue
+        return False
+
+    if want_we:
+        await _click_first(
+            [
+                '[data-automation-id="workExperienceSection"] button[aria-expanded="false"]',
+                '[data-automation-id="workExperiencePanel"] button[aria-expanded="false"]',
+                'button[aria-expanded="false"]:has-text("Work Experience")',
+            ]
+        )
+        we_dates = page.locator(
+            '[data-automation-id="workExperience-1"] '
+            '[data-automation-id="dateSectionMonth-input"], '
+            '[data-automation-id="formField-startDate"] '
+            '[data-automation-id="dateSectionMonth-input"]'
+        )
+        try:
+            we_n = await we_dates.count()
+        except Exception:
+            we_n = 0
+        if we_n == 0:
+            await _click_first(
+                [
+                    'button:has-text("Add Work Experience")',
+                    '[data-automation-id="workExperienceSection"] button:has-text("Add")',
+                    '[data-automation-id="workExperiencePanel"] button:has-text("Add")',
+                ]
+            )
+        try:
+            sec = page.locator(
+                '[data-automation-id="workExperience-1"], '
+                '[data-automation-id="workExperienceSection"], '
+                '[data-automation-id="formField-startDate"]'
+            ).first
+            if await sec.count():
+                await sec.evaluate(
+                    "(el) => el && el.scrollIntoView({block:'start', inline:'nearest'})"
+                )
+                actions.append("scroll_workExperience")
+        except Exception:
+            pass
+
+    if want_edu:
+        await _click_first(
+            [
+                '[data-automation-id="educationSection"] button[aria-expanded="false"]',
+                '[data-automation-id="educationPanel"] button[aria-expanded="false"]',
+                'button[aria-expanded="false"]:has-text("Education")',
+            ]
+        )
+        edu_dates = page.locator(
+            '[data-automation-id="educationSection"] '
+            '[data-automation-id="dateSectionMonth-input"], '
+            '[data-automation-id="educationPanel"] '
+            '[data-automation-id="dateSectionMonth-input"]'
+        )
+        try:
+            edu_n = await edu_dates.count()
+        except Exception:
+            edu_n = 0
+        if edu_n == 0:
+            await _click_first(
+                [
+                    'button:has-text("Add Education")',
+                    '[data-automation-id="educationSection"] button:has-text("Add")',
+                ]
+            )
+        try:
+            sec = page.locator(
+                '[data-automation-id="educationSection"], '
+                '[data-automation-id="educationPanel"]'
+            ).first
+            if await sec.count():
+                await sec.evaluate(
+                    "(el) => el && el.scrollIntoView({block:'start', inline:'nearest'})"
+                )
+                actions.append("scroll_education")
+        except Exception:
+            pass
+    return {"ok": bool(actions), "actions": actions}
+
+
+async def _reveal_date_spin_target(page, loc) -> bool:
+    """Expand collapsed ancestors, scroll overflow parents, then center the input."""
+    if loc is None:
+        return False
+    try:
+        await loc.evaluate(
+            """(el) => {
+              if (!el) return false;
+              let n = el;
+              for (let i = 0; i < 14 && n; i++) {
+                try {
+                  const btn = n.querySelector && n.querySelector(
+                    'button[aria-expanded="false"], [aria-expanded="false"][role="button"]'
+                  );
+                  if (btn) btn.click();
+                } catch (e) {}
+                n = n.parentElement;
+              }
+              n = el;
+              while (n) {
+                try {
+                  const st = n.nodeType === 1 ? getComputedStyle(n) : null;
+                  if (
+                    st && /(auto|scroll|hidden)/.test(st.overflowY)
+                    && n.scrollHeight > n.clientHeight + 4
+                  ) {
+                    const r = el.getBoundingClientRect();
+                    const pr = n.getBoundingClientRect();
+                    n.scrollTop += ((r.top + r.bottom) / 2) - ((pr.top + pr.bottom) / 2);
+                  }
+                } catch (e) {}
+                n = n.parentElement;
+              }
+              el.scrollIntoView({block:'center', inline:'nearest'});
+              return true;
+            }"""
+        )
+        await page.wait_for_timeout(80)
+        return await _locator_in_viewport(loc)
+    except Exception:
+        return await _scroll_spin_into_view(loc)
+
+
+async def _focus_date_spin_input(loc) -> bool:
+    """Last-resort focus when click still fails after reveal/scroll. Never fill()."""
+    if loc is None:
+        return False
+    try:
+        await loc.evaluate(
+            """(el) => {
+              if (!el) return false;
+              try { el.focus(); } catch (e) {}
+              return document.activeElement === el;
+            }"""
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _dummy_month_year_for_date_leftover(
+    row: dict | None, values: dict | None = None
+) -> tuple[str, str, bool, bool, str]:
+    """Return (month, year, from_only, to_only, automation_id) dummy pair."""
+    values = values or {}
+    blob = " ".join(
+        str((row or {}).get(k) or "")
+        for k in ("automation_id", "id", "name", "label", "selector")
+    )
+    is_edu = "education" in blob.lower()
+    is_end = bool(re.search(r"enddate|\bto\b", blob, re.I))
+    if is_edu:
+        end_y = str(values.get(EDUCATION_END_YEAR) or "2019").strip() or "2019"
+        start_y = str(values.get(EDUCATION_START_YEAR) or "").strip()
+        if not start_y and end_y.isdigit():
+            start_y = str(int(end_y) - 2)
+        start_y = start_y or "2017"
+        if is_end:
+            return "05", end_y, False, True, "education/endDate"
+        return "08", start_y, True, False, "education/startDate"
+    if is_end:
+        return "06", "2023", False, True, "workExperience-1/endDate"
+    return "01", "2022", True, False, "workExperience-1/startDate"
+
+
+async def reclaim_workday_date_leftover(
+    page, row: dict, values: dict | None = None, report: dict | None = None
+) -> dict:
+    """Heuristic leftover reclaim for Workday From/To month-year spins."""
+    month, year, from_only, to_only, aid = _dummy_month_year_for_date_leftover(
+        row, values
+    )
+    row_aid = str((row or {}).get("automation_id") or aid)
+    await _reveal_experience_education_for_dates(page, automation_id=row_aid)
+    if "education" in row_aid.lower():
+        scope = page.locator(
+            '[data-automation-id="educationSection"], '
+            '[data-automation-id="educationPanel"]'
+        ).first
+        allow_page_fallback = False
+    else:
+        scope = page.locator(
+            '[data-automation-id="workExperience-1"], '
+            '[data-automation-id="workExperienceSection"]'
+        ).first
+        allow_page_fallback = True
+    try:
+        if await scope.count() == 0:
+            scope = page
+            allow_page_fallback = True
+    except Exception:
+        scope = page
+        allow_page_fallback = True
+    detail = await _fill_date_spin(
+        page,
+        scope,
+        month,
+        year,
+        nth=0,
+        from_only=from_only,
+        to_only=to_only,
+        report=report,
+        automation_id=row_aid,
+        allow_page_fallback=allow_page_fallback,
+    )
+    detail.setdefault("automation_id", row_aid)
+    detail.setdefault("via", "deterministic_reclaim_date_spin")
+    return detail
+
+
 async def _scroll_spin_into_view(loc) -> bool:
     """Scroll a date INPUT into view. Never click *-display spans."""
     try:
         if await _locator_in_viewport(loc):
             return True
         await loc.evaluate(
-            "(el) => el && el.scrollIntoView({block:'center', inline:'nearest'})"
+            """(el) => {
+              if (!el) return;
+              let n = el;
+              while (n) {
+                try {
+                  const st = n.nodeType === 1 ? getComputedStyle(n) : null;
+                  if (
+                    st && /(auto|scroll|hidden)/.test(st.overflowY)
+                    && n.scrollHeight > n.clientHeight + 4
+                  ) {
+                    const r = el.getBoundingClientRect();
+                    const pr = n.getBoundingClientRect();
+                    n.scrollTop += ((r.top + r.bottom) / 2) - ((pr.top + pr.bottom) / 2);
+                  }
+                } catch (e) {}
+                n = n.parentElement;
+              }
+              el.scrollIntoView({block:'center', inline:'nearest'});
+            }"""
         )
         return await _locator_in_viewport(loc)
     except Exception:
@@ -8681,6 +8946,7 @@ async def _type_month_year_via_tab(
         return "date_inputs_not_found"
     # Always center-scroll then click-type-Tab. Never treat off-screen as
     # success; never fill() the composite date.
+    await _reveal_date_spin_target(page, target)
     try:
         await target.evaluate(
             "(el) => el && el.scrollIntoView({block:'center', inline:'nearest'})"
@@ -8690,9 +8956,18 @@ async def _type_month_year_via_tab(
             await target.scroll_into_view_if_needed(timeout=1500)
         except Exception:
             pass
+    clicked = False
     try:
         await target.click(timeout=2500, force=True)
+        clicked = True
     except Exception:
+        await _reveal_date_spin_target(page, target)
+        try:
+            await target.click(timeout=2500, force=True)
+            clicked = True
+        except Exception:
+            clicked = await _focus_date_spin_input(target)
+    if not clicked:
         return "offscreen_skip"
     await page.wait_for_timeout(40)
     if want_m and not m_ok:
@@ -8730,6 +9005,7 @@ async def _type_digits_into(page, loc, digits: str) -> str:
     Skips clear/retype when the spin already shows the intended digits.
     Off-screen: scroll first; still off-screen → skip (never click *-display).
     """
+    await _reveal_date_spin_target(page, loc)
     try:
         await loc.evaluate(
             "(el) => el && el.scrollIntoView({block:'center', inline:'nearest'})"
@@ -8744,9 +9020,18 @@ async def _type_digits_into(page, loc, digits: str) -> str:
     want = re.sub(r"\D", "", str(digits))
     if _date_digits_already_correct(raw0, want):
         return "already_correct_skip"
+    clicked = False
     try:
         await loc.click(timeout=2500, force=True)
+        clicked = True
     except Exception:
+        await _reveal_date_spin_target(page, loc)
+        try:
+            await loc.click(timeout=2500, force=True)
+            clicked = True
+        except Exception:
+            clicked = await _focus_date_spin_input(loc)
+    if not clicked:
         return "offscreen_skip"
     await page.wait_for_timeout(60)
     cleared = False
@@ -8915,6 +9200,13 @@ async def _fill_date_spin(
     mode = "from" if from_only else ("to" if to_only else "any")
     root = scope if scope is not None else page
     spin_aid = automation_id or f"date_spin_{mode}_{nth}"
+    try:
+        reveal = await _reveal_experience_education_for_dates(
+            page, automation_id=spin_aid
+        )
+        detail["reveal"] = reveal.get("actions")
+    except Exception:
+        pass
 
     if not month and not year:
         if to_only:
@@ -9185,20 +9477,33 @@ async def _fill_date_spin(
             await _close_date_widget(page)
             return detail
 
-        mons = await _list_date_inputs(
-            page,
-            "month",
-            mode=mode,
-            root=root,
-            allow_page_fallback=allow_page_fallback,
-        )
-        yrs = await _list_date_inputs(
-            page,
-            "year",
-            mode=mode,
-            root=root,
-            allow_page_fallback=allow_page_fallback,
-        )
+        async def _load_date_pools():
+            m = await _list_date_inputs(
+                page,
+                "month",
+                mode=mode,
+                root=root,
+                allow_page_fallback=allow_page_fallback,
+            )
+            y = await _list_date_inputs(
+                page,
+                "year",
+                mode=mode,
+                root=root,
+                allow_page_fallback=allow_page_fallback,
+            )
+            return m, y
+
+        mons, yrs = await _load_date_pools()
+        if nth >= len(mons) and nth >= len(yrs):
+            try:
+                await _reveal_experience_education_for_dates(
+                    page, automation_id=spin_aid
+                )
+                await page.wait_for_timeout(200)
+                mons, yrs = await _load_date_pools()
+            except Exception:
+                pass
         detail["pool_month"] = len(mons)
         detail["pool_year"] = len(yrs)
 
@@ -9298,12 +9603,53 @@ async def _fill_date_spin(
                     )
                 await _close_date_widget(page)
                 return detail
-            # Off-screen after scroll+click is a real miss — never success.
-            detail["reason"] = "offscreen_skip"
-            detail["status"] = "missed"
-            detail["verified"] = False
-            await _close_date_widget(page)
-            return detail
+            if not detail.get("offscreen_retry"):
+                detail["offscreen_retry"] = True
+                try:
+                    await _reveal_experience_education_for_dates(
+                        page, automation_id=spin_aid
+                    )
+                    await _reveal_date_spin_target(page, mon_inp or yr_inp)
+                    tech = await _type_month_year_via_tab(
+                        page, mon_inp, yr_inp, month_n, year_n
+                    )
+                    techniques.append(f"month_tab_year_retry:{tech}")
+                    await page.wait_for_timeout(120)
+                    ok, rb = await _date_spin_verify(
+                        page,
+                        month_n,
+                        year_n,
+                        nth=nth,
+                        from_only=from_only,
+                        to_only=to_only,
+                        root=root,
+                        allow_page_fallback=allow_page_fallback,
+                    )
+                    detail["readback"] = rb
+                    detail["techniques"] = list(techniques)
+                    if tech == "already_correct_skip":
+                        ok = True
+                    if tech != "offscreen_skip" or ok:
+                        pass
+                    else:
+                        detail["reason"] = "offscreen_skip"
+                        detail["status"] = "missed"
+                        detail["verified"] = False
+                        await _close_date_widget(page)
+                        return detail
+                except Exception:
+                    detail["reason"] = "offscreen_skip"
+                    detail["status"] = "missed"
+                    detail["verified"] = False
+                    await _close_date_widget(page)
+                    return detail
+            else:
+                # Off-screen after reveal + scroll + retry is a real miss.
+                detail["reason"] = "offscreen_skip"
+                detail["status"] = "missed"
+                detail["verified"] = False
+                await _close_date_widget(page)
+                return detail
 
         all_skipped = techniques and all(
             t.endswith("already_correct_skip") or ":already_correct_skip" in t
@@ -13000,6 +13346,25 @@ async def _phase_education_page(page, values: dict, report: dict) -> dict:
         await _fill_education_section(page, values, phase, report=report)
     except Exception as e:
         phase.setdefault("errors", []).append(f"education_page:{str(e)[:100]}")
+    date_misses = [
+        m
+        for m in phase.get("missed") or []
+        if (
+            "startDate" in str(m.get("automation_id") or "")
+            or "endDate" in str(m.get("automation_id") or "")
+        )
+        and not m.get("optional_miss")
+        and str(m.get("reason") or "") not in ("present_disabled_end_skip",)
+    ]
+    if date_misses:
+        reason = "experience_dates_incomplete"
+        phase["advance_blocked_reason"] = reason
+        report["advance_blocked_reason"] = reason
+        report["blocker"] = report.get("blocker") or "page_incomplete"
+        report["verdict"] = "FAIL"
+        report["advanced_incomplete"] = False
+        phase["advanced"] = False
+        return phase
     await _contract_advance_page(page, report, phase)
     return phase
 
