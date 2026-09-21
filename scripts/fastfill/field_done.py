@@ -239,19 +239,28 @@ def field_is_done_from_readback(
 
         if how_heard_source_committed(rb, cands):
             return DoneVerdict(True, "how_heard_chip", rb)
-        # Exact leaf token without chip chrome (Indeed == Indeed) is keepable.
-        # Never accept category headers, dial chips, or typed filter fragments.
-        rb_l = rb.strip().lower()
-        for token in cands:
-            tok = str(token or "").strip()
-            if (
-                tok
-                and rb_l == tok.lower()
-                and not is_how_heard_category_option(tok)
-                and not looks_like_phone_country_or_address_chip(rb)
-                and len(rb.strip()) >= 3
-            ):
-                return DoneVerdict(True, "how_heard_leaf_token", rb)
+        # Greenhouse native selects commit the leaf label without Workday
+        # "N items selected" chrome. Workday typed filter text must not.
+        via = str(field_meta.get("via") or "").lower()
+        platform = str(field_meta.get("platform") or "").lower()
+        gh_like = (
+            via.startswith("gh_")
+            or "greenhouse" in via
+            or "gh_select" in via
+            or platform in ("greenhouse", "gh")
+        )
+        if gh_like:
+            rb_l = rb.strip().lower()
+            for token in cands:
+                tok = str(token or "").strip()
+                if (
+                    tok
+                    and rb_l == tok.lower()
+                    and not is_how_heard_category_option(tok)
+                    and not looks_like_phone_country_or_address_chip(rb)
+                    and len(rb.strip()) >= 3
+                ):
+                    return DoneVerdict(True, "how_heard_leaf_token", rb)
         if cands and any(
             is_uncommitted_filter_text(rb, str(c), from_input=True) for c in cands if c
         ):

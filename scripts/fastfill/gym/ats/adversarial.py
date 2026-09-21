@@ -68,6 +68,9 @@ COVERAGE_MATRIX: list[dict[str, str]] = [
     {"class": "select_commit", "taxonomy": "FAIL_BLANK", "playbook": "workday_how_heard",
      "case": "workday_how_heard_type_filter",
      "test": "test_how_heard_type_filter_selects_linkedin_without_arrowdown"},
+    {"class": "select_commit", "taxonomy": "FAIL_BLANK", "playbook": "workday_how_heard",
+     "case": "workday_how_heard_filter_text_not_chip",
+     "test": "test_filter_text_not_chip_fails_before_advance"},
     # Select commit
     {"class": "select_commit", "taxonomy": "FAIL_BLANK", "playbook": "react_select_portal",
      "case": "gh_race_decline", "test": "test_fill_gh_race_decline"},
@@ -1103,6 +1106,15 @@ def test_how_heard_type_filter_selects_linkedin_without_arrowdown() -> None:
     """Delegate to How-Heard type-filter (LinkedIn, no ArrowDown) regression."""
     from test_workday_how_heard_type_filter import (
         test_how_heard_type_filter_selects_linkedin_without_arrowdown as _tf,
+    )
+
+    _tf()
+
+
+def test_filter_text_not_chip_fails_before_advance() -> None:
+    """Delegate to How-Heard filter-text-not-chip (Generac stick) regression."""
+    from test_workday_how_heard_type_filter import (
+        test_filter_text_not_chip_fails_before_advance as _tf,
     )
 
     _tf()

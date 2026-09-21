@@ -1,0 +1,15 @@
+{
+  "fields": [
+    {
+      "key": "how_heard",
+      "selector": "#chip-chrome",
+      "committed": null,
+      "required": true,
+      "notes": "Leaf token in the filter is not a chip. Advance must FAIL."
+    }
+  ],
+  "required_empty": ["source--source"],
+  "gaps": [],
+  "arrowdown_count": 0,
+  "notes": "Type-filter click leaves 0 items selected + filter text LinkedIn. Dummy-only; never submit."
+}

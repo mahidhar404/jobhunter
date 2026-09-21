@@ -3871,9 +3871,15 @@ REQUIRED_EMPTY_JS = """() => {
       if (isSource && /\\b([1-9]\\d*)\\s+items?\\s+selected\\b/.test(wt)) {
         return;
       }
-      if (isSource && wt.includes('0 items selected')) {
-        push(el, 'empty_required_multiselect');
-        return;
+      if (isSource) {
+        const hasChip = wrap.querySelector(
+          '[data-automation-id="deleteSelected"], [data-automation-id*="selectedItem"], '
+          + '[aria-label*="delete" i], [aria-label*="remove" i]'
+        );
+        if (!hasChip) {
+          push(el, 'empty_required_multiselect');
+          return;
+        }
       }
     }
     const v = (el.value || '').trim();
@@ -4002,7 +4008,11 @@ REQUIRED_EMPTY_JS = """() => {
   ).forEach((field) => {
     if (!isVisible(field)) return;
     const t = (field.innerText || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-    if (!t.includes('0 items selected')) return;
+    const hasChrome = /\\b([1-9]\\d*)\\s+items?\\s+selected\\b/.test(t);
+    const hasChip = field.querySelector(
+      '[data-automation-id="deleteSelected"], [data-automation-id*="selectedItem"]'
+    );
+    if (hasChrome || hasChip) return;
     const inp = field.querySelector(
       'input[name="source--source"], [data-automation-id="source--source"]'
     );
@@ -6424,26 +6434,23 @@ async def _fill_how_heard_type_filter(
             from verified_select import _read_how_heard_wrap_text
 
             wrap_txt = (await _read_how_heard_wrap_text(page) or "")[:120]
-            if wrap_txt and (not readback or "select one" in readback.lower()):
+            # Live wrap chrome wins — picked/filter "LinkedIn" is not a chip.
+            if wrap_txt:
                 readback = wrap_txt
         except Exception:
             pass
         chip_ok = False
         try:
-            from verified_select import (
-                committed_how_heard_leaf,
-                how_heard_source_committed,
-            )
+            from verified_select import how_heard_source_committed
 
             chip_ok = bool(
-                committed_how_heard_leaf(readback)
-                or how_heard_source_committed(
+                how_heard_source_committed(
                     readback, [intent_leaf, *leaves, *candidates]
                 )
             )
         except Exception:
-            chip_ok = "linkedin" in readback.lower() and "select one" not in (
-                readback.lower()
+            chip_ok = bool(
+                re.search(r"\b([1-9]\d*)\s+items?\s+selected\b", readback, re.I)
             )
         if not chip_ok:
             return None
@@ -6706,14 +6713,10 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
                 # Any valid source leaf is done — do not un-commit CareerBuilder
                 # when dummy intent / pick was LinkedIn or Glassdoor.
                 try:
-                    from verified_select import (
-                        committed_how_heard_leaf,
-                        how_heard_source_committed,
-                    )
+                    from verified_select import how_heard_source_committed
 
                     chip_ok = bool(
-                        committed_how_heard_leaf(readback)
-                        or how_heard_source_committed(
+                        how_heard_source_committed(
                             readback,
                             [
                                 picked_leaf,
@@ -6723,7 +6726,12 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
                         )
                     )
                 except Exception:
-                    chip_ok = bool(readback and "item selected" in readback.lower())
+                    chip_ok = bool(
+                        readback
+                        and re.search(
+                            r"\b([1-9]\d*)\s+items?\s+selected\b", readback, re.I
+                        )
+                    )
                 if not chip_ok:
                     hier["ok"] = False
                     hier["committed"] = False

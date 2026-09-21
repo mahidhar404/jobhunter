@@ -140,6 +140,10 @@ _row("thrash", "education_fos_type_filter", "workday_education_fos_type_filter",
 _row("select_commit", "how_heard_type_filter", "workday_how_heard_type_filter",
      "test_how_heard_type_filter_selects_linkedin_without_arrowdown",
      "How-Heard type-filter LinkedIn → click leaf; ArrowDown=0")
+_row("select_commit", "how_heard_filter_text_not_chip",
+     "workday_how_heard_filter_text_not_chip",
+     "test_filter_text_not_chip_fails_before_advance",
+     "How-Heard filter text LinkedIn without chip → FAIL before ADVANCE")
 _row("thrash", "wrong_autofill_relock", "workday_wrong_autofill_relock",
      "test_wrong_autofill_relock_not_lock",
      "Arts-Other chip + CS intent → reclaim not field-lock skip")
@@ -811,6 +815,14 @@ def test_education_fos_type_filter_selects_without_arrowdown() -> None:
 def test_how_heard_type_filter_selects_linkedin_without_arrowdown() -> None:
     from test_workday_how_heard_type_filter import (
         test_how_heard_type_filter_selects_linkedin_without_arrowdown as _tf,
+    )
+
+    _tf()
+
+
+def test_filter_text_not_chip_fails_before_advance() -> None:
+    from test_workday_how_heard_type_filter import (
+        test_filter_text_not_chip_fails_before_advance as _tf,
     )
 
     _tf()

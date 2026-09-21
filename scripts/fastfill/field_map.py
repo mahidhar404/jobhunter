@@ -633,6 +633,24 @@ def classify_layer0(field: dict) -> str | None:
     return mapped
 
 
+def is_experience_role_description(field: dict) -> bool:
+    """True for Work Experience Role Description textareas — never HOW_HEARD."""
+    blob = " ".join(
+        str(field.get(a) or "")
+        for a in ("label", "aria_label", "name", "id", "placeholder", "title")
+    )
+    if not blob.strip():
+        return False
+    return bool(
+        re.search(
+            r"role[\s_-]*description|workexperience.{0,20}roledescription|"
+            r"\broledescription\b",
+            blob,
+            re.I,
+        )
+    )
+
+
 def classify_layer1(field: dict) -> str | None:
     """Regex heuristics over the field's descriptive attributes.
 
@@ -654,6 +672,8 @@ def classify_layer1(field: dict) -> str | None:
             continue
         for ftype, rx in _COMPILED.items():
             if not rx.search(blob):
+                continue
+            if ftype == HOW_HEARD and is_experience_role_description(field):
                 continue
             if guard_words_reject(ftype, full_blob or blob):
                 continue
@@ -759,6 +779,16 @@ GUARD_WORDS: dict[str, tuple[re.Pattern[str], ...]] = {
             r"(reasonable[\s_-]*)?(accommodation|adjustment)|"
             r"do\s+you\s+(require|need).{0,40}(accommodation|adjustment)|"
             r"if\s+you\s+answered\s+yes.{0,40}(accommodation|adjustment)",
+            re.I,
+        ),
+    ),
+    # Generac: Work Experience "Role Description*" must never be HOW_HEARD
+    # (extract+classify leftover type reuse / semantic "this role").
+    HOW_HEARD: (
+        re.compile(
+            r"role[\s_-]*description|job[\s_-]*description|"
+            r"work[\s_-]*experience|workexperience|"
+            r"\broledescription\b",
             re.I,
         ),
     ),
@@ -946,7 +976,7 @@ def classify_field(field: dict) -> tuple[str | None, str]:
     t = classify_layer1(field)
     if t:
         return t, "layer1_regex"
-    if _semantic_classify_enabled():
+    if _semantic_classify_enabled() and not is_experience_role_description(field):
         t = classify_semantic(field)
         if t:
             return t, "layer2_semantic"

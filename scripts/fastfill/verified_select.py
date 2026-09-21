@@ -1185,6 +1185,10 @@ def committed_how_heard_leaf(shown: str | None) -> str | None:
     s = (shown or "").strip()
     if not s or is_multiselect_uncommitted(s):
         return None
+    # Bare leaf text ("LinkedIn") is typed filter, not a committed chip
+    # (Generac HH22: type-filter showed LinkedIn, chrome stayed empty).
+    if not multiselect_has_chip(s):
+        return None
     if looks_like_phone_country_or_address_chip(s):
         return None
     try:
@@ -1527,7 +1531,7 @@ async def how_heard_chip_committed_on_page(page) -> bool:
         snip = ""
     if how_heard_source_committed(snip):
         return True
-    return bool(committed_how_heard_leaf(snip))
+    return False
 
 
 async def listbox_still_open(page) -> bool:
@@ -3792,7 +3796,7 @@ async def fill_hierarchical_how_heard(
 
     snip0 = await _read_how_heard_wrap_text(page)
     # Any valid source leaf chip is done — don't reopen to fight CareerBuilder vs Glassdoor.
-    if how_heard_source_committed(snip0, leaves) or committed_how_heard_leaf(snip0):
+    if how_heard_source_committed(snip0, leaves):
         try:
             await force_close_how_heard_widget(page)
         except Exception:
@@ -4649,11 +4653,36 @@ async def _how_heard_type_filter_then_click(
         )
         if not clicked:
             return False
+        try:
+            await page.wait_for_timeout(350)
+        except Exception:
+            pass
+        try:
+            await settle_open_listbox(page)
+        except Exception:
+            pass
+        snip = ""
+        try:
+            snip = await _read_how_heard_wrap_text(page)
+        except Exception:
+            snip = ""
+        # Generac: leaf token in the filter is not a committed chip.
+        if not how_heard_source_committed(snip, [picked, *cands]):
+            detail["steps"].append(
+                {
+                    "phase": f"{phase}:uncommitted",
+                    "readback": (snip or "")[:120],
+                    "picked": picked[:60],
+                }
+            )
+            return False
         detail.update(
             {
                 "option_clicked": True,
                 "picked": picked,
                 "score": best_s,
+                "readback": (snip or "")[:120],
+                "committed": True,
                 "algorithm": "how_heard_type_filter_then_click",
             }
         )

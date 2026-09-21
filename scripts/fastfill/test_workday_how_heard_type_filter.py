@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 TYPE_FILTER_FIXTURE = ROOT / "gym/ats/cases/workday_how_heard_type_filter/form.html"
+FILTER_TEXT_FIXTURE = (
+    ROOT / "gym/ats/cases/workday_how_heard_filter_text_not_chip/form.html"
+)
 
 
 def test_how_heard_filter_tokens_are_linkedin_not_category() -> None:
@@ -178,6 +181,95 @@ def test_how_heard_select_one_type_filters_linkedin() -> None:
     assert row.get("reason") != "no_matching_option", row
 
 
+def test_bare_linkedin_token_is_not_committed() -> None:
+    """Generac: filter/readback 'LinkedIn' without chip chrome is uncommitted."""
+    from field_done import field_is_done_from_readback
+    from field_map import HOW_HEARD
+    from fill_verify import is_verified_fill_row
+    from verified_select import committed_how_heard_leaf, how_heard_source_committed
+
+    assert committed_how_heard_leaf("LinkedIn") is None
+    assert not how_heard_source_committed("LinkedIn", ["LinkedIn"])
+    assert how_heard_source_committed("1 item selected, LinkedIn", ["LinkedIn"])
+    v = field_is_done_from_readback("LinkedIn", {"type": HOW_HEARD}, "LinkedIn")
+    assert not v.ok, v
+    assert v.reason == "how_heard_uncommitted", v
+    v_chip = field_is_done_from_readback(
+        "1 item selected, LinkedIn", {"type": HOW_HEARD}, "LinkedIn"
+    )
+    assert v_chip.ok, v_chip
+    assert is_verified_fill_row(
+        {
+            "type": HOW_HEARD,
+            "value": "LinkedIn",
+            "readback": "LinkedIn",
+            "verified": True,
+            "ok": True,
+        }
+    ) is False
+    assert is_verified_fill_row(
+        {
+            "type": HOW_HEARD,
+            "via": "gh_select",
+            "value": "Internet job board",
+            "picked": "LinkedIn",
+            "shown": "LinkedIn",
+            "verified": True,
+            "ok": True,
+            "aliases_tried": ["LinkedIn", "Indeed"],
+        }
+    ) is True
+
+
+def test_role_description_is_not_how_heard() -> None:
+    from field_map import HOW_HEARD, classify_field, is_experience_role_description
+
+    fields = [
+        {"label": "Role Description*", "name": "", "id": ""},
+        {
+            "label": "Role Description*",
+            "name": "workExperience-20--roleDescription",
+            "id": "workExperience-20--roleDescription",
+        },
+        {
+            "label": "workexperience-45--roledescription",
+            "name": "workExperience-45--roleDescription",
+            "id": "",
+        },
+    ]
+    for field in fields:
+        assert is_experience_role_description(field), field
+        ftype, _layer = classify_field(field)
+        assert ftype != HOW_HEARD, (field, ftype)
+
+
+def test_uncommitted_how_heard_blocks_advance_filter() -> None:
+    """Filter-text LinkedIn / empty How-Heard must FAIL before Contact Next."""
+    from exp_workday_selectors import (
+        _filter_contact_core_required_empty,
+        _is_contact_core_required_empty,
+    )
+
+    rows = [
+        {
+            "id": "source--source",
+            "label": "How Did You Hear About Us",
+            "reason": "empty_required_multiselect",
+        },
+        {
+            "id": "formField-source",
+            "label": "How Did You Hear About Us",
+            "reason": "multiselect_uncommitted",
+        },
+    ]
+    for row in rows:
+        assert _is_contact_core_required_empty(row), row
+    kept = _filter_contact_core_required_empty(rows)
+    assert len(kept) == 2, kept
+    can_advance = not kept
+    assert can_advance is False
+
+
 def test_empty_how_heard_blocks_advance_filter() -> None:
     """Empty How-Heard required_empty is not stripped — FAIL before ADVANCE."""
     from exp_workday_selectors import _filter_contact_core_required_empty
@@ -195,6 +287,69 @@ def test_empty_how_heard_blocks_advance_filter() -> None:
     assert can_advance is False
 
 
+def test_filter_text_not_chip_fails_before_advance() -> None:
+    """Generac gym: type-filter click leaves LinkedIn filter text; no chip → no ADVANCE."""
+    from field_done import field_is_done_from_readback
+    from field_map import HOW_HEARD
+    from verified_select import how_heard_source_committed
+
+    html = FILTER_TEXT_FIXTURE.read_text(encoding="utf-8")
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_map import HOW_HEARD as HH
+        from field_map import classify_field
+
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            values = {HH: "Internet job board"}
+            report: dict = {"filled": []}
+            hh = await wd._fill_how_heard(page, values, report=report)
+            chrome = await page.locator("#chip-chrome").inner_text()
+            wrap = ""
+            try:
+                from verified_select import _read_how_heard_wrap_text
+
+                wrap = await _read_how_heard_wrap_text(page)
+            except Exception:
+                wrap = chrome
+            empties = await wd._required_empty_on_page(page)
+            empties = wd._filter_contact_core_required_empty(empties)
+            rd_type, _ = classify_field(
+                {
+                    "label": "Role Description*",
+                    "name": "workExperience-20--roleDescription",
+                    "id": "workExperience-20--roleDescription",
+                }
+            )
+            await browser.close()
+            return hh, chrome, wrap, empties, rd_type
+
+    hh, chrome, wrap, empties, rd_type = asyncio.run(_run())
+    blob = f"{chrome} {wrap}"
+    assert "0 items selected" in blob.lower(), (hh, chrome, wrap)
+    assert not how_heard_source_committed(chrome, ["LinkedIn"]), chrome
+    assert not how_heard_source_committed(wrap, ["LinkedIn"]), wrap
+    assert not wd_verified(hh), hh
+    assert not field_is_done_from_readback(
+        wrap or chrome or "LinkedIn", {"type": HOW_HEARD}, "LinkedIn"
+    ).ok
+    hh_empty = [
+        e
+        for e in empties
+        if "how did you hear" in str(e.get("label") or "").lower()
+        or "source" in str(e.get("id") or "").lower()
+    ]
+    assert hh_empty, empties
+    can_advance = not empties
+    assert can_advance is False
+    assert rd_type != HOW_HEARD, rd_type
+
+
 if __name__ == "__main__":
     from verified_select import how_heard_source_committed  # noqa: F401
 
@@ -202,6 +357,10 @@ if __name__ == "__main__":
     test_how_heard_empty_is_contact_required()
     test_how_heard_type_filter_path_not_hierarchical_only()
     test_empty_how_heard_blocks_advance_filter()
+    test_bare_linkedin_token_is_not_committed()
+    test_role_description_is_not_how_heard()
+    test_uncommitted_how_heard_blocks_advance_filter()
     test_how_heard_type_filter_selects_linkedin_without_arrowdown()
     test_how_heard_select_one_type_filters_linkedin()
+    test_filter_text_not_chip_fails_before_advance()
     print("test_workday_how_heard_type_filter: OK")
