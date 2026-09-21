@@ -4242,6 +4242,23 @@ REQUIRED_EMPTY_JS = """() => {
     );
     push(inp || field, 'empty_required_multiselect');
   });
+  // School prompt: typed filter text is not a commit. A chip is.
+  // Plain-text school inputs (no combobox) stay on the input scan above.
+  document.querySelectorAll(
+    '[data-automation-id="formField-school"], [data-automation-id*="formField-school"]'
+  ).forEach((field) => {
+    if (!isVisible(field)) return;
+    const combo = field.querySelector('[role="combobox"], [aria-haspopup="listbox"]');
+    if (!combo) return;
+    const chip = field.querySelector(
+      '[data-automation-id="selectedItem"], [data-automation-id*="promptSelection"]'
+    );
+    const chipText = chip ? (chip.innerText || chip.textContent || '').trim() : '';
+    const wt = (field.innerText || '').replace(/\\s+/g, ' ');
+    if (chipText) return;
+    if (/\\b([1-9]\\d*)\\s+items?\\s+selected\\b/i.test(wt)) return;
+    push(combo, 'empty_required');
+  });
   const seen = new Set();
   return out.filter((x) => {
     const k = x.id + '|' + x.reason;
@@ -9791,6 +9808,24 @@ _ROLE_DESCRIPTION_DUMMY = (
     "Supported data pipelines, model evaluation, and reporting for applied AI/ML work."
 )
 
+
+def required_role_description_invent_allowed(blob: str, *, required: bool) -> bool:
+    """Role Description is free-text — never invent.
+
+    That gate flips only for a required *roleDescription* control (id, name,
+    automation-id, or a Role Description label). Optional descriptions and
+    other essays stay empty. Invent NO-OPs while this returns False.
+    """
+    if not required:
+        return False
+    raw = blob or ""
+    compact = re.sub(r"[\s_\-]+", "", raw).lower()
+    if "roledescription" in compact:
+        return True
+    if re.search(r"role\s*description", raw, re.I):
+        return True
+    return False
+
 _EXPERIENCE_DUMMY_DEFAULTS: dict[str, tuple[str, ...]] = {
     "jobTitle": ("Applied AI/ML Analyst",),
     "company": ("Example Corp",),
@@ -10407,6 +10442,162 @@ async def _accept_committed_experience_dates(
     return start_m, start_y, end_m, end_y, False
 
 
+async def _invent_required_role_descriptions(
+    page, phase: dict, report: dict | None = None
+) -> None:
+    """Write one dummy paragraph into every visible required *roleDescription*.
+
+    Workday orphans use ids like ``workExperience-76--roleDescription``, not
+    the WE-1 ``roleDescription`` automation id. Extra rows are left in place.
+    The never-invent gate must allow the aid or this function NO-OPs.
+    """
+    if not required_role_description_invent_allowed("roleDescription", required=True):
+        return
+    try:
+        rows = await page.evaluate(
+            """() => {
+              const vis = (el) => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                const s = getComputedStyle(el);
+                return r.width > 0 && r.height > 0
+                  && s.visibility !== 'hidden' && s.display !== 'none';
+              };
+              const out = [];
+              document.querySelectorAll('textarea, input').forEach((el) => {
+                if (!vis(el)) return;
+                const typ = (el.getAttribute('type') || '').toLowerCase();
+                if (typ === 'hidden' || typ === 'checkbox' || typ === 'radio') return;
+                const id = el.id || '';
+                const name = el.getAttribute('name') || '';
+                const aid = el.getAttribute('data-automation-id') || '';
+                const aria = el.getAttribute('aria-label') || '';
+                let label = '';
+                if (id) {
+                  const lab = document.querySelector('label[for="' + CSS.escape(id) + '"]');
+                  if (lab) label = (lab.innerText || lab.textContent || '');
+                }
+                if (!label) label = aria;
+                label = label.replace(/\\s+/g, ' ').trim();
+                const blob = [id, name, aid, label, aria].join(' ');
+                const compact = blob.toLowerCase().replace(/[\\s_-]+/g, '');
+                const isRole = compact.includes('roledescription')
+                  || /role\\s*description/i.test(label);
+                if (!isRole) return;
+                const required = !!(
+                  el.required
+                  || el.getAttribute('aria-required') === 'true'
+                  || /\\*/.test(label)
+                );
+                out.push({
+                  id, name, aid, label,
+                  required,
+                  value: (el.value || '').trim(),
+                });
+              });
+              return out;
+            }"""
+        )
+    except Exception:
+        rows = []
+    if not isinstance(rows, list):
+        return
+    text = _ROLE_DESCRIPTION_DUMMY
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        blob = " ".join(
+            str(row.get(k) or "") for k in ("id", "name", "aid", "label")
+        )
+        if not required_role_description_invent_allowed(
+            blob, required=bool(row.get("required"))
+        ):
+            continue
+        key = str(row.get("id") or row.get("name") or row.get("aid") or "")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        if row.get("id"):
+            sel = f'[id="{row["id"]}"]'
+        elif row.get("name"):
+            sel = f'[name="{row["name"]}"]'
+        else:
+            sel = f'[data-automation-id="{row.get("aid")}"]'
+        loc = page.locator(sel).first
+        existing = str(row.get("value") or "").strip()
+        result: dict = {
+            "automation_id": key,
+            "type": "EXPERIENCE_DESCRIPTION",
+            "status": "missed",
+            "verified": False,
+            "value": text,
+        }
+        if existing and (
+            text.lower() in existing.lower() or existing.lower() in text.lower()
+        ):
+            result.update(
+                {
+                    "status": "filled",
+                    "verified": True,
+                    "readback": existing,
+                    "reason": "already_correct_skip",
+                    "skipped_already_correct": True,
+                }
+            )
+            phase.setdefault("filled", []).append(result)
+            continue
+        if existing:
+            result.update(
+                {
+                    "status": "filled",
+                    "verified": True,
+                    "readback": existing,
+                    "reason": "already_correct_skip",
+                    "skipped_already_correct": True,
+                }
+            )
+            phase.setdefault("filled", []).append(result)
+            continue
+        try:
+            await loc.click(timeout=2000)
+            from verified_select import fill_text_fiber_then_read
+
+            await fill_text_fiber_then_read(loc, text, stubborn=False, page=page)
+            after = (await loc.input_value() or "").strip()
+        except Exception as e:
+            result["reason"] = "empty_required"
+            result["error"] = str(e)[:120]
+            phase.setdefault("missed", []).append(result)
+            continue
+        ok = bool(after) and (
+            text.lower() in after.lower() or after.lower() in text.lower()
+        )
+        result.update(
+            {
+                "status": "filled" if ok else "missed",
+                "verified": ok,
+                "readback": after,
+                "reason": "filled" if ok else "empty_required",
+                "mode": "role_description_invent",
+            }
+        )
+        (phase["filled"] if ok else phase["missed"]).append(result)
+        if ok and report is not None:
+            try:
+                from field_lock import lock_verified_field
+
+                lock_verified_field(
+                    report,
+                    result,
+                    field_type="EXPERIENCE_DESCRIPTION",
+                    automation_id=key,
+                    via="required_role_description",
+                )
+            except Exception:
+                pass
+
+
 async def _phase_c_experience(page, values: dict, report: dict) -> dict:
     """Fill myExperiencePage: resume upload + first work entry from dummy resume.
 
@@ -10906,22 +11097,6 @@ async def _phase_c_experience(page, values: dict, report: dict) -> dict:
                 report=report,
             )
             (phase["filled"] if fr.get("verified") else phase["missed"]).append(fr)
-        role_val = str(pos.get("description") or pos.get("summary") or "").strip()
-        if not role_val:
-            role_val = _ROLE_DESCRIPTION_DUMMY
-        role_fr = await _fill_experience_text_field(
-            page,
-            scope,
-            page_scope=page_scope,
-            idx=idx,
-            aid="roleDescription",
-            val=role_val,
-            report=report,
-        )
-        if role_fr.get("reason") != "not_in_dom":
-            (phase["filled"] if role_fr.get("verified") else phase["missed"]).append(
-                role_fr
-            )
         start_m, start_y = _parse_month_year(pos.get("start") or pos.get("start_date"))
         if not start_y:
             # Resume parser sometimes omits dates — use deterministic dummy fallback
@@ -11180,8 +11355,10 @@ async def _phase_c_experience(page, values: dict, report: dict) -> dict:
             phase["missed"].append(item)
         await _close_date_widget(page)
 
-    # Role Description* is filled with the consistent dummy above. Do NOT ADVANCE
-    # if required dates/titles/description are still empty (gate handles required_empty).
+    # Role Description is free-text — never invent, except required *roleDescription*.
+    # Orphan rows (workExperience-4/20/76--roleDescription) are not WE-1.
+    # Do not delete extra work-experience rows.
+    await _invent_required_role_descriptions(page, phase, report)
     report.setdefault("filled", []).extend(phase["filled"])
     report.setdefault("missed", []).extend(phase["missed"])
     # If start/end dates still missed, OR Present left checked — block ADVANCE.
@@ -13425,13 +13602,28 @@ def _school_filter_tokens(school: str) -> list[str]:
     return out[:3]
 
 
+def _school_chip_text(raw: str) -> str:
+    """Committed school chip text. Filter-box text is not a chip."""
+    t = re.sub(r"\s+", " ", (raw or "")).strip()
+    if not t or re.search(r"^select(\s+one)?$", t, re.I):
+        return ""
+    if re.search(r"\b0\s+items?\s+selected\b", t, re.I):
+        return ""
+    m = re.search(r"\b[1-9]\d*\s+items?\s+selected\s*,\s*(.+)$", t, re.I)
+    if m:
+        return m.group(1).strip()
+    return t
+
+
 async def _commit_school_or_university(
     page, values: dict | None = None, report: dict | None = None
 ) -> dict:
-    """Type-filter then select School or University*, or type the dummy school.
+    """Type-filter a School prompt, click promptOption, require a chip.
 
-    Verified only when readback is non-empty. Empty after the attempt stays a miss
-    so ADVANCE can FAIL. Dummy-only. Never submit.
+    Filter text is not a commit (How-Heard class). Do not invent free-text
+    into a prompt school. Empty chip after the click stays empty_required
+    so ADVANCE can FAIL. Plain text schools are left to the alias fill.
+    Dummy-only. Never submit.
     """
     school = str((values or {}).get(SCHOOL) or "University of Alabama, Tuscaloosa").strip()
     if not school:
@@ -13468,25 +13660,28 @@ async def _commit_school_or_university(
     if loc is None:
         result["reason"] = "not_in_dom"
         return result
+    try:
+        role = (await loc.get_attribute("role") or "").lower()
+        popup = (await loc.get_attribute("aria-haspopup") or "").lower()
+    except Exception:
+        role, popup = "", ""
+    if role != "combobox" and "listbox" not in popup:
+        result["reason"] = "not_prompt"
+        return result
 
     async def _read() -> str:
         try:
-            raw = (await loc.input_value() or "").strip()
-            if raw and not re.search(r"^select(\s+one)?$", raw, re.I):
-                return raw
-        except Exception:
-            pass
-        try:
-            wrap = loc.locator(
-                "xpath=ancestor::*[@data-automation-id][1]"
-            )
+            wrap = loc.locator("xpath=ancestor::*[@data-automation-id][1]")
             chip = wrap.locator(
                 '[data-automation-id="selectedItem"], [data-automation-id*="promptSelection"]'
             ).first
             if await chip.count():
-                t = (await chip.inner_text() or "").strip()
+                t = _school_chip_text(await chip.inner_text() or "")
                 if t:
                     return t
+            wt = _school_chip_text(await wrap.inner_text() or "")
+            if re.search(r"\b[1-9]\d*\s+items?\s+selected\b", wt, re.I):
+                return wt
         except Exception:
             pass
         return ""
@@ -13526,14 +13721,14 @@ async def _commit_school_or_university(
                 continue
         await page.wait_for_timeout(180)
         opts = page.locator(
-            '[role="option"], [data-automation-id="promptOption"]'
+            '[data-automation-id="formField-school"] [data-automation-id="promptOption"], '
+            '[data-automation-id="formField-school"] [role="option"]'
         )
         try:
             n = await opts.count()
         except Exception:
             n = 0
         best = None
-        first = None
         school_l = school.lower()
         tok_l = tok.lower()
         for i in range(min(n, 30)):
@@ -13546,45 +13741,81 @@ async def _commit_school_or_university(
                 continue
             if not text or re.search(r"^select(\s+one)?$", text, re.I):
                 continue
-            if first is None:
-                first = (el, text)
             tl = text.lower()
             if school_l in tl or tl in school_l or tok_l in tl:
                 best = (el, text)
                 break
-        pick = best or first
+        pick = best
         if pick is None:
             continue
         el, text = pick
+        # Re-query at click time. A prompt row click only copies the filter;
+        # the checkbox (How-Heard class) commits the chip.
         try:
-            await el.click(timeout=2000, force=True)
-            clicked = text
-            await page.wait_for_timeout(150)
-            break
-        except Exception:
-            continue
-
-    if not clicked:
-        try:
-            await loc.click(timeout=1500, force=True)
-            await loc.fill("")
-            await loc.press_sequentially(school, delay=15)
-            await loc.evaluate(
-                """(el) => {
-                  el.dispatchEvent(new Event('input', { bubbles: true }));
-                  el.dispatchEvent(new Event('change', { bubbles: true }));
-                }"""
+            committed = bool(
+                await page.evaluate(
+                    """(label) => {
+                      const want = (label || '').trim().toLowerCase();
+                      const roots = [
+                        ...document.querySelectorAll(
+                          '[data-automation-id="formField-school"], [data-automation-id*="formField-school"]'
+                        )
+                      ];
+                      if (!roots.length) roots.push(document.body);
+                      for (const root of roots) {
+                        const opts = [...root.querySelectorAll(
+                          '[data-automation-id="promptOption"], [role="option"]'
+                        )];
+                        const el = opts.find((o) => {
+                          const t = (o.innerText || '').trim().toLowerCase();
+                          return t && (t.includes(want) || want.includes(t));
+                        });
+                        if (!el) continue;
+                        const cb = el.querySelector(
+                          'input[type="checkbox"], [role="checkbox"], [data-automation-id="promptCheckbox"]'
+                        );
+                        if (cb) { cb.click(); return true; }
+                        el.click();
+                        return true;
+                      }
+                      return false;
+                    }""",
+                    text,
+                )
             )
         except Exception:
-            pass
+            committed = False
+        if not committed:
+            try:
+                await el.click(timeout=2000, force=True)
+                committed = True
+            except Exception:
+                continue
+        clicked = text
+        result["option_clicked"] = True
+        await page.wait_for_timeout(150)
+        break
 
     readback = await _read()
-    if not readback:
+    chip = _school_chip_text(readback)
+    ok = bool(chip) and (
+        school.lower() in chip.lower() or chip.lower() in school.lower()
+    )
+    try:
+        from verified_select import settle_open_listbox
+
+        await settle_open_listbox(page)
+    except Exception:
+        pass
+    try:
+        await loc.evaluate("el => el.blur()")
+    except Exception:
+        pass
+    if not ok:
         try:
-            readback = (await loc.input_value() or "").strip()
+            await loc.fill("")
         except Exception:
-            readback = clicked
-    ok = bool(readback) and not re.search(r"^select(\s+one)?$", readback, re.I)
+            pass
     result.update(
         {
             "status": "filled" if ok else "missed",
@@ -13592,7 +13823,7 @@ async def _commit_school_or_university(
             "readback": readback,
             "picked": clicked,
             "reason": "filled" if ok else "empty_required",
-            "mode": "school_type_filter" if clicked else "school_dummy_text",
+            "mode": "school_prompt_option",
         }
     )
     if ok and report is not None:
@@ -13688,6 +13919,19 @@ async def _fill_education_section(
             continue
         if kind == "degree" and degree_done:
             continue
+        if kind == "school":
+            # Prompt school: filter text is not a commit. The chip path below
+            # clicks promptOption. Do not let searchSelect verify the filter.
+            prompt = page.locator(
+                '[data-automation-id="formField-school"] [role="combobox"], '
+                '[data-automation-id="schoolName"][role="combobox"]'
+            ).first
+            try:
+                if await prompt.count() and await prompt.is_visible(timeout=200):
+                    school_done = True
+                    continue
+            except Exception:
+                pass
         r = await _fill_automation_id(page, aid, val, combobox=True, report=report)
         in_dom = education_in_dom_attempt(r)
         if _is_verified_fill(r) or r.get("skipped_already_correct") or r.get(
@@ -13728,22 +13972,16 @@ async def _fill_education_section(
             school_done = True
         else:
             degree_done = True
-    school_verified = any(
-        (r.get("verified") or r.get("skipped_already_correct") or r.get("skipped_locked"))
-        and (
-            "school" in str(r.get("automation_id") or "").lower()
-            or str(r.get("type") or "").upper() == "SCHOOL"
-        )
-        and str(r.get("readback") or r.get("value") or "").strip()
-        for r in (phase.get("filled") or [])
-    )
-    if not school_verified:
-        sr = await _commit_school_or_university(page, values, report)
-        sr["automation_id"] = sr.get("automation_id") or "education/school"
-        if sr.get("verified") or sr.get("skipped_already_correct"):
-            phase.setdefault("filled", []).append(sr)
-        elif sr.get("reason") != "not_in_dom":
-            phase.setdefault("missed", []).append(sr)
+    # Prompt schools ignore a typed filter. Chip commit no-ops (not_prompt)
+    # when the control is a plain text input already handled above.
+    sr = await _commit_school_or_university(page, values, report)
+    sr["automation_id"] = sr.get("automation_id") or "education/school"
+    if sr.get("reason") == "not_prompt":
+        pass
+    elif sr.get("verified") or sr.get("skipped_already_correct"):
+        phase.setdefault("filled", []).append(sr)
+    elif sr.get("reason") != "not_in_dom":
+        phase.setdefault("missed", []).append(sr)
     # Field of Study / Discipline — typable searchSelect (Elanco) or Select One
     await _fill_education_field_of_study(page, values, phase, report=report)
     # Education From/To years (dummy graduation span)

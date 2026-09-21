@@ -25,9 +25,19 @@ PAGE = """
 <body>
   <div data-automation-id="myExperiencePage">
     <div data-automation-id="workExperience-1">
-      <label for="role">Role Description*</label>
-      <textarea id="role" data-automation-id="roleDescription" aria-required="true"></textarea>
+      <label for="title">Job Title*</label>
+      <input id="title" data-automation-id="jobTitle" value="Applied AI/ML Analyst" />
     </div>
+    <label for="workExperience-4--roleDescription">Role Description*</label>
+    <textarea id="workExperience-4--roleDescription" name="workExperience-4--roleDescription" aria-required="true"></textarea>
+    <label for="workExperience-20--roleDescription">Role Description*</label>
+    <textarea id="workExperience-20--roleDescription" name="workExperience-20--roleDescription" aria-required="true"></textarea>
+    <label for="workExperience-76--roleDescription">Role Description*</label>
+    <textarea id="workExperience-76--roleDescription" name="workExperience-76--roleDescription" aria-required="true"></textarea>
+    <label for="workExperience-9--roleDescription">Role Description</label>
+    <textarea id="workExperience-9--roleDescription" name="workExperience-9--roleDescription"></textarea>
+    <label for="essay">Why do you want this role?*</label>
+    <textarea id="essay" aria-required="true"></textarea>
     <div class="field" data-automation-id="formField-school" id="school-field">
       <label for="school-filter">School or University*</label>
       <input id="school-filter" data-automation-id="schoolName" aria-required="true"
@@ -61,18 +71,32 @@ PAGE = """
         el.setAttribute('role', 'option');
         el.setAttribute('data-automation-id', 'promptOption');
         el.textContent = label;
-        el.addEventListener('click', () => {
+        el.addEventListener('click', (e) => {
+          if (e.target === cb) return;
           school.value = label;
+        });
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.setAttribute('data-automation-id', 'promptCheckbox');
+        cb.addEventListener('click', (e) => {
+          e.stopPropagation();
+          school.value = '';
           schoolChip.textContent = label;
           schoolChip.setAttribute('data-automation-id', 'selectedItem');
+          schoolMenu.innerHTML = '';
           schoolMenu.hidden = true;
         });
+        el.appendChild(cb);
         schoolMenu.appendChild(el);
       });
       schoolMenu.hidden = rows.length === 0;
     }
     school.addEventListener('focus', () => renderSchools(school.value));
     school.addEventListener('input', () => renderSchools(school.value));
+    school.addEventListener('blur', () => {
+      schoolMenu.innerHTML = '';
+      schoolMenu.hidden = true;
+    });
 
     const HH = ['Campus Event Booth', 'Staffing Partner'];
     const filter = document.getElementById('hh-input');
@@ -122,6 +146,32 @@ PAGE = """
 """
 
 
+def test_never_invent_gate_flips_only_for_required_role_description() -> None:
+    import inspect
+
+    import exp_workday_selectors as wd
+
+    src = inspect.getsource(wd.required_role_description_invent_allowed)
+    assert "never invent" in src.lower()
+    assert "roleDescription" in src
+    assert wd.required_role_description_invent_allowed(
+        "workExperience-76--roleDescription", required=True
+    )
+    assert wd.required_role_description_invent_allowed(
+        "Role Description*", required=True
+    )
+    assert not wd.required_role_description_invent_allowed(
+        "workExperience-76--roleDescription", required=False
+    )
+    assert not wd.required_role_description_invent_allowed(
+        "Why do you want this role?", required=True
+    )
+    assert wd._dummy_answer_for_wd_label("Describe your experience") == []
+    phase_src = inspect.getsource(wd._phase_c_experience)
+    assert "_invent_required_role_descriptions" in phase_src
+    assert "school_dummy_text" not in inspect.getsource(wd._commit_school_or_university)
+
+
 def test_policy_any_how_heard_chip() -> None:
     from dummy_answers import SHARED_FILL_POLICY, how_heard_accepts_any_committed_chip
     from verified_select import how_heard_source_committed
@@ -154,28 +204,40 @@ def test_gym_school_role_and_any_how_heard() -> None:
                 SCHOOL: "University of Alabama, Tuscaloosa",
                 HOW_HEARD: "Internet job board",
             }
-            scope = page.locator('[data-automation-id="workExperience-1"]').first
-            role = await wd._fill_experience_text_field(
-                page,
-                scope,
-                page_scope=False,
-                idx=1,
-                aid="roleDescription",
-                val=wd._ROLE_DESCRIPTION_DUMMY,
-                report=report,
-            )
+            role_phase: dict = {"filled": [], "missed": []}
+            await wd._invent_required_role_descriptions(page, role_phase, report)
             await wd._fill_education_section(page, values, phase, report=report)
             hh = await wd._fill_how_heard(page, values, report=report)
-            school_val = await page.locator("#school-filter").input_value()
-            role_val = await page.locator("#role").input_value()
+            roles = {}
+            for aid in (
+                "workExperience-4--roleDescription",
+                "workExperience-20--roleDescription",
+                "workExperience-76--roleDescription",
+                "workExperience-9--roleDescription",
+                "essay",
+            ):
+                roles[aid] = await page.locator(f'[id="{aid}"]').input_value()
+            school_chip = await page.locator("#school-chip").inner_text()
             chrome = await page.locator("#chip-chrome").inner_text()
             empties = await wd._required_empty_on_page(page)
             await browser.close()
-            return role, phase, hh, school_val, role_val, chrome, empties
+            return role_phase, phase, hh, roles, school_chip, chrome, empties
 
-    role, phase, hh, school_val, role_val, chrome, empties = asyncio.run(_run())
-    assert role.get("verified") is True, role
-    assert ROLE in role_val, role_val
+    role_phase, phase, hh, roles, school_chip, chrome, empties = asyncio.run(_run())
+    for aid in (
+        "workExperience-4--roleDescription",
+        "workExperience-20--roleDescription",
+        "workExperience-76--roleDescription",
+    ):
+        assert ROLE in roles[aid], (aid, roles[aid], role_phase)
+    assert roles["workExperience-9--roleDescription"] == "", roles
+    assert roles["essay"] == "", roles
+    invented = [
+        r
+        for r in (role_phase.get("filled") or [])
+        if r.get("mode") == "role_description_invent"
+    ]
+    assert len(invented) == 3, role_phase
     school_rows = [
         r
         for r in (phase.get("filled") or [])
@@ -183,7 +245,9 @@ def test_gym_school_role_and_any_how_heard() -> None:
         or str(r.get("type") or "").upper() == "SCHOOL"
     ]
     assert school_rows and school_rows[-1].get("verified"), (school_rows, phase)
-    assert "Alabama" in school_val, school_val
+    assert school_rows[-1].get("mode") == "school_prompt_option", school_rows[-1]
+    assert school_rows[-1].get("option_clicked") is True, school_rows[-1]
+    assert "Alabama" in school_chip, school_chip
     assert "1 item selected" in chrome, (hh, chrome)
     assert "linkedin" not in chrome.lower(), chrome
     from verified_select import how_heard_source_committed
@@ -202,6 +266,7 @@ def test_gym_school_role_and_any_how_heard() -> None:
 
 
 def main() -> int:
+    test_never_invent_gate_flips_only_for_required_role_description()
     test_policy_any_how_heard_chip()
     test_gym_school_role_and_any_how_heard()
     print("test_generac_school_role_hh: OK")
