@@ -13,6 +13,7 @@ FIXTURE = ROOT / "gym/ats/cases/workday_education_fos_chip/form.html"
 WRONG_FIXTURE = ROOT / "gym/ats/cases/workday_education_fos_wrong_chip/form.html"
 EXPANDED_FIXTURE = ROOT / "gym/ats/cases/workday_education_fos_expanded_chip/form.html"
 RELOCK_FIXTURE = ROOT / "gym/ats/cases/workday_wrong_autofill_relock/form.html"
+TYPE_FILTER_FIXTURE = ROOT / "gym/ats/cases/workday_education_fos_type_filter/form.html"
 
 
 def test_fos_arts_other_not_committed_for_cs_intent():
@@ -167,6 +168,60 @@ def test_education_fos_probe_skip_helper():
     assert row is not None
     assert row.get("reason") == "already_correct_skip"
     assert "science" in str(row.get("readback") or "").lower()
+
+
+def test_education_fos_type_filter_selects_without_arrowdown():
+    """BBH FoS: type computer into the filter, click CS — never ArrowDown-scroll."""
+    html = TYPE_FILTER_FIXTURE.read_text()
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_map import FIELD_OF_STUDY
+
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            await page.evaluate(
+                """() => {
+                  window.__fosArrow = 0;
+                  window.__fosFilterTypes = [];
+                  document.addEventListener('keydown', (e) => {
+                    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                      window.__fosArrow += 1;
+                    }
+                  }, true);
+                  const inp = document.getElementById('fos-filter');
+                  if (inp) {
+                    inp.addEventListener('input', () => {
+                      window.__fosFilterTypes.push(inp.value);
+                    });
+                  }
+                }"""
+            )
+            values = {FIELD_OF_STUDY: "Computer Science"}
+            phase: dict = {"filled": [], "missed": []}
+            report: dict = {"filled": []}
+            await wd._fill_education_field_of_study(page, values, phase, report=report)
+            chip = ""
+            try:
+                if await page.locator("#fos-chip").count():
+                    chip = await page.locator("#fos-chip").inner_text()
+            except Exception:
+                chip = ""
+            arrows = await page.evaluate("() => window.__fosArrow || 0")
+            typed = await page.evaluate("() => window.__fosFilterTypes || []")
+            await browser.close()
+            return chip, arrows, typed, phase
+
+    chip, arrows, typed, phase = asyncio.run(_run())
+    blob = (chip or "").lower()
+    assert "computer" in blob and "science" in blob, chip
+    assert arrows == 0, f"ArrowDown/Up thrash: {arrows}"
+    assert any("computer" in str(t or "").lower() for t in typed), typed
+    assert any(f.get("verified") for f in (phase.get("filled") or [])), phase
 
 
 def test_education_fos_empty_chip_not_skip():
@@ -708,6 +763,7 @@ if __name__ == "__main__":
     test_workday_wrap_text_has_chip_bare_label()
     test_education_fos_chip_second_pass_zero_fill()
     test_education_fos_probe_skip_helper()
+    test_education_fos_type_filter_selects_without_arrowdown()
     test_education_fos_empty_chip_not_skip()
     test_education_fos_wrong_chip_reclaim()
     test_education_fos_relock_fixture_reclaim()

@@ -11723,8 +11723,9 @@ async def _fill_typable_edu_prompt(
 ) -> dict:
     """Fill a Workday education typable searchSelect by formField label.
 
-    Elanco Field of Study is an input + prompt list (not Select One). Type into
-    the nested input, then enumerate→score / fiber commit — never bare .fill().
+    Elanco / BBH Field of Study is an input + prompt list (not Select One).
+    Type the filter (``computer science`` / ``computer``), wait for options,
+    click the match — never ArrowDown-scroll, never bare .fill(), never Enter.
     """
     detail: dict = {
         "automation_id": f"edu_prompt:{(label or '')[:40]}",
@@ -11881,14 +11882,14 @@ async def _fill_typable_edu_prompt(
             return False
 
         # Path A: fiber searchSelect on real input (ChamPro Tab commit).
-        # FoS: one shot on THIS popup — if no commit, SKIP (never Skills cascade).
-        if has_inp:
-            fos_one_shot = str(field_type or "").upper() in (
-                "FIELD_OF_STUDY",
-                "DISCIPLINE",
-                "MAJOR",
-            )
-            for cand in candidates[:1] if fos_one_shot else candidates[:6]:
+        # FoS: skip fiber Tab-commit — type-filter then option click (BBH).
+        # School/degree keep fiber; FoS never Skills-cascade via fiber.
+        if has_inp and str(field_type or "").upper() not in (
+            "FIELD_OF_STUDY",
+            "DISCIPLINE",
+            "MAJOR",
+        ):
+            for cand in candidates[:6]:
                 try:
                     fr = await fiber_search_select(
                         page,
@@ -11928,8 +11929,13 @@ async def _fill_typable_edu_prompt(
                         )
                         return await _done(detail)
 
-        # Path B: workday combobox enumerate→score with nested filter input
-        for cand in candidates[:8]:
+        # Path B: workday combobox. FoS is one type-filter+click (no alias walk).
+        fos_label = str(field_type or "").upper() in (
+            "FIELD_OF_STUDY",
+            "DISCIPLINE",
+            "MAJOR",
+        )
+        for cand in candidates[:1] if fos_label else candidates[:8]:
             wd = await fill_workday_combobox(
                 page,
                 control,

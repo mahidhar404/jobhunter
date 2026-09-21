@@ -134,6 +134,9 @@ _row("thrash", "education_fos_chip", "workday_education_fos_chip",
 _row("thrash", "education_fos_wrong_chip", "workday_education_fos_wrong_chip",
      "test_education_fos_wrong_chip_reclaim",
      "FoS Arts-Other wrong autofill → reclaim Science-Computer")
+_row("thrash", "education_fos_type_filter", "workday_education_fos_type_filter",
+     "test_education_fos_type_filter_selects_without_arrowdown",
+     "FoS type-filter computer → click CS; ArrowDown=0")
 _row("thrash", "wrong_autofill_relock", "workday_wrong_autofill_relock",
      "test_wrong_autofill_relock_not_lock",
      "Arts-Other chip + CS intent → reclaim not field-lock skip")
@@ -794,6 +797,14 @@ def test_education_fos_wrong_chip_reclaim() -> None:
     test_education_fos_wrong_chip_reclaim()
 
 
+def test_education_fos_type_filter_selects_without_arrowdown() -> None:
+    from test_workday_education_fos_chip import (
+        test_education_fos_type_filter_selects_without_arrowdown as _tf,
+    )
+
+    _tf()
+
+
 def test_wrong_autofill_relock_not_lock() -> None:
     from adversarial import test_wrong_autofill_relock_not_lock
 
@@ -862,6 +873,7 @@ _TEST_MAP: dict[str, Callable[[], None]] = {
     "test_nxp_phone_contact_fixture_zero_required_empty": test_nxp_phone_contact_fixture_zero_required_empty,
     "test_education_fos_chip_second_pass_zero_fill": test_education_fos_chip_second_pass_zero_fill,
     "test_education_fos_wrong_chip_reclaim": test_education_fos_wrong_chip_reclaim,
+    "test_education_fos_type_filter_selects_without_arrowdown": test_education_fos_type_filter_selects_without_arrowdown,
     "test_wrong_autofill_relock_not_lock": test_wrong_autofill_relock_not_lock,
     "test_multipage_chain_reaches_review": test_multipage_chain_reaches_review,
     "test_battle_multipage_chain_reaches_review": test_battle_multipage_chain_reaches_review,

@@ -62,6 +62,9 @@ COVERAGE_MATRIX: list[dict[str, str]] = [
      "case": "workday_wrong_autofill_relock", "test": "test_wrong_autofill_relock_not_lock"},
     {"class": "thrash", "taxonomy": "FAIL_WRONG_VALUE", "playbook": "react_select_portal",
      "case": "workday_education_fos_wrong_chip", "test": "test_education_fos_wrong_chip_reclaim"},
+    {"class": "thrash", "taxonomy": "FAIL_THRASH", "playbook": "react_select_portal",
+     "case": "workday_education_fos_type_filter",
+     "test": "test_education_fos_type_filter_selects_without_arrowdown"},
     # Select commit
     {"class": "select_commit", "taxonomy": "FAIL_BLANK", "playbook": "react_select_portal",
      "case": "gh_race_decline", "test": "test_fill_gh_race_decline"},
@@ -1084,6 +1087,15 @@ def test_education_fos_wrong_chip_reclaim() -> None:
     _reclaim()
 
 
+def test_education_fos_type_filter_selects_without_arrowdown() -> None:
+    """Delegate to education FoS type-filter (no ArrowDown scroll) regression."""
+    from test_workday_education_fos_chip import (
+        test_education_fos_type_filter_selects_without_arrowdown as _tf,
+    )
+
+    _tf()
+
+
 async def _async_multipage_chain_reaches_review() -> None:
     from page_progress import footer_primary_wizard_incomplete, probe_footer_primary
     from score import score_page
@@ -1321,6 +1333,8 @@ _ALL_TESTS: list[tuple[str, Callable[[], None]]] = [
     ("test_fail_taxonomy_captcha_blocked", test_fail_taxonomy_captcha_blocked),
     ("test_wrong_autofill_relock_not_lock", test_wrong_autofill_relock_not_lock),
     ("test_education_fos_wrong_chip_reclaim", test_education_fos_wrong_chip_reclaim),
+    ("test_education_fos_type_filter_selects_without_arrowdown",
+     test_education_fos_type_filter_selects_without_arrowdown),
     ("test_multipage_chain_reaches_review", test_multipage_chain_reaches_review),
     ("test_battle_multipage_chain_reaches_review", test_battle_multipage_chain_reaches_review),
 ]

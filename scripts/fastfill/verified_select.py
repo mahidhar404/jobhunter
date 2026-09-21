@@ -2165,8 +2165,44 @@ def sanitized_typeahead_token(
         for a in cands:
             if a and "computer" in a.lower():
                 return "Computer Science"
-        return (cands[0][:28] if cands else "") or ""
+        head = (cands[0][:28] if cands else "") or ""
+        if head.strip().lower() in _FOS_GENERIC_ALIASES:
+            return ""
+        return head
     return ""
+
+
+def fos_filter_tokens(value: str = "", aliases: list[str] | None = None) -> list[str]:
+    """FoS type-filter tokens: ``computer science`` / ``computer``; never Other.
+
+    BBH Workday Field of Study is a searchable taxonomy. Typing the short
+    filter reveals Computer Science / Science-Computer. Never type generic
+    ``Other`` (NXP alias-steal lesson). Dummy-only.
+    """
+    cands = [str(c).strip() for c in ([value] + list(aliases or [])) if str(c or "").strip()]
+    tok = sanitized_typeahead_token("FIELD_OF_STUDY", value, cands)
+    out: list[str] = []
+
+    def _add(s: str) -> None:
+        t = (s or "").strip()
+        if not t or t.lower() in _FOS_GENERIC_ALIASES:
+            return
+        if t.lower() not in {x.lower() for x in out}:
+            out.append(t)
+
+    _add(tok)
+    # Shorter fallback so Science-Computer taxonomy still matches the filter.
+    if tok and "computer" in tok.lower() and tok.strip().lower() != "computer":
+        _add("computer")
+    if not out:
+        for a in cands:
+            if "computer" in a.lower():
+                _add("computer science")
+                _add("computer")
+                break
+    if not out and cands and cands[0].lower() not in _FOS_GENERIC_ALIASES:
+        _add(cands[0][:28])
+    return out[:2]
 
 
 def pick_best_scored_option(
@@ -2252,7 +2288,8 @@ async def enumerate_listbox_options(
         selectors=selectors,
         timeout_ms=timeout_ms,
         filter_input=filter_input,
-        nudge=True,
+        # FoS: never ArrowDown-nudge the unfiltered taxonomy (BBH scroll thrash).
+        nudge=False if ftype in _FOS_TYPES else True,
         allow_enter_nudge=False,
         root=root,
         field_type=field_type,
@@ -2261,6 +2298,10 @@ async def enumerate_listbox_options(
     )
     if not texts:
         return opts, []
+    if ftype in _FOS_TYPES:
+        # Type-filter is the FoS commit path. Snapshot visible rows only —
+        # do not scroll / ArrowDown a huge Workday taxonomy.
+        return opts, texts[:max_options]
 
     seen: list[str] = list(texts)
     # Scroll listbox container to force virtualized rows to mount
@@ -4199,6 +4240,194 @@ def _early_unique_high_match(
     return None
 
 
+_FOS_FILTER_SELS = (
+    'input[data-automation-id*="searchBox" i]',
+    'input[data-automation-id*="promptSearch" i]',
+    'input[data-automation-id*="search" i]',
+    'input[placeholder*="Search" i]',
+    'input[aria-label*="Search" i]',
+    '[role="listbox"] input:not([type="hidden"])',
+    '[data-automation-id*="fieldOfStudy" i] input:not([type="hidden"])',
+    '[data-automation-id*="formField-fieldOfStudy" i] input:not([type="hidden"])',
+    '[data-automation-id*="formField-discipline" i] input:not([type="hidden"])',
+    '[data-automation-id*="formField-major" i] input:not([type="hidden"])',
+)
+
+
+async def resolve_fos_filter_input(page, preferred: Any | None = None, root: Any | None = None):
+    """Find the FoS search/filter input. Never a Skills search box."""
+
+    async def _is_real_input(loc) -> bool:
+        if loc is None:
+            return False
+        try:
+            if await loc.count() == 0:
+                return False
+        except Exception:
+            return False
+        try:
+            if not await loc.is_visible(timeout=400):
+                return False
+        except Exception:
+            return False
+        try:
+            tag = (
+                await loc.evaluate("el => (el.tagName || '').toLowerCase()")
+            ) or ""
+            if tag not in ("input", "textarea"):
+                return False
+            blob = await loc.evaluate(
+                """el => {
+                  const w = el.closest('[data-automation-id]') || el;
+                  const aid = (w.getAttribute && w.getAttribute('data-automation-id')) || '';
+                  const own = (el.getAttribute && el.getAttribute('data-automation-id')) || '';
+                  return (aid + ' ' + own).slice(0, 240);
+                }"""
+            )
+            if _SKILLS_AID_RE.search(str(blob or "")):
+                return False
+        except Exception:
+            return False
+        return True
+
+    if await _is_real_input(preferred):
+        return preferred
+    scope = root if root is not None else page
+    for sel in _FOS_FILTER_SELS:
+        try:
+            loc = scope.locator(sel).first
+        except Exception:
+            continue
+        if await _is_real_input(loc):
+            return loc
+    if root is not None:
+        for sel in _FOS_FILTER_SELS[:5]:
+            try:
+                loc = page.locator(sel).first
+            except Exception:
+                continue
+            if await _is_real_input(loc):
+                return loc
+    return preferred
+
+
+async def _fos_type_filter_then_click(
+    page,
+    *,
+    filter_input,
+    value: str,
+    aliases: list[str],
+    score_fn: Callable[[str, str], int] | None = None,
+    timeout_ms: int = 5000,
+    option_selectors: list[str] | None = None,
+    root: Any | None = None,
+    use_type: bool = True,
+    min_score: int = 70,
+    primary: str = "",
+) -> dict[str, Any]:
+    """Type FoS filter → wait for filtered options → click match.
+
+    Never ArrowDown-scroll the open taxonomy (BBH Workday). Never Enter.
+    Never type Other. Never steal Skills chips. Dummy-only.
+    """
+    score_fn = score_fn or _default_score_option
+    intent = (primary or value or "").strip()
+    cands = [c for c in (aliases or []) if c]
+    if intent and intent not in cands:
+        cands = [intent, *cands]
+    detail: dict[str, Any] = {
+        "mode": "fos_type_filter",
+        "algorithm": "fos_type_filter_then_click",
+        "option_clicked": False,
+        "words": split_select_words(intent)[:12],
+        "steps": [],
+        "typed_frag": "",
+        "aliases_tried": cands[:12],
+        "min_score": min_score,
+    }
+
+    async def _wait_and_pick(phase: str) -> bool:
+        _opts, texts = await wait_for_option_texts(
+            page,
+            selectors=option_selectors,
+            timeout_ms=min(int(timeout_ms or 5000), 2800),
+            filter_input=None,
+            nudge=False,
+            root=root,
+            field_type="FIELD_OF_STUDY",
+            portal_fallback=False,
+        )
+        pick = pick_best_scored_option(
+            texts, cands, score_fn, intent=intent, min_score=min_score
+        )
+        detail["steps"].append(
+            {
+                "phase": phase,
+                "n_options": len(texts),
+                "best": (pick[2], pick[1][:60]) if pick else None,
+            }
+        )
+        detail["options"] = (texts or [])[:20]
+        if not pick:
+            return False
+        _idx, picked, best_s = pick
+        clicked = await click_option_exact_text(
+            page,
+            picked,
+            root=root,
+            timeout_ms=timeout_ms,
+            allow_soft=True,
+            field_type="FIELD_OF_STUDY",
+        )
+        if not clicked:
+            return False
+        detail.update(
+            {
+                "option_clicked": True,
+                "picked": picked,
+                "score": best_s,
+                "algorithm": "fos_type_filter_then_click",
+            }
+        )
+        return True
+
+    async def _close() -> None:
+        try:
+            await force_close_fos_widget(page)
+            await settle_open_listbox(page)
+        except Exception:
+            pass
+
+    filt = await resolve_fos_filter_input(page, filter_input, root)
+    tokens = fos_filter_tokens(intent, cands) if use_type else []
+
+    if filt is not None and tokens:
+        for tok in tokens:
+            detail["typed_frag"] = tok
+            ok_type = await _type_into_filter(filt, tok, timeout_ms=timeout_ms)
+            if not ok_type:
+                try:
+                    await page.keyboard.type(tok[:28], delay=25)
+                    ok_type = True
+                except Exception:
+                    ok_type = False
+            if not ok_type:
+                continue
+            try:
+                await page.wait_for_timeout(450)
+            except Exception:
+                pass
+            if await _wait_and_pick(f"filter:{tok}"):
+                return detail
+    elif await _wait_and_pick("visible_only"):
+        return detail
+
+    await _close()
+    detail["error"] = "no_matching_option"
+    detail["reason"] = "fos_filter_no_match"
+    return detail
+
+
 async def typable_dropdown_narrow_and_click(
     page,
     *,
@@ -4220,6 +4449,10 @@ async def typable_dropdown_narrow_and_click(
     first. Open list is assumed already focused by caller; we collect options
     (scroll virtualized), score against aliases, commit only above threshold.
     Typing is a last resort with a sanitized token (\"Master\", not essays).
+
+    FoS exception (BBH live): type-filter first (``computer science`` /
+    ``computer``), wait for filtered options, click the match. Never
+    ArrowDown-scroll the unfiltered taxonomy. Never type Other. Never Enter.
     """
     score_fn = score_fn or _default_score_option
     cands = [c for c in (aliases or []) if c]
@@ -4271,6 +4504,23 @@ async def typable_dropdown_narrow_and_click(
     if not cands:
         detail["error"] = "no_aliases"
         return detail
+
+    # FoS: type-filter first. Never ArrowDown-scroll the unfiltered taxonomy
+    # (BBH live: listbox thrash, never commits Computer Science).
+    if ftype_u in _FOS_TYPES:
+        return await _fos_type_filter_then_click(
+            page,
+            filter_input=filter_input,
+            value=value,
+            aliases=cands,
+            score_fn=score_fn,
+            timeout_ms=timeout_ms,
+            option_selectors=option_selectors,
+            root=root,
+            use_type=use_type,
+            min_score=min_score,
+            primary=primary,
+        )
 
     # Fiber may open/filter async prompts — commit only when score ≥ threshold.
     # Never accept sc==0 (legacy "fiber didn't report") — that class committed
@@ -4418,10 +4668,10 @@ async def typable_dropdown_narrow_and_click(
             return detail
 
     # --- FALLBACK: sanitized type-to-filter only when list huge/empty ---
-    # HOW_HEARD / FoS: if this popup has no commit, SKIP — never type into
-    # Skills suggested chips or use filter-as-commit (MCP NXP).
+    # HOW_HEARD / SOURCE: if this popup has no commit, SKIP — never type as
+    # commit (MCP NXP). FoS type-filters earlier and never reaches here.
     safe_tok = sanitized_typeahead_token(ftype_u, primary, cands)
-    skip_type = ftype_u in ("HOW_HEARD", "SOURCE") or ftype_u in _FOS_TYPES
+    skip_type = ftype_u in ("HOW_HEARD", "SOURCE")
     allow_type = (
         (not skip_type)
         and bool(use_type)
@@ -4837,9 +5087,18 @@ async def fill_typable_dropdown(
 
     # Enumerate-first is inside typable_dropdown_narrow_and_click; use_type
     # only gates the sanitized type-to-filter fallback after scoring the list.
+    # FoS type-filters on the first attempt — never enumerate-only retry
+    # (ArrowDown-scroll thrash on the unfiltered taxonomy).
     first = await _attempt(use_type=True)
     detail.update(first)
     if detail.get("ok"):
+        return detail
+    if ftype_u in _FOS_TYPES:
+        try:
+            await force_close_fos_widget(page)
+            await settle_open_listbox(page)
+        except Exception:
+            pass
         return detail
     # Wrong virtualized option (e.g. Idaho after aiming for Illinois): clear + retry once
     if first.get("error") == "readback_mismatch_after_click":
@@ -6029,6 +6288,11 @@ def self_test() -> None:
     ) is True
     assert _score_option("Idaho", "IL") == 0
     assert _score_option("Illinois", "IL") >= 70
+
+    toks = fos_filter_tokens("Computer Science")
+    assert toks and "computer" in toks[0].lower()
+    assert any(t.lower() == "computer" for t in toks)
+    assert all(t.lower() != "other" for t in fos_filter_tokens("Other", ["Other"]))
 
     print("verified_select.self_test: OK")
 
