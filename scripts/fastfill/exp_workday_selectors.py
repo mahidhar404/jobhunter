@@ -337,7 +337,8 @@ _WD_COMBOBOX_AIDS = frozenset(
 )
 
 # Contact Next blocks only on these pack aids (NXP 0842Z). Apt / county /
-# phone-country chip / worked_here_before are not CORE.
+# phone-country chip / worked_here_before are not CORE. How-Heard is required
+# on many tenants (National Indemnity / Generac) — extras miss still blocks.
 WD_CONTACT_CORE_REQUIRED_AIDS = frozenset(
     {
         "legalNameSection_firstName",
@@ -348,6 +349,7 @@ WD_CONTACT_CORE_REQUIRED_AIDS = frozenset(
         "addressSection_city",
         "addressSection_countryRegion",
         "addressSection_postalCode",
+        "how_heard",
     }
 )
 WD_CONTACT_OPTIONAL_AIDS = frozenset(
@@ -4079,12 +4081,96 @@ def _contact_pack_blocking_misses(
         aid = str(m.get("automation_id") or "")
         if aid in WD_CONTACT_OPTIONAL_AIDS:
             continue
-        if plan_aids and aid not in plan_aids and aid != "contact_email":
+        if plan_aids and aid not in plan_aids and aid not in (
+            "contact_email",
+            "how_heard",
+        ):
             continue
         if aid not in WD_CONTACT_CORE_REQUIRED_AIDS:
             continue
         blocking.append(m)
     return blocking
+
+
+_HOW_HEARD_BLOCK_REASONS = frozenset(
+    {
+        "hierarchical_no_chip",
+        "how_heard_unfilled",
+        "how_heard_uncommitted",
+        "how_heard_category_not_chip",
+        "how_heard_filter_no_match",
+        "multiselect_uncommitted",
+        "readback_mismatch_picked",
+        "no_matching_option",
+        "live_empty_after_claimed_verified",
+        "live_how_heard_uncommitted",
+        "empty_required_multiselect",
+        "empty_required_combobox",
+    }
+)
+
+
+def _is_how_heard_miss_row(row: dict | None) -> bool:
+    if not isinstance(row, dict):
+        return False
+    aid = str(row.get("automation_id") or row.get("id") or "").lower()
+    ftype = str(row.get("type") or "").upper()
+    lab = str(row.get("label") or "").lower()
+    compact = aid.replace(" ", "").replace("-", "").replace("_", "")
+    if ftype in ("HOW_HEARD", "HOW_HEARD"):
+        return True
+    if aid in ("how_heard", "source--source", "source"):
+        return True
+    if "howheard" in compact or "howdidyouhear" in compact or "candidatesource" in compact:
+        return True
+    if re.search(
+        r"how (did|do) you (hear|learn)|where did you hear|hear about",
+        lab,
+    ):
+        return True
+    return False
+
+
+def _how_heard_miss_blocks_advance(missed: list[dict] | None) -> list[dict]:
+    """Extras How-Heard miss (hierarchical_no_chip) must FAIL-before-ADVANCE."""
+    out: list[dict] = []
+    for m in missed or []:
+        if not _is_how_heard_miss_row(m):
+            continue
+        reason = str(m.get("reason") or "")
+        if reason in ("not_in_dom", "not_visible") or m.get("optional_miss"):
+            continue
+        if reason in _HOW_HEARD_BLOCK_REASONS or not reason:
+            out.append(m)
+    return out
+
+
+async def _live_how_heard_uncommitted(page) -> bool:
+    """True when a How-Heard wrap is on this page without chip chrome."""
+    try:
+        from verified_select import how_heard_source_committed
+
+        wrap = await page.evaluate(
+            """() => {
+              const wrap = document.querySelector(
+                '[data-automation-id="formField-source"], '
+                + '[data-automation-id*="formField-source"], '
+                + '[data-automation-id="formField-how_heard"], '
+                + '[data-automation-id="formField-howDidYouHear"], '
+                + '[data-automation-id="formField-candidateSource"]'
+              );
+              if (!wrap) return null;
+              return (wrap.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 240);
+            }"""
+        )
+    except Exception:
+        return False
+    if wrap is None:
+        return False
+    try:
+        return not how_heard_source_committed(str(wrap or ""))
+    except Exception:
+        return True
 
 
 def _mark_optional_absent_contact_misses(missed: list[dict] | None) -> None:
@@ -7394,10 +7480,35 @@ async def _phase_b_contact(page, fill_plan: list[tuple[str, str, bool]], report:
     except Exception as e:
         phase.setdefault("errors", []).append(f"gaps_pre:{str(e)[:80]}")
 
-    can_advance = not pack_missed and not required_empty
+    hh_block = _how_heard_miss_blocks_advance(missed)
+    if not hh_block:
+        try:
+            if await _live_how_heard_uncommitted(page):
+                hh_block = [
+                    {
+                        "automation_id": "how_heard",
+                        "type": HOW_HEARD,
+                        "reason": "live_how_heard_uncommitted",
+                        "label": "How Did You Hear About Us",
+                    }
+                ]
+                required_empty = list(required_empty or []) + [
+                    {
+                        "id": "how_heard",
+                        "label": "How Did You Hear About Us",
+                        "reason": "empty_required_multiselect",
+                    }
+                ]
+                phase["required_empty_before_advance"] = required_empty
+                report["required_empty_before_advance"] = required_empty
+        except Exception:
+            pass
+    can_advance = not pack_missed and not required_empty and not hh_block
     if not can_advance:
         reason = (
-            "pack_incomplete" if pack_missed else _advance_block_reason(required_empty)
+            "how_heard_uncommitted"
+            if hh_block
+            else ("pack_incomplete" if pack_missed else _advance_block_reason(required_empty))
         )
         phase["advance_blocked_reason"] = reason
         phase["next_clicks"] = []
@@ -7605,6 +7716,15 @@ async def _wait_step(page, automation_id: str, timeout_ms: int = 12000) -> bool:
 def _advance_block_reason(required_empty: list[dict]) -> str:
     """Map page-complete empties to a stable advance_blocked_reason."""
     reasons = {str(r.get("reason") or "") for r in required_empty}
+    if any(_is_how_heard_miss_row(r) for r in required_empty or []):
+        return "how_heard_uncommitted"
+    if reasons & {
+        "empty_required_multiselect",
+        "hierarchical_no_chip",
+        "how_heard_uncommitted",
+        "live_how_heard_uncommitted",
+    }:
+        return "how_heard_uncommitted"
     if "currently_work_here_checked" in reasons:
         return "currently_work_here_checked"
     if reasons & {

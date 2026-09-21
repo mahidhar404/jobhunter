@@ -17,6 +17,9 @@ TYPE_FILTER_FIXTURE = ROOT / "gym/ats/cases/workday_how_heard_type_filter/form.h
 FILTER_TEXT_FIXTURE = (
     ROOT / "gym/ats/cases/workday_how_heard_filter_text_not_chip/form.html"
 )
+CHECKBOX_FIXTURE = (
+    ROOT / "gym/ats/cases/workday_how_heard_checkbox_commit/form.html"
+)
 
 
 def test_how_heard_filter_tokens_are_linkedin_not_category() -> None:
@@ -243,6 +246,31 @@ def test_role_description_is_not_how_heard() -> None:
         assert ftype != HOW_HEARD, (field, ftype)
 
 
+def test_hierarchical_no_chip_blocks_contact_advance() -> None:
+    """Generac extras miss must block Contact Next even when required_empty is []."""
+    from exp_workday_selectors import (
+        _contact_pack_blocking_misses,
+        _how_heard_miss_blocks_advance,
+    )
+
+    missed = [
+        {
+            "automation_id": "how_heard",
+            "type": "HOW_HEARD",
+            "status": "missed",
+            "reason": "hierarchical_no_chip",
+            "verified": False,
+        }
+    ]
+    pack = _contact_pack_blocking_misses(missed, fill_plan=[])
+    assert pack, pack
+    hh = _how_heard_miss_blocks_advance(missed)
+    assert hh, hh
+    required_empty: list[dict] = []
+    can_advance = not pack and not required_empty and not hh
+    assert can_advance is False
+
+
 def test_uncommitted_how_heard_blocks_advance_filter() -> None:
     """Filter-text LinkedIn / empty How-Heard must FAIL before Contact Next."""
     from exp_workday_selectors import (
@@ -285,6 +313,50 @@ def test_empty_how_heard_blocks_advance_filter() -> None:
     assert kept, "How-Heard empty must block Contact Next"
     can_advance = not kept
     assert can_advance is False
+
+
+def test_checkbox_commit_selects_linkedin_chip() -> None:
+    """Generac: type-filter then checkbox — chip chrome must stick."""
+    from verified_select import how_heard_source_committed
+
+    html = CHECKBOX_FIXTURE.read_text(encoding="utf-8")
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_map import HOW_HEARD
+
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            values = {HOW_HEARD: "Internet job board"}
+            report: dict = {"filled": []}
+            hh = await wd._fill_how_heard(page, values, report=report)
+            chrome = await page.locator("#chip-chrome").inner_text()
+            empties = await wd._required_empty_on_page(page)
+            empties = wd._filter_contact_core_required_empty(empties)
+            live_block = await wd._live_how_heard_uncommitted(page)
+            await browser.close()
+            return hh, chrome, empties, live_block
+
+    hh, chrome, empties, live_block = asyncio.run(_run())
+    assert "1 item selected" in (chrome or "").lower(), chrome
+    assert "linkedin" in (chrome or "").lower(), chrome
+    assert how_heard_source_committed(chrome, ["LinkedIn"]), chrome
+    assert wd_verified(hh), hh
+    hh_empty = [
+        e
+        for e in empties
+        if "how did you hear" in str(e.get("label") or "").lower()
+        or "source" in str(e.get("id") or "").lower()
+        or str(e.get("id") or "") == "how_heard"
+    ]
+    assert hh_empty == [], hh_empty
+    assert live_block is False
+    can_advance = not empties
+    assert can_advance is True
 
 
 def test_filter_text_not_chip_fails_before_advance() -> None:
@@ -345,7 +417,10 @@ def test_filter_text_not_chip_fails_before_advance() -> None:
         or "source" in str(e.get("id") or "").lower()
     ]
     assert hh_empty, empties
-    can_advance = not empties
+    from exp_workday_selectors import _how_heard_miss_blocks_advance
+
+    hh_block = _how_heard_miss_blocks_advance([hh] if isinstance(hh, dict) else [])
+    can_advance = not empties and not hh_block
     assert can_advance is False
     assert rd_type != HOW_HEARD, rd_type
 
@@ -360,7 +435,9 @@ if __name__ == "__main__":
     test_bare_linkedin_token_is_not_committed()
     test_role_description_is_not_how_heard()
     test_uncommitted_how_heard_blocks_advance_filter()
+    test_hierarchical_no_chip_blocks_contact_advance()
     test_how_heard_type_filter_selects_linkedin_without_arrowdown()
     test_how_heard_select_one_type_filters_linkedin()
+    test_checkbox_commit_selects_linkedin_chip()
     test_filter_text_not_chip_fails_before_advance()
     print("test_workday_how_heard_type_filter: OK")

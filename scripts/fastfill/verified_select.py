@@ -3615,6 +3615,110 @@ async def _click_option_by_text(page, text: str, *, timeout_ms: int = 4000) -> b
     )
 
 
+_HOW_HEARD_OPTION_CHECKBOX_SEL = (
+    'input[type="checkbox"], [role="checkbox"], '
+    '[data-automation-id*="checkbox" i], [data-automation-id="promptCheckbox"]'
+)
+
+
+async def commit_how_heard_option_click(
+    page,
+    text: str,
+    *,
+    root: Any | None = None,
+    timeout_ms: int = 4000,
+) -> bool:
+    """Commit a How-Heard leaf so the multiselect chip sticks.
+
+    Generac: clicking the option row only copies LinkedIn into the filter.
+    The checkbox (or Space on the option) toggles selection. Never Enter.
+    """
+    want = (text or "").strip()
+    if not want:
+        return False
+    scope = root if root is not None else page
+
+    async def _option_loc():
+        try:
+            loc = scope.get_by_role("option", name=want, exact=True).first
+            if await loc.count():
+                return loc
+        except Exception:
+            pass
+        want_n = _norm_how_heard_label(want)
+        for sel in _OPTION_EXACT_SELS:
+            try:
+                loc = scope.locator(sel)
+                n = await loc.count()
+            except Exception:
+                n = 0
+            for i in range(min(n, 80)):
+                el = loc.nth(i)
+                try:
+                    if not await el.is_visible(timeout=120):
+                        continue
+                    t = ((await el.inner_text()) or "").strip()
+                except Exception:
+                    continue
+                if t == want or _norm_how_heard_label(t) == want_n:
+                    return el
+        return None
+
+    el = await _option_loc()
+    if el is None:
+        return await click_option_exact_text(
+            page,
+            want,
+            root=root,
+            timeout_ms=timeout_ms,
+            allow_soft=True,
+            field_type="HOW_HEARD",
+        )
+
+    async def _click_checkbox() -> bool:
+        box = None
+        try:
+            box = el.locator(_HOW_HEARD_OPTION_CHECKBOX_SEL).first
+            if await box.count() == 0:
+                return False
+            try:
+                if not await box.is_visible(timeout=250):
+                    return False
+            except Exception:
+                return False
+            await box.click(timeout=timeout_ms)
+            return True
+        except Exception:
+            if box is None:
+                return False
+            try:
+                await box.click(timeout=timeout_ms, force=True)
+                return True
+            except Exception:
+                return False
+
+    if await _click_checkbox():
+        return True
+    clicked = await click_option_exact_text(
+        page,
+        want,
+        root=root,
+        timeout_ms=timeout_ms,
+        allow_soft=True,
+        field_type="HOW_HEARD",
+    )
+    if not clicked:
+        return False
+    if await _click_checkbox():
+        return True
+    try:
+        await el.focus()
+        await page.keyboard.press("Space")
+        return True
+    except Exception:
+        return True
+
+
 def _rank_how_heard_categories(
     visible: list[str],
     preferred: list[str],
@@ -3826,7 +3930,7 @@ async def fill_hierarchical_how_heard(
         subsection: str = "",
         canonical: str = "",
     ) -> bool:
-        clicked = await _click_option_by_text(page, leaf_text)
+        clicked = await commit_how_heard_option_click(page, leaf_text)
         detail["option_clicked"] = clicked
         detail["picked"] = leaf_text
         detail["path"] = path
@@ -4643,13 +4747,11 @@ async def _how_heard_type_filter_then_click(
                 return False
         except Exception:
             pass
-        clicked = await click_option_exact_text(
+        clicked = await commit_how_heard_option_click(
             page,
             picked,
             root=root,
             timeout_ms=timeout_ms,
-            allow_soft=True,
-            field_type="HOW_HEARD",
         )
         if not clicked:
             return False

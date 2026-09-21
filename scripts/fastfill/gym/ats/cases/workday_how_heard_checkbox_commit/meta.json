@@ -1,0 +1,8 @@
+{
+  "id": "workday_how_heard_checkbox_commit",
+  "platform": "workday",
+  "family": "workday_how_heard",
+  "description": "Generac-shaped How Did You Hear: type-filter LinkedIn, row text is filter-only, checkbox commits 1 item selected chip. Dummy-only; never submit.",
+  "fidelity": "medium",
+  "live_signoff": false
+}

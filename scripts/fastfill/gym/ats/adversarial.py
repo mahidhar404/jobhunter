@@ -71,6 +71,9 @@ COVERAGE_MATRIX: list[dict[str, str]] = [
     {"class": "select_commit", "taxonomy": "FAIL_BLANK", "playbook": "workday_how_heard",
      "case": "workday_how_heard_filter_text_not_chip",
      "test": "test_filter_text_not_chip_fails_before_advance"},
+    {"class": "select_commit", "taxonomy": "FAIL_BLANK", "playbook": "workday_how_heard",
+     "case": "workday_how_heard_checkbox_commit",
+     "test": "test_checkbox_commit_selects_linkedin_chip"},
     # Select commit
     {"class": "select_commit", "taxonomy": "FAIL_BLANK", "playbook": "react_select_portal",
      "case": "gh_race_decline", "test": "test_fill_gh_race_decline"},
@@ -1115,6 +1118,15 @@ def test_filter_text_not_chip_fails_before_advance() -> None:
     """Delegate to How-Heard filter-text-not-chip (Generac stick) regression."""
     from test_workday_how_heard_type_filter import (
         test_filter_text_not_chip_fails_before_advance as _tf,
+    )
+
+    _tf()
+
+
+def test_checkbox_commit_selects_linkedin_chip() -> None:
+    """Delegate to How-Heard checkbox-commit (Generac chip) regression."""
+    from test_workday_how_heard_type_filter import (
+        test_checkbox_commit_selects_linkedin_chip as _tf,
     )
 
     _tf()

@@ -144,6 +144,10 @@ _row("select_commit", "how_heard_filter_text_not_chip",
      "workday_how_heard_filter_text_not_chip",
      "test_filter_text_not_chip_fails_before_advance",
      "How-Heard filter text LinkedIn without chip → FAIL before ADVANCE")
+_row("select_commit", "how_heard_checkbox_commit",
+     "workday_how_heard_checkbox_commit",
+     "test_checkbox_commit_selects_linkedin_chip",
+     "How-Heard checkbox (not row text) commits LinkedIn chip")
 _row("thrash", "wrong_autofill_relock", "workday_wrong_autofill_relock",
      "test_wrong_autofill_relock_not_lock",
      "Arts-Other chip + CS intent → reclaim not field-lock skip")
@@ -823,6 +827,14 @@ def test_how_heard_type_filter_selects_linkedin_without_arrowdown() -> None:
 def test_filter_text_not_chip_fails_before_advance() -> None:
     from test_workday_how_heard_type_filter import (
         test_filter_text_not_chip_fails_before_advance as _tf,
+    )
+
+    _tf()
+
+
+def test_checkbox_commit_selects_linkedin_chip() -> None:
+    from test_workday_how_heard_type_filter import (
+        test_checkbox_commit_selects_linkedin_chip as _tf,
     )
 
     _tf()
