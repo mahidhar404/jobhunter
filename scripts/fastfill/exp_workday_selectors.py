@@ -10252,27 +10252,90 @@ async def _invent_required_role_descriptions(
                 pass
 
 
-def _school_filter_tokens(school: str) -> list[str]:
-    """Type-filter tokens for School or University* (dummy catalog, not PII).
+_SCHOOL_CATALOG_REJECT_RE = re.compile(
+    r"alabama\s+state|alabama\s+a\s*&\s*m|alabama\s+a\s+and\s+m",
+    re.I,
+)
+_SCHOOL_OTHER_CAMPUS = frozenset(
+    {"birmingham", "huntsville", "montgomery", "mobile"}
+)
 
-    Live Generac: type ``University of Alabama`` then ``Alabama``. Bare
-    ``University`` is too generic and is not used.
+
+def _school_catalog_aliases(school: str) -> list[str]:
+    """Pre-comma head plus GH school aliases for this intent.
+
+    ``University of Alabama, Tuscaloosa`` is often absent from Workday.
+    Catalog rows are ``University of Alabama`` / ``The University of Alabama``.
+    Bare ``University`` and unrelated schools (GITAM) are not aliases.
     """
     s = (school or "").strip() or "University of Alabama, Tuscaloosa"
+    head = s.split(",", 1)[0].strip()
     out: list[str] = []
 
     def _add(tok: str) -> None:
-        t = (tok or "").strip()
-        if t and t.lower() not in {x.lower() for x in out}:
-            out.append(t)
+        t = re.sub(r"\s+", " ", (tok or "")).strip()
+        if not t or t.lower() in {x.lower() for x in out}:
+            return
+        if t.lower() in {"university", "college", "school", "ua", "other"}:
+            return
+        out.append(t)
 
-    if re.search(r"alabama", s, re.I):
-        _add("University of Alabama")
-        _add("Alabama")
-    if "," in s:
-        _add(s.split(",", 1)[0].strip())
+    _add(head)
+    gh: list[str] = []
+    try:
+        from gh_select import OPTION_ALIASES
+
+        gh = [str(a) for a in (OPTION_ALIASES.get("SCHOOL") or [])]
+    except Exception:
+        gh = []
+    if not gh:
+        gh = [
+            "University of Alabama",
+            "The University of Alabama",
+            "University of Alabama at Tuscaloosa",
+            "University of Alabama, Tuscaloosa",
+        ]
+    head_l = head.lower()
+    sl = s.lower()
+    for alias in gh:
+        al = alias.strip().lower()
+        if al in {"ua", "other", "alabama"} or len(al) < 12:
+            continue
+        if head_l and (head_l in al or al in head_l or al in sl or head_l in sl and al in sl):
+            _add(alias)
+    if "alabama" in sl:
+        for alias in (
+            "University of Alabama",
+            "The University of Alabama",
+            "University of Alabama at Tuscaloosa",
+            "University of Alabama, Tuscaloosa",
+        ):
+            _add(alias)
     _add(s)
-    return out[:4]
+    return out
+
+
+def _school_filter_tokens(school: str) -> list[str]:
+    """Type-filter tokens for School or University* (dummy catalog, not PII).
+
+    Pre-comma head first (``University of Alabama``), then GH catalog aliases
+    (``The University of Alabama``). Bare ``University`` is too generic.
+    ``Alabama`` is last so Alabama State is not the first menu.
+    """
+    s = (school or "").strip() or "University of Alabama, Tuscaloosa"
+    out = list(_school_catalog_aliases(s))
+    if re.search(r"alabama", s, re.I):
+        if not any(t.lower() == "alabama" for t in out):
+            out.append("Alabama")
+    return [t for t in out if t.lower() != "university"][:6]
+
+
+def _school_option_rejected(text: str) -> bool:
+    """Alabama State / A&M are not the dummy University of Alabama."""
+    tl = re.sub(r"\s+", " ", (text or "")).strip().lower()
+    if not tl:
+        return True
+    return bool(_SCHOOL_CATALOG_REJECT_RE.search(tl))
 
 
 def _school_chip_text(raw: str, *, require_chrome: bool = True) -> str:
@@ -10293,26 +10356,8 @@ def _school_chip_text(raw: str, *, require_chrome: bool = True) -> str:
 
 
 def _school_chip_matches(chip: str, school: str) -> bool:
-    """True when chip/readback is a committed school, not leftover filter text."""
-    c = re.sub(r"\s+", " ", (chip or "")).strip()
-    if not c or re.search(r"^select(\s+one)?$", c, re.I):
-        return False
-    if re.search(r"\b0\s+items?\s+selected\b", c, re.I):
-        return False
-    if re.search(r"\b[1-9]\d*\s+items?\s+selected\b", c, re.I):
-        return True
-    # Wrap dump "School or University* <filter value>" is not a chip.
-    if re.search(r"school or university", c, re.I):
-        return False
-    if len(c) > 160:
-        return False
-    s = (school or "University of Alabama, Tuscaloosa").lower()
-    cl = c.lower()
-    if "alabama" in cl or "tuscaloosa" in cl:
-        return True
-    if s in cl or cl in s:
-        return True
-    return False
+    """True when chip/readback is the catalog school, not Alabama State or filter text."""
+    return _school_readback_ok(chip, school)
 
 
 async def commit_school_prompt(
@@ -14106,40 +14151,73 @@ _SCHOOL_CHECKBOX_SEL = (
 
 
 def _school_readback_ok(chip: str, school: str) -> bool:
-    """True when committed chip text is the school, not a filter fragment."""
+    """Chip contains University of Alabama (or the intent). Not Alabama State.
+
+    Catalog chips omit the city: ``The University of Alabama`` is a commit.
+    Filter text and Alabama State are not.
+    """
     c = _school_chip_text(
         re.sub(r"[×✕]", " ", chip or ""), require_chrome=False
     )
     c = re.sub(r"\s+", " ", c).strip()
-    if not c:
+    if not c or re.search(r"^select(\s+one)?$", c, re.I):
         return False
-    sl = school.strip().lower()
+    if re.search(r"school or university", c, re.I) or len(c) > 160:
+        return False
+    if _school_option_rejected(c):
+        return False
     cl = c.lower()
-    if sl == cl or sl in cl:
+    if "university of alabama" in cl or re.search(r"\balabama\b", cl):
         return True
-    if cl in sl and len(cl) >= 12:
+    sl = (school or "").strip().lower()
+    if sl and (sl == cl or sl in cl):
         return True
+    if sl and cl in sl and len(cl) >= 12:
+        return True
+    for alias in _school_catalog_aliases(school):
+        al = alias.lower()
+        if len(al) < 12:
+            continue
+        if al == cl or al in cl or (cl in al and len(cl) >= 12):
+            return True
     return False
 
 
 def _school_option_score(text: str, school: str) -> int:
+    """Rank a promptOption against the pre-comma head and GH aliases.
+
+    ``The University of Alabama`` matches intent ``University of Alabama,
+    Tuscaloosa``. Alabama State and other campuses score 0.
+    """
     tl = re.sub(r"\s+", " ", (text or "")).strip().lower()
     sl = (school or "").strip().lower()
     if not tl or re.search(r"^select(\s+one)?$", tl, re.I):
         return 0
-    if tl == sl:
+    if _school_option_rejected(tl):
+        return 0
+    head = sl.split(",", 1)[0].strip()
+    if tl == sl or (head and tl == head) or (head and tl == f"the {head}"):
         return 100
-    if sl and sl in tl:
-        return 90
-    if tl in sl and len(tl) >= 12:
-        return 80
-    score = 0
-    for tok in re.findall(r"[a-z]{4,}", sl):
-        if tok in _SCHOOL_GENERIC_TOKENS:
+    best = 0
+    words = set(re.findall(r"[a-z0-9&]+", tl))
+    intent_words = set(re.findall(r"[a-z0-9&]+", sl)) | _SCHOOL_GENERIC_TOKENS | {
+        "the",
+        "at",
+        "of",
+    }
+    if words & _SCHOOL_OTHER_CAMPUS - intent_words:
+        return 0
+    for alias in _school_catalog_aliases(school):
+        al = alias.lower()
+        if len(al) < 12:
             continue
-        if tok in tl:
-            score += 30
-    return score
+        if tl == al:
+            best = max(best, 100)
+        elif al in tl:
+            best = max(best, 92)
+        elif tl in al and len(tl) >= 12:
+            best = max(best, 88)
+    return best
 
 
 async def _school_control_is_prompt(loc) -> bool:
@@ -14353,35 +14431,32 @@ async def _commit_school_or_university(
         "verified": False,
         "value": school,
     }
+    # One real aid. schoolName (Generac) else educationSection_school (BBH).
+    # formField-school / school are the same widget or decoys — do not thrash them.
     loc = None
-    for sel in (
-        '[data-automation-id="schoolName"]',
-        '[data-automation-id="educationSection_school"]',
-        '[data-automation-id="formField-school"] input:not([type="hidden"])',
-        '[data-automation-id="formField-school"] [role="combobox"]',
-        'input[name*="school" i]',
-        'input[aria-label*="School" i]',
-    ):
-        cand = page.locator(sel).first
+    chosen_aid = ""
+    plain_aid = ""
+    for aid in ("schoolName", "educationSection_school"):
+        cand = page.locator(f'[data-automation-id="{aid}"]').first
         try:
-            if await cand.count() and await cand.is_visible(timeout=400):
-                loc = cand
-                break
+            if not await cand.count() or not await cand.is_visible(timeout=400):
+                continue
         except Exception:
             continue
+        if await _school_control_is_prompt(cand):
+            loc = cand
+            chosen_aid = aid
+            break
+        if not plain_aid:
+            plain_aid = aid
     if loc is None:
-        try:
-            labeled = page.get_by_label(re.compile(r"school or university", re.I)).first
-            if await labeled.count() and await labeled.is_visible(timeout=400):
-                loc = labeled
-        except Exception:
-            loc = None
-    if loc is None:
+        if plain_aid:
+            result["automation_id"] = plain_aid
+            result["reason"] = "not_prompt"
+            return result
         result["reason"] = "not_in_dom"
         return result
-    if not await _school_control_is_prompt(loc):
-        result["reason"] = "not_prompt"
-        return result
+    result["automation_id"] = chosen_aid
     required = await _school_control_required(loc)
     result["required"] = required
 
@@ -14450,6 +14525,7 @@ async def _commit_school_or_university(
                 readback = await _read_school_chip(loc)
                 if _school_readback_ok(readback, school):
                     clicked, via, ok = text, "checkbox", True
+                    result["filter_token"] = tok
                     break
             try:
                 await el.click(timeout=1500)
@@ -14474,6 +14550,7 @@ async def _commit_school_or_university(
                 readback = await _read_school_chip(loc)
                 if _school_readback_ok(readback, school):
                     clicked, via, ok = text, "checkbox", True
+                    result["filter_token"] = tok
                     break
             try:
                 await el.focus()
@@ -14632,19 +14709,11 @@ async def _fill_education_section(
         if kind == "degree" and degree_done:
             continue
         if kind == "school":
-            # Prompt school: filter text is not a commit. Chip path clicks promptOption.
-            prompt = page.locator(
-                '[data-automation-id="formField-school"] [role="combobox"], '
-                '[data-automation-id="schoolName"][role="combobox"], '
-                '[data-automation-id="educationSection_school"][role="combobox"], '
-                '[data-automation-id="educationSection_school"][aria-autocomplete="list"]'
-            ).first
-            try:
-                if await prompt.count() and await prompt.is_visible(timeout=200):
-                    school_done = True
-                    continue
-            except Exception:
-                pass
+            # Single aid: _commit_school_or_university types schoolName, else
+            # educationSection_school. Walking formField-school / school /
+            # educationSection_school here thrashes the same prompt.
+            school_done = True
+            continue
         r = await _fill_automation_id(page, aid, val, combobox=True, report=report)
         in_dom = education_in_dom_attempt(r)
         if _is_verified_fill(r) or r.get("skipped_already_correct") or r.get(

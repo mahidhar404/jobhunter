@@ -3,9 +3,9 @@
     {
       "key": "school",
       "selector": "#school-chip",
-      "committed": "University of Alabama, Tuscaloosa",
+      "committed": "The University of Alabama",
       "required": true,
-      "notes": "Checkbox on the portaled promptOption commits the chip. Filter text does not."
+      "notes": "Intent University of Alabama, Tuscaloosa. Catalog chip is The University of Alabama. Checkbox on the portaled promptOption commits it. Filter text and Alabama State do not."
     }
   ],
   "footer_kind": "ADVANCE",

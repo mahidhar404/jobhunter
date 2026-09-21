@@ -65,7 +65,8 @@ PAGE = """
     const schoolChip = document.getElementById('school-chip');
     const SCHOOLS = [
       'Alabama State University',
-      'University of Alabama, Tuscaloosa',
+      'The University of Alabama',
+      'University of Alabama',
       'Other State College'
     ];
     window.__schoolCheckboxCommits = 0;
@@ -308,10 +309,21 @@ PORTAL_GYM = ROOT / "gym/ats/cases/workday_generac_school_portal/form.html"
 def test_school_filter_tokens_prefer_university_of_alabama() -> None:
     import exp_workday_selectors as wd
 
-    toks = wd._school_filter_tokens("University of Alabama, Tuscaloosa")
+    school = "University of Alabama, Tuscaloosa"
+    toks = wd._school_filter_tokens(school)
     assert toks[0] == "University of Alabama", toks
+    assert "The University of Alabama" in toks
     assert "Alabama" in toks
     assert "University" not in toks
+    assert wd._school_option_score("The University of Alabama", school) >= 80
+    assert wd._school_option_score("University of Alabama", school) >= 80
+    assert wd._school_option_score("Alabama State University", school) == 0
+    assert wd._school_option_score("University of Alabama at Birmingham", school) == 0
+    assert wd._school_readback_ok("The University of Alabama", school)
+    assert wd._school_readback_ok("University of Alabama", school)
+    assert wd._school_readback_ok("1 item selected, University of Alabama", school)
+    assert not wd._school_readback_ok("Alabama State University", school)
+    assert not wd._school_readback_ok("Other State College", school)
     src = inspect.getsource(wd._phase_c_experience)
     assert "school_uncommitted" in src
     assert "_commit_school_or_university" in src
@@ -649,7 +661,7 @@ def test_gym_school_role_and_any_how_heard() -> None:
     assert school_rows[-1].get("mode") == "school_prompt_option", school_rows[-1]
     assert school_rows[-1].get("option_clicked") is True, school_rows[-1]
     assert school_rows[-1].get("commit_via") == "checkbox", school_rows[-1]
-    assert "Tuscaloosa" in school_chip, school_chip
+    assert "University of Alabama" in school_chip, school_chip
     assert "Alabama State" not in school_chip, school_chip
     assert filter_val == "", filter_val
     assert counters["cb"] >= 1, counters
@@ -714,14 +726,40 @@ def test_gym_school_prompt_commits_chip_not_filter() -> None:
             )
             chip = (await page.locator("#school-chip").inner_text()).strip()
             filter_val = await page.locator("#school-filter").input_value()
+            aid_school = await page.locator("#aid-school").input_value()
+            aid_edu = await page.locator("#aid-edu").input_value()
             after = await wd._required_empty_on_page(page)
             counters = await page.evaluate(
                 "() => ({cb: window.__schoolCheckboxCommits, row: window.__schoolRowClicks, decoy: window.__decoyClicks})"
             )
             await browser.close()
-            return before, touched, chip_after_touch, still, phase, chip, filter_val, after, counters
+            return (
+                before,
+                touched,
+                chip_after_touch,
+                still,
+                phase,
+                chip,
+                filter_val,
+                after,
+                counters,
+                aid_school,
+                aid_edu,
+            )
 
-    before, touched, chip_after_touch, still, phase, chip, filter_val, after, counters = asyncio.run(_run())
+    (
+        before,
+        touched,
+        chip_after_touch,
+        still,
+        phase,
+        chip,
+        filter_val,
+        after,
+        counters,
+        aid_school,
+        aid_edu,
+    ) = asyncio.run(_run())
     assert any(e.get("id") == "schoolName" for e in before), before
     assert touched == "", touched
     assert chip_after_touch == ""
@@ -733,8 +771,12 @@ def test_gym_school_prompt_commits_chip_not_filter() -> None:
     ]
     assert rows and rows[-1].get("verified"), (rows, phase)
     assert rows[-1].get("commit_via") == "checkbox", rows[-1]
-    assert "Tuscaloosa" in chip, chip
+    assert rows[-1].get("automation_id") == "schoolName", rows[-1]
+    assert rows[-1].get("filter_token") == "University of Alabama", rows[-1]
+    assert "University of Alabama" in chip, chip
+    assert "Alabama State" not in chip, chip
     assert filter_val == "", filter_val
+    assert aid_school == "" and aid_edu == "", (aid_school, aid_edu)
     assert counters["cb"] >= 1 and counters["decoy"] == 0, counters
     assert not any(
         str(e.get("id") or "") in ("schoolName", "educationSection_school")
@@ -776,7 +818,7 @@ def test_education_section_school_aid_commits_chip() -> None:
     assert any(e.get("id") == "educationSection_school" for e in before), before
     rows = [r for r in (phase.get("filled") or []) if r.get("mode") == "school_prompt_option"]
     assert rows and rows[-1].get("verified") and rows[-1].get("commit_via") == "checkbox", rows
-    assert "Tuscaloosa" in chip, chip
+    assert "University of Alabama" in chip and "Alabama State" not in chip, chip
     assert not any(e.get("id") == "educationSection_school" for e in after), after
 
 

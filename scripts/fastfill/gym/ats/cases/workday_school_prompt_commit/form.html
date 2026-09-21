@@ -34,6 +34,9 @@
              role="combobox" aria-autocomplete="list" aria-expanded="false"
              aria-controls="school-menu" value="" autocomplete="off" />
     </div>
+    <!-- Extra SCHOOL aids. Commit must type schoolName only. -->
+    <input id="aid-school" data-automation-id="school" value="" autocomplete="off" />
+    <input id="aid-edu" data-automation-id="educationSection_school" value="" autocomplete="off" />
     <button class="nav" id="next-btn" type="button" data-automation-id="pageFooterNextButton">Next</button>
   </div>
   <!-- Workday portals the prompt listbox under body, outside formField-school. -->
@@ -46,7 +49,8 @@
     const decoy = document.getElementById('school-decoy');
     const SCHOOLS = [
       'Alabama State University',
-      'University of Alabama, Tuscaloosa',
+      'The University of Alabama',
+      'University of Alabama',
       'Other State College'
     ];
     window.__schoolCheckboxCommits = 0;

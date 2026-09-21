@@ -2,7 +2,7 @@
   "id": "workday_school_prompt_commit",
   "platform": "workday",
   "family": "workday_school",
-  "description": "Generac/BBH School or University prompt: type-filter, portaled listbox, checkbox commits the chip. In-field decoy and filter text do not. Dummy-only; never submit.",
+  "description": "Generac/BBH School or University prompt: pre-comma and GH aliases type-filter one aid (schoolName), portaled checkbox commits The University of Alabama. In-field decoy, other school aids, and Alabama State do not. Dummy-only; never submit.",
   "fidelity": "medium",
   "live_signoff": false
 }
