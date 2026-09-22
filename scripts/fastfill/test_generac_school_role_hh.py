@@ -1280,6 +1280,120 @@ def test_plain_school_text_when_catalog_does_not_open() -> None:
     assert sr.get("reason") == "filled", sr
 
 
+def test_plain_school_lock_skip_after_verified_readback() -> None:
+    """Plain University of Alabama* is one commit. Later passes do not retype.
+
+    Generac live re-fired text_match / plain_text on the same schoolName aid.
+    After verified readback, the second and third commits lock-skip (no input).
+    Dummy-only. Never submit.
+    """
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_lock import get_field_locks
+        from field_map import SCHOOL as SCHOOL_TYPE
+        from flight_recorder import get_flight
+
+        html = """
+        <div data-automation-id="educationSection">
+          <div data-automation-id="formField-school" id="school-field">
+            <label for="school-filter">School or University*</label>
+            <input id="school-filter" name="schoolName" aria-required="true" value="" />
+          </div>
+        </div>
+        <script>
+          const school = document.getElementById('school-filter');
+          window.__inputs = 0;
+          window.__clears = 0;
+          window.__alabamaWrites = 0;
+          let armed = true;
+          school.addEventListener('input', () => {
+            window.__inputs += 1;
+            if (!school.value) {
+              window.__clears += 1;
+              armed = true;
+              return;
+            }
+            if (armed && /university of alabama/i.test(school.value)
+                && !/birmingham|huntsville|state/i.test(school.value)) {
+              window.__alabamaWrites += 1;
+              armed = false;
+            }
+          });
+        </script>
+        """
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            report = {
+                "filled": [],
+                "missed": [],
+                "never_submit": True,
+                "submit_clicked": False,
+                "headed": True,
+                "flight_recorder": True,
+                "url": "https://generac.example/apply",
+            }
+            values = {SCHOOL_TYPE: "University of Alabama, Tuscaloosa"}
+            first = await wd._commit_school_or_university(page, values, report=report)
+            after_first = await page.evaluate(
+                "() => ({inputs: window.__inputs, clears: window.__clears,"
+                " writes: window.__alabamaWrites})"
+            )
+            typed = await page.locator("#school-filter").input_value()
+            second = await wd._commit_school_or_university(page, values, report=report)
+            third = await wd._commit_school_or_university(page, values, report=report)
+            after_rest = await page.evaluate(
+                "() => ({inputs: window.__inputs, clears: window.__clears,"
+                " writes: window.__alabamaWrites})"
+            )
+            still = await page.locator("#school-filter").input_value()
+            locked = False
+            sess = get_field_locks(report)
+            if sess is not None:
+                locked = sess.is_locked(
+                    field_type=SCHOOL_TYPE, automation_id="schoolName"
+                )
+            thrash = int(getattr(sess, "thrash_retouches", 0) or 0)
+            rec = get_flight(report)
+            actions = [e.get("action") for e in (rec.read_events() if rec else [])]
+            await browser.close()
+            return first, second, third, after_first, after_rest, typed, still, locked, thrash, actions
+
+    (
+        first,
+        second,
+        third,
+        after_first,
+        after_rest,
+        typed,
+        still,
+        locked,
+        thrash,
+        actions,
+    ) = asyncio.run(_run())
+    assert first.get("verified"), first
+    assert first.get("commit_via") == "plain_text", first
+    assert first.get("reason") == "filled", first
+    assert "University of Alabama" in typed, typed
+    assert "Alabama State" not in typed
+    assert after_first["writes"] == 1, after_first
+    assert second.get("skipped_already_correct") is True, second
+    assert second.get("reason") == "field_locked_skip", second
+    assert second.get("skipped_locked") is True, second
+    assert third.get("reason") == "field_locked_skip", third
+    assert after_rest == after_first, (after_first, after_rest)
+    assert still == typed, (typed, still)
+    assert locked is True
+    assert thrash == 0, thrash
+    assert actions.count("text_match") == 1, actions
+    assert actions.count("lock_skip") == 2, actions
+    assert "touch" not in actions[actions.index("text_match") + 1 :], actions
+
+
 def test_empty_plain_school_flashes_before_stop() -> None:
     """Portal of only Alabama State stays empty. Flash runs once, then STOP."""
 
@@ -1388,6 +1502,7 @@ def main() -> int:
     test_collapsed_name_school_checkbox_and_flight()
     test_portaled_sibling_checkbox_flight()
     test_plain_school_text_when_catalog_does_not_open()
+    test_plain_school_lock_skip_after_verified_readback()
     test_empty_plain_school_flashes_before_stop()
     print("test_generac_school_role_hh: OK")
     return 0

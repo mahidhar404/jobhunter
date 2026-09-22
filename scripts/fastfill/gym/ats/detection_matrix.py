@@ -121,6 +121,9 @@ _row("thrash", "hierarchical_chip_commit", "workday_how_heard_hierarchical_chip"
      "Workday hierarchy: leaf chip + listbox closed after fill")
 _row("thrash", "arrowdown_waste", "unit", "test_thrash_arrowdown_at_most_one",
      "Stable menu: ArrowDown ≤1")
+_row("thrash", "school_plain_lock_skip", "workday_school_plain_text",
+     "test_thrash_school_plain_lock_skip",
+     "School plain Alabama* readback → later commits lock-skip, no retype")
 
 # --- crossfill ---
 _row("crossfill", "phone_not_jobboard", "crossfill_phone_country", "test_crossfill_phone_html",
@@ -761,6 +764,14 @@ def test_thrash_arrowdown_at_most_one() -> None:
     test_enumerate_stable_arrowdown_at_most_one()
 
 
+def test_thrash_school_plain_lock_skip() -> None:
+    from test_generac_school_role_hh import (
+        test_plain_school_lock_skip_after_verified_readback,
+    )
+
+    test_plain_school_lock_skip_after_verified_readback()
+
+
 # ---------------------------------------------------------------------------
 # crossfill
 # ---------------------------------------------------------------------------
@@ -901,6 +912,7 @@ _TEST_MAP: dict[str, Callable[[], None]] = {
     "test_thrash_how_heard_priority": test_thrash_how_heard_priority,
     "test_thrash_hierarchical_chip_commit": test_thrash_hierarchical_chip_commit,
     "test_thrash_arrowdown_at_most_one": test_thrash_arrowdown_at_most_one,
+    "test_thrash_school_plain_lock_skip": test_thrash_school_plain_lock_skip,
     "test_crossfill_phone_html": test_crossfill_phone_html,
     "test_crossfill_accommodations_html": test_crossfill_accommodations_html,
     "test_crossfill_noncompete_unit": test_crossfill_noncompete_unit,

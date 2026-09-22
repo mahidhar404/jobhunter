@@ -15019,6 +15019,103 @@ async def _flash_before_school_stop(page, report: dict | None, values: dict | No
     return out
 
 
+def _school_lock_session(report: dict | None):
+    """Page-session locks for School. None when there is no report."""
+    if not isinstance(report, dict):
+        return None
+    try:
+        from field_lock import attach_field_locks, resolve_lock_report
+
+        parent = resolve_lock_report(report) or report
+        return attach_field_locks(parent)
+    except Exception:
+        return None
+
+
+def _school_aid_locked(report: dict | None, aid: str) -> bool:
+    """True when this School aid (or its ontology family) is already locked."""
+    try:
+        from field_lock import get_field_locks, resolve_lock_report
+
+        sess = get_field_locks(resolve_lock_report(report))
+        if sess is None:
+            return False
+        return bool(
+            sess.is_locked(
+                field_type=SCHOOL,
+                automation_id=aid or "schoolName",
+                label="School or University",
+            )
+        )
+    except Exception:
+        return False
+
+
+def _school_unlock_stale(report: dict | None, aid: str) -> None:
+    """Drop a School lock when the live readback is no longer Alabama*."""
+    try:
+        from field_lock import get_field_locks, resolve_lock_report
+
+        sess = get_field_locks(resolve_lock_report(report))
+        if sess is None:
+            return
+        for one in (
+            aid,
+            "education/school",
+            "schoolName",
+            "formField-school",
+            "school",
+            "educationSection_school",
+        ):
+            if not one:
+                continue
+            sess.unlock(
+                field_type=SCHOOL,
+                automation_id=one,
+                label="School or University",
+            )
+    except Exception:
+        pass
+
+
+def _lock_school_aid(report: dict | None, row: dict, aid: str) -> None:
+    """Lock School after a verified Alabama* readback. No-op if not done."""
+    if not isinstance(report, dict) or not row.get("verified"):
+        return
+    try:
+        from field_lock import lock_verified_field
+
+        _school_lock_session(report)
+        lock_verified_field(
+            report,
+            row,
+            field_type=SCHOOL,
+            automation_id=aid or "education/school",
+            label="School or University",
+            via=str(row.get("commit_via") or row.get("via") or "school_or_university"),
+        )
+    except Exception:
+        pass
+
+
+async def _school_verified_text(page, loc, school: str) -> str:
+    """Chip or plain input when it already reads University of Alabama*."""
+    chip = await _read_school_chip(loc)
+    if _school_readback_ok(chip, school):
+        return chip
+    typed = ""
+    try:
+        typed = ((await loc.input_value()) or "").strip()
+    except Exception:
+        typed = ""
+    if _school_readback_ok(typed, school):
+        return typed
+    page_chip = await _read_school_chip_on_page(page)
+    if _school_readback_ok(page_chip, school):
+        return page_chip
+    return ""
+
+
 async def _commit_school_or_university(
     page, values: dict | None = None, report: dict | None = None
 ) -> dict:
@@ -15029,6 +15126,8 @@ async def _commit_school_or_university(
     ``page.evaluate`` element.click() is untrusted and Workday ignores it.
     Filter text is not a commit. Empty chip stays empty_required so Experience
     ADVANCE can FAIL. Plain text schools stay on the alias fill.
+    After a verified University of Alabama* readback (chip or plain text),
+    further calls lock-skip that aid — no second type-filter pass.
     Dummy-only. Never submit.
     """
     school = str((values or {}).get(SCHOOL) or "University of Alabama, Tuscaloosa").strip()
@@ -15060,28 +15159,46 @@ async def _commit_school_or_university(
     required = await _school_control_required(loc)
     result["required"] = required
 
-    existing = await _read_school_chip(loc)
-    if _school_readback_ok(existing, school):
+    existing = await _school_verified_text(page, loc, school)
+    if existing:
+        # Verified Alabama* already on this aid. Do not open, clear, or retype.
+        locked = _school_aid_locked(report, chosen_aid)
+        skip_reason = "field_locked_skip" if locked else "already_correct_skip"
+        try:
+            typed_now = ((await loc.input_value()) or "").strip()
+        except Exception:
+            typed_now = ""
+        plain = bool(
+            typed_now
+            and typed_now == existing
+            and _school_readback_ok(typed_now, school)
+        )
         result.update(
             {
                 "status": "filled",
                 "verified": True,
                 "readback": existing,
-                "reason": "already_correct_skip",
+                "reason": skip_reason,
                 "skipped_already_correct": True,
-                "mode": "school_prompt_option",
+                "skipped_locked": bool(locked),
+                "mode": "school_plain_text" if plain else "school_prompt_option",
+                "commit_via": "plain_text" if plain else "checkbox",
             }
         )
+        _lock_school_aid(report, result, chosen_aid)
         _note_school_flight(
             report,
-            action="skip",
+            action="lock_skip" if locked else "skip",
             aid=chosen_aid,
             intent=school,
             readback=existing,
-            gate_result="chip_match",
-            gate_reason="already_correct_skip",
+            gate_result="text_match" if plain else "chip_match",
+            gate_reason=skip_reason,
         )
         return result
+    if _school_aid_locked(report, chosen_aid):
+        # Stale lock (field cleared or wrong campus). Refill once.
+        _school_unlock_stale(report, chosen_aid)
 
     tokens = _school_filter_tokens(school)
     clicked = ""
@@ -15166,6 +15283,21 @@ async def _commit_school_or_university(
                 ranked.append((score, el, text, has_box))
         ranked.sort(key=lambda row: (-row[0], -len(row[2])))
         if not ranked:
+            # No catalog row. A verified Alabama* input is the commit —
+            # do not clear and retype the next alias (×3 thrash).
+            if not saw_options:
+                typed = ""
+                try:
+                    typed = ((await loc.input_value()) or "").strip()
+                except Exception:
+                    typed = ""
+                if _school_readback_ok(typed, school):
+                    ok = True
+                    via = "plain_text"
+                    readback = typed
+                    clicked = typed
+                    result["filter_token"] = tok
+                    break
             continue
         for _score, el, text, _has_box in ranked[:4]:
             # Always checkbox the matching University of Alabama row.
@@ -15311,18 +15443,7 @@ async def _commit_school_or_university(
     if not ok and not required:
         result["optional_miss"] = True
     if ok and report is not None:
-        try:
-            from field_lock import lock_verified_field
-
-            lock_verified_field(
-                report,
-                result,
-                field_type=SCHOOL,
-                automation_id="education/school",
-                via="school_or_university",
-            )
-        except Exception:
-            pass
+        _lock_school_aid(report, result, chosen_aid)
     _note_school_flight(
         report,
         action=flight_action,
