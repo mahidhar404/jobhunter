@@ -4479,6 +4479,74 @@ async def _live_how_heard_uncommitted(page) -> bool:
         return True
 
 
+# Generac paints the How-Heard checkbox chip after hierarchical_no_chip returns.
+# Poll before Contact STOP (Facebook landed ~15s after the 2242Z stop).
+_HOW_HEARD_SETTLE_BEFORE_STOP_S = 8.0
+
+
+async def _settle_how_heard_before_stop(page, report: dict | None = None) -> bool:
+    """Re-probe How-Heard before STOP. Any chip → force-close and continue.
+
+    LinkedIn is not required. A late Facebook / Career Fair chip must not
+    FAIL Contact Next. Empty chrome after the settle window still stops.
+    """
+    try:
+        from verified_select import (
+            dismiss_how_heard_listbox_portal,
+            force_close_how_heard_widget,
+            how_heard_chip_present_for_advance,
+            page_has_how_heard_field,
+        )
+    except Exception:
+        return False
+    try:
+        if not await page_has_how_heard_field(page):
+            return False
+    except Exception:
+        return False
+    deadline = time.time() + float(_HOW_HEARD_SETTLE_BEFORE_STOP_S)
+    while True:
+        try:
+            committed = await how_heard_chip_present_for_advance(page, report)
+        except Exception:
+            committed = False
+        if committed:
+            try:
+                await force_close_how_heard_widget(page, hide_portal=True)
+            except Exception:
+                pass
+            try:
+                await dismiss_how_heard_listbox_portal(page)
+            except Exception:
+                pass
+            try:
+                from flight_recorder import note_flight
+
+                note_flight(
+                    report,
+                    "how_heard_settle",
+                    action="continue",
+                    layer="workday_contact",
+                    field_type="HOW_HEARD",
+                    automation_id="how_heard",
+                    gate_kind="how_heard_settle",
+                    gate_result="chip",
+                    gate_reason="any_chip_force_close",
+                    advance_decision="CONTINUE",
+                    advance_reason="how_heard_chip_settled",
+                )
+            except Exception:
+                pass
+            return True
+        if time.time() >= deadline:
+            break
+        try:
+            await page.wait_for_timeout(250)
+        except Exception:
+            break
+    return False
+
+
 def _mark_optional_absent_contact_misses(missed: list[dict] | None) -> None:
     """Tag Apt/county not_in_dom as optional_miss (leftover-honest, not Next-block)."""
     for m in missed or []:
@@ -7891,6 +7959,49 @@ async def _phase_b_contact(page, fill_plan: list[tuple[str, str, bool]], report:
     except Exception:
         pass
     can_advance = not pack_missed and not required_empty and not hh_block
+    # hierarchical_no_chip can return before Workday paints the checkbox chip.
+    # Settle and re-probe; any committed option closes the listbox and continues.
+    if not can_advance and hh_block:
+        try:
+            if await _settle_how_heard_before_stop(page, report):
+                hh_block = []
+                pack_missed = [
+                    m
+                    for m in (pack_missed or [])
+                    if not _is_how_heard_miss_row(m)
+                ]
+                missed = [m for m in missed if not _is_how_heard_miss_row(m)]
+                required_empty = [
+                    e
+                    for e in (required_empty or [])
+                    if not _is_how_heard_miss_row(e)
+                ]
+                phase["missed"] = missed
+                report["missed"] = [m for m in missed if not m.get("optional_miss")]
+                phase["required_empty_before_advance"] = required_empty
+                report["required_empty_before_advance"] = required_empty
+                try:
+                    from verified_select import _read_how_heard_wrap_text
+
+                    snip = str(await _read_how_heard_wrap_text(page) or "")[:160]
+                except Exception:
+                    snip = ""
+                settled_row = {
+                    "automation_id": "how_heard",
+                    "type": HOW_HEARD,
+                    "status": "filled",
+                    "verified": True,
+                    "ok": True,
+                    "reason": "how_heard_settle_reprobe",
+                    "readback": snip,
+                    "value": snip,
+                }
+                filled.append(settled_row)
+                phase["filled"] = filled
+                report["filled"] = filled
+                can_advance = not pack_missed and not required_empty and not hh_block
+        except Exception as e:
+            phase.setdefault("errors", []).append(f"how_heard_settle:{str(e)[:80]}")
     if not can_advance:
         reason = (
             "how_heard_uncommitted"
@@ -14167,7 +14278,11 @@ def _school_readback_ok(chip: str, school: str) -> bool:
     if _school_option_rejected(c):
         return False
     cl = c.lower()
-    if "university of alabama" in cl or re.search(r"\balabama\b", cl):
+    words = set(re.findall(r"[a-z0-9&]+", cl))
+    # Birmingham / Huntsville are other campuses, not University of Alabama*.
+    if words & _SCHOOL_OTHER_CAMPUS:
+        return False
+    if "university of alabama" in cl:
         return True
     sl = (school or "").strip().lower()
     if sl and (sl == cl or sl in cl):
@@ -14390,7 +14505,188 @@ async def _school_prompt_options(page, loc) -> list[tuple]:
     return found
 
 
-async def _click_school_checkbox(option) -> bool:
+def _note_school_flight(
+    report: dict | None,
+    *,
+    action: str,
+    aid: str = "",
+    intent: str = "",
+    readback: str = "",
+    gate_result: str = "",
+    gate_reason: str = "",
+) -> None:
+    """Flight line for School touch → checkbox → chip match (or a visible miss)."""
+    if not isinstance(report, dict):
+        return
+    try:
+        from flight_recorder import note_flight
+
+        note_flight(
+            report,
+            "school_commit",
+            action=action,
+            layer="workday_school",
+            field_type="SCHOOL",
+            automation_id=aid or "schoolName",
+            intent=intent,
+            readback=(readback or "")[:160],
+            gate_kind="school_chip",
+            gate_result=gate_result or action,
+            gate_reason=gate_reason,
+        )
+    except Exception:
+        pass
+
+
+async def _expand_and_scroll_school(page) -> None:
+    """Open a collapsed Education panel and scroll School into view.
+
+    Generac parks School or University under the experience list. A hidden
+    ``schoolName`` input never receives the type-filter, then the live gate
+    STOPs with ``school_uncommitted`` and no SCHOOL flight line.
+    """
+    try:
+        await _reveal_experience_education_for_dates(
+            page, automation_id="education/school"
+        )
+    except Exception:
+        pass
+    # Trusted click. Workday ignores element.click() from page.evaluate.
+    try:
+        buttons = page.locator(
+            'button[aria-expanded="false"], [role="button"][aria-expanded="false"]'
+        )
+        n = min(await buttons.count(), 8)
+    except Exception:
+        n = 0
+    for i in range(n):
+        btn = buttons.nth(i)
+        try:
+            if not await btn.is_visible(timeout=200):
+                continue
+            blob = (
+                (await btn.inner_text() or "")
+                + " "
+                + (await btn.get_attribute("aria-label") or "")
+            ).lower()
+            host = ""
+            try:
+                host = str(
+                    await btn.evaluate(
+                        """(el) => {
+                          const w = el.closest('[data-automation-id]');
+                          return ((w && w.getAttribute('data-automation-id')) || '')
+                            .toLowerCase();
+                        }"""
+                    )
+                    or ""
+                )
+            except Exception:
+                host = ""
+            if not any(
+                k in blob or k in host for k in ("education", "school")
+            ):
+                continue
+            await btn.click(timeout=1500)
+            await page.wait_for_timeout(80)
+        except Exception:
+            continue
+    try:
+        target = page.locator(
+            '[data-automation-id="schoolName"], input[name="schoolName"], '
+            '[data-automation-id="educationSection_school"], '
+            '[data-automation-id="formField-school"], '
+            '[data-automation-id="educationSection"]'
+        ).first
+        if await target.count():
+            await target.scroll_into_view_if_needed(timeout=1200)
+    except Exception:
+        pass
+
+
+async def _school_locator_visible(loc) -> bool:
+    try:
+        return bool(await loc.count() and await loc.is_visible(timeout=500))
+    except Exception:
+        return False
+
+
+async def _school_named_prompt(loc) -> bool:
+    """True for the Generac school search box even before role=combobox sticks."""
+    try:
+        return bool(
+            await loc.evaluate(
+                """(el) => {
+                  const name = (el.getAttribute('name') || '').toLowerCase();
+                  const aid = (el.getAttribute('data-automation-id') || '').toLowerCase();
+                  // Plain educationSection_school stays not_prompt (alias fill).
+                  if (aid === 'educationsection_school') return false;
+                  const inSchool = !!el.closest(
+                    '[data-automation-id="formField-school"],'
+                    + '[data-automation-id*="formField-school"],'
+                    + '[data-automation-id="educationSection"],'
+                    + '[data-automation-id*="education"]'
+                  );
+                  return (name === 'schoolname' || aid === 'schoolname') && inSchool;
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _locate_one_school_prompt(page):
+    """One school aid: schoolName (aid or name) else educationSection_school.
+
+    Returns ``(locator, aid, reason)``. ``reason`` is ``not_prompt`` or
+    ``not_in_dom`` when no prompt was found. Does not type a second aid.
+    """
+    await _expand_and_scroll_school(page)
+
+    async def _accept(sel: str, aid: str, *, require_prompt: bool):
+        cand = page.locator(sel).first
+        if not await _school_locator_visible(cand):
+            return None
+        if require_prompt and not await _school_control_is_prompt(cand):
+            if not await _school_named_prompt(cand):
+                return None
+        try:
+            await cand.scroll_into_view_if_needed(timeout=1200)
+        except Exception:
+            pass
+        return cand
+
+    # schoolName automation-id, then input[name=schoolName] / search box,
+    # then BBH educationSection_school. Stop at the first real prompt.
+    for sel, aid, require_prompt in (
+        ('[data-automation-id="schoolName"]', "schoolName", True),
+        ('input[name="schoolName"]', "schoolName", True),
+        (
+            '[data-automation-id="formField-school"] input[role="combobox"], '
+            '[data-automation-id="formField-school"] [data-automation-id="searchBox"], '
+            '[data-automation-id="formField-school"] input[aria-autocomplete="list"]',
+            "schoolName",
+            False,
+        ),
+        ('[data-automation-id="educationSection_school"]', "educationSection_school", True),
+    ):
+        loc = await _accept(sel, aid, require_prompt=require_prompt)
+        if loc is not None:
+            return loc, aid, ""
+    for sel, aid in (
+        ('[data-automation-id="schoolName"]', "schoolName"),
+        ('input[name="schoolName"]', "schoolName"),
+        ('[data-automation-id="educationSection_school"]', "educationSection_school"),
+    ):
+        cand = page.locator(sel).first
+        if await _school_locator_visible(cand):
+            return None, aid, "not_prompt"
+    return None, "", "not_in_dom"
+
+
+async def _click_school_checkbox(
+    option, report: dict | None = None, aid: str = "", intent: str = ""
+) -> bool:
     """Trusted Playwright click on the option checkbox. Never element.click()."""
     try:
         box = option.locator(_SCHOOL_CHECKBOX_SEL).first
@@ -14398,15 +14694,26 @@ async def _click_school_checkbox(option) -> bool:
             return False
     except Exception:
         return False
+    clicked = False
     try:
         await box.click(timeout=1500)
-        return True
+        clicked = True
     except Exception:
         try:
             await box.click(timeout=1500, force=True)
-            return True
+            clicked = True
         except Exception:
             return False
+    if clicked:
+        _note_school_flight(
+            report,
+            action="checkbox",
+            aid=aid,
+            intent=intent,
+            gate_result="checkbox",
+            gate_reason="promptCheckbox",
+        )
+    return clicked
 
 
 async def _commit_school_or_university(
@@ -14431,30 +14738,20 @@ async def _commit_school_or_university(
         "verified": False,
         "value": school,
     }
-    # One real aid. schoolName (Generac) else educationSection_school (BBH).
-    # formField-school / school are the same widget or decoys — do not thrash them.
-    loc = None
-    chosen_aid = ""
-    plain_aid = ""
-    for aid in ("schoolName", "educationSection_school"):
-        cand = page.locator(f'[data-automation-id="{aid}"]').first
-        try:
-            if not await cand.count() or not await cand.is_visible(timeout=400):
-                continue
-        except Exception:
-            continue
-        if await _school_control_is_prompt(cand):
-            loc = cand
-            chosen_aid = aid
-            break
-        if not plain_aid:
-            plain_aid = aid
+    # One real aid. schoolName (automation-id or name) else educationSection_school.
+    # formField-school / school decoys are not a second type-filter.
+    loc, chosen_aid, miss_reason = await _locate_one_school_prompt(page)
     if loc is None:
-        if plain_aid:
-            result["automation_id"] = plain_aid
-            result["reason"] = "not_prompt"
-            return result
-        result["reason"] = "not_in_dom"
+        result["automation_id"] = chosen_aid or "education/school"
+        result["reason"] = miss_reason or "not_in_dom"
+        _note_school_flight(
+            report,
+            action="miss",
+            aid=chosen_aid or "schoolName",
+            intent=school,
+            gate_result="miss",
+            gate_reason=result["reason"],
+        )
         return result
     result["automation_id"] = chosen_aid
     required = await _school_control_required(loc)
@@ -14472,6 +14769,15 @@ async def _commit_school_or_university(
                 "mode": "school_prompt_option",
             }
         )
+        _note_school_flight(
+            report,
+            action="skip",
+            aid=chosen_aid,
+            intent=school,
+            readback=existing,
+            gate_result="chip_match",
+            gate_reason="already_correct_skip",
+        )
         return result
 
     tokens = _school_filter_tokens(school)
@@ -14480,9 +14786,21 @@ async def _commit_school_or_university(
     ok = False
     readback = ""
     try:
+        await loc.scroll_into_view_if_needed(timeout=1200)
+    except Exception:
+        pass
+    try:
         await loc.click(timeout=2000, force=True)
     except Exception:
         pass
+    _note_school_flight(
+        report,
+        action="touch",
+        aid=chosen_aid,
+        intent=school,
+        gate_result="touch",
+        gate_reason="type_filter",
+    )
     for tok in tokens:
         try:
             await loc.fill("")
@@ -14504,6 +14822,19 @@ async def _commit_school_or_university(
                 await page.wait_for_timeout(100)
             except Exception:
                 break
+        if not rows:
+            try:
+                icon = page.locator(
+                    '[data-automation-id="formField-school"] [data-automation-id="promptIcon"], '
+                    '[data-automation-id="formField-school"] [data-automation-id="promptSearchButton"], '
+                    '[data-automation-id="educationSection"] [data-automation-id="promptIcon"]'
+                ).first
+                if await icon.count() and await icon.is_visible(timeout=200):
+                    await icon.click(timeout=1000)
+                    await page.wait_for_timeout(120)
+                    rows = await _school_prompt_options(page, loc)
+            except Exception:
+                pass
         ranked = []
         for el, text, has_box in rows:
             score = _school_option_score(text, school)
@@ -14517,7 +14848,9 @@ async def _commit_school_or_university(
             continue
         for _score, el, text, has_box in ranked[:4]:
             # Checkbox first. A promptOption row click only copies the filter.
-            if has_box and await _click_school_checkbox(el):
+            if has_box and await _click_school_checkbox(
+                el, report, aid=chosen_aid, intent=school
+            ):
                 try:
                     await page.wait_for_timeout(120)
                 except Exception:
@@ -14542,7 +14875,9 @@ async def _commit_school_or_university(
             if _school_readback_ok(readback, school):
                 clicked, via, ok = text, "prompt_option", True
                 break
-            if has_box and await _click_school_checkbox(el):
+            if has_box and await _click_school_checkbox(
+                el, report, aid=chosen_aid, intent=school
+            ):
                 try:
                     await page.wait_for_timeout(80)
                 except Exception:
@@ -14628,6 +14963,15 @@ async def _commit_school_or_university(
             )
         except Exception:
             pass
+    _note_school_flight(
+        report,
+        action="chip_match" if ok else "chip_miss",
+        aid=chosen_aid,
+        intent=school,
+        readback=readback,
+        gate_result="chip_match" if ok else "miss",
+        gate_reason="university_of_alabama" if ok else "empty_required",
+    )
     return result
 
 

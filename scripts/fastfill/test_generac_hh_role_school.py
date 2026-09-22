@@ -328,6 +328,89 @@ def test_gym_no_chip_open_listbox_blocks_next() -> None:
     ), clicks
 
 
+def test_how_heard_settle_before_stop_accepts_late_chip() -> None:
+    """Contact STOP must re-probe. A chip that lands after hierarchical_no_chip continues."""
+    import exp_workday_selectors as wd
+
+    src = inspect.getsource(wd._phase_b_contact)
+    assert src.find("_settle_how_heard_before_stop") < src.find('action="STOP"'), (
+        "settle must run before Contact STOP"
+    )
+
+    html = """
+    <div data-automation-id="formField-source" id="hh-field">
+      <label>How Did You Hear About Us?*</label>
+      <span id="chip-chrome" data-automation-id="selectedItem">0 items selected</span>
+      <div id="hh-menu" role="listbox">
+        <div role="option" data-automation-id="promptOption">Facebook</div>
+      </div>
+    </div>
+    <script>
+      setTimeout(() => {
+        document.getElementById('chip-chrome').textContent = '1 item selected, Facebook';
+        const menu = document.getElementById('hh-menu');
+        menu.hidden = true;
+        menu.setAttribute('aria-hidden', 'true');
+      }, 500);
+    </script>
+    """
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        old = wd._HOW_HEARD_SETTLE_BEFORE_STOP_S
+        wd._HOW_HEARD_SETTLE_BEFORE_STOP_S = 2.5
+        try:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                page = await browser.new_page()
+                await page.set_content(html)
+                early = await wd._live_how_heard_uncommitted(page)
+                ok = await wd._settle_how_heard_before_stop(page, report={})
+                chrome = await page.locator("#chip-chrome").inner_text()
+                live = await wd._live_how_heard_uncommitted(page)
+                await browser.close()
+                return early, ok, chrome, live
+        finally:
+            wd._HOW_HEARD_SETTLE_BEFORE_STOP_S = old
+
+    early, ok, chrome, live = asyncio.run(_run())
+    assert early is True
+    assert ok is True, (ok, chrome)
+    assert "facebook" in (chrome or "").lower(), chrome
+    assert "1 item selected" in (chrome or "").lower(), chrome
+    assert live is False
+
+
+def test_how_heard_settle_still_stops_when_chip_never_lands() -> None:
+    import exp_workday_selectors as wd
+
+    html = """
+    <div data-automation-id="formField-source">
+      <label>How Did You Hear About Us?*</label>
+      <span id="chip-chrome">0 items selected</span>
+    </div>
+    """
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        old = wd._HOW_HEARD_SETTLE_BEFORE_STOP_S
+        wd._HOW_HEARD_SETTLE_BEFORE_STOP_S = 0.4
+        try:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                page = await browser.new_page()
+                await page.set_content(html)
+                ok = await wd._settle_how_heard_before_stop(page, report={})
+                await browser.close()
+                return ok
+        finally:
+            wd._HOW_HEARD_SETTLE_BEFORE_STOP_S = old
+
+    assert asyncio.run(_run()) is False
+
+
 def main() -> int:
     test_how_heard_any_chip_is_committed()
     test_zero_items_blocks_advance()
@@ -340,6 +423,8 @@ def main() -> int:
     test_click_next_closes_how_heard_after_chip()
     test_gym_chip_plus_open_listbox_allows_next()
     test_gym_no_chip_open_listbox_blocks_next()
+    test_how_heard_settle_before_stop_accepts_late_chip()
+    test_how_heard_settle_still_stops_when_chip_never_lands()
     print("test_generac_hh_role_school: OK")
     return 0
 
