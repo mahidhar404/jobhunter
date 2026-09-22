@@ -146,6 +146,9 @@ _row("thrash", "education_fos_wrong_chip", "workday_education_fos_wrong_chip",
 _row("thrash", "education_fos_type_filter", "workday_education_fos_type_filter",
      "test_education_fos_type_filter_selects_without_arrowdown",
      "FoS type-filter computer → click CS; ArrowDown=0")
+_row("select_commit", "education_fos_checkbox", "workday_education_fos_checkbox",
+     "test_education_fos_checkbox_commits_computer_science",
+     "FoS type-filter → checkbox chip (CS or invent dummy); ArrowDown=0")
 _row("select_commit", "how_heard_type_filter", "workday_how_heard_type_filter",
      "test_how_heard_type_filter_selects_linkedin_without_arrowdown",
      "How-Heard type-filter LinkedIn → click leaf; ArrowDown=0")
@@ -849,6 +852,14 @@ def test_education_fos_type_filter_selects_without_arrowdown() -> None:
     _tf()
 
 
+def test_education_fos_checkbox_commits_computer_science() -> None:
+    from test_workday_education_fos_chip import (
+        test_education_fos_checkbox_commits_computer_science as _cb,
+    )
+
+    _cb()
+
+
 def test_how_heard_type_filter_selects_linkedin_without_arrowdown() -> None:
     from test_workday_how_heard_type_filter import (
         test_how_heard_type_filter_selects_linkedin_without_arrowdown as _tf,
@@ -945,6 +956,7 @@ _TEST_MAP: dict[str, Callable[[], None]] = {
     "test_education_fos_chip_second_pass_zero_fill": test_education_fos_chip_second_pass_zero_fill,
     "test_education_fos_wrong_chip_reclaim": test_education_fos_wrong_chip_reclaim,
     "test_education_fos_type_filter_selects_without_arrowdown": test_education_fos_type_filter_selects_without_arrowdown,
+    "test_education_fos_checkbox_commits_computer_science": test_education_fos_checkbox_commits_computer_science,
     "test_how_heard_type_filter_selects_linkedin_without_arrowdown": test_how_heard_type_filter_selects_linkedin_without_arrowdown,
     "test_wrong_autofill_relock_not_lock": test_wrong_autofill_relock_not_lock,
     "test_multipage_chain_reaches_review": test_multipage_chain_reaches_review,

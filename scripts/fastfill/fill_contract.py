@@ -628,6 +628,19 @@ async def advance_page_if_ready(page, report: dict | None) -> AdvanceDecision:
     except Exception:
         pass
 
+    # Generac: a visible Field of Study with no chip must not reach Next.
+    # fos_skip only clears leftover listbox chrome. Filter text is not a chip.
+    try:
+        from exp_workday_selectors import _live_fos_uncommitted
+
+        if await _live_fos_uncommitted(page):
+            report["advance_blocked_reason"] = "fos_uncommitted"
+            report["blocker"] = report.get("blocker") or "page_incomplete"
+            report["advanced_incomplete"] = False
+            return _flight_adv(AdvanceDecision(False, "fos_uncommitted"))
+    except Exception:
+        pass
+
     try:
         from field_done import (
             filled_rows_honest,

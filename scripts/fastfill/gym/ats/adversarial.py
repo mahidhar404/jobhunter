@@ -65,6 +65,9 @@ COVERAGE_MATRIX: list[dict[str, str]] = [
     {"class": "thrash", "taxonomy": "FAIL_THRASH", "playbook": "react_select_portal",
      "case": "workday_education_fos_type_filter",
      "test": "test_education_fos_type_filter_selects_without_arrowdown"},
+    {"class": "select_commit", "taxonomy": "FAIL_BLANK", "playbook": "react_select_portal",
+     "case": "workday_education_fos_checkbox",
+     "test": "test_education_fos_checkbox_commits_computer_science"},
     {"class": "select_commit", "taxonomy": "FAIL_BLANK", "playbook": "workday_how_heard",
      "case": "workday_how_heard_type_filter",
      "test": "test_how_heard_type_filter_selects_linkedin_without_arrowdown"},
@@ -1105,6 +1108,15 @@ def test_education_fos_type_filter_selects_without_arrowdown() -> None:
     _tf()
 
 
+def test_education_fos_checkbox_commits_computer_science() -> None:
+    """Delegate to FoS checkbox chip (type-filter, no ArrowDown) regression."""
+    from test_workday_education_fos_chip import (
+        test_education_fos_checkbox_commits_computer_science as _cb,
+    )
+
+    _cb()
+
+
 def test_how_heard_type_filter_selects_linkedin_without_arrowdown() -> None:
     """Delegate to How-Heard type-filter (LinkedIn, no ArrowDown) regression."""
     from test_workday_how_heard_type_filter import (
@@ -1371,6 +1383,8 @@ _ALL_TESTS: list[tuple[str, Callable[[], None]]] = [
     ("test_education_fos_wrong_chip_reclaim", test_education_fos_wrong_chip_reclaim),
     ("test_education_fos_type_filter_selects_without_arrowdown",
      test_education_fos_type_filter_selects_without_arrowdown),
+    ("test_education_fos_checkbox_commits_computer_science",
+     test_education_fos_checkbox_commits_computer_science),
     ("test_how_heard_type_filter_selects_linkedin_without_arrowdown",
      test_how_heard_type_filter_selects_linkedin_without_arrowdown),
     ("test_multipage_chain_reaches_review", test_multipage_chain_reaches_review),

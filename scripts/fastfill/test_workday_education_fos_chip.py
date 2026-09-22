@@ -14,6 +14,7 @@ WRONG_FIXTURE = ROOT / "gym/ats/cases/workday_education_fos_wrong_chip/form.html
 EXPANDED_FIXTURE = ROOT / "gym/ats/cases/workday_education_fos_expanded_chip/form.html"
 RELOCK_FIXTURE = ROOT / "gym/ats/cases/workday_wrong_autofill_relock/form.html"
 TYPE_FILTER_FIXTURE = ROOT / "gym/ats/cases/workday_education_fos_type_filter/form.html"
+CHECKBOX_FIXTURE = ROOT / "gym/ats/cases/workday_education_fos_checkbox/form.html"
 
 
 def test_fos_typed_filter_computer_is_not_a_chip():
@@ -641,6 +642,201 @@ def test_education_fos_no_match_skips_and_closes_listbox():
     asyncio.run(_run())
 
 
+def test_education_fos_checkbox_commits_computer_science():
+    """Generac: type-filter, checkbox sticks Computer Science. Row click does not. No ArrowDown."""
+    html = CHECKBOX_FIXTURE.read_text()
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_map import FIELD_OF_STUDY
+
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            values = {FIELD_OF_STUDY: "Computer Science"}
+            phase: dict = {"filled": [], "missed": []}
+            report: dict = {"filled": [], "fill_values": values}
+            await wd._fill_education_field_of_study(page, values, phase, report=report)
+            chip = ""
+            if await page.locator("#fos-chip").count():
+                chip = await page.locator("#fos-chip").inner_text()
+            stats = await page.evaluate(
+                "() => ({arrow: window.__fosArrow || 0, row: window.__fosRowClicks || 0,"
+                " cb: window.__fosCheckboxClicks || 0, filter: document.getElementById('fos-filter').value})"
+            )
+            blocked = await wd._fail_experience_if_fos_uncommitted(
+                page, values, report, phase
+            )
+            await browser.close()
+            return chip, stats, phase, blocked
+
+    chip, stats, phase, blocked = asyncio.run(_run())
+    blob = (chip or "").lower()
+    assert "computer science" in blob, chip
+    assert stats["arrow"] == 0, stats
+    assert stats["cb"] >= 1, stats
+    assert stats["filter"] == "", stats
+    assert blocked is False
+    assert any(f.get("verified") for f in (phase.get("filled") or [])), phase
+    assert not any(f.get("fos_skip") for f in (phase.get("filled") or [])), phase
+
+
+def test_education_fos_invents_first_leaf_when_cs_absent():
+    """Any committable dummy leaf is enough when Computer Science is not in the list."""
+    html = CHECKBOX_FIXTURE.read_text().replace(
+        "window.__fosMode = window.__fosMode || 'cs';",
+        "window.__fosMode = 'invent';",
+    )
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_map import FIELD_OF_STUDY
+
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            values = {FIELD_OF_STUDY: "Computer Science"}
+            phase: dict = {"filled": [], "missed": []}
+            report: dict = {"filled": [], "fill_values": dict(values)}
+            await wd._fill_education_field_of_study(page, values, phase, report=report)
+            chip = ""
+            if await page.locator("#fos-chip").count():
+                chip = await page.locator("#fos-chip").inner_text()
+            arrows = await page.evaluate("() => window.__fosArrow || 0")
+            await browser.close()
+            return chip, arrows, phase, report
+
+    chip, arrows, phase, report = asyncio.run(_run())
+    assert "biology" in (chip or "").lower(), chip
+    assert arrows == 0
+    assert report.get("fos_invented", "").lower().startswith("biology"), report
+    assert any(
+        f.get("verified") and f.get("invented") for f in (phase.get("filled") or [])
+    ), phase
+
+
+def test_fos_uncommitted_fails_before_experience_advance():
+    """Filter text is not a chip. Experience Next stays unclicked."""
+    html = """<!DOCTYPE html><html><body>
+    <div data-automation-id="myExperiencePage"></div>
+    <div data-automation-id="formField-fieldOfStudy">
+      <label>Field of Study*</label>
+      <input id="fos-filter" data-automation-id="fieldOfStudy" role="combobox"
+             aria-required="true" value="" />
+      <div id="menu" role="listbox">
+        <div role="option" data-automation-id="promptOption">Biology</div>
+      </div>
+    </div>
+    <button id="next" data-automation-id="bottom-navigation-next-button">Next</button>
+    <script>
+      window.__nextClicks = 0;
+      document.getElementById('next').addEventListener('click', () => { window.__nextClicks += 1; });
+      document.querySelector('[role="option"]').addEventListener('click', () => {
+        document.getElementById('fos-filter').value = 'Biology';
+      });
+    </script>
+    </body></html>"""
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_map import FIELD_OF_STUDY
+
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            values = {FIELD_OF_STUDY: "Computer Science"}
+            phase: dict = {"filled": [], "missed": [], "advanced": False}
+            report: dict = {"filled": [], "missed": [], "flash_leftovers_requested": False}
+            blocked = await wd._fail_experience_if_fos_uncommitted(
+                page, values, report, phase
+            )
+            clicks = await page.evaluate("() => window.__nextClicks")
+            await browser.close()
+            return blocked, phase, report, clicks
+
+    blocked, phase, report, clicks = asyncio.run(_run())
+    assert blocked is True
+    assert phase.get("advanced") is False
+    assert report.get("advance_blocked_reason") == "fos_uncommitted", report
+    assert report.get("verdict") == "FAIL"
+    assert report.get("advanced_incomplete") is False
+    assert report.get("flash_called") is not True
+    assert clicks == 0
+
+
+def test_fos_flash_reclaim_before_experience_stop():
+    """Flash leftovers run once before the fos_uncommitted STOP. Never submit."""
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        import flash_leftovers
+        from field_map import FIELD_OF_STUDY
+
+        html = """<!DOCTYPE html><html><body>
+        <div data-automation-id="formField-fieldOfStudy">
+          <label>Field of Study*</label>
+          <input id="fos-filter" data-automation-id="fieldOfStudy" role="combobox" value="" />
+          <div role="listbox">
+            <div role="option" data-automation-id="promptOption">Biology</div>
+          </div>
+        </div>
+        </body></html>"""
+        orig = flash_leftovers.answer_leftover_field
+        flash_leftovers.answer_leftover_field = lambda *a, **k: "Biology"
+        try:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                page = await browser.new_page()
+                await page.set_content(html)
+                values = {FIELD_OF_STUDY: "Computer Science"}
+                phase: dict = {"filled": [], "missed": []}
+                report: dict = {
+                    "filled": [],
+                    "flash_leftovers_requested": True,
+                    "never_submit": True,
+                }
+                blocked = await wd._fail_experience_if_fos_uncommitted(
+                    page, values, report, phase
+                )
+                await browser.close()
+                return blocked, report
+        finally:
+            flash_leftovers.answer_leftover_field = orig
+
+    blocked, report = asyncio.run(_run())
+    reclaim = report.get("fos_flash_reclaim") or {}
+    assert reclaim.get("attempted") is True, report
+    assert report.get("flash_called") is True
+    assert blocked is True
+    assert report.get("advance_blocked_reason") == "fos_uncommitted"
+    assert report.get("submit_clicked") is not True
+
+
+def test_experience_fos_gate_is_before_contract_advance():
+    import inspect
+
+    import exp_workday_selectors as wd
+
+    src = inspect.getsource(wd._phase_c_experience)
+    assert src.find("_fail_experience_if_fos_uncommitted") < src.find(
+        "_contract_advance_page"
+    )
+    assert wd._advance_block_reason(
+        [{"id": "formField-fieldOfStudy", "reason": "empty_required", "label": "Field of Study*"}]
+    ) == "fos_uncommitted"
+
+
 def test_locked_fos_skips_major_alias_without_retype():
     """Once FoS locked, education fill must lock_skip Major aliases (no overwrite)."""
     html = FIXTURE.read_text()
@@ -783,6 +979,11 @@ if __name__ == "__main__":
     test_education_fos_chip_second_pass_zero_fill()
     test_education_fos_probe_skip_helper()
     test_education_fos_type_filter_selects_without_arrowdown()
+    test_education_fos_checkbox_commits_computer_science()
+    test_education_fos_invents_first_leaf_when_cs_absent()
+    test_fos_uncommitted_fails_before_experience_advance()
+    test_fos_flash_reclaim_before_experience_stop()
+    test_experience_fos_gate_is_before_contract_advance()
     test_education_fos_empty_chip_not_skip()
     test_education_fos_wrong_chip_reclaim()
     test_education_fos_relock_fixture_reclaim()

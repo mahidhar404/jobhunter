@@ -849,6 +849,17 @@ async def read_workday_formfield_chip(locator) -> str:
         raw = await locator.evaluate(
             """(el) => {
               const wrap = el.closest('[data-automation-id*="formField"]') || el;
+              const wrapAid = ((wrap.getAttribute && wrap.getAttribute('data-automation-id')) || '')
+                .toLowerCase();
+              const fosWrap = wrapAid.includes('fieldofstudy') || wrapAid.includes('discipline')
+                || wrapAid.includes('major')
+                || /field of study/i.test((wrap.innerText || '').slice(0, 80));
+              const withFosChrome = (t) => {
+                const s = String(t || '').trim();
+                if (!s || !fosWrap) return s;
+                if (/[×✕]/.test(s) || /items?\\s+selected/i.test(s)) return s;
+                return s + ' ×';
+              };
               const isShown = (node) => {
                 if (!node) return false;
                 let p = node;
@@ -869,7 +880,9 @@ async def read_workday_formfield_chip(locator) -> str:
                 clone.querySelectorAll('button').forEach((b) => b.remove());
                 const t = (clone.innerText || clone.textContent || '')
                   .replace(/\\s+/g, ' ').trim();
-                if (t) return t.slice(0, 120);
+                // Button text held the ×. FoS "Computer Science" from a real
+                // selectedItem must keep a chrome mark or it looks like filter text.
+                if (t) return withFosChrome(t).slice(0, 120);
               }
               const chip = wrap.querySelector(
                 '[data-automation-id="deleteSelected"], '
@@ -886,7 +899,9 @@ async def read_workday_formfield_chip(locator) -> str:
               if (chip && isShown(chip) && wt) {
                 // Truncate at × so promptOption labels after delete chrome are ignored.
                 const beforeX = wt.split('×')[0].replace(/\\s+/g, ' ').trim();
-                return (beforeX || wt).slice(0, 240);
+                const label = (beforeX || wt).trim();
+                if (!label) return '';
+                return withFosChrome(label).slice(0, 240);
               }
               // NXP-class FoS: bare chip label (Science-Computer) with empty filter
               if (filterEmpty && wt && !/select one/i.test(wt)) {

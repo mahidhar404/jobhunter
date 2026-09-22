@@ -8299,7 +8299,25 @@ def _advance_block_reason(required_empty: list[dict]) -> str:
         return "required_dates_empty"
     if any(_is_school_empty_row(r) for r in required_empty or []):
         return "school_uncommitted"
+    if any(_is_fos_empty_row(r) for r in required_empty or []):
+        return "fos_uncommitted"
     return "required_fields_empty"
+
+
+def _is_fos_empty_row(row: dict | None) -> bool:
+    """Required Field of Study prompt still has no chip."""
+    if not isinstance(row, dict):
+        return False
+    blob = " ".join(
+        str(row.get(k) or "")
+        for k in ("id", "automation_id", "label", "name")
+    ).lower()
+    compact = re.sub(r"[\s_\-]+", "", blob)
+    if "fieldofstudy" in compact:
+        return True
+    if "field of study" in blob:
+        return True
+    return False
 
 
 def _is_school_empty_row(row: dict | None) -> bool:
@@ -12224,6 +12242,23 @@ async def _phase_c_experience(page, values: dict, report: dict) -> dict:
         report["advanced_incomplete"] = False
         phase["advanced"] = False
         return phase
+    try:
+        if await _fail_experience_if_fos_uncommitted(page, values, report, phase):
+            return phase
+    except Exception as e:
+        phase.setdefault("errors", []).append(f"fos_gate:{str(e)[:80]}")
+        try:
+            if await _live_fos_uncommitted(page):
+                reason = "fos_uncommitted"
+                phase["advance_blocked_reason"] = reason
+                report["advance_blocked_reason"] = reason
+                report["blocker"] = report.get("blocker") or "page_incomplete"
+                report["verdict"] = "FAIL"
+                report["advanced_incomplete"] = False
+                phase["advanced"] = False
+                return phase
+        except Exception:
+            pass
     await _contract_advance_page(page, report, phase)
     return phase
 
@@ -14079,6 +14114,487 @@ async def _reclaim_fos_on_wrap(
     return detail
 
 
+def _fos_option_score(text: str, intent: str = "Computer Science") -> int:
+    """Rank a FoS promptOption. Computer Science first; any real leaf can commit."""
+    t = re.sub(r"\s+", " ", (text or "")).strip()
+    if not t or len(t) > 90:
+        return -1
+    if re.search(r"(?i)^select(\s+one)?$", t):
+        return -1
+    if re.search(r"(?i)\b0\s+items?\s+selected\b", t):
+        return -1
+    try:
+        from verified_select import field_of_study_taxonomy_match
+
+        if field_of_study_taxonomy_match(intent or "Computer Science", t):
+            if t.lower() == "computer science":
+                return 1100
+            return 1000
+    except Exception:
+        pass
+    low = t.lower()
+    if low in {"other", "n/a", "none", "cs"}:
+        return 5
+    if re.search(r"(?i)(^other$|-other\b)", t) and "computer" not in low:
+        return 15
+    return 200
+
+
+async def _fos_prompt_rows(page, loc) -> list[tuple]:
+    """Visible FoS prompt rows. Skip Skills and How-Heard. No ArrowDown."""
+    from verified_select import option_is_skills_suggested
+
+    controls = ""
+    try:
+        controls = (await loc.get_attribute("aria-controls") or "").strip()
+    except Exception:
+        controls = ""
+    scopes = []
+    if controls:
+        scopes.append(page.locator(f'[id="{controls}"]'))
+    scopes.append(page.locator('[role="listbox"]'))
+    scopes.append(page.locator("body"))
+    found: list[tuple] = []
+    seen: set[str] = set()
+    for scope in scopes:
+        try:
+            opts = scope.locator(
+                '[data-automation-id="promptOption"], [role="option"]'
+            )
+            n = await opts.count()
+        except Exception:
+            n = 0
+        rows: list[tuple] = []
+        for i in range(min(n, 24)):
+            el = opts.nth(i)
+            try:
+                if not await el.is_visible(timeout=120):
+                    continue
+                text = re.sub(r"\s+", " ", (await el.inner_text()) or "").strip()
+            except Exception:
+                continue
+            if not text or text.lower() in seen:
+                continue
+            if await option_is_skills_suggested(el, text):
+                continue
+            try:
+                foreign = bool(
+                    await el.evaluate(
+                        """(node) => {
+                          const w = node.closest('[data-automation-id*="formField"]');
+                          const id = ((w && w.getAttribute('data-automation-id')) || '')
+                            .toLowerCase();
+                          return id.includes('skill') || id.includes('source')
+                            || id.includes('howheard') || id.includes('how-heard');
+                        }"""
+                    )
+                )
+            except Exception:
+                foreign = False
+            if foreign:
+                continue
+            seen.add(text.lower())
+            rows.append((el, text))
+        if rows:
+            found = rows
+            break
+    return found
+
+
+async def _click_fos_checkbox(option) -> bool:
+    """Trusted click on the FoS prompt checkbox. A row click only copies the filter."""
+    target = None
+    try:
+        handle = await option.evaluate_handle(_SCHOOL_ROW_CHECKBOX_JS)
+        target = handle.as_element()
+    except Exception:
+        target = None
+    if target is None:
+        return False
+    try:
+        await target.scroll_into_view_if_needed(timeout=600)
+    except Exception:
+        pass
+    try:
+        await target.click(timeout=1200)
+        return True
+    except Exception:
+        try:
+            await target.click(timeout=1200, force=True)
+            return True
+        except Exception:
+            return False
+
+
+def _fos_chip_sticks(chip: str, picked: str, *, invented: bool, intent: str) -> bool:
+    from verified_select import field_of_study_committed
+
+    label = (picked or "").strip()
+    if not chip or not label:
+        return False
+    if invented:
+        cands = [label]
+    else:
+        cands = [intent, label, "Computer Science", "Science-Computer"]
+    cands = [c for c in cands if c]
+    return field_of_study_committed(chip, cands, dom_chip=True)
+
+
+async def _locate_fos_wrap(page):
+    for aid in ("formField-fieldOfStudy", "educationSection_fieldOfStudy"):
+        wrap = page.locator(f'[data-automation-id="{aid}"]').first
+        try:
+            if await wrap.count() and await wrap.is_visible(timeout=300):
+                return wrap, aid
+        except Exception:
+            continue
+    return None, ""
+
+
+async def _read_located_fos_chip(wrap) -> str:
+    from verified_select import read_workday_formfield_chip
+
+    try:
+        return (await read_workday_formfield_chip(wrap) or "").strip()
+    except Exception:
+        return ""
+
+
+async def _live_fos_uncommitted(page) -> bool:
+    """True when Field of Study is on this page and no chip has stuck.
+
+    Any committed dummy chip counts (Computer Science preferred, not required).
+    Typed filter text does not. Hidden wraps do not block Experience.
+    """
+    wrap, _aid = await _locate_fos_wrap(page)
+    if wrap is None:
+        return False
+    chip = await _read_located_fos_chip(wrap)
+    if not chip:
+        return True
+    from verified_select import field_of_study_committed
+
+    return not field_of_study_committed(chip, [chip], dom_chip=True)
+
+
+async def _commit_fos_type_filter_chip(
+    page,
+    values: dict | None = None,
+    report: dict | None = None,
+    *,
+    intent: str = "",
+) -> dict:
+    """Type the FoS filter, checkbox-click a matching option, require a chip.
+
+    Computer Science / Science-Computer wins when it is in the filtered list.
+    Otherwise the first committable dummy leaf (not Skills, not ArrowDown).
+    A promptOption row click only copies the filter on Generac; the checkbox
+    sticks the chip. Dummy-only. Never submit.
+    """
+    fos = (
+        intent
+        or str((values or {}).get(FIELD_OF_STUDY) or "")
+        or str((values or {}).get(DISCIPLINE) or "")
+        or str((values or {}).get(MAJOR) or "")
+        or "Computer Science"
+    ).strip() or "Computer Science"
+    result: dict = {
+        "automation_id": "formField-fieldOfStudy",
+        "type": FIELD_OF_STUDY,
+        "status": "missed",
+        "verified": False,
+        "value": fos,
+        "algorithm": "fos_type_filter_checkbox",
+    }
+    wrap, aid = await _locate_fos_wrap(page)
+    if wrap is None:
+        result["reason"] = "not_in_dom"
+        return result
+    result["automation_id"] = aid or "formField-fieldOfStudy"
+    from verified_select import field_of_study_committed, fos_filter_tokens
+
+    cands = _fos_candidates(values or {FIELD_OF_STUDY: fos}, for_fill=False)
+    chip0 = await _read_located_fos_chip(wrap)
+    if chip0 and field_of_study_committed(chip0, cands or [fos], dom_chip=True):
+        result.update(
+            {
+                "status": "filled",
+                "verified": True,
+                "committed": True,
+                "readback": chip0[:120],
+                "picked": chip0[:80],
+                "reason": "already_correct_skip",
+                "skipped_already_correct": True,
+            }
+        )
+        return result
+    inp = wrap.locator(
+        'input:not([type="hidden"]):not([type="checkbox"])'
+    ).first
+    try:
+        if not await inp.count():
+            result["reason"] = "not_prompt"
+            return result
+    except Exception:
+        result["reason"] = "not_prompt"
+        return result
+    try:
+        await inp.click(timeout=1200, force=True)
+    except Exception:
+        pass
+    tokens = fos_filter_tokens(fos, cands) or [fos.split()[0][:28]]
+    tokens = [t for t in tokens if t][:2]
+
+    async def _try_rows(rows: list[tuple], *, allow_invent: bool) -> bool:
+        ranked = []
+        for idx, (el, text) in enumerate(rows):
+            score = _fos_option_score(text, fos)
+            if score < 0:
+                continue
+            if score < 1000 and not allow_invent:
+                continue
+            ranked.append((score, idx, el, text))
+        ranked.sort(key=lambda row: (-row[0], row[1]))
+        # Prefer a Computer Science match. Invent only when none scored.
+        # Equal scores keep DOM order (first committable leaf).
+        if any(score >= 1000 for score, _idx, _el, _text in ranked):
+            ranked = [row for row in ranked if row[0] >= 1000]
+        elif not allow_invent:
+            return False
+        else:
+            real = [row for row in ranked if row[0] >= 200]
+            ranked = real or [row for row in ranked if row[0] > 0]
+        for score, _idx, el, text in ranked[:3]:
+            invented = score < 1000
+            via = ""
+            if await _click_fos_checkbox(el):
+                via = "checkbox"
+            else:
+                try:
+                    await el.click(timeout=1200)
+                    via = "prompt_option"
+                except Exception:
+                    try:
+                        await el.click(timeout=1200, force=True)
+                        via = "prompt_option"
+                    except Exception:
+                        continue
+            for _wait in range(6):
+                chip = await _read_located_fos_chip(wrap)
+                if _fos_chip_sticks(chip, text, invented=invented, intent=fos):
+                    try:
+                        await inp.fill("")
+                    except Exception:
+                        pass
+                    result.update(
+                        {
+                            "status": "filled",
+                            "verified": True,
+                            "committed": True,
+                            "readback": chip[:120],
+                            "picked": text[:80],
+                            "invented": invented,
+                            "commit_via": via,
+                            "reason": "fos_invent_dummy" if invented else "fos_chip_match",
+                            "value": text[:80] if invented else fos,
+                        }
+                    )
+                    return True
+                try:
+                    await page.wait_for_timeout(60)
+                except Exception:
+                    break
+        return False
+
+    saw_options = False
+    saw_cs = False
+    for tok in tokens:
+        try:
+            await inp.fill("")
+        except Exception:
+            pass
+        try:
+            await inp.press_sequentially(tok[:28], delay=15)
+        except Exception:
+            try:
+                await page.keyboard.type(tok[:28], delay=15)
+            except Exception:
+                continue
+        rows: list[tuple] = []
+        for _poll in range(8):
+            rows = await _fos_prompt_rows(page, inp)
+            if rows:
+                saw_options = True
+                break
+            try:
+                await page.wait_for_timeout(80)
+            except Exception:
+                break
+        if rows and any(_fos_option_score(text, fos) >= 1000 for _el, text in rows):
+            saw_cs = True
+        if rows and await _try_rows(rows, allow_invent=not saw_cs):
+            result["filter_token"] = tok
+            return result
+    # One unfiltered look when Computer Science never appeared. No ArrowDown.
+    if not saw_cs:
+        try:
+            await inp.fill("")
+            await inp.click(timeout=800, force=True)
+        except Exception:
+            pass
+        try:
+            await page.wait_for_timeout(80)
+        except Exception:
+            pass
+        rows = await _fos_prompt_rows(page, inp)
+        if rows:
+            saw_options = True
+            if any(_fos_option_score(text, fos) >= 1000 for _el, text in rows):
+                saw_cs = True
+            if await _try_rows(rows, allow_invent=not saw_cs):
+                result["filter_token"] = ""
+                return result
+    try:
+        await inp.fill("")
+    except Exception:
+        pass
+    leftover = await _read_located_fos_chip(wrap)
+    if (
+        not saw_cs
+        and leftover
+        and field_of_study_committed(leftover, [leftover], dom_chip=True)
+    ):
+        result.update(
+            {
+                "status": "filled",
+                "verified": True,
+                "committed": True,
+                "readback": leftover[:120],
+                "picked": leftover[:80],
+                "invented": True,
+                "reason": "fos_invent_dummy",
+                "value": leftover[:80],
+            }
+        )
+        return result
+    result["reason"] = "fos_uncommitted" if saw_options else "no_matching_option"
+    result["readback"] = (await _read_located_fos_chip(wrap) or "")[:120]
+    if report is not None:
+        report["fos_commit"] = {
+            "verified": False,
+            "reason": result["reason"],
+            "saw_options": saw_options,
+        }
+    return result
+
+
+async def _flash_before_fos_stop(page, report: dict | None, values: dict | None) -> dict:
+    """One DeepSeek leftover attempt before a hard fos_uncommitted STOP.
+
+    Runs only when flash was requested. Re-tries the type-filter commit with
+    the leftover answer, then the same dummy catalog. Never submits.
+    """
+    out = {"attempted": False, "verified": False, "reason": "skipped"}
+    if not isinstance(report, dict):
+        return out
+    if report.get("_fos_flash_reclaim"):
+        out["reason"] = "already"
+        return out
+    if not report.get("flash_leftovers_requested"):
+        out["reason"] = "flash_leftovers_not_requested"
+        return out
+    report["_fos_flash_reclaim"] = True
+    out["attempted"] = True
+    report.setdefault("leftovers", []).append(
+        {
+            "label": "Field of Study*",
+            "type": "FIELD_OF_STUDY",
+            "reason": "fos_uncommitted",
+            "name": "fieldOfStudy",
+            "automation_id": "formField-fieldOfStudy",
+            "flash_candidate": True,
+            "heuristic_exhausted": True,
+        }
+    )
+    ans = ""
+    try:
+        from flash_leftovers import answer_leftover_field
+
+        ans = answer_leftover_field(
+            "Field of Study",
+            ftype="FIELD_OF_STUDY",
+            use_llm=True,
+            force_llm=True,
+            values=values if isinstance(values, dict) else None,
+        )
+    except Exception as e:
+        out["error"] = str(e)[:120]
+        ans = ""
+    report["flash_called"] = True
+    merged = dict(values or {})
+    if ans and str(ans).strip():
+        merged[FIELD_OF_STUDY] = str(ans).strip()
+        out["answer"] = str(ans).strip()[:160]
+    row = await _commit_fos_type_filter_chip(
+        page, merged, report, intent=str(merged.get(FIELD_OF_STUDY) or "")
+    )
+    out["verified"] = bool(row.get("verified"))
+    out["commit_via"] = row.get("commit_via") or ""
+    out["readback"] = str(row.get("readback") or "")[:160]
+    out["reason"] = "reclaimed" if out["verified"] else "still_empty"
+    report["fos_flash_reclaim"] = out
+    if out["verified"]:
+        report.setdefault("filled", []).append(row)
+        if row.get("invented") and row.get("picked"):
+            report["fos_invented"] = str(row.get("picked"))[:80]
+            fv = report.get("fill_values")
+            if isinstance(fv, dict):
+                fv[FIELD_OF_STUDY] = str(row.get("picked"))[:80]
+    return out
+
+
+async def _fail_experience_if_fos_uncommitted(
+    page, values: dict, report: dict, phase: dict
+) -> bool:
+    """FAIL before Experience Next when Field of Study still has no chip.
+
+    Retries type-filter → checkbox, then one DeepSeek leftover reclaim when
+    flash was requested. A committed dummy chip (any leaf) does not block.
+    """
+    if not await _live_fos_uncommitted(page):
+        return False
+    row = await _commit_fos_type_filter_chip(page, values, report)
+    if row.get("verified"):
+        phase.setdefault("filled", []).append(row)
+        if row not in (report.get("filled") or []):
+            report.setdefault("filled", []).append(row)
+        if row.get("invented") and row.get("picked"):
+            values[FIELD_OF_STUDY] = str(row.get("picked"))[:80]
+            report["fos_invented"] = str(row.get("picked"))[:80]
+        if not await _live_fos_uncommitted(page):
+            return False
+    await _flash_before_fos_stop(page, report, values)
+    if not await _live_fos_uncommitted(page):
+        return False
+    reason = "fos_uncommitted"
+    phase["advance_blocked_reason"] = reason
+    report["advance_blocked_reason"] = reason
+    report["blocker"] = report.get("blocker") or "page_incomplete"
+    report["verdict"] = "FAIL"
+    report["advanced_incomplete"] = False
+    phase["advanced"] = False
+    phase.setdefault("missed", []).append(
+        {
+            "automation_id": "formField-fieldOfStudy",
+            "type": FIELD_OF_STUDY,
+            "status": "missed",
+            "reason": "fos_uncommitted",
+            "verified": False,
+        }
+    )
+    return True
+
+
 async def _fill_education_field_of_study(
     page, values: dict, phase: dict, *, report: dict | None = None
 ) -> None:
@@ -14154,6 +14670,27 @@ async def _fill_education_field_of_study(
         await _settle_chrome_once()
         _record(skip)
         return
+
+    commit = await _commit_fos_type_filter_chip(page, values, report, intent=fos)
+    if commit.get("verified"):
+        picked = str(commit.get("picked") or fos).strip() or fos
+        if commit.get("invented") and picked:
+            fos = picked
+            values[FIELD_OF_STUDY] = picked
+            intent_cands = [picked]
+            if isinstance(report, dict):
+                fv = report.get("fill_values")
+                if not isinstance(fv, dict):
+                    fv = {}
+                    report["fill_values"] = fv
+                fv[FIELD_OF_STUDY] = picked
+                report["fos_invented"] = picked[:80]
+        commit["automation_id"] = "education/fieldOfStudy"
+        commit["type"] = FIELD_OF_STUDY
+        await _settle_chrome_once()
+        _record(commit)
+        if await _fos_page_ready(page, intent_cands, fos):
+            return
 
     last_miss: dict | None = None
     last_verified: dict | None = None

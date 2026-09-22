@@ -1,0 +1,15 @@
+{
+  "fields": [
+    {
+      "key": "field_of_study",
+      "selector": "#fos-chip",
+      "committed": "Computer Science",
+      "required": true,
+      "notes": "Type computer, click the prompt checkbox, chip sticks. Row click is not a commit. ArrowDown stays 0."
+    }
+  ],
+  "required_empty": [],
+  "gaps": [],
+  "arrowdown_count": 0,
+  "notes": "Dummy-only. Never submit. Never CAPTCHA."
+}
