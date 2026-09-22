@@ -971,6 +971,71 @@ def test_template_placeholder_uses_live_readback():
     )
 
 
+def test_how_heard_facebook_leaf_exact_is_honest():
+    """Bare Facebook value+readback is a committed leaf, not filter text."""
+    from field_done import field_is_done_from_row, filled_rows_honest
+
+    row = {
+        "type": "HOW_HEARD",
+        "automation_id": "how_heard",
+        "value": "Facebook",
+        "readback": "Facebook",
+        "verified": True,
+        "ok": True,
+    }
+    verdict = field_is_done_from_row(row)
+    assert verdict.ok and verdict.reason == "how_heard_leaf_exact", verdict
+    assert filled_rows_honest({"filled": [row]})
+    # Priority filter token typed into the box stays uncommitted.
+    linkedin = {
+        "type": "HOW_HEARD",
+        "automation_id": "how_heard",
+        "value": "LinkedIn",
+        "readback": "LinkedIn",
+        "verified": True,
+        "ok": True,
+    }
+    bare = field_is_done_from_row(linkedin)
+    assert not bare.ok and bare.reason == "how_heard_uncommitted", bare
+    assert not filled_rows_honest({"filled": [linkedin]})
+
+
+def test_how_heard_chip_override_skips_uncommitted_poison():
+    """Settle CONTINUE must not let a bare How-Heard row fail honesty."""
+    from field_done import filled_rows_honest
+
+    poison = {
+        "type": "HOW_HEARD",
+        "automation_id": "how_heard",
+        "value": "LinkedIn",
+        "readback": "LinkedIn",
+        "verified": True,
+        "ok": True,
+    }
+    phone = {
+        "type": "PHONE",
+        "value": "{{PHONE}}",
+        "readback": "405-555-0100",
+        "verified": True,
+        "ok": True,
+    }
+    assert not filled_rows_honest({"filled": [poison, phone]})
+    assert filled_rows_honest(
+        {"how_heard_chip_override": True, "filled": [poison, phone]}
+    )
+    # Override does not hide a real mismatch on another field.
+    bad_email = {
+        "type": "EMAIL",
+        "value": "one@example.com",
+        "readback": "other@example.com",
+        "verified": True,
+        "ok": True,
+    }
+    assert not filled_rows_honest(
+        {"how_heard_chip_override": True, "filled": [poison, bad_email]}
+    )
+
+
 def test_filled_rows_honest_ignores_not_in_dom():
     from field_done import filled_rows_honest
 

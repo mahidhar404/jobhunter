@@ -124,6 +124,9 @@ _row("thrash", "arrowdown_waste", "unit", "test_thrash_arrowdown_at_most_one",
 _row("thrash", "school_plain_lock_skip", "workday_school_plain_text",
      "test_thrash_school_plain_lock_skip",
      "School plain Alabama* readback → later commits lock-skip, no retype")
+_row("honesty", "how_heard_leaf_exact", "unit",
+     "test_honesty_how_heard_facebook_leaf",
+     "Bare Facebook value+readback is honest; chip override skips uncommitted poison")
 
 # --- crossfill ---
 _row("crossfill", "phone_not_jobboard", "crossfill_phone_country", "test_crossfill_phone_html",
@@ -772,6 +775,16 @@ def test_thrash_school_plain_lock_skip() -> None:
     test_plain_school_lock_skip_after_verified_readback()
 
 
+def test_honesty_how_heard_facebook_leaf() -> None:
+    from test_field_done import (
+        test_how_heard_chip_override_skips_uncommitted_poison,
+        test_how_heard_facebook_leaf_exact_is_honest,
+    )
+
+    test_how_heard_facebook_leaf_exact_is_honest()
+    test_how_heard_chip_override_skips_uncommitted_poison()
+
+
 # ---------------------------------------------------------------------------
 # crossfill
 # ---------------------------------------------------------------------------
@@ -913,6 +926,7 @@ _TEST_MAP: dict[str, Callable[[], None]] = {
     "test_thrash_hierarchical_chip_commit": test_thrash_hierarchical_chip_commit,
     "test_thrash_arrowdown_at_most_one": test_thrash_arrowdown_at_most_one,
     "test_thrash_school_plain_lock_skip": test_thrash_school_plain_lock_skip,
+    "test_honesty_how_heard_facebook_leaf": test_honesty_how_heard_facebook_leaf,
     "test_crossfill_phone_html": test_crossfill_phone_html,
     "test_crossfill_accommodations_html": test_crossfill_accommodations_html,
     "test_crossfill_noncompete_unit": test_crossfill_noncompete_unit,
