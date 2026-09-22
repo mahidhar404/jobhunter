@@ -895,6 +895,82 @@ def test_is_verified_fill_row_matches_field_is_done_from_row():
         assert wrapper is ssot, (row, wrapper, ssot, field_is_done_from_row(row))
 
 
+def test_template_placeholder_uses_live_readback():
+    """{{PHONE}}/{{EMAIL}} must not be compared literally to the DOM readback."""
+    from field_done import field_is_done_from_row, filled_rows_honest
+
+    phone = field_is_done_from_row(
+        {
+            "type": "PHONE",
+            "value": "{{PHONE}}",
+            "readback": "405-555-0100",
+            "verified": True,
+            "ok": True,
+        }
+    )
+    assert phone.ok and phone.reason == "template_readback", phone
+    email = field_is_done_from_row(
+        {
+            "type": "EMAIL",
+            "value": "{{EMAIL}}",
+            "readback": "randommail6969+abc123def456@gmail.com",
+            "verified": True,
+            "ok": True,
+        }
+    )
+    assert email.ok and email.reason == "template_readback", email
+    assert filled_rows_honest(
+        {
+            "filled": [
+                {
+                    "type": "PHONE",
+                    "value": "{{PHONE}}",
+                    "readback": "405-555-0100",
+                    "verified": True,
+                },
+                {
+                    "type": "EMAIL",
+                    "value": "{{EMAIL}}",
+                    "readback": "randommail6969+abc123def456@gmail.com",
+                    "verified": True,
+                },
+            ]
+        }
+    )
+    empty = field_is_done_from_row(
+        {
+            "type": "PHONE",
+            "value": "{{PHONE}}",
+            "readback": "",
+            "verified": True,
+            "ok": True,
+        }
+    )
+    assert not empty.ok, empty
+    bad = field_is_done_from_row(
+        {
+            "type": "EMAIL",
+            "value": "{{EMAIL}}",
+            "readback": "not-an-email",
+            "verified": True,
+            "ok": True,
+        }
+    )
+    assert not bad.ok and bad.reason == "text_mismatch", bad
+    assert not filled_rows_honest(
+        {
+            "filled": [
+                {
+                    "type": "EMAIL",
+                    "value": "one@example.com",
+                    "readback": "other@example.com",
+                    "verified": True,
+                }
+            ]
+        }
+    )
+
+
 def test_filled_rows_honest_ignores_not_in_dom():
     from field_done import filled_rows_honest
 

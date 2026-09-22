@@ -53,6 +53,45 @@ def _is_degree_field(ftype: str) -> bool:
     return "DEGREE" in u
 
 
+_TEMPLATE_PLACEHOLDER_RE = re.compile(r"^\{\{([A-Z][A-Z0-9_]*)\}\}$")
+
+
+def _template_token(text: str | None) -> str:
+    """``{{PHONE}}`` → ``PHONE``. Empty when the string is not only a placeholder."""
+    m = _TEMPLATE_PLACEHOLDER_RE.match(str(text or "").strip())
+    return m.group(1) if m else ""
+
+
+def _readback_satisfies_template(token: str, readback: str, ftype: str) -> bool:
+    """Live readback stands in for a ``{{TEMPLATE}}`` intent.
+
+    Flight/report masking stores ``{{PHONE}}`` / ``{{EMAIL}}`` as the row value
+    while the DOM holds the dummy number or run alias. Do not compare the
+    braces to that readback. Empty, placeholder, or wrong-shaped text still fails.
+    """
+    rb = re.sub(r"\s+", " ", (readback or "")).strip()
+    if not rb or _template_token(rb):
+        return False
+    try:
+        from verified_select import is_multiselect_uncommitted, is_placeholder_select_value
+
+        if is_placeholder_select_value(rb) or is_multiselect_uncommitted(rb):
+            return False
+    except Exception:
+        if rb.lower() in ("select", "select one", "select..."):
+            return False
+    tok = (token or ftype or "").upper()
+    if tok in ("PHONE", "TEL") or (ftype == "PHONE" and tok in ("PHONE", "TEL", "")):
+        if "COUNTRY" in tok or "EXT" in tok:
+            return False
+        return len(re.sub(r"\D", "", rb)) >= 10
+    if tok in ("EMAIL", "REFERRAL_EMAIL") or ftype in ("EMAIL", "REFERRAL_EMAIL"):
+        return bool(re.search(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", rb))
+    if tok == "SSN":
+        return bool(re.fullmatch(r"\d{3}-\d{2}-\d{4}", rb))
+    return len(rb) >= 2
+
+
 def _intent_aliases(intent: str | None, field_meta: dict) -> list[str]:
     out: list[str] = []
     if intent:
@@ -347,6 +386,15 @@ def field_is_done_from_readback(
 
     if is_placeholder_select_value(rb) or is_multiselect_uncommitted(rb):
         return DoneVerdict(False, "placeholder_or_uncommitted", rb)
+
+    # {{PHONE}} / {{EMAIL}} are masked intents, not the text that was typed.
+    # A live phone or run-alias readback is the honest commit.
+    template_tokens = [t for t in (_template_token(c) for c in cands) if t]
+    real_cands = [c for c in cands if c and not _template_token(c)]
+    if template_tokens and not real_cands:
+        if _readback_satisfies_template(template_tokens[0], rb, ftype):
+            return DoneVerdict(True, "template_readback", rb)
+        return DoneVerdict(False, "text_mismatch", rb)
 
     if intent:
         # Match intended dummy (and aliases_tried) — a wrong ``picked`` must not
