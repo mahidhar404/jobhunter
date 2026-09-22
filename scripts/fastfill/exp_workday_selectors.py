@@ -8256,10 +8256,17 @@ def _is_school_empty_row(row: dict | None) -> bool:
 
 
 async def _uncommitted_school_rows(page) -> list[dict]:
-    """Live required school prompts whose chip is still empty.
+    """Live required school prompts that are still empty.
 
-    Filter text in ``schoolName`` / ``educationSection_school`` is not a commit.
+    When chip chrome is absent, a University of Alabama input value is committed
+    and this returns []. Filter text is not a commit while a prompt listbox
+    was open (the chip gate). Empty readback stays uncommitted.
     """
+    try:
+        if not await _live_school_uncommitted(page):
+            return []
+    except Exception:
+        pass
     try:
         empties = await _required_empty_on_page(page)
     except Exception:
@@ -10426,6 +10433,14 @@ def _school_catalog_aliases(school: str) -> list[str]:
     return out
 
 
+def _school_plain_value(school: str) -> str:
+    """Catalog string to leave in a School input when no prompt listbox opens."""
+    for tok in _school_filter_tokens(school):
+        if _school_readback_ok(tok, school):
+            return tok
+    return "University of Alabama"
+
+
 def _school_filter_tokens(school: str) -> list[str]:
     """Type-filter tokens for School or University* (dummy catalog, not PII).
 
@@ -10530,9 +10545,69 @@ async def _read_school_chip_on_page(page) -> str:
     return _school_chip_text(str(raw or ""), require_chrome=False)
 
 
+async def _school_chip_chrome_present(page) -> bool:
+    """True when the School field is showing chip chrome, not a bare input.
+
+    Generac Experience often has ``input[name=schoolName]`` with no prompt
+    portal. Chip gating applies only when a visible selectedItem / "N items
+    selected" is actually in the school field.
+    """
+    try:
+        return bool(
+            await page.evaluate(
+                """() => {
+                  const roots = [...document.querySelectorAll(
+                    '[data-automation-id="formField-school"],'
+                    + '[data-automation-id*="formField-school"],'
+                    + '#school-field'
+                  )];
+                  const vis = (el) => {
+                    if (!el) return false;
+                    const r = el.getBoundingClientRect();
+                    const cs = getComputedStyle(el);
+                    return r.width > 0 && r.height > 0
+                      && cs.display !== 'none' && cs.visibility !== 'hidden';
+                  };
+                  for (const root of roots) {
+                    for (const c of root.querySelectorAll(
+                      '[data-automation-id="selectedItem"], [data-automation-id*="promptSelection"]'
+                    )) {
+                      const t = (c.innerText || '').replace(/\\s+/g, ' ').trim();
+                      if (t && vis(c)) return true;
+                    }
+                    if (/\\b[1-9]\\d*\\s+items?\\s+selected\\b/i.test(root.innerText || ''))
+                      return true;
+                  }
+                  return false;
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _read_school_input_value(page) -> str:
+    """Value of the School text box (name=schoolName or schoolName aid)."""
+    try:
+        loc = page.locator(
+            'input[name="schoolName"], [data-automation-id="schoolName"]'
+        ).first
+        if await loc.count():
+            return ((await loc.input_value()) or "").strip()
+    except Exception:
+        return ""
+    return ""
+
+
 async def _live_school_uncommitted(page) -> bool:
-    """True when required School or University* is present with no chip."""
+    """True when required School is visible and the readback is empty.
+
+    Chip chrome in the DOM → the chip must match. No listbox / no chip chrome
+    → the input value counts (University of Alabama plain text). Empty
+    readback is the only hard miss.
+    """
     loc = page.locator(
+        'input[name="schoolName"], '
         '[data-automation-id="schoolName"], '
         '[data-automation-id="formField-school"], '
         'label:has-text("School or University")'
@@ -10544,8 +10619,15 @@ async def _live_school_uncommitted(page) -> bool:
             return False
     except Exception:
         return False
+    intent = "University of Alabama, Tuscaloosa"
+    if await _school_chip_chrome_present(page):
+        chip = await _read_school_chip_on_page(page)
+        return not _school_chip_matches(chip, intent)
+    typed = await _read_school_input_value(page)
+    if _school_readback_ok(typed, intent):
+        return False
     chip = await _read_school_chip_on_page(page)
-    if _school_chip_matches(chip, "University of Alabama, Tuscaloosa"):
+    if _school_chip_matches(chip, intent):
         return False
     return True
 
@@ -12003,9 +12085,19 @@ async def _phase_c_experience(page, values: dict, report: dict) -> dict:
         elif sr.get("reason") not in ("not_in_dom", "not_prompt"):
             if sr not in (phase.get("missed") or []):
                 phase.setdefault("missed", []).append(sr)
-        if await _live_school_uncommitted(page) or _school_miss_blocks_advance(
+        still_school = await _live_school_uncommitted(page) or _school_miss_blocks_advance(
             phase.get("missed")
-        ):
+        )
+        if still_school:
+            await _flash_before_school_stop(page, report, values)
+            if not await _live_school_uncommitted(page):
+                phase["missed"] = [
+                    m
+                    for m in (phase.get("missed") or [])
+                    if not _school_miss_blocks_advance([m])
+                ]
+                still_school = False
+        if still_school:
             reason = "school_uncommitted"
             phase["advance_blocked_reason"] = reason
             report["advance_blocked_reason"] = reason
@@ -12017,6 +12109,8 @@ async def _phase_c_experience(page, values: dict, report: dict) -> dict:
     except Exception as e:
         phase.setdefault("errors", []).append(f"school_gate:{str(e)[:80]}")
         try:
+            if await _live_school_uncommitted(page):
+                await _flash_before_school_stop(page, report, values)
             if await _live_school_uncommitted(page):
                 reason = "school_uncommitted"
                 phase["advance_blocked_reason"] = reason
@@ -12052,6 +12146,11 @@ async def _phase_c_experience(page, values: dict, report: dict) -> dict:
         and str(m.get("reason") or "") in ("empty_required", "school_uncommitted")
         and "school" in str(m.get("automation_id") or "").lower()
     ]
+    if school_empty or school_miss:
+        await _flash_before_school_stop(page, report, values)
+        if not await _live_school_uncommitted(page):
+            school_empty = []
+            school_miss = []
     if school_empty or school_miss:
         reason = "school_uncommitted"
         phase["advance_blocked_reason"] = reason
@@ -14230,9 +14329,19 @@ async def _phase_education_page(page, values: dict, report: dict) -> dict:
         phase["advanced"] = False
         return phase
     try:
-        if await _live_school_uncommitted(page) or _school_miss_blocks_advance(
+        still_school = await _live_school_uncommitted(page) or _school_miss_blocks_advance(
             phase.get("missed")
-        ):
+        )
+        if still_school:
+            await _flash_before_school_stop(page, report, values)
+            if not await _live_school_uncommitted(page):
+                phase["missed"] = [
+                    m
+                    for m in (phase.get("missed") or [])
+                    if not _school_miss_blocks_advance([m])
+                ]
+                still_school = False
+        if still_school:
             reason = "school_uncommitted"
             phase["advance_blocked_reason"] = reason
             report["advance_blocked_reason"] = reason
@@ -14259,6 +14368,44 @@ _SCHOOL_CHECKBOX_SEL = (
     'input[type="checkbox"], [role="checkbox"], '
     '[data-automation-id="promptCheckbox"], [data-automation-id*="checkbox" i]'
 )
+# Widget first (the div Workday listens on). A 1px input inside it does not commit.
+_SCHOOL_ROW_CHECKBOX_JS = """(node) => {
+  const widget = '[data-automation-id="promptCheckbox"], [data-automation-id="checkbox"], [data-automation-id="checkboxPanel"], [role="checkbox"]';
+  const inputSel = 'input[type="checkbox"]';
+  const optionSel = '[data-automation-id="promptOption"], [role="option"]';
+  function pick(root) {
+    if (!root || !root.querySelector) return null;
+    return root.querySelector(widget) || root.querySelector(inputSel);
+  }
+  function foreignCount(scope) {
+    if (!scope || !scope.querySelectorAll) return 0;
+    let n = 0;
+    for (const o of scope.querySelectorAll(optionSel)) {
+      if (o !== node && !node.contains(o) && !o.contains(node)) n++;
+    }
+    return n;
+  }
+  const inside = pick(node);
+  if (inside) return inside;
+  let parent = node.parentElement;
+  for (let depth = 0; depth < 3 && parent; depth++) {
+    if (foreignCount(parent) > 0) break;
+    const hit = pick(parent);
+    if (hit && !node.contains(hit)) return hit;
+    parent = parent.parentElement;
+  }
+  const row = node.parentElement;
+  if (!row || !row.children) return null;
+  for (const sib of row.children) {
+    if (sib === node) continue;
+    const other = sib.querySelector && sib.querySelector(optionSel);
+    if (other && other !== node && !node.contains(other)) continue;
+    if (sib.matches && (sib.matches(widget) || sib.matches(inputSel))) return sib;
+    const hit = pick(sib);
+    if (hit) return hit;
+  }
+  return null;
+}"""
 
 
 def _school_readback_ok(chip: str, school: str) -> bool:
@@ -14271,6 +14418,14 @@ def _school_readback_ok(chip: str, school: str) -> bool:
         re.sub(r"[×✕]", " ", chip or ""), require_chrome=False
     )
     c = re.sub(r"\s+", " ", c).strip()
+    # Chip chrome sometimes repeats the field label in front of the school.
+    c = re.sub(
+        r"^(?:school or university)\s*\*?\s*",
+        "",
+        c,
+        count=1,
+        flags=re.I,
+    ).strip()
     if not c or re.search(r"^select(\s+one)?$", c, re.I):
         return False
     if re.search(r"school or university", c, re.I) or len(c) > 160:
@@ -14591,17 +14746,24 @@ async def _expand_and_scroll_school(page) -> None:
             await page.wait_for_timeout(80)
         except Exception:
             continue
-    try:
-        target = page.locator(
-            '[data-automation-id="schoolName"], input[name="schoolName"], '
-            '[data-automation-id="educationSection_school"], '
-            '[data-automation-id="formField-school"], '
-            '[data-automation-id="educationSection"]'
-        ).first
-        if await target.count():
+    # input[name=schoolName] specifically — a section wrapper .first stays off-screen.
+    for sel in (
+        'input[name="schoolName"]',
+        '[data-automation-id="schoolName"]',
+        '[data-automation-id="educationSection_school"]',
+        '[data-automation-id="formField-school"] input',
+    ):
+        try:
+            target = page.locator(sel).first
+            if not await target.count():
+                continue
             await target.scroll_into_view_if_needed(timeout=1200)
-    except Exception:
-        pass
+            await target.evaluate(
+                "el => el.scrollIntoView({block: 'center', inline: 'nearest'})"
+            )
+            break
+        except Exception:
+            continue
 
 
 async def _school_locator_visible(loc) -> bool:
@@ -14687,20 +14849,43 @@ async def _locate_one_school_prompt(page):
 async def _click_school_checkbox(
     option, report: dict | None = None, aid: str = "", intent: str = ""
 ) -> bool:
-    """Trusted Playwright click on the option checkbox. Never element.click()."""
+    """Trusted Playwright click on the promptOption checkbox. Never element.click().
+
+    Generac portals the list under ``body``. The checkbox is often a sibling of
+    the label ``promptOption`` (menuItem), not a descendant. A row click only
+    copies the filter. Log ``checkbox`` only after the trusted click lands.
+    """
+    target = None
     try:
-        box = option.locator(_SCHOOL_CHECKBOX_SEL).first
-        if await box.count() == 0:
-            return False
+        handle = await option.evaluate_handle(_SCHOOL_ROW_CHECKBOX_JS)
+        target = handle.as_element()
     except Exception:
+        target = None
+    if target is None:
+        try:
+            label = re.sub(r"\s+", " ", (await option.inner_text()) or "").strip()
+        except Exception:
+            label = ""
+        if label:
+            try:
+                role = option.page.get_by_role("checkbox", name=label, exact=True).first
+                if await role.count():
+                    target = role
+            except Exception:
+                target = None
+    if target is None:
         return False
+    try:
+        await target.scroll_into_view_if_needed(timeout=800)
+    except Exception:
+        pass
     clicked = False
     try:
-        await box.click(timeout=1500)
+        await target.click(timeout=1500)
         clicked = True
     except Exception:
         try:
-            await box.click(timeout=1500, force=True)
+            await target.click(timeout=1500, force=True)
             clicked = True
         except Exception:
             return False
@@ -14714,6 +14899,124 @@ async def _click_school_checkbox(
             gate_reason="promptCheckbox",
         )
     return clicked
+
+
+async def _open_school_prompt(page, loc) -> None:
+    """Trusted click to open the School combobox before type-filter.
+
+    Workday ignores ``element.click()``. Click the input, then a prompt icon
+    in the same field when one is visible. No listbox is a valid outcome.
+    """
+    try:
+        await loc.scroll_into_view_if_needed(timeout=1200)
+    except Exception:
+        pass
+    try:
+        await loc.click(timeout=1500, force=True)
+    except Exception:
+        pass
+    try:
+        icon = loc.locator(
+            "xpath=ancestor::*[@data-automation-id][1]"
+        ).locator(
+            '[data-automation-id="promptIcon"], '
+            '[data-automation-id="promptSearchButton"], '
+            '[data-automation-id="promptSearchIcon"]'
+        ).first
+        if await icon.count() and await icon.is_visible(timeout=250):
+            await icon.click(timeout=1200)
+            return
+    except Exception:
+        pass
+    try:
+        icon = page.locator(
+            '[data-automation-id="formField-school"] [data-automation-id="promptIcon"], '
+            '[data-automation-id="formField-school"] [data-automation-id="promptSearchButton"], '
+            '[data-automation-id="educationSection"] [data-automation-id="promptIcon"]'
+        ).first
+        if await icon.count() and await icon.is_visible(timeout=200):
+            await icon.click(timeout=1000)
+    except Exception:
+        pass
+
+
+async def _flash_before_school_stop(page, report: dict | None, values: dict | None) -> dict:
+    """One DeepSeek leftover attempt before a hard school_uncommitted STOP.
+
+    Uses ``flash_leftovers.answer_leftover_field`` (existing leftover path).
+    Runs only when flash was requested. Re-verifies chip or plain readback.
+    Never submits. Never solves CAPTCHA. Dummy catalog fallback if the LLM
+    is unavailable.
+    """
+    out = {"attempted": False, "verified": False, "reason": "skipped"}
+    if not isinstance(report, dict):
+        return out
+    if report.get("_school_flash_reclaim"):
+        out["reason"] = "already"
+        return out
+    if not report.get("flash_leftovers_requested"):
+        out["reason"] = "flash_leftovers_not_requested"
+        _note_school_flight(
+            report,
+            action="flash_skip",
+            aid="schoolName",
+            intent=str((values or {}).get(SCHOOL) or ""),
+            gate_result="skip",
+            gate_reason="flash_leftovers_not_requested",
+        )
+        return out
+    report["_school_flash_reclaim"] = True
+    out["attempted"] = True
+    school = str((values or {}).get(SCHOOL) or "University of Alabama, Tuscaloosa")
+    report.setdefault("leftovers", []).append(
+        {
+            "label": "School or University*",
+            "type": "SCHOOL",
+            "reason": "chip_miss",
+            "name": "schoolName",
+            "automation_id": "schoolName",
+            "selector": 'input[name="schoolName"]',
+            "flash_candidate": True,
+            "heuristic_exhausted": True,
+        }
+    )
+    _note_school_flight(
+        report,
+        action="flash",
+        aid="schoolName",
+        intent=school,
+        gate_result="flash",
+        gate_reason="before_school_stop",
+    )
+    ans = ""
+    try:
+        from flash_leftovers import answer_leftover_field
+
+        ans = answer_leftover_field(
+            "School or University",
+            ftype="SCHOOL",
+            use_llm=True,
+            force_llm=True,
+            values=values if isinstance(values, dict) else None,
+        )
+    except Exception as e:
+        out["error"] = str(e)[:120]
+        ans = ""
+    report["flash_called"] = True
+    report["school_flash_reclaim"] = out
+    merged = dict(values or {})
+    if ans and str(ans).strip():
+        merged[SCHOOL] = str(ans).strip()
+        out["answer"] = str(ans).strip()[:160]
+    sr = await _commit_school_or_university(page, merged, report)
+    out["verified"] = bool(sr.get("verified") or sr.get("skipped_already_correct"))
+    out["commit_via"] = sr.get("commit_via") or ""
+    out["readback"] = str(sr.get("readback") or "")[:160]
+    out["reason"] = "reclaimed" if out["verified"] else "still_empty"
+    report["school_flash_reclaim"] = out
+    if out["verified"]:
+        report.setdefault("filled", []).append(sr)
+    return out
 
 
 async def _commit_school_or_university(
@@ -14785,14 +15088,31 @@ async def _commit_school_or_university(
     via = ""
     ok = False
     readback = ""
+    saw_options = False
+    # Expand Education and bring input[name=schoolName] into view before type.
+    await _expand_and_scroll_school(page)
     try:
         await loc.scroll_into_view_if_needed(timeout=1200)
+        await loc.evaluate(
+            "el => el.scrollIntoView({block: 'center', inline: 'nearest'})"
+        )
     except Exception:
         pass
+    await _open_school_prompt(page, loc)
+    _note_school_flight(
+        report,
+        action="open",
+        aid=chosen_aid,
+        intent=school,
+        gate_result="open",
+        gate_reason="trusted_click",
+    )
     try:
-        await loc.click(timeout=2000, force=True)
+        opened = await _school_prompt_options(page, loc)
     except Exception:
-        pass
+        opened = []
+    if opened:
+        saw_options = True
     _note_school_flight(
         report,
         action="touch",
@@ -14814,9 +15134,10 @@ async def _commit_school_or_university(
             except Exception:
                 continue
         rows: list[tuple] = []
-        for _ in range(6):
+        for _ in range(12):
             rows = await _school_prompt_options(page, loc)
             if rows:
+                saw_options = True
                 break
             try:
                 await page.wait_for_timeout(100)
@@ -14846,20 +15167,30 @@ async def _commit_school_or_university(
         ranked.sort(key=lambda row: (-row[0], -len(row[2])))
         if not ranked:
             continue
-        for _score, el, text, has_box in ranked[:4]:
-            # Checkbox first. A promptOption row click only copies the filter.
-            if has_box and await _click_school_checkbox(
+        for _score, el, text, _has_box in ranked[:4]:
+            # Always checkbox the matching University of Alabama row.
+            # has_box is descendant-only; Generac's box is a sibling.
+            # A promptOption row click only copies the filter.
+            if await _click_school_checkbox(
                 el, report, aid=chosen_aid, intent=school
             ):
-                try:
-                    await page.wait_for_timeout(120)
-                except Exception:
-                    pass
-                readback = await _read_school_chip(loc)
-                if _school_readback_ok(readback, school):
-                    clicked, via, ok = text, "checkbox", True
-                    result["filter_token"] = tok
+                for _wait in range(6):
+                    readback = await _read_school_chip(loc)
+                    if not _school_readback_ok(readback, school):
+                        page_chip = await _read_school_chip_on_page(page)
+                        if _school_readback_ok(page_chip, school):
+                            readback = page_chip
+                    if _school_readback_ok(readback, school):
+                        clicked, via, ok = text, "checkbox", True
+                        result["filter_token"] = tok
+                        break
+                    try:
+                        await page.wait_for_timeout(80)
+                    except Exception:
+                        break
+                if ok:
                     break
+                continue
             try:
                 await el.click(timeout=1500)
             except Exception:
@@ -14875,18 +15206,6 @@ async def _commit_school_or_university(
             if _school_readback_ok(readback, school):
                 clicked, via, ok = text, "prompt_option", True
                 break
-            if has_box and await _click_school_checkbox(
-                el, report, aid=chosen_aid, intent=school
-            ):
-                try:
-                    await page.wait_for_timeout(80)
-                except Exception:
-                    pass
-                readback = await _read_school_chip(loc)
-                if _school_readback_ok(readback, school):
-                    clicked, via, ok = text, "checkbox", True
-                    result["filter_token"] = tok
-                    break
             try:
                 await el.focus()
                 await page.keyboard.press("Space")
@@ -14916,9 +15235,30 @@ async def _commit_school_or_university(
             )
         except Exception:
             pass
-    if not readback:
+    if not ok and saw_options:
         readback = await _read_school_chip(loc)
         ok = _school_readback_ok(readback, school)
+    # No prompt listbox after open+type: the input value is the commit.
+    # Do not demand chip chrome that the page never rendered.
+    if not ok and not saw_options:
+        plain = _school_plain_value(school)
+        try:
+            await loc.fill(plain)
+        except Exception:
+            try:
+                await loc.click(timeout=1000, force=True)
+                await page.keyboard.type(plain, delay=15)
+            except Exception:
+                pass
+        try:
+            typed = ((await loc.input_value()) or "").strip()
+        except Exception:
+            typed = ""
+        if _school_readback_ok(typed, school):
+            ok = True
+            via = "plain_text"
+            readback = typed
+            clicked = typed
     try:
         from verified_select import settle_open_listbox
 
@@ -14929,13 +15269,32 @@ async def _commit_school_or_university(
         await loc.evaluate("el => el.blur()")
     except Exception:
         pass
-    if not ok:
+    if not ok and saw_options:
+        # Prompt was open: filter text is not a chip. Clear it so STOP sees empty.
         try:
             await loc.fill("")
         except Exception:
             pass
         readback = await _read_school_chip(loc)
         ok = _school_readback_ok(readback, school)
+    if ok and via == "plain_text":
+        flight_action, flight_gate, flight_reason = (
+            "text_match",
+            "text_match",
+            "no_listbox",
+        )
+    elif ok:
+        flight_action, flight_gate, flight_reason = (
+            "chip_match",
+            "chip_match",
+            "university_of_alabama",
+        )
+    else:
+        flight_action, flight_gate, flight_reason = (
+            "chip_miss",
+            "miss",
+            "empty_required",
+        )
     result.update(
         {
             "status": "filled" if ok else "missed",
@@ -14943,9 +15302,10 @@ async def _commit_school_or_university(
             "readback": readback,
             "picked": clicked,
             "reason": "filled" if ok else "empty_required",
-            "mode": "school_prompt_option",
+            "mode": "school_plain_text" if via == "plain_text" else "school_prompt_option",
             "commit_via": via if ok else "",
-            "option_clicked": bool(ok),
+            "option_clicked": bool(ok and via != "plain_text"),
+            "portal_opened": saw_options,
         }
     )
     if not ok and not required:
@@ -14965,12 +15325,12 @@ async def _commit_school_or_university(
             pass
     _note_school_flight(
         report,
-        action="chip_match" if ok else "chip_miss",
+        action=flight_action,
         aid=chosen_aid,
         intent=school,
         readback=readback,
-        gate_result="chip_match" if ok else "miss",
-        gate_reason="university_of_alabama" if ok else "empty_required",
+        gate_result=flight_gate,
+        gate_reason=flight_reason,
     )
     return result
 

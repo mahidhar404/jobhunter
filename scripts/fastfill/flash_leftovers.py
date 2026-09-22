@@ -1342,6 +1342,7 @@ def answer_leftover_field(
     profile_facts: str = "",
     use_llm: bool = True,
     values: dict | None = None,
+    force_llm: bool = False,
 ) -> str:
     """Produce a grounded answer for one leftover (essay or short). Always non-empty for essays."""
     from dummy_answers import shared_values
@@ -1429,6 +1430,30 @@ def answer_leftover_field(
         label_l,
     ):
         return "Yes"
+
+    # School chip_miss: ask DeepSeek once, then fall back to the dummy catalog.
+    # Contact/address stay catalog-only (force_llm never invents those).
+    if force_llm and use_llm and ftype_u == "SCHOOL":
+        prompt = (
+            f"{facts}\n\n"
+            "The School prompt listbox did not commit a chip. "
+            "Reply with one dummy school name only, taken from the identity facts. "
+            "Prefer The University of Alabama. Never Alabama State. "
+            "Never submit the form. Never solve a CAPTCHA.\n"
+            f"Field label: {label!r}\n"
+        )
+        llm = _llm_answer(prompt, max_tokens=40)
+        if llm:
+            cleaned = llm.strip().strip('"').strip("'")
+            if cleaned and not re.search(r"alabama\s+state", cleaned, re.I):
+                return cleaned[:200]
+        try:
+            v = composed.get("SCHOOL")
+            if v:
+                return str(v)
+        except Exception:
+            pass
+        return "University of Alabama"
 
     # Deterministic types from composed value map — no LLM needed
     # (includes contact/address so accidental Flash paths never invent zip/email)

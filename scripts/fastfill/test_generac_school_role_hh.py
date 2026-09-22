@@ -320,6 +320,9 @@ def test_school_filter_tokens_prefer_university_of_alabama() -> None:
     assert wd._school_option_score("Alabama State University", school) == 0
     assert wd._school_option_score("University of Alabama at Birmingham", school) == 0
     assert wd._school_readback_ok("The University of Alabama", school)
+    assert wd._school_readback_ok(
+        "School or University The University of Alabama", school
+    )
     assert wd._school_readback_ok("University of Alabama", school)
     assert wd._school_readback_ok("1 item selected, University of Alabama", school)
     assert not wd._school_readback_ok("Alabama State University", school)
@@ -1045,6 +1048,160 @@ def test_collapsed_name_school_checkbox_and_flight() -> None:
     assert actions.index("touch") < actions.index("checkbox") < actions.index("chip_match"), actions
 
 
+def test_portaled_sibling_checkbox_flight() -> None:
+    """Live Generac: checkbox is a sibling of promptOption, not inside it.
+
+    Row click and the 1px input do not commit. The checkbox widget does.
+    Flight is touch → checkbox → chip_match. One school aid. Alabama State
+    is not the chip. Education starts collapsed; schoolName is scrolled in.
+    """
+
+    async def _run():
+        import tempfile
+        from pathlib import Path
+
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_map import SCHOOL as SCHOOL_TYPE
+        from flight_recorder import get_flight
+
+        html = """
+        <div style="height:2400px">Work Experience filler</div>
+        <div data-automation-id="educationSection" id="edu">
+          <button type="button" id="edu-toggle" aria-expanded="false">Education</button>
+          <div id="edu-body" hidden>
+            <div class="field" data-automation-id="formField-school" id="school-field">
+              <label for="school-filter">School or University*</label>
+              <span id="school-chip"></span>
+              <input id="school-filter" name="schoolName" aria-required="true"
+                     role="combobox" aria-autocomplete="list" aria-expanded="false"
+                     aria-controls="school-menu" value="" />
+            </div>
+          </div>
+        </div>
+        <input id="aid-edu" data-automation-id="educationSection_school" value="" />
+        <div id="school-menu" role="listbox" hidden></div>
+        <script>
+          const school = document.getElementById('school-filter');
+          const schoolMenu = document.getElementById('school-menu');
+          const schoolChip = document.getElementById('school-chip');
+          const SCHOOLS = [
+            'Alabama State University',
+            'The University of Alabama',
+            'University of Alabama'
+          ];
+          window.__schoolCheckboxCommits = 0;
+          window.__schoolInputClicks = 0;
+          window.__schoolRowClicks = 0;
+          window.__picked = '';
+          document.getElementById('edu-toggle').addEventListener('click', () => {
+            document.getElementById('edu-body').hidden = false;
+            document.getElementById('edu-toggle').setAttribute('aria-expanded', 'true');
+          });
+          function commitSchool(label) {
+            school.value = '';
+            schoolChip.textContent = label;
+            schoolChip.setAttribute('data-automation-id', 'selectedItem');
+            schoolMenu.hidden = true;
+          }
+          function renderSchools(q) {
+            schoolMenu.innerHTML = '';
+            const needle = (q || '').toLowerCase();
+            const rows = SCHOOLS.filter(s => !needle || s.toLowerCase().includes(needle));
+            rows.forEach(label => {
+              const row = document.createElement('div');
+              row.setAttribute('data-automation-id', 'menuItem');
+              const box = document.createElement('div');
+              box.setAttribute('data-automation-id', 'checkbox');
+              box.setAttribute('role', 'checkbox');
+              box.setAttribute('aria-label', label);
+              box.style.cssText = 'display:inline-block;width:18px;height:18px;';
+              const input = document.createElement('input');
+              input.type = 'checkbox';
+              input.style.cssText = 'width:1px;height:1px;opacity:0;';
+              input.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (!e.isTrusted) return;
+                window.__schoolInputClicks += 1;
+              });
+              box.appendChild(input);
+              box.addEventListener('click', (e) => {
+                if (e.target === input) return;
+                if (!e.isTrusted) return;
+                window.__schoolCheckboxCommits += 1;
+                window.__picked = label;
+                commitSchool(label);
+              });
+              const el = document.createElement('div');
+              el.setAttribute('role', 'option');
+              el.setAttribute('data-automation-id', 'promptOption');
+              el.textContent = label;
+              el.addEventListener('click', (e) => {
+                if (!e.isTrusted) return;
+                window.__schoolRowClicks += 1;
+                school.value = label;
+              });
+              row.appendChild(box);
+              row.appendChild(el);
+              schoolMenu.appendChild(row);
+            });
+            schoolMenu.hidden = rows.length === 0;
+            school.setAttribute('aria-expanded', rows.length ? 'true' : 'false');
+          }
+          school.addEventListener('focus', () => {
+            if (!schoolChip.textContent.trim()) renderSchools(school.value);
+          });
+          school.addEventListener('input', () => {
+            if (!schoolChip.textContent.trim()) renderSchools(school.value);
+          });
+        </script>
+        """
+        tmp = Path(tempfile.mkdtemp(prefix="school-sibling-"))
+        report = {
+            "headed": True,
+            "flight_recorder": True,
+            "url": "https://generac.example/apply",
+            "report_path": str(tmp / "report.json"),
+            "filled": [],
+            "missed": [],
+        }
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page(viewport={"width": 1280, "height": 720})
+            await page.set_content(html)
+            hidden_before = await page.locator("#edu-body").get_attribute("hidden")
+            sr = await wd._commit_school_or_university(
+                page, {SCHOOL_TYPE: "University of Alabama, Tuscaloosa"}, report=report
+            )
+            chip = (await page.locator("#school-chip").inner_text()).strip()
+            edu_val = await page.locator("#aid-edu").input_value()
+            box = await page.locator("#school-filter").bounding_box()
+            counters = await page.evaluate(
+                "() => ({cb: window.__schoolCheckboxCommits, input: window.__schoolInputClicks,"
+                " row: window.__schoolRowClicks, picked: window.__picked})"
+            )
+            await browser.close()
+        rec = get_flight(report)
+        actions = [e.get("action") for e in (rec.read_events() if rec else [])]
+        return sr, chip, edu_val, box, counters, actions, hidden_before
+
+    sr, chip, edu_val, box, counters, actions, hidden_before = asyncio.run(_run())
+    assert hidden_before is not None
+    assert sr.get("verified"), sr
+    assert sr.get("automation_id") == "schoolName", sr
+    assert sr.get("commit_via") == "checkbox", sr
+    assert sr.get("reason") == "filled", sr
+    assert "University of Alabama" in chip, chip
+    assert "Alabama State" not in chip, chip
+    assert counters["picked"] in ("The University of Alabama", "University of Alabama"), counters
+    assert counters["cb"] >= 1, counters
+    assert counters["input"] == 0, counters
+    assert edu_val == "", edu_val
+    assert box and box["y"] < 720, box
+    assert actions.index("touch") < actions.index("checkbox") < actions.index("chip_match"), actions
+
+
 def test_school_uncommitted_reason_and_phase_order() -> None:
     import inspect
 
@@ -1061,9 +1218,156 @@ def test_school_uncommitted_reason_and_phase_order() -> None:
     ) == "required_dates_empty"
     src = inspect.getsource(wd._phase_c_experience)
     assert src.find("school_uncommitted") < src.find("_contract_advance_page")
+    assert src.find("_flash_before_school_stop") < src.find('reason = "school_uncommitted"')
     commit_src = inspect.getsource(wd._commit_school_or_university)
     assert "_click_school_checkbox" in commit_src
+    assert "has_box and await _click_school_checkbox" not in commit_src
     assert "cb.click()" not in commit_src
+    click_src = inspect.getsource(wd._click_school_checkbox)
+    assert "_SCHOOL_ROW_CHECKBOX_JS" in click_src
+    assert "parentElement" in wd._SCHOOL_ROW_CHECKBOX_JS
+
+
+def test_plain_school_text_when_catalog_does_not_open() -> None:
+    """Generac live: input[name=schoolName] never opens a listbox.
+
+    Trusted open + type leaves plain text. That readback is the commit.
+    school_uncommitted only when the field is empty. No chip chrome required.
+    """
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        from field_map import SCHOOL as SCHOOL_TYPE
+
+        html = """
+        <div data-automation-id="educationSection">
+          <div data-automation-id="formField-school" id="school-field">
+            <label for="school-filter">School or University*</label>
+            <input id="school-filter" name="schoolName" aria-required="true" value="" />
+          </div>
+        </div>
+        """
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            report = {
+                "filled": [],
+                "missed": [],
+                "never_submit": True,
+                "submit_clicked": False,
+                "flash_leftovers_requested": False,
+            }
+            sr = await wd._commit_school_or_university(
+                page, {SCHOOL_TYPE: "University of Alabama, Tuscaloosa"}, report=report
+            )
+            typed = await page.locator("#school-filter").input_value()
+            live = await wd._live_school_uncommitted(page)
+            chrome = await wd._school_chip_chrome_present(page)
+            await browser.close()
+            return sr, typed, live, chrome
+
+    sr, typed, live, chrome = asyncio.run(_run())
+    assert chrome is False
+    assert sr.get("verified"), sr
+    assert sr.get("commit_via") == "plain_text", sr
+    assert sr.get("portal_opened") is False, sr
+    assert "University of Alabama" in typed, typed
+    assert "Alabama State" not in typed
+    assert live is False, sr
+    assert sr.get("reason") == "filled", sr
+
+
+def test_empty_plain_school_flashes_before_stop() -> None:
+    """Portal of only Alabama State stays empty. Flash runs once, then STOP."""
+
+    async def _run():
+        from playwright.async_api import async_playwright
+
+        import exp_workday_selectors as wd
+        import flash_leftovers
+        from field_map import SCHOOL as SCHOOL_TYPE
+
+        html = """
+        <div data-automation-id="myExperiencePage">
+          <div data-automation-id="workExperience-1">
+            <input data-automation-id="jobTitle" value="Applied AI/ML Analyst" />
+            <div data-automation-id="formField-startDate">
+              <input data-automation-id="dateSectionMonth-input" aria-label="Month — From" value="01" />
+              <input data-automation-id="dateSectionYear-input" aria-label="Year — From" value="2022" />
+            </div>
+            <div data-automation-id="formField-endDate">
+              <input data-automation-id="dateSectionMonth-input" aria-label="Month — To" value="06" />
+              <input data-automation-id="dateSectionYear-input" aria-label="Year — To" value="2023" />
+            </div>
+          </div>
+          <div data-automation-id="educationSection">
+            <label for="school-filter">School or University*</label>
+            <input id="school-filter" name="schoolName" aria-required="true"
+                   role="combobox" aria-controls="school-menu" value="" />
+          </div>
+          <button type="button" id="next-btn" data-automation-id="pageFooterNextButton">Next</button>
+        </div>
+        <div id="school-menu" role="listbox" hidden></div>
+        <script>
+          const school = document.getElementById('school-filter');
+          const menu = document.getElementById('school-menu');
+          window.__nextClicks = 0;
+          window.__llm = 0;
+          function render() {
+            menu.innerHTML = '';
+            menu.hidden = false;
+            const el = document.createElement('div');
+            el.setAttribute('role', 'option');
+            el.setAttribute('data-automation-id', 'promptOption');
+            el.textContent = 'Alabama State University';
+            menu.appendChild(el);
+          }
+          school.addEventListener('focus', render);
+          school.addEventListener('input', render);
+          document.getElementById('next-btn').addEventListener('click', () => {
+            window.__nextClicks += 1;
+          });
+        </script>
+        """
+
+        def _no_net(prompt, max_tokens=600):
+            return "The University of Alabama"
+
+        orig = flash_leftovers._llm_answer
+        flash_leftovers._llm_answer = _no_net
+        try:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                page = await browser.new_page()
+                await page.set_content(html)
+                report = {
+                    "filled": [],
+                    "missed": [],
+                    "never_submit": True,
+                    "submit_clicked": False,
+                    "flash_leftovers_requested": True,
+                    "headed": False,
+                }
+                phase = await wd._phase_c_experience(
+                    page, {SCHOOL_TYPE: "University of Alabama, Tuscaloosa"}, report
+                )
+                clicks = await page.evaluate("() => window.__nextClicks")
+                await browser.close()
+                return phase, report, clicks
+        finally:
+            flash_leftovers._llm_answer = orig
+
+    phase, report, clicks = asyncio.run(_run())
+    reclaim = report.get("school_flash_reclaim") or {}
+    assert reclaim.get("attempted") is True, report
+    assert report.get("flash_called") is True, report
+    assert phase.get("advanced") is False, phase
+    assert report.get("advance_blocked_reason") == "school_uncommitted", report
+    assert report.get("submit_clicked") is not True
+    assert clicks == 0, clicks
 
 
 def main() -> int:
@@ -1082,6 +1386,9 @@ def main() -> int:
     test_education_section_school_aid_commits_chip()
     test_empty_school_blocks_experience_advance()
     test_collapsed_name_school_checkbox_and_flight()
+    test_portaled_sibling_checkbox_flight()
+    test_plain_school_text_when_catalog_does_not_open()
+    test_empty_plain_school_flashes_before_stop()
     print("test_generac_school_role_hh: OK")
     return 0
 
