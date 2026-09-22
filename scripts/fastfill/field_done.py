@@ -921,6 +921,42 @@ def _how_heard_override(report: dict) -> bool:
     return False
 
 
+def how_heard_skip_offpage_demote(
+    report: dict | None,
+    row: dict | None = None,
+    *,
+    live_snip: str | None = "",
+) -> bool:
+    """Skip Experience demote of How-Heard from an empty off-page probe.
+
+    Contact settle CONTINUE sets ``how_heard_chip_override``. A bare Facebook
+    leaf (``how_heard_leaf_exact``) is already done. Neither may become
+    ``multiselect_uncommitted`` / ``live_empty_after_claimed_verified`` because
+    the Experience page has no How-Heard wrap (empty snip). On-page
+    ``0 items selected`` is a real miss and still demotes.
+    """
+    if isinstance(row, dict) and not _row_is_how_heard(row):
+        return False
+    protected = _how_heard_override(report or {})
+    if not protected and isinstance(row, dict) and _row_is_how_heard(row):
+        verdict = field_is_done_from_row(row)
+        protected = bool(verdict.ok and verdict.reason == "how_heard_leaf_exact")
+    if not protected:
+        return False
+    snip = str(live_snip or "").strip()
+    if not snip:
+        return True
+    try:
+        from verified_select import is_multiselect_uncommitted
+
+        if is_multiselect_uncommitted(snip) and snip:
+            return False
+    except Exception:
+        if "0 item" in snip.lower():
+            return False
+    return False
+
+
 def filled_rows_honest(report: dict) -> bool:
     """True when every *claimed* fill in filled[] passes field_is_done_from_row.
 

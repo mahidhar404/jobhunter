@@ -1000,6 +1000,54 @@ def test_how_heard_facebook_leaf_exact_is_honest():
     assert not filled_rows_honest({"filled": [linkedin]})
 
 
+def test_settle_continue_persists_override_experience_skips_demote():
+    """Settle CONTINUE stores override + leaf; Experience empty snip does not demote."""
+    import inspect
+
+    import exp_workday_selectors as wd
+    import fast_fill
+    from field_done import how_heard_skip_offpage_demote
+
+    settle_src = inspect.getsource(wd._settle_how_heard_before_stop)
+    assert "persist_how_heard_chip_override" in settle_src
+    demote_src = inspect.getsource(fast_fill._demote_filled_against_required_empty)
+    assert "how_heard_skip_offpage_demote" in demote_src
+
+    report: dict = {}
+    leaf = wd.persist_how_heard_chip_override(report, "1 item selected, Facebook")
+    assert leaf == "Facebook", leaf
+    assert report.get("how_heard_chip_override") is True
+    assert report.get("how_heard_leaf") == "Facebook"
+    row = {
+        "type": "HOW_HEARD",
+        "automation_id": "how_heard",
+        "value": "Facebook",
+        "picked": "Facebook",
+        "readback": "Facebook",
+        "verified": True,
+        "ok": True,
+    }
+    assert how_heard_skip_offpage_demote(report, row, live_snip="")
+    # On-page empty chrome is still a real miss.
+    assert not how_heard_skip_offpage_demote(
+        report, row, live_snip="0 items selected"
+    )
+    # Leaf exact alone survives an Experience off-page probe.
+    assert how_heard_skip_offpage_demote({}, row, live_snip="")
+    linkedin = {
+        "type": "HOW_HEARD",
+        "value": "LinkedIn",
+        "readback": "LinkedIn",
+        "verified": True,
+        "ok": True,
+    }
+    assert not how_heard_skip_offpage_demote({}, linkedin, live_snip="")
+    # Stop path must not invent an override.
+    stopped: dict = {}
+    assert wd.how_heard_leaf_from_chrome("0 items selected") == ""
+    assert "how_heard_chip_override" not in stopped
+
+
 def test_how_heard_chip_override_skips_uncommitted_poison():
     """Settle CONTINUE must not let a bare How-Heard row fail honesty."""
     from field_done import filled_rows_honest

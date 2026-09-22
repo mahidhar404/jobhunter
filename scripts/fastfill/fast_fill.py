@@ -3708,6 +3708,19 @@ async def _demote_filled_against_required_empty(page, report: dict, values: dict
                     or f.get("automation_id") == "how_heard"
                 )
                 rb_hh = str(f.get("readback") or "")
+                # Experience has no How-Heard wrap. Empty snip must not demote
+                # a settle CONTINUE (override) or an exact Facebook leaf.
+                if is_hh:
+                    try:
+                        from field_done import how_heard_skip_offpage_demote
+
+                        if how_heard_skip_offpage_demote(
+                            report, f, live_snip=str(live_hh_snip or "")
+                        ):
+                            kept_hh.append(f)
+                            continue
+                    except Exception:
+                        pass
                 intended_hh = str(f.get("value") or f.get("picked") or "")
                 filter_only = bool(
                     intended_hh

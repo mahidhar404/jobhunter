@@ -127,6 +127,9 @@ _row("thrash", "school_plain_lock_skip", "workday_school_plain_text",
 _row("honesty", "how_heard_leaf_exact", "unit",
      "test_honesty_how_heard_facebook_leaf",
      "Bare Facebook value+readback is honest; chip override skips uncommitted poison")
+_row("honesty", "how_heard_settle_override", "unit",
+     "test_honesty_how_heard_settle_override",
+     "Settle CONTINUE sets override; Experience empty snip does not demote How-Heard")
 
 # --- crossfill ---
 _row("crossfill", "phone_not_jobboard", "crossfill_phone_country", "test_crossfill_phone_html",
@@ -785,6 +788,12 @@ def test_honesty_how_heard_facebook_leaf() -> None:
     test_how_heard_chip_override_skips_uncommitted_poison()
 
 
+def test_honesty_how_heard_settle_override() -> None:
+    from test_field_done import test_settle_continue_persists_override_experience_skips_demote
+
+    test_settle_continue_persists_override_experience_skips_demote()
+
+
 # ---------------------------------------------------------------------------
 # crossfill
 # ---------------------------------------------------------------------------
@@ -927,6 +936,7 @@ _TEST_MAP: dict[str, Callable[[], None]] = {
     "test_thrash_arrowdown_at_most_one": test_thrash_arrowdown_at_most_one,
     "test_thrash_school_plain_lock_skip": test_thrash_school_plain_lock_skip,
     "test_honesty_how_heard_facebook_leaf": test_honesty_how_heard_facebook_leaf,
+    "test_honesty_how_heard_settle_override": test_honesty_how_heard_settle_override,
     "test_crossfill_phone_html": test_crossfill_phone_html,
     "test_crossfill_accommodations_html": test_crossfill_accommodations_html,
     "test_crossfill_noncompete_unit": test_crossfill_noncompete_unit,

@@ -4482,6 +4482,53 @@ async def _live_how_heard_uncommitted(page) -> bool:
 # Generac paints the How-Heard checkbox chip after hierarchical_no_chip returns.
 # Poll before Contact STOP (Facebook landed ~15s after the 2242Z stop).
 _HOW_HEARD_SETTLE_BEFORE_STOP_S = 8.0
+_HOW_HEARD_LEAF_RE = re.compile(
+    r"(?i)\b[1-9]\d*\s+items?\s+selected[,:]?\s*(.+)$"
+)
+
+
+def how_heard_leaf_from_chrome(text: str | None) -> str:
+    """``1 item selected, Facebook`` → ``Facebook``. Empty when chrome has no leaf."""
+    s = " ".join(str(text or "").split())
+    if not s:
+        return ""
+    m = _HOW_HEARD_LEAF_RE.search(s)
+    leaf = (m.group(1) if m else "").strip(" ×x,")
+    leaf = re.split(
+        r"\s{2,}|(?:How Did You Hear)|(?:Phone Number)|(?:Email Address)",
+        leaf,
+        maxsplit=1,
+    )[0].strip(" ,")
+    if not leaf or "0 item" in leaf.lower():
+        return ""
+    if len(leaf) > 60:
+        return ""
+    try:
+        from verified_select import (
+            is_how_heard_category_option,
+            is_multiselect_uncommitted,
+        )
+
+        if is_multiselect_uncommitted(leaf) or is_how_heard_category_option(leaf):
+            return ""
+    except Exception:
+        pass
+    return leaf
+
+
+def persist_how_heard_chip_override(report: dict | None, chrome: str = "") -> str:
+    """Record settle CONTINUE so later pages do not demote How-Heard.
+
+    Returns the leaf when chrome names one (``Facebook``). Override is set
+    even when the leaf is unknown.
+    """
+    if not isinstance(report, dict):
+        return ""
+    report["how_heard_chip_override"] = True
+    leaf = how_heard_leaf_from_chrome(chrome)
+    if leaf:
+        report["how_heard_leaf"] = leaf
+    return leaf
 
 
 async def _settle_how_heard_before_stop(page, report: dict | None = None) -> bool:
@@ -4511,6 +4558,13 @@ async def _settle_how_heard_before_stop(page, report: dict | None = None) -> boo
         except Exception:
             committed = False
         if committed:
+            chrome = ""
+            try:
+                from verified_select import _read_how_heard_wrap_text
+
+                chrome = str(await _read_how_heard_wrap_text(page) or "")
+            except Exception:
+                chrome = ""
             try:
                 await force_close_how_heard_widget(page, hide_portal=True)
             except Exception:
@@ -4519,6 +4573,7 @@ async def _settle_how_heard_before_stop(page, report: dict | None = None) -> boo
                 await dismiss_how_heard_listbox_portal(page)
             except Exception:
                 pass
+            leaf = persist_how_heard_chip_override(report, chrome)
             try:
                 from flight_recorder import note_flight
 
@@ -4534,6 +4589,7 @@ async def _settle_how_heard_before_stop(page, report: dict | None = None) -> boo
                     gate_reason="any_chip_force_close",
                     advance_decision="CONTINUE",
                     advance_reason="how_heard_chip_settled",
+                    extra={"how_heard_leaf": leaf} if leaf else None,
                 )
             except Exception:
                 pass
@@ -7986,6 +8042,11 @@ async def _phase_b_contact(page, fill_plan: list[tuple[str, str, bool]], report:
                     snip = str(await _read_how_heard_wrap_text(page) or "")[:160]
                 except Exception:
                     snip = ""
+                leaf = str((report or {}).get("how_heard_leaf") or "") or how_heard_leaf_from_chrome(
+                    snip
+                )
+                if leaf and isinstance(report, dict) and not report.get("how_heard_leaf"):
+                    report["how_heard_leaf"] = leaf
                 settled_row = {
                     "automation_id": "how_heard",
                     "type": HOW_HEARD,
@@ -7993,8 +8054,9 @@ async def _phase_b_contact(page, fill_plan: list[tuple[str, str, bool]], report:
                     "verified": True,
                     "ok": True,
                     "reason": "how_heard_settle_reprobe",
-                    "readback": snip,
-                    "value": snip,
+                    "readback": snip or leaf,
+                    "value": leaf or snip,
+                    "picked": leaf or None,
                 }
                 filled.append(settled_row)
                 phase["filled"] = filled

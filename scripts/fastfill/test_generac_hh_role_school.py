@@ -365,21 +365,24 @@ def test_how_heard_settle_before_stop_accepts_late_chip() -> None:
                 browser = await p.chromium.launch(headless=True)
                 page = await browser.new_page()
                 await page.set_content(html)
+                report: dict = {}
                 early = await wd._live_how_heard_uncommitted(page)
-                ok = await wd._settle_how_heard_before_stop(page, report={})
+                ok = await wd._settle_how_heard_before_stop(page, report=report)
                 chrome = await page.locator("#chip-chrome").inner_text()
                 live = await wd._live_how_heard_uncommitted(page)
                 await browser.close()
-                return early, ok, chrome, live
+                return early, ok, chrome, live, report
         finally:
             wd._HOW_HEARD_SETTLE_BEFORE_STOP_S = old
 
-    early, ok, chrome, live = asyncio.run(_run())
+    early, ok, chrome, live, report = asyncio.run(_run())
     assert early is True
     assert ok is True, (ok, chrome)
     assert "facebook" in (chrome or "").lower(), chrome
     assert "1 item selected" in (chrome or "").lower(), chrome
     assert live is False
+    assert report.get("how_heard_chip_override") is True, report
+    assert report.get("how_heard_leaf") == "Facebook", report
 
 
 def test_how_heard_settle_still_stops_when_chip_never_lands() -> None:
