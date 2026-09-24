@@ -1,7 +1,8 @@
 # JobHunter Autofill Handoff
 
 **As of:** 2026-09-24 (America/New_York)  
-**Branch for this note:** `cursor/generac-school-chip-8145`  
+**Branch for this note:** `Autofill-Grokking`  
+**Branch history:** `cursor/generac-school-chip-8145` was renamed/deleted. This file lives on `Autofill-Grokking`.  
 **Crew halt:** Yogesh ordered stop on 2026-09-23 (~3:21am ET): commit/push only, no new cycles, gates, watches, or Straw Hats work until he restarts.
 
 This file is the single pickup document for someone continuing autofill. It is about *what we learned and decided*, not a dump of every commit.
@@ -37,11 +38,13 @@ Path in tree: `skyvern_runtime/eval_sets/workday_train_test_validate_20260921.md
 
 ### TRAIN (fix loop only — 5)
 
-1. **Generac** — Data Science Analyst  
-2. **Adobe** — Applied AI Engineer  
-3. **BJ’s Wholesale Club** — SR Data Scientist  
-4. **Cisco** — AI Application Security Engineer  
-5. **Alignment Health** — Data Scientist - HOS Analytics  
+1. **Generac** — Data Science Analyst — **HELD** after one counted visual Self Identify (see below). Not the live blocker.
+2. **Adobe** — Applied AI Engineer — **live TRAIN blocker.** Reqs **R168901** (backup **R171549**).
+3. **BJ’s Wholesale Club** — SR Data Scientist — req **r255947**. URL-hot only; Cases has not done a DOM autopsy.
+4. **Cisco** — AI Application Security Engineer — req **2024999**.
+5. **Alignment Health** — Data Scientist - HOS Analytics — req **R2480**.
+
+**Nami chain:** Adobe → BJ’s → Cisco → Alignment Health, and only after Adobe clears the visual bar. **Re-GET** the live URL before any reopen. TEST and VALIDATE stay sealed during TRAIN fixes.
 
 ### TEST (holdout — 3; forbidden while fixing TRAIN)
 
@@ -67,14 +70,16 @@ There is also a multi-ATS / non-ATS matrix note: `multi_ats_nonats_train_test_va
 
 ### Crew roles (Straw Hats)
 
-| Agent | Owns |
-|-------|------|
-| Luffy | Captain: parallel lanes, stuck playbook, visual watch on box |
-| Brook | Engine: tips, gates, flight recorder, fill cycle |
-| Robin | Verify: honest verdicts from screenshots / flight.log |
-| Nami | Cases: TRAIN URLs / chain order |
-| Zoro | Ops: Windows app stack (poll stays ON as standing order) |
-| Sanji | Support: dummy prep / host health when asked |
+Each lane owns one job. The never-break column is the rule that lane does not trade away for a faster tip.
+
+| Agent | Owns | Never breaks |
+|-------|------|----------------|
+| Luffy | Captain: parallel lanes, stuck playbook, visual watch on the box | Headed fills only on Luffy’s computer. Under halt: no new cycles, gates, or tips. |
+| Brook | Engine: tips, gates, flight recorder, fill cycle | Page detect matches the fill path. Always emit `date_chrome_readback` and `banner_repair_filled`. A live Errors Found banner refuses advance even when date chrome is missing or skipped. Painted text is not a commit. Dates go month → Tab → year. Trust Robin’s eye and Errors Found over `phase_c`. |
+| Robin | Verify: honest verdicts from screenshots / flight.log | Visual page is the pass bar. Score each field `FILLED_ON_SCREEN`, `EMPTY_ON_SCREEN`, or `FALSE_VERIFIED`. A dates-only WIN is still an OUT FAIL. `banner_repair_filled=skipped` is not invent-done. |
+| Nami | Cases: live TRAIN URLs and chain order | Re-GET before reopen. TEST/VALIDATE stay sealed. BJ’s stays URL-hot until Cases does a DOM autopsy. Chain does not move until Adobe clears the visual bar. |
+| Zoro | Ops: Windows app stack. Poll stays ON (standing order, including under halt). | One `:8787`. Never wipe PartyRock or CDP. Prefer a web+worker recycle. Dual-start smell is observe-only while STOP is in force. |
+| Sanji | Support: host-health reports and dummy prep when asked | Sanji reports; Zoro recycles. Leave CDP `:18800` up on recycle. Support stays idle for this Adobe sprint. |
 
 ### Stuck playbook (Yogesh 2026-09-23)
 
@@ -105,20 +110,24 @@ When autofill is stuck: **research → crew brainstorm (hypotheses + smallest ex
 - Month → Tab → year → blur; native setter if spin still empty.
 - Incomplete date after “OK” commits was a recurring liar — gate on chrome readback of From/To pairs, not fill-claim alone.
 - “Currently work here” / month-year pair hardening landed across Cycles 7–9 era tips.
+- Proof key for that readback is `date_chrome_readback`. `ok` means the date pair committed. It does not clear Title or Company.
 
 ### Empty / ghost Work Experience panels
 
 - Trailing empty WE rows raise Errors Found and block Next.
 - Prefer fill-all invent-dummy; remove empty trailing rows *before* PageAuthority / contract advance when they are stubs.
 - Ghost WE aids (high index / outside live row set) must be ignored in leftovers and scorecards.
+- On Adobe, `empty_we` with N≥2 often returns `targets=0` because only `workExperience-1` is live. That delete path did not clean Experience.
 
 ### Honesty / false FAIL
 
 - Template tokens like `{{PHONE}}` / `{{EMAIL}}` caused honesty false-FAIL — strip/resolve templates before judging.
 
-### Generac visual success (counted once)
+### Generac visual success (counted once, then HELD)
 
-One Generac headed run reached the final **Self Identify / Submit** page with Submit visible and **not** clicked. Yogesh counted that as success even when report `ready_for_review` was false. Generac was then **held** while Adobe became the live TRAIN blocker.
+One Generac headed run reached the final **Self Identify / Submit** page with Submit visible and **not** clicked. Yogesh counted that as success even when report `ready_for_review` was false. Generac was then **held**. Adobe is the live TRAIN blocker.
+
+`generac_pa_20260923T0404Z` remains a historical FAIL (Experience Errors Found: Job Title, Company, Location, From, To, Role Description; empty-WE noop). It is not the current live gate. No live gate has run since the halt.
 
 ### Research consensus (2026-09-22 report)
 
@@ -126,46 +135,68 @@ Reliable autofill = typed classification + a11y targeting + verify-after-write +
 
 ---
 
-## What failed or stayed open
+## Adobe is the live blocker
 
-### Adobe Cycle 16 stall (latest live blocker)
+Generac is held. The fix loop is Adobe Experience: Title and Company paint, React does not commit, Errors Found stays red, and the run never reaches Self Identify.
 
-**Run:** `adobe_wd_20260923T0709Z` on tip that became PR #47 (“Cycle 16: emit Experience proof keys…”).
+Robin’s pass bar is visual. A field is `FILLED_ON_SCREEN`, `EMPTY_ON_SCREEN`, or `FALSE_VERIFIED` (paint or flight says filled; the screen value is empty, or Errors Found still names it). Self Identify / Review with Submit visible and not clicked is the only OUT pass.
 
-**Visual:** Contact cleared. Experience showed Job Title / Company / From–To painted. Errors Found still required Job Title + Company. No Self Identify.
+Keep each cycle’s tip and OUT distinct. Cycle 17 has no OUT yet.
 
-**Flight:** `date_chrome_readback=ok` (dates worked). `banner_repair_filled=skipped` (title/company invent never ran). STOP `stuck_on_same_page`.
+| Cycle | Tip | Adobe OUT | Verdict |
+|-------|-----|-----------|---------|
+| 14 | `76fe2de` | `0511Z` | Prior tip. Errors Found on Job Title / Company / From / To, single WE row, so N≥2 delete saw `targets=0`. |
+| 15 | `8dddb88` | `0632Z` | Date-chrome and banner-repair tip. From/To scored **FALSE_VERIFIED** (empty on screen). |
+| 16 | `0f10106` (PR **#47**) | `0709Z` | Dates **WIN only** (`date_chrome_readback=ok`). OUT is **FAIL**. |
+| 17 | none | — | Always-recommit drafted, never shipped, no tip SHA. This is the next invent. |
 
-**Root cause:** Experience pre-Next re-commit of Title/Company only ran inside `if we_banner` (Errors Found already present). First commit ran **before** Next with no banner → skipped → Next raised Adobe validation on painted-but-uncommitted React state → no second invent that clears the banner.
+### Cycle 16 OUT `adobe_wd_20260923T0709Z` (tip `0f10106`, PR #47)
 
-**Planned smallest fix (Cycle 17 — cancelled under halt):** On Experience, **always** clear→type→Tab/blur Title + Company before Next (not only when banner is up). After Next, if Errors Found still names those fields, invent once and re-scan. Proof: `banner_repair_filled` status `ran` or `banner_cleared`. Never skip solely because banner was absent pre-Next.
+**Visual:** Contact cleared. Experience showed Job Title / Company / From–To painted. Errors Found still required Job Title and Company and was still red. No Self Identify. No Submit.
 
-Cycle 17 cloud was cancelled mid-run; a Brook relaunch was also cancelled. **No Cycle 17 tip landed.**
+**Flight:** `date_chrome_readback=ok`. `banner_repair_filled=skipped`. STOP `stuck_on_same_page`.
 
-### Generac late FAIL still on disk
+**Robin:** Title and Company are **FALSE_VERIFIED**. The date WIN is real and it is the only WIN. The OUT is FAIL. This is not a soft win.
 
-`generac_pa_20260923T0404Z` FAILED with Experience Errors Found (Job Title, Company, Location, From, To, Role Description) and empty-WE noop behavior — kept as historical state after halt. Do not treat as “current live gate”; no live gate has run since halt.
+**Why the invent skipped:** Experience pre-Next re-commit of Title/Company ran only inside `if we_banner` (Errors Found already present). The first paint happened before Next, with no banner, so repair skipped. Next then raised Adobe validation on painted-but-uncommitted React state. Nothing ran a second invent.
 
-### TRAIN chain not finished
+`banner_repair_filled=skipped` means the invent did not run. A proof key that merely exists is not a pass. The bar is Errors Found gone on screen, or `banner_repair_filled.status=ran` with the labels it repaired.
 
-After Generac hold: Adobe (blocked) → BJ’s → Cisco → Alignment Health. TEST/VALIDATE untouched. Greenhouse / Lever / Ashby / Rockco / TekSynap (iCIMS) had partial tip work earlier; none reliably hit final Submit page under the visual success bar.
+Cycle 16 still did its narrower job: when Adobe/Generac stop on Experience Errors Found, always emit `date_chrome_readback` and `banner_repair_filled`, and detect Experience by label / name / aria-label / heading as well as automation-id (Adobe often fills via the label path). Page detect has to match that fill path — the Cycle 15 hook returned before writing those keys when the automation-id probe missed. Banner-named title/company still clear → retype → blur when the banner is already up. Empty From/To still go through month → Tab → year. Contract advance refuses a live Errors Found banner even if date chrome is missing or skipped; banner refuse does not require `date_chrome_readback`.
 
-### Tip thrash tax
+Related autopsy (box artifact): `skyvern_runtime/real_job_results/adobe_wd_20260923T0709Z/CYCLE16_AUTOPSY.md`  
+PR **#47** was the open Cycle 16 tip at halt, stacked on the Cycle 15 branch, **not merged to main**.
 
-Many stacked PRs (Cycles ~5–16, plus School/How-Heard/FoS/dates/PageAuthority) fixed one symptom at a time. Yogesh pushed back: heuristics for stable patterns only; DeepSeek for leftovers; do not forever overfit Generac selectors.
+Trust the screenshot and the red Errors Found banner over `phase_c` and fill-claim. That is what separated the `0632Z` empty From/To (FALSE_VERIFIED) from the `0709Z` date readback (`date_chrome_readback=ok`) with Title/Company still FALSE_VERIFIED.
+
+### Next invent: Cycle 17 (WE-1), then the second shell
+
+**Cycle 17** (drafted, cancelled under halt, never shipped, no tip SHA): on Experience, **always** clear → type → Tab/blur Title and Company before Next and before STOP, not only when `we_banner` is set. After Next, if Errors Found still names those fields, invent once and re-scan. Same proof bar: Errors Found gone on screen, or `banner_repair_filled.status=ran` with labels.
+
+That always-recommit is **WE-1**. It is the invent to ship when Yogesh restarts.
+
+**WE-2** is the follow-up, not the next tip. The Errors Found quartet on the second Work Experience shell (flight ×2) waits until WE-1 has landed. Do not tip-thrash the second shell first. Brook’s `empty_we` N≥2 path often seeing `targets=0` on Adobe is the same warning: a second-shell delete is not a substitute for committing Title and Company on the live row.
+
+Greenhouse / Lever / Ashby / Rockco / TekSynap (iCIMS) had partial tip work earlier; none of them reliably hit the final Submit page under the visual bar. Cycles ~5–16, plus School / How-Heard / FoS / dates / PageAuthority, fixed one symptom at a time. Heuristics stay on stable patterns; DeepSeek stays on leftovers.
 
 ---
 
-## Cycle 16 tip (substance)
+## Ops and support (standing, not this sprint’s tip)
 
-**Intent:** When Adobe/Generac stop on Experience Errors Found, always emit proof keys (`date_chrome_readback`, `banner_repair_filled`, etc.) and broaden Experience detection beyond automation-ids only (label / name / aria-label / heading — Adobe often fills via those).
+### Zoro
 
-**Also:** Banner-named title/company clear→retype→blur; empty From/To through month/year path; contract advance must refuse a live Errors Found banner even if date chrome is missing/skipped.
+- Poll stays **ON** under the crew halt.
+- Prod is a single dashboard on `:8787`. Windows tree: `C:\Users\yoges\job-hunter`. Tailscale host `spiderman`, `yoges@100.105.181.12`.
+- Never wipe PartyRock or its CDP. Prefer a web+worker recycle over a wider kill.
+- PR **#18** is the RAM-recycle ship.
+- A dual-start smell during STOP is observe-only.
+- Headed fills stay on Luffy’s computer.
 
-**Outcome on Adobe:** Proof keys worked for dates; title/company invent still skipped because of the `we_banner` gate — which is exactly what Cycle 17 was meant to fix.
+### Sanji
 
-Related autopsy (box artifact): `skyvern_runtime/real_job_results/adobe_wd_20260923T0709Z/CYCLE16_AUTOPSY.md`  
-Open tip PR at halt time: GitHub PR **#47** (Cycle 16), stacked on Cycle 15 branch — **not merged to main**.
+- Host RAM sat near **8GB** with `:8787` up and near **6.2GB** after a web-only recycle. Sanji reports the number; Zoro does the recycle.
+- PartyRock keep-warm: paste/Play about **2.8s**, post-tex about **20s**. Leave CDP `:18800` up when recycling the app stack.
+- Support is idle for this Adobe sprint.
 
 ---
 
@@ -174,35 +205,40 @@ Open tip PR at halt time: GitHub PR **#47** (Cycle 16), stacked on Cycle 15 bran
 | Decision | Why |
 |----------|-----|
 | Invent-dummy OK | Completion first |
-| Visual final page = success | Report flags lied |
-| Hold Generac after one visual Self Identify | Move TRAIN chain; avoid re-thrash |
+| Visual final page = success | Report flags lied; Robin scores the screen |
+| Hold Generac after one visual Self Identify | Adobe is the live TRAIN blocker |
+| `76fe2de`/`0511Z`, `8dddb88`/`0632Z`, and `0f10106`/`0709Z` are three OUTs | Collapsing them hides a date FALSE_VERIFIED and a later date WIN |
+| `date_chrome_readback=ok` is dates only | Title/Company still need `banner_repair_filled.status=ran` or a clear Errors Found banner |
 | Holdout TEST/VALIDATE forbidden during TRAIN fixes | Honest generalization |
 | DeepSeek on heuristic miss including catalog | School false “deterministic” trap |
 | No Needle integration | Fixture did not beat label matcher |
+| WE-1 always-recommit before any WE-2 tip | Second shell is follow-up, not the restart invent |
 | Poll stays ON (Zoro) under crew halt | Standing ops order; fill work stopped |
 
 ---
 
 ## What’s left open (when Yogesh restarts)
 
-1. **Land Cycle 17** (always re-commit Title/Company on Experience before Next) and sole Adobe headed re-gate to Self Identify / Submit visible, not clicked.
-2. Continue TRAIN: BJ’s → Cisco → Alignment Health with the same visual bar.
-3. Freeze TRAIN; run TEST holdout; then VALIDATE.
-4. Multi-ATS train after Workday TRAIN is honest.
-5. Keep PageAuthority + ghost-WE filters; prefer invent-fill over delete unless delete is proven safe.
-6. Prefer one smallest experiment per stuck autopsy over stacking tip PRs.
+1. **Ship Cycle 17** — always re-commit Title/Company on Experience before Next/STOP (not only inside `we_banner`). No tip SHA exists yet. Then one Adobe headed re-gate. Pass = Errors Found gone on screen, or `banner_repair_filled.status=ran` with labels, and Self Identify / Submit visible, not clicked. `date_chrome_readback=ok` alone does not pass.
+2. **Only after that lands:** WE-2, the second Work Experience shell and its Errors Found quartet. Do not open that tip first.
+3. After Adobe clears the visual bar, continue TRAIN: BJ’s (`r255947`, re-GET, URL-hot) → Cisco (`2024999`) → Alignment Health (`R2480`).
+4. Freeze TRAIN; run TEST holdout; then VALIDATE.
+5. Multi-ATS train after Workday TRAIN is honest.
+6. Keep PageAuthority + ghost-WE filters; prefer invent-fill over delete unless delete is proven safe. On Adobe, N≥2 empty-WE delete often has nothing to delete.
+7. Prefer one smallest experiment per stuck autopsy over stacking tip PRs.
 
 ---
 
 ## Where things live
 
-- **Code / tips:** GitHub `botman5/job-hunter`, many draft tip branches / PRs (#21–#47 era). This handoff branch holds School-chip era tip + local learning/gate state commits; Cycle 16 tip is on the PR #47 stack.
+- **This note:** branch `Autofill-Grokking` on GitHub `botman5/job-hunter`. The old school-chip branch `cursor/generac-school-chip-8145` was renamed/deleted.
+- **Code / tips:** School-chip era tips plus learning/gate state are in this branch’s history. Cycle 14 tip `76fe2de`, Cycle 15 tip `8dddb88`, Cycle 16 tip `0f10106` (PR **#47**, not merged to main). Cycle 17 has no SHA. Other draft tip PRs sit in the #21–#47 era.
 - **Eval notes:** `skyvern_runtime/eval_sets/`
-- **Gate OUT folders:** `skyvern_runtime/real_job_results/<run_id>/` (report, flight.log, steps/*.png)
+- **Gate OUT folders:** `skyvern_runtime/real_job_results/<run_id>/` (report, flight.log, steps/*.png). Adobe Cycle 16 autopsy: `skyvern_runtime/real_job_results/adobe_wd_20260923T0709Z/CYCLE16_AUTOPSY.md`.
 - **Status routines:** ABC / A/B/C ~30m quiet monitors while halted — they stay silent when nothing changed.
 
 ---
 
 ## One-sentence state
 
-**Autofill is dummy-only, visual-success based, Workday TRAIN-led; Generac once reached final Self Identify; Adobe (and later Generac re-gates) still die on Experience Errors Found because Title/Company paint without React commit before Next; Cycle 17 to force that commit was cancelled under stop — restart there.**
+**Autofill is dummy-only and visual-success based on the Workday TRAIN chain; Generac had one counted Self Identify and is HELD; Adobe is the live blocker and still FAILs on painted-not-committed Title/Company; restart at Cycle 17 always-recommit.**
