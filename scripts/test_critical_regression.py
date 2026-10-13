@@ -83,15 +83,15 @@ class PartyRockContracts(unittest.TestCase):
             self.assertTrue(wait_cdp_ready(timeout_s=1.0, sleep_s=0.01))
         self.assertGreaterEqual(calls["n"], 2)
 
-    def test_testing_url_stays_distinct_from_real(self) -> None:
+    def test_both_modes_open_best_resume_v1(self) -> None:
         from partyrock_config import partyrock_url
 
         real = partyrock_url(test_mode=False)
         test = partyrock_url(test_mode=True)
-        self.assertNotEqual(real, test)
-        self.assertIn("Ultron-Resume-v3", real)
-        self.assertIn("Testing", test)
-        self.assertNotIn("Testing", Path(real).name)
+        self.assertEqual(real, test)
+        self.assertIn("RJGhan0kz", real)
+        self.assertTrue(real.endswith("/Best-Resume-v1"))
+        self.assertIn("Best-Resume-v1", test)
 
 
 class ResumePipelineContracts(unittest.TestCase):

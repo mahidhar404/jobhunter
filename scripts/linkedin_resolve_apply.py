@@ -1817,7 +1817,7 @@ def playwright_session_fn(
     profile_dir = Path(profile_dir)
     nav_ms = max(1_000, min(int(timeout_ms or EXTRACT_NAV_TIMEOUT_MS), EXTRACT_NAV_TIMEOUT_MS))
 
-    # Dead CDP: do not launch Chrome (ensure waits up to 25s). Fail in ~1.5s.
+    # Dead CDP: on Windows prod start dedicated Chrome on demand; else fail fast.
     if not cdp_http_ready():
         if profile_has_live_browser(profile_dir) and not cdp_port_open():
             return {
@@ -1827,13 +1827,18 @@ def playwright_session_fn(
                 "error": profile_in_use_message(profile_dir),
                 "reason": "profile_in_use",
             }
-        return {
-            "current_url": "",
-            "page_text": "",
-            "apply_labels": [],
-            "error": "Chrome not attached",
-            "reason": "chrome_not_attached",
-        }
+        if sys.platform == "win32":
+            from linkedin_resolve_profile import ensure_linkedin_resolve_browser
+
+            ensure_linkedin_resolve_browser(wait_s=25.0)
+        if not cdp_http_ready():
+            return {
+                "current_url": "",
+                "page_text": "",
+                "apply_labels": [],
+                "error": "Chrome not attached",
+                "reason": "chrome_not_attached",
+            }
 
     from playwright.sync_api import sync_playwright
 
@@ -2592,113 +2597,127 @@ def extract_linkedin_listing(
                 return session_fn(url, profile, click_label=click_label)
         return playwright_session_fn(url, profile, click_label=click_label)
 
-    snap = _run_snap(None)
-    page_text = str(snap.get("page_text") or "")
-    cur = str(snap.get("current_url") or url)
-    html = str(snap.get("page_html") or "")
-    if snap.get("error") and not snap.get("current_url"):
-        if http_jd or http_apply.get("url") or guest_posted:
+    from chrome_ondemand import LINKEDIN, role_begin, role_end
+
+    _close_li_chrome = session_fn is None
+    if _close_li_chrome:
+        role_begin(LINKEDIN)
+    try:
+        snap = _run_snap(None)
+        page_text = str(snap.get("page_text") or "")
+        cur = str(snap.get("current_url") or url)
+        html = str(snap.get("page_html") or "")
+        if snap.get("error") and not snap.get("current_url"):
+            if http_jd or http_apply.get("url") or guest_posted:
+                return _listing_payload(
+                    jd_text=http_jd,
+                    jd_method=jd_method or ("linkedin_http" if http_jd else None),
+                    apply=http_apply,
+                    posted=guest_posted,
+                )
             return _listing_payload(
-                jd_text=http_jd,
-                jd_method=jd_method or ("linkedin_http" if http_jd else None),
-                apply=http_apply,
+                reason=str(snap.get("reason") or "browser_error"),
+                message=str(snap.get("error") or "")[:300],
                 posted=guest_posted,
             )
-        return _listing_payload(
-            reason=str(snap.get("reason") or "browser_error"),
-            message=str(snap.get("error") or "")[:300],
-            posted=guest_posted,
-        )
-    if page_looks_like_captcha(page_text):
-        return _listing_payload(
-            captcha=True,
-            reason="blocked_captcha",
-            message="CAPTCHA / bot check on LinkedIn — stopped (never solve).",
-            posted=guest_posted,
-        )
-    if page_looks_like_signin_wall(page_text, cur):
-        if http_jd or guest_posted:
+        if page_looks_like_captcha(page_text):
             return _listing_payload(
-                jd_text=http_jd,
-                jd_method=jd_method or "linkedin_http",
-                apply=http_apply,
+                captcha=True,
+                reason="blocked_captcha",
+                message="CAPTCHA / bot check on LinkedIn — stopped (never solve).",
                 posted=guest_posted,
             )
-        return _listing_payload(
-            reason="not_logged_in",
-            message=login_required_message(),
-            posted=guest_posted,
+        if page_looks_like_signin_wall(page_text, cur):
+            if http_jd or guest_posted:
+                return _listing_payload(
+                    jd_text=http_jd,
+                    jd_method=jd_method or "linkedin_http",
+                    apply=http_apply,
+                    posted=guest_posted,
+                )
+            return _listing_payload(
+                reason="not_logged_in",
+                message=login_required_message(),
+                posted=guest_posted,
+            )
+
+        snap_jd = _usable_linkedin_jd(
+            extract_linkedin_job_description(html, page_text=page_text),
+            min_chars=min_chars,
         )
+        jd = snap_jd or http_jd
+        if snap_jd:
+            jd_method = "linkedin_cdp"
+        elif http_jd and not jd_method:
+            jd_method = "linkedin_http"
 
-    snap_jd = _usable_linkedin_jd(
-        extract_linkedin_job_description(html, page_text=page_text),
-        min_chars=min_chars,
-    )
-    jd = snap_jd or http_jd
-    if snap_jd:
-        jd_method = "linkedin_cdp"
-    elif http_jd and not jd_method:
-        jd_method = "linkedin_http"
-
-    decision = decide_from_snapshot(
-        job_url=url,
-        current_url=cur,
-        page_text=page_text,
-        apply_labels=list(snap.get("apply_labels") or []),
-        profile_ready=True,
-        apply_href_candidates=list(snap.get("apply_href_candidates") or []),
-        page_html=html or None,
-    )
-    followed = False
-    if (
-        follow_ats
-        and decision.get("action") == "click_external_apply"
-        and not decision.get("url")
-    ):
-        label = str(decision.get("click_label") or "")
-        snap2 = _run_snap(label)
-        followed = True
         decision = decide_from_snapshot(
             job_url=url,
-            current_url=str(snap2.get("current_url") or ""),
-            page_text=str(snap2.get("page_text") or ""),
-            apply_labels=list(snap2.get("apply_labels") or []),
+            current_url=cur,
+            page_text=page_text,
+            apply_labels=list(snap.get("apply_labels") or []),
             profile_ready=True,
-            apply_href_candidates=list(snap2.get("apply_href_candidates") or []),
-            page_html=str(snap2.get("page_html") or "") or None,
+            apply_href_candidates=list(snap.get("apply_href_candidates") or []),
+            page_html=html or None,
         )
-        decision.pop("action", None)
-        decision.pop("click_label", None)
-        _stamp_posted_from_html(
-            decision, str(snap2.get("page_html") or ""), source="linkedin_session"
-        )
-    else:
-        decision.pop("action", None)
-        decision.pop("click_label", None)
-        _stamp_posted_from_html(decision, html, source="linkedin_session")
+        followed = False
+        if (
+            follow_ats
+            and decision.get("action") == "click_external_apply"
+            and not decision.get("url")
+        ):
+            label = str(decision.get("click_label") or "")
+            snap2 = _run_snap(label)
+            followed = True
+            decision = decide_from_snapshot(
+                job_url=url,
+                current_url=str(snap2.get("current_url") or ""),
+                page_text=str(snap2.get("page_text") or ""),
+                apply_labels=list(snap2.get("apply_labels") or []),
+                profile_ready=True,
+                apply_href_candidates=list(snap2.get("apply_href_candidates") or []),
+                page_html=str(snap2.get("page_html") or "") or None,
+            )
+            decision.pop("action", None)
+            decision.pop("click_label", None)
+            _stamp_posted_from_html(
+                decision, str(snap2.get("page_html") or ""), source="linkedin_session"
+            )
+        else:
+            decision.pop("action", None)
+            decision.pop("click_label", None)
+            _stamp_posted_from_html(decision, html, source="linkedin_session")
 
-    if not decision.get("url") and http_apply.get("url") and http_apply.get("confidence") == "high":
-        decision = http_apply
+        if (
+            not decision.get("url")
+            and http_apply.get("url")
+            and http_apply.get("confidence") == "high"
+        ):
+            decision = http_apply
 
-    if str(decision.get("reason") or "") == "easy_apply":
+        if str(decision.get("reason") or "") == "easy_apply":
+            return _listing_payload(
+                apply=decision,
+                reason="easy_apply",
+                message=str(
+                    decision.get("message")
+                    or "Easy Apply only (stays on LinkedIn) — not automating apply."
+                ),
+                followed_ats=followed,
+                posted=guest_posted,
+            )
+
         return _listing_payload(
+            jd_text=jd,
+            jd_method=jd_method,
             apply=decision,
-            reason="easy_apply",
-            message=str(
-                decision.get("message")
-                or "Easy Apply only (stays on LinkedIn) — not automating apply."
-            ),
             followed_ats=followed,
             posted=guest_posted,
         )
-
-    return _listing_payload(
-        jd_text=jd,
-        jd_method=jd_method,
-        apply=decision,
-        followed_ats=followed,
-        posted=guest_posted,
-    )
+    finally:
+        if _close_li_chrome:
+            # Keep used_at so the ~3 min idle closer shuts this profile only.
+            role_end(LINKEDIN, close=False)
 
 
 def fetch_linkedin_jd(

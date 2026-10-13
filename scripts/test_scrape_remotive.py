@@ -100,6 +100,28 @@ class RemotiveTests(unittest.TestCase):
         self.assertEqual(ok, 1)
         self.assertEqual(fail, 0)
 
+    def test_error_object_is_not_fetch_ok(self):
+        with mock.patch.object(
+            sr,
+            "fetch_json_many",
+            return_value=[("https://remotive.com/api/remote-jobs", {"message": "blocked"})],
+        ):
+            jobs, ok, fail = sr.scrape()
+        self.assertEqual(jobs, [])
+        self.assertEqual(ok, 0)
+        self.assertEqual(fail, 1)
+
+    def test_empty_jobs_array_is_still_fetch_ok(self):
+        with mock.patch.object(
+            sr,
+            "fetch_json_many",
+            return_value=[("https://remotive.com/api/remote-jobs", {"jobs": []})],
+        ):
+            jobs, ok, fail = sr.scrape()
+        self.assertEqual(jobs, [])
+        self.assertEqual(ok, 1)
+        self.assertEqual(fail, 0)
+
 
 if __name__ == "__main__":
     ok = unittest.main(exit=False).result.wasSuccessful()

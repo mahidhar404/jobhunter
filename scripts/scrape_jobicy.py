@@ -26,7 +26,7 @@ from urllib.parse import urlencode
 
 from india_scrape_common import (
     ROOT,
-    count_fetch_results,
+    count_listing_payloads,
     dedup_by_url,
     exit_if_all_fetches_failed,
     fetch_json_many,
@@ -146,9 +146,14 @@ def scrape(
     """Return (jobs, fetch_ok, fetch_fail)."""
     raw: list = []
     fetched = fetch_json_many(query_urls(poll_mode=poll_mode))
-    fetch_ok, fetch_fail = count_fetch_results(fetched)
-    for i, (_url, data) in enumerate(fetched):
-        raw.extend(_rows_from_payload(data, log_notice=(i == 0)))
+    # Credit notice on a real jobs array is fine; an error object is not.
+    fetch_ok, fetch_fail = count_listing_payloads(fetched, shape="jobs")
+    noticed = False
+    for _url, data in fetched:
+        if not (isinstance(data, dict) and isinstance(data.get("jobs"), list)):
+            continue
+        raw.extend(_rows_from_payload(data, log_notice=not noticed))
+        noticed = True
     jobs = dedup_by_url(normalize_jobs(raw, skip_keys=skip_keys))
     log(
         f"  got {len(jobs)} relevant results from {SITE}/api "

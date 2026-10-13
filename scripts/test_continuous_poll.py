@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import sys
 import tempfile
@@ -49,6 +50,33 @@ class StatePersistenceTests(unittest.TestCase):
             loaded = cp.load_state(path)
             self.assertEqual(loaded["version"], cp.STATE_VERSION)
             self.assertIn("greenhouse:okta", loaded["units"])
+
+    def test_load_state_clears_expired_circuits(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "state.json"
+            raw = {
+                "version": 2,
+                "units": {
+                    "personio:old": {
+                        "circuit_open_until": "2026-09-15T00:00:00+00:00",
+                        "circuit_reason": "http_429",
+                        "interval_s": 3600,
+                    },
+                    "ashby:live": {
+                        "circuit_open_until": "2099-01-01T00:00:00+00:00",
+                        "circuit_reason": "ashby_challenge",
+                        "interval_s": 1200,
+                    },
+                },
+                "sources": {},
+            }
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            loaded = cp.load_state(path)
+            self.assertIsNone(loaded["units"]["personio:old"].get("circuit_open_until"))
+            self.assertEqual(
+                loaded["units"]["ashby:live"].get("circuit_open_until"),
+                "2099-01-01T00:00:00+00:00",
+            )
 
     def test_mark_checked_outcome(self):
         state = cp.default_state()
@@ -355,9 +383,10 @@ class CatalogGatingTests(unittest.TestCase):
         )
         self.assertEqual(len(BUILTIN_CONTINUOUS_TERMS), 7)
         self.assertIn("analytics engineer", BUILTIN_CONTINUOUS_TERMS)
-        self.assertEqual(len(ADZUNA_CONTINUOUS_TERMS), 12)
+        self.assertEqual(len(ADZUNA_CONTINUOUS_TERMS), 13)
         self.assertIn("data scientist", ADZUNA_CONTINUOUS_TERMS)
         self.assertIn("ai engineer", ADZUNA_CONTINUOUS_TERMS)
+        self.assertIn("computer vision engineer", ADZUNA_CONTINUOUS_TERMS)
         self.assertNotIn("nlp engineer", ADZUNA_CONTINUOUS_TERMS)
         # Lean RemoteOK tags + Jobicy industries (poll unions untagged /api too).
         self.assertEqual(
@@ -996,6 +1025,77 @@ class PerBoardAtsOutcomeTests(unittest.TestCase):
         self.assertEqual(cp._parse_merge_relevant_new("added_id: x\nadded_id: y"), 2)
         self.assertEqual(cp._parse_merge_relevant_new(""), 0)
 
+    def _merge_listing_with_write_output(self, write_output):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            listing = td_path / "raw.json"
+            qualified = td_path / "qualified.json"
+            listing.write_text("[{}]", encoding="utf-8")
+            qualified.write_text("[{}]", encoding="utf-8")
+            dedup_proc = mock.Mock(returncode=0, stdout="", stderr="")
+            write_proc = mock.Mock(
+                returncode=0, stdout=write_output, stderr="",
+            )
+            with mock.patch.object(cp, "LISTINGS_POLL", td_path), \
+                 mock.patch.object(cp, "python_bin", return_value="python"), \
+                 mock.patch.object(cp, "_listing_nonempty", side_effect=[True, True]), \
+                 mock.patch.object(
+                     cp, "_chunk_qualified_listing", return_value=[qualified],
+                 ), \
+                 mock.patch.object(
+                     cp.subprocess, "run",
+                     side_effect=[dedup_proc, write_proc],
+                 ) as run:
+                result = cp.merge_listing(listing)
+            return result, run
+
+    def test_merge_listing_runs_incremental_repost_merge_before_batch_pipeline(self):
+        import dedup_jobs
+
+        with mock.patch.object(
+            dedup_jobs, "merge_reposts_for_ids", create=True,
+            return_value={"merged": 1},
+        ) as reposts, mock.patch(
+            "poll_batch_pipeline.run_poll_batch_pipeline",
+            return_value={"prune": {"moved": 0}},
+        ) as pipeline:
+            result, _run = self._merge_listing_with_write_output(
+                "added_id: job-a\nadded_id: job-b\nadded: 2\n",
+            )
+        self.assertTrue(result[0])
+        reposts.assert_called_once_with(["job-a", "job-b"])
+        pipeline.assert_called_once_with(["job-a", "job-b"])
+        self.assertIn("repost_merged=1", result[1])
+
+    def test_merge_listing_skips_incremental_repost_merge_without_added_ids(self):
+        import dedup_jobs
+
+        with mock.patch.object(
+            dedup_jobs, "merge_reposts_for_ids", create=True,
+        ) as reposts, mock.patch(
+            "poll_batch_pipeline.run_poll_batch_pipeline",
+            return_value={"prune": {"moved": 0}},
+        ):
+            result, _run = self._merge_listing_with_write_output("added: 0\n")
+        self.assertTrue(result[0])
+        reposts.assert_not_called()
+
+    def test_merge_listing_soft_fails_incremental_repost_merge(self):
+        import dedup_jobs
+
+        with mock.patch.object(
+            dedup_jobs, "merge_reposts_for_ids", create=True,
+            side_effect=RuntimeError("repost boom"),
+        ), mock.patch(
+            "poll_batch_pipeline.run_poll_batch_pipeline",
+            return_value={"prune": {"moved": 0}},
+        ):
+            result, _run = self._merge_listing_with_write_output(
+                "added_id: job-a\nadded: 1\n",
+            )
+        self.assertTrue(result[0])
+        self.assertIn("batch_pipeline", result[1])
+
     def test_linkedin_scout_cmd_is_jobspy_http_only(self):
         listing = Path("/tmp/li-poll.json")
         cmd = cp.build_scrape_cmd(
@@ -1412,12 +1512,41 @@ class AtsProbeMetaTests(unittest.TestCase):
         }
         scratch = cp._scratch_from_state(state)
         self.assertEqual(scratch["builtin_term_idx"], 4)
-        dst = {"units": {}, "sources": {}, "adzuna_term_idx": 2}
+        # Snapshot copy is not an advance — must not rewind a newer cursor.
+        dst = {"units": {}, "sources": {}, "builtin_term_idx": 6, "adzuna_term_idx": 2}
+        scratch["builtin_term_idx"] = 1  # stale ATS/feeds snapshot
         cp._apply_scratch_state(dst, scratch)
-        self.assertEqual(dst["builtin_term_idx"], 4)
+        self.assertEqual(dst["builtin_term_idx"], 6)
+        self.assertNotIn("_builtin_term_idx_dirty", scratch)
         # Untouched Adzuna cursor must not be rewritten (cross-family clobber).
         self.assertEqual(dst["adzuna_term_idx"], 2)
         self.assertNotIn("_adzuna_term_idx_dirty", scratch)
+
+    def test_builtin_term_idx_only_persists_when_dirty(self):
+        dst = {"units": {}, "sources": {}, "builtin_term_idx": 5}
+        clean = cp._scratch_from_state({"builtin_term_idx": 5, "units": {}, "sources": {}})
+        clean["builtin_term_idx"] = 3  # would stick on ai engineer if applied blindly
+        cp._apply_scratch_state(dst, clean)
+        self.assertEqual(dst["builtin_term_idx"], 5)
+
+        dirty = {
+            "builtin_term_idx": 0,
+            "_builtin_term_idx_dirty": True,
+            "units": {},
+            "sources": {},
+        }
+        cp._apply_scratch_state(dst, dirty)
+        self.assertEqual(dst["builtin_term_idx"], 0)
+
+    def test_next_builtin_terms_marks_dirty(self):
+        from poll_units import next_builtin_terms
+
+        os.environ.pop("JOBHUNTER_CONTINUOUS_POLL_BUILTIN_TERMS_PER_RUN", None)
+        state = {"builtin_term_idx": 3}
+        terms = next_builtin_terms(state)
+        self.assertEqual(terms[0], "ai engineer")
+        self.assertEqual(state["builtin_term_idx"], 5)
+        self.assertTrue(state.get("_builtin_term_idx_dirty"))
 
     def test_adzuna_term_idx_only_persists_when_dirty(self):
         dst = {"units": {}, "sources": {}, "adzuna_term_idx": 5}
@@ -1457,6 +1586,72 @@ class AtsProbeMetaTests(unittest.TestCase):
         }
         cp._apply_scratch_state(dst, dirty)
         self.assertEqual(dst["scout_term_idx"]["indeed"], 8)
+
+    def test_non_owner_tick_does_not_rewind_source_cursors(self):
+        """A feeds/ATS snapshot must not rewind another source's cursor."""
+        dst = {
+            "units": {},
+            "sources": {},
+            "builtin_term_idx": 2,
+            "adzuna_term_idx": 2,
+            "scout_term_idx": {"indeed": 5, "linkedin": 4},
+        }
+        scratch = cp._scratch_from_state({
+            "units": {},
+            "sources": {},
+            "builtin_term_idx": 2,
+            "adzuna_term_idx": 2,
+            "scout_term_idx": {"indeed": 5, "linkedin": 4},
+        })
+        scratch["builtin_term_idx"] = 0
+        scratch["adzuna_term_idx"] = 0
+        scratch["scout_term_idx"] = {"indeed": 0, "linkedin": 0}
+        self.assertNotIn("_builtin_term_idx_dirty", scratch)
+        self.assertNotIn("_adzuna_term_idx_dirty", scratch)
+        self.assertNotIn("_scout_term_idx_dirty", scratch)
+        cp._apply_scratch_state(dst, scratch)
+        self.assertEqual(dst["builtin_term_idx"], 2)
+        self.assertEqual(dst["adzuna_term_idx"], 2)
+        self.assertEqual(dst["scout_term_idx"]["indeed"], 5)
+        self.assertEqual(dst["scout_term_idx"]["linkedin"], 4)
+
+    def test_due_memory_does_not_reapply_expired_circuits(self):
+        now = datetime(2026, 9, 27, 12, 0, tzinfo=timezone.utc)
+        state = {
+            "units": {
+                "personio:salesforce": {
+                    "last_checked_at": "2026-09-27T11:00:00+00:00",
+                    "circuit_open_until": None,
+                    "circuit_reason": None,
+                }
+            },
+            "sources": {
+                "builtin": {
+                    "last_checked_at": "2026-09-27T11:00:00+00:00",
+                    "circuit_open_until": None,
+                }
+            },
+        }
+        with cp._DUE_MEMORY_MU:
+            cp._DUE_MEMORY.clear()
+            cp._DUE_MEMORY["unit:personio:salesforce"] = {
+                "last_checked_at": "2026-09-27T11:30:00+00:00",
+                "circuit_open_until": "2026-09-15T00:00:00+00:00",
+                "circuit_reason": "http_429",
+            }
+            cp._DUE_MEMORY["source:builtin"] = {
+                "last_checked_at": "2026-09-27T11:30:00+00:00",
+                "circuit_open_until": (now + timedelta(hours=2)).isoformat(),
+                "circuit_reason": "builtin_blocker",
+            }
+        try:
+            with mock.patch.object(cp, "_now_utc", return_value=now):
+                cp.apply_due_memory(state)
+            self.assertIsNone(state["units"]["personio:salesforce"].get("circuit_open_until"))
+            self.assertTrue(state["sources"]["builtin"].get("circuit_open_until"))
+        finally:
+            with cp._DUE_MEMORY_MU:
+                cp._DUE_MEMORY.clear()
 
     def test_run_family_work_marks_scout_term_idx_dirty(self):
         state = cp.default_state()

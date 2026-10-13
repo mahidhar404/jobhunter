@@ -221,6 +221,7 @@ def scrape(
         "skipped_known": 0,
         "api_total": None,
         "api_total_pages": None,
+        "fetch_failed": False,
     }
     listings: list[dict] = []
     consecutive_empty = 0
@@ -242,13 +243,13 @@ def scrape(
             job_category=job_category,
         )
         data = fetch_json(url, headers={"User-Agent": USER_AGENT})
-        if not isinstance(data, dict):
-            log(f"  page {page}: no data — stopping", err=True)
-            break
-
-        jobs = data.get("jobs") or []
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        # None, HTML, or {"message": ...} is a dead fetch — not an empty page.
+        # A real empty window is {"jobs": [], "total": 0} and must stay success.
         if not isinstance(jobs, list):
-            jobs = []
+            stats["fetch_failed"] = True
+            log(f"  page {page}: no jobs payload — stopping", err=True)
+            break
         stats["pages_fetched"] += 1
         stats["rows_seen"] += len(jobs)
         if stats["api_total"] is None:
@@ -389,6 +390,13 @@ def main() -> None:
     write_listings(out_path, listings)
     log(f"wrote {len(listings)} listings -> {out_path}")
     print_summary(stats, len(listings), out_path)
+    if stats.get("fetch_failed") and int(stats.get("pages_fetched") or 0) == 0:
+        log(
+            "soft-fail: expresskaam returned no jobs payload "
+            "(error body or fetch failure, not an empty window)",
+            err=True,
+        )
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

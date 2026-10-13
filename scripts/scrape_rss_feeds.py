@@ -4,8 +4,9 @@
 Sign-in-free public RSS feeds only. Maps items to the standard listing schema.
 Feeds have no days-back query param — keep every item in the current XML.
 WWR: programming + devops + back-end (not sales/marketing/design). Authentic
-Jobs: split keyword queries (ML / data / mlops) so WP search is not one giant
-AND. Jobspresso: site feed, still title-filtered.
+Jobs: split keyword queries (ML / data / mlops / applied scientist / AI
+engineer) so WP search is not one giant AND. Jobspresso: site feed, still
+title-filtered.
 
 Continuous poll ``--poll-mode`` fetches WWR + Authentic Jobs (Jobspresso
 stays Discover-only — chronic empty/hash_skip). Discover keeps the full
@@ -82,6 +83,16 @@ FEEDS: list[tuple[str, str, str]] = [
         "authenticjobs",
         AJ_BASE + "analytics+engineer",
         "authenticjobs-analytics",
+    ),
+    (
+        "authenticjobs",
+        AJ_BASE + "applied+scientist",
+        "authenticjobs-applied-scientist",
+    ),
+    (
+        "authenticjobs",
+        AJ_BASE + "ai+engineer",
+        "authenticjobs-ai-engineer",
     ),
     (
         "jobspresso",

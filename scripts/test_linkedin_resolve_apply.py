@@ -894,12 +894,39 @@ class TestProfilePaths(unittest.TestCase):
                         with patch(
                             "chrome_for_testing.is_daily_google_chrome", return_value=False
                         ):
-                            out = lrp.ensure_linkedin_resolve_browser(
-                                url="https://www.linkedin.com/login"
-                            )
+                            with patch(
+                                "chrome_ondemand.linkedin_is_session0_only",
+                                return_value=False,
+                            ):
+                                out = lrp.ensure_linkedin_resolve_browser(
+                                    url="https://www.linkedin.com/login"
+                                )
         self.assertTrue(out.get("ok"))
         self.assertEqual(out.get("via"), "already_running")
         open_fn.assert_called_once()
+
+    def test_ensure_relaunches_session0_only_cdp(self):
+        with patch.object(lrp, "profile_has_live_browser", return_value=True):
+            with patch.object(lrp, "cdp_port_open", return_value=True):
+                with patch(
+                    "chrome_for_testing.resolve_chrome_for_testing",
+                    return_value=Path("/usr/bin/true"),
+                ):
+                    with patch(
+                        "chrome_for_testing.is_daily_google_chrome", return_value=False
+                    ):
+                        with patch(
+                            "chrome_ondemand.linkedin_is_session0_only",
+                            return_value=True,
+                        ):
+                            with patch(
+                                "chrome_ondemand.start_linkedin_noschtask",
+                                return_value={"ok": True, "via": "noschtask"},
+                            ) as start:
+                                out = lrp.ensure_linkedin_resolve_browser()
+        start.assert_called_once()
+        self.assertTrue(out.get("ok"))
+        self.assertEqual(out.get("via"), "noschtask")
 
     def test_launch_login_default_uses_ensure(self):
         with patch.object(
@@ -1270,6 +1297,13 @@ class TestResolveWithSessionFn(unittest.TestCase):
         self.assertNotIn("bring_to_front", src)
         self.assertIn("cdp_http_ready", src)
 
+    def test_extract_leaves_linkedin_chrome_for_idle_close(self):
+        import inspect
+
+        src = inspect.getsource(lra.extract_linkedin_listing)
+        self.assertIn("role_end(LINKEDIN, close=False)", src)
+        self.assertNotIn("role_end(LINKEDIN, close=True)", src)
+
 
 class TestResolveProfileNoActivate(unittest.TestCase):
     def test_profile_module_has_no_osascript_activate(self):
@@ -1288,6 +1322,67 @@ class TestResolveProfileNoActivate(unittest.TestCase):
 
         sig = inspect.signature(lrp.open_url_via_cdp)
         self.assertTrue(sig.parameters["background"].default)
+
+    def test_reuse_linkedin_session_tab_does_not_create_when_tab_exists(self):
+        feed = {
+            "id": "FEED1",
+            "type": "page",
+            "url": "https://www.linkedin.com/feed/",
+        }
+        extra = {
+            "id": "FEED2",
+            "type": "page",
+            "url": "https://www.linkedin.com/feed/",
+        }
+        with patch("partyrock_tabs.list_page_targets", return_value=[feed, extra]), patch(
+            "partyrock_tabs.create_tab"
+        ) as create, patch("partyrock_tabs.close_tab", return_value=True) as close, patch(
+            "partyrock_tabs.cdp_json", return_value="Target activated"
+        ) as cdp_json:
+            out = lrp.reuse_linkedin_session_tab(
+                url="https://www.linkedin.com/feed/",
+                create_if_missing=True,
+            )
+        self.assertTrue(out.get("ok"))
+        self.assertTrue(out.get("reused"))
+        self.assertFalse(out.get("created"))
+        self.assertEqual(out.get("kept_id"), "FEED1")
+        self.assertIn("FEED2", out.get("closed") or [])
+        create.assert_not_called()
+        close.assert_called()
+        activate_paths = [
+            str(c.args[0])
+            for c in cdp_json.call_args_list
+            if c.args
+        ]
+        self.assertTrue(any("/json/activate/" in p for p in activate_paths))
+
+    def test_open_url_via_cdp_reuses_existing_linkedin_tab(self):
+        feed = {
+            "id": "FEED1",
+            "type": "page",
+            "url": "https://www.linkedin.com/feed/",
+        }
+        with patch.object(
+            lrp,
+            "reuse_linkedin_session_tab",
+            return_value={"ok": True, "reused": True, "created": False, "kept_id": "FEED1"},
+        ) as reuse, patch("partyrock_tabs.create_tab") as create:
+            ok = lrp.open_url_via_cdp("https://www.linkedin.com/login")
+        self.assertTrue(ok)
+        reuse.assert_called_once()
+        create.assert_not_called()
+
+    def test_ps1_already_up_reuses_list_not_json_new(self):
+        src = Path(__file__).resolve().parent.joinpath("open_linkedin_windows.ps1").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("/json/list", src)
+        self.assertIn("Reuse-LinkedInSessionTab", src)
+        # Already-up path must not Start-Process a login URL (that opens a tab).
+        cdp_block = src.split("if ($cdpUp)")[1].split("Write-Host \"Opening LinkedIn login")[0]
+        self.assertNotIn("Start-Process", cdp_block)
+        self.assertIn("Reuse-LinkedInSessionTab", cdp_block)
 
     def test_ensure_defaults_no_steal_focus(self):
         import inspect

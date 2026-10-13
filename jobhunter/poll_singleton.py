@@ -30,6 +30,11 @@ from jobhunter.platform.process import cmdlines_matching, pid_alive
 
 LOCK_FILENAME = "continuous_poll.lock"
 PID_FILENAME = "continuous_poll.pid"
+# Dashboard / bash helper pid. NativeStart does not rewrite it, so a dead
+# PID here makes health checks that trust the file report poll down.
+SUPERVISED_PID_FILENAME = "continuous_poll_supervised.pid"
+# Pre-NativeStart leftover. Nothing current writes or health-reads this file.
+LEGACY_PID_FILENAME = "continuous_poll_pid.txt"
 POLL_CMDLINE_MARKERS = (
     "scripts/continuous_poll.py",
     "scripts\\continuous_poll.py",
@@ -57,6 +62,7 @@ class PollSingleton:
         self._fh: IO | None = fh
         self.lock_path = lock_path
         self.pid_path = pid_path
+        self.supervised_pid_path = lock_path.parent.parent / SUPERVISED_PID_FILENAME
         self._mutex_handle = mutex_handle
         self.pid = os.getpid()
         self._released = False
@@ -87,6 +93,7 @@ class PollSingleton:
                     self.pid_path.unlink()
         except (OSError, ValueError, IndexError):
             pass
+        _clear_supervised_pidfile_if_self(self.supervised_pid_path, self.pid)
 
     def __enter__(self) -> "PollSingleton":
         return self
@@ -165,6 +172,65 @@ def _is_poll_cmdline(cmd: str) -> bool:
         or part.endswith("/continuous_poll.py")
         for part in parts
     )
+
+
+def supervised_pid_path(logs: Path | None = None) -> Path:
+    base = Path(logs) if logs is not None else logs_dir()
+    return base / SUPERVISED_PID_FILENAME
+
+
+def refresh_stale_supervised_pidfile(
+    logs: Path | None = None,
+    pid: int | None = None,
+) -> bool:
+    """Write ``logs/continuous_poll_supervised.pid`` when it is missing or dead.
+
+    A different live PID is left alone so a real supervisor owner is not
+    overwritten. Returns True when this process wrote the file.
+    """
+    path = supervised_pid_path(logs)
+    me = int(pid if pid is not None else os.getpid())
+    existing = _read_pid_file(path)
+    if existing and existing != me and pid_alive(existing):
+        return False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{me}\n", encoding="utf-8")
+    except OSError:
+        return False
+    return True
+
+
+def _clear_supervised_pidfile_if_self(path: Path, pid: int) -> None:
+    try:
+        if not path.is_file():
+            return
+        existing = _read_pid_file(path)
+        if existing == int(pid):
+            path.unlink()
+    except OSError:
+        pass
+
+
+def clear_stale_legacy_poll_pidfile(logs: Path | None = None) -> bool:
+    """Remove leftover ``logs/continuous_poll_pid.txt`` when its PID is dead.
+
+    Current health uses ``continuous_poll_supervised.pid`` and
+    ``run_locks/continuous_poll.pid``. The Sept-era ``_pid.txt`` is not
+    written anymore; a dead PID there makes operators think poll is wedged.
+    """
+    base = Path(logs) if logs is not None else logs_dir()
+    path = base / LEGACY_PID_FILENAME
+    if not path.is_file():
+        return False
+    pid = _read_pid_file(path)
+    if pid and pid_alive(pid):
+        return False
+    try:
+        path.unlink()
+    except OSError:
+        return False
+    return True
 
 
 def find_live_poll_pids() -> list[int]:
@@ -304,6 +370,11 @@ def acquire_poll_singleton(
     if _held is not None:
         return _held
 
+    try:
+        clear_stale_legacy_poll_pidfile(logs)
+    except Exception:
+        pass
+
     orphans = find_live_poll_pids()
     if orphans:
         return None
@@ -344,6 +415,10 @@ def acquire_poll_singleton(
     try:
         pid_path.write_text(str(os.getpid()) + "\n", encoding="utf-8")
     except OSError:
+        pass
+    try:
+        refresh_stale_supervised_pidfile(logs)
+    except Exception:
         pass
 
     held = PollSingleton(

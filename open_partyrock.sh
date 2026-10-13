@@ -12,8 +12,8 @@
 #   Prefer Windows for real PartyRock login.
 #
 # URL comes from partyrock.json via scripts/partyrock_config.py:
-#   Real / Test Mode OFF (default): Ultron-Resume-v3
-#   Test Mode ON / TEST_MODE=1:     Ultron-Resume-v3-Testing
+#   Real / Test Mode OFF (default): Best-Resume-v1
+#   Test Mode ON / TEST_MODE=1:     Best-Resume-v1
 #
 # Usage:
 #   ./open_partyrock.sh                        # Real app (production default)

@@ -1487,7 +1487,7 @@ def main() -> None:
             "type": "builtin_stage",
             "source_id": "builtin",
             "stage": "detail",
-            "outcome": "failed" if detail_blocker and not listings else "ok",
+            "outcome": "failed" if detail_blocker else "ok",
             "url_count": len(url_to_term),
             "listing_count": len(listings),
             "detail_skipped": False,
@@ -1498,7 +1498,7 @@ def main() -> None:
     if should_abort_for_429() and not listings:
         log("failed: builtin_blocker:http 429 exhausted during detail", err=True)
         raise SystemExit(2)
-    if detail_blocker and not listings:
+    if detail_blocker:
         log(f"failed: builtin_blocker:{detail_blocker} during detail", err=True)
         raise SystemExit(2)
 

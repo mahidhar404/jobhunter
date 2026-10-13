@@ -821,9 +821,9 @@ def test_handle_start_409s_when_pipeline_still_live():
         assert payload.get("test_mode") is False
         assert payload.get("partyrock_mode") == "real"
         url = payload.get("partyrock_url") or ""
-        assert "VLnKjx0N6" in url
-        assert url.endswith("/Ultron-Resume-v3")
-        assert "Testing" not in url
+        assert "RJGhan0kz" in url
+        assert url.endswith("/Best-Resume-v1")
+        assert "VLnKjx0N6" not in url
         assert "qmkzfuEtp" not in url
 
 
@@ -858,8 +858,8 @@ def test_handle_start_test_mode_uses_testing_url() -> None:
         assert payload.get("test_mode") is True
         assert payload.get("partyrock_mode") == "test"
         url = payload.get("partyrock_url") or ""
-        assert "qmkzfuEtp" in url
-        assert "Ultron-Resume-v3-Testing" in url
+        assert "RJGhan0kz" in url
+        assert "Best-Resume-v1" in url
 
 
 def test_ensure_partyrock_passes_mode_url() -> None:

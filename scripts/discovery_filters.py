@@ -735,6 +735,14 @@ _YOE_RANGE_RE = re.compile(
     rf"(?:{_YOE_OF_EXP})?\b",
     re.I,
 )
+# "3+2 years", "5+2 years of experience" — min+span / min+max display.
+# Capture the floor only; never the addend or implied high end.
+_YOE_PLUS_ADDEND_RE = re.compile(
+    rf"\b(\d{{1,2}})\s*{_YOE_PLUS}\s*\d{{1,2}}\s*"
+    r"(?:years?|yrs?\.?)\s*"
+    rf"(?:{_YOE_OF_EXP})?\b",
+    re.I,
+)
 # "YOE: 8", "years of experience: 7+"
 _YOE_LABEL_RE = re.compile(
     r"\b(?:yoe|years?\s+of\s+experience|years?\s+experience)\s*[:=]\s*"
@@ -746,8 +754,8 @@ _YOE_AFTER_NUMBER_MONTHS_RE = re.compile(r"\s*\+?\s*months?\b", re.I)
 
 # Company-history / tenure blurbs — not candidate requirements.
 # e.g. "holding company with more than 20 years of experience"
-# Preferred / nice-to-have section headers are *not* tenure — they feed the
-# display max when a hard floor also exists (see extract_min_required_yoe).
+# Preferred / nice-to-have section headers are *not* tenure — they are
+# collected separately and never raise the required-years stamp.
 _YOE_TENURE_BEFORE_RE = re.compile(
     r"(?:"
     r"(?:more|over)\s+than|"
@@ -1400,8 +1408,8 @@ def _collect_strict_yoe_pools(blob: str) -> tuple[list[int], list[int]]:
     """Return (hard_mins, preferred_mins) from strict YOE patterns.
 
     Tenure / approximate / ``or equivalent`` hits are dropped. Preferred and
-    nice-to-have floors go into ``preferred_mins`` so display can take the max
-    with hard floors without feeding prune.
+    nice-to-have floors go into ``preferred_mins`` so callers can ignore them;
+    they never raise the required-years stamp or prune gate.
     """
     hard: list[int] = []
     preferred: list[int] = []
@@ -1419,6 +1427,9 @@ def _collect_strict_yoe_pools(blob: str) -> tuple[list[int], list[int]]:
         else:
             hard.append(n)
 
+    def _in_range_span(start: int) -> bool:
+        return any(rs <= start < re_ for rs, re_ in range_spans)
+
     for m in _YOE_RANGE_RE.finditer(blob):
         if _yoe_match_unit_is_months(blob, m):
             range_spans.append(m.span())
@@ -1427,6 +1438,14 @@ def _collect_strict_yoe_pools(blob: str) -> tuple[list[int], list[int]]:
         _take(min(lo, hi), m.start(), m.end(), m)
         # Always record span so plain matches don't re-hit the upper bound,
         # even when the range itself was soft/preferred.
+        range_spans.append(m.span())
+    for m in _YOE_PLUS_ADDEND_RE.finditer(blob):
+        if _in_range_span(m.start()):
+            continue
+        if _yoe_match_unit_is_months(blob, m):
+            range_spans.append(m.span())
+            continue
+        _take(int(m.group(1)), m.start(), m.end(), m)
         range_spans.append(m.span())
     for rx in (
         _YOE_MIN_PLUS_RE,
@@ -1449,21 +1468,21 @@ def extract_min_required_yoe(
     title: str | None = None,
     description: str | None = None,
 ) -> int | None:
-    """Return the highest YOE floor for the UI chip, or None if undetermined.
+    """Return the required YOE floor for the UI chip, or None if undetermined.
 
-    Ranges use the **lower** bound; ``N+`` uses N. Across matches, take the
-    **max** of those mins. When a hard (Basic / required) floor and a
-    preferred floor both appear, preferred can raise the stamp (e.g. Basic 3+
-    + Preferred 5+ → 5). Preferred-only text still returns None so we do not
-    invent a requirement. Ignores company-tenure blurbs and ``~`` / equivalent.
+    Ranges and ``N+M`` addends use the **lower** bound (first number). ``N+``
+    uses N. Preferred / nice-to-have floors never raise the stamp (Basic 3+ /
+    Preferred 5+ → 3). Across hard matches, take the max of those mins.
+    Preferred-only text still returns None so we do not invent a requirement.
+    Ignores company-tenure blurbs and ``~`` / equivalent.
     """
     blob = _yoe_blob(text, title=title, description=description)
     if not blob:
         return None
-    hard, preferred = _collect_strict_yoe_pools(blob)
+    hard, _preferred = _collect_strict_yoe_pools(blob)
     if not hard:
         return None
-    return _sane_yoe_max(hard + preferred)
+    return _sane_yoe_max(hard)
 
 
 def extract_min_required_yoe_hard(
@@ -1474,8 +1493,8 @@ def extract_min_required_yoe_hard(
 ) -> int | None:
     """Highest **required** YOE floor only (preferred / soft never included).
 
-    Used by prune / ``requires_excessive_experience``. Display chips use
-    ``extract_min_required_yoe`` which may raise via preferred floors.
+    Same bound as ``extract_min_required_yoe`` — preferred never raises the
+    chip or the prune gate.
     """
     blob = _yoe_blob(text, title=title, description=description)
     if not blob:
@@ -1502,14 +1521,30 @@ def extract_min_required_yoe_fallback(
         return None
     mins: list[int] = []
     range_spans: list[tuple[int, int]] = []
+
+    def _in_range_span(start: int) -> bool:
+        return any(rs <= start < re_ for rs, re_ in range_spans)
+
     for m in _YOE_FALLBACK_RANGE_RE.finditer(blob):
         if _yoe_match_unit_is_months(blob, m):
             range_spans.append(m.span())
             continue
         if _yoe_match_is_soft(blob, m.start(), m.end()):
+            range_spans.append(m.span())
             continue
         lo, hi = int(m.group(1)), int(m.group(2))
         mins.append(min(lo, hi))
+        range_spans.append(m.span())
+    for m in _YOE_PLUS_ADDEND_RE.finditer(blob):
+        if _in_range_span(m.start()):
+            continue
+        if _yoe_match_unit_is_months(blob, m):
+            range_spans.append(m.span())
+            continue
+        if _yoe_match_is_soft(blob, m.start(), m.end()):
+            range_spans.append(m.span())
+            continue
+        mins.append(int(m.group(1)))
         range_spans.append(m.span())
     for rx in (
         _YOE_FALLBACK_YEARS_OF_WORDS_EXP_RE,
@@ -1572,11 +1607,12 @@ def requires_excessive_experience(
 ) -> bool:
     """True when display minimum YOE is >= EXCESSIVE_YOE_MIN (6+).
 
-    Uses the same floor as list chips: stamped hard(+preferred raise) via
-    ``extract_min_required_yoe``, else fallback ``~N+``. Preferred-only text
-    (no hard floor) still returns None from extract and does not prune.
-    Soft ``~`` in the JD text still does not stamp or prune. Months
-    durations ("6 months") are not years and do not prune.
+    Uses the same lower-bound floor as list chips: hard required years via
+    ``extract_min_required_yoe`` (never preferred / high end of a range),
+    else fallback ``~N+``. Preferred-only text (no hard floor) still returns
+    None from extract and does not prune. Soft ``~`` in the JD text still
+    does not stamp or prune. Months durations ("6 months") are not years
+    and do not prune.
     """
     ymin = extract_min_required_yoe(text, title=title, description=description)
     if ymin is None:
@@ -2564,6 +2600,16 @@ def auto_delete_reason(
     if is_excluded_job_type(job_type):
         return "contract"
     if not location_matches_regions(location, regions):
+        return "non_us_location"
+    # Location "Remote"/empty is kept for US. A JD that requires India
+    # (region_for_job) must still drop when India discovery is off.
+    # A positive US/India location stamp wins inside region_for_job, so
+    # this does not drop a US city that merely mentions India.
+    enabled = normalize_regions(regions)
+    jd_region = region_for_job(title=title, location=location, description=description)
+    if jd_region == "india" and "india" not in enabled:
+        return "non_us_location"
+    if jd_region == "us" and enabled and "us" not in enabled:
         return "non_us_location"
     if requires_security_clearance(
         title=title,

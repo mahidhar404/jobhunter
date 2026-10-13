@@ -312,6 +312,73 @@ STRUCTURAL_LINE_PREFIXES = ("\\begin{document}", "\\end{document}", "\\documentc
                              "\\titlespacing", "\\needspace", "\\setlist")
 
 
+def original_tex_path(tex_path: Path) -> Path:
+    """``resume.tex`` → ``resume_original.tex`` (stem + ``_original`` + suffix)."""
+    tex_path = Path(tex_path)
+    return tex_path.with_name(f"{tex_path.stem}_original{tex_path.suffix}")
+
+
+def write_partyrock_latex(out_path: Path, cleaned: str) -> Path:
+    """Persist PartyRock LaTeX as working file + untouched original (same bytes).
+
+    Call only on a new PartyRock generation (after ``fix_known_latex_bugs``).
+    Always refreshes ``*_original.tex`` when PartyRock is re-run. Fit/compile
+    and editor recompile paths must rewrite only ``out_path``, never the original.
+    """
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(cleaned, encoding="utf-8")
+    original = original_tex_path(out_path)
+    original.write_text(cleaned, encoding="utf-8")
+    return original
+
+
+def strip_spurious_company_line_breaks(text: str) -> str:
+    """Remove trailing ``\\\\`` on company/location lines before bullets.
+
+    PartyRock often emits the Ultron job shape with an extra linebreak::
+
+        \\textbf{Title} \\hfill \\textit{dates}\\\\
+        \\textbf{Company} \\hfill City, ST\\\\
+        \\vspace{2pt}
+        \\begin{itemize}
+
+    The perfect template has **no** ``\\\\`` after the company line — only after
+    the role/date line. The extra break creates an empty line that stacks with
+    ``\\vspace{2pt}`` and itemize ``topsep=4pt``, which reads as a large white
+    gap between the job header and the first bullet.
+
+    Strip trailing ``\\\\`` only when the next non-empty line is ``\\vspace`` or
+    ``\\begin{itemize}``. Never strip role/date lines (``\\hfill \\textit{...}``).
+    """
+    import re
+
+    lines = (text or "").split("\n")
+    out: list[str] = []
+    role_date_re = re.compile(r"\\hfill\s*\\textit\{")
+    trail_break_re = re.compile(r"\\\\\s*$")
+    for i, line in enumerate(lines):
+        next_nonempty = ""
+        for j in range(i + 1, len(lines)):
+            cand = lines[j].strip()
+            if cand:
+                next_nonempty = cand
+                break
+        stripped = line.rstrip()
+        if (
+            trail_break_re.search(stripped)
+            and not role_date_re.search(stripped)
+            and (
+                next_nonempty.startswith(r"\vspace")
+                or next_nonempty.startswith(r"\begin{itemize}")
+            )
+        ):
+            out.append(trail_break_re.sub("", stripped))
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def fix_known_latex_bugs(text: str) -> str:
     """PartyRock's own LaTeX generation has a recurring bug (seen across
     multiple real runs, not an extraction artifact): it randomly emits one
@@ -325,11 +392,16 @@ def fix_known_latex_bugs(text: str) -> str:
     braces in ways this per-line scan isn't meant for."""
     lines = text.split("\n")
     fixed = []
+    depth = 0
     for line in lines:
         if not line.strip() or line.strip().startswith(STRUCTURAL_LINE_PREFIXES):
+            for ch in line:
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth = max(0, depth - 1)
             fixed.append(line)
             continue
-        depth = 0
         out_chars = []
         for ch in line:
             if ch == "{":
@@ -352,7 +424,38 @@ def fix_known_latex_bugs(text: str) -> str:
     from dash_cleanup import strip_dash_separators
 
     result, _ = strip_dash_separators(result, latex_ligatures=True)
+    # PartyRock often writes skill headers like "Cloud & Infrastructure"
+    # with a bare &. Tectonic treats & as an alignment tab and halts
+    # ("Misplaced alignment tab character &"). Escape only bare &;
+    # leave already-escaped \& alone.
+    import re
+
+    result = _escape_bare_ampersands_outside_align(result)
+    result = strip_spurious_company_line_breaks(result)
     return sanitize_titlesec_corruption(result)
+
+
+_ALIGN_BEGIN_RE = re.compile(
+    r"\\begin\{(tabular\*?|align\*?|aligned|alignat\*?|array|matrix|bmatrix|pmatrix)\}"
+)
+_ALIGN_END_RE = re.compile(
+    r"\\end\{(tabular\*?|align\*?|aligned|alignat\*?|array|matrix|bmatrix|pmatrix)\}"
+)
+
+
+def _escape_bare_ampersands_outside_align(text: str) -> str:
+    """Escape skill-header ``&`` without breaking tabular/align column separators."""
+    out: list[str] = []
+    depth = 0
+    for line in (text or "").split("\n"):
+        depth += len(_ALIGN_BEGIN_RE.findall(line))
+        if depth <= 0:
+            line = re.sub(r"(?<!\\)&", r"\\&", line)
+        depth -= len(_ALIGN_END_RE.findall(line))
+        if depth < 0:
+            depth = 0
+        out.append(line)
+    return "\n".join(out)
 
 
 def sanitize_titlesec_corruption(text: str) -> str:
@@ -401,10 +504,10 @@ def partyrock_page_blocker(page) -> str | None:
     lowered = body.lower()
     if "flow not found" in lowered or "error 404, flow not found" in lowered:
         return (
-            "PartyRock Flow not found (404) for the configured Ultron URL — "
+            "PartyRock Flow not found (404) for the configured Best Resume v1 URL — "
             "app unpublished/deleted or session cannot see private Flows. "
             "Sign in via scripts\\open_partyrock_windows.ps1 (ChromePartyRock), "
-            "confirm Ultron-Resume-v3 (+ Testing) exists under @yo68749, update "
+            "confirm Best-Resume-v1 exists under @yo68749, update "
             "partyrock.json if the URL changed, then Retry."
         )
     if "sign in to join the party" in lowered:
@@ -544,8 +647,30 @@ def open_fresh_partyrock_tab(
     return page, tab_info
 
 
+def _normalize_scraped_latex(text: str) -> str:
+    """Trim prose wrappers so scoring/compile see a real document body."""
+    if not text:
+        return ""
+    start = text.find("\\documentclass")
+    if start < 0:
+        return text.strip()
+    end = text.rfind("\\end{document}")
+    if end < 0:
+        return text[start:].strip()
+    return text[start : end + len("\\end{document}")].strip()
+
+
 def _score_latex_candidate(text: str) -> int:
-    """Rank scraped PartyRock blobs; prefer a real resume over prompt/rules text."""
+    """Rank scraped PartyRock blobs; prefer a real resume over prompt/rules text.
+
+    Ultron-Resume-v3 (2026-09 layout) embeds a full FIXED TEMPLATE with
+    ``% FILL:`` markers in a **Latex template** card. That blob also has
+    ``\\documentclass``…``\\end{document}`` and used to outrank an empty
+    **final latex resume** card — Stripe AI Solutions Developer stuck with
+    tectonic ``Missing \\begin{document}`` on the ``BEGIN FIXED TEMPLATE``
+    prose line.
+    """
+    text = _normalize_scraped_latex(text or "")
     if not text or "documentclass" not in text or "\\end{document}" not in text:
         return -1
     if "\\begin{document}" not in text:
@@ -556,12 +681,28 @@ def _score_latex_candidate(text: str) -> int:
         return -1
     if "\\documentclass((" in text:
         return -1
+    # FIXED TEMPLATE widget / instructions that embed the fillable skeleton.
+    if (
+        "% fill" in lowered
+        or "fixed template" in lowered
+        or "begin fixed template" in lowered
+        or "end fixed template" in lowered
+    ):
+        return -1
+    # Placeholder body from the unfilled template (even if FILL comments stripped).
+    if "first last" in lowered and "company name | city" in lowered:
+        return -1
+    if "555-0100" in text and "name@example.com" in lowered:
+        return -1
     score = 100
     stripped = text.lstrip()
     if stripped.startswith("\\documentclass"):
         score += 50
     if "\\documentclass[" in text or "\\documentclass{" in text:
         score += 20
+    # Prefer filled resumes (itemize bullets) over short stubs.
+    if "\\item" in text:
+        score += 40
     # Prefer complete-looking resumes without swallowing the whole page.
     n = len(text)
     if 1500 <= n <= 40000:
@@ -569,6 +710,30 @@ def _score_latex_candidate(text: str) -> int:
     elif n > 40000:
         score -= 20
     return score
+
+
+def _split_partyrock_js_hits(js_hits) -> tuple[bool, list[str], list[str]]:
+    """Split evaluate() hits into (press_locked, press_texts, legacy_texts).
+
+    Best Resume v1 returns ``{pressCard: true}`` when a Press / final-latex
+    card is on the page, even if that card is still empty. Legacy string hits
+    must be ignored in that case so the Template widget cannot win.
+    """
+    press_locked = False
+    press_texts: list[str] = []
+    legacy: list[str] = []
+    if not isinstance(js_hits, list):
+        return False, press_texts, legacy
+    for item in js_hits:
+        if isinstance(item, dict):
+            if item.get("pressCard"):
+                press_locked = True
+            text = item.get("text")
+            if text:
+                press_texts.append(str(text))
+        elif item:
+            legacy.append(str(item))
+    return press_locked, press_texts, legacy
 
 
 def find_latex_code(page) -> str | None:
@@ -579,6 +744,30 @@ def find_latex_code(page) -> str | None:
     ``_content_*`` div with **zero** ``<code>`` / ``<pre>`` nodes — LawPro
     sat "Play running" for 6+ minutes with body text containing a full
     ``\\documentclass``…``\\end{document}`` while this scraper returned None.
+
+    Ultron-Resume-v3: prefer the **final latex resume** card.
+
+    Best Resume v1 (2026-10, ``…/RJGhan0kz/Best-Resume-v1``), after
+    ``ensure_desktop_viewport``. No iframe, textarea, contenteditable, or
+    shadow root. Cards are ``[data-testid="widget-card"]`` (not
+    ``Card-root``). Order: JD Input, Press, Constants, Template, Craftsman,
+    Reviewer.
+
+    Final LaTeX is only the **Press** card (``data-variant="output"``):
+
+    - title: ``[data-testid="card-title"]`` text ``Press`` (case-insensitive)
+    - filled: ``[data-testid="widget-content"] [data-testid="markdown"]``
+      (one ``<p>`` with ``<br>`` breaks; ``innerText`` is the LaTeX)
+    - empty: ``[data-testid="widget-not-ready"]`` inside widget-content
+    - mobile collapse: ``data-variant="output-mobile"`` and
+      ``[data-testid="card-subtitle"][data-has-content="true"]``
+
+    **Template** (``data-variant="static"``) is a full document without
+    ``% FILL`` markers. Its optional-arg brackets are PartyRock-escaped
+    (``\\documentclass<<LB>>11pt,letterpaper<<RB>>{article…}``), which still
+    scores as a resume. A page-wide scan therefore saves Template while
+    Press is empty. If a Press or final-latex card exists, return only that
+    card's text, or None.
     """
     candidates: list[str] = []
 
@@ -599,10 +788,122 @@ def find_latex_code(page) -> str | None:
         js_hits = page.evaluate(
             """() => {
               const out = [];
+              const SKIP_TITLES = [
+                'latex template',
+                'template',
+                'constants',
+                'job description',
+                'jd input',
+                'jd deconstructor',
+                'initial plain text',
+                'ats score',
+                'hiring manager',
+                'craftsman',
+                'reviewer',
+              ];
+              const cardTitle = (card) => {
+                const el =
+                  card.querySelector('[data-testid="card-title"]') ||
+                  card.querySelector('h1,h2,h3,h4,h5');
+                return ((el && (el.innerText || el.textContent)) || '').trim().toLowerCase();
+              };
+              const isFinalCard = (card) => {
+                const title = cardTitle(card);
+                return title === 'press' || title.includes('final latex');
+              };
+              const shouldSkipCard = (card) => {
+                const title = cardTitle(card);
+                if (!title) return false;
+                if (isFinalCard(card)) return false;
+                return SKIP_TITLES.some((s) => title === s || title.includes(s));
+              };
+              const cardContentText = (card) => {
+                const title = cardTitle(card);
+                let t = (card.innerText || '').trim();
+                if (title && t.toLowerCase().startsWith(title)) {
+                  t = t.slice(title.length).trim();
+                }
+                return t;
+              };
+
+              const looksLikeDoc = (t) =>
+                !!t &&
+                t.includes('documentclass') &&
+                t.includes('\\\\end{document}');
+
+              // Best Resume v1 cards have data-testid=widget-card and do not
+              // use mantine Card-root. Ultron cards still match Card-root.
+              const cards = [
+                ...document.querySelectorAll(
+                  '[data-testid="widget-card"], .mantine-Card-root, [class*="Card-root"]'
+                ),
+              ];
+              const finalCards = cards.filter(isFinalCard);
+              if (finalCards.length) {
+                const hits = [];
+                for (const card of finalCards) {
+                  const chunks = [];
+                  const md = card.querySelector('[data-testid="markdown"]');
+                  if (md) chunks.push(md.innerText || '');
+                  const content = card.querySelector('[data-testid="widget-content"]');
+                  if (
+                    content &&
+                    !content.querySelector('[data-testid="widget-not-ready"]')
+                  ) {
+                    chunks.push(content.innerText || '');
+                  }
+                  const sub = card.querySelector(
+                    '[data-testid="card-subtitle"][data-has-content="true"]'
+                  );
+                  if (sub) chunks.push(sub.innerText || '');
+                  for (const el of card.querySelectorAll('pre, code')) {
+                    chunks.push(el.innerText || '');
+                  }
+                  chunks.push(cardContentText(card));
+                  const paras = [...card.querySelectorAll('p')].filter(
+                    (p) => !p.closest('[data-testid="widget-not-ready"]')
+                  );
+                  let start = -1;
+                  let end = -1;
+                  for (let i = 0; i < paras.length; i++) {
+                    const t = paras[i].innerText || '';
+                    if (start < 0 && t.includes('\\\\documentclass')) start = i;
+                    if (start >= 0 && t.includes('\\\\end{document}')) {
+                      end = i;
+                      break;
+                    }
+                  }
+                  if (start >= 0 && end >= start) {
+                    chunks.push(
+                      paras
+                        .slice(start, end + 1)
+                        .map((p) => p.innerText || '')
+                        .join('\\n')
+                    );
+                  }
+                  for (const chunk of chunks) {
+                    if (looksLikeDoc(chunk)) hits.push(chunk);
+                  }
+                }
+                const payload = [{ pressCard: true }];
+                for (const hit of hits) payload.push({ pressCard: true, text: hit });
+                return payload;
+              }
+              for (const card of cards) {
+                const title = cardTitle(card);
+                if (!title.includes('final latex')) continue;
+                const t = cardContentText(card);
+                if (looksLikeDoc(t)) out.push(t);
+              }
+
               const nodes = document.querySelectorAll(
                 'div, article, section, pre, code, p, [class*="content"]'
               );
               for (const el of nodes) {
+                const skipCard = el.closest
+                  ? el.closest('.mantine-Card-root, [class*="Card-root"]')
+                  : null;
+                if (skipCard && shouldSkipCard(skipCard)) continue;
                 const t = el.innerText || '';
                 if (!t.includes('documentclass') || !t.includes('\\\\end{document}')) {
                   continue;
@@ -620,41 +921,59 @@ def find_latex_code(page) -> str | None:
                 }
                 if (!childHas) out.push(t);
               }
-              // Sibling <p> join: first documentclass para → end{document} para.
-              const paras = [...document.querySelectorAll('p')];
-              let start = -1;
-              let end = -1;
-              for (let i = 0; i < paras.length; i++) {
-                const t = paras[i].innerText || '';
-                if (start < 0 && t.includes('\\\\documentclass')) start = i;
-                if (start >= 0 && t.includes('\\\\end{document}')) {
-                  end = i;
-                  break;
+              // Sibling <p> join inside the final-latex card first; else page-wide
+              // but skip paragraphs that live under Latex template / constants.
+              const joinParas = (paras) => {
+                let start = -1;
+                let end = -1;
+                for (let i = 0; i < paras.length; i++) {
+                  const t = paras[i].innerText || '';
+                  if (start < 0 && t.includes('\\\\documentclass')) start = i;
+                  if (start >= 0 && t.includes('\\\\end{document}')) {
+                    end = i;
+                    break;
+                  }
                 }
+                if (start >= 0 && end >= start) {
+                  out.push(
+                    paras
+                      .slice(start, end + 1)
+                      .map((p) => p.innerText || '')
+                      .join('\\n')
+                  );
+                }
+              };
+              for (const card of cards) {
+                if (!cardTitle(card).includes('final latex')) continue;
+                joinParas([...card.querySelectorAll('p')]);
               }
-              if (start >= 0 && end >= start) {
-                out.push(
-                  paras
-                    .slice(start, end + 1)
-                    .map((p) => p.innerText || '')
-                    .join('\\n')
-                );
-              }
+              const pageParas = [...document.querySelectorAll('p')].filter((p) => {
+                const card = p.closest
+                  ? p.closest('.mantine-Card-root, [class*="Card-root"]')
+                  : null;
+                return !(card && shouldSkipCard(card));
+              });
+              joinParas(pageParas);
               return out;
             }"""
         )
-        if isinstance(js_hits, list):
-            candidates.extend(str(x) for x in js_hits if x)
+        press_locked, press_texts, legacy = _split_partyrock_js_hits(js_hits)
+        if press_locked:
+            # Drop page-wide <code>/<pre> hits. Those can be the Template.
+            candidates = press_texts
+        else:
+            candidates.extend(legacy)
     except Exception:
         pass
 
     best: str | None = None
     best_score = -1
     for text in candidates:
-        score = _score_latex_candidate(text)
+        normalized = _normalize_scraped_latex(text)
+        score = _score_latex_candidate(normalized)
         if score > best_score:
             best_score = score
-            best = text
+            best = normalized
     return best if best_score >= 0 else None
 
 
@@ -714,12 +1033,12 @@ def main() -> None:
         "--test-mode",
         action="store_true",
         default=None,
-        help="Use PartyRock Testing app (Ultron-Resume-v3-Testing)",
+        help="Use PartyRock test URL from partyrock.json (Best-Resume-v1)",
     )
     parser.add_argument(
         "--real",
         action="store_true",
-        help="Use PartyRock Real app (Ultron-Resume-v3)",
+        help="Use PartyRock Real app (Best-Resume-v1)",
     )
     parser.add_argument(
         "--print-url",
@@ -736,7 +1055,7 @@ def main() -> None:
     elif args.test_mode:
         test_mode = True
     else:
-        test_mode = test_mode_from_env(default=True)
+        test_mode = test_mode_from_env(default=False)
 
     url = partyrock_url(test_mode=test_mode)
     mode = partyrock_mode_label(test_mode=test_mode)
@@ -769,8 +1088,16 @@ def main() -> None:
 
     target_id: str | None = None
     success = False
+    from chrome_ondemand import PARTYROCK, role_begin, role_end
+
+    role_begin(PARTYROCK)
     try:
         cdp_wait_start = time.monotonic()
+        if not wait_for_cdp_http(cdp_http, timeout_s=CDP_WAIT_S):
+            if sys.platform == "win32":
+                from chrome_for_testing import ensure_partyrock_browser_direct
+
+                ensure_partyrock_browser_direct(wait_for_cdp=True, wait_s=CDP_WAIT_S)
         if not wait_for_cdp_http(cdp_http, timeout_s=CDP_WAIT_S):
             log(
                 f"error: CDP {cdp_http} did not come up within {CDP_WAIT_S:.0f}s "
@@ -954,8 +1281,11 @@ def main() -> None:
                     sys.exit(1)
 
                 cleaned = fix_known_latex_bugs(strip_line_numbers(latex_text))
-                out_path.write_text(cleaned, encoding="utf-8")
-                log(f"wrote tailored resume -> {args.out} (total {time.monotonic() - run_start:.0f}s)")
+                original = write_partyrock_latex(out_path, cleaned)
+                log(
+                    f"wrote tailored resume -> {args.out} "
+                    f"(+ {original.name}; total {time.monotonic() - run_start:.0f}s)"
+                )
                 success = True
 
                 if keep_open and target_id:
@@ -1000,6 +1330,7 @@ def main() -> None:
                 log(f"warn: failed to close PartyRock tab {target_id}: {e}")
             if not job_id:
                 clear_tab_meta(job_dir)
+        role_end(PARTYROCK, close=not (success and keep_open))
 
 
 if __name__ == "__main__":

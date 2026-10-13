@@ -2540,13 +2540,21 @@ def _run_subprocess_step(cmd: list[str], log_name: str, timeout_s: int,
     step_start = time.monotonic()
     workdir = str(cwd) if cwd is not None else str(ROOT)
     # New session = own process group so abort can kill children (JobSpy, etc.).
+    # Windows: CREATE_NO_WINDOW so scout/scrape/write children do not flash consoles.
     try:
+        extra = {"start_new_session": True}
+        try:
+            from jobhunter.platform.spawn import hidden_child_kwargs
+
+            extra = hidden_child_kwargs()
+        except Exception:
+            pass
         proc = subprocess.Popen(
             cmd,
             cwd=workdir,
             stdout=log_file,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            **extra,
         )
     except OSError as e:
         try:
@@ -4129,8 +4137,10 @@ def _run_discovery_completion_pipeline(
             if exit_code != 0:
                 print(
                     f"warn: completion dedup_jobs exit={exit_code} "
-                    "(soft — continuing Discover completion)"
+                    "(soft — continuing Discover completion; phase not marked done)"
                 )
+                completion = _checkpoint_completion()
+                continue
 
         elif phase == "backfill_jd":
             if not _discovery_backfill_jd_enabled():
@@ -4463,6 +4473,7 @@ def _discovery_maintenance_loop() -> None:
 
 def _startup_discovery_recovery() -> None:
     """On dashboard startup: auto-resume scrape or run completion pipeline."""
+    _wait_jobs_list_boot()
     try:
         # Merge stranded listings before any checkpoint clear/heal.
         _ingest_stranded_listings(reason="startup")

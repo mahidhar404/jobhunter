@@ -272,6 +272,110 @@
       "street": "7346 Oak Lane",
       "unit": "Unit 11A",
       "generated": true
+    },
+    {
+      "city": "Alpharetta",
+      "state": "GA",
+      "zip": "30060",
+      "street": "1109 Maple Avenue",
+      "unit": "Unit 7C",
+      "generated": true
+    },
+    {
+      "city": "Christiansburg",
+      "state": "VA",
+      "zip": "22201",
+      "street": "8335 Riverside Avenue",
+      "unit": "Unit 9C",
+      "generated": true
+    },
+    {
+      "city": "Rock Hill",
+      "state": "SC",
+      "zip": "29301",
+      "street": "6250 Parkview Drive",
+      "unit": "Apt 13E",
+      "generated": true
+    },
+    {
+      "city": "Beaverton",
+      "state": "OR",
+      "zip": "97401",
+      "street": "1632 Riverside Avenue",
+      "unit": "Apt 11E",
+      "generated": true
+    },
+    {
+      "city": "St. Petersburg",
+      "state": "FL",
+      "zip": "33602",
+      "street": "4209 Parkview Drive",
+      "unit": "Apt 17C",
+      "generated": true
+    },
+    {
+      "city": "Cambridge",
+      "state": "MA",
+      "zip": "02169",
+      "street": "4898 Parkview Drive",
+      "unit": "Unit 10E",
+      "generated": true
+    },
+    {
+      "city": "Woburn",
+      "state": "MA",
+      "zip": "02108",
+      "street": "8132 Parkview Drive",
+      "unit": "Apt 15E",
+      "generated": true
+    },
+    {
+      "city": "Redwood City",
+      "state": "CA",
+      "zip": "94612",
+      "street": "7695 Cedar Street",
+      "unit": "Apt 14F",
+      "generated": true
+    },
+    {
+      "city": "Bloomington",
+      "state": "MN",
+      "zip": "55425",
+      "street": "6444 Oak Lane",
+      "unit": "Unit 4D",
+      "generated": true
+    },
+    {
+      "city": "Green Bay",
+      "state": "WI",
+      "zip": "53202",
+      "street": "2059 Riverside Avenue",
+      "unit": "Unit 9E",
+      "generated": true
+    },
+    {
+      "city": "Naperville",
+      "state": "IL",
+      "zip": "60601",
+      "street": "6421 Oak Lane",
+      "unit": "Apt 16A",
+      "generated": true
+    },
+    {
+      "city": "Parsippany",
+      "state": "NJ",
+      "zip": "07302",
+      "street": "6749 Parkview Drive",
+      "unit": "Apt 17B",
+      "generated": true
+    },
+    {
+      "city": "Council Bluffs",
+      "state": "IA",
+      "zip": "50309",
+      "street": "2805 Cedar Street",
+      "unit": "Apt 16A",
+      "generated": true
     }
   ]
 }

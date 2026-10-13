@@ -25,7 +25,7 @@ from urllib.parse import urlencode
 
 from india_scrape_common import (
     ROOT,
-    count_fetch_results,
+    count_listing_payloads,
     dedup_by_url,
     exit_if_all_fetches_failed,
     fetch_json_many,
@@ -126,12 +126,11 @@ def scrape(
     log(f"  {ATTRIBUTION}")
     raw: list = []
     fetched = fetch_json_many(query_urls(poll_mode=poll_mode))
-    fetch_ok, fetch_fail = count_fetch_results(fetched)
+    # {"message": ...} without a jobs array is an error body, not an empty feed.
+    fetch_ok, fetch_fail = count_listing_payloads(fetched, shape="jobs")
     for _url, data in fetched:
-        if isinstance(data, dict):
-            rows = data.get("jobs") or []
-            if isinstance(rows, list):
-                raw.extend(rows)
+        if isinstance(data, dict) and isinstance(data.get("jobs"), list):
+            raw.extend(data["jobs"])
     jobs = dedup_by_url(normalize_jobs(raw, skip_keys=skip_keys))
     log(
         f"  got {len(jobs)} relevant results from {SITE}/api "

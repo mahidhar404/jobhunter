@@ -152,6 +152,37 @@ class NormalizeTests(unittest.TestCase):
             )
         self.assertEqual(cm.exception.code, 2)
 
+    def test_error_object_is_not_fetch_ok(self):
+        with mock.patch.object(
+            sr,
+            "fetch_json_many",
+            return_value=[("https://remoteok.com/api", {"message": "blocked"})],
+        ):
+            jobs, ok, fail, raw_n = sr.scrape(poll_mode=True)
+        self.assertEqual(jobs, [])
+        self.assertEqual(ok, 0)
+        self.assertEqual(fail, 1)
+        self.assertEqual(raw_n, 0)
+        with self.assertRaises(SystemExit) as cm:
+            from india_scrape_common import exit_if_all_fetches_failed
+
+            exit_if_all_fetches_failed(
+                site="remoteok", fetch_ok=ok, fetch_fail=fail, wrote=0,
+            )
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_empty_array_is_still_fetch_ok(self):
+        with mock.patch.object(
+            sr,
+            "fetch_json_many",
+            return_value=[("https://remoteok.com/api", [])],
+        ):
+            jobs, ok, fail, raw_n = sr.scrape(poll_mode=True)
+        self.assertEqual(jobs, [])
+        self.assertEqual(ok, 1)
+        self.assertEqual(fail, 0)
+        self.assertEqual(raw_n, 0)
+
 
 if __name__ == "__main__":
     ok = unittest.main(exit=False).result.wasSuccessful()

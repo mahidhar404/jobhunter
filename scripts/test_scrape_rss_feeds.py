@@ -76,7 +76,11 @@ class RssFeedTests(unittest.TestCase):
         self.assertTrue(any("remote-back-end-programming-jobs.rss" in u for u in urls))
         self.assertTrue(any("jobspresso.co/feed" in u for u in urls))
         self.assertTrue(any("data+engineer" in u for u in urls))
+        self.assertTrue(any("applied+scientist" in u for u in urls))
+        self.assertTrue(any("ai+engineer" in u for u in urls))
         self.assertIn("weworkremotely-devops", labels)
+        self.assertIn("authenticjobs-applied-scientist", labels)
+        self.assertIn("authenticjobs-ai-engineer", labels)
         self.assertFalse(any("sales" in u or "marketing" in u for u in urls))
 
     def test_poll_mode_keeps_authenticjobs_drops_jobspresso(self):
@@ -85,6 +89,9 @@ class RssFeedTests(unittest.TestCase):
         self.assertIn("weworkremotely", ids)
         self.assertIn("authenticjobs", ids)
         self.assertNotIn("jobspresso", ids)
+        labels = {label for _pid, _u, label in poll}
+        self.assertIn("authenticjobs-applied-scientist", labels)
+        self.assertIn("authenticjobs-ai-engineer", labels)
 
 
 if __name__ == "__main__":

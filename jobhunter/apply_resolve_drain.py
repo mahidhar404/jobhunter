@@ -159,7 +159,16 @@ def is_open_job(job: dict) -> bool:
     if not isinstance(job, dict):
         return False
     status = str(job.get("status") or "").strip().lower()
-    if status in ("deleted", "merged", "applied", "blocked_captcha", "ready", "stuck"):
+    if status in (
+        "deleted",
+        "merged",
+        "applied",
+        "blocked_captcha",
+        "ready",
+        "ready_for_review",
+        "resume_ready",
+        "stuck",
+    ):
         return False
     if status and status not in _OPEN_STATUSES and status not in ("open", "new", "pending"):
         if status in ("progress", "filling", "tailoring", "cancelled"):
@@ -588,6 +597,55 @@ def count_unresolved_drain_candidates(
     )
 
 
+def select_unresolved_drain_candidates_from_store(
+    *,
+    limit: int | None = None,
+    skip_ids: set[str] | None = None,
+    now_ts: float | None = None,
+    cooldown_s: float | None = None,
+    session_ready: bool = False,
+    enqueue_times: dict[str, float] | None = None,
+    page_size: int = 20,
+    max_scan: int = 400,
+) -> list[dict]:
+    """Newest-first unresolved batch via paged SQLite — not ``list(jobs)``."""
+    try:
+        import jobs_db
+        from jobs_lock import use_jobs_db
+    except ImportError:
+        return []
+    if not use_jobs_db():
+        return []
+    need = int(limit) if limit is not None and limit > 0 else drain_batch_size()
+    page = max(int(page_size), need)
+    found: list[dict] = []
+    offset = 0
+    while len(found) < need and offset < int(max_scan):
+        chunk = jobs_db.list_open_jobs_newest(
+            limit=page,
+            offset=offset,
+            readonly=True,
+            unresolved_only=True,
+            exclude_linkedin=not session_ready,
+        )
+        if not chunk:
+            break
+        picked = select_unresolved_drain_candidates(
+            chunk,
+            limit=None,
+            skip_ids=skip_ids,
+            now_ts=now_ts,
+            cooldown_s=cooldown_s,
+            session_ready=session_ready,
+            enqueue_times=enqueue_times,
+        )
+        found.extend(picked)
+        offset += len(chunk)
+        if len(chunk) < page:
+            break
+    return found[:need]
+
+
 def _active_queue_job_ids() -> set[str]:
     try:
         from jobhunter import queue as work_queue
@@ -843,6 +901,98 @@ def drain_status_for_api() -> dict[str, Any]:
     }
 
 
+_DEFAULT_LINKEDIN_CHROME_WAIT_S = 25.0
+
+
+def drip_should_start_linkedin(
+    *,
+    waiting_li: int,
+    session_ready: bool,
+    cdp_up: bool,
+    session0_only: bool,
+) -> bool:
+    """True when drip must request headed Resolve Chrome.
+
+    LinkedIn shells waiting on a session start Chrome when ``:18801`` is
+    down or Session 0 only. No LinkedIn work → do not start. Session 1 +
+    CDP already up → reuse the existing tab (no new window or tab).
+    """
+    if int(waiting_li or 0) <= 0:
+        return False
+    del session_ready  # reuse vs start is CDP/session0, not cookie-ready
+    if session0_only:
+        return True
+    return not bool(cdp_up)
+
+
+def _linkedin_waiting_count(
+    *,
+    load_jobs_fn: Callable[[], list] | None,
+    jobs: list | None = None,
+) -> int:
+    """Open LinkedIn shells that still need a live resolve session."""
+    if load_jobs_fn is None and jobs is None:
+        try:
+            import jobs_db
+
+            return int(jobs_db.count_open_linkedin_estimate(readonly=True) or 0)
+        except Exception:
+            return 0
+    rows = jobs if jobs is not None else (load_jobs_fn() if load_jobs_fn else []) or []
+    return max(
+        0,
+        count_unresolved_drain_candidates(rows, now_ts=time.time(), cooldown_s=0, session_ready=True)
+        - count_unresolved_drain_candidates(rows, now_ts=time.time(), cooldown_s=0, session_ready=False),
+    )
+
+
+def _ensure_linkedin_chrome_for_drip(
+    *,
+    start_fn: Callable[[], dict] | None = None,
+    wait_ready_fn: Callable[[], bool] | None = None,
+    wait_s: float = _DEFAULT_LINKEDIN_CHROME_WAIT_S,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> dict[str, Any]:
+    """Start headed Resolve Chrome and wait until ``session_ready``."""
+    start = start_fn
+    if start is None:
+        from chrome_ondemand import start_linkedin_noschtask
+
+        start = start_linkedin_noschtask
+    launched = start() or {}
+    out: dict[str, Any] = {
+        "requested": True,
+        "started": bool(launched.get("started")),
+        "via": launched.get("via"),
+        "ok": bool(launched.get("ok")),
+        "session_ready": False,
+    }
+    if launched.get("error"):
+        out["error"] = str(launched.get("error"))[:200]
+    sleeper = sleep_fn or time.sleep
+    deadline = time.monotonic() + max(0.0, float(wait_s))
+
+    def _ready() -> bool:
+        if wait_ready_fn is not None:
+            return bool(wait_ready_fn())
+        try:
+            from jobhunter.linkedin_resolve_drain import session_is_ready
+
+            return bool(session_is_ready())
+        except Exception:
+            return False
+
+    while True:
+        if _ready():
+            out["session_ready"] = True
+            out["ok"] = True
+            return out
+        if time.monotonic() >= deadline:
+            break
+        sleeper(0.25)
+    return out
+
+
 def drain_once(
     *,
     session_ready_fn: Callable[[], bool] | None = None,
@@ -854,8 +1004,19 @@ def drain_once(
     now_ts: float | None = None,
     cooldown_s: float | None = None,
     write_state: bool = True,
+    start_linkedin_fn: Callable[[], dict] | None = None,
+    linkedin_cdp_up_fn: Callable[[], bool] | None = None,
+    linkedin_session0_fn: Callable[[], bool] | None = None,
+    chrome_wait_s: float | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
 ) -> dict[str, Any]:
-    """One pass: backoff check → select unresolved (any source) → enqueue enrich."""
+    """One pass: backoff check → select unresolved (any source) → enqueue enrich.
+
+    When LinkedIn shells are waiting and Resolve Chrome is down or Session 0
+    only, start headed ``ChromeLinkedInResolve`` on the interactive desktop,
+    wait ``session_ready``, then include those rows. Idle-close shuts that
+    profile only (~3 min unused). PartyRock is not started here.
+    """
     now = time.time() if now_ts is None else float(now_ts)
     summary: dict[str, Any] = {
         "ok": True,
@@ -890,16 +1051,7 @@ def drain_once(
 
     ready = bool(session_is_ready(session_ready_fn=session_ready_fn))
     summary["session_ready"] = ready
-
-    if load_jobs_fn is None:
-
-        def _load() -> list:
-            from jobs_lock import locked_jobs_for_read
-
-            with locked_jobs_for_read() as data:
-                return list(data.get("jobs") or [])
-
-        load_jobs_fn = _load
+    summary["linkedin_chrome"] = {"requested": False, "reason": "no_linkedin_work"}
 
     if enqueue_fn is None:
 
@@ -913,33 +1065,94 @@ def drain_once(
     if active_ids_fn is None:
         active_ids_fn = _active_queue_job_ids
 
-    jobs = load_jobs_fn() or []
     skip = set(active_ids_fn() or ())
     limit = int(batch_size if batch_size is not None else drain_batch_size())
-    selected = select_unresolved_drain_candidates(
-        jobs,
-        limit=limit + 1,
-        skip_ids=skip,
-        now_ts=now,
-        cooldown_s=cooldown_s,
+    jobs: list | None = None
+    if load_jobs_fn is not None:
+        jobs = load_jobs_fn() or []
+        waiting_li = _linkedin_waiting_count(load_jobs_fn=None, jobs=jobs)
+    else:
+        waiting_li = _linkedin_waiting_count(load_jobs_fn=None)
+    summary["linkedin_waiting_session"] = waiting_li
+
+    cdp_up = False
+    session0_only = False
+    if linkedin_cdp_up_fn is not None:
+        cdp_up = bool(linkedin_cdp_up_fn())
+    else:
+        try:
+            from chrome_ondemand import linkedin_cdp_up as _li_cdp_up
+
+            cdp_up = bool(_li_cdp_up())
+        except Exception:
+            cdp_up = False
+    if linkedin_session0_fn is not None:
+        session0_only = bool(linkedin_session0_fn())
+    else:
+        try:
+            from chrome_ondemand import linkedin_is_session0_only as _li_s0
+
+            session0_only = bool(_li_s0())
+        except Exception:
+            session0_only = False
+
+    if drip_should_start_linkedin(
+        waiting_li=waiting_li,
         session_ready=ready,
-    )
+        cdp_up=cdp_up,
+        session0_only=session0_only,
+    ):
+        chrome = _ensure_linkedin_chrome_for_drip(
+            start_fn=start_linkedin_fn,
+            wait_ready_fn=(session_ready_fn if session_ready_fn is not None else None),
+            wait_s=(
+                _DEFAULT_LINKEDIN_CHROME_WAIT_S
+                if chrome_wait_s is None
+                else float(chrome_wait_s)
+            ),
+            sleep_fn=sleep_fn,
+        )
+        summary["linkedin_chrome"] = chrome
+        ready = bool(chrome.get("session_ready")) or bool(
+            session_is_ready(session_ready_fn=session_ready_fn)
+        )
+        summary["session_ready"] = ready
+    elif waiting_li > 0:
+        summary["linkedin_chrome"] = {
+            "requested": False,
+            "reason": "already_session1",
+            "started": False,
+        }
+
+    if load_jobs_fn is None:
+        selected = select_unresolved_drain_candidates_from_store(
+            limit=limit + 1,
+            skip_ids=skip,
+            now_ts=now,
+            cooldown_s=cooldown_s,
+            session_ready=ready,
+        )
+        try:
+            import jobs_db
+
+            pending = jobs_db.count_open_unresolved_estimate(readonly=True)
+        except Exception:
+            pending = len(selected)
+    else:
+        selected = select_unresolved_drain_candidates(
+            jobs or [],
+            limit=limit + 1,
+            skip_ids=skip,
+            now_ts=now,
+            cooldown_s=cooldown_s,
+            session_ready=ready,
+        )
+        pending = count_unresolved_drain_candidates(
+            jobs or [], now_ts=now, cooldown_s=cooldown_s, session_ready=ready
+        )
     more = len(selected) > limit
     batch = selected[:limit]
-    pending = count_unresolved_drain_candidates(
-        jobs, now_ts=now, cooldown_s=cooldown_s, session_ready=ready
-    )
-    # LinkedIn shells waiting on a session are still Open; count them too.
-    waiting_li = 0
-    if not ready:
-        waiting_li = count_unresolved_drain_candidates(
-            jobs, now_ts=now, cooldown_s=0, session_ready=True
-        ) - count_unresolved_drain_candidates(
-            jobs, now_ts=now, cooldown_s=0, session_ready=False
-        )
-        waiting_li = max(0, waiting_li)
     summary["pending_estimate"] = pending
-    summary["linkedin_waiting_session"] = waiting_li
     summary["more_remaining"] = more or (pending > len(batch))
 
     if not batch:

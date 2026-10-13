@@ -1024,22 +1024,22 @@ def test_yoe_extract_and_excessive():
     assert not requires_excessive_experience(
         description="We have 15 years of experience serving customers."
     )
-    # Basic + Preferred: chip takes the higher floor; prune uses display YOE.
+    # Basic + Preferred: chip uses the hard floor only (never preferred raise).
     lillyish = (
         "Basic Requirements:\n"
         "3+ years of experience in data engineering or data analytics\n"
         "Preferred Qualifications:\n"
         "5+ years of experience in data engineering or data analytics\n"
     )
-    assert extract_min_required_yoe(description=lillyish) == 5
+    assert extract_min_required_yoe(description=lillyish) == 3
     assert not requires_excessive_experience(description=lillyish)
-    # Preferred raising display above 5 prunes (Yogesh: YOE > 5).
+    # Preferred 8+ must not raise the stamp or prune a 3+ required role.
     high_pref = (
         "Basic Requirements: 3+ years of experience.\n"
         "Preferred Qualifications: 8+ years of experience."
     )
-    assert extract_min_required_yoe(description=high_pref) == 8
-    assert requires_excessive_experience(description=high_pref)
+    assert extract_min_required_yoe(description=high_pref) == 3
+    assert not requires_excessive_experience(description=high_pref)
     assert should_keep_listing(
         title="Data Scientist",
         location="Remote, US",
@@ -1053,15 +1053,61 @@ def test_yoe_extract_and_excessive():
 
 
 
-def test_yoe_prefers_higher_preferred_over_basic():
-    """Eli Lilly-style Basic 3+ / Preferred 5+ → chip stamps 5 (max floor)."""
+def test_yoe_uses_lower_bound_only():
+    """Tag / prune use the minimum required years — never the high end."""
+    assert extract_min_required_yoe(description="3-5 years of experience") == 3
+    assert extract_min_required_yoe(description="3 to 5 years of experience") == 3
+    assert extract_min_required_yoe(description="3-5+ years of experience") == 3
+    assert extract_min_required_yoe(description="4+ years of experience") == 4
+    assert extract_min_required_yoe(description="4+ years of experience required") == 4
+    assert extract_min_required_yoe(description="5+2 years of experience") == 5
+    assert extract_min_required_yoe(description="3+2 years of experience") == 3
+    assert extract_min_required_yoe(description="6+ years of experience") == 6
+    assert extract_min_required_yoe(description="4-6 years of experience") == 4
+    assert extract_min_required_yoe(description="3-6 years of experience") == 3
+    # High ends of those phrases must never become the stamp.
+    assert extract_min_required_yoe(description="3-5 years of experience") != 5
+    assert extract_min_required_yoe(description="3+2 years of experience") != 5
+    assert extract_min_required_yoe(description="5+2 years of experience") != 7
+    assert extract_min_required_yoe(description="4-6 years of experience") != 6
+    assert not requires_excessive_experience(description="4-6 years of experience")
+    assert not requires_excessive_experience(description="3-6 years of experience")
+    assert requires_excessive_experience(description="6+ years of experience")
+    # Basic 3+ / Preferred 5+ is the old "3+2" raise — stamp 3, not 5.
+    lillyish = (
+        "Basic Requirements:\n"
+        "3+ years of experience in data engineering or data analytics.\n"
+        "Preferred Qualifications:\n"
+        "5+ years of experience in data engineering or data analytics.\n"
+    )
+    assert extract_min_required_yoe(description=lillyish) == 3
+    assert extract_min_required_yoe_fallback(description=lillyish) is None
+    assert not requires_excessive_experience(description=lillyish)
+    # Basic 5+ / Preferred 7+ is the old "5+2" raise — stamp 5, not 7.
+    five_plus_two = (
+        "Basic Requirements: 5+ years of experience.\n"
+        "Preferred Qualifications: 7+ years of experience."
+    )
+    assert extract_min_required_yoe(description=five_plus_two) == 5
+    assert not requires_excessive_experience(description=five_plus_two)
+    # Preferred 8+ must not stamp or prune.
+    high_pref = (
+        "Basic Requirements: 3+ years of experience.\n"
+        "Preferred Qualifications: 8+ years of experience."
+    )
+    assert extract_min_required_yoe(description=high_pref) == 3
+    assert not requires_excessive_experience(description=high_pref)
+
+
+def test_yoe_ignores_preferred_raise():
+    """Eli Lilly-style Basic 3+ / Preferred 5+ → chip stamps 3 (hard floor)."""
     jd = (
         "Basic Requirements:\n"
         "3+ years of experience in data engineering or data analytics.\n"
         "Preferred Qualifications:\n"
         "5+ years of experience in data engineering or data analytics.\n"
     )
-    assert extract_min_required_yoe(description=jd) == 5
+    assert extract_min_required_yoe(description=jd) == 3
     assert extract_min_required_yoe_fallback(description=jd) is None
     assert not requires_excessive_experience(description=jd)
 
@@ -1553,6 +1599,43 @@ def test_region_aware_auto_delete():
     ) == "non_us_location"
 
 
+def test_india_only_jd_dropped_when_location_ambiguous_and_india_off():
+    """Remote + 'must be located in India' must not enter US-only discovery."""
+    india_jd = "Must be located in India. Build ML systems."
+    assert auto_delete_reason(
+        title="Data Scientist",
+        location="Remote",
+        description=india_jd,
+        regions=["us"],
+    ) == "non_us_location"
+    assert not should_keep_listing(
+        title="Data Scientist",
+        location="Remote",
+        description=india_jd,
+        regions=["us"],
+    )
+    assert should_keep_listing(
+        title="Data Scientist",
+        location="Remote",
+        description=india_jd,
+        regions=["us", "india"],
+    )
+    # Positive US location wins over India wording in the JD.
+    assert auto_delete_reason(
+        title="Data Scientist",
+        location="Austin, TX",
+        description=india_jd,
+        regions=["us"],
+    ) is None
+    # Undetermined remote without an India requirement stays.
+    assert auto_delete_reason(
+        title="Data Scientist",
+        location="Remote",
+        description="Fully remote role.",
+        regions=["us"],
+    ) is None
+
+
 def test_yoe_fallback_prunes_at_6_or_more():
     """Display fallback YOE (UI ``~``) prunes when N >= 6; 5 stays."""
     fallback_only = "7+ years of professional software/ML engineering exper"
@@ -1815,7 +1898,8 @@ if __name__ == "__main__":
     test_civilian_security_engineer_kept()
     test_should_keep_listing()
     test_yoe_extract_and_excessive()
-    test_yoe_prefers_higher_preferred_over_basic()
+    test_yoe_uses_lower_bound_only()
+    test_yoe_ignores_preferred_raise()
     test_yoe_fallback_display_only()
     test_work_mode_fallback()
     test_citizenship_and_greencard()
@@ -1831,6 +1915,7 @@ if __name__ == "__main__":
     test_region_for_location()
     test_region_for_job_jd_only_geo()
     test_region_aware_auto_delete()
+    test_india_only_jd_dropped_when_location_ambiguous_and_india_off()
     test_yoe_fallback_prunes_at_6_or_more()
     test_approx_yoe_never_prunes_via_auto_delete_reason()
     test_yoe_threshold_six_or_more_keeps_five_and_months()

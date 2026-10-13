@@ -346,6 +346,7 @@ class DashboardHTTPServer(ThreadingHTTPServer):
     """Bind with SO_REUSEADDR *before* listen so Refresh can reclaim :8787."""
 
     allow_reuse_address = True
+    request_queue_size = 64
 
 
 def _remember_bound_port(port: int) -> None:
@@ -580,7 +581,7 @@ def _gzip_response_body(body: bytes) -> bytes:
             _response_gzip_wait[key] = ev
             owner = True
     if not owner:
-        ev.wait(20)
+        ev.wait(3)
         with _response_gzip_lock:
             hit = _response_gzip_cache.get(key)
         if hit is not None:
@@ -972,8 +973,25 @@ def _signal_pids(pids: list[int], sig: int) -> list[int]:
     return signaled
 
 
+def _force_kill_pids(pids: list[int]) -> None:
+    """Hard-stop PIDs that survived SIGTERM.
+
+    Windows has no ``signal.SIGKILL``. ``taskkill /F /T`` is the force step.
+    """
+    if os.name == "nt":
+        from jobhunter.platform.spawn import terminate_pid
+
+        for pid in pids:
+            terminate_pid(int(pid), graceful_s=2.0)
+        return
+    sig = getattr(signal, "SIGKILL", None)
+    if sig is None:
+        return
+    _signal_pids(pids, sig)
+
+
 def _kill_pids_term_then_kill(pids: list[int], *, wait_s: float = 5.0) -> list[int]:
-    """SIGTERM then SIGKILL lingering PIDs. Returns PIDs we attempted to kill."""
+    """SIGTERM then force-kill lingering PIDs. Returns PIDs we attempted to kill."""
     uniq = sorted({int(p) for p in pids if p})
     if not uniq:
         return []
@@ -992,7 +1010,7 @@ def _kill_pids_term_then_kill(pids: list[int], *, wait_s: float = 5.0) -> list[i
         if alive:
             time.sleep(0.15)
     if alive:
-        _signal_pids(alive, signal.SIGKILL)
+        _force_kill_pids(alive)
     return uniq
 
 
@@ -2387,6 +2405,9 @@ from http_jobs import (  # noqa: E402
 _run_submit_followup = _adopt_fn(_jobs__run_submit_followup)
 
 class Handler(BaseHTTPRequestHandler):
+    # Do not sit on a dead Tailscale/browser socket past Serve's 502 window.
+    timeout = 15
+
     def log_message(self, fmt, *args):
         pass
 
@@ -3020,6 +3041,7 @@ def _install_lifecycle_signal_handlers() -> None:
 
 def _startup_reconcile_async() -> None:
     """Orphan + triage migrate after listen — never block first HTML/API."""
+    _wait_jobs_list_boot()
     try:
         orphaned = _force_stuck_orphaned_in_progress(ignore_age=True)
         if orphaned:
@@ -3052,9 +3074,9 @@ def _startup_reconcile_async() -> None:
 def main():
     global _http_server
     _apply_dashboard_env_defaults()
-    # PartyRock CDP stays warm for the web role so Generate resume is not a
-    # cold Chrome start. Refresh must not tear it down (CHR3). Full quit still
-    # stops it. Never wipe ChromePartyRock. Fill CfT is still on-demand.
+    # Dedicated Chromes start on demand (Generate / resolve) and idle-close.
+    # Refresh must not tear PartyRock down (CHR3). Full quit still can.
+    # Never wipe ChromePartyRock. Fill CfT is still on-demand.
     try:
         start_partyrock_keepwarm()
     except Exception as e:

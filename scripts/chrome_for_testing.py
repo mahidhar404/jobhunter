@@ -453,11 +453,36 @@ def launch_partyrock_interactive_windows(
         "started": False,
         "error": None,
     }
-    if cdp_port_open(OPENCLAW_CDP_PORT):
+    session0_only = False
+    caller_sid = 1
+    try:
+        from chrome_ondemand import (
+            PARTYROCK,
+            current_session_id,
+            partyrock_is_session0_only,
+            stop_role,
+        )
+
+        caller_sid = int(current_session_id())
+        session0_only = bool(partyrock_is_session0_only())
+    except Exception:
+        PARTYROCK = "partyrock"  # type: ignore[assignment]
+        stop_role = None  # type: ignore[assignment]
+        caller_sid = 1
+        session0_only = False
+    result["caller_session"] = caller_sid
+    result["session0_only"] = session0_only
+    # CDP in Session 0 is a ghost window. Do not treat it as already running.
+    if cdp_port_open(OPENCLAW_CDP_PORT) and not session0_only:
         result["ok"] = True
         result["started"] = True
         result["via"] = "already_running"
         return result
+    if session0_only and stop_role is not None:
+        try:
+            stop_role(PARTYROCK)
+        except Exception:
+            pass
     if not ps1.is_file():
         result["error"] = f"missing open_partyrock_windows.ps1: {ps1}"
         return result
@@ -471,38 +496,61 @@ def launch_partyrock_interactive_windows(
             )
         except (OSError, subprocess.CalledProcessError):
             ps1_arg = r"C:\Users\yoges\job-hunter\scripts\open_partyrock_windows.ps1"
+    # Session 0 cannot Start-Process a visible Chrome. Omit -NoSchTask so
+    # open_partyrock_windows.ps1 uses schtasks /IT (same as LinkedIn).
+    no_schtask = caller_sid != 0
     cmd = [
         _powershell_exe(),
         "-NoProfile",
+        "-WindowStyle",
+        "Hidden",
         "-ExecutionPolicy",
         "Bypass",
         "-File",
         ps1_arg,
-        "-NoWait",
     ]
+    if no_schtask:
+        cmd.append("-NoSchTask")
+    cmd.append("-NoWait")
     if url:
         cmd.extend(["-Url", url])
-    if not wait_for_cdp:
+    result["no_schtask"] = no_schtask
+    if not wait_for_cdp and no_schtask:
         try:
+            extra = {"start_new_session": True}
+            try:
+                from jobhunter.platform.spawn import hidden_child_kwargs
+
+                extra = hidden_child_kwargs()
+            except Exception:
+                pass
             subprocess.Popen(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                start_new_session=True,
+                **extra,
             )
         except OSError as e:
             result["error"] = f"open_partyrock_windows.ps1 kick failed: {e}"[:300]
             return result
         result["ok"] = True
         result["started"] = True
-        result["via"] = "schtasks_it_nowait"
+        result["via"] = "noschtask_nowait"
         return result
     try:
+        extra = {}
+        try:
+            from jobhunter.platform.spawn import hidden_child_kwargs
+
+            extra = hidden_child_kwargs()
+        except Exception:
+            pass
         proc = subprocess.run(
             cmd,
             capture_output=True,
             text=True,
             timeout=max(20.0, min(wait_s, 45.0) + 15.0),
+            **extra,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         result["error"] = f"open_partyrock_windows.ps1 failed: {e}"[:300]
@@ -634,11 +682,25 @@ def ensure_partyrock_browser_direct(
         )
         return result
 
-    # Fast path for Generate / keep-warm: do not bounce schtasks when CDP lives.
-    if cdp_port_open(OPENCLAW_CDP_PORT):
+    # Fast path for Generate / keep-warm: do not bounce schtasks when CDP
+    # lives on the interactive desktop. Session 0-only CDP is a ghost.
+    session0_only = False
+    try:
+        from chrome_ondemand import partyrock_is_session0_only
+
+        session0_only = bool(partyrock_is_session0_only())
+    except Exception:
+        session0_only = False
+    if cdp_port_open(OPENCLAW_CDP_PORT) and not session0_only:
         result["ok"] = True
         result["started"] = True
         result["via"] = "already_running"
+        try:
+            from chrome_ondemand import PARTYROCK, mark_used
+
+            mark_used(PARTYROCK)
+        except Exception:
+            pass
         return result
 
     # Windows/WSL: /IT launcher so Chrome is on the interactive desktop.
@@ -653,7 +715,7 @@ def ensure_partyrock_browser_direct(
             result["ok"] = True
             result["started"] = True
             result["via"] = launched.get("via") or (
-                "schtasks_it_nowait" if not wait_for_cdp else "schtasks_it"
+                "noschtask_nowait" if not wait_for_cdp else "noschtask"
             )
             return result
         if wait_for_cdp and not cdp_port_open(OPENCLAW_CDP_PORT):
@@ -663,9 +725,22 @@ def ensure_partyrock_browser_direct(
             result["ok"] = False
             return result
         if not wait_for_cdp:
-            result["ok"] = True
-            result["started"] = True
-            result["via"] = launched.get("via") or "schtasks_it_nowait"
+            if launched.get("ok"):
+                result["ok"] = True
+                result["started"] = True
+                result["via"] = launched.get("via") or "noschtask_nowait"
+                try:
+                    from chrome_ondemand import PARTYROCK, mark_used
+
+                    mark_used(PARTYROCK)
+                except Exception:
+                    pass
+                return result
+            result["ok"] = False
+            result["started"] = False
+            result["error"] = launched.get("error") or (
+                "PartyRock Chrome did not start"
+            )
             return result
         # CDP up but PS1 returned non-zero (e.g. still Session 0) — fail loudly.
         result["error"] = launched.get("error") or (
@@ -695,6 +770,12 @@ def ensure_partyrock_browser_direct(
         return result
 
     result["ok"] = True
+    try:
+        from chrome_ondemand import PARTYROCK, mark_used
+
+        mark_used(PARTYROCK)
+    except Exception:
+        pass
     return result
 
 

@@ -721,6 +721,7 @@ def job_matches_search(
     *,
     jd_hits: dict[str, list[str]] | None,
     jd_loader: Callable[[dict], str] | None = None,
+    require_jd: bool = True,
 ) -> bool:
     raw = str(search or "").strip()
     if not raw:
@@ -759,10 +760,14 @@ def job_matches_search(
         return key in desc if key else False
 
     for t in fields.get("jd") or []:
+        if not require_jd and not (jd_hits and str(t).lower() in jd_hits):
+            continue
         if not token_in_jd(t):
             return False
     for t in bare:
         if t in slim or token_in_jd(t):
+            continue
+        if not require_jd:
             continue
         return False
     return True

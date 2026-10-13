@@ -154,7 +154,8 @@ def main() -> None:
     # hbox, and the existing PDF's page count alone isn't enough to know
     # whether this resume is actually fine. Dash stripping is always
     # written here so even an early "already fits" exit keeps dashes stripped.
-    tex_path.write_text(apply_step(original_text, *STEPS[0]), encoding="utf-8")
+    last_good = apply_step(original_text, *STEPS[0])
+    tex_path.write_text(last_good, encoding="utf-8")
     exit_code, output = compile_tex(tex_path)
     if exit_code != 0:
         log(f"error: tectonic failed recompiling at the original settings (exit {exit_code}) - leaving as-is")
@@ -171,11 +172,14 @@ def main() -> None:
 
     log("trying tighter layout (margin/line-spacing only) to fix page count and/or horizontal overflow")
     for margin, stretch in STEPS[1:]:  # STEPS[0] just got tried above
-        tex_path.write_text(apply_step(original_text, margin, stretch), encoding="utf-8")
+        candidate = apply_step(original_text, margin, stretch)
+        tex_path.write_text(candidate, encoding="utf-8")
         exit_code, output = compile_tex(tex_path)
         if exit_code != 0:
+            tex_path.write_text(last_good, encoding="utf-8")
             log(f"warn: tectonic failed at margin={margin}in stretch={stretch} (exit {exit_code}), trying next step")
             continue
+        last_good = candidate
         pages = page_count(pdf_path)
         overfull = max_overfull_pt(output)
         log(f"margin={margin}in stretch={stretch} -> {pages} page(s), max overfull hbox {overfull:.1f}pt")

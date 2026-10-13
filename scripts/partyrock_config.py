@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Single source of truth for PartyRock tailor app URLs.
 
-Dashboard Test Mode ON  → test URL (Ultron-Resume-v3-Testing)
-Dashboard Test Mode OFF → real URL (Ultron-Resume-v3)
+Dashboard Test Mode ON  → test URL (Best-Resume-v1)
+Dashboard Test Mode OFF → real URL (Best-Resume-v1)
 
 Used by tailor_resume.py, open_partyrock.sh, and dashboard/server.py.
 """
@@ -19,8 +19,8 @@ CONFIG_PATH = ROOT / "partyrock.json"
 
 # Fallbacks if partyrock.json is missing (keep in sync with that file).
 _DEFAULTS = {
-    "test": "https://partyrock.aws/u/yo68749/qmkzfuEtp/Ultron-Resume-v3-Testing",
-    "real": "https://partyrock.aws/u/yo68749/VLnKjx0N6/Ultron-Resume-v3",
+    "test": "https://partyrock.aws/u/yo68749/RJGhan0kz/Best-Resume-v1",
+    "real": "https://partyrock.aws/u/yo68749/RJGhan0kz/Best-Resume-v1",
 }
 
 
@@ -38,7 +38,7 @@ def load_partyrock_urls() -> dict[str, str]:
 
 
 def partyrock_url(*, test_mode: bool = False) -> str:
-    """Production default is Ultron Resume v3 (real). Testing app only when asked."""
+    """Production default is Best Resume v1 (real). Test key only when asked."""
     urls = load_partyrock_urls()
     return urls["test"] if test_mode else urls["real"]
 
@@ -84,8 +84,8 @@ def test_mode_from_env(default: bool = False) -> bool:
 
     Order: ``PARTYROCK_TEST_MODE`` (explicit override), then ``TEST_MODE``
     (dashboard / fill Test Mode). Explicit 0/false/off/no/real → real.
-    Explicit 1/true/on/yes/test → testing app. Unset → production v3
-    (``default=False``). Testing URL is never the implicit production default.
+    Explicit 1/true/on/yes/test → test URL. Unset → production real URL
+    (``default=False``). The test URL is never the implicit production default.
     """
     for key in ("PARTYROCK_TEST_MODE", "TEST_MODE"):
         parsed = _parse_mode_flag(os.environ.get(key) or "")

@@ -76,6 +76,64 @@ class TitlesecSanitizerTests(unittest.TestCase):
         out = tr.fix_known_latex_bugs(body)
         self.assertEqual(out, body)
 
+    def test_fix_known_latex_bugs_keeps_multiline_braces(self) -> None:
+        body = "\\textbf{\n Wrapped\n}"
+        out = tr.fix_known_latex_bugs(body)
+        self.assertIn("\\textbf{", out)
+        self.assertIn("}", out)
+        self.assertEqual(out.count("{"), out.count("}"))
+
+    def test_fix_known_latex_bugs_preserves_tabular_ampersand(self) -> None:
+        body = "\\begin{tabular}{ll}\nA & B \\\\\n\\end{tabular}"
+        out = tr.fix_known_latex_bugs(body)
+        self.assertIn("A & B", out)
+        self.assertNotIn(r"A \& B", out)
+
+    def test_fix_known_latex_bugs_escapes_bare_ampersand(self) -> None:
+        # NAIC 2026-09-21: skill headers with bare & failed tectonic.
+        body = r"\textbf{Cloud & Infrastructure:} \mbox{AWS}"
+        out = tr.fix_known_latex_bugs(body)
+        self.assertIn(r"Cloud \& Infrastructure:", out)
+        self.assertNotIn("Cloud & Infrastructure:", out)
+        # Already-escaped stays single-escaped.
+        body2 = r"Cloud \& Infrastructure:"
+        out2 = tr.fix_known_latex_bugs(body2)
+        self.assertEqual(out2.count(r"\&"), 1)
+
+    def test_fix_known_latex_bugs_strips_company_line_break(self) -> None:
+        # Inframark 2026-09-22: PartyRock put \\ after company/location, which
+        # stacked with \vspace{2pt} + itemize topsep=4pt as a large gap before
+        # the first bullet. Role/date \\ must stay.
+        body = (
+            r"\textbf{Controls \& HMI Software Engineer}"
+            r" \hfill \textit{Jan 2025 - Present}\\" + "\n"
+            r"\textbf{Siemens} \hfill Kingsport, TN\\" + "\n"
+            r"\vspace{2pt}" + "\n"
+            r"\begin{itemize}" + "\n"
+            r"\item First bullet." + "\n"
+            r"\end{itemize}"
+        )
+        out = tr.fix_known_latex_bugs(body)
+        self.assertIn(
+            r"\textbf{Controls \& HMI Software Engineer}"
+            r" \hfill \textit{Jan 2025 - Present}\\",
+            out,
+        )
+        self.assertIn(r"\textbf{Siemens} \hfill Kingsport, TN" + "\n", out)
+        self.assertNotIn(r"\textbf{Siemens} \hfill Kingsport, TN\\", out)
+        # Also heal when \\ sits directly above itemize (no vspace).
+        body2 = (
+            r"\textbf{Title} \hfill \textit{Jan 2024 - Dec 2024}\\" + "\n"
+            r"\textbf{Acme} | City, ST\\" + "\n"
+            r"\begin{itemize}" + "\n"
+            r"\item Bullet." + "\n"
+            r"\end{itemize}"
+        )
+        out2 = tr.fix_known_latex_bugs(body2)
+        self.assertIn(r"\textbf{Title} \hfill \textit{Jan 2024 - Dec 2024}\\", out2)
+        self.assertNotIn(r"\textbf{Acme} | City, ST\\", out2)
+        self.assertIn(r"\textbf{Acme} | City, ST" + "\n", out2)
+
     def test_paren_brace_corruption_variant(self) -> None:
         # Google 2026-09-09 real failure: Missing \begin{document} at titleformat
         bad = r"\titleformat{\section}{\large\bfseries}{}{0pt}{\MakeUppercase}(\vspace{1pt}\titlerule)}"
@@ -303,6 +361,70 @@ class KickAliasTests(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertFalse(ens.call_args.kwargs.get("wait_for_cdp"))
         self.assertEqual(ens.call_args.kwargs.get("wait_s"), 0.0)
+
+
+class PartyRockOriginalLatexTests(unittest.TestCase):
+    """Working resume.tex + resume_original.tex; fit must not clobber original."""
+
+    def test_original_tex_path_naming(self) -> None:
+        self.assertEqual(
+            tr.original_tex_path(Path("resumes/job/resume.tex")),
+            Path("resumes/job/resume_original.tex"),
+        )
+
+    def test_write_creates_both_and_fit_does_not_clobber_original(self) -> None:
+        import tempfile
+
+        from fit_resume_pages import apply_step
+
+        initial = (
+            "\\documentclass{article}\n"
+            "\\usepackage[margin=0.75in]{geometry}\n"
+            "\\usepackage{setspace}\n"
+            "\\setstretch{1.10}\n"
+            "\\begin{document}OriginalPartyRockBody\\end{document}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = Path(tmp)
+            out = job_dir / "resume.tex"
+            original = tr.write_partyrock_latex(out, initial)
+            self.assertEqual(original, job_dir / "resume_original.tex")
+            self.assertTrue(out.is_file())
+            self.assertTrue(original.is_file())
+            self.assertEqual(out.read_text(encoding="utf-8"), initial)
+            self.assertEqual(original.read_text(encoding="utf-8"), initial)
+
+            # Simulate fit_resume_pages rewriting only the working file.
+            fitted = apply_step(initial, 0.5, 0.95)
+            out.write_text(fitted, encoding="utf-8")
+            self.assertEqual(out.read_text(encoding="utf-8"), fitted)
+            self.assertEqual(original.read_text(encoding="utf-8"), initial)
+            self.assertNotEqual(fitted, initial)
+
+    def test_regen_refreshes_original(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "resume.tex"
+            tr.write_partyrock_latex(out, "first\n")
+            tr.write_partyrock_latex(out, "second\n")
+            self.assertEqual(out.read_text(encoding="utf-8"), "second\n")
+            self.assertEqual(
+                tr.original_tex_path(out).read_text(encoding="utf-8"),
+                "second\n",
+            )
+
+    def test_fit_and_compile_paths_do_not_write_original(self) -> None:
+        fit_src = _src("scripts/fit_resume_pages.py")
+        compile_src = _src("dashboard/fill_engine.py")
+        compile_fn = compile_src.split("def _compile_resume_latex", 1)[1].split(
+            "\ndef ", 1
+        )[0]
+        self.assertNotIn("write_partyrock_latex", fit_src)
+        self.assertNotIn("_original", fit_src)
+        self.assertNotIn("write_partyrock_latex", compile_fn)
+        self.assertNotIn("_original", compile_fn)
+        self.assertIn("write_partyrock_latex", _src("scripts/tailor_resume.py"))
 
 
 if __name__ == "__main__":

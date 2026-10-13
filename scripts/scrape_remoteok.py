@@ -25,7 +25,7 @@ from urllib.parse import urlencode
 
 from india_scrape_common import (
     ROOT,
-    count_fetch_results,
+    count_listing_payloads,
     dedup_by_url,
     exit_if_all_fetches_failed,
     fetch_json_many,
@@ -120,7 +120,8 @@ def scrape(
     """Return (jobs, fetch_ok, fetch_fail, raw_rows)."""
     raw: list = []
     fetched = fetch_json_many(query_urls(poll_mode=poll_mode))
-    fetch_ok, fetch_fail = count_fetch_results(fetched)
+    # A JSON object (error/message) is not a RemoteOK listing array.
+    fetch_ok, fetch_fail = count_listing_payloads(fetched, shape="list")
     for _url, data in fetched:
         if isinstance(data, list):
             raw.extend(data)

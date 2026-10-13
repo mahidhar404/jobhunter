@@ -331,6 +331,47 @@ class CoverageAdaptationTests(unittest.TestCase):
         self.assertGreaterEqual(lag["pct_over_2tmax"], 0.99)
         self.assertAlmostEqual(lag["tmax_h"], 4.0)
 
+    def test_measure_lag_skips_open_circuits_and_off_catalog_leftovers(self):
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime(2026, 9, 27, 12, 0, tzinfo=timezone.utc)
+        stale = (now - timedelta(hours=48)).isoformat()
+        fresh = (now - timedelta(hours=1)).isoformat()
+        units = {
+            "workable:scheduled": {
+                "tier": "WARM",
+                "last_ok_at": fresh,
+                "last_checked_at": fresh,
+            },
+            "workable:leftover_week": {
+                "tier": "COLD",
+                "last_ok_at": stale,
+                "last_checked_at": stale,
+            },
+            "personio:circuited": {
+                "tier": "WARM",
+                "last_ok_at": stale,
+                "last_checked_at": stale,
+                "circuit_open_until": (now + timedelta(hours=3)).isoformat(),
+                "circuit_reason": "http_429",
+            },
+        }
+        # Catalog overlap → leftovers and open circuits must not pull p50 to 48h.
+        lag = pa.measure_coverage_lag(
+            units,
+            now=now,
+            catalog_keys={"workable:scheduled", "personio:circuited"},
+        )
+        self.assertEqual(lag["units_sampled"], 1)
+        self.assertLess(lag["p50_age_h"], 2.0)
+        self.assertEqual(lag["pct_over_tmax"], 0.0)
+        # No overlap with catalog (unit-test synthetic keys) → keep coverage
+        # set minus still-open circuits.
+        miss = pa.measure_coverage_lag(
+            units, now=now, catalog_keys={"workable:not-in-state"}
+        )
+        self.assertEqual(miss["units_sampled"], 2)
+
     def test_desired_level_severe_and_clear(self):
         # Thresholds are fractions of tmax (default 4h): 2 / 3 / 4 / 8h.
         self.assertEqual(

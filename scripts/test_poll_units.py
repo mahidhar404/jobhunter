@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -413,6 +413,7 @@ class ScoutSlowLaneTests(unittest.TestCase):
     def tearDown(self) -> None:
         for key in (
             "JOBHUNTER_CONTINUOUS_POLL_SCOUT_TERMS_PER_RUN",
+            "JOBHUNTER_SCOUT_POLL_RESULTS_PER_TERM",
             "JOBHUNTER_SCOUT_CIRCUIT_OPEN_S",
             "JOBHUNTER_CONTINUOUS_POLL_SCOUT",
             "JOBHUNTER_CONTINUOUS_POLL_BUILTIN_TERMS_PER_RUN",
@@ -649,7 +650,7 @@ class ScoutSlowLaneTests(unittest.TestCase):
         self.assertEqual(pu.FLOOR_WARM_S, 60 * 60)
         self.assertEqual(pu.INTERVAL_BUILTIN_S, 60 * 60)
         self.assertEqual(pu.SCOUT_LEAN_HOURS_OLD, 24)
-        self.assertEqual(pu.SCOUT_POLL_RESULTS_PER_TERM, 40)
+        self.assertEqual(pu.SCOUT_POLL_RESULTS_PER_TERM, 50)
 
     def test_continuous_feed_terms_drop_noisy_buckets(self):
         self.assertEqual(
@@ -663,6 +664,7 @@ class ScoutSlowLaneTests(unittest.TestCase):
         self.assertNotIn("devops", pu.REMOTEOK_CONTINUOUS_TAGS)
         self.assertNotIn("admin", pu.JOBICY_CONTINUOUS_INDUSTRIES)
         self.assertEqual(pu.SCOUT_TERMS_PER_RUN_DEFAULT, 8)
+        self.assertEqual(pu.scout_results_per_term(), 50)
         self.assertEqual(pu.PEAK_END_HM, (19, 0))
         self.assertIn((18, 20), pu.FLOOR_ANCHORS_HM)
         self.assertIn((20, 10), pu.FLOOR_ANCHORS_HM)
@@ -781,6 +783,99 @@ class FlakyAtsCircuitTests(unittest.TestCase):
         self.assertEqual(rec.get("circuit_reason"), "consecutive_failures")
 
 
+class ChronicFailParkTests(unittest.TestCase):
+    def test_bamboohr_chronic_fail_parks_for_a_week(self):
+        now = datetime(2026, 10, 12, 12, 0, tzinfo=timezone.utc)
+        rec = pu.empty_unit_state(interval_s=3600)
+        rec["unit_key"] = "bamboohr:vpl"
+        for _ in range(pu.CHRONIC_FAIL_STREAK - 1):
+            pu.update_unit_after_check(
+                rec, outcome="failed", tier="WARM", now=now, platform="bamboohr",
+            )
+        self.assertEqual(rec.get("circuit_reason"), "consecutive_failures")
+        self.assertFalse(
+            pu.is_circuit_open(rec, now + timedelta(seconds=pu.CIRCUIT_OPEN_S + 5))
+        )
+        pu.update_unit_after_check(
+            rec, outcome="failed", tier="WARM", now=now, platform="bamboohr",
+        )
+        self.assertEqual(rec.get("consecutive_failed"), pu.CHRONIC_FAIL_STREAK)
+        self.assertEqual(rec.get("circuit_reason"), "chronic_failures")
+        still = now + timedelta(hours=6)
+        self.assertTrue(pu.is_circuit_open(rec, still))
+        later = now + timedelta(seconds=pu.CHRONIC_FAIL_PARK_S + 5)
+        self.assertFalse(pu.is_circuit_open(rec, later))
+
+    def test_greenhouse_failures_do_not_chronic_park(self):
+        now = datetime(2026, 10, 12, 12, 0, tzinfo=timezone.utc)
+        rec = pu.empty_unit_state(interval_s=1200)
+        rec["unit_key"] = "greenhouse:acme"
+        for _ in range(pu.CHRONIC_FAIL_STREAK + 2):
+            pu.update_unit_after_check(
+                rec, outcome="failed", tier="WARM", now=now, platform="greenhouse",
+            )
+        self.assertNotEqual(rec.get("circuit_reason"), "chronic_failures")
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        self.assertFalse(
+            pu.is_circuit_open(rec, now + timedelta(hours=2))
+        )
+
+    def test_heal_parks_recent_chronic_coverage_only(self):
+        now = datetime(2026, 10, 12, 12, 0, tzinfo=timezone.utc)
+        units = {
+            "bamboohr:vpl": {
+                "unit_key": "bamboohr:vpl",
+                "consecutive_failed": 152,
+                "outcome": "failed",
+                "tier": "WARM",
+                "last_checked_at": (now - timedelta(hours=2)).isoformat(),
+                "circuit_open_until": None,
+            },
+            "bamboohr:quiet": {
+                "consecutive_failed": 0,
+                "outcome": "unchanged",
+                "last_checked_at": now.isoformat(),
+            },
+            "greenhouse:old": {
+                "consecutive_failed": 40,
+                "outcome": "failed",
+                "last_checked_at": (now - timedelta(hours=1)).isoformat(),
+            },
+            "bamboohr:probe": {
+                "consecutive_failed": 80,
+                "outcome": "failed",
+                "last_checked_at": (now - timedelta(hours=8)).isoformat(),
+                "circuit_open_until": None,
+            },
+        }
+        n = pu.park_chronic_fail_units(units, now)
+        self.assertEqual(n, 1)
+        self.assertEqual(units["bamboohr:vpl"]["circuit_reason"], "chronic_failures")
+        self.assertTrue(pu.is_circuit_open(units["bamboohr:vpl"], now))
+        self.assertIsNone(units["greenhouse:old"].get("circuit_reason"))
+        self.assertIsNone(units["bamboohr:probe"].get("circuit_open_until"))
+        self.assertEqual(pu.park_chronic_fail_units(units, now), 0)
+
+    def test_state_migrate_parks_chronic_bamboohr(self):
+        real_now = datetime.now(timezone.utc)
+        raw = {
+            "units": {
+                "bamboohr:vpl": {
+                    "consecutive_failed": 152,
+                    "outcome": "failed",
+                    "tier": "WARM",
+                    "interval_s": 14400,
+                    "last_checked_at": (real_now - timedelta(hours=1)).isoformat(),
+                    "circuit_open_until": None,
+                }
+            }
+        }
+        out = cp._migrate_state(raw)
+        rec = out["units"]["bamboohr:vpl"]
+        self.assertEqual(rec.get("circuit_reason"), "chronic_failures")
+        self.assertTrue(pu.is_circuit_open(rec, real_now))
+
+
 class AshbyCircuitTests(unittest.TestCase):
     def test_ashby_slug_pollable_rejects_whitespace(self):
         self.assertTrue(pu.ashby_slug_is_pollable("p-1ai"))
@@ -817,6 +912,38 @@ class AshbyCircuitTests(unittest.TestCase):
         self.assertEqual(host["circuit_reason"], "flaky_ats_failures")
         self.assertEqual(pu.heal_teamtailor_short_slug_circuits(state), 0)
         self.assertTrue(state["teamtailor_short_slug_healed"])
+
+    def test_clear_expired_circuits_keeps_live_opens(self):
+        now = datetime(2026, 9, 27, 12, 0, tzinfo=ZoneInfo("UTC"))
+        state = {
+            "units": {
+                "personio:old": {
+                    "circuit_open_until": "2026-09-15T00:00:00+00:00",
+                    "circuit_reason": "http_429",
+                    "last_ok_at": "2026-09-10T00:00:00+00:00",
+                },
+                "ashby:live": {
+                    "circuit_open_until": "2026-09-28T00:00:00+00:00",
+                    "circuit_reason": "ashby_challenge",
+                },
+            },
+            "sources": {
+                "builtin": {
+                    "circuit_open_until": "2026-09-01T00:00:00+00:00",
+                    "circuit_reason": "builtin_blocker",
+                },
+            },
+        }
+        n = pu.clear_expired_circuits(state, now)
+        self.assertEqual(n, 2)
+        self.assertIsNone(state["units"]["personio:old"]["circuit_open_until"])
+        self.assertIsNone(state["units"]["personio:old"]["circuit_reason"])
+        self.assertEqual(
+            state["units"]["ashby:live"]["circuit_open_until"],
+            "2026-09-28T00:00:00+00:00",
+        )
+        self.assertIsNone(state["sources"]["builtin"]["circuit_open_until"])
+        self.assertEqual(state["units"]["personio:old"]["last_ok_at"], "2026-09-10T00:00:00+00:00")
 
     def test_ashby_circuits_after_three_failures(self):
         now = datetime(2026, 9, 14, 12, 0, tzinfo=ZoneInfo("UTC"))
@@ -857,6 +984,17 @@ class AshbyCircuitTests(unittest.TestCase):
         self.assertEqual(rec.get("circuit_reason"), "ashby_invalid_slug")
         self.assertTrue(pu.is_http_404_demoted(rec))
         self.assertTrue(pu.is_circuit_open(rec, now))
+
+    def test_http_404_sets_circuit_reason(self):
+        now = datetime(2026, 9, 14, 12, 0, tzinfo=ZoneInfo("UTC"))
+        rec = pu.empty_unit_state(interval_s=20 * 60)
+        rec["unit_key"] = "ashby:egra"
+        pu.update_unit_after_check(
+            rec, outcome="http_404", tier="WARM", now=now, platform="ashby",
+        )
+        self.assertEqual(rec.get("circuit_reason"), "http_404")
+        self.assertTrue(pu.is_circuit_open(rec, now))
+        self.assertTrue(rec.get("circuit_open_until"))
 
     def test_due_ats_skips_invalid_ashby_slug(self):
         now = datetime(2026, 9, 14, 15, 0, tzinfo=ZoneInfo("UTC"))
@@ -1172,6 +1310,64 @@ class AnchorJitterTests(unittest.TestCase):
         self.assertEqual(pu.which_floor_anchor(local, key), "09:10")
         self.assertFalse(pu.is_fast_poll_source("remoteok"))
         self.assertTrue(pu.is_fast_poll_source("himalayas"))
+
+
+class PollTermCoverageTests(unittest.TestCase):
+    """Lock poll term banks vs Discover / target US AI/ML/DS/DE titles."""
+
+    def tearDown(self) -> None:
+        os.environ.pop("JOBHUNTER_SCOUT_POLL_RESULTS_PER_TERM", None)
+        os.environ.pop("JOBHUNTER_CONTINUOUS_POLL_SCOUT_TERMS_PER_RUN", None)
+
+    def test_scout_poll_terms_match_discover_set(self):
+        import scout
+
+        self.assertEqual(set(pu.SCOUT_CONTINUOUS_TERMS), set(scout.SEARCH_TERMS))
+        self.assertEqual(len(pu.SCOUT_CONTINUOUS_TERMS), len(set(pu.SCOUT_CONTINUOUS_TERMS)))
+
+    def test_scout_full_bank_in_two_hourly_ticks(self):
+        n = pu.scout_terms_per_run()
+        self.assertEqual(n, 8)
+        seen: set[str] = set()
+        state: dict = {}
+        for _ in range(2):
+            seen.update(pu.next_scout_terms(state, "linkedin", n=n))
+        self.assertEqual(seen, set(pu.SCOUT_CONTINUOUS_TERMS))
+
+    def test_adzuna_poll_covers_target_families_not_nlp(self):
+        terms = pu.ADZUNA_CONTINUOUS_TERMS
+        self.assertEqual(len(terms), len(set(terms)))
+        self.assertEqual(len(terms), 13)
+        for required in (
+            "machine learning engineer",
+            "data scientist",
+            "data engineer",
+            "applied scientist",
+            "analytics engineer",
+            "mlops engineer",
+            "llm engineer",
+            "ml platform engineer",
+            "computer vision engineer",
+        ):
+            self.assertIn(required, terms)
+        self.assertNotIn("nlp engineer", terms)
+        # K=13 × 45m fits inside tmax so empty backoff does not park mid-cycle.
+        self.assertGreaterEqual(
+            pu.ADZUNA_TMAX_S,
+            len(terms) * pu.INTERVAL_ADZUNA_TERM_S,
+        )
+
+    def test_rss_poll_includes_applied_scientist_and_ai_engineer(self):
+        import scrape_rss_feeds as rss
+
+        poll = rss.feeds_for_mode(poll_mode=True)
+        labels = {label for _pid, _u, label in poll}
+        urls = [u for _pid, u, _label in poll]
+        self.assertIn("authenticjobs-applied-scientist", labels)
+        self.assertIn("authenticjobs-ai-engineer", labels)
+        self.assertTrue(any("applied+scientist" in u for u in urls))
+        self.assertTrue(any("ai+engineer" in u for u in urls))
+        self.assertNotIn("jobspresso", {pid for pid, _u, _label in poll})
 
 
 if __name__ == "__main__":

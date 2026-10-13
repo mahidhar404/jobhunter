@@ -555,63 +555,72 @@ def _stamp_jobs_list_page(
     revision = int(
         _jobs_db_mod.get_revision(readonly=True, fast=True) or 0
     )
-    counts = _jobs_db_mod.count_jobs_by_queue(readonly=True, fast=True)
+    # GROUP BY on ~19k fat rows can take >10s and starves first paint.
+    # Serve the page first; reuse last counts when we have them.
+    counts = {
+        "open": 0,
+        "ready": 0,
+        "stuck": 0,
+        "progress": 0,
+        "applied": 0,
+        "deleted": 0,
+    }
+    memo = globals().get("_stamp_queue_counts_memo")
+    if isinstance(memo, dict) and memo:
+        counts.update({k: int(memo.get(k) or 0) for k in counts})
     reason_counts = None
-    cdr = getattr(_jobs_db_mod, "count_deleted_reason_raw", None)
-    if callable(cdr):
-        try:
-            from discovery_complete import rollup_deleted_reason_counts
+    if str(queue or "") == "deleted":
+        cdr = getattr(_jobs_db_mod, "count_deleted_reason_raw", None)
+        if callable(cdr):
+            try:
+                from discovery_complete import rollup_deleted_reason_counts
 
-            reason_counts = rollup_deleted_reason_counts(
-                cdr(readonly=True, fast=True)
-            )
-        except Exception:
-            reason_counts = None
-    active = {k: v for k, v in (filters or {}).items() if v}
-    if active:
-        # Filters need stamp fields in Python — still queue-scoped, not 19k.
-        stamps = _jobs_db_mod.list_stamps(
-            queue=queue,
-            readonly=True,
-            fast=True,
-            live_first=not queue,
-        )
-        out = {
-            "jobs": stamps,
-            "revision": revision,
-            "counts": counts,
-        }
-        if reason_counts is not None:
-            out["deleted_reason_counts"] = dict(reason_counts)
-        return out
-    if limit is None:
-        stamps = _jobs_db_mod.list_stamps(
-            queue=queue,
-            readonly=True,
-            fast=True,
-            live_first=not queue,
-        )
-        out = {
-            "jobs": stamps,
-            "revision": revision,
-            "counts": counts,
-        }
-        if reason_counts is not None:
-            out["deleted_reason_counts"] = dict(reason_counts)
-        return out
+                reason_counts = rollup_deleted_reason_counts(
+                    cdr(readonly=True, fast=True)
+                )
+            except Exception:
+                reason_counts = None
+    # Always page. Filter query-strings (default region=us) used to take the
+    # unpaged list_stamps path and hydrate every Open payload (~6k) under
+    # `_jobs_list_build_lock` — OmniDex stayed on Loading jobs….
+    try:
+        page_limit = int(_JOBS_LIST_QUEUE_PAGE_SIZE)
+    except NameError:
+        page_limit = 80
+    if limit is not None:
+        page_limit = int(limit)
+    page_offset = max(0, int(offset or 0))
     stamps = _jobs_db_mod.list_stamps(
         queue=queue,
-        limit=int(limit),
+        limit=page_limit,
         offset=max(0, int(offset or 0)),
         readonly=True,
         fast=True,
         live_first=not queue,
     )
-    total = _jobs_db_mod.count_stamps(
-        queue=queue,
-        readonly=True,
-        fast=True,
-    )
+    qkey = str(queue or "open")
+    memo_total = (memo or {}).get(qkey) if isinstance(memo, dict) else None
+    if memo_total is not None:
+        total = int(memo_total)
+    else:
+        total = page_offset + len(stamps)
+        if len(stamps) >= page_limit:
+            total += 1
+    if not globals().get("_stamp_queue_counts_kicked"):
+        globals()["_stamp_queue_counts_kicked"] = True
+
+        def _refresh_stamp_counts() -> None:
+            try:
+                got = _jobs_db_mod.count_jobs_by_queue(readonly=True, fast=True)
+                globals()["_stamp_queue_counts_memo"] = dict(got)
+            except Exception:
+                globals()["_stamp_queue_counts_kicked"] = False
+
+        threading.Thread(
+            target=_refresh_stamp_counts,
+            daemon=True,
+            name="stamp-queue-counts",
+        ).start()
     out = {
         "jobs": stamps,
         "revision": revision,
@@ -659,6 +668,9 @@ def _cached_jobs_list_response(
 
     SQLite miss path uses ``list_stamps`` + SQL counts (readonly/fast) —
     never ``load_all_as_dict`` of the full store.
+
+    Boot-ready is set *after* this returns so nest/YOE backfills cannot
+    ``locked_jobs_for_write`` the full store during first paint.
     """
     _kick_deferred_jobs_list_prewarm()
     get_revision = None
@@ -667,7 +679,7 @@ def _cached_jobs_list_response(
         get_revision = lambda: int(
             _jobs_db_mod.get_revision(readonly=True, fast=True) or 0
         )
-    return _cached_jobs_list_response_impl(
+    result = _cached_jobs_list_response_impl(
         jobs_file=jobs_cache_stamp_path(),
         read_jobs=lambda: _read_jobs_for_list_page(
             limit=limit,
@@ -693,6 +705,25 @@ def _cached_jobs_list_response(
         queue=queue,
         filters=filters,
     )
+    try:
+        if not globals().get("_jobs_list_boot_release_kicked"):
+            globals()["_jobs_list_boot_release_kicked"] = True
+
+            def _release_boot_ready() -> None:
+                time.sleep(20)
+                try:
+                    _jobs_list_boot_ready.set()
+                except NameError:
+                    pass
+
+            threading.Thread(
+                target=_release_boot_ready,
+                daemon=True,
+                name="jobs-list-boot-ready",
+            ).start()
+    except Exception:
+        pass
+    return result
 
 
 def _http_read_job_list_for_search() -> list:
@@ -2206,17 +2237,34 @@ def _kick_deferred_jobs_list_prewarm() -> None:
 
 
 def _deferred_jobs_list_prewarm() -> None:
-    """Let the in-flight list GET win disk, then stamp jd_incomplete."""
+    """Let the in-flight list GET win disk, then stamp jd_incomplete.
+
+    SQLite first paint is stamp/SQL. ``_stamp_jd_incomplete_into_jobs`` still
+    ``read_jobs()`` / ``load_all_as_dict`` of the full store — that wedges
+    :8787 (GIL + 60s writer wait) so OmniDex stays on Loading jobs….
+    """
     try:
         time.sleep(0.05)
         try:
+            use_db = False
+            try:
+                use_db = bool(_jl_use_jobs_db())
+            except NameError:
+                use_db = False
+            if use_db:
+                return
             n = _stamp_jd_incomplete_into_jobs()
             if n:
                 print(f"jd_incomplete stamp: changed={n}")
         except Exception as e:
             print(f"warn: jd_incomplete stamp failed: {e}")
     finally:
-        _jobs_list_boot_ready.set()
+        # JSON-mode only: sqlite boot-ready is set after the first list GET.
+        try:
+            if not bool(_jl_use_jobs_db()):
+                _jobs_list_boot_ready.set()
+        except NameError:
+            _jobs_list_boot_ready.set()
 
 
 def _prewarm_jobs_list_cache() -> None:

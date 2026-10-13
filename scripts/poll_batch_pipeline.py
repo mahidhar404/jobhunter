@@ -66,12 +66,14 @@ def spawn_deferred_enrichment(job_ids: list[str]) -> dict[str, Any]:
     ]
     log_file = open(DEFERRED_LOG, "a", encoding="utf-8")
     try:
+        from jobhunter.platform.spawn import hidden_child_kwargs
+
         proc = subprocess.Popen(
             cmd,
             cwd=str(ROOT),
             stdout=log_file,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            **hidden_child_kwargs(),
         )
     except OSError as e:
         return {"deferred": False, "error": str(e), "n": len(ids)}

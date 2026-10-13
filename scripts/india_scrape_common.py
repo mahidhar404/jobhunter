@@ -104,6 +104,34 @@ def count_fetch_results(
     return ok, fail
 
 
+def count_listing_payloads(
+    rows: list[tuple[str, object | None]],
+    *,
+    shape: str,
+) -> tuple[int, int]:
+    """Count bodies that are listing payloads, not error objects.
+
+    ``shape='list'``: a JSON array (RemoteOK), including ``[]``.
+    ``shape='jobs'``: an object with a ``jobs`` array (Remotive, Jobicy),
+    including ``{"jobs": []}``. A message/error object is a failure so
+    continuous poll does not record hash_skip or unchanged success.
+    """
+    ok = 0
+    fail = 0
+    for _url, data in rows:
+        if shape == "list":
+            good = isinstance(data, list)
+        elif shape == "jobs":
+            good = isinstance(data, dict) and isinstance(data.get("jobs"), list)
+        else:
+            good = data is not None
+        if good:
+            ok += 1
+        else:
+            fail += 1
+    return ok, fail
+
+
 def exit_if_all_fetches_failed(
     *,
     site: str,

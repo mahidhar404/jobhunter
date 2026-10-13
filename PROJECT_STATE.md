@@ -27,9 +27,9 @@ Windows Remote-SSH Cursor is primary ops; **B1 = PartyRock / OmniDex product**. 
 - **Start here:** this file on Windows `C:\Users\yoges\job-hunter`. Lean arc: [`HANDOFF.md`](HANDOFF.md).
 - **Poll On** — NativeStart supervisor + continuous_poll; sticky `logs/continuous_poll_enabled.json` enabled=true. Trampoline `.venv-win` stub + Python311 child is **one** tree (not duplicate stacks).
 - **Night quiet OFF** — `JOBHUNTER_NIGHT_QUIET` default unset/0; daytime cadence overnight (no ×3 stretch). Opt-in only with `=1`.
-- **Coverage adapt** — lag raises slots/scale (levels up to 32 / 0.25); healthy coverage currently ~p50 age <1h with slots=8. Zero-yield skip no longer parks boards past `t_max`. ATS/Built In batch wall-clock must not count as `tick_overrun`.
+- **Coverage adapt** — lag raises slots/scale (levels up to 32 / 0.25). Sensor samples the current ATS catalog and ignores open circuits; expired `circuit_open_until` stamps are cleared on state load (they do not block scheduling). ~2k coverage boards at 24 slots/tick can still read `lag_severe` — that is unit-count math, not a dead source. Teamtailor is coverage ATS (not VIP); last_ok ~2h is the coverage cycle, not a drop. Zero-yield skip no longer parks boards past `t_max`. ATS/Built In batch wall-clock must not count as `tick_overrun`.
 - **RAM / Discover** — do not pin full 5.7k-job snapshots in web WS. Streaming tag/prune/backfill uses `locked_job_for_write` (single-row). Full-store RMW clears jobs list + drops snapshot after commit. Prefer web recycle over full stop when shipping Python UI fixes.
-- **Built In fixed** — ATS apply resolve + search drip; live tick yielded listings. Circuit closed. Do not regress to HTTP-only.
+- **Built In** — HTTP + ATS apply resolve; 2 terms/tick. Persist `builtin_term_idx` only from the builtin family tick (`_builtin_term_idx_dirty`) — ATS/feeds snapshots were rewinding the cursor to 0 (always `data scientist`/`data engineer`). Stale `logs/continuous_poll_pid.txt` is leftover; health uses `continuous_poll_supervised.pid` + `run_locks/continuous_poll.pid`.
 - **Recover** — `JobHunterNativeRecover` async-starts `start.bat` (90s health poll, PT3M ExecutionTimeLimit); health requires `/api/jobs` not just `/api/build`. Wedged `:8787` recycles via stop-then-start.
 - **OmniDex** — client loads `/api/jobs` before `/activity`; server activity response cached ~2.5s; Deleted list stamp path + `discovery_complete.is_silent_deleted_job` export (jobs-wedge NameError fix).
 - **PartyRock** — `ChromePartyRock` CDP `:18800` on AMD iGPU (`GpuPreference=1` / power saving; GPU-on preferred over `--disable-gpu`); **never wipe** profile.
@@ -207,9 +207,9 @@ From CERTAINTY / SOAK — do **not**:
 | Item | Value |
 |------|--------|
 | Config | [`partyrock.json`](partyrock.json) via [`scripts/partyrock_config.py`](scripts/partyrock_config.py) |
-| **Real (v3)** | `https://partyrock.aws/u/yo68749/VLnKjx0N6/Ultron-Resume-v3` |
-| **Testing** | `https://partyrock.aws/u/yo68749/qmkzfuEtp/Ultron-Resume-v3-Testing` |
-| Mode gate | Dashboard **Test Mode ON** → Testing URL; **OFF** → Real v3 (not the same as fill `TEST_MODE` env alone — see TOOLS) |
+| **Real** | `https://partyrock.aws/u/yo68749/RJGhan0kz/Best-Resume-v1` |
+| **Testing** | `https://partyrock.aws/u/yo68749/RJGhan0kz/Best-Resume-v1` |
+| Mode gate | Dashboard **Test Mode ON** → test key; **OFF** → real key. Both keys are Best Resume v1 (see TOOLS) |
 | Profile (never wipe) | `C:\Users\yoges\AppData\Local\JobHunter\ChromePartyRock` |
 | Chrome | `C:\Program Files\Google\Chrome\Application\chrome.exe` |
 | GPU | AMD Radeon 610M via `HKCU\...\UserGpuPreferences` `GpuPreference=1` on chrome.exe (per-exe: all Chrome using that path). Fallback: `--disable-gpu` in launch scripts comments. |

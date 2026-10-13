@@ -1,5 +1,5 @@
 @echo off
-REM JobHunterLinkedInLogin /TR target. Path has no spaces so schtasks quoting is reliable.
+REM Chrome launch helper. schtasks /TR is the sibling .vbs (hidden). This bat must not be the task action.
 REM Launches Google Chrome with ChromeLinkedInResolve + CDP :18801 on the interactive desktop.
 setlocal
 set "CHROME=C:\Program Files\Google\Chrome\Application\chrome.exe"
@@ -10,5 +10,8 @@ if defined JOB_HUNTER_LINKEDIN_RESOLVE_PROFILE if not defined JOBHUNTER_LINKEDIN
 set "CDPPORT=18801"
 if defined JOB_HUNTER_LINKEDIN_RESOLVE_CDP_PORT set "CDPPORT=%JOB_HUNTER_LINKEDIN_RESOLVE_CDP_PORT%"
 if not exist "%USERDATA%" mkdir "%USERDATA%"
+REM Cold start only. If :CDPPORT already answers, do not add another tab.
+curl.exe -s -o NUL --connect-timeout 1 --max-time 2 "http://127.0.0.1:%CDPPORT%/json/version"
+if %ERRORLEVEL%==0 exit /b 0
 start "" "%CHROME%" --user-data-dir="%USERDATA%" --remote-debugging-port=%CDPPORT% --no-first-run --no-default-browser-check https://www.linkedin.com/login
 exit /b 0

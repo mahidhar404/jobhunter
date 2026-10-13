@@ -218,6 +218,36 @@ class SpawnAdapterTests(unittest.TestCase):
             self.assertTrue(spawn_mod.terminate_process_group(99))
         term.assert_called_once()
 
+    def test_hidden_child_kwargs_hides_windows_console(self) -> None:
+        from jobhunter.platform import spawn as spawn_mod
+
+        with mock.patch.object(spawn_mod.os, "name", "nt"):
+            kw = spawn_mod.hidden_child_kwargs()
+        self.assertTrue(kw.get("start_new_session"))
+        self.assertTrue(int(kw.get("creationflags") or 0) & 0x08000000)
+        self.assertIn("startupinfo", kw)
+        prefix = spawn_mod.powershell_hidden_prefix()
+        self.assertIn("-WindowStyle", prefix)
+        self.assertIn("Hidden", prefix)
+
+    def test_native_start_uses_hidden_wscript_wrapper(self) -> None:
+        start_ps1 = (ROOT / "scripts" / "windows_jobhunter_start.ps1").read_text(
+            encoding="utf-8"
+        )
+        start_bat = (ROOT / "scripts" / "windows_jobhunter_start.bat").read_text(
+            encoding="utf-8"
+        )
+        recover = (ROOT / "scripts" / "windows_jobhunter_recover.ps1").read_text(
+            encoding="utf-8"
+        )
+        self.assertTrue((ROOT / "scripts" / "windows_jobhunter_start.vbs").is_file())
+        self.assertTrue((ROOT / "scripts" / "windows_jobhunter_recover.vbs").is_file())
+        self.assertIn("wscript.exe", start_ps1)
+        self.assertIn("WindowStyle Hidden", start_bat)
+        self.assertIn("jobhunter-supervisor.log", start_ps1)
+        self.assertIn("wscript.exe", recover)
+        self.assertIn("WindowStyle", recover)
+
 
 class QueueTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -935,7 +965,9 @@ class ServerImportHygieneTests(unittest.TestCase):
         self.assertIn("fill_worker_token", start_src)
         self.assertIn("stop then start", start_src)
         self.assertIn("Test-BuildOurs", start_src)
+        self.assertIn("Test-HttpJobsOk", start_src)
         self.assertIn("skip: :8787 already ours", start_src)
+        self.assertIn("/api/jobs", start_src)
         self.assertNotIn("skip: supervisor lock held", start_src)
         self.assertNotRegex(start_src, r"New-TimeSpan -Minutes 5")
         self.assertIn("JobHunterNativeRecover", start_src)
@@ -951,6 +983,17 @@ class ServerImportHygieneTests(unittest.TestCase):
         header = header.split("def ", 1)[0]
         self.assertNotIn("extract_job_posting", header)
         self.assertNotIn("backfill_missing_jds", header)
+
+
+class RoleHeartbeatTests(unittest.TestCase):
+    def test_unparseable_heartbeat_is_not_alive(self) -> None:
+        from jobhunter import roles
+
+        with mock.patch(
+            "jobhunter.roles.read_role",
+            return_value={"pid": 123, "updated_at": "not-a-timestamp"},
+        ), mock.patch("jobhunter.roles.pid_alive", return_value=True):
+            self.assertFalse(roles.is_alive("worker"))
 
 
 if __name__ == "__main__":

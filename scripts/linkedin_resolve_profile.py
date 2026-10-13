@@ -49,6 +49,7 @@ _WIN_DEFAULT_PROFILE = (
     Path(os.environ.get("LOCALAPPDATA") or "") / "JobHunter" / "ChromeLinkedInResolve"
 )
 LOGIN_URL = "https://www.linkedin.com/login"
+FEED_URL = "https://www.linkedin.com/feed/"
 DEFAULT_CDP_PORT = 18801
 # Brief pause after clean quit so Chromium can flush Cookies to disk (legacy).
 COOKIE_FLUSH_WAIT_S = 3.0
@@ -699,43 +700,152 @@ def login_browser_cmd(
     return cmd
 
 
+def _is_linkedin_page_url(url: str | None) -> bool:
+    return "linkedin.com" in (url or "").lower()
+
+
+def _linkedin_keep_rank(url: str | None, keep_url: str | None = None) -> int:
+    """Lower is better. Prefer current resolve target, then one feed/session tab."""
+    low = (url or "").lower()
+    keep = (keep_url or "").lower().rstrip("/")
+    if keep and keep in low.rstrip("/"):
+        return 0
+    if any(x in low for x in ("/jobs/view/", "/jobs/collections/", "/jobs/search")):
+        return 1
+    if "/feed" in low:
+        return 2
+    if any(x in low for x in ("/login", "/checkpoint/", "/uas/login", "authwall")):
+        return 3
+    if "linkedin.com" in low:
+        return 4
+    return 9
+
+
+def _pick_linkedin_keep_tab(
+    tabs: list[dict],
+    *,
+    keep_url: str | None = None,
+) -> dict | None:
+    ranked = [t for t in tabs if isinstance(t, dict) and t.get("id")]
+    if not ranked:
+        return None
+    ranked.sort(key=lambda t: (_linkedin_keep_rank(str(t.get("url") or ""), keep_url), str(t.get("id"))))
+    return ranked[0]
+
+
+def reuse_linkedin_session_tab(
+    *,
+    url: str | None = None,
+    cdp_http: str | None = None,
+    create_if_missing: bool = True,
+) -> dict:
+    """Activate one LinkedIn tab on :18801. Never open another if one exists.
+
+    If more than one LinkedIn page is open, close the extras (keep current
+    resolve target or a single feed/login). Does not create a tab when
+    listing fails — that is how drip ticks piled Feed tabs.
+    """
+    from partyrock_tabs import close_tab, create_tab, cdp_json, list_page_targets
+
+    base = (cdp_http or linkedin_resolve_cdp_http()).rstrip("/")
+    out: dict = {
+        "ok": False,
+        "reused": False,
+        "created": False,
+        "kept_id": None,
+        "closed": [],
+        "linkedin_tabs": 0,
+    }
+    try:
+        pages = list_page_targets(cdp_http=base)
+    except Exception as e:
+        out["error"] = f"list_failed:{e}"[:200]
+        return out
+    if not isinstance(pages, list):
+        out["error"] = "list_failed:not_a_list"
+        return out
+
+    linkedin_tabs = [
+        t
+        for t in pages
+        if isinstance(t, dict) and _is_linkedin_page_url(str(t.get("url") or ""))
+    ]
+    out["linkedin_tabs"] = len(linkedin_tabs)
+
+    if not linkedin_tabs:
+        if not create_if_missing:
+            out["ok"] = True
+            return out
+        try:
+            info = create_tab(
+                url or FEED_URL,
+                cdp_http=base,
+                background=True,
+                place=False,
+            )
+        except Exception as e:
+            out["error"] = f"create_failed:{e}"[:200]
+            return out
+        kept = str((info or {}).get("id") or "").strip()
+        if not kept:
+            out["error"] = "create_failed:no_id"
+            return out
+        out["ok"] = True
+        out["created"] = True
+        out["kept_id"] = kept
+        return out
+
+    keep = _pick_linkedin_keep_tab(linkedin_tabs, keep_url=url)
+    if keep is None:
+        out["ok"] = True
+        return out
+    kept_id = str(keep.get("id") or "").strip()
+    out["kept_id"] = kept_id
+    try:
+        cdp_json(f"/json/activate/{urllib.parse.quote(kept_id, safe='')}", cdp_http=base)
+    except Exception:
+        pass
+
+    remaining = len(pages)
+    closed: list[str] = []
+    for tab in linkedin_tabs:
+        tid = str(tab.get("id") or "").strip()
+        if not tid or tid == kept_id:
+            continue
+        if remaining <= 1:
+            break
+        try:
+            if close_tab(tid, cdp_http=base):
+                closed.append(tid)
+                remaining -= 1
+        except Exception:
+            continue
+    out["closed"] = closed
+    out["ok"] = True
+    out["reused"] = True
+    return out
+
+
 def open_url_via_cdp(
     url: str,
     *,
     cdp_http: str | None = None,
     background: bool = True,
 ) -> bool:
-    """Open *url* in a new tab via CDP.
+    """Show *url* in the one LinkedIn session tab (reuse; create only if none).
 
-    Default ``background=True`` uses ``Target.createTarget`` so resolve/ensure
-    does not raise Chrome for Testing over the dashboard (PartyRock pattern).
-    Interactive ``--login`` passes ``background=False`` (may focus once).
-    Never uses osascript / Activate.
+    Default ``background=True`` is kept for callers; reuse never raises Chrome.
+    Interactive ``--login`` still passes ``background=False`` (activate only).
+    Never uses osascript / Activate. Never ``/json/new`` when a LinkedIn tab
+    already exists.
     """
-    base = (cdp_http or linkedin_resolve_cdp_http()).rstrip("/")
-    if background:
-        try:
-            # Reuse PartyRock CDP helper (no window placement).
-            from partyrock_tabs import create_tab
-
-            info = create_tab(url, cdp_http=base, background=True, place=False)
-            if info and info.get("id"):
-                return True
-        except Exception:
-            pass
-    quoted = urllib.parse.quote(url, safe="")
-    for method in ("PUT", "GET"):
-        try:
-            req = urllib.request.Request(
-                f"{base}/json/new?{quoted}",
-                method=method,
-            )
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                if 200 <= resp.status < 300:
-                    return True
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-            continue
-    return False
+    del background  # reuse vs create is decided by live tab list, not focus
+    out = reuse_linkedin_session_tab(
+        url=url,
+        cdp_http=cdp_http,
+        create_if_missing=True,
+    )
+    return bool(out.get("ok") and (out.get("reused") or out.get("created") or out.get("kept_id")))
 
 
 def launch_cft_linkedin_resolve(
@@ -809,7 +919,15 @@ def ensure_linkedin_resolve_browser(
         "steal_focus": bool(steal_focus),
     }
 
-    if cdp_port_open():
+    session0_only = False
+    try:
+        from chrome_ondemand import linkedin_is_session0_only
+
+        session0_only = bool(linkedin_is_session0_only())
+    except Exception:
+        session0_only = False
+
+    if cdp_port_open() and not session0_only:
         result["via"] = "already_running"
         result["started"] = True
         if url:
@@ -820,6 +938,48 @@ def ensure_linkedin_resolve_browser(
             )
         result["ok"] = True
         result["li_at"] = profile_has_li_at(root)
+        try:
+            from chrome_ondemand import LINKEDIN, mark_used
+
+            mark_used(LINKEDIN)
+        except Exception:
+            pass
+        return result
+
+    # Non-CDP Chromium holding the profile blocks attach (old --login without CDP).
+    if profile_has_live_browser(root) and not cdp_port_open():
+        result["error"] = profile_in_use_message(root)
+        result["already_open_no_cdp"] = True
+        return result
+
+    if sys.platform == "win32":
+        try:
+            from chrome_ondemand import start_linkedin_noschtask
+
+            launched = start_linkedin_noschtask(url=url)
+        except Exception as e:
+            launched = {"ok": False, "error": str(e)[:300]}
+        if launched.get("ok") or cdp_port_open():
+            deadline = time.monotonic() + wait_s
+            while time.monotonic() < deadline and not cdp_port_open():
+                time.sleep(0.25)
+            if cdp_port_open():
+                result["ok"] = True
+                result["started"] = True
+                result["via"] = launched.get("via") or "noschtask"
+                result["li_at"] = profile_has_li_at(root)
+                if url and result["via"] == "already_running":
+                    result["opened_url"] = open_url_via_cdp(
+                        url,
+                        cdp_http=cdp_http,
+                        background=not steal_focus,
+                    )
+                return result
+            result["error"] = launched.get("error") or (
+                f"LinkedIn resolve CDP :{port} did not come up"
+            )
+            return result
+        result["error"] = launched.get("error") or "LinkedIn NoSchTask launch failed"
         return result
 
     if cft is None:

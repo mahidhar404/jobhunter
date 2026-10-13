@@ -43,6 +43,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock, try_flock  # noqa: E402
+from jobhunter.platform.spawn import hidden_child_kwargs  # noqa: E402
 SCRIPTS = ROOT / "scripts"
 LOGS = ROOT / "logs"
 LISTINGS = ROOT / "listings"
@@ -235,6 +236,24 @@ def _due_memory_key(kind: str, ident: str) -> str:
     return f"{kind}:{ident}"
 
 
+def _overlay_live_circuit(rec: dict[str, Any], mem: dict[str, Any]) -> None:
+    """Copy a circuit stamp only while it is still open. Expired leftovers stay off disk."""
+    until = mem.get("circuit_open_until")
+    if until is None:
+        return
+    try:
+        from poll_units import is_circuit_open
+
+        live = is_circuit_open({"circuit_open_until": until}, _now_utc())
+    except Exception:
+        live = bool(until)
+    if not live:
+        return
+    rec["circuit_open_until"] = until
+    if mem.get("circuit_reason") is not None:
+        rec["circuit_reason"] = mem["circuit_reason"]
+
+
 def capture_due_memory(scratch: dict[str, Any]) -> None:
     """Keep last_checked / interval in process memory even if persist fails."""
     stamp: dict[str, dict[str, Any]] = {}
@@ -296,10 +315,7 @@ def apply_due_memory(state: dict[str, Any]) -> None:
                 rec["fingerprint"] = mem["fingerprint"]
             if mem.get("search_fingerprint") is not None:
                 rec["search_fingerprint"] = mem["search_fingerprint"]
-            if mem.get("circuit_open_until") is not None:
-                rec["circuit_open_until"] = mem["circuit_open_until"]
-            if mem.get("circuit_reason") is not None:
-                rec["circuit_reason"] = mem["circuit_reason"]
+            _overlay_live_circuit(rec, mem)
     units = state.setdefault("units", {})
     for mem_key, mem in overlay.items():
         if not str(mem_key).startswith("unit:"):
@@ -317,8 +333,7 @@ def apply_due_memory(state: dict[str, Any]) -> None:
                 rec["interval_s"] = mem["interval_s"]
             if mem.get("outcome") is not None:
                 rec["outcome"] = mem["outcome"]
-            if mem.get("circuit_open_until") is not None:
-                rec["circuit_open_until"] = mem["circuit_open_until"]
+            _overlay_live_circuit(rec, mem)
 
 
 def _now_utc() -> datetime:
@@ -765,9 +780,10 @@ def _migrate_state(raw: dict[str, Any]) -> dict[str, Any]:
     if isinstance(units, dict):
         out["units"] = dict(units)
         try:
-            from poll_units import snap_coverage_intervals
+            from poll_units import park_chronic_fail_units, snap_coverage_intervals
 
             snap_coverage_intervals(out["units"])
+            park_chronic_fail_units(out["units"])
         except Exception:
             pass
     for k, v in raw.items():
@@ -811,6 +827,12 @@ def _migrate_state(raw: dict[str, Any]) -> dict[str, Any]:
         from poll_units import heal_teamtailor_short_slug_circuits
 
         heal_teamtailor_short_slug_circuits(out)
+    except Exception:
+        pass
+    try:
+        from poll_units import clear_expired_circuits
+
+        clear_expired_circuits(out)
     except Exception:
         pass
     return out
@@ -1442,6 +1464,7 @@ def merge_listing(listing: Path) -> tuple[bool, str, int]:
         cwd=str(ROOT),
         capture_output=True,
         text=True,
+        **hidden_child_kwargs(),
     )
     if dedup.returncode != 0:
         return False, f"dedup_listings exit={dedup.returncode}: {(dedup.stderr or dedup.stdout)[-400:]}", 0
@@ -1456,6 +1479,7 @@ def merge_listing(listing: Path) -> tuple[bool, str, int]:
             cwd=str(ROOT),
             capture_output=True,
             text=True,
+            **hidden_child_kwargs(),
         )
         if write.returncode != 0:
             return False, f"write_discovered exit={write.returncode}: {(write.stderr or write.stdout)[-400:]}", 0
@@ -1473,6 +1497,14 @@ def merge_listing(listing: Path) -> tuple[bool, str, int]:
         if relevant_new <= 0 and added_ids:
             relevant_new = len(added_ids)
         if added_ids:
+            try:
+                from dedup_jobs import merge_reposts_for_ids
+                repost_summary = merge_reposts_for_ids(added_ids)
+                last = (
+                    f"{last}; repost_merged={repost_summary.get('merged', 0)}"
+                )
+            except Exception as e:
+                print(f"continuous_poll: incremental repost warn: {e}", flush=True)
             pipe = run_poll_batch_pipeline(added_ids)
             defer = pipe.get("deferred_enrichment") or {}
             if defer.get("deferred"):
@@ -1848,39 +1880,52 @@ def prepare_skip_urls(
     allow_db: bool = True,
     readonly: bool = False,
 ) -> Path | None:
-    """Build skip-urls file; cache rebuild for SKIP_URLS_CACHE_TTL_S or jobs.db mtime.
+    """Refresh optional skip-urls file from SQLite url_keys — never hydrate jobs.
 
     ATS may pass ``allow_db=True`` (normal store read). Scouts/builtin must
     pass ``allow_db=False`` so fetch workers never open ``jobs.db`` (ATS merge
     holds that lock; Windows msvcrt then kills scouts). Feeds/Adzuna pass
     ``readonly=True``: sqlite ``mode=ro``, no ``write_serial``, so Adzuna
     early-stop sees a fresh skip set without taking the write lock.
+
+    Do not rebuild a 166k-key dict from ``load_all_as_dict`` every tick.
+    File age (not jobs.db mtime) gates the optional cache.
     """
     global _skip_urls_cache
     path = path or SKIP_URLS_FILE
     now = time.time()
-    mtime = _jobs_db_mtime()
+    file_age_ok = False
+    if path.is_file():
+        try:
+            file_age_ok = (now - path.stat().st_mtime) < SKIP_URLS_CACHE_TTL_S
+        except OSError:
+            file_age_ok = False
     if (
         not force
         and _skip_urls_cache.get("path") == path
         and path.is_file()
         and (now - float(_skip_urls_cache.get("built_at") or 0)) < SKIP_URLS_CACHE_TTL_S
-        and float(_skip_urls_cache.get("jobs_mtime") or 0) == mtime
     ):
+        return path
+    if not force and file_age_ok:
+        _skip_urls_cache = {"path": path, "built_at": now, "jobs_mtime": 0.0}
         return path
     if not allow_db and not readonly:
         if path.is_file():
             return path
         return None
     try:
-        from known_job_urls import load_known_url_keys, write_skip_urls_file
+        from known_job_urls import refresh_skip_url_cache
     except ImportError:
         return path if path.is_file() else None
     try:
-        known = load_known_url_keys(readonly=bool(readonly))
-        write_skip_urls_file(path, known)
-        _skip_urls_cache = {"path": path, "built_at": now, "jobs_mtime": mtime}
-        return path
+        refresh_skip_url_cache(
+            path,
+            readonly=bool(readonly),
+            allow_write=bool(allow_db) and not readonly,
+        )
+        _skip_urls_cache = {"path": path, "built_at": now, "jobs_mtime": 0.0}
+        return path if path.is_file() else None
     except Exception as e:
         print(f"continuous_poll: warn skip-urls build failed: {e}", flush=True)
         return path if path.is_file() else None
@@ -2212,7 +2257,14 @@ def run_one_source(
 
     def _default_runner(c: list[str]) -> subprocess.CompletedProcess:
         env = poll_scrape_env(source_id, os.environ.copy())
-        return subprocess.run(c, cwd=str(ROOT), capture_output=True, text=True, env=env)
+        return subprocess.run(
+            c,
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            env=env,
+            **hidden_child_kwargs(),
+        )
 
     runner = run_cmd or _default_runner
     try:
@@ -2746,7 +2798,9 @@ def run_ats_batch(
         return result
     LISTINGS_POLL.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
-    proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
+    proc = subprocess.run(
+        cmd, cwd=str(ROOT), capture_output=True, text=True, **hidden_child_kwargs()
+    )
     batch_latency_ms = int((time.monotonic() - t0) * 1000)
     result["latency_ms"] = batch_latency_ms
     ok = proc.returncode == 0
@@ -3297,9 +3351,12 @@ def _apply_scratch_state(dst: dict[str, Any], scratch: dict[str, Any]) -> None:
             dst["adzuna_term_idx"] = int(scratch.get("adzuna_term_idx") or 0)
         except (TypeError, ValueError):
             dst["adzuna_term_idx"] = 0
-    if "builtin_term_idx" in scratch:
+    # Same clobber as Adzuna: every family snapshots builtin_term_idx, and a
+    # late ATS/feeds persist rewound the cursor onto one pair (live: stuck on
+    # "ai engineer" / "research scientist", so data engineer never rotated in).
+    if scratch.get("_builtin_term_idx_dirty"):
         try:
-            dst["builtin_term_idx"] = int(scratch["builtin_term_idx"] or 0)
+            dst["builtin_term_idx"] = int(scratch.get("builtin_term_idx") or 0)
         except (TypeError, ValueError):
             dst["builtin_term_idx"] = 0
     if scratch.get("_scout_term_idx_dirty"):

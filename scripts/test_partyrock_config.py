@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PartyRock URL resolver: production default is Ultron Resume v3."""
+"""PartyRock URL resolver: production default is Best Resume v1."""
 
 from __future__ import annotations
 
@@ -31,16 +31,16 @@ class PartyRockUrlTests(unittest.TestCase):
         for key in ("PARTYROCK_TEST_MODE", "TEST_MODE"):
             os.environ.pop(key, None)
 
-    def test_production_default_is_ultron_v3(self) -> None:
+    def test_production_default_is_best_resume_v1(self) -> None:
         self.assertEqual(partyrock_url(), REAL)
         self.assertEqual(partyrock_url(test_mode=False), REAL)
-        self.assertTrue(REAL.endswith("/Ultron-Resume-v3"))
-        self.assertIn("VLnKjx0N6", REAL)
+        self.assertTrue(REAL.endswith("/Best-Resume-v1"))
+        self.assertIn("RJGhan0kz", REAL)
 
-    def test_test_mode_uses_fixture_testing_url(self) -> None:
+    def test_test_mode_uses_best_resume_v1(self) -> None:
         self.assertEqual(partyrock_url(test_mode=True), TEST)
-        self.assertIn("Ultron-Resume-v3-Testing", TEST)
-        self.assertIn("qmkzfuEtp", TEST)
+        self.assertTrue(TEST.endswith("/Best-Resume-v1"))
+        self.assertIn("RJGhan0kz", TEST)
 
     def test_env_unset_is_real(self) -> None:
         self.assertFalse(test_mode_from_env())

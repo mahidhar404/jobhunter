@@ -72,6 +72,26 @@ class TestAshbyOwnedUrls(unittest.TestCase):
         self.assertFalse(any("22222222" in u for u in urls))
         _ = load_existing_job_urls  # import smoke
 
+    def test_greenhouse_host_variant_is_existing_url(self):
+        from dedup_listings import evaluate_listing
+        from known_job_urls import add_url_keys
+
+        existing: set[str] = set()
+        add_url_keys(existing, "https://boards.greenhouse.io/acme/jobs/999")
+        reason, _item = evaluate_listing(
+            {
+                "company": "Acme",
+                "title": "Data Scientist",
+                "location": "Remote, US",
+                "description": "Build machine learning models for production.",
+                "job_url": "https://job-boards.greenhouse.io/acme/jobs/999",
+            },
+            existing_urls=existing,
+            blocked_urls=set(),
+            regions=("us",),
+        )
+        self.assertEqual(reason, "existing_url")
+
 
 if __name__ == "__main__":
     unittest.main()

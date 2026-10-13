@@ -1,0 +1,128 @@
+% =============================================================================
+% PartyRock / Ultron — PERFECT resume LaTeX template (canonical)
+% =============================================================================
+% Paste this structure into Ultron (or keep as the only allowed skeleton).
+% Fill ONLY the placeholder content. Do not change the preamble.
+% Do not invent packages, fonts, colors, tables, columns, or hyperlinks.
+%
+% HARD RULES (violations break tectonic or glue lines on one row):
+% 1. Never use a bare &  $  #  _  %  ^  ~  {  }  in plain text.
+%    Write \&  \$  \#  \_  for those characters when they are real text.
+% 2. Every stacked header line that is followed by another header on the
+%    next line MUST end with \\   (role/date, each skills row except the
+%    last, each education row except the last). A single newline is NOT a
+%    line break in LaTeX.
+%    Company/location lines must NOT end with \\ — they sit above
+%    \vspace{2pt}\begin{itemize}. An extra \\ there creates an empty line
+%    that stacks with vspace + itemize topsep as a large header-to-bullet gap.
+% 3. Dates use a single ASCII hyphen: Jan 2025 - Present
+%    Never use --  ---  or Unicode dashes (em/en). The page-fitter deletes them.
+% 4. Tech tokens: \mbox{Python}   emphasis: \textbf{\mbox{Python}}
+%    Never write an extra } after \mbox{...}  (wrong: \mbox{SQL}} ).
+% 5. Section titles exactly:
+%      Professional Summary / Technical Skills / Work Experience / Education
+%    Always \section*{...}  (starred). Never \section{...}.
+% 6. Skill category labels — use only these five, in this order:
+%      Languages
+%      Cloud \& Infrastructure
+%      Databases \& Storage
+%      Data Engineering \& Orchestration
+%      Process
+%    (For ML-heavy roles you may swap row 4 for: ML \& Frameworks)
+% 7. titlesec after-code is square brackets only:
+%      [\vspace{1pt}\titlerule]
+%    Never )  ))  )}  after \MakeUppercase.
+% 8. Output one complete document from \documentclass through \end{document}.
+%    No markdown fences. No commentary outside the document.
+% 9. Keep to what will fit ~2 pages after margin/stretch fit. Prefer 3 roles,
+%    5–8 bullets each, one summary paragraph, five skill rows, two degrees.
+% =============================================================================
+
+\documentclass[11pt,letterpaper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=0.75in]{geometry}
+\usepackage{lmodern}
+\usepackage{setspace}
+\setstretch{1.1}
+\frenchspacing
+\raggedbottom
+\usepackage{enumitem}
+\setlist[itemize]{noitemsep, topsep=4pt, parsep=2pt, partopsep=0pt, leftmargin=0.2in}
+\usepackage{titlesec}
+\usepackage{needspace}
+\titleformat{\section}{\large\bfseries}{}{0pt}{\MakeUppercase}[\vspace{1pt}\titlerule]
+\titlespacing*{\section}{0pt}{14pt}{8pt}
+\pagenumbering{gobble}
+\setlength{\parindent}{0pt}
+\emergencystretch=8em
+
+\begin{document}
+
+% ---- Header (two center blocks; name, then contact) ----
+\begin{center}
+\Large \textbf{First Last}
+\end{center}
+\begin{center}
+555-0100 | City, ST | name@example.com
+\end{center}
+
+\needspace{5\baselineskip}
+\section*{Professional Summary}
+One tight paragraph. Mirror the job's stack and domain. Call out \textbf{\mbox{Python}}, \textbf{\mbox{SQL}}, and the main platform with \textbf{\mbox{...}}. No bullets here. No line breaks inside the paragraph.
+
+\needspace{5\baselineskip}
+\section*{Technical Skills}
+\textbf{Languages:} \mbox{Python}, \mbox{SQL}, \mbox{Bash}\\
+\textbf{Cloud \& Infrastructure:} \mbox{AWS} (\mbox{S3}, \mbox{Glue}, \mbox{Lambda}, \mbox{EC2}), \mbox{Terraform}, \mbox{Docker}, \mbox{GitHub Actions}\\
+\textbf{Databases \& Storage:} \mbox{Snowflake}, \mbox{PostgreSQL}, \mbox{MongoDB}, \mbox{DynamoDB}, \mbox{Parquet}\\
+\textbf{Data Engineering \& Orchestration:} \mbox{ETL/ELT}, dimensional modeling, \mbox{Apache Airflow}, \mbox{dbt}, data quality\\
+\textbf{Process:} \mbox{Agile}, \mbox{SDLC}, data governance, code review, cross-team delivery
+
+\needspace{5\baselineskip}
+\section*{Work Experience}
+
+\needspace{4\baselineskip}
+\textbf{Senior Role Title} \hfill \textit{Jan 2025 - Present}\\
+\textbf{Company Name} | City, ST
+\vspace{2pt}
+\begin{itemize}
+\item Start with a strong verb. Name the system. Wrap tools as \textbf{\mbox{Snowflake}} or \mbox{Airflow}. End with a concrete result when you have one.
+\item Second bullet. Keep each bullet to 1-2 lines of meaning. No nested lists.
+\item Third bullet.
+\item Fourth bullet.
+\item Fifth bullet.
+\item Sixth bullet.
+\end{itemize}
+
+\needspace{4\baselineskip}
+\textbf{Prior Role Title} \hfill \textit{Jan 2024 - Dec 2024}\\
+\textbf{Prior Company} | City, ST
+\vspace{2pt}
+\begin{itemize}
+\item Bullet.
+\item Bullet.
+\item Bullet.
+\item Bullet.
+\item Bullet.
+\item Bullet.
+\end{itemize}
+
+\needspace{4\baselineskip}
+\textbf{Earlier Role Title} \hfill \textit{Dec 2020 - Dec 2022}\\
+\textbf{Earlier Company} | City, Country
+\vspace{2pt}
+\begin{itemize}
+\item Bullet.
+\item Bullet.
+\item Bullet.
+\item Bullet.
+\item Bullet.
+\end{itemize}
+
+\needspace{5\baselineskip}
+\section*{Education}
+\textbf{M.S., Field}, University Name, City, ST (GPA: 3.50/4.0)\\
+\textbf{B.S., Field}, University Name, City, Country (GPA: 8.50/10)
+
+\end{document}

@@ -100,6 +100,21 @@ def test_api_jobs_search_route_returns_token_hits():
     assert captured["obj"]["hits"]["flexible"] == ["b"]
 
 
+def test_stamp_list_search_does_not_drop_jd_only_matches():
+    from jobs_export import job_matches_search
+
+    job = {"id": "a", "title": "ML Engineer", "company": "Acme", "job_description": ""}
+    assert job_matches_search(
+        job, "jd:pytorch", jd_hits=None, jd_loader=lambda _j: "", require_jd=False
+    )
+    assert job_matches_search(
+        job, "pytorch", jd_hits=None, jd_loader=lambda _j: "", require_jd=False
+    )
+    assert not job_matches_search(
+        job, "jd:pytorch", jd_hits=None, jd_loader=lambda _j: "", require_jd=True
+    )
+
+
 def test_api_jobs_list_unchanged_no_jd_scan_on_search_helper_name():
     """Cold list path must stay stamp-only; search is a separate helper."""
     src = SERVER_PATH.read_text(encoding="utf-8")

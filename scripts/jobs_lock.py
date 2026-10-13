@@ -37,6 +37,11 @@ from jobhunter.platform.lock import (  # noqa: E402
 
 JOBS_FILE = Path(__file__).parent.parent / "jobs.json"
 LOCK_FILE = JOBS_FILE.with_suffix(".json.lock")
+
+
+def _jobs_lock_path() -> Path:
+    """Lock beside the current ``JOBS_FILE`` (tests may rebind the global)."""
+    return Path(JOBS_FILE).with_suffix(".json.lock")
 _AUTO_BACKUP_KEEP = 5
 # Refuse snapshot writes that empty or halve a non-trivial on-disk list
 # unless the caller opts into an intentional purge (empty-deleted).
@@ -308,8 +313,10 @@ def locked_jobs_for_write(*, allow_purge: bool = False):
             _release_full_store_rmw(data)
         return
 
-    LOCK_FILE.touch(exist_ok=True)
-    with open(LOCK_FILE, "r+") as lockfile:
+    lock_path = _jobs_lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.touch(exist_ok=True)
+    with open(lock_path, "r+") as lockfile:
         _ensure_lock_byte(lockfile)
         flock(lockfile, LOCK_EX)
         try:
@@ -343,8 +350,10 @@ def locked_jobs_for_read():
         yield _jobs_db().load_all_as_dict()
         return
 
-    LOCK_FILE.touch(exist_ok=True)
-    with open(LOCK_FILE, "r+") as lockfile:
+    lock_path = _jobs_lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.touch(exist_ok=True)
+    with open(lock_path, "r+") as lockfile:
         _ensure_lock_byte(lockfile)
         flock(lockfile, LOCK_SH)
         try:

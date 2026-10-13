@@ -19,6 +19,7 @@ from dedup_jobs import (  # noqa: E402
     duplicate_reason,
     is_applied,
     merge_applied_into_winner,
+    merge_reposts_for_ids,
     pick_winner,
     should_merge,
     soft_link_exact_title_peers,
@@ -190,6 +191,30 @@ class TestJdFingerprint(unittest.TestCase):
         self.assertIsNone(duplicate_reason(a, b))
         self.assertFalse(should_merge(a, b))
 
+    def test_merge_active_jobs_keeps_ashby_sibling_jd_templates(self):
+        jd = _long_jd("g2i-shared-template")
+        a = {
+            "id": "g2i-go",
+            "company": "g2i",
+            "title": "Go Engineer, AI Code Reviewer",
+            "job_description": jd,
+            "apply_url": "https://jobs.ashbyhq.com/g2i/11111111-1111-1111-1111-111111111111",
+        }
+        b = {
+            "id": "g2i-python",
+            "company": "g2i",
+            "title": "Senior Python Engineer - LLM Code Evaluation",
+            "job_description": jd,
+            "apply_url": "https://jobs.ashbyhq.com/g2i/22222222-2222-2222-2222-222222222222",
+        }
+        jobs = [a, b]
+        self.assertEqual(
+            _merge_active_jobs(jobs, {"g2i-go": a, "g2i-python": b}),
+            0,
+        )
+        self.assertNotEqual(a.get("status"), "deleted")
+        self.assertNotEqual(b.get("status"), "deleted")
+
     def test_distinct_posting_keys_do_not_merge_on_title_similarity(self):
         a = {
             "id": "a",
@@ -229,6 +254,58 @@ class TestJdFingerprint(unittest.TestCase):
         self.assertEqual(_merge_active_jobs(jobs, {"a": a, "b": b}), 1)
         self.assertEqual(a["status"], "deleted")
         self.assertEqual(a["deleted_reason"], "repost")
+        self.assertNotEqual(b.get("status"), "deleted")
+
+    def test_one_sided_posted_date_is_not_repost(self):
+        dated = {
+            "id": "dated",
+            "company": "Acme",
+            "title": "Senior Data Scientist",
+            "date_posted": "2026-07-01",
+            "apply_url": "https://jobs.ashbyhq.com/acme/11111111-1111-1111-1111-111111111111",
+        }
+        undated = {
+            "id": "undated",
+            "company": "Acme",
+            "title": "Senior Data Scientist",
+            "apply_url": "https://jobs.ashbyhq.com/acme/22222222-2222-2222-2222-222222222222",
+        }
+        self.assertIsNone(duplicate_reason(dated, undated))
+        jobs = [dated, undated]
+        self.assertEqual(
+            _merge_active_jobs(jobs, {"dated": dated, "undated": undated}), 0
+        )
+        self.assertNotEqual(dated.get("status"), "deleted")
+        self.assertNotEqual(undated.get("status"), "deleted")
+
+    def test_foreign_ashby_alternate_is_not_url_duplicate(self):
+        a = {
+            "id": "job-a",
+            "status": "discovered",
+            "company": "acme",
+            "title": "Data Scientist",
+            "posting_key": "jobs.ashbyhq.com:11111111-1111-1111-1111-111111111111",
+            "apply_url": "https://jobs.ashbyhq.com/acme/11111111-1111-1111-1111-111111111111/application",
+            "job_url": "https://jobs.ashbyhq.com/acme/11111111-1111-1111-1111-111111111111",
+            "alternate_urls": [
+                "https://jobs.ashbyhq.com/acme/22222222-2222-2222-2222-222222222222"
+            ],
+        }
+        b = {
+            "id": "job-b",
+            "status": "discovered",
+            "company": "acme",
+            "title": "ML Engineer",
+            "posting_key": "jobs.ashbyhq.com:22222222-2222-2222-2222-222222222222",
+            "apply_url": "https://jobs.ashbyhq.com/acme/22222222-2222-2222-2222-222222222222/application",
+            "job_url": "https://jobs.ashbyhq.com/acme/22222222-2222-2222-2222-222222222222",
+            "alternate_urls": [
+                "https://jobs.ashbyhq.com/acme/11111111-1111-1111-1111-111111111111"
+            ],
+        }
+        self.assertIsNone(duplicate_reason(a, b))
+        self.assertEqual(_merge_active_jobs([a, b], {"job-a": a, "job-b": b}), 0)
+        self.assertNotEqual(a.get("status"), "deleted")
         self.assertNotEqual(b.get("status"), "deleted")
 
     def test_linkedin_same_title_different_companies_is_not_repost(self):
@@ -276,6 +353,30 @@ class TestJdFingerprint(unittest.TestCase):
         self.assertEqual(_merge_active_jobs(jobs, {"old": a, "new": b}), 1)
         self.assertEqual(a["status"], "deleted")
         self.assertEqual(a["deleted_reason"], "repost")
+
+    def test_same_url_merge_is_not_repost(self):
+        a = {
+            "id": "same-url-old",
+            "company": "Acme",
+            "title": "Data Scientist",
+            "apply_url": "https://jobs.ashbyhq.com/acme/11111111-1111-1111-1111-111111111111",
+        }
+        b = {
+            "id": "same-url-new",
+            "company": "Acme",
+            "title": "Data Scientist",
+            "apply_url": a["apply_url"],
+        }
+        self.assertEqual(duplicate_reason(a, b), "url")
+        jobs = [a, b]
+        self.assertEqual(
+            _merge_active_jobs(
+                jobs, {"same-url-old": a, "same-url-new": b}
+            ),
+            1,
+        )
+        loser = a if a.get("status") == "deleted" else b
+        self.assertNotEqual(loser.get("deleted_reason"), "repost")
 
     def test_merge_listing_pair_keeps_source_names(self):
         jd = _long_jd("pair")

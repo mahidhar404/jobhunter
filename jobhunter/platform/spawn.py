@@ -6,6 +6,50 @@ import os
 import signal
 import subprocess
 from pathlib import Path
+from typing import Any
+
+# Win32: hide console-subsystem children (python.exe, powershell.exe, cmd).
+# GUI apps (chrome.exe) still show their windows.
+_CREATE_NO_WINDOW = 0x08000000
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_STARTF_USESHOWWINDOW = 0x00000001
+_SW_HIDE = 0
+
+
+def hidden_child_kwargs(*, start_new_session: bool = True) -> dict[str, Any]:
+    """Kwargs so Windows children do not flash a console.
+
+    POSIX: ``start_new_session`` (own process group). Windows: ``CREATE_NO_WINDOW``
+    + ``STARTF_USESHOWWINDOW`` / ``SW_HIDE``. ``start_new_session=True`` is still
+    passed on Windows (ignored by CPython) so existing call-site tests keep working.
+    """
+    kwargs: dict[str, Any] = {}
+    if start_new_session:
+        kwargs["start_new_session"] = True
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", _CREATE_NO_WINDOW)
+        if start_new_session:
+            flags |= getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", _CREATE_NEW_PROCESS_GROUP
+            )
+        kwargs["creationflags"] = flags
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", _STARTF_USESHOWWINDOW)
+        si.wShowWindow = _SW_HIDE
+        kwargs["startupinfo"] = si
+    return kwargs
+
+
+def powershell_hidden_prefix() -> list[str]:
+    """powershell.exe argv prefix that does not flash a console."""
+    return [
+        "powershell.exe",
+        "-NoProfile",
+        "-WindowStyle",
+        "Hidden",
+        "-ExecutionPolicy",
+        "Bypass",
+    ]
 
 
 def run_cmd(
@@ -22,6 +66,7 @@ def run_cmd(
         env=env,
         text=True,
         capture_output=True,
+        **hidden_child_kwargs(start_new_session=False),
     )
 
 
@@ -35,6 +80,7 @@ def terminate_pid(pid: int, *, graceful_s: float = 8.0) -> bool:
                 ["taskkill", "/F", "/T", "/PID", str(pid)],
                 capture_output=True,
                 timeout=graceful_s + 2,
+                **hidden_child_kwargs(start_new_session=False),
             )
             return True
         except (OSError, subprocess.TimeoutExpired):

@@ -319,8 +319,8 @@ def test_resume_latex_job_tex_wins_over_workspace_master(tmp_path):
 
 
 def test_latex_resume_ui_contract():
-    app = APP_JS.read_text()
-    html = INDEX_HTML.read_text()
+    app = APP_JS.read_text(encoding="utf-8")
+    html = INDEX_HTML.read_text(encoding="utf-8")
     assert app.count(">Edit LaTeX</button>") >= 1
     assert "View resume</button>" in app or ">View resume</button>" in app
     assert "viewResumeFromLatex" in app
@@ -339,7 +339,7 @@ def test_latex_resume_ui_contract():
 
 def test_open_latex_handler_uses_api_body_not_empty_success():
     """Edit LaTeX must load the GET body; empty latex is an error, not success."""
-    app = APP_JS.read_text()
+    app = APP_JS.read_text(encoding="utf-8")
     open_fn = _fn_body(app, "openResumeLatexEditor")
     snap_fn = _fn_body(app, "snapshotResumeLatexDraft")
     render_fn = _fn_body(app, "renderDossier")
@@ -359,7 +359,7 @@ def test_open_latex_handler_uses_api_body_not_empty_success():
 
 def test_open_latex_refetches_after_resume_identity_change():
     """After tailor/generate-resume-only, reopen/reload must not keep an empty cache."""
-    app = APP_JS.read_text()
+    app = APP_JS.read_text(encoding="utf-8")
     open_fn = _fn_body(app, "openResumeLatexEditor")
     render_fn = _fn_body(app, "renderDossier")
     assert "resumeLatexDrafts.set(jobId" in open_fn

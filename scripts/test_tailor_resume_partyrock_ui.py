@@ -175,7 +175,9 @@ def test_find_latex_code_scores_paragraph_resume_over_bypass_rules() -> None:
     """PartyRock may emit LaTeX as <p> chunks with zero <code> nodes."""
     resume = (
         "\\documentclass[11pt,letterpaper]{article}\n"
-        "\\begin{document}\nDummy\n\\end{document}\n"
+        "\\begin{document}\n"
+        "\\begin{itemize}\n\\item Dummy\n\\end{itemize}\n"
+        "\\end{document}\n"
     )
     rules = (
         "LATEX PREAMBLE & PARTYROCK BYPASS RULES\n"
@@ -197,7 +199,150 @@ def test_find_latex_code_scores_paragraph_resume_over_bypass_rules() -> None:
             return [rules, resume]
 
     got = tr.find_latex_code(_Page())
-    assert got == resume
+    assert got == resume.strip()
+
+
+def test_score_rejects_fixed_template_fill_widget() -> None:
+    """Ultron Latex template card must never win over final latex resume."""
+    template = (
+        "BEGIN FIXED TEMPLATE (copy from next line through \\end{document})\n"
+        "\\documentclass[11pt,letterpaper]{article}\n"
+        "\\begin{document}\n"
+        "% FILL: FULL NAME\n"
+        "First Last\n"
+        "\\textbf{Company Name} | City, ST\n"
+        "555-0100 | City, ST | name@example.com\n"
+        "\\end{document}\n"
+        "END FIXED TEMPLATE\n"
+    )
+    resume = (
+        "\\documentclass[11pt,letterpaper]{article}\n"
+        "\\begin{document}\n"
+        "\\section*{Professional Summary}\n"
+        "Filled resume body.\n"
+        "\\begin{itemize}\n\\item Built with \\mbox{Python}.\n\\end{itemize}\n"
+        "\\end{document}\n"
+    )
+    assert tr._score_latex_candidate(template) < 0
+    assert tr._score_latex_candidate(resume) > 0
+    assert tr._score_latex_candidate(resume) > tr._score_latex_candidate(template)
+
+    class _EmptyLoc:
+        def all(self):
+            return []
+
+    class _Page:
+        def locator(self, _sel: str):
+            return _EmptyLoc()
+
+        def evaluate(self, _script: str):
+            # Template listed first (was winning before FILL rejection).
+            return [template, resume]
+
+    got = tr.find_latex_code(_Page())
+    assert got is not None
+    assert "% FILL" not in got
+    assert "FIXED TEMPLATE" not in got
+    assert "\\item Built" in got
+    assert got.lstrip().startswith("\\documentclass")
+
+
+def test_normalize_scraped_latex_strips_prose_wrapper() -> None:
+    raw = (
+        "BEGIN FIXED TEMPLATE\n"
+        "\\documentclass{article}\n"
+        "\\begin{document}\nHi\n\\end{document}\n"
+        "END FIXED TEMPLATE\n"
+    )
+    got = tr._normalize_scraped_latex(raw)
+    assert got.startswith("\\documentclass")
+    assert got.endswith("\\end{document}")
+    assert "BEGIN" not in got
+
+
+def test_live_fixture_documents_final_latex_vs_template_cards() -> None:
+    html = FIXTURE.read_text(encoding="utf-8")
+    assert 'data-testid="card-title">Latex template' in html
+    assert 'data-testid="card-title">final latex resume' in html
+    assert "% FILL: FULL NAME" in html
+    assert "BEGIN FIXED TEMPLATE" in html
+    assert "Dummy tailored summary" in html
+
+
+def test_press_card_lock_beats_template_blob() -> None:
+    """Best Resume v1: Template is a full doc; only Press may win."""
+    template = (
+        "\\documentclass{article}\n"
+        "\\begin{document}\n"
+        "TEMPLATE SKELETON\n"
+        "\\end{document}\n"
+    )
+    resume = (
+        "\\documentclass[11pt,letterpaper]{article}\n"
+        "\\begin{document}\n"
+        "\\begin{itemize}\n\\item Press widget output.\n\\end{itemize}\n"
+        "\\end{document}\n"
+    )
+    locked, press_texts, legacy = tr._split_partyrock_js_hits(
+        [{"pressCard": True, "text": resume}, template]
+    )
+    assert locked is True
+    assert press_texts == [resume]
+    assert legacy == [template]
+
+    class _EmptyLoc:
+        def all(self):
+            return []
+
+    class _Page:
+        def locator(self, _sel: str):
+            return _EmptyLoc()
+
+        def evaluate(self, _script: str):
+            return [{"pressCard": True, "text": resume}, template]
+
+    got = tr.find_latex_code(_Page())
+    assert got is not None
+    assert "Press widget output" in got
+    assert "TEMPLATE SKELETON" not in got
+
+
+def test_empty_press_card_does_not_fall_through_to_template() -> None:
+    template = (
+        "\\documentclass{article}\n"
+        "\\begin{document}\n"
+        "TEMPLATE SKELETON\n"
+        "\\end{document}\n"
+    )
+
+    class _Code:
+        def inner_text(self):
+            return template
+
+    class _Loc:
+        def all(self):
+            return [_Code()]
+
+    class _Page:
+        def locator(self, _sel: str):
+            return _Loc()
+
+        def evaluate(self, _script: str):
+            return [{"pressCard": True}, template]
+
+    assert tr.find_latex_code(_Page()) is None
+
+
+def test_best_resume_fixture_documents_press_widget() -> None:
+    html = FIXTURE.read_text(encoding="utf-8")
+    assert 'id="best-resume-v1"' in html
+    assert 'data-testid="card-title">Press' in html
+    assert 'data-testid="widget-content"' in html
+    assert 'data-testid="markdown"' in html
+    assert 'data-testid="widget-not-ready"' in html
+    assert "Press widget output." in html
+    assert "TEMPLATE SKELETON" in html
+    assert "title === 'press'" in SRC
 
 
 def test_paste_jd_then_play_fills_at_earliest_interactive() -> None:
@@ -231,5 +376,11 @@ if __name__ == "__main__":
     test_play_app_control_marks_dom_when_locators_miss()
     test_reused_tab_missing_play_true_when_stale()
     test_find_latex_code_scores_paragraph_resume_over_bypass_rules()
+    test_score_rejects_fixed_template_fill_widget()
+    test_normalize_scraped_latex_strips_prose_wrapper()
+    test_live_fixture_documents_final_latex_vs_template_cards()
+    test_press_card_lock_beats_template_blob()
+    test_empty_press_card_does_not_fall_through_to_template()
+    test_best_resume_fixture_documents_press_widget()
     test_paste_jd_then_play_fills_at_earliest_interactive()
     print("OK test_tailor_resume_partyrock_ui")

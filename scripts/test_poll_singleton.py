@@ -125,6 +125,40 @@ class PollSingletonTests(unittest.TestCase):
             )
         )
 
+    def test_legacy_pid_txt_dead_pid_is_removed(self) -> None:
+        legacy = self.logs / "continuous_poll_pid.txt"
+        legacy.write_text("562768\n", encoding="utf-8")
+        self.assertTrue(ps.clear_stale_legacy_poll_pidfile(self.logs))
+        self.assertFalse(legacy.is_file())
+        # Live PID must not be deleted (health could still be reading it).
+        live = self.logs / "continuous_poll_pid.txt"
+        live.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        self.assertFalse(ps.clear_stale_legacy_poll_pidfile(self.logs))
+        self.assertTrue(live.is_file())
+
+    def test_dead_supervised_pid_is_replaced_then_cleared(self) -> None:
+        path = self.logs / "continuous_poll_supervised.pid"
+        path.write_text("785764\n", encoding="utf-8")
+        held = ps.acquire_poll_singleton(logs=self.logs, jobs_db=self.db)
+        self.assertIsNotNone(held)
+        self.assertEqual(path.read_text(encoding="utf-8").strip(), str(os.getpid()))
+        assert held is not None
+        held.release()
+        self.assertFalse(path.is_file())
+
+    def test_live_foreign_supervised_pid_is_kept(self) -> None:
+        foreign = os.getppid()
+        self.assertTrue(ps.pid_alive(foreign))
+        path = self.logs / "continuous_poll_supervised.pid"
+        path.write_text(f"{foreign}\n", encoding="utf-8")
+        held = ps.acquire_poll_singleton(logs=self.logs, jobs_db=self.db)
+        self.assertIsNotNone(held)
+        self.assertEqual(int(path.read_text(encoding="utf-8").strip()), foreign)
+        assert held is not None
+        held.release()
+        self.assertTrue(path.is_file())
+        self.assertEqual(int(path.read_text(encoding="utf-8").strip()), foreign)
+
     def test_continuous_poll_main_skips_when_lock_held(self) -> None:
         holder = ps.acquire_poll_singleton(logs=self.logs, jobs_db=self.db)
         self.assertIsNotNone(holder)
@@ -236,14 +270,14 @@ class SupervisorPollSingletonTests(unittest.TestCase):
                     spawn.assert_called_once_with("poll")
 
     def test_recover_path_is_supervisor_start(self) -> None:
-        """NativeRecover only execs the start bat — singleton is enforced there."""
+        """NativeRecover only execs hidden start.ps1 — singleton is enforced there."""
         recover = (
             ROOT / "scripts" / "windows_jobhunter_recover.ps1"
         ).read_text(encoding="utf-8")
         start = (
             ROOT / "scripts" / "windows_jobhunter_start.ps1"
         ).read_text(encoding="utf-8")
-        self.assertIn("windows_jobhunter_start.bat", recover)
+        self.assertIn("windows_jobhunter_start.ps1", recover)
         self.assertIn("-m jobhunter start", start)
         self.assertIn("poll_singleton", recover)
         src = Path(supervisor_mod.__file__).read_text(encoding="utf-8")

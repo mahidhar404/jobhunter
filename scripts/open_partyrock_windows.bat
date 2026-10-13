@@ -1,5 +1,5 @@
 @echo off
-REM JobHunterPartyRockChrome /TR target. Path has no spaces so schtasks quoting is reliable.
+REM Chrome launch helper. schtasks /TR is the sibling .vbs (hidden). This bat must not be the task action.
 REM Launches Google Chrome with ChromePartyRock + CDP :18800 on the interactive desktop.
 REM NEVER wipe C:\Users\yoges\AppData\Local\JobHunter\ChromePartyRock (login cookies).
 setlocal

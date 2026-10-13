@@ -57,6 +57,10 @@ $Bat = Join-Path $PSScriptRoot "open_partyrock_windows.bat"
 if (-not (Test-Path -LiteralPath $Bat)) {
     $Bat = "C:\Users\yoges\job-hunter\scripts\open_partyrock_windows.bat"
 }
+$Vbs = Join-Path $PSScriptRoot "open_partyrock_windows.vbs"
+if (-not (Test-Path -LiteralPath $Vbs)) {
+    $Vbs = "C:\Users\yoges\job-hunter\scripts\open_partyrock_windows.vbs"
+}
 
 function Invoke-Schtasks([string[]]$SchArgs) {
     # Do not name the parameter $Args - it collides with PowerShell's automatic
@@ -175,6 +179,11 @@ if ($cdpUp -and $session0Only) {
 if ($cdpUp) {
     Write-Host "CDP already on :$CdpPort (sessions=$($sessions -join ',')) - opening PartyRock tab"
     if ($NoSchTask) {
+        try { $sid = [System.Diagnostics.Process]::GetCurrentProcess().SessionId } catch { $sid = 1 }
+        if ($sid -eq 0) {
+            Write-Host "REFUSE: Session 0 cannot Start-Process PartyRock Chrome (use /IT schtask)"
+            exit 2
+        }
         Start-Process -FilePath $Chrome -ArgumentList @(
             "--user-data-dir=$UserData",
             $Url
@@ -204,27 +213,27 @@ Write-Host "  NEVER wipe $UserData - login cookies live here."
 $useSchTask = -not $NoSchTask
 
 if ($useSchTask) {
-    if (-not (Test-Path -LiteralPath $Bat)) {
-        Write-Error "missing wrapper bat (needed so schtasks /TR has no Program Files): $Bat"
+    if (-not (Test-Path -LiteralPath $Vbs)) {
+        Write-Error "missing wrapper vbs (hidden schtasks /TR; bat still launches Chrome): $Vbs"
     }
-    # /TR must be the bat only (no args) - quote-safe. Pass URL via env for the bat default,
-    # or write a one-shot cmd when URL is not the default.
-    $trTarget = $Bat
+    # /TR is wscript + vbs (no console). Custom URL still uses the one-shot cmd
+    # under Local\JobHunter; the vbs runs that cmd hidden when present.
+    $cmdDir = Join-Path $env:LOCALAPPDATA "JobHunter"
+    $cmdPath = Join-Path $cmdDir "LaunchPartyRockChrome.cmd"
     if ($Url -and $Url -ne "https://partyrock.aws/") {
-        $cmdDir = Join-Path $env:LOCALAPPDATA "JobHunter"
         if (-not (Test-Path -LiteralPath $cmdDir)) {
             New-Item -ItemType Directory -Path $cmdDir -Force | Out-Null
         }
-        $cmdPath = Join-Path $cmdDir "LaunchPartyRockChrome.cmd"
-        # Space-free path under Local\JobHunter - not Program Files.
         $batEsc = $Bat -replace '"', ''
         $urlEsc = $Url -replace '"', ''
         @"
 @echo off
 call "$batEsc" "$urlEsc"
 "@ | Set-Content -LiteralPath $cmdPath -Encoding ASCII
-        $trTarget = $cmdPath
+    } elseif (Test-Path -LiteralPath $cmdPath) {
+        Remove-Item -LiteralPath $cmdPath -Force -ErrorAction SilentlyContinue
     }
+    $tr = "wscript.exe //nologo //B $Vbs"
 
     $null = Invoke-Schtasks @("/Delete", "/TN", $taskName, "/F")
     # Also refresh legacy task name used by older one-shot launchers.
@@ -232,15 +241,16 @@ call "$batEsc" "$urlEsc"
 
     $st = (Get-Date).AddMinutes(2).ToString("HH:mm")
     $created = Invoke-Schtasks @(
-        "/Create", "/TN", $taskName, "/TR", $trTarget,
+        "/Create", "/TN", $taskName, "/TR", $tr,
         "/SC", "ONCE", "/ST", $st, "/F", "/RU", $env:USERNAME, "/IT"
     )
     if ($created.Code -ne 0) {
         Write-Host "schtasks /Create failed (code $($created.Code)): $($created.Out.Trim())"
         Write-Host "fallback: Register-ScheduledTask InteractiveToken"
-        $action = New-ScheduledTaskAction -Execute $trTarget
+        $action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "//nologo //B `"$Vbs`""
         $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
-        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries `
+            -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -Hidden
         Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
     } else {
         Write-Host "schtasks /Create ok: $($created.Out.Trim())"
@@ -252,6 +262,17 @@ call "$batEsc" "$urlEsc"
     }
     Write-Host "schtasks /Run ok: $($ran.Out.Trim())"
 } else {
+    # On-demand path (interactive desktop). Refuse Session 0 so Recover/S4U
+    # cannot spawn an invisible Chrome that answers CDP but has no login UI.
+    try {
+        $sid = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    } catch {
+        $sid = 1
+    }
+    if ($sid -eq 0) {
+        Write-Host "REFUSE: Session 0 cannot launch PartyRock Chrome (use /IT schtask)"
+        exit 2
+    }
     # AMD iGPU via Ensure-ChromeIgpuPreference (GpuPreference=1). No --disable-gpu.
     $argsList = @(
         "--user-data-dir=$UserData",

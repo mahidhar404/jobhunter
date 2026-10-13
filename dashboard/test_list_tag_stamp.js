@@ -270,7 +270,34 @@ function test_stamped_null_yoe_ignores_title_years() {
   assert.strictEqual(ctx.jobMinYoeDisplay(job).n, null);
 }
 
+function test_extract_yoe_uses_lower_bound_only() {
+  const ex = ctx.extractMinRequiredYoe;
+  assert.strictEqual(ex(null, "", "3-5 years of experience"), 3);
+  assert.strictEqual(ex(null, "", "3 to 5 years of experience"), 3);
+  assert.strictEqual(ex(null, "", "3-5+ years of experience"), 3);
+  assert.strictEqual(ex(null, "", "4+ years of experience"), 4);
+  assert.strictEqual(ex(null, "", "5+2 years of experience"), 5);
+  assert.strictEqual(ex(null, "", "3+2 years of experience"), 3);
+  assert.strictEqual(ex(null, "", "6+ years of experience"), 6);
+  assert.strictEqual(ex(null, "", "4-6 years of experience"), 4);
+  assert.notStrictEqual(ex(null, "", "3-5 years of experience"), 5);
+  assert.notStrictEqual(ex(null, "", "3+2 years of experience"), 5);
+  const lillyish = [
+    "Basic Requirements:",
+    "3+ years of experience in data engineering or data analytics.",
+    "Preferred Qualifications:",
+    "5+ years of experience in data engineering or data analytics.",
+  ].join("\n");
+  assert.strictEqual(ex(null, "", lillyish), 3);
+  const highPref = [
+    "Basic Requirements: 3+ years of experience.",
+    "Preferred Qualifications: 8+ years of experience.",
+  ].join("\n");
+  assert.strictEqual(ex(null, "", highPref), 3);
+}
+
 test_stamped_unknown_work_mode_ignores_remote_location();
 test_stamped_null_yoe_ignores_title_years();
+test_extract_yoe_uses_lower_bound_only();
 test_stamp_upgrades_li_remote_hashtag();
 console.log("OK test_list_tag_stamp");

@@ -153,11 +153,15 @@ def _is_fill_chrome_main_line(line: str, *, headed_only: bool = False) -> bool:
     if headed_only and ("--headless" in line or "headless=new" in line):
         return False
     # Google Chrome (stable) or legacy CfT fill mains
+    if "--type=" in line:
+        return False
+    lowered = line.lower()
     is_chrome = (
         "MacOS/Google Chrome" in line
         or "/Google Chrome.app/Contents/MacOS/Google Chrome" in line
         or "Google Chrome for Testing" in line
         or re.search(r"/chrome(?:\s|$)", line)
+        or "chrome.exe" in lowered
     )
     if not is_chrome:
         return False
@@ -199,11 +203,25 @@ def find_fill_chrome_pid_for_profile(profile_dir: Path | str | None) -> int | No
     return None
 
 
-def count_fill_chrome_mains(*, headed_only: bool = False) -> list[int]:
-    """PIDs of fill Chrome mains (regular Chrome + job_hunter_fill_profiles)."""
+def _fill_chrome_process_lines() -> list[str]:
+    """``pid cmdline`` rows for fill-cap counting.
+
+    Windows has no ``pgrep``. Use the process snapshot and the same
+    main-line filter (fill profile, not PartyRock/LinkedIn, not ``--type=``).
+    """
+    if sys.platform == "win32":
+        try:
+            from jobhunter.platform.process import process_snapshot
+
+            return [
+                f"{pid} {cmd}"
+                for pid, cmd in process_snapshot(fresh=True)
+                if cmd
+            ]
+        except Exception:
+            return []
     patterns = ("Google Chrome", "Google Chrome for Testing")
-    pids: list[int] = []
-    seen: set[int] = set()
+    lines: list[str] = []
     for pat in patterns:
         try:
             out = subprocess.check_output(
@@ -213,19 +231,27 @@ def count_fill_chrome_mains(*, headed_only: bool = False) -> list[int]:
             )
         except (subprocess.CalledProcessError, FileNotFoundError, OSError):
             continue
-        for line in out.splitlines():
-            if not _is_fill_chrome_main_line(line, headed_only=headed_only):
-                continue
-            parts = line.strip().split(None, 1)
-            if not parts:
-                continue
-            try:
-                pid = int(parts[0])
-            except ValueError:
-                continue
-            if pid not in seen:
-                seen.add(pid)
-                pids.append(pid)
+        lines.extend(out.splitlines())
+    return lines
+
+
+def count_fill_chrome_mains(*, headed_only: bool = False) -> list[int]:
+    """PIDs of fill Chrome mains (regular Chrome + job_hunter_fill_profiles)."""
+    pids: list[int] = []
+    seen: set[int] = set()
+    for line in _fill_chrome_process_lines():
+        if not _is_fill_chrome_main_line(line, headed_only=headed_only):
+            continue
+        parts = line.strip().split(None, 1)
+        if not parts:
+            continue
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            continue
+        if pid not in seen:
+            seen.add(pid)
+            pids.append(pid)
     return pids
 
 

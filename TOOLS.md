@@ -17,6 +17,8 @@ Skills define _how_ tools work. This file is for _your_ specifics — the stuff 
 
 **Remote Desktop (password screen):** Settings are on (`fDenyTSConnections=0`, NLA `UserAuthentication=1`, `TermService` Automatic) with firewall rule `JobHunter RDP Tailscale only` — TCP **3389** inbound, **Private** profile only, local `100.105.181.12`, remote Tailscale CGNAT `100.64.0.0/10` (not Public, not `0.0.0.0`). This PC is **Windows Home** (`EditionID=Core`), so Microsoft **does not bind 3389** and Windows App / Microsoft Remote Desktop **cannot** type the password until the SKU is Pro (or higher). After a Pro upgrade, from Mac/iPhone: install **Windows App** (App Store; formerly Microsoft Remote Desktop) → connect to `100.105.181.12` (Tailscale must be on) as `spiderman\yoges` (or `yoges`) with the existing Windows password. Do not enable auto-logon / `DefaultPassword`. Do not store the Windows password in Task Scheduler.
 
+**RustDesk (optional CRD alternative, official public ID servers — no self-host `hbbs`/`hbbr`):** Windows SPIDERMAN is the unattended host. Service `RustDesk` Automatic + Running. ID **`179989460`** (also in the RustDesk window). Permanent password is in `%USERPROFILE%\job-hunter-ops-rustdesk.txt` and can be changed in RustDesk → Settings → Security. Mac client: `/Applications/RustDesk.app` — open RustDesk → paste ID → password. Do **not** disable `chromoting` or AnyDesk.
+
 **Trampoline:** `.venv-win\Scripts\python.exe` is a venv stub that stays parent of `Python311\python.exe`. That pair is **one process tree** — never taskkill one as a leftover duplicate. Stop only with `python -m jobhunter stop`.
 
 **continuous_poll singleton:** only one poll instance per install. Lock: `logs\run_locks\continuous_poll.lock` (+ `.pid`). Second `continuous_poll.py` or Recover/supervisor spawn exits/skips (exit 0). Stale lock from a dead PID is reclaimable. Verify on Windows (expect **0 or 1 pair**, never >1; pair = venv stub + Python311):
@@ -366,8 +368,8 @@ skyvern_runtime/venv/bin/python scripts/fastfill/regression_gates.py
 
 | Test Mode | Fast fill data | PartyRock tailor app |
 |-----------|----------------|----------------------|
-| **ON** | `DUMMY_PROFILE` + per-run dummy resume (`prepare_dummy_run`) | Testing: `Ultron-Resume-v3-Testing` |
-| **OFF** | Real `profile.json` + tailored `resumes/<id>/resume.pdf` or `trusted_uploads/resume.pdf` | Real: `Ultron-Resume-v3` |
+| **ON** | `DUMMY_PROFILE` + per-run dummy resume (`prepare_dummy_run`) | Test key: `Best-Resume-v1` |
+| **OFF** | Real `profile.json` + tailored `resumes/<id>/resume.pdf` or `trusted_uploads/resume.pdf` | Real key: `Best-Resume-v1` |
 
 URLs live in `partyrock.json` (single source). Resolver: `scripts/partyrock_config.py` (`PARTYROCK_TEST_MODE` / `--test`/`--real` — **not** fill `TEST_MODE`).
 

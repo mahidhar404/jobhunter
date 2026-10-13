@@ -3108,6 +3108,18 @@
   .dp-toolbar-row {
     flex-wrap: wrap;
     gap: 6px;
+    overflow-x: hidden;
+  }
+  .dp-toolbar-actions {
+    flex-wrap: wrap;
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+  .dp-run-actions {
+    flex-wrap: wrap;
+    width: 100%;
+    max-width: 100%;
   }
   .dp-toolbar-left { width: 100%; }
   .dp-toolbar-right {

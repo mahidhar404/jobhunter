@@ -99,7 +99,10 @@ class DeferJdTests(unittest.TestCase):
         cmd = popen.call_args[0][0]
         self.assertIn("--enrichment-only", cmd)
         self.assertIn("job-1", cmd)
-        self.assertTrue(popen.call_args[1].get("start_new_session"))
+        kw = popen.call_args[1]
+        self.assertTrue(kw.get("start_new_session"))
+        if os.name == "nt":
+            self.assertTrue(int(kw.get("creationflags") or 0) & 0x08000000)
         mopen.return_value.close.assert_called_once()
         mopen.assert_called_once()
 

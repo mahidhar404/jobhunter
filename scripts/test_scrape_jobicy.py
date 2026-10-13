@@ -101,6 +101,28 @@ class JobicyTests(unittest.TestCase):
         self.assertEqual(titles, {"Data Engineer", "ML Engineer"})
         self.assertGreater(ok, 0)
 
+    def test_error_object_is_not_fetch_ok(self):
+        with mock.patch.object(
+            sj,
+            "fetch_json_many",
+            return_value=[("https://jobicy.com/api/v2/remote-jobs", {"message": "blocked"})],
+        ):
+            jobs, ok, fail = sj.scrape()
+        self.assertEqual(jobs, [])
+        self.assertEqual(ok, 0)
+        self.assertEqual(fail, 1)
+
+    def test_empty_jobs_array_is_still_fetch_ok(self):
+        with mock.patch.object(
+            sj,
+            "fetch_json_many",
+            return_value=[("https://jobicy.com/api/v2/remote-jobs", {"jobs": []})],
+        ):
+            jobs, ok, fail = sj.scrape()
+        self.assertEqual(jobs, [])
+        self.assertEqual(ok, 1)
+        self.assertEqual(fail, 0)
+
 
 if __name__ == "__main__":
     ok = unittest.main(exit=False).result.wasSuccessful()

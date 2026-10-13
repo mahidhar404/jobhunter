@@ -181,11 +181,11 @@ def _fetch_api_page(url: str, *, query: str) -> tuple[dict | None, int | None, s
 
             raw = decode_http_body(resp.read(), resp.headers.get("Content-Encoding"))
             parsed = json.loads(raw)
-            if isinstance(parsed, dict):
+            if isinstance(parsed, dict) and isinstance(parsed.get("jobs"), list):
                 data = parsed
             else:
                 err_type = "parse"
-                err_msg = "non-object JSON"
+                err_msg = "missing jobs array"
     except HTTPError as exc:
         status = int(exc.code)
         err_type = (

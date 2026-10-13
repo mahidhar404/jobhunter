@@ -30,15 +30,19 @@ RESUME_EMPTY_HTML = """<!doctype html>
 """
 
 
+_MAX_HTTP_JOBS_PAGE = int(QUEUE_PAGE_SIZE)
+
+
 def _http_jobs_list_limit(page: JobsListQuery) -> int:
     """Never hydrate an unbounded stamp dump on HTTP GET/HEAD.
 
     Tailscale/browser HEAD probes omit ``limit``; the full-store compat path
     holds ``_jobs_list_build_lock`` for tens of seconds and starves Deleted
     page-0 (UI poll aborts at 10–45s → empty sidebar).
+    A huge client ``limit`` (old 8000 default) also 502s Tailscale Serve.
     """
     if page.limit is not None:
-        return int(page.limit)
+        return max(1, min(int(page.limit), _MAX_HTTP_JOBS_PAGE))
     return int(QUEUE_PAGE_SIZE)
 
 
@@ -53,7 +57,10 @@ def _request_client_gone(handler: Any) -> bool:
         return True
     if not readable:
         return False
+    prev_timeout = None
     try:
+        prev_timeout = conn.gettimeout()
+        conn.settimeout(0)
         peek = conn.recv(1, socket.MSG_PEEK)
     except BlockingIOError:
         return False
@@ -65,7 +72,20 @@ def _request_client_gone(handler: Any) -> bool:
         if err in (11, 35):
             return False
         return True
+    finally:
+        if prev_timeout is not None:
+            try:
+                conn.settimeout(prev_timeout)
+            except OSError:
+                pass
     return peek == b""
+
+
+def _is_jobs_list_busy(exc: BaseException) -> bool:
+    """Stamp lock or short-timeout SQLite busy — HTTP should 503 + retry."""
+    if isinstance(exc, JobsListBusy):
+        return True
+    return type(exc).__name__ == "JobsDbBusy"
 
 
 def _jobs_list_or_busy(handler: Any, cached_response: Callable[..., tuple[bytes, str]], **kwargs: Any):
@@ -74,7 +94,9 @@ def _jobs_list_or_busy(handler: Any, cached_response: Callable[..., tuple[bytes,
         return None
     try:
         return cached_response(**kwargs)
-    except JobsListBusy:
+    except Exception as exc:
+        if not _is_jobs_list_busy(exc):
+            raise
         handler._send_json(
             {"error": "busy", "retry": True},
             503,
@@ -109,7 +131,9 @@ def handle_head_jobs(
             queue=page.queue,
             filters=page.filters or None,
         )
-    except JobsListBusy:
+    except Exception as exc:
+        if not _is_jobs_list_busy(exc):
+            raise
         handler.send_response(503)
         handler.send_header("Retry-After", "1")
         handler.send_header("Cache-Control", "no-store")

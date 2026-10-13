@@ -161,6 +161,11 @@ const YOE_RANGE_RE = new RegExp(
   String.raw`\b(\d{1,2})\s*(?:\\?[-–—]|to)\s*(\d{1,2})\s*(?:\+)?\s*(?:years?|yrs?\.?)\s*(?:${YOE_OF_EXP})?\b`,
   "gi"
 );
+// "3+2 years" / "5+2 years of experience" — min+span or min+max. Floor only.
+const YOE_PLUS_ADDEND_RE = new RegExp(
+  String.raw`\b(\d{1,2})\s*${YOE_PLUS}\s*\d{1,2}\s*(?:years?|yrs?\.?)\s*(?:${YOE_OF_EXP})?\b`,
+  "gi"
+);
 const YOE_LABEL_RE = /\b(?:yoe|years?\s+of\s+experience|years?\s+experience)\s*[:=]\s*(\d{1,2})\s*\+?/gi;
 const YOE_TENURE_BEFORE_RE = /(?:(?:more|over)\s+than|(?:nearly|almost|approximately|around|about)|(?:for|with)\s+(?:over|more\s+than)|(?:founded|established|celebrating)|(?:company|holding|firm|business|organization|leader|provider)(?:\s+\w+){0,4}\s+with|(?:our\s+team\s+has|we\s+have)|(?:preferred\s+qualifications?|nice\s+to\s+have)\s*:)\s*$/i;
 const YOE_SOFT_BEFORE_RE = /(?:~|\b(?:preferred|desired|ideally|optional|bonus)\b|\bideal(?:ly)?(?:\s+candidate)?\b|\bnice\s+to\s+have\b|\ba\s+plus\b|\bexcited\s+if\s+you\s+have\b|\bwe(?:['’]re|\s+are)\s+excited\s+if\b)[\s\S]{0,100}$/i;
@@ -588,6 +593,17 @@ function extractMinRequiredYoeWith(text, title, description, rangeRe, singleRes)
     rangeSpans.push([m.index, m.index + m[0].length]);
   }
   const inRangeSpan = (start) => rangeSpans.some(([rs, re]) => rs <= start && start < re);
+  if (typeof YOE_PLUS_ADDEND_RE !== "undefined") {
+    YOE_PLUS_ADDEND_RE.lastIndex = 0;
+    while ((m = YOE_PLUS_ADDEND_RE.exec(blob)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (inRangeSpan(start)) continue;
+      rangeSpans.push([start, end]);
+      if (isSoft(start, end)) continue;
+      mins.push(parseInt(m[1], 10));
+    }
+  }
   for (const rx of singleRes) {
     rx.lastIndex = 0;
     while ((m = rx.exec(blob)) !== null) {
@@ -1446,6 +1462,33 @@ function isMobileLayout() {
   }
 }
 
+/** Desktop keeps the fielded hint. Phone leaves the box blank — the only
+ *  hint is the placeholder attribute, which cannot show once the user has
+ *  typed, and there is no suggestion dropdown to reveal. */
+function syncSearchPlaceholder() {
+  const el = document.getElementById("search");
+  if (!el) return;
+  if (isMobileLayout()) {
+    el.placeholder = "";
+    return;
+  }
+  const desktop = (typeof SEARCH_PLACEHOLDER === "string" && SEARCH_PLACEHOLDER)
+    ? SEARCH_PLACEHOLDER
+    : "Search… or company: x jd: y";
+  el.placeholder = desktop;
+}
+
+function syncMobileListJobUnder() {
+  const jobUnder = typeof selectedId !== "undefined" && !!selectedId;
+  document.body.classList.toggle("has-selected-job", jobUnder);
+  const btn = document.getElementById("mobile-list-toggle");
+  if (!btn || !isMobileLayout()) return;
+  const on = document.body.classList.contains("mobile-list-open");
+  const back = on && jobUnder;
+  btn.title = back ? "Back to job" : "Job list";
+  btn.setAttribute("aria-label", back ? "Back to job" : "Job list");
+}
+
 function setMobileListOpen(open) {
   // Desktop: never leave phone drawer classes / aria on the classic layout.
   if (!isMobileLayout()) {
@@ -1456,16 +1499,14 @@ function setMobileListOpen(open) {
       btn.title = "Job list";
       btn.setAttribute("aria-label", "Job list");
     }
+    syncMobileListJobUnder();
     return;
   }
   const on = !!open;
   document.body.classList.toggle("mobile-list-open", on);
   const btn = document.getElementById("mobile-list-toggle");
-  if (btn) {
-    btn.setAttribute("aria-expanded", on ? "true" : "false");
-    btn.title = on ? "Close job list" : "Job list";
-    btn.setAttribute("aria-label", on ? "Close job list" : "Job list");
-  }
+  if (btn) btn.setAttribute("aria-expanded", on ? "true" : "false");
+  syncMobileListJobUnder();
   if (!on && typeof setFiltersPopoverOpen === "function") {
     try { setFiltersPopoverOpen(false); } catch (_) {}
   }
@@ -1557,19 +1598,16 @@ function bindMobileChrome() {
     document.getElementById("header-actions")?.classList.remove("mobile-actions-open");
   }
 
-  const SEARCH_PLACEHOLDER_DESKTOP = "Search… or company: x jd: y";
-  const SEARCH_PLACEHOLDER_PHONE = "Search…";
-  function syncSearchPlaceholder() {
-    const el = document.getElementById("search");
-    if (!el) return;
-    el.placeholder = isMobileLayout() ? SEARCH_PLACEHOLDER_PHONE : SEARCH_PLACEHOLDER_DESKTOP;
-  }
   syncSearchPlaceholder();
 
   let mq;
   try { mq = window.matchMedia(MOBILE_LAYOUT_MQ); } catch (_) { mq = null; }
   const onMq = () => {
     syncSearchPlaceholder();
+    if (typeof updateFiltersChrome === "function") updateFiltersChrome();
+    if (typeof updateDiscoveryChip === "function") updateDiscoveryChip();
+    if (typeof syncQueueChipFade === "function") syncQueueChipFade();
+    if (typeof syncMobileListJobUnder === "function") syncMobileListJobUnder();
     if (!isMobileLayout()) {
       document.body.classList.remove("mobile-list-open");
       document.getElementById("header-actions")?.classList.remove("mobile-actions-open");
@@ -1923,6 +1961,14 @@ function activeFilterCount() {
 }
 
 function filtersToggleLabel(active, visible) {
+  // Phone shows active-filter count only. Job total stays in aria-label/title.
+  let phone = false;
+  try {
+    phone = typeof isMobileLayout === "function" && isMobileLayout();
+  } catch (_) {
+    phone = false;
+  }
+  if (phone) return active > 0 ? `Filters · ${active}` : "Filters";
   return active > 0 ? `Filters · ${active} · ${visible}` : `Filters · ${visible}`;
 }
 
@@ -3755,6 +3801,7 @@ function yoePruneMatchOk(match) {
 function isYoePruneHighlightRegex(rx) {
   return (
     rx === YOE_RANGE_RE ||
+    rx === YOE_PLUS_ADDEND_RE ||
     rx === YOE_MIN_PLUS_RE ||
     rx === YOE_YEARS_PLUS_RE ||
     rx === YOE_YEARS_EXPERIENCE_RE ||
@@ -3800,6 +3847,7 @@ function yoeMatchIsSoft(blob, start, end) {
 function jdTagHighlightRegexes() {
   return [
     YOE_RANGE_RE,
+    YOE_PLUS_ADDEND_RE,
     YOE_MIN_PLUS_RE,
     YOE_YEARS_PLUS_RE,
     YOE_YEARS_EXPERIENCE_RE,
@@ -3928,6 +3976,7 @@ function pruneHighlightRegexesForReason(code) {
   if (key === "excessive_yoe") {
     return [
       YOE_RANGE_RE,
+      YOE_PLUS_ADDEND_RE,
       YOE_MIN_PLUS_RE,
       YOE_YEARS_PLUS_RE,
       YOE_YEARS_EXPERIENCE_RE,
@@ -7350,11 +7399,16 @@ function idMetaHtml(job, appHref) {
   const sep = `<span class="sep">·</span>`;
 
   push(escapeHtml(job.company || "(fetching…)") + companyApplyCountBadgeHtml(job));
-  if (job.location) push(escapeHtml(job.location));
 
   const { mode, approx: modeApprox } = jobWorkModeDisplay(job);
-  if (mode && mode !== "unknown") {
-    push(`<span class="meta-mode">${escapeHtml(formatWorkMode(mode, modeApprox))}</span>`);
+  const modeLabel = (mode && mode !== "unknown") ? formatWorkMode(mode, modeApprox) : "";
+  const loc = String(job.location || "").trim();
+  const modeWord = modeLabel.replace(/^~/, "").trim().toLowerCase();
+  // Location "Remote" and the work-mode tag "Remote" are the same word — show it once.
+  const locRepeatsMode = !!(loc && modeWord && loc.toLowerCase() === modeWord);
+  if (loc && !locRepeatsMode) push(escapeHtml(loc));
+  if (modeLabel) {
+    push(`<span class="meta-mode">${escapeHtml(modeLabel)}</span>`);
   }
 
   const { min, max, approx: salApprox } = jobSalaryDisplay(job);
@@ -8175,6 +8229,7 @@ function renderTimeline() {
 
 function render() {
   try {
+    if (typeof syncMobileListJobUnder === "function") syncMobileListJobUnder();
     rebuildCompanyAppliedCounts();
     renderStats();
     const filterKey = listFilterKey();
@@ -8221,17 +8276,21 @@ function bindOpsChrome() {
     e.preventDefault();
     m.click();
   });
+  document.getElementById("mission-stats")?.addEventListener("scroll", () => {
+    if (typeof syncQueueChipFade === "function") syncQueueChipFade();
+  }, { passive: true });
 
   bindMobileChrome();
 
   let searchTimer;
   const searchEl = document.getElementById("search");
   if (searchEl) {
-    if (typeof SEARCH_PLACEHOLDER === "string" && SEARCH_PLACEHOLDER) {
-      searchEl.placeholder = SEARCH_PLACEHOLDER;
-    }
+    syncSearchPlaceholder();
     searchEl.value = searchText;
+    searchEl.addEventListener("focus", syncSearchPlaceholder);
+    searchEl.addEventListener("blur", syncSearchPlaceholder);
     searchEl.addEventListener("input", e => {
+      syncSearchPlaceholder();
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => {
         searchText = e.target.value;
@@ -10041,6 +10100,25 @@ function formatCoverageChipPrimary(base, pulledToday) {
   return `${base} · +${n}`;
 }
 
+/** Phone queue chips are count-then-label, same shape as Open (`8100` / Open). */
+function coverageChipFace(base, pulledToday) {
+  const phone = typeof isMobileLayout === "function" && isMobileLayout();
+  if (!phone) return formatCoverageChipPrimary(base, pulledToday);
+  const n = Number(pulledToday);
+  const plus = (!Number.isNaN(n) && n >= 0) ? `+${n}` : "";
+  const token = String(base || "");
+  if (token === "ON" || token === "OFF") return plus || token;
+  return token || plus;
+}
+
+function syncQueueChipFade() {
+  const el = document.getElementById("mission-stats");
+  if (!el) return;
+  const phone = typeof isMobileLayout === "function" && isMobileLayout();
+  const more = phone && (el.scrollWidth - el.clientWidth - el.scrollLeft > 8);
+  el.classList.toggle("chip-overflow", !!more);
+}
+
 function updateDiscoveryChip() {
   const disc = discoveryState;
   const discEl = document.getElementById("stat-discovery");
@@ -10074,7 +10152,7 @@ function updateDiscoveryChip() {
       const base = (catchupDays != null && !Number.isNaN(catchupDays))
         ? `${catchupDays}d`
         : "…";
-      discEl.textContent = formatCoverageChipPrimary(base, pulledToday);
+      discEl.textContent = coverageChipFace(base, pulledToday);
       let title = "Coverage catch-up running";
       if (gapH != null && !Number.isNaN(gapH)) title += ` · off ${gapH.toFixed(1)}h`;
       if (catchupDays != null && !Number.isNaN(catchupDays)) title += ` · ${catchupDays}d lookback`;
@@ -10082,13 +10160,16 @@ function updateDiscoveryChip() {
       title += todaySuffix;
       discChip.title = title;
     } else if (pollOn || orchState === "polling") {
-      discEl.textContent = formatCoverageChipPrimary("ON", pulledToday);
+      discEl.textContent = coverageChipFace("ON", pulledToday);
       discChip.title = "Coverage ON — lean continuous poll (catch-up on enable after downtime)"
         + todaySuffix;
     } else {
-      discEl.textContent = formatCoverageChipPrimary("OFF", pulledToday);
+      discEl.textContent = coverageChipFace("OFF", pulledToday);
       discChip.title = "Coverage OFF — turn CONTINUOUS on for catch-up + lean poll"
         + todaySuffix;
+    }
+    if (typeof syncQueueChipFade === "function") {
+      requestAnimationFrame(syncQueueChipFade);
     }
     return;
   }
@@ -10133,6 +10214,9 @@ function updateDiscoveryChip() {
     title = "Discovery — jobs added to Open on last successful run";
   }
   discChip.title = title + todaySuffix;
+  if (typeof syncQueueChipFade === "function") {
+    requestAnimationFrame(syncQueueChipFade);
+  }
 }
 
 function discoveryRunSlotEl() {

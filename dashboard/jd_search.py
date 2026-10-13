@@ -54,21 +54,25 @@ def search_jobs_jd_tokens(
     if load_raw_description is None:
         raise ValueError("load_raw_description required")
 
+    start = time.monotonic()
+    try:
+        timeout = float(timeout_s)
+    except (TypeError, ValueError):
+        timeout = 2.5
+
     bm25_ranked: list[str] = []
     try:
         from jd_index import rebuild_index, search as bm25_search
 
         rebuild_index(jobs)
-        bm25_ranked = bm25_search(" ".join(cleaned), top_k=min(200, max(10, len(jobs))))
+        if time.monotonic() - start <= timeout:
+            bm25_ranked = bm25_search(
+                " ".join(cleaned), top_k=min(200, max(10, len(jobs)))
+            )
     except Exception:
         bm25_ranked = []
 
-    start = time.monotonic()
     scanned = 0
-    try:
-        timeout = float(timeout_s)
-    except (TypeError, ValueError):
-        timeout = 2.5
     try:
         max_scan = max(1, int(limit))
     except (TypeError, ValueError):

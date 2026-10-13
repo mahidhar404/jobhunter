@@ -103,13 +103,15 @@ class ChromeMarkerTests(unittest.TestCase):
         ensure = src.split("def ensure_partyrock_browser_direct(", 1)[1].split(
             "\ndef ensure_openclaw_partyrock_browser", 1
         )[0]
-        self.assertIn("schtasks_it", ensure)
+        self.assertIn("noschtask", ensure)
         self.assertIn("is_windows_partyrock_host", ensure)
         self.assertIn("already_running", ensure)
         self.assertIn("wait_for_cdp", ensure)
-        self.assertIn("schtasks_it_nowait", ensure)
+        self.assertIn("noschtask_nowait", ensure)
         bat = ROOT / "scripts" / "open_partyrock_windows.bat"
-        self.assertTrue(bat.is_file(), "open_partyrock_windows.bat required for /TR")
+        vbs = ROOT / "scripts" / "open_partyrock_windows.vbs"
+        self.assertTrue(bat.is_file(), "open_partyrock_windows.bat required for Chrome launch")
+        self.assertTrue(vbs.is_file(), "open_partyrock_windows.vbs required for hidden /TR")
         bat_txt = bat.read_text(encoding="utf-8")
         self.assertIn("ChromePartyRock", bat_txt)
         self.assertIn("18800", bat_txt)
@@ -262,6 +264,20 @@ class PartyRockEnsureHotPathTests(unittest.TestCase):
         self.assertEqual(out["via"], "already_running")
         sp.run.assert_not_called()
         sp.Popen.assert_not_called()
+
+    def test_launch_cmd_uses_noschtask(self) -> None:
+        ps1 = Path("scripts/open_partyrock_windows.ps1")
+        with mock.patch("chrome_for_testing.cdp_port_open", return_value=False), \
+             mock.patch("chrome_for_testing.open_partyrock_windows_ps1", return_value=ps1), \
+             mock.patch("chrome_for_testing.is_wsl", return_value=False), \
+             mock.patch("chrome_for_testing.subprocess.Popen") as popen:
+            out = launch_partyrock_interactive_windows(
+                url="https://partyrock.aws/", wait_for_cdp=False
+            )
+        self.assertTrue(out["ok"])
+        cmd = popen.call_args[0][0]
+        self.assertIn("-NoSchTask", cmd)
+        self.assertIn("-NoWait", cmd)
 
 
 class ResolveCftTests(unittest.TestCase):

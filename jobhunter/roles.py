@@ -77,7 +77,8 @@ def is_alive(role: str, stale_s: float = STALE_S) -> bool:
     try:
         ts = datetime.fromisoformat(updated.replace("Z", "+00:00")).timestamp()
     except ValueError:
-        return True
+        # Unparseable heartbeat is not proof of life (PID reuse).
+        return False
     return (time.time() - ts) <= float(stale_s)
 
 

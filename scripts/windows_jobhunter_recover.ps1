@@ -21,7 +21,9 @@ param(
 $ErrorActionPreference = 'Continue'
 $Repo = 'C:\Users\yoges\job-hunter'
 $Bat = Join-Path $Repo 'scripts\windows_jobhunter_start.bat'
+$StartPs1 = Join-Path $Repo 'scripts\windows_jobhunter_start.ps1'
 $RecoverPs1 = Join-Path $Repo 'scripts\windows_jobhunter_recover.ps1'
+$RecoverVbs = Join-Path $Repo 'scripts\windows_jobhunter_recover.vbs'
 $Py = Join-Path $Repo '.venv-win\Scripts\python.exe'
 $RecoverTask = 'JobHunterNativeRecover'
 $WatchdogTask = 'JobHunterWSLWatchdog'
@@ -210,16 +212,19 @@ function Invoke-RecoverStart {
         }
         Invoke-ForceStopSupervisor
     }
-    if (-not (Test-Path -LiteralPath $Bat)) {
-        Write-RecoverLog "error: missing $Bat"
+    if (-not (Test-Path -LiteralPath $StartPs1)) {
+        Write-RecoverLog "error: missing $StartPs1"
         exit 1
     }
     # start.bat -> start.ps1 -> `jobhunter start` never exits on success.
     # Waiting on & $Bat blocks this Recover instance; IgnoreNew then drops
     # 10-min ticks for hours. Fire-and-forget, then poll health briefly.
-    Write-RecoverLog "exec-async: $Bat (no WSL; poll /api/build+/api/jobs up to 90s)"
+    Write-RecoverLog "exec-async: hidden start.ps1 (no WSL; poll /api/build+/api/jobs up to 90s)"
     try {
-        Start-Process -FilePath $Bat -WorkingDirectory $Repo -WindowStyle Hidden | Out-Null
+        Start-Process -FilePath 'powershell.exe' `
+            -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', $StartPs1) `
+            -WorkingDirectory $Repo `
+            -WindowStyle Hidden | Out-Null
     } catch {
         Write-RecoverLog "error: Start-Process bat failed: $($_.Exception.Message)"
         exit 1
@@ -243,14 +248,17 @@ function Invoke-RecoverStart {
 
 function Install-RecoverTask {
     Assert-WatchdogDisabled
-    if (-not (Test-Path -LiteralPath $Bat)) {
-        throw "missing wrapper bat: $Bat"
+    if (-not (Test-Path -LiteralPath $StartPs1)) {
+        throw "missing start wrapper: $StartPs1"
     }
     Ensure-BootServices
 
+    if (-not (Test-Path -LiteralPath $RecoverVbs)) {
+        throw "missing hidden wrapper vbs: $RecoverVbs"
+    }
     $action = New-ScheduledTaskAction `
-        -Execute 'powershell.exe' `
-        -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $RecoverPs1) `
+        -Execute 'wscript.exe' `
+        -Argument ('//nologo //B "{0}"' -f $RecoverVbs) `
         -WorkingDirectory $Repo
     $principal = New-ScheduledTaskPrincipal -UserId 'yoges' -LogonType S4U -RunLevel Highest
     $startup = New-ScheduledTaskTrigger -AtStartup

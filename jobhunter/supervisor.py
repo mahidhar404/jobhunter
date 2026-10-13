@@ -13,7 +13,7 @@ from typing import IO
 from jobhunter.platform.lock import LOCK_EX, LOCK_NB, LOCK_UN, LockBusy, _ensure_lock_byte, flock
 from jobhunter.platform.paths import logs_dir, python_bin, repo_root
 from jobhunter.platform.process import cmdlines_matching, pid_alive
-from jobhunter.platform.spawn import terminate_pid
+from jobhunter.platform.spawn import hidden_child_kwargs, terminate_pid
 from jobhunter.poll_pref import read_poll_enabled
 
 ROLES = ("web", "poll", "worker")
@@ -171,7 +171,7 @@ class Supervisor:
             env=self._env(role),
             stdout=fh,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            **hidden_child_kwargs(),
         )
         self.children[role] = proc
         print(f"jobhunter: started {role} pid={proc.pid}", flush=True)

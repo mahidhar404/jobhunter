@@ -9,12 +9,23 @@
   tailor_resume.play_app_control() must find variants 1–3 after overlay
   dismiss. Variant 4 is the stale-reuse case: open a fresh app tab.
 
+  2026-09 Ultron layout (same URL): multi-card canvas with a FIXED TEMPLATE
+  in "Latex template" and the filled output in "final latex resume".
+  find_latex_code / _score_latex_candidate must prefer the final card and
+  reject % FILL / BEGIN FIXED TEMPLATE blobs (Stripe stuck tectonic exit 1).
+
+  2026-10 Best Resume v1: cards are [data-testid=widget-card], not Card-root.
+  Final LaTeX is the Press output card (widget-content > markdown). The
+  Template static card also contains a full document with no % FILL marker.
+  An empty Press card must not fall through to Template.
+
   Dummy fixture only — no applicant PII.
 -->
 <meta charset="utf-8">
 <title>PartyRock Play App fixture</title>
 <style>
   .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.35); }
+  .mantine-Card-root { border: 1px solid #ccc; margin: 8px; padding: 8px; }
 </style>
 <body>
   <h1>PartyRock Play App locator fixture</h1>
@@ -43,5 +54,71 @@
   <!-- 4. Stale reused tab: Pause leftover, no Play — must open a fresh tab -->
   <section id="stale-pause">
     <button type="button" aria-label="Pause">Pause</button>
+  </section>
+
+  <!-- 5. Ultron 2026-09 multi-card canvas (scrape ranking fixture) -->
+  <section id="ultron-cards">
+    <div class="mantine-Card-root" id="card-jd">
+      <p data-testid="card-title">job description</p>
+      <p>Paste the complete job description here</p>
+    </div>
+    <div class="mantine-Card-root" id="card-latex-template">
+      <p data-testid="card-title">Latex template</p>
+      <p id="fixed-template-blob">BEGIN FIXED TEMPLATE (copy from next line through \end{document})
+
+\documentclass[11pt,letterpaper]{article}
+\begin{document}
+% FILL: FULL NAME
+First Last
+\textbf{Company Name} | City, ST
+555-0100 | City, ST | name@example.com
+\end{document}
+
+END FIXED TEMPLATE</p>
+    </div>
+    <div class="mantine-Card-root" id="card-constants">
+      <p data-testid="card-title">constants</p>
+      <p>CANDIDATE BASELINE PROFILE (dummy). Mentions \documentclass in prose only.</p>
+    </div>
+    <div class="mantine-Card-root" id="card-final-latex">
+      <p data-testid="card-title">final latex resume</p>
+      <p id="final-resume-blob">\documentclass[11pt,letterpaper]{article}
+\begin{document}
+\section*{Professional Summary}
+Dummy tailored summary for scrape tests.
+\begin{itemize}
+\item Built a pipeline with \textbf{\mbox{Python}}.
+\end{itemize}
+\end{document}</p>
+    </div>
+  </section>
+
+  <!-- 6. Best Resume v1 (2026-10). Dummy only. Press is the output widget.
+       Template is a complete doc with no FILL marker — must not win. -->
+  <section id="best-resume-v1">
+    <div data-testid="widget-card" data-variant="static" id="br-template">
+      <p data-testid="card-title">Template</p>
+      <div data-testid="widget-content">
+        <div data-testid="markdown">
+          <p>\documentclass{article}<br>\begin{document}<br>TEMPLATE SKELETON<br>\end{document}</p>
+        </div>
+      </div>
+    </div>
+    <div data-testid="widget-card" data-variant="output" id="br-press">
+      <p data-testid="card-title">Press</p>
+      <div data-testid="widget-content">
+        <div data-testid="markdown">
+          <p>\documentclass[11pt,letterpaper]{article}<br>\begin{document}<br>\begin{itemize}<br>\item Press widget output.<br>\end{itemize}<br>\end{document}</p>
+        </div>
+      </div>
+    </div>
+    <div data-testid="widget-card" data-variant="output" id="br-press-empty">
+      <p data-testid="card-title">Press</p>
+      <div data-testid="widget-content">
+        <div data-testid="widget-not-ready">
+          <p>Fill in JD Input to generate content.</p>
+        </div>
+      </div>
+    </div>
   </section>
 </body>

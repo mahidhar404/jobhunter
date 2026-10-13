@@ -610,18 +610,42 @@ def measure_coverage_lag(
     units: dict[str, Any] | None,
     *,
     now: datetime | None = None,
+    catalog_keys: set[str] | None = None,
 ) -> dict[str, Any]:
-    """p50 age + % stale among coverage ATS units (Workable + long-tail)."""
+    """p50 age + % stale among coverage ATS units (Workable + long-tail).
+
+    When ``catalog_keys`` overlaps the unit map, only those scheduled boards
+    count — leftover rows from prior coverage-pool weeks must not keep
+    adaptation at lag_severe. Open circuits are paused, not scheduler lag.
+    If the catalog misses every unit (unit tests with synthetic keys), fall
+    back to the full coverage set.
+    """
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     tmax_h = coverage_tmax_h()
+    unit_keys = {str(k) for k, rec in (units or {}).items() if isinstance(rec, dict)}
+    catalog = {str(k) for k in catalog_keys} if catalog_keys else None
+    use_catalog = bool(catalog and (catalog & unit_keys))
+    try:
+        from poll_units import is_circuit_open
+    except Exception:
+        is_circuit_open = None  # type: ignore[assignment]
     ages_h: list[float] = []
     for key, rec in (units or {}).items():
         if not isinstance(rec, dict):
             continue
-        if not _is_coverage_unit_key(str(key), rec):
+        key_s = str(key)
+        if use_catalog and key_s not in catalog:
             continue
+        if not _is_coverage_unit_key(key_s, rec):
+            continue
+        if is_circuit_open is not None:
+            try:
+                if is_circuit_open(rec, now):
+                    continue
+            except Exception:
+                pass
         stamp = _parse_unit_stamp(rec.get("last_ok_at")) or _parse_unit_stamp(
             rec.get("last_checked_at")
         )
@@ -799,7 +823,16 @@ def apply_coverage_adaptation(
         else None
     )
     state["coverage_adaptation"] = ca
-    lag = measure_coverage_lag(state.get("units"), now=now)
+    catalog_keys: set[str] | None = None
+    try:
+        from poll_units import load_poll_ats_slugs
+
+        catalog_keys = {f"{plat}:{slug}" for plat, slug in load_poll_ats_slugs(now=now)}
+    except Exception:
+        catalog_keys = None
+    lag = measure_coverage_lag(
+        state.get("units"), now=now, catalog_keys=catalog_keys
+    )
     desired = desired_coverage_level(lag)
     prev_level = int(ca.get("level") or 0)
     throttle_hold = coverage_step_up_held(state)

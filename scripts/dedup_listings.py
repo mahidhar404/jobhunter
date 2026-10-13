@@ -117,6 +117,10 @@ def load_existing_job_urls(*, jobs_path: Path | None = None) -> set[str]:
                     jobs = []
     existing: set[str] = set()
     try:
+        from known_job_urls import add_url_keys
+    except Exception:
+        add_url_keys = None  # type: ignore[assignment]
+    try:
         from posting_identity import owned_job_urls
     except Exception:
         owned_job_urls = None  # type: ignore[assignment]
@@ -132,7 +136,10 @@ def load_existing_job_urls(*, jobs_path: Path | None = None) -> set[str]:
                 if u:
                     urls.append(u)
         for u in urls:
-            existing.add(normalize_url(u) or u)
+            if add_url_keys is not None:
+                add_url_keys(existing, u)
+            else:
+                existing.add(normalize_url(u) or u)
     return existing
 
 
@@ -183,7 +190,18 @@ def evaluate_listing(
     text_blob = f"{title} {description}".lower()
     if any(h in text_blob for h in TEST_HINTS) or any(h in str(company).lower() for h in TEST_HINTS):
         return ("test", None)
-    url_keys = {normalize_url(u) or u for u in (url, direct_url, apply_url) if u}
+    url_keys: set[str] = set()
+    try:
+        from known_job_urls import add_url_keys as _add_url_keys
+    except Exception:
+        _add_url_keys = None  # type: ignore[assignment]
+    for u in (url, direct_url, apply_url):
+        if not u:
+            continue
+        if _add_url_keys is not None:
+            _add_url_keys(url_keys, u)
+        else:
+            url_keys.add(normalize_url(u) or u)
     blocked_keys: set[str] = set()
     for u in (url, direct_url, apply_url):
         if u:

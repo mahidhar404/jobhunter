@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -61,10 +62,29 @@ class ApplyResolveDripTests(unittest.TestCase):
     def setUp(self) -> None:
         drain._HOST_BACKOFF.clear()
         drain._BACKOFF_LOADED = False
+        self._state_tmp = tempfile.TemporaryDirectory()
+        self._state_path = Path(self._state_tmp.name) / "apply_resolve_drain.json"
+        self._state_patch = mock.patch.object(
+            drain, "state_path", return_value=self._state_path
+        )
+        self._state_patch.start()
 
     def tearDown(self) -> None:
+        self._state_patch.stop()
+        self._state_tmp.cleanup()
         drain._HOST_BACKOFF.clear()
         drain._BACKOFF_LOADED = False
+
+    def test_ready_for_review_is_not_open(self) -> None:
+        job = _job(
+            "ready",
+            status="ready_for_review",
+            apply_url="https://www.adzuna.com/details/9",
+            unresolved_apply_url=True,
+        )
+        self.assertFalse(drain.is_open_job(job))
+        picked = drain.select_unresolved_drain_candidates([job], limit=3, cooldown_s=0)
+        self.assertEqual(picked, [])
 
     def test_selects_any_source_and_waits_on_linkedin_session(self) -> None:
         jobs = [
@@ -265,6 +285,320 @@ class ApplyResolveDripTests(unittest.TestCase):
             session_ready=False,
         )
         self.assertEqual([j["id"] for j in picked], ["other"])
+
+    def test_store_drip_is_newest_first_batch_of_three(self) -> None:
+        """SQLite drip pages newest-first and still returns a batch of 3."""
+        import tempfile
+        import jobs_db
+        import jobs_lock
+
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "jobs.db"
+            prev_path = jobs_db.get_db_path()
+            prev_store = os.environ.get("JOBS_STORE")
+            prev_jobs = jobs_lock.JOBS_FILE
+            try:
+                jobs_db.set_db_path(db)
+                os.environ["JOBS_STORE"] = "sqlite"
+                jobs_lock.JOBS_FILE = Path(td) / "jobs.json"
+                jobs_db.init_db(db)
+                rows = [
+                    _job(
+                        "old",
+                        created_at="2026-08-01T00:00:00+00:00",
+                        apply_url="https://www.adzuna.com/details/1",
+                        source="adzuna",
+                    ),
+                    _job(
+                        "mid",
+                        created_at="2026-09-10T00:00:00+00:00",
+                        apply_url="https://builtin.com/job/data/2",
+                        source="builtin",
+                    ),
+                    _job(
+                        "new",
+                        created_at="2026-09-20T00:00:00+00:00",
+                        apply_url="https://www.adzuna.com/details/3",
+                        source="adzuna",
+                    ),
+                    _job(
+                        "newer",
+                        created_at="2026-09-22T00:00:00+00:00",
+                        apply_url="https://builtin.com/job/data/4",
+                        source="builtin",
+                    ),
+                    _job(
+                        "ats-done",
+                        created_at="2026-09-23T00:00:00+00:00",
+                        apply_url="https://boards.greenhouse.io/acme/jobs/1",
+                        apply_resolve_status="ok",
+                    ),
+                ]
+                for row in rows:
+                    jobs_db.upsert_job(row, path=db)
+                with mock.patch.object(
+                    jobs_db, "load_all_as_dict", side_effect=AssertionError("full hydrate")
+                ):
+                    picked = drain.select_unresolved_drain_candidates_from_store(
+                        limit=3,
+                        cooldown_s=0,
+                        session_ready=False,
+                    )
+                self.assertEqual([j["id"] for j in picked], ["newer", "new", "mid"])
+            finally:
+                jobs_db.set_db_path(prev_path)
+                jobs_lock.JOBS_FILE = prev_jobs
+                if prev_store is None:
+                    os.environ.pop("JOBS_STORE", None)
+                else:
+                    os.environ["JOBS_STORE"] = prev_store
+
+    def test_store_drip_pages_past_resolved_newest_open(self) -> None:
+        """Resolved discovered rows must not starve older unresolved jobs."""
+        import jobs_db
+        import jobs_lock
+
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "jobs.db"
+            prev_path = jobs_db.get_db_path()
+            prev_store = os.environ.get("JOBS_STORE")
+            prev_jobs = jobs_lock.JOBS_FILE
+            try:
+                jobs_db.set_db_path(db)
+                os.environ["JOBS_STORE"] = "sqlite"
+                jobs_lock.JOBS_FILE = Path(td) / "jobs.json"
+                jobs_db.init_db(db)
+                for i in range(8):
+                    jobs_db.upsert_job(
+                        _job(
+                            f"resolved-{i}",
+                            created_at=f"2026-09-{20 + i:02d}T00:00:00+00:00",
+                            apply_url=f"https://boards.greenhouse.io/acme/jobs/{i}",
+                            apply_resolve_status="ok",
+                        ),
+                        path=db,
+                    )
+                jobs_db.upsert_job(
+                    _job(
+                        "old-adzuna",
+                        created_at="2026-08-01T00:00:00+00:00",
+                        apply_url="https://www.adzuna.com/details/old",
+                        source="adzuna",
+                        unresolved_apply_url=True,
+                    ),
+                    path=db,
+                )
+                with mock.patch.object(
+                    jobs_db, "load_all_as_dict", side_effect=AssertionError("full hydrate")
+                ):
+                    picked = drain.select_unresolved_drain_candidates_from_store(
+                        limit=1,
+                        cooldown_s=0,
+                        session_ready=False,
+                        page_size=2,
+                        max_scan=5,
+                    )
+                self.assertEqual([j["id"] for j in picked], ["old-adzuna"])
+            finally:
+                jobs_db.set_db_path(prev_path)
+                jobs_lock.JOBS_FILE = prev_jobs
+                if prev_store is None:
+                    os.environ.pop("JOBS_STORE", None)
+                else:
+                    os.environ["JOBS_STORE"] = prev_store
+
+    def test_drain_once_from_store_without_full_hydrate(self) -> None:
+        import tempfile
+        import jobs_db
+        import jobs_lock
+
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "jobs.db"
+            prev_path = jobs_db.get_db_path()
+            prev_store = os.environ.get("JOBS_STORE")
+            prev_jobs = jobs_lock.JOBS_FILE
+            try:
+                jobs_db.set_db_path(db)
+                os.environ["JOBS_STORE"] = "sqlite"
+                jobs_lock.JOBS_FILE = Path(td) / "jobs.json"
+                jobs_db.init_db(db)
+                for i, created in enumerate(
+                    (
+                        "2026-08-01T00:00:00+00:00",
+                        "2026-09-10T00:00:00+00:00",
+                        "2026-09-18T00:00:00+00:00",
+                        "2026-09-20T00:00:00+00:00",
+                        "2026-09-22T00:00:00+00:00",
+                    )
+                ):
+                    jobs_db.upsert_job(
+                        _job(
+                            f"j{i}",
+                            created_at=created,
+                            apply_url=f"https://www.adzuna.com/details/{i}",
+                            source="adzuna",
+                            unresolved_apply_url=True,
+                        ),
+                        path=db,
+                    )
+                enqueued: list[str] = []
+
+                def _enqueue(_kind, job_id, _payload):
+                    enqueued.append(job_id)
+                    return len(enqueued)
+
+                with mock.patch.object(
+                    jobs_db, "load_all_as_dict", side_effect=AssertionError("full hydrate")
+                ):
+                    summary = drain.drain_once(
+                        enqueue_fn=_enqueue,
+                        active_ids_fn=lambda: set(),
+                        session_ready_fn=lambda: True,
+                        cooldown_s=0,
+                        pause_s=0,
+                        write_state=False,
+                    )
+                self.assertEqual(summary["enqueued"], 3)
+                self.assertEqual(enqueued, ["j4", "j3", "j2"])
+            finally:
+                jobs_db.set_db_path(prev_path)
+                jobs_lock.JOBS_FILE = prev_jobs
+                if prev_store is None:
+                    os.environ.pop("JOBS_STORE", None)
+                else:
+                    os.environ["JOBS_STORE"] = prev_store
+
+    def test_drain_requests_linkedin_chrome_when_pending_and_port_down(self) -> None:
+        started: list[int] = []
+        ready = {"ok": False}
+
+        def _start() -> dict:
+            started.append(1)
+            ready["ok"] = True
+            return {"ok": True, "started": True, "via": "noschtask"}
+
+        enqueued: list[str] = []
+
+        def _enqueue(_kind, job_id, _payload):
+            enqueued.append(job_id)
+            return len(enqueued)
+
+        summary = drain.drain_once(
+            load_jobs_fn=lambda: [
+                _job(
+                    "li",
+                    source="linkedin",
+                    apply_url="https://www.linkedin.com/jobs/view/42/",
+                ),
+            ],
+            enqueue_fn=_enqueue,
+            active_ids_fn=lambda: set(),
+            session_ready_fn=lambda: ready["ok"],
+            start_linkedin_fn=_start,
+            linkedin_cdp_up_fn=lambda: False,
+            linkedin_session0_fn=lambda: False,
+            chrome_wait_s=0,
+            sleep_fn=lambda _s: None,
+            cooldown_s=0,
+            pause_s=0,
+            write_state=False,
+        )
+        self.assertEqual(started, [1])
+        self.assertTrue(summary.get("linkedin_chrome", {}).get("requested"))
+        self.assertIn("li", enqueued)
+
+    def test_drain_does_not_start_chrome_when_no_linkedin_work(self) -> None:
+        started: list[int] = []
+
+        def _start() -> dict:
+            started.append(1)
+            return {"ok": True, "started": True}
+
+        enqueued: list[str] = []
+
+        def _enqueue(_kind, job_id, _payload):
+            enqueued.append(job_id)
+            return len(enqueued)
+
+        summary = drain.drain_once(
+            load_jobs_fn=lambda: [
+                _job(
+                    "az",
+                    source="adzuna",
+                    apply_url="https://www.adzuna.com/details/1",
+                ),
+            ],
+            enqueue_fn=_enqueue,
+            active_ids_fn=lambda: set(),
+            session_ready_fn=lambda: False,
+            start_linkedin_fn=_start,
+            linkedin_cdp_up_fn=lambda: False,
+            linkedin_session0_fn=lambda: False,
+            chrome_wait_s=0,
+            sleep_fn=lambda _s: None,
+            cooldown_s=0,
+            pause_s=0,
+            write_state=False,
+        )
+        self.assertEqual(started, [])
+        self.assertFalse(summary.get("linkedin_chrome", {}).get("requested"))
+        self.assertEqual(summary.get("linkedin_chrome", {}).get("reason"), "no_linkedin_work")
+        self.assertIn("az", enqueued)
+
+    def test_drip_should_start_linkedin_rules(self) -> None:
+        self.assertFalse(
+            drain.drip_should_start_linkedin(
+                waiting_li=0, session_ready=False, cdp_up=False, session0_only=False
+            )
+        )
+        self.assertTrue(
+            drain.drip_should_start_linkedin(
+                waiting_li=2, session_ready=False, cdp_up=False, session0_only=False
+            )
+        )
+        self.assertTrue(
+            drain.drip_should_start_linkedin(
+                waiting_li=1, session_ready=True, cdp_up=True, session0_only=True
+            )
+        )
+        self.assertFalse(
+            drain.drip_should_start_linkedin(
+                waiting_li=1, session_ready=True, cdp_up=True, session0_only=False
+            )
+        )
+
+    def test_drain_already_session1_does_not_start_linkedin(self) -> None:
+        enqueued: list[str] = []
+
+        def _enqueue(_kind, job_id, _payload):
+            enqueued.append(job_id)
+            return len(enqueued)
+
+        with mock.patch("chrome_ondemand.start_linkedin_noschtask") as start:
+            summary = drain.drain_once(
+                load_jobs_fn=lambda: [
+                    _job(
+                        "li",
+                        source="linkedin",
+                        apply_url="https://www.linkedin.com/jobs/view/42/",
+                    ),
+                ],
+                enqueue_fn=_enqueue,
+                active_ids_fn=lambda: set(),
+                session_ready_fn=lambda: True,
+                start_linkedin_fn=None,
+                linkedin_cdp_up_fn=lambda: True,
+                linkedin_session0_fn=lambda: False,
+                chrome_wait_s=0,
+                sleep_fn=lambda _s: None,
+                cooldown_s=0,
+                pause_s=0,
+                write_state=False,
+            )
+        start.assert_not_called()
+        self.assertFalse(summary.get("linkedin_chrome", {}).get("requested"))
+        self.assertEqual(summary.get("linkedin_chrome", {}).get("reason"), "already_session1")
+        self.assertIn("li", enqueued)
 
     def test_drain_once_preserves_host_backoff_in_state(self) -> None:
         import tempfile

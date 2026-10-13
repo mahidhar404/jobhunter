@@ -85,6 +85,27 @@ def test_jd_search_merges_bm25_with_grep():
     assert set(hits["pytorch"]) == {"a", "b"}
 
 
+def test_rebuild_index_skips_unchanged_corpus():
+    jobs = [
+        {
+            "id": "a",
+            "title": "ML Engineer",
+            "company": "Acme",
+            "job_description": "Build PyTorch training pipelines.",
+        }
+    ]
+    try:
+        import bm25s  # noqa: F401
+    except ImportError:
+        return
+    v1 = jd_index.rebuild_index(jobs)
+    v2 = jd_index.rebuild_index(list(jobs))
+    assert v1 == v2
+    changed = [dict(jobs[0], job_description="Schedule meetings only.")]
+    v3 = jd_index.rebuild_index(changed)
+    assert v3 != v1
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

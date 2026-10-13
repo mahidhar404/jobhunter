@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -24,6 +25,8 @@ class JobsDbTests(unittest.TestCase):
         self.json_path = Path(self._tmpdir.name) / "jobs.json"
         jobs_db.set_db_path(self.db_path)
         self._prev_store = os.environ.get("JOBS_STORE")
+        self._prev_jobs_file = jobs_lock.JOBS_FILE
+        self._prev_lock_file = jobs_lock.LOCK_FILE
         os.environ["JOBS_STORE"] = "sqlite"
         jobs_lock.JOBS_FILE = self.json_path
         jobs_lock.LOCK_FILE = self.json_path.with_suffix(".json.lock")
@@ -33,6 +36,8 @@ class JobsDbTests(unittest.TestCase):
             os.environ.pop("JOBS_STORE", None)
         else:
             os.environ["JOBS_STORE"] = self._prev_store
+        jobs_lock.JOBS_FILE = self._prev_jobs_file
+        jobs_lock.LOCK_FILE = self._prev_lock_file
         jobs_db.set_db_path(jobs_db.DEFAULT_DB_PATH)
         self._tmpdir.cleanup()
 
@@ -274,6 +279,92 @@ class JobsDbTests(unittest.TestCase):
         assert got is not None
         self.assertEqual(got["title"], "Concurrent")
 
+    def test_replace_all_jobs_rebuilds_url_keys(self) -> None:
+        jobs_db.init_db(self.db_path)
+        jobs_db.upsert_job(
+            {
+                "id": "old",
+                "status": "discovered",
+                "job_url": "https://boards.greenhouse.io/old/jobs/1",
+            },
+            path=self.db_path,
+        )
+        self.assertTrue(
+            jobs_db.url_is_known(
+                "https://boards.greenhouse.io/old/jobs/1",
+                path=self.db_path,
+                include_blocked=False,
+            )
+        )
+        jobs_db.replace_all_jobs(
+            [
+                {
+                    "id": "new",
+                    "status": "discovered",
+                    "job_url": "https://boards.greenhouse.io/new/jobs/2",
+                }
+            ],
+            path=self.db_path,
+        )
+        self.assertFalse(
+            jobs_db.url_is_known(
+                "https://boards.greenhouse.io/old/jobs/1",
+                path=self.db_path,
+                include_blocked=False,
+            )
+        )
+        self.assertTrue(
+            jobs_db.url_is_known(
+                "https://boards.greenhouse.io/new/jobs/2",
+                path=self.db_path,
+                include_blocked=False,
+            )
+        )
+
+    def test_apply_rmw_diff_indexes_url_keys_without_hydrate(self) -> None:
+        """Poll merge RMW must add skip keys so new listing URLs are not reingested."""
+        jobs_db.init_db(self.db_path)
+        seed = {
+            "id": "seed",
+            "company": "Seed",
+            "title": "Old",
+            "status": "discovered",
+            "job_url": "https://boards.greenhouse.io/seed/jobs/1",
+        }
+        jobs_db.upsert_job(seed, path=self.db_path)
+        before = jobs_db.fingerprint_jobs([seed])
+        incoming = {
+            "id": "indeed-new",
+            "company": "Acme",
+            "title": "Data Engineer",
+            "status": "discovered",
+            "source": "indeed",
+            "job_url": "https://www.indeed.com/viewjob?jk=abcdef0123456789",
+            "apply_url": "https://boards.greenhouse.io/acme/jobs/99",
+        }
+        result = jobs_db.apply_rmw_diff(
+            before,
+            [seed, incoming],
+            path=self.db_path,
+        )
+        self.assertEqual(result["upserted"], 1)
+        with mock.patch.object(
+            jobs_db, "load_all_as_dict", side_effect=AssertionError("full hydrate")
+        ):
+            self.assertTrue(
+                jobs_db.url_is_known(
+                    "https://www.indeed.com/viewjob?jk=abcdef0123456789",
+                    path=self.db_path,
+                    include_blocked=False,
+                )
+            )
+            self.assertTrue(
+                jobs_db.has_any_url_key(
+                    ["https://boards.greenhouse.io/acme/jobs/99"],
+                    path=self.db_path,
+                )
+            )
+
     def test_list_stamps_status_limit_skips_other_statuses(self) -> None:
         jobs_db.init_db(self.db_path)
         jobs_db.upsert_job(
@@ -350,6 +441,116 @@ class JobsDbTests(unittest.TestCase):
         self.assertEqual(n, 1)
         self.assertIsNone(jobs_db.get_job("split-no-reason", path=self.db_path))
         self.assertIsNotNone(jobs_db.get_job("keep-easy", path=self.db_path))
+
+    def test_url_keys_and_open_newest_skip_full_hydrate(self) -> None:
+        jobs_db.init_db(self.db_path)
+        jobs_db.upsert_job(
+            {
+                "id": "new",
+                "status": "discovered",
+                "title": "New",
+                "company": "Acme",
+                "created_at": "2026-09-22T00:00:00+00:00",
+                "job_url": "https://boards.greenhouse.io/acme/jobs/1",
+                "apply_url": "https://www.adzuna.com/details/1",
+                "unresolved_apply_url": True,
+            },
+            path=self.db_path,
+        )
+        jobs_db.upsert_job(
+            {
+                "id": "old",
+                "status": "discovered",
+                "title": "Old",
+                "company": "Beta",
+                "created_at": "2026-08-01T00:00:00+00:00",
+                "job_url": "https://boards.greenhouse.io/beta/jobs/2",
+                "apply_url": "https://builtin.com/job/x/2",
+                "unresolved_apply_url": True,
+            },
+            path=self.db_path,
+        )
+        jobs_db.upsert_job(
+            {
+                "id": "li",
+                "status": "discovered",
+                "title": "LI",
+                "company": "Gamma",
+                "created_at": "2026-09-23T00:00:00+00:00",
+                "job_url": "https://www.linkedin.com/jobs/view/9",
+                "apply_url": "https://www.linkedin.com/jobs/view/9",
+            },
+            path=self.db_path,
+        )
+        newest = jobs_db.list_open_jobs_newest(path=self.db_path, limit=1, readonly=True)
+        self.assertEqual([j["id"] for j in newest], ["li"])
+        unresolved = jobs_db.list_open_jobs_newest(
+            path=self.db_path,
+            limit=10,
+            readonly=True,
+            unresolved_only=True,
+        )
+        self.assertEqual([j["id"] for j in unresolved], ["li", "new", "old"])
+        no_li = jobs_db.list_open_jobs_newest(
+            path=self.db_path,
+            limit=10,
+            readonly=True,
+            unresolved_only=True,
+            exclude_linkedin=True,
+        )
+        self.assertEqual([j["id"] for j in no_li], ["new", "old"])
+        self.assertEqual(jobs_db.count_open_linkedin_estimate(path=self.db_path), 1)
+        jobs_db.upsert_job(
+            {
+                "id": "li-ok",
+                "status": "discovered",
+                "title": "Resolved shell",
+                "company": "Gamma",
+                "created_at": "2026-09-22T00:00:00+00:00",
+                "job_url": "https://www.linkedin.com/jobs/view/10",
+                "apply_url": "https://www.linkedin.com/jobs/view/10",
+                "apply_resolve_status": "ok",
+            },
+            path=self.db_path,
+        )
+        self.assertEqual(jobs_db.count_open_linkedin_estimate(path=self.db_path), 1)
+        jobs_db.upsert_job(
+            {
+                "id": "done",
+                "status": "discovered",
+                "title": "Done",
+                "company": "Done",
+                "created_at": "2026-09-21T00:00:00+00:00",
+                "apply_url": "https://www.adzuna.com/details/done",
+                "apply_resolve_status": "ok",
+            },
+            path=self.db_path,
+        )
+        self.assertEqual(
+            jobs_db.count_open_unresolved_estimate(path=self.db_path), 3
+        )
+        unresolved2 = jobs_db.list_open_jobs_newest(
+            path=self.db_path,
+            limit=10,
+            readonly=True,
+            unresolved_only=True,
+        )
+        self.assertEqual([j["id"] for j in unresolved2], ["li", "new", "old"])
+        jobs_db.ensure_url_keys_schema(path=self.db_path)
+        jobs_db.insert_url_keys(
+            ["https://boards.greenhouse.io/acme/jobs/1"], path=self.db_path
+        )
+        self.assertTrue(
+            jobs_db.has_any_url_key(
+                ["https://boards.greenhouse.io/acme/jobs/1"], path=self.db_path
+            )
+        )
+        self.assertFalse(
+            jobs_db.has_any_url_key(["https://example.com/missing"], path=self.db_path)
+        )
+        self.assertGreaterEqual(
+            jobs_db.count_open_unresolved_estimate(path=self.db_path), 1
+        )
 
 
 if __name__ == "__main__":

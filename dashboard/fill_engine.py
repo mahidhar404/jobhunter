@@ -366,7 +366,7 @@ def _prewarm_openclaw_browser_async(url: str | None = None, **_kwargs) -> None:
 
 
 def _partyrock_keepwarm_loop() -> None:
-    """Re-kick PartyRock if Chrome was closed; never wipe ChromePartyRock."""
+    """Close idle PartyRock / LinkedIn profiles; never wipe user-data-dirs."""
     raw = ""
     try:
         raw = (os.environ.get("PARTYROCK_KEEPWARM_S") or "45").strip()
@@ -377,40 +377,19 @@ def _partyrock_keepwarm_loop() -> None:
     while True:
         time.sleep(interval)
         try:
-            _ensure_openclaw_managed_browser(
-                required=False,
-                wait_for_cdp=False,
-                sweep_idle=True,
-            )
-        except TypeError:
-            try:
-                _ensure_openclaw_managed_browser(required=False)
-            except Exception as e:
-                print(f"warn: partyrock keepwarm: {e}")
+            from chrome_ondemand import close_idle_dedicated_chromes
+
+            close_idle_dedicated_chromes()
         except Exception as e:
             print(f"warn: partyrock keepwarm: {e}")
 
 
 def start_partyrock_keepwarm() -> None:
-    """Keep PartyRock CDP up for the life of the web role.
+    """Idle-close dedicated Chromes. Generate / resolve start them on demand.
 
-    Generate resume should hit an already-running Chrome in normal use.
-    Cold start still kicks immediately on click; this loop heals a closed
-    window between clicks. After a true Quit, the next web start kicks
-    immediately plus a short follow-up so CDP recovers without the 45s wait.
-    Refresh must not stop the browser.
+    Refresh must not stop the browser. Full UI Quit still can. Never wipe
+    ChromePartyRock or ChromeLinkedInResolve.
     """
-    _prewarm_openclaw_browser_async()
-
-    def _soon() -> None:
-        time.sleep(2.0)
-        _prewarm_openclaw_browser_async()
-
-    threading.Thread(
-        target=_soon,
-        daemon=True,
-        name="partyrock-keepwarm-soon",
-    ).start()
     threading.Thread(
         target=_partyrock_keepwarm_loop,
         daemon=True,
@@ -740,6 +719,14 @@ def _stop_openclaw_managed_browser() -> dict:
     only processes that carry the persistent user-data-dir or
     ``--remote-debugging-port=18800`` (never the user's daily Chrome).
     """
+    if sys.platform == "win32":
+        try:
+            from chrome_ondemand import PARTYROCK, stop_role
+
+            out = stop_role(PARTYROCK)
+            return {"cli_stop": False, "killed": out.get("killed") or [], **out}
+        except Exception:
+            pass
     result: dict = {"cli_stop": False, "killed": []}
     # Match identifiable argv for the PartyRock CfT main(s) only.
     patterns = [
@@ -1726,6 +1713,7 @@ def _job_resume_tex_candidates(job: dict, pdf: Path | None) -> list[Path]:
                     p
                     for p in job_dir.glob("*.tex")
                     if not p.name.startswith(".resume-edit-")
+                    and not p.name.endswith("_original.tex")
                 )
                 out.extend(extras)
         except OSError:
@@ -1870,20 +1858,42 @@ def _compile_resume_latex(job_dir: Path, latex_source: str) -> dict:
     job record separately after this potentially slow subprocess work.
     """
     job_dir.mkdir(parents=True, exist_ok=True)
+    # Heal PartyRock leftovers (bare &, stray braces, dashes) before
+    # tectonic so editor Retry matches the PartyRock write path.
+    try:
+        import sys as _sys
+
+        scripts = str(ROOT / "scripts")
+        if scripts not in _sys.path:
+            _sys.path.insert(0, scripts)
+        from tailor_resume import fix_known_latex_bugs as _fix_latex
+
+        latex_source = _fix_latex(latex_source or "")
+    except Exception as exc:
+        print(f"warn: latex sanitizer skipped before compile: {exc}")
     token = f".resume-edit-{uuid.uuid4().hex}"
     temp_tex = job_dir / f"{token}.tex"
     temp_pdf = temp_tex.with_suffix(".pdf")
     temp_tex.write_text(latex_source, encoding="utf-8")
     try:
         try:
+            compile_kw = {
+                "capture_output": True,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "timeout": 90,
+                "cwd": str(job_dir),
+            }
+            try:
+                from jobhunter.platform.spawn import hidden_child_kwargs
+
+                compile_kw.update(hidden_child_kwargs())
+            except Exception:
+                pass
             compile_proc = subprocess.run(
                 [TECTONIC_BIN, temp_tex.name],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=90,
-                cwd=str(job_dir),
+                **compile_kw,
             )
         except subprocess.TimeoutExpired as exc:
             return _resume_compile_error("Tectonic compile timed out", str(exc))
@@ -1896,6 +1906,21 @@ def _compile_resume_latex(job_dir: Path, latex_source: str) -> dict:
         fit_env = os.environ.copy()
         fit_env["JOBHUNTER_TECTONIC_BIN"] = TECTONIC_BIN
         try:
+            fit_kw = {
+                "capture_output": True,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "timeout": 120,
+                "cwd": str(job_dir),
+                "env": fit_env,
+            }
+            try:
+                from jobhunter.platform.spawn import hidden_child_kwargs
+
+                fit_kw.update(hidden_child_kwargs())
+            except Exception:
+                pass
             fit_proc = subprocess.run(
                 [
                     PYTHON_BIN,
@@ -1903,13 +1928,7 @@ def _compile_resume_latex(job_dir: Path, latex_source: str) -> dict:
                     str(ROOT / "scripts" / "fit_resume_pages.py"),
                     str(temp_tex),
                 ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=120,
-                cwd=str(job_dir),
-                env=fit_env,
+                **fit_kw,
             )
         except subprocess.TimeoutExpired as exc:
             return _resume_compile_error("Two-page fit timed out", str(exc))
@@ -2982,6 +3001,19 @@ def _run_tailor_then_fill_body(
                 status_detail="No JD on file; extracting posting once…",
             )
             try:
+                extract_kw = {
+                    "capture_output": True,
+                    "text": True,
+                    "encoding": "utf-8",
+                    "errors": "replace",
+                    "timeout": 45,
+                }
+                try:
+                    from jobhunter.platform.spawn import hidden_child_kwargs
+
+                    extract_kw.update(hidden_child_kwargs())
+                except Exception:
+                    pass
                 proc = subprocess.run(
                     [
                         PYTHON_BIN,
@@ -2989,11 +3021,7 @@ def _run_tailor_then_fill_body(
                         str(ROOT / "scripts" / "extract_job_posting.py"),
                         extract_url,
                     ],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=45,
+                    **extract_kw,
                 )
                 if proc.returncode == 0 and proc.stdout.strip():
                     result = json.loads(proc.stdout)
@@ -3322,8 +3350,8 @@ def _run_tailor_then_fill_body(
                 )
                 question = (
                     "PartyRock Flow not found or session logged out. "
-                    "Sign in via open_partyrock_windows.ps1, confirm Ultron "
-                    "apps exist, then Retry."
+                    "Sign in via open_partyrock_windows.ps1, confirm Best Resume v1 "
+                    "exists, then Retry."
                     if tailor_err and (
                         "flow not found" in tailor_err.lower()
                         or "logged out" in tailor_err.lower()

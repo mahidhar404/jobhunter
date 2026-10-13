@@ -303,7 +303,7 @@ def test_jobs_list_cache_hit_skips_read_jobs_when_revision_unchanged():
 
 def test_app_js_poll_inflight_and_sync_state():
     """Poll must not pile up or falsely show stale/error during slow responses."""
-    source = (Path(__file__).resolve().parent / "static" / "app.js").read_text()
+    source = (Path(__file__).resolve().parent / "static" / "app.js").read_text(encoding="utf-8")
     poll_fn = source.split("async function poll()", 1)[1].split(
         "\n// ------------------------------------------------------------ Utility pane", 1
     )[0]
@@ -326,7 +326,7 @@ def test_jobs_list_cache_reuses_serialized_body():
         ), mock.patch.object(
             srv, "_jl_use_jobs_db", return_value=False
         ), mock.patch.object(srv, "read_jobs", return_value=data) as read, mock.patch.object(
-            srv, "_fill_hold_list_verdict", return_value=False
+            srv, "_fill_hold_browser_active", return_value=False
         ):
             first = srv._cached_jobs_list_response()
             n = read.call_count
@@ -441,7 +441,7 @@ def test_write_jobs_refuses_empty_collapse(tmp_path=None):
 
 
 def test_app_js_start_failure_forces_poll_resync():
-    source = (Path(__file__).resolve().parent / "static" / "app.js").read_text()
+    source = (Path(__file__).resolve().parent / "static" / "app.js").read_text(encoding="utf-8")
     assert "function invalidateJobsListCache()" in source
     assert "lastJobsJSON = null" in source
     assert "lastJobsRevision = null" in source
@@ -1300,7 +1300,7 @@ def test_stamp_list_miss_does_not_load_all_as_dict():
         ), mock.patch.object(
             srv._jobs_db_mod, "count_jobs_by_queue", return_value=counts
         ), mock.patch.object(
-            srv._jobs_db_mod, "count_deleted_reasons", return_value={}
+            srv._jobs_db_mod, "count_deleted_reasons", return_value={}, create=True
         ), mock.patch.object(
             srv._jobs_db_mod, "list_stamps", return_value=stamps
         ) as listed, mock.patch.object(
@@ -1348,7 +1348,7 @@ def test_jobs_list_miss_does_not_process_scan_or_whole_store_stamp():
         ), mock.patch.object(
             srv._jobs_db_mod, "count_jobs_by_queue", return_value=counts
         ), mock.patch.object(
-            srv._jobs_db_mod, "count_deleted_reasons", return_value={}
+            srv._jobs_db_mod, "count_deleted_reasons", return_value={}, create=True
         ), mock.patch.object(
             srv._jobs_db_mod, "list_stamps", return_value=stamps
         ), mock.patch.object(
@@ -1434,14 +1434,37 @@ def test_jobs_list_fails_fast_when_slow_slots_full():
             jl._jobs_list_slow_slots = 0
 
 
+def test_unchanged_etag_includes_page():
+    import jobs_list as jl
+
+    _, e0 = jl._unchanged_list_payload(
+        revision=7, fill_hold=False, limit=80, offset=0
+    )
+    _, e1 = jl._unchanged_list_payload(
+        revision=7, fill_hold=False, limit=80, offset=80
+    )
+    assert e0 != e1
+
+
 def test_get_jobs_busy_is_503():
     src = (HERE / "http_jobs.py").read_text(encoding="utf-8")
     fn = src.split("def handle_get_jobs", 1)[1].split("\ndef ", 1)[0]
-    busy = src.split("def _jobs_list_or_busy", 1)[1].split("\ndef ", 1)[0]
+    busy = src.split("def _is_jobs_list_busy", 1)[1].split("\ndef handle_", 1)[0]
     assert "_jobs_list_or_busy" in fn
     assert "_request_client_gone" in fn
     assert "JobsListBusy" in busy
+    assert "JobsDbBusy" in busy
     assert "503" in busy
+
+
+def test_http_jobs_list_limit_clamps_huge_pages():
+    import http_jobs
+    from jobs_list import parse_jobs_list_query
+
+    page = parse_jobs_list_query({"limit": ["8000"], "queue": ["open"]})
+    assert http_jobs._http_jobs_list_limit(page) == http_jobs._MAX_HTTP_JOBS_PAGE
+    page80 = parse_jobs_list_query({"limit": ["80"], "queue": ["open"]})
+    assert http_jobs._http_jobs_list_limit(page80) == 80
 
 
 if __name__ == "__main__":

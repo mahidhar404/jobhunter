@@ -23,6 +23,7 @@ import os
 import sqlite3
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,6 +36,8 @@ DEFAULT_JOBS_JSON = ROOT / "jobs.json"
 # List / health hot path — never inherit connect() 60s busy_timeout.
 HOT_BUSY_TIMEOUT_MS = 150
 HOT_CONNECT_TIMEOUT_S = 0.15
+# Tailscale Serve 502s around ~10s. Abort stamp SQL before that.
+HOT_QUERY_DEADLINE_S = 5.0
 # Open recovered stubs (needs_url) — hot columns + json_extract, no payload walk.
 _OPEN_STUB_SQL = (
     "(COALESCE(json_extract(payload_json, '$.needs_url'), 0) = 1 "
@@ -53,7 +56,28 @@ def is_sqlite_busy(exc: BaseException) -> bool:
     if not isinstance(exc, sqlite3.OperationalError):
         return False
     msg = str(exc).lower()
-    return "locked" in msg or "busy" in msg
+    return "locked" in msg or "busy" in msg or "interrupt" in msg
+
+
+def _hot_fetchall(conn: sqlite3.Connection, sql: str, params: list[Any]) -> list:
+    """Run a stamp SELECT; abort before Tailscale Serve's ~10s 502 window."""
+    deadline = time.monotonic() + HOT_QUERY_DEADLINE_S
+
+    def _tick() -> int:
+        return 1 if time.monotonic() > deadline else 0
+
+    conn.set_progress_handler(_tick, 20_000)
+    try:
+        return conn.execute(sql, params).fetchall()
+    except sqlite3.OperationalError as e:
+        if is_sqlite_busy(e) or "interrupt" in str(e).lower():
+            raise JobsDbBusy("list_stamps deadline") from e
+        raise
+    finally:
+        try:
+            conn.set_progress_handler(None, 0)
+        except Exception:
+            pass
 
 
 # Hot columns mirrored from the job blob for indexes / cheap filters.
@@ -129,6 +153,10 @@ CREATE TABLE IF NOT EXISTS work_queue (
 );
 CREATE INDEX IF NOT EXISTS idx_work_queue_status ON work_queue(status);
 CREATE INDEX IF NOT EXISTS idx_work_queue_kind_status ON work_queue(kind, status);
+
+CREATE TABLE IF NOT EXISTS url_keys (
+    key TEXT PRIMARY KEY NOT NULL
+);
 """
 
 _UPSERT_SQL = """
@@ -525,6 +553,47 @@ def upsert_job(job: dict, *, path: Path | None = None, bump: bool = True) -> Non
     upsert_jobs_batch([job], path=path, bump=bump)
 
 
+def _url_keys_for_job(job: dict) -> list[str]:
+    """Normalized skip keys for one job blob (no full-store hydrate)."""
+    try:
+        from known_job_urls import _keys_from_jobs
+    except ImportError:
+        return []
+    return list(_keys_from_jobs([job]))
+
+
+def _insert_url_keys_conn(conn: sqlite3.Connection, keys: Iterable[str]) -> int:
+    rows = [(str(k),) for k in keys if k]
+    if not rows:
+        return 0
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS url_keys (key TEXT PRIMARY KEY NOT NULL)"
+    )
+    for i in range(0, len(rows), 400):
+        chunk = rows[i : i + 400]
+        conn.executemany(
+            "INSERT OR IGNORE INTO url_keys(key) VALUES (?)",
+            chunk,
+        )
+    return len(rows)
+
+
+def _insert_url_keys_for_jobs_conn(conn: sqlite3.Connection, jobs: Iterable[dict]) -> int:
+    """Index skip keys for upserted jobs in the same transaction. Never hydrates the store."""
+    key_batch: list[str] = []
+    written = 0
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        key_batch.extend(_url_keys_for_job(job))
+        if len(key_batch) >= 400:
+            written += _insert_url_keys_conn(conn, key_batch)
+            key_batch.clear()
+    if key_batch:
+        written += _insert_url_keys_conn(conn, key_batch)
+    return written
+
+
 def upsert_jobs_batch(
     jobs: Iterable[dict],
     *,
@@ -532,11 +601,13 @@ def upsert_jobs_batch(
     bump: bool = True,
 ) -> int:
     """Upsert many jobs in one transaction. Returns count written."""
-    rows = [_row_tuple(j) for j in jobs]
+    job_list = [j for j in jobs if isinstance(j, dict)]
+    rows = [_row_tuple(j) for j in job_list]
     if not rows:
         return 0
     with transaction(path) as conn:
         conn.executemany(_UPSERT_SQL, rows)
+        _insert_url_keys_for_jobs_conn(conn, job_list)
         if bump:
             bump_revision(conn)
     return len(rows)
@@ -567,6 +638,7 @@ def update_job_fields(
         if set_updated_at and "updated_at" not in fields:
             job["updated_at"] = now_iso()
         conn.execute(_UPSERT_SQL, _row_tuple(job))
+        _insert_url_keys_conn(conn, _url_keys_for_job(job))
         bump_revision(conn)
         return job
 
@@ -1037,7 +1109,10 @@ def list_stamps(
         conn = None
         try:
             conn = opener(p)
-            rows = conn.execute(sql, params).fetchall()
+            if readonly and fast:
+                rows = _hot_fetchall(conn, sql, params)
+            else:
+                rows = conn.execute(sql, params).fetchall()
         except sqlite3.OperationalError as e:
             if fast and is_sqlite_busy(e):
                 raise JobsDbBusy("list_stamps busy") from e
@@ -1141,7 +1216,10 @@ def list_stamps(
     conn = None
     try:
         conn = opener(p)
-        rows = conn.execute(sql, params).fetchall()
+        if readonly and fast:
+            rows = _hot_fetchall(conn, sql, params)
+        else:
+            rows = conn.execute(sql, params).fetchall()
     except sqlite3.OperationalError as e:
         if fast and is_sqlite_busy(e):
             raise JobsDbBusy("list_stamps busy") from e
@@ -1299,6 +1377,305 @@ def load_all_as_dict(*, path: Path | None = None, readonly: bool = False) -> dic
     }
 
 
+_URL_KEYS_TTL_S = 900.0
+_OPEN_DRAIN_STATUSES = ("", "discovered", "open", "new", "pending")
+_UNRESOLVED_URL_SQL = (
+    "("
+    " json_extract(payload_json, '$.unresolved_apply_url') IN (1, '1', 'true', 'True')"
+    " OR lower(COALESCE(apply_url, '')) LIKE '%linkedin.com%'"
+    " OR lower(COALESCE(apply_url, '')) LIKE '%adzuna%'"
+    " OR lower(COALESCE(apply_url, '')) LIKE '%builtin.com%'"
+    " OR lower(COALESCE(apply_url, '')) LIKE '%indeed.com%'"
+    " OR lower(COALESCE(job_url, '')) LIKE '%linkedin.com%'"
+    ")"
+)
+_LINKEDIN_URL_SQL = (
+    "("
+    " lower(COALESCE(apply_url, '')) LIKE '%linkedin.com%'"
+    " OR lower(COALESCE(job_url, '')) LIKE '%linkedin.com%'"
+    ")"
+)
+_NOT_TERMINAL_RESOLVE_SQL = (
+    "lower(COALESCE(json_extract(payload_json, '$.apply_resolve_status'), '')) "
+    "NOT IN ('ok', 'easy_apply', 'no_external')"
+)
+_URL_COLUMN_SQL = (
+    "SELECT job_url, apply_url, "
+    "COALESCE(json_extract(payload_json, '$.source_url'), '') AS source_url, "
+    "json_extract(payload_json, '$.alternate_urls') AS alternate_urls, "
+    "COALESCE(json_extract(payload_json, '$.posting_key'), '') AS posting_key "
+    "FROM jobs"
+)
+
+
+def ensure_url_keys_schema(*, path: Path | None = None) -> None:
+    """Idempotent url_keys table for skip-URL membership without a full hydrate."""
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return
+    with connect(p) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS url_keys (key TEXT PRIMARY KEY NOT NULL)"
+        )
+
+
+def iter_job_url_columns(
+    *,
+    path: Path | None = None,
+    readonly: bool = True,
+) -> Iterator[dict[str, Any]]:
+    """Yield only URL/posting columns — never payload_json job dicts."""
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return
+    opener = connect_readonly if readonly else connect
+    with opener(p) as conn:
+        for row in conn.execute(_URL_COLUMN_SQL):
+            alts = _coerce_json_field(row["alternate_urls"])
+            yield {
+                "job_url": row["job_url"] or "",
+                "apply_url": row["apply_url"] or "",
+                "source_url": row["source_url"] or "",
+                "alternate_urls": alts if isinstance(alts, list) else [],
+                "posting_key": row["posting_key"] or "",
+            }
+
+
+def clear_url_keys(*, path: Path | None = None) -> None:
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return
+    with connect(p) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS url_keys (key TEXT PRIMARY KEY NOT NULL)"
+        )
+        conn.execute("DELETE FROM url_keys")
+
+
+def insert_url_keys(keys: Iterable[str], *, path: Path | None = None) -> int:
+    rows = [(str(k),) for k in keys if k]
+    if not rows:
+        return 0
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return 0
+    n = 0
+    with connect(p) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS url_keys (key TEXT PRIMARY KEY NOT NULL)"
+        )
+        for i in range(0, len(rows), 400):
+            chunk = rows[i : i + 400]
+            conn.executemany(
+                "INSERT OR IGNORE INTO url_keys(key) VALUES (?)",
+                chunk,
+            )
+            n += len(chunk)
+    return n
+
+
+def url_keys_count(*, path: Path | None = None, readonly: bool = True) -> int:
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return 0
+    opener = connect_readonly if readonly else connect
+    try:
+        with opener(p) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM sqlite_master "
+                "WHERE type='table' AND name='url_keys'"
+            ).fetchone()
+            if not row or int(row["n"] or 0) == 0:
+                return 0
+            row = conn.execute("SELECT COUNT(*) AS n FROM url_keys").fetchone()
+            return int(row["n"] or 0) if row else 0
+    except sqlite3.Error:
+        return 0
+
+
+def url_keys_fresh(*, path: Path | None = None, ttl_s: float = _URL_KEYS_TTL_S) -> bool:
+    """True when url_keys was rebuilt recently enough (not every jobs.db mtime)."""
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p) or url_keys_count(path=p, readonly=True) <= 0:
+        return False
+    opener = connect_readonly
+    try:
+        with opener(p) as conn:
+            built = get_meta(conn, "url_keys_built_at", "")
+    except sqlite3.Error:
+        return False
+    ts = None
+    if built:
+        try:
+            ts = datetime.fromisoformat(built.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            ts = None
+    if ts is None:
+        return False
+    return (time.time() - float(ts)) < float(ttl_s)
+
+
+def mark_url_keys_built(*, path: Path | None = None) -> None:
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return
+    with connect(p) as conn:
+        set_meta(conn, "url_keys_built_at", now_iso())
+        set_meta(conn, "url_keys_rev", str(get_meta(conn, "revision", "0")))
+
+
+def has_any_url_key(
+    keys: Iterable[str],
+    *,
+    path: Path | None = None,
+    readonly: bool = True,
+) -> bool:
+    """SQLite membership for skip-URL keys. Never hydrates job payloads."""
+    wanted = [str(k) for k in keys if k]
+    if not wanted:
+        return False
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return False
+    opener = connect_readonly if readonly else connect
+    try:
+        with opener(p) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='url_keys'"
+            ).fetchone()
+            if row is None:
+                return False
+            for i in range(0, len(wanted), 400):
+                chunk = wanted[i : i + 400]
+                placeholders = ",".join("?" * len(chunk))
+                hit = conn.execute(
+                    f"SELECT 1 FROM url_keys WHERE key IN ({placeholders}) LIMIT 1",
+                    chunk,
+                ).fetchone()
+                if hit is not None:
+                    return True
+    except sqlite3.Error:
+        return False
+    return False
+
+
+def url_is_known(
+    url: str | None,
+    *,
+    path: Path | None = None,
+    readonly: bool = True,
+    include_blocked: bool = True,
+) -> bool:
+    """Indexed skip-URL membership — never calls ``load_all_as_dict``."""
+    try:
+        from known_job_urls import store_url_is_known
+    except ImportError:
+        return False
+    return store_url_is_known(
+        url,
+        path=path,
+        readonly=readonly,
+        include_blocked=include_blocked,
+    )
+
+
+def list_open_jobs_newest(
+    *,
+    path: Path | None = None,
+    limit: int = 32,
+    offset: int = 0,
+    readonly: bool = True,
+    unresolved_only: bool = False,
+    exclude_linkedin: bool = False,
+) -> list[dict]:
+    """Newest-first open rows for the unresolved drip — paged, not the full store.
+
+    ``unresolved_only`` uses the same URL predicates as
+    ``count_open_unresolved_estimate`` so already-resolved discovered rows
+    do not occupy the scan window (live: 8k open vs a 400-row cap).
+    ``exclude_linkedin`` drops LinkedIn shells when the resolve session is down
+    so Adzuna/Built In/Indeed still drain.
+    """
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return []
+    lim = max(1, min(int(limit), 200))
+    off = max(0, int(offset))
+    placeholders = ",".join("?" * len(_OPEN_DRAIN_STATUSES))
+    where = f"COALESCE(status, '') IN ({placeholders})"
+    if unresolved_only:
+        where += f" AND {_UNRESOLVED_URL_SQL} AND {_NOT_TERMINAL_RESOLVE_SQL}"
+    if exclude_linkedin:
+        where += f" AND NOT {_LINKEDIN_URL_SQL}"
+    sql = (
+        f"SELECT payload_json FROM jobs "
+        f"WHERE {where} "
+        f"ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?"
+    )
+    params: list[Any] = list(_OPEN_DRAIN_STATUSES) + [lim, off]
+    opener = connect_readonly if readonly else connect
+    with opener(p) as conn:
+        rows = conn.execute(sql, params).fetchall()
+    out: list[dict] = []
+    for row in rows:
+        try:
+            job = _payload_from_row(row)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if isinstance(job, dict):
+            out.append(job)
+    return out
+
+
+def count_open_unresolved_estimate(
+    *,
+    path: Path | None = None,
+    readonly: bool = True,
+    exclude_linkedin: bool = False,
+) -> int:
+    """Cheap pending estimate — open rows that still look unresolved."""
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return 0
+    placeholders = ",".join("?" * len(_OPEN_DRAIN_STATUSES))
+    where = (
+        f"COALESCE(status, '') IN ({placeholders}) AND {_UNRESOLVED_URL_SQL}"
+        f" AND {_NOT_TERMINAL_RESOLVE_SQL}"
+    )
+    if exclude_linkedin:
+        where += f" AND NOT {_LINKEDIN_URL_SQL}"
+    sql = f"SELECT COUNT(*) AS n FROM jobs WHERE {where}"
+    opener = connect_readonly if readonly else connect
+    with opener(p) as conn:
+        row = conn.execute(sql, list(_OPEN_DRAIN_STATUSES)).fetchone()
+    return int(row["n"] or 0) if row else 0
+
+
+def count_open_linkedin_estimate(
+    *,
+    path: Path | None = None,
+    readonly: bool = True,
+) -> int:
+    """Open LinkedIn shells still waiting on the resolve session.
+
+    Resolved (``apply_resolve_status`` ok / easy_apply / no_external) rows
+    are not waiting, even if the listing URL is still LinkedIn.
+    """
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return 0
+    placeholders = ",".join("?" * len(_OPEN_DRAIN_STATUSES))
+    sql = (
+        f"SELECT COUNT(*) AS n FROM jobs "
+        f"WHERE COALESCE(status, '') IN ({placeholders}) AND {_LINKEDIN_URL_SQL}"
+        f" AND {_UNRESOLVED_URL_SQL} AND {_NOT_TERMINAL_RESOLVE_SQL}"
+    )
+    opener = connect_readonly if readonly else connect
+    with opener(p) as conn:
+        row = conn.execute(sql, list(_OPEN_DRAIN_STATUSES)).fetchone()
+    return int(row["n"] or 0) if row else 0
+
+
 def replace_all_jobs(
     jobs: list[dict],
     *,
@@ -1309,8 +1686,15 @@ def replace_all_jobs(
     rows = [_row_tuple(j) for j in jobs if j.get("id")]
     with transaction(path) as conn:
         conn.execute("DELETE FROM jobs")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS url_keys (key TEXT PRIMARY KEY NOT NULL)"
+        )
+        conn.execute("DELETE FROM url_keys")
         if rows:
             conn.executemany(_UPSERT_SQL, rows)
+            _insert_url_keys_for_jobs_conn(
+                conn, [j for j in jobs if isinstance(j, dict) and j.get("id")]
+            )
         if revision is None:
             bump_revision(conn)
         else:
@@ -1391,6 +1775,9 @@ def apply_rmw_diff(
                     )
         if to_upsert:
             conn.executemany(_UPSERT_SQL, [_row_tuple(j) for j in to_upsert])
+            # Poll merge uses this path — skip-URL must see new listing URLs
+            # without a full url_keys rebuild / jobs hydrate.
+            _insert_url_keys_for_jobs_conn(conn, to_upsert)
         for i in range(0, len(to_delete), 400):
             chunk = to_delete[i : i + 400]
             if not chunk:

@@ -49,27 +49,40 @@ fan out more than that.
 ## What's automatic vs still-manual
 
 **Automatic (dashboard / scripts — no agent turn):**
-- Discover: scrape → `dedup_listings` → `write_discovered` (tags + prune
-  tombstones) → `dedup_jobs` → HTTP apply-URL resolve (this-run jobs)
+- Discover completion: scrape → `dedup_listings` → `write_discovered` (tags +
+  rule-based ingest prune) → `dedup_jobs` (full pass). Apply-URL resolution
+  belongs to the completion/drip path when enabled; it is not the continuous
+  poll tick's inline work.
+- Continuous poll is different: newly found listings are written Open
+  immediately; Apply-URL resolution is the drip. Poll runs incremental Pass 3
+  (org + title + fresher) on newly added IDs only, not a full-store
+  `dedup_jobs` pass on every tick.
 - Continuous missing-JD backfill (small batches): fetch JD → re-stamp
   work_mode / YOE / salary / clearance / us_person (no auto-prune afterward)
+- **Rule-based ingest prune** runs automatically only when a listing already has
+  signal (Easy Apply, dead/closed, or an existing filter match). Otherwise it
+  is written Open; the Apply-URL/JD drip may prune it after new evidence.
+  Bot walls and missing Apply URLs stay Open.
 - **Manual prune only** (dashboard **Prune** button / ``POST /api/prune``):
   persisted rule checkboxes plus optional **Closed / dead apply URL**.
-  **Always-on permanent** (cannot uncheck): management track (people-managers /
-  execs plus Staff / Principal / Lead / Architect IC), non-US location, stale listing,
-  excessive YOE (6+ years; 5 stays).
-  Those keep a ``jobs.db`` tombstone row + ``blocked_urls`` so rediscovery
-  cannot remint Open — including a new apply URL / LinkedIn id for the same
-  company+title. Other reasons stay checkbox-optional.
+  **Always-on permanent** (cannot uncheck): `management_track` (people-managers /
+  execs plus Staff / Principal / Lead / Architect IC), `non_us_location`,
+  `stale_listing`, and `excessive_yoe` (6+ years; 5 stays). These reasons keep a
+  ``jobs.db`` tombstone row + ``blocked_urls`` so rediscovery cannot remint
+  Open. ``deleted_reason=repost`` is not a permanent org+title tombstone:
+  a generic repost delete must not swallow a different company's same title.
+  Other reasons stay checkbox-optional.
   (HTTP liveness on all known ATS + company careers — concrete
   ``deleted_reason`` like **dead/404**, **closed/lever**,
   **closed/greenhouse**, **closed/ashby**; soft 403/429/timeout never
-  prunes). Default automatic sweep interval is **Off** — dead links are
-  not removed in the background.
-- Rate-limited apply-resolve backlog is **disabled**; Discover resolves
-  inline (HTTP-only). Unresolved outcomes get the **Unresolved URL** chip and
-  stay in Open for manual **Resolve ATS** — not auto-pruned. Opt-in soft-delete
-  via the Prune button when ``unresolved_apply_url`` is checked.
+  prunes). HTTP closed-posting liveness is manual-only and its default
+  automatic sweep interval is **Off** — this does not disable the separate
+  rule-based ingest prune above.
+- Rate-limited Apply-URL resolution is a drip after Open ingest, not inline
+  work on a continuous-poll tick. Unresolved outcomes get the **Unresolved
+  URL** chip and stay in Open for manual **Resolve ATS** — not auto-pruned.
+  Opt-in soft-delete via the Prune button when ``unresolved_apply_url`` is
+  checked.
 - Background stamp backfills from `jd_full` (YOE / work_mode / salary /
   clearance chips)
 - Posted dates on LinkedIn HTTP resolve via shared `posted_date` helper
@@ -145,9 +158,14 @@ fan out more than that.
      clearance/intel, >=6 YOE, US-citizen / green-card-only (including USC/GC
      slang), not mere “unable to sponsor” / “authorized to work” / E-Verify;
      staffing-agency and C2C/contract listings are kept and tagged at write
-     (``staffing_agency`` / ``c2c``), not pruned; fuzzy-merges the same role
-     seen via two different boards (keeping the direct-ATS copy over the
-     aggregator copy) - into `listings/<date>-qualified.json`.
+     (``staffing_agency`` / ``c2c``), not pruned; conservatively identifies
+     duplicates by exact normalized URL or ATS `posting_key`, by a gated
+     full-JD fingerprint (same company or same ATS org), or by exact title
+     within the same ATS org when one posting is strictly fresher.
+     Aggregator-board matches are company-scoped: distinct keys with
+     different titles do not collapse. When copies do match, the direct-ATS
+     copy wins on `apply_url` quality - into
+     `listings/<date>-qualified.json`.
    Don't re-implement any of this filtering ad-hoc in a turn - if one of
    these scripts has a bug, fix the script itself so the fix persists.
 
@@ -180,7 +198,7 @@ fan out more than that.
    this before your turn starts, the same way discovery's scraping runs
    before that turn starts:
    - `scripts/tailor_resume.py` drives the PartyRock app
-     (Test Mode → Ultron-Resume-v3-Testing; Real → Ultron-Resume-v3;
+     (Test Mode and Real both → Best-Resume-v1;
      URLs in `partyrock.json`) over OpenClaw's managed Chrome-for-Testing
      CDP (`~/.openclaw/browser/openclaw/user-data`, port `:18800`). That is
      the **same** profile/`./open_partyrock.sh` uses — not Cursor's IDE
@@ -333,8 +351,8 @@ fan out more than that.
 - Application tracker (replaces Notion): `application_tracker.xlsx` +
   `scripts/tracker.py`
 - PartyRock resume tailoring app (URLs in `partyrock.json`):
-  - Test: https://partyrock.aws/u/yo68749/qmkzfuEtp/Ultron-Resume-v3-Testing
-  - Real: https://partyrock.aws/u/yo68749/VLnKjx0N6/Ultron-Resume-v3
+  - Test: https://partyrock.aws/u/yo68749/RJGhan0kz/Best-Resume-v1
+  - Real: https://partyrock.aws/u/yo68749/RJGhan0kz/Best-Resume-v1
   - Resolver: `scripts/partyrock_config.py`; **canonical human login:** `./open_partyrock.sh` only (OpenClaw CfT + `:18800` — not raw `openclaw browser start`, not IDE browser)
 - Applicant profile: `profile.json`
 - ATS autofill passwords: `web_keys.json` (via `scripts/fastfill/web_keys.py`)

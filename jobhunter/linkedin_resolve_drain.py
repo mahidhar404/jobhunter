@@ -92,7 +92,16 @@ def is_open_job(job: dict) -> bool:
     if not isinstance(job, dict):
         return False
     status = str(job.get("status") or "").strip().lower()
-    if status in ("deleted", "merged", "applied", "blocked_captcha", "ready", "stuck"):
+    if status in (
+        "deleted",
+        "merged",
+        "applied",
+        "blocked_captcha",
+        "ready",
+        "ready_for_review",
+        "resume_ready",
+        "stuck",
+    ):
         return False
     # Prefer explicit Open; blank/legacy rows also sit in Open.
     if status and status not in _OPEN_STATUSES and status not in (

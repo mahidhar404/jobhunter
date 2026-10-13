@@ -531,6 +531,7 @@ def jobs_matching_list_filters(
             search_raw,
             jd_loader=_stamp_only_jd_loader,
             jd_hits=None,
+            require_jd=False,
         ):
             continue
         out.append(job)
@@ -765,7 +766,11 @@ def _unchanged_list_payload(
         payload["offset"] = int(offset)
         payload["has_more"] = False
     body = json.dumps(payload, separators=(",", ":")).encode()
-    etag = f'"rev-{int(revision):x}-{1 if fill_hold else 0}"'
+    hold = 1 if fill_hold else 0
+    if limit is None:
+        etag = f'"rev-{int(revision):x}-{hold}"'
+    else:
+        etag = f'"rev-{int(revision):x}-{hold}-{int(limit):x}-{int(offset):x}"'
     if queue:
         etag = etag[:-1] + f'-{queue}"'
     fkey = filters_cache_key(filters)
@@ -865,7 +870,12 @@ def cached_jobs_list_response(
         mtime0 = jobs_file.stat().st_mtime_ns
     except OSError:
         mtime0 = -1
-    revision_hint0 = get_revision() if get_revision is not None else None
+    try:
+        revision_hint0 = get_revision() if get_revision is not None else None
+    except Exception as exc:
+        if type(exc).__name__ != "JobsDbBusy":
+            raise
+        raise JobsListBusy("revision busy") from exc
     with cache_lock:
         cached_hold = _cached_hold()
         if cached_hold is not None and _revision_fresh(
@@ -885,7 +895,12 @@ def cached_jobs_list_response(
     if cached_hold is not None:
         fill_hold = bool(cached_hold)
     else:
-        fill_hold = fill_hold_active()
+        # List first-paint must not CIM. A hung Win32 process snapshot
+        # serialized every /api/jobs behind `_jobs_list_build_lock`.
+        fill_hold = False
+        with cache_lock:
+            if target.get("fill_hold") is None:
+                target["fill_hold"] = False
 
     slow_ticket = False
     try:

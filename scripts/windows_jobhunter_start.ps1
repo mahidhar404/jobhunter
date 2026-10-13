@@ -1,7 +1,7 @@
 # Native Windows JobHunter start wrapper (SPIDERMAN).
 #
-# Scheduled task JobHunterNativeStart should run the sibling .bat, which sets
-# PYTHONUTF8=1 / PYTHONIOENCODING=utf-8 then execs this script.
+# Scheduled task JobHunterNativeStart should run the sibling .vbs (wscript, no
+# console). The .bat is compat only — a .bat /TR keeps cmd.exe visible.
 # Task triggers: AtStartup (2m delay) + AtLogon + SessionUnlock/ConsoleConnect.
 # RestartCount 999. InteractiveToken cannot start at boot before a desktop
 # session; Fast Startup power-off also skips Boot/Logon.
@@ -26,6 +26,7 @@ $ErrorActionPreference = 'Continue'
 $Repo = 'C:\Users\yoges\job-hunter'
 $Py = Join-Path $Repo '.venv-win\Scripts\python.exe'
 $Bat = Join-Path $Repo 'scripts\windows_jobhunter_start.bat'
+$Vbs = Join-Path $Repo 'scripts\windows_jobhunter_start.vbs'
 $Lock = Join-Path $Repo 'logs\run_locks\jobhunter-supervisor.lock'
 $Port = 8787
 
@@ -74,6 +75,15 @@ function Test-BuildOurs {
             if ($LASTEXITCODE -eq 0) { return $true }
         } catch { }
     }
+    return $false
+}
+
+function Test-HttpJobsOk {
+    # /api/build can stay 200 while /api/jobs NameError-crashes (jobs wedge).
+    try {
+        $code = & curl.exe -sS -o NUL -w '%{http_code}' --max-time 8 "http://127.0.0.1:${Port}/api/jobs?queue=open&limit=1" 2>$null
+        if ($code -eq '200' -or $code -eq '304') { return $true }
+    } catch { }
     return $false
 }
 
@@ -193,10 +203,9 @@ function Ensure-LinkedInResolveChromeBestEffort {
         return
     }
     try {
-        Write-StartLog 'linkedin-resolve: CDP :18801 down — launching open_linkedin_windows.ps1'
-        Start-Process -FilePath 'powershell.exe' -ArgumentList @(
-            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $liPs1
-        ) -WindowStyle Hidden | Out-Null
+        Write-StartLog 'linkedin-resolve: CDP :18801 down — skip auto-launch (on-demand only; use -NoSchTask)'
+        # On-demand LinkedIn Chrome: worker/drip calls ensure_linkedin_resolve_browser.
+        # Do not schtasks-relaunch idle Chrome from NativeStart.
     } catch {
         Write-StartLog "linkedin-resolve: launch failed: $($_.Exception.Message)"
     }
@@ -209,15 +218,20 @@ function Invoke-JobHunterStart {
     # Native Windows is the Tailscale server. OmniDex/phone are thin clients —
     # last-tab pagehide / refresh must not POST /api/shutdown and kill :8787.
     $env:JOB_HUNTER_UI_LIFECYCLE = '0'
-    # Relaunch LinkedIn Resolve Chrome when missing (even if dashboard already up).
-    Ensure-LinkedInResolveChromeBestEffort
-    if (Test-BuildOurs) {
-        Write-StartLog 'skip: :8787 already ours'
+    # LinkedIn Resolve Chrome is on-demand (open_linkedin_windows.ps1 -NoSchTask).
+    # Do not pin :18801 at NativeStart — idle closer owns shutdown of that profile.
+    $buildOurs = Test-BuildOurs
+    if ($buildOurs -and (Test-HttpJobsOk)) {
+        Write-StartLog 'skip: :8787 already ours (/api/build + /api/jobs)'
         exit 0
+    }
+    if ($buildOurs -and -not (Test-HttpJobsOk)) {
+        Write-StartLog 'warn: /api/build ours but /api/jobs dead — jobs-wedge recycle'
+        Invoke-JobHunterStopThenStartPrep
     }
     # Port listening without /api/build = wedged/foreign. Recycle instead of
     # skipping (skip left Recover/NativeStart unable to heal a stuck :8787).
-    if (Test-PortListening) {
+    if (-not $buildOurs -and (Test-PortListening)) {
         Write-StartLog 'warn: :8787 listening but /api/build not ours — stop-then-start'
         Invoke-JobHunterStopThenStartPrep
     }
@@ -225,8 +239,8 @@ function Invoke-JobHunterStart {
         $waited = $false
         for ($i = 0; $i -lt 15; $i++) {
             Start-Sleep -Seconds 1
-            if (Test-BuildOurs) {
-                Write-StartLog 'skip: :8787 became ours while start running'
+            if ((Test-BuildOurs) -and (Test-HttpJobsOk)) {
+                Write-StartLog 'skip: :8787 became ours while start running (/api/build + /api/jobs)'
                 exit 0
             }
             $waited = $true
@@ -247,7 +261,15 @@ function Invoke-JobHunterStart {
     $fillHost = $env:JOBHUNTER_FILL_WORKER_CALLBACK_HOST
     $fillTok = if ($env:JOBHUNTER_FILL_WORKER_TOKEN) { 'set' } else { 'MISSING' }
     Write-StartLog "exec: $Py -m jobhunter start fill_url=$fillUrl callback_host=$fillHost token=$fillTok"
-    & $Py -m jobhunter start
+    # Tee doctor/supervisor prints to a file — the launcher window is hidden.
+    $supLog = Join-Path $Repo 'logs\jobhunter-supervisor.log'
+    try {
+        $dir = Split-Path -Parent $supLog
+        if (-not (Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        }
+    } catch { }
+    & $Py -m jobhunter start *>> $supLog
     $rc = $LASTEXITCODE
     if ($rc -eq 2) {
         Write-StartLog 'skip: lock busy (exit 2 -> 0)'
@@ -267,18 +289,19 @@ function Invoke-Schtasks([string[]]$Args) {
 }
 
 function Install-NativeStartTask {
-    if (-not (Test-Path -LiteralPath $Bat)) {
-        throw "missing wrapper bat: $Bat"
+    if (-not (Test-Path -LiteralPath $Vbs)) {
+        throw "missing hidden wrapper vbs: $Vbs"
     }
 
+    $tr = "wscript.exe //nologo //B `"$Vbs`""
     # schtasks CLI is reliable on SPIDERMAN (XML/S4U often fails for yoges).
     # Keep InteractiveToken (no new password). Do not disable this task.
     $r = Invoke-Schtasks @(
-        '/Change', '/TN', 'JobHunterNativeStart', '/TR', $Bat, '/ENABLE'
+        '/Change', '/TN', 'JobHunterNativeStart', '/TR', $tr, '/ENABLE'
     )
     if ($r.Code -ne 0) {
         $r = Invoke-Schtasks @(
-            '/Create', '/TN', 'JobHunterNativeStart', '/TR', $Bat,
+            '/Create', '/TN', 'JobHunterNativeStart', '/TR', $tr,
             '/SC', 'ONLOGON', '/RU', $env:USERNAME, '/F'
         )
         if ($r.Code -ne 0) {
@@ -286,7 +309,10 @@ function Install-NativeStartTask {
         }
     }
 
-    $action = New-ScheduledTaskAction -Execute $Bat -WorkingDirectory $Repo
+    $action = New-ScheduledTaskAction `
+        -Execute 'wscript.exe' `
+        -Argument ('//nologo //B "{0}"' -f $Vbs) `
+        -WorkingDirectory $Repo
     $logonUser = "$env:COMPUTERNAME\$env:USERNAME"
     $logon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
     $startup = New-ScheduledTaskTrigger -AtStartup
@@ -353,7 +379,7 @@ function Install-NativeStartTask {
 
     $info = Get-ScheduledTask -TaskName 'JobHunterNativeStart'
     $triggers = ($info.Triggers | ForEach-Object { $_.CimClass.CimClassName }) -join ','
-    Write-Host "JobHunterNativeStart updated. State=$($info.State) Triggers=$triggers Action=$Bat"
+    Write-Host "JobHunterNativeStart updated. State=$($info.State) Triggers=$triggers Action=wscript $Vbs"
     Write-Host "Principal LogonType=$($info.Principal.LogonType) User=$($info.Principal.UserId)"
     Write-Host "RestartCount=$($info.Settings.RestartCount) MultipleInstances=$($info.Settings.MultipleInstances)"
 }

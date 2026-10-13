@@ -208,6 +208,37 @@ class HimalayasEarlyStopTests(unittest.TestCase):
         self.assertEqual(len(jobs), 1)
         self.assertIn("deep", jobs[0]["job_url"])
 
+    def test_error_object_is_not_a_listing_payload(self):
+        body = b'{"message":"blocked"}'
+
+        class Resp:
+            status = 200
+            headers: dict = {}
+
+            def getcode(self):
+                return 200
+
+            def read(self):
+                return body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with mock.patch("urllib.request.urlopen", return_value=Resp()):
+            data, _status, err = sh._fetch_api_page(
+                "https://example.test/jobs", query="latest",
+            )
+        self.assertIsNone(data)
+        self.assertIn("jobs", err or "")
+        with mock.patch.object(
+            sh, "_fetch_api_page", return_value=(None, 200, "missing jobs array"),
+        ):
+            with self.assertRaises(sh.HimalayasFetchError):
+                sh.fetch_pages()
+
 
 class ExpresskaamMidSkipTests(unittest.TestCase):
     def test_lookback_floor_is_three_days(self):
@@ -323,6 +354,28 @@ class ExpresskaamMidSkipTests(unittest.TestCase):
         self.assertEqual(len(listings), 1)
         self.assertTrue(listings[0]["job_url"].endswith("/3"))
         self.assertEqual(len(calls), 3)
+
+    def test_error_body_is_soft_fail_not_empty_success(self):
+        """A message/error object must not look like a quiet empty window."""
+        with mock.patch.object(se, "fetch_json", return_value={"message": "blocked"}), \
+             mock.patch.object(se, "polite_sleep"):
+            listings, stats = se.scrape(
+                country="USA", days=3, max_pages=1, skip_keys=set(),
+            )
+        self.assertEqual(listings, [])
+        self.assertEqual(stats["pages_fetched"], 0)
+        self.assertTrue(stats["fetch_failed"])
+
+    def test_empty_jobs_array_is_not_a_fetch_failure(self):
+        page = {"total": 0, "totalPages": 0, "jobs": []}
+        with mock.patch.object(se, "fetch_json", return_value=page), \
+             mock.patch.object(se, "polite_sleep"):
+            listings, stats = se.scrape(
+                country="USA", days=3, max_pages=1, skip_keys=set(),
+            )
+        self.assertEqual(listings, [])
+        self.assertGreaterEqual(stats["pages_fetched"], 1)
+        self.assertFalse(stats["fetch_failed"])
 
 
 class IndiaMidSkipTests(unittest.TestCase):

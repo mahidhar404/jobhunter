@@ -10,7 +10,31 @@ _cache: dict[str, Any] = {
     "retriever": None,
     "job_ids": [],
     "corpus_len": 0,
+    "fingerprint": None,
 }
+
+
+def _corpus_fingerprint(jobs: list[dict] | None) -> tuple:
+    """Cheap identity so repeat JD searches skip a full BM25 rebuild."""
+    acc = 0
+    n = 0
+    for job in jobs or []:
+        if not isinstance(job, dict):
+            continue
+        n += 1
+        acc = (
+            acc * 1000003
+            + hash(
+                (
+                    str(job.get("id") or ""),
+                    str(job.get("updated_at") or ""),
+                    str(job.get("title") or ""),
+                    str(job.get("company") or ""),
+                    str(job.get("job_description") or ""),
+                )
+            )
+        ) & 0xFFFFFFFFFFFFFFFF
+    return (n, acc)
 
 
 def _doc_text(job: dict) -> str:
@@ -23,7 +47,17 @@ def _doc_text(job: dict) -> str:
 
 
 def rebuild_index(jobs: list[dict]) -> int:
-    """Build (or rebuild) the in-memory BM25 index. Returns version counter."""
+    """Build (or rebuild) the in-memory BM25 index. Returns version counter.
+
+    Unchanged corpus (same ids, titles, description lengths, updated_at)
+    reuses the cached retriever.
+    """
+    fp = _corpus_fingerprint(jobs)
+    with _lock:
+        if _cache.get("fingerprint") == fp and (
+            _cache.get("retriever") is not None or _cache.get("corpus_len") == 0
+        ):
+            return int(_cache["version"])
     try:
         import bm25s
     except ImportError:
@@ -51,6 +85,7 @@ def rebuild_index(jobs: list[dict]) -> int:
             _cache["retriever"] = None
             _cache["job_ids"] = []
             _cache["corpus_len"] = 0
+            _cache["fingerprint"] = fp
             _cache["version"] += 1
             return _cache["version"]
 
@@ -60,6 +95,7 @@ def rebuild_index(jobs: list[dict]) -> int:
         _cache["retriever"] = retriever
         _cache["job_ids"] = ids
         _cache["corpus_len"] = len(corpus)
+        _cache["fingerprint"] = fp
         _cache["version"] += 1
         return _cache["version"]
 

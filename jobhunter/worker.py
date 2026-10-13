@@ -17,6 +17,7 @@ from jobhunter.tasks import run_backfill_batch
 _STOP = False
 _BACKFILL_INTERVAL_S = 300.0
 _POLL_S = 0.4
+_CHROME_IDLE_INTERVAL_S = 45.0
 
 
 def _request_stop(_signum=None, _frame=None) -> None:
@@ -152,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
     last_resolve_drain = time.monotonic() - max(
         0.0, apply_resolve_drain.drain_interval_s() - 25.0
     )
+    last_chrome_idle = time.monotonic()
     while not _STOP:
         now = time.monotonic()
         if now - last_beat >= 10:
@@ -169,6 +171,14 @@ def main(argv: list[str] | None = None) -> int:
             last_resolve_drain = apply_resolve_drain.maybe_drain(last_resolve_drain)
             roles.write_heartbeat("worker")
             last_beat = time.monotonic()
+        if time.monotonic() - last_chrome_idle >= _CHROME_IDLE_INTERVAL_S:
+            try:
+                from chrome_ondemand import close_idle_dedicated_chromes
+
+                close_idle_dedicated_chromes()
+            except Exception as e:
+                print(f"warn: chrome idle-close failed: {e}", file=sys.stderr, flush=True)
+            last_chrome_idle = time.monotonic()
         if not did:
             time.sleep(_POLL_S)
     roles.clear_role("worker")

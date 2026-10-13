@@ -82,6 +82,13 @@ BUILTIN_BLOCKER_MARKERS = (
 )
 # Dead VIP board listing (HTTP 404/410): drop from hot rotation for a day.
 HTTP_404_COOLDOWN_S = 24 * 3600
+# Coverage ATS (BambooHR and peers) that fail this many times in a row are not
+# a one-hour blip. The 4h coverage tmax clamp makes the generic 1h circuit a
+# no-op — it expires before the next due check — so boards dead for weeks kept
+# taking coverage slots. Park them for a week, then allow one probe. VIP
+# platforms stay on their own short circuits; 404 demote already drops dead VIP.
+CHRONIC_FAIL_STREAK = 12
+CHRONIC_FAIL_PARK_S = 7 * 24 * 3600
 # Skip scheduling boards with N+ consecutive zero-relevant fetches (never ACTIVE).
 ZERO_YIELD_SKIP_COLD = 5
 ZERO_YIELD_SKIP_WARM = 10
@@ -112,7 +119,7 @@ _FEED_AND_SCOUT_IDS = frozenset({
 SHALLOW_FEED_FULL_TMAX_S = 8 * 3600
 REMOTEOK_TMAX_S = 12 * 3600
 EXPRESSKAAM_TMAX_S = 8 * 3600
-ADZUNA_TMAX_S = 9 * 3600  # full K=12 × 45m
+ADZUNA_TMAX_S = 10 * 3600  # full K=13 × 45m
 DRIP_JITTER_MIN_MULT = 0.5
 DRIP_JITTER_MAX_MULT = 1.5
 # Weekday merge-queue order only. Not a fetch gate — every wired source
@@ -309,11 +316,14 @@ ADZUNA_CONTINUOUS_TERMS = [
     "analytics engineer",
     "mlops engineer",
     "ai research scientist",
-    # Expanded from prior K=10 (85.6% live) → K=12 (~96% live).
+    # Expanded from prior K=10 (85.6% live) → K=12 (~96% live) → K=13 (CV).
     "data scientist",
     "ai engineer",
+    # CV is a real US target family (live 7d Open rows). NLP stays Discover-only
+    # so K stays 13 (~10h at 45m) instead of stretching toward 11h.
+    "computer vision engineer",
 ]
-# Discover-only Adzuna tails (dropped from poll): computer vision, nlp.
+# Discover-only Adzuna tail (dropped from poll): nlp.
 
 BUILTIN_CONTINUOUS_TERMS = [
     "data scientist",
@@ -366,7 +376,9 @@ SCOUT_TERMS_PER_RUN_MAX = 10
 # Indeed / +7–10 LinkedIn novel at ~same novel/s. Keep hours_old=24 — LinkedIn
 # 72h@30 replaced most of the 24h set (worse fresh density); Indeed 72h@30
 # matched 24h@30 (widening alone useless without a higher results cap).
-SCOUT_POLL_RESULTS_PER_TERM = 40
+# 2026-09-27: 40→50 — same hourly cadence / 8 terms; extra page depth only.
+# Do not raise terms_per_run in the same change (429 risk).
+SCOUT_POLL_RESULTS_PER_TERM = 50
 SCOUT_LEAN_HOURS_OLD = 24  # LinkedIn f_TPR=r86400; Indeed dateOnIndeed 24h
 # Catch-up / post-gap floor when last_ok is stale (was only Monday first-peak).
 SCOUT_CATCHUP_HOURS_OLD_CAP = 72
@@ -469,6 +481,9 @@ def next_builtin_terms(
     idx = int(state.get("builtin_term_idx") or 0) % len(terms)
     out = [terms[(idx + i) % len(terms)] for i in range(n)]
     state["builtin_term_idx"] = (idx + n) % len(terms)
+    # Parallel ATS/feeds/scouts ticks snapshot this cursor. Only a tick that
+    # actually advanced it may persist (see continuous_poll._apply_scratch_state).
+    state["_builtin_term_idx_dirty"] = True
     return out
 
 
@@ -1226,12 +1241,109 @@ def heal_teamtailor_short_slug_circuits(state: dict[str, Any]) -> int:
     return n
 
 
+def clear_expired_circuits(
+    state: dict[str, Any],
+    now: datetime | None = None,
+) -> int:
+    """Null expired ``circuit_open_until`` stamps on sources and units.
+
+    Open-circuit checks already ignore past dates, but leftover mid-life
+    stamps inflate dashboards and due-memory overlays. Does not delete units.
+    """
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    n = 0
+    for rec in list((state.get("units") or {}).values()) + list(
+        (state.get("sources") or {}).values()
+    ):
+        if not isinstance(rec, dict) or not rec.get("circuit_open_until"):
+            continue
+        if is_circuit_open(rec, now):
+            continue
+        rec["circuit_open_until"] = None
+        rec["circuit_reason"] = None
+        n += 1
+    return n
+
+
 def is_http_404_demoted(rec: dict[str, Any] | None) -> bool:
     """True after 3 consecutive listing-404/410 circuits (24h each)."""
     try:
         return int((rec or {}).get("http_404_circuits") or 0) >= 3
     except (TypeError, ValueError):
         return False
+
+
+def open_chronic_fail_circuit(
+    rec: dict[str, Any],
+    now: datetime,
+    *,
+    streak: int,
+    tier: str,
+) -> None:
+    """Park a coverage board that has failed for weeks. Does not delete jobs."""
+    from poll_backoff import log_backoff_event
+
+    rec["circuit_open_until"] = (
+        now + timedelta(seconds=CHRONIC_FAIL_PARK_S)
+    ).replace(tzinfo=timezone.utc).isoformat()
+    rec["circuit_reason"] = "chronic_failures"
+    rec["interval_s"] = int(CHRONIC_FAIL_PARK_S)
+    log_backoff_event(
+        kind="unit_chronic_fail_park",
+        unit_key=rec.get("unit_key"),
+        failures=int(streak),
+        interval_s=int(CHRONIC_FAIL_PARK_S),
+        tier=tier,
+        outcome="failed",
+    )
+
+
+def park_chronic_fail_units(
+    units: dict[str, Any] | None,
+    now: datetime | None = None,
+) -> int:
+    """Open a week-long circuit for coverage boards already failing chronically.
+
+    A recently checked board (or one sitting in a short 1h circuit) is parked
+    immediately so it does not take another coverage slot. Once that park
+    expires, last_checked is old and this leaves the board due for one probe.
+    VIP rows and non-failed outcomes (quiet empty, 404, 429) are left alone.
+    """
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    n = 0
+    for key, rec in (units or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        plat = str(key).split(":", 1)[0].strip().lower()
+        if plat in ATS_VIP_PLATFORMS or not _is_ats_platform(plat):
+            continue
+        try:
+            streak = int(rec.get("consecutive_failed") or 0)
+        except (TypeError, ValueError):
+            continue
+        if streak < CHRONIC_FAIL_STREAK:
+            continue
+        if str(rec.get("outcome") or "") != "failed":
+            continue
+        if is_circuit_open(rec, now) and rec.get("circuit_reason") == "chronic_failures":
+            continue
+        last = parse_stamp(
+            rec.get("last_checked_at") if isinstance(rec.get("last_checked_at"), str) else None
+        )
+        if last is None:
+            continue
+        age_s = (now - last).total_seconds()
+        short_open = is_circuit_open(rec, now)
+        if not short_open and age_s > COVERAGE_TMAX_S:
+            continue
+        tier = str(rec.get("tier") or "WARM")
+        open_chronic_fail_circuit(rec, now, streak=streak, tier=tier)
+        n += 1
+    return n
 
 
 def ashby_slug_is_pollable(slug: str) -> bool:
@@ -1544,6 +1656,7 @@ def update_unit_after_check(
         rec["circuit_open_until"] = (
             now + timedelta(seconds=HTTP_404_COOLDOWN_S)
         ).replace(tzinfo=timezone.utc).isoformat()
+        rec["circuit_reason"] = outcome
         log_backoff_event(
             kind="unit_http_404",
             unit_key=rec.get("unit_key") or f"{plat}",
@@ -1737,6 +1850,15 @@ def update_unit_after_check(
                         tier=tier,
                         outcome=outcome,
                     )
+        # Week-long park replaces the 1h circuit. Coverage tmax is 4h, so a 1h
+        # circuit expires before the next due check and dead boards never leave
+        # the hot rotation. VIP platforms keep their own short circuits.
+        if (
+            plat not in ATS_VIP_PLATFORMS
+            and _is_ats_platform(plat)
+            and streak >= CHRONIC_FAIL_STREAK
+        ):
+            open_chronic_fail_circuit(rec, now, streak=streak, tier=tier)
     hit = relevant_new > 0 or outcome == "changed"
     try:
         from poll_adaptive import apply_learned_interval, observe_ewma

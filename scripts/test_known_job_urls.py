@@ -8,21 +8,46 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from known_job_urls import (  # noqa: E402
+    _keys_from_jobs,
     filter_out_known_listings,
     load_jobs_url_keys,
     load_known_url_keys,
     load_skip_urls_file,
+    rebuild_store_url_keys,
+    store_url_is_known,
     url_is_known,
     write_skip_urls_file,
 )
 
 
 class KnownJobUrlsTests(unittest.TestCase):
+    def test_keys_from_jobs_keeps_listing_url_when_owned_urls_exist(self) -> None:
+        """Incremental skip keys must include Indeed/Built In listing URLs."""
+        keys = _keys_from_jobs(
+            [
+                {
+                    "id": "x",
+                    "job_url": "https://www.indeed.com/viewjob?jk=deadbeefcafebabe",
+                    "apply_url": "https://boards.greenhouse.io/acme/jobs/42",
+                    "source_url": "https://www.indeed.com/viewjob?jk=deadbeefcafebabe",
+                    "posting_key": "greenhouse.io:42",
+                }
+            ]
+        )
+        self.assertTrue(
+            url_is_known("https://www.indeed.com/viewjob?jk=deadbeefcafebabe", keys)
+        )
+        self.assertTrue(
+            url_is_known("https://boards.greenhouse.io/acme/jobs/42", keys)
+        )
+        self.assertIn("posting:greenhouse.io:42", keys)
+
     def test_url_is_known_normalizes(self) -> None:
         known = {"https://boards.greenhouse.io/acme/jobs/1"}
         self.assertTrue(
@@ -122,6 +147,61 @@ class KnownJobUrlsTests(unittest.TestCase):
                 self.assertTrue(
                     url_is_known("https://example.com/stale-only", json_keys)
                 )
+            finally:
+                jobs_db.set_db_path(prev_path)
+                jobs_lock.JOBS_FILE = prev_jobs_file
+                if prev_store is None:
+                    os.environ.pop("JOBS_STORE", None)
+                else:
+                    os.environ["JOBS_STORE"] = prev_store
+
+    def test_store_url_is_known_skips_full_hydrate(self) -> None:
+        """Skip-URL membership queries url_keys — never load_all_as_dict."""
+        import jobs_db
+        import jobs_lock
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            db_path = td_path / "jobs.db"
+            prev_path = jobs_db.get_db_path()
+            prev_store = os.environ.get("JOBS_STORE")
+            prev_jobs_file = jobs_lock.JOBS_FILE
+            try:
+                jobs_db.set_db_path(db_path)
+                os.environ["JOBS_STORE"] = "sqlite"
+                jobs_lock.JOBS_FILE = td_path / "jobs.json"
+                jobs_db.init_db(db_path)
+                jobs_db.upsert_job(
+                    {
+                        "id": "live",
+                        "company": "Acme",
+                        "title": "ML Engineer",
+                        "status": "discovered",
+                        "job_url": "https://boards.greenhouse.io/acme/jobs/42",
+                        "apply_url": "https://boards.greenhouse.io/acme/jobs/42",
+                        "job_description": "huge payload that must not be hydrated",
+                    },
+                    path=db_path,
+                )
+                n = rebuild_store_url_keys(path=db_path, include_blocked=False, force=True)
+                self.assertGreater(n, 0)
+                with mock.patch.object(
+                    jobs_db, "load_all_as_dict", side_effect=AssertionError("full hydrate")
+                ):
+                    self.assertTrue(
+                        store_url_is_known(
+                            "https://boards.greenhouse.io/acme/jobs/42",
+                            path=db_path,
+                            include_blocked=False,
+                        )
+                    )
+                    self.assertFalse(
+                        store_url_is_known(
+                            "https://boards.greenhouse.io/acme/jobs/99",
+                            path=db_path,
+                            include_blocked=False,
+                        )
+                    )
             finally:
                 jobs_db.set_db_path(prev_path)
                 jobs_lock.JOBS_FILE = prev_jobs_file

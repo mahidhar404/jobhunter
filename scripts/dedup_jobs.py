@@ -31,7 +31,6 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 from apply_urls import (  # noqa: E402
-    collect_all_urls,
     enrich_listing_urls,
     is_aggregator_url,
     merge_source_names,
@@ -42,7 +41,7 @@ from apply_urls import (  # noqa: E402
 )
 from jd_fingerprint import item_jd_fingerprint, same_jd_fingerprint  # noqa: E402
 from jobs_lock import locked_jobs_for_write  # noqa: E402
-from posting_identity import ats_org_key, posting_key, same_ats_org  # noqa: E402
+from posting_identity import ats_org_key, owned_job_urls, posting_key, same_ats_org  # noqa: E402
 from text_normalize import normalize_company, normalize_title  # noqa: E402
 
 # Statuses that should not win a merge (or be active merge sources).
@@ -101,7 +100,12 @@ def merge_applied_into_winner(winner: dict, loser: dict) -> None:
 
 
 def job_urls(job: dict) -> list[str]:
-    return collect_all_urls(job)
+    """URLs that identify this job.
+
+    Foreign same-org ATS siblings parked in ``alternate_urls`` are not
+    identity (they collapsed distinct Ashby requisitions in Pass 1).
+    """
+    return owned_job_urls(job)
 
 
 def exact_url_overlap(a: dict, b: dict) -> bool:
@@ -146,7 +150,7 @@ def duplicate_reason(a: dict, b: dict) -> str | None:
         and a_posting
         and b_posting
         and a_posting != b_posting
-        and (is_fresher(a, b) or is_fresher(b, a))
+        and repost_pair_eligible(a, b)
     ):
         return "repost"
     return None
@@ -208,6 +212,18 @@ def is_fresher(a: dict, b: dict) -> bool:
     if sb is None:
         return True
     return sa.ts > sb.ts
+
+
+def repost_pair_eligible(a: dict, b: dict) -> bool:
+    """Repost merge only when both sides have a posted date and one is newer.
+
+    A missing ``date_posted`` is not "older." One-sided dates used to delete
+    the undated row (Pass 3) while the incremental poll path already required
+    both signals.
+    """
+    if posted_signal(a) is None or posted_signal(b) is None:
+        return False
+    return is_fresher(a, b) or is_fresher(b, a)
 
 
 def merge_freshness_into_winner(winner: dict, loser: dict) -> None:
@@ -585,6 +601,17 @@ def _merge_active_jobs(jobs: list[dict], by_id: dict, dry_run: bool = False) -> 
     survivors = list(no_fp)
     for _fp, items in fp_groups.items():
         def fingerprint_reason(a: dict, b: dict) -> str | None:
+            # Distinct ATS posting IDs with different titles are different jobs
+            # that share a JD template (common on Ashby). Same-title fresher
+            # collapse is Pass 3. Keep this aligned with duplicate_reason().
+            a_key, b_key = posting_key(a), posting_key(b)
+            if (
+                a_key
+                and b_key
+                and a_key != b_key
+                and normalize_title(a.get("title")) != normalize_title(b.get("title"))
+            ):
+                return None
             same_company = (
                 normalize_company(a.get("company"))
                 and normalize_company(a.get("company"))
@@ -613,7 +640,7 @@ def _merge_active_jobs(jobs: list[dict], by_id: dict, dry_run: bool = False) -> 
                 a_key
                 and b_key
                 and a_key != b_key
-                and (is_fresher(a, b) or is_fresher(b, a))
+                and repost_pair_eligible(a, b)
             ):
                 return "repost"
             return None
@@ -623,6 +650,82 @@ def _merge_active_jobs(jobs: list[dict], by_id: dict, dry_run: bool = False) -> 
     if not dry_run:
         soft_link_exact_title_peers(jobs)
     return merged_pairs
+
+
+def merge_reposts_for_ids(
+    job_ids, *, jobs: list[dict] | None = None, dry_run: bool = False
+) -> dict:
+    """Incrementally run only the exact-title repost pass for selected IDs."""
+    if jobs is None:
+        with locked_jobs_for_write() as data:
+            store_jobs = data.get("jobs") or []
+            return merge_reposts_for_ids(
+                job_ids, jobs=store_jobs, dry_run=dry_run
+            )
+
+    requested = {str(job_id) for job_id in (job_ids or []) if job_id is not None}
+    by_id = {
+        str(job.get("id")): job
+        for job in jobs
+        if isinstance(job, dict) and job.get("id") is not None
+    }
+    seed_jobs = [
+        by_id[job_id]
+        for job_id in requested
+        if job_id in by_id and not _is_merged_away(by_id[job_id])
+    ]
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for job in jobs:
+        if _is_merged_away(job):
+            continue
+        key = (ats_org_key(job) or "", normalize_title(job.get("title")))
+        if all(key):
+            groups.setdefault(key, []).append(job)
+    selected_groups = [
+        peers
+        for peers in groups.values()
+        if any(peer in seed_jobs for peer in peers)
+    ]
+
+    merged = 0
+    for peers in selected_groups:
+        for index, left in enumerate(peers):
+            if _is_merged_away(left):
+                continue
+            for right in peers[index + 1 :]:
+                if _is_merged_away(right):
+                    continue
+                left_key, right_key = posting_key(left), posting_key(right)
+                if (
+                    not left_key
+                    or not right_key
+                    or left_key == right_key
+                    or not repost_pair_eligible(left, right)
+                ):
+                    continue
+                winner, loser = (
+                    (left, right) if is_fresher(left, right) else (right, left)
+                )
+                if dry_run:
+                    print(
+                        f"would merge {loser.get('id')} -> {winner.get('id')} "
+                        "(repost)"
+                    )
+                else:
+                    fold_urls_into_winner(winner, loser)
+                    merge_applied_into_winner(winner, loser)
+                    mark_loser_merged(
+                        loser, winner, why="repost", deleted_reason="repost"
+                    )
+                    winner["updated_at"] = now_iso()
+                merged += 1
+                break
+
+    return {
+        "merged": merged,
+        "groups": len(selected_groups),
+        "seed_ids": len(seed_jobs),
+    }
 
 
 def main() -> None:
