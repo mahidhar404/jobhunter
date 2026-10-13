@@ -1,0 +1,19 @@
+{
+  "fields": [
+    {
+      "key": "role_description",
+      "selector": "#rd1",
+      "committed": "Applied AI/ML",
+      "required": true
+    },
+    {
+      "key": "school",
+      "selector": "#school-chip",
+      "committed": "Alabama",
+      "required": true
+    }
+  ],
+  "required_empty": [],
+  "gaps": [],
+  "notes": "Dummy-only; never submit."
+}

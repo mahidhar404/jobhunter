@@ -429,9 +429,16 @@ def is_invented_leftover(row: dict | None, report: dict | None = None) -> bool:
 
     try:
         from workday_date_readback import (
+            date_leftover_already_committed,
             is_date_spin_theater_label,
             is_optional_gpa_label,
+            is_required_experience_date_leftover,
         )
+
+        # Real From/To leftovers stay leftovers until dummy digits commit.
+        # Do not demote empty offscreen_skip dates as invented theater.
+        if is_required_experience_date_leftover(row):
+            return date_leftover_already_committed(row, report)
 
         blob = " ".join(
             str(row.get(k) or "")
@@ -540,10 +547,44 @@ def _miss_is_worked_here_question(miss: dict) -> bool:
     return bool(
         re.search(
             r"previously (been )?employed|employed by .+ previously|"
-            r"have you been employed|previously worked|worked .+ before",
+            r"have you been employed|previously worked|worked .+ before|"
+            r"previous.{0,80}\bemployee\b",
             lab,
         )
     )
+
+
+def should_skip_worked_here_leftover(row: dict | None, report: dict | None) -> bool:
+    """Skip only the already-verified standard previous-worker control.
+
+    Generac leftover #1: extract mis-wires previous-employee to SMS opt-in.
+    Filling ``candidateIsPreviousWorker`` must not swallow that leftover.
+    """
+    if not isinstance(row, dict):
+        return False
+    try:
+        from field_map import (
+            is_previous_employee_label,
+            is_sms_opt_in_selector,
+            leftover_is_sms_miswired_previous_employee,
+        )
+    except Exception:
+        leftover_is_sms_miswired_previous_employee = None  # type: ignore[assignment]
+        is_sms_opt_in_selector = None  # type: ignore[assignment]
+        is_previous_employee_label = None  # type: ignore[assignment]
+    if leftover_is_sms_miswired_previous_employee and leftover_is_sms_miswired_previous_employee(
+        row
+    ):
+        return False
+    sel = str(row.get("selector") or "").lower()
+    if is_sms_opt_in_selector and is_sms_opt_in_selector(sel):
+        return False
+    lab = str(row.get("label") or "")
+    compact_sel = re.sub(r"[^a-z0-9]+", "", sel)
+    if is_previous_employee_label and is_previous_employee_label(lab):
+        if "candidateispreviousworker" not in compact_sel and "previousworker" not in compact_sel:
+            return False
+    return _verified_worked_here(report or {})
 
 
 def leftover_identity_keys(report: dict) -> set[str]:
@@ -658,7 +699,10 @@ async def promote_l01_misses(page, report: dict) -> dict:
         misses = [
             m
             for m in misses
-            if not _miss_is_worked_here_question(m)
+            if not (
+                _miss_is_worked_here_question(m)
+                and should_skip_worked_here_leftover(m, report)
+            )
         ]
     summary["scanned"] = len(misses)
     summary["misses"] = [

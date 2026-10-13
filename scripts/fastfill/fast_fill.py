@@ -1086,9 +1086,9 @@ async def run_inpage_flash_leftovers(
         except Exception:
             pass
         try:
-            from leftover_miss_scan import _verified_worked_here
+            from leftover_miss_scan import should_skip_worked_here_leftover
 
-            if ftype == WORKED_HERE_BEFORE and _verified_worked_here(report):
+            if ftype == WORKED_HERE_BEFORE and should_skip_worked_here_leftover(row, report):
                 attempted.append(
                     {
                         **row,
@@ -1114,19 +1114,118 @@ async def run_inpage_flash_leftovers(
                 continue
         except Exception:
             pass
-        # Workday prior-worker: use pack radio helper (never flash-native on value=true).
+        try:
+            from field_map import EXPERIENCE_DESCRIPTION, is_experience_role_description
+            from exp_workday_selectors import _invent_required_role_descriptions
+
+            if ftype == EXPERIENCE_DESCRIPTION or is_experience_role_description(
+                {**row, "label": label, "name": str(row.get("name") or ""), "id": str(row.get("id") or "")}
+            ):
+                role_phase: dict = {"filled": [], "missed": []}
+                await _invent_required_role_descriptions(page, role_phase, report)
+                filled_rd = False
+                for fr in role_phase.get("filled") or []:
+                    if not fr.get("verified"):
+                        continue
+                    _record_ok(
+                        label=label or "Role Description",
+                        ftype=EXPERIENCE_DESCRIPTION,
+                        val=str(fr.get("value") or "")[:160],
+                        sel=str(fr.get("automation_id") or "roleDescription"),
+                        readback=str(fr.get("readback") or "")[:160],
+                        essayish=False,
+                        via="deterministic_reclaim_role_description",
+                    )
+                    filled_rd = True
+                if filled_rd:
+                    continue
+        except Exception:
+            pass
+        try:
+            from field_map import SCHOOL as SCHOOL_TYPE
+
+            school_blob = f"{label} {row.get('automation_id') or ''} {sel}"
+            if ftype == SCHOOL_TYPE or re.search(
+                r"school|universit", school_blob, re.I
+            ):
+                from exp_workday_selectors import commit_school_prompt
+
+                sr = await commit_school_prompt(page, values, report)
+                if sr.get("verified"):
+                    _record_ok(
+                        label=label or "School or University",
+                        ftype=SCHOOL_TYPE,
+                        val=str(sr.get("value") or values.get(SCHOOL_TYPE) or ""),
+                        sel=str(sr.get("automation_id") or sel or "school"),
+                        readback=str(sr.get("readback") or "")[:120],
+                        essayish=False,
+                        via="deterministic_reclaim_school",
+                        extra={"picked": sr.get("picked")},
+                    )
+                    continue
+        except Exception:
+            pass
+        try:
+            from workday_date_readback import is_required_experience_date_leftover
+            from exp_workday_selectors import reclaim_workday_date_leftover
+
+            if is_required_experience_date_leftover(
+                {**row, "type": ftype or row.get("type")}
+            ):
+                dr = await reclaim_workday_date_leftover(
+                    page, {**row, "type": ftype or row.get("type")}, values, report
+                )
+                if dr.get("verified") or dr.get("skipped_already_correct"):
+                    _record_ok(
+                        label=label or str(dr.get("automation_id") or "date"),
+                        ftype=ftype or "EXPERIENCE_DATE",
+                        val=str(dr.get("value") or f"{dr.get('month')}/{dr.get('year')}"),
+                        sel=str(dr.get("automation_id") or sel or "date_spin"),
+                        readback=str(dr.get("readback") or dr.get("value") or "")[:120],
+                        essayish=False,
+                        via="deterministic_reclaim_date_spin",
+                        extra={
+                            "mode": "date_spin",
+                            "automation_id": dr.get("automation_id"),
+                            "month": dr.get("month"),
+                            "year": dr.get("year"),
+                        },
+                    )
+                    continue
+        except Exception:
+            pass
+        # Workday prior-worker: rematch SMS-miswired leftovers by label.
         if ftype == WORKED_HERE_BEFORE and str(report.get("platform") or "").lower() == "workday":
             try:
-                from exp_workday_selectors import _fill_radio_yes_no
+                from exp_workday_selectors import (
+                    _fill_previous_employee_by_label,
+                    _fill_radio_yes_no,
+                )
+                from field_map import (
+                    is_previous_employee_label,
+                    leftover_is_sms_miswired_previous_employee,
+                )
 
                 wh_val = str(values.get(WORKED_HERE_BEFORE) or "No")
-                rr = await _fill_radio_yes_no(page, "worked_here_before", wh_val)
+                rr = {}
+                if leftover_is_sms_miswired_previous_employee(row) or is_previous_employee_label(
+                    label
+                ):
+                    rr = await _fill_previous_employee_by_label(page, label, wh_val)
+                if not rr.get("verified"):
+                    rr = await _fill_radio_yes_no(page, "worked_here_before", wh_val)
                 if rr.get("verified"):
+                    used_sel = str(rr.get("selector") or "")
+                    if leftover_is_sms_miswired_previous_employee(
+                        {"label": label, "selector": used_sel or sel}
+                    ):
+                        still.append({**row, "reason": "sms_selector_rejected"})
+                        continue
                     _record_ok(
                         label=label or "worked_here_before",
                         ftype=WORKED_HERE_BEFORE,
                         val=wh_val,
-                        sel=str(rr.get("selector") or sel or "worked_here_before"),
+                        sel=used_sel or sel or "worked_here_before",
                         readback=str(rr.get("readback") or wh_val),
                         essayish=False,
                         via="inpage_flash_workday_radio",
@@ -1202,6 +1301,12 @@ async def run_inpage_flash_leftovers(
                 continue
             # Soft identity: same policy type already locked (referral=No revisit)
             sess = get_field_locks(resolve_lock_report(report))
+            try:
+                from field_map import leftover_is_sms_miswired_previous_employee as _sms_wh
+
+                _sms_wh_exempt = _sms_wh({"label": label, "selector": sel})
+            except Exception:
+                _sms_wh_exempt = False
             if (
                 sess is not None
                 and ftype
@@ -1213,6 +1318,7 @@ async def run_inpage_flash_leftovers(
                     "RACE",
                 )
                 and ftype in sess.locked_types()
+                and not _sms_wh_exempt
             ):
                 sess.note_retouch(
                     sess.identity_key(field_type=ftype, label=label, selector=sel)
@@ -3604,6 +3710,19 @@ async def _demote_filled_against_required_empty(page, report: dict, values: dict
                     or f.get("automation_id") == "how_heard"
                 )
                 rb_hh = str(f.get("readback") or "")
+                # Experience has no How-Heard wrap. Empty snip must not demote
+                # a settle CONTINUE (override) or an exact Facebook leaf.
+                if is_hh:
+                    try:
+                        from field_done import how_heard_skip_offpage_demote
+
+                        if how_heard_skip_offpage_demote(
+                            report, f, live_snip=str(live_hh_snip or "")
+                        ):
+                            kept_hh.append(f)
+                            continue
+                    except Exception:
+                        pass
                 intended_hh = str(f.get("value") or f.get("picked") or "")
                 filter_only = bool(
                     intended_hh
@@ -4621,6 +4740,34 @@ async def try_advance_if_page_complete(page, report: dict | None = None) -> dict
         from verified_select import settle_before_advance
 
         settle = await settle_before_advance(page, report)
+        if settle.get("still_open") and (
+            settle.get("how_heard_chip_override") or settle.get("fos_chip_override")
+        ):
+            settle["still_open"] = False
+            if report is not None:
+                report["listbox_open"] = False
+                report["mid_widget_open"] = False
+                if settle.get("how_heard_chip_override"):
+                    report["how_heard_chip_override"] = True
+                if report.get("advance_blocked_reason") == "listbox_still_open":
+                    report.pop("advance_blocked_reason", None)
+        if settle.get("still_open"):
+            try:
+                from verified_select import (
+                    dismiss_how_heard_listbox_portal,
+                    how_heard_chip_clears_listbox,
+                )
+
+                if await how_heard_chip_clears_listbox(page, report):
+                    await dismiss_how_heard_listbox_portal(page)
+                    settle["still_open"] = False
+                    settle["how_heard_chip_override"] = True
+                    if report is not None:
+                        report["how_heard_chip_override"] = True
+                        report["listbox_open"] = False
+                        report["mid_widget_open"] = False
+            except Exception:
+                pass
         if settle.get("still_open"):
             result["advance_blocked_reason"] = "listbox_still_open"
             result["attempted"] = False
@@ -8107,6 +8254,54 @@ async def fill_from_extract(
                 sel = f"#{field['id']}"
             elif field.get("name"):
                 sel = f"[name={json.dumps(field['name'])}]"
+        try:
+            from field_map import (
+                leftover_is_sms_miswired_previous_employee as _sms_prev,
+                is_previous_employee_label as _prev_emp_lab,
+                is_sms_opt_in_selector as _sms_sel,
+            )
+
+            if ftype == WORKED_HERE_BEFORE and (
+                _sms_sel(sel) or _sms_prev({"label": label, "selector": sel})
+                or (platform == "workday" and _prev_emp_lab(label) and _sms_sel(sel))
+            ):
+                from exp_workday_selectors import _fill_previous_employee_by_label
+
+                rr = await _fill_previous_employee_by_label(
+                    page, str(label), str(val or "No")
+                )
+                if rr.get("verified"):
+                    used = str(rr.get("selector") or "")
+                    if not _sms_sel(used):
+                        filled.append(
+                            {
+                                "via": "extract+classify",
+                                "layer": layer,
+                                "label": str(label)[:60],
+                                "type": ftype,
+                                "selector": used,
+                                "value": str(val or "No"),
+                                "readback": str(rr.get("readback") or val or "No"),
+                                "ok": True,
+                                "verified": True,
+                                "mode": rr.get("mode") or "previous_employee_label",
+                            }
+                        )
+                        filled_types.add(ftype)
+                        continue
+                leftovers.append(
+                    {
+                        "index": idx,
+                        "label": str(label)[:100],
+                        "type": ftype,
+                        "selector": sel,
+                        "reason": "previous_employee_unfilled",
+                        "flash_candidate": True,
+                    }
+                )
+                continue
+        except Exception:
+            pass
 
         # Cap: after 2 fails stop rewriting this field (UNFILLABLE_AFTER_2)
         if _field_capped_unfillable(

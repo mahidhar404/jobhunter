@@ -639,6 +639,91 @@ def test_enumerate_source_documents_stable_early_exit():
     assert "max_scrolls" in src
 
 
+def test_fos_filter_tokens_computer_never_other():
+    from verified_select import fos_filter_tokens, sanitized_typeahead_token
+
+    toks = fos_filter_tokens("Computer Science", ["Science-Computer", "Other"])
+    assert toks[0].lower() in {"computer science", "computer"}
+    assert any(t.lower() == "computer" for t in toks)
+    assert all(t.lower() != "other" for t in toks)
+    assert sanitized_typeahead_token(
+        "FIELD_OF_STUDY", "Computer Science", ["Other", "Computer Science"]
+    ) == "Computer Science"
+    assert fos_filter_tokens("Other", ["Other"]) == []
+
+
+def test_enumerate_fos_never_arrowdown():
+    """FoS taxonomy: snapshot visible rows only — zero ArrowDown / scroll."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from verified_select import enumerate_listbox_options
+
+    windows = [
+        ["Accounting", "Anthropology", "Architecture"],
+        ["Art History", "Arts-Other", "Biology"],
+        ["Chemistry", "Communications", "Computer Science"],
+    ]
+    idx = {"n": 0}
+    arrow = {"n": 0}
+    scrolls = {"n": 0}
+
+    page = MagicMock()
+    page.wait_for_timeout = AsyncMock()
+    page.keyboard = MagicMock()
+
+    async def _arrow(key, *a, **k):
+        if key == "ArrowDown":
+            arrow["n"] += 1
+
+    page.keyboard.press = AsyncMock(side_effect=_arrow)
+
+    box = MagicMock()
+    box.count = AsyncMock(return_value=1)
+
+    async def _scroll(*a, **k):
+        scrolls["n"] += 1
+
+    box.evaluate = AsyncMock(side_effect=_scroll)
+    loc = MagicMock()
+    loc.first = box
+    page.locator = MagicMock(return_value=loc)
+
+    async def fake_wait(*a, **k):
+        i = min(idx["n"], len(windows) - 1)
+        idx["n"] += 1
+        return MagicMock(), list(windows[i])
+
+    async def _run():
+        with patch(
+            "verified_select.wait_for_option_texts", side_effect=fake_wait
+        ):
+            _opts, texts = await enumerate_listbox_options(
+                page,
+                max_scrolls=8,
+                timeout_ms=100,
+                field_type="FIELD_OF_STUDY",
+            )
+        return texts
+
+    texts = asyncio.run(_run())
+    assert texts == windows[0]
+    assert arrow["n"] == 0, f"FoS ArrowDown thrash: {arrow['n']}"
+    assert scrolls["n"] == 0, f"FoS scroll thrash: {scrolls['n']}"
+    # wait_for_option_texts once (no scroll-loop re-queries)
+    assert idx["n"] == 1
+
+
+def test_fos_type_filter_path_not_skip_type():
+    import inspect
+    from verified_select import typable_dropdown_narrow_and_click
+
+    src = inspect.getsource(typable_dropdown_narrow_and_click)
+    assert "_fos_type_filter_then_click" in src
+    skip_line = next(ln for ln in src.splitlines() if ln.strip().startswith("skip_type"))
+    assert "_FOS_TYPES" not in skip_line
+
+
 if __name__ == "__main__":
     test_nudge_listbox_helper_exported()
     test_mcp_nxp_option_click_helpers()
@@ -669,5 +754,8 @@ if __name__ == "__main__":
     test_enumerate_stable_options_early_exits_arrowdown()
     test_enumerate_grows_via_arrowdown_until_stable()
     test_enumerate_source_documents_stable_early_exit()
+    test_fos_filter_tokens_computer_never_other()
+    test_enumerate_fos_never_arrowdown()
+    test_fos_type_filter_path_not_skip_type()
     test_self_test_runs()
     print("test_verified_select: OK")

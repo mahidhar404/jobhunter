@@ -1,0 +1,15 @@
+{
+  "fields": [
+    {
+      "key": "how_heard",
+      "selector": "#chip-chrome",
+      "committed": "LinkedIn",
+      "required": true,
+      "notes": "Checkbox (not row text) commits the chip."
+    }
+  ],
+  "required_empty": [],
+  "gaps": [],
+  "arrowdown_count": 0,
+  "notes": "Type-filter then checkbox. Dummy-only; never submit."
+}

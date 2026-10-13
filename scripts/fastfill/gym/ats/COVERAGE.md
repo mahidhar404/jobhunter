@@ -109,6 +109,7 @@ Dummy-only · never submit · never CAPTCHA · never invent EEO.
 | `workday_wrong_autofill_relock` | wrong_autofill_relock | yes | `test_wrong_autofill_relock_not_lock` |
 | `workday_education_fos_chip` | education_fos_chip | yes | FoS Science-Computer skip |
 | `workday_education_fos_wrong_chip` | education_fos_wrong | yes | Arts-Other reclaim |
+| `workday_education_fos_type_filter` | education_fos_type_filter | yes | Type `computer` → click CS; no ArrowDown scroll |
 | `workday_auth_gate` | auth_gate | **passes** (auth probe) | `test_workday_auth_gate_case` |
 
 ## Live-only gaps (tenant drift — not gym-reproducible)

@@ -121,6 +121,15 @@ _row("thrash", "hierarchical_chip_commit", "workday_how_heard_hierarchical_chip"
      "Workday hierarchy: leaf chip + listbox closed after fill")
 _row("thrash", "arrowdown_waste", "unit", "test_thrash_arrowdown_at_most_one",
      "Stable menu: ArrowDown ≤1")
+_row("thrash", "school_plain_lock_skip", "workday_school_plain_text",
+     "test_thrash_school_plain_lock_skip",
+     "School plain Alabama* readback → later commits lock-skip, no retype")
+_row("honesty", "how_heard_leaf_exact", "unit",
+     "test_honesty_how_heard_facebook_leaf",
+     "Bare Facebook value+readback is honest; chip override skips uncommitted poison")
+_row("honesty", "how_heard_settle_override", "unit",
+     "test_honesty_how_heard_settle_override",
+     "Settle CONTINUE sets override; Experience empty snip does not demote How-Heard")
 
 # --- crossfill ---
 _row("crossfill", "phone_not_jobboard", "crossfill_phone_country", "test_crossfill_phone_html",
@@ -134,6 +143,23 @@ _row("thrash", "education_fos_chip", "workday_education_fos_chip",
 _row("thrash", "education_fos_wrong_chip", "workday_education_fos_wrong_chip",
      "test_education_fos_wrong_chip_reclaim",
      "FoS Arts-Other wrong autofill → reclaim Science-Computer")
+_row("thrash", "education_fos_type_filter", "workday_education_fos_type_filter",
+     "test_education_fos_type_filter_selects_without_arrowdown",
+     "FoS type-filter computer → click CS; ArrowDown=0")
+_row("select_commit", "education_fos_checkbox", "workday_education_fos_checkbox",
+     "test_education_fos_checkbox_commits_computer_science",
+     "FoS type-filter → checkbox chip (CS or invent dummy); ArrowDown=0")
+_row("select_commit", "how_heard_type_filter", "workday_how_heard_type_filter",
+     "test_how_heard_type_filter_selects_linkedin_without_arrowdown",
+     "How-Heard type-filter LinkedIn → click leaf; ArrowDown=0")
+_row("select_commit", "how_heard_filter_text_not_chip",
+     "workday_how_heard_filter_text_not_chip",
+     "test_filter_text_not_chip_fails_before_advance",
+     "How-Heard filter text LinkedIn without chip → FAIL before ADVANCE")
+_row("select_commit", "how_heard_checkbox_commit",
+     "workday_how_heard_checkbox_commit",
+     "test_checkbox_commit_selects_linkedin_chip",
+     "How-Heard checkbox (not row text) commits LinkedIn chip")
 _row("thrash", "wrong_autofill_relock", "workday_wrong_autofill_relock",
      "test_wrong_autofill_relock_not_lock",
      "Arts-Other chip + CS intent → reclaim not field-lock skip")
@@ -747,6 +773,30 @@ def test_thrash_arrowdown_at_most_one() -> None:
     test_enumerate_stable_arrowdown_at_most_one()
 
 
+def test_thrash_school_plain_lock_skip() -> None:
+    from test_generac_school_role_hh import (
+        test_plain_school_lock_skip_after_verified_readback,
+    )
+
+    test_plain_school_lock_skip_after_verified_readback()
+
+
+def test_honesty_how_heard_facebook_leaf() -> None:
+    from test_field_done import (
+        test_how_heard_chip_override_skips_uncommitted_poison,
+        test_how_heard_facebook_leaf_exact_is_honest,
+    )
+
+    test_how_heard_facebook_leaf_exact_is_honest()
+    test_how_heard_chip_override_skips_uncommitted_poison()
+
+
+def test_honesty_how_heard_settle_override() -> None:
+    from test_field_done import test_settle_continue_persists_override_experience_skips_demote
+
+    test_settle_continue_persists_override_experience_skips_demote()
+
+
 # ---------------------------------------------------------------------------
 # crossfill
 # ---------------------------------------------------------------------------
@@ -792,6 +842,46 @@ def test_education_fos_wrong_chip_reclaim() -> None:
     from test_workday_education_fos_chip import test_education_fos_wrong_chip_reclaim
 
     test_education_fos_wrong_chip_reclaim()
+
+
+def test_education_fos_type_filter_selects_without_arrowdown() -> None:
+    from test_workday_education_fos_chip import (
+        test_education_fos_type_filter_selects_without_arrowdown as _tf,
+    )
+
+    _tf()
+
+
+def test_education_fos_checkbox_commits_computer_science() -> None:
+    from test_workday_education_fos_chip import (
+        test_education_fos_checkbox_commits_computer_science as _cb,
+    )
+
+    _cb()
+
+
+def test_how_heard_type_filter_selects_linkedin_without_arrowdown() -> None:
+    from test_workday_how_heard_type_filter import (
+        test_how_heard_type_filter_selects_linkedin_without_arrowdown as _tf,
+    )
+
+    _tf()
+
+
+def test_filter_text_not_chip_fails_before_advance() -> None:
+    from test_workday_how_heard_type_filter import (
+        test_filter_text_not_chip_fails_before_advance as _tf,
+    )
+
+    _tf()
+
+
+def test_checkbox_commit_selects_linkedin_chip() -> None:
+    from test_workday_how_heard_type_filter import (
+        test_checkbox_commit_selects_linkedin_chip as _tf,
+    )
+
+    _tf()
 
 
 def test_wrong_autofill_relock_not_lock() -> None:
@@ -855,6 +945,9 @@ _TEST_MAP: dict[str, Callable[[], None]] = {
     "test_thrash_how_heard_priority": test_thrash_how_heard_priority,
     "test_thrash_hierarchical_chip_commit": test_thrash_hierarchical_chip_commit,
     "test_thrash_arrowdown_at_most_one": test_thrash_arrowdown_at_most_one,
+    "test_thrash_school_plain_lock_skip": test_thrash_school_plain_lock_skip,
+    "test_honesty_how_heard_facebook_leaf": test_honesty_how_heard_facebook_leaf,
+    "test_honesty_how_heard_settle_override": test_honesty_how_heard_settle_override,
     "test_crossfill_phone_html": test_crossfill_phone_html,
     "test_crossfill_accommodations_html": test_crossfill_accommodations_html,
     "test_crossfill_noncompete_unit": test_crossfill_noncompete_unit,
@@ -862,6 +955,9 @@ _TEST_MAP: dict[str, Callable[[], None]] = {
     "test_nxp_phone_contact_fixture_zero_required_empty": test_nxp_phone_contact_fixture_zero_required_empty,
     "test_education_fos_chip_second_pass_zero_fill": test_education_fos_chip_second_pass_zero_fill,
     "test_education_fos_wrong_chip_reclaim": test_education_fos_wrong_chip_reclaim,
+    "test_education_fos_type_filter_selects_without_arrowdown": test_education_fos_type_filter_selects_without_arrowdown,
+    "test_education_fos_checkbox_commits_computer_science": test_education_fos_checkbox_commits_computer_science,
+    "test_how_heard_type_filter_selects_linkedin_without_arrowdown": test_how_heard_type_filter_selects_linkedin_without_arrowdown,
     "test_wrong_autofill_relock_not_lock": test_wrong_autofill_relock_not_lock,
     "test_multipage_chain_reaches_review": test_multipage_chain_reaches_review,
     "test_battle_multipage_chain_reaches_review": test_battle_multipage_chain_reaches_review,

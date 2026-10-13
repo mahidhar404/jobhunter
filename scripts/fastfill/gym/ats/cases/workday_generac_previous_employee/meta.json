@@ -1,0 +1,9 @@
+{
+  "id": "workday_generac_previous_employee",
+  "platform": "workday",
+  "fail_class": "unclassified_previous_employee",
+  "playbook": "radio",
+  "description": "Generac custom previous-employee checkbox is distinct from candidateIsPreviousWorker and must not bind to phone-sms-opt-in.",
+  "fidelity": "low",
+  "live_signoff": false
+}

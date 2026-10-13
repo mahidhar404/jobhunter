@@ -1,0 +1,8 @@
+{
+  "id": "workday_how_heard_filter_text_not_chip",
+  "platform": "workday",
+  "family": "workday_how_heard",
+  "description": "Generac-shaped How Did You Hear: type-filter click shows LinkedIn in the control but never commits a chip. FAIL-before-ADVANCE. Role Description* must not classify as HOW_HEARD.",
+  "fidelity": "medium",
+  "live_signoff": false
+}

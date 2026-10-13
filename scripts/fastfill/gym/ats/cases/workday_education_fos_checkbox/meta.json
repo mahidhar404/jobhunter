@@ -1,0 +1,8 @@
+{
+  "id": "workday_education_fos_checkbox",
+  "platform": "workday",
+  "family": "education_field_of_study",
+  "description": "Generac-shaped Field of Study: type-filter, checkbox (not row) commits the chip. Computer Science when present; invent any dummy leaf otherwise. No ArrowDown.",
+  "fidelity": "medium",
+  "live_signoff": false
+}

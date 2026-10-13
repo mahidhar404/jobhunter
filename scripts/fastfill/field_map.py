@@ -154,6 +154,8 @@ EMPLOYEE_REFERRAL = "EMPLOYEE_REFERRAL"
 REFERRAL_EMAIL = "REFERRAL_EMAIL"
 # Short "why interested / why this company" — dummy-safe canned line only.
 INTEREST = "INTEREST"
+# Workday Work Experience Role Description* textarea — invent-dummy paragraph.
+EXPERIENCE_DESCRIPTION = "EXPERIENCE_DESCRIPTION"
 # "Do you live within N miles of a talent hub / office?" (Ashby Socure-style)
 TALENT_HUB = "TALENT_HUB"
 
@@ -530,6 +532,9 @@ PATTERNS = {
                         r"previously[\s_-]*(employed|held)|"
                         r"ever[\s_-]*been[\s_-]*employed|employed[\s_-]*by|"
                         r"prior[\s_-]*worker|previous[\s_-]*worker|"
+                        # Generac / custom WD: "Are you a previous {Company} employee*"
+                        # Must not match "previous employer" (noncompete).
+                        r"previous.{0,80}\bemployee\b|"
                         r"candidateispreviousworker|"
                         r"former[\s_-]*employee|held[\s_-]*a[\s_-]*position|"
                         r"relatives?[\s_-]*(or[\s_-]*friends?[\s_-]*)?(currently[\s_-]*)?(work|employ)|"
@@ -633,6 +638,24 @@ def classify_layer0(field: dict) -> str | None:
     return mapped
 
 
+def is_experience_role_description(field: dict) -> bool:
+    """True for Work Experience Role Description textareas — never HOW_HEARD."""
+    blob = " ".join(
+        str(field.get(a) or "")
+        for a in ("label", "aria_label", "name", "id", "placeholder", "title")
+    )
+    if not blob.strip():
+        return False
+    return bool(
+        re.search(
+            r"role[\s_-]*description|workexperience.{0,20}roledescription|"
+            r"\broledescription\b",
+            blob,
+            re.I,
+        )
+    )
+
+
 def classify_layer1(field: dict) -> str | None:
     """Regex heuristics over the field's descriptive attributes.
 
@@ -654,6 +677,8 @@ def classify_layer1(field: dict) -> str | None:
             continue
         for ftype, rx in _COMPILED.items():
             if not rx.search(blob):
+                continue
+            if ftype == HOW_HEARD and is_experience_role_description(field):
                 continue
             if guard_words_reject(ftype, full_blob or blob):
                 continue
@@ -762,6 +787,16 @@ GUARD_WORDS: dict[str, tuple[re.Pattern[str], ...]] = {
             re.I,
         ),
     ),
+    # Generac: Work Experience "Role Description*" must never be HOW_HEARD
+    # (extract+classify leftover type reuse / semantic "this role").
+    HOW_HEARD: (
+        re.compile(
+            r"role[\s_-]*description|job[\s_-]*description|"
+            r"work[\s_-]*experience|workexperience|"
+            r"\broledescription\b",
+            re.I,
+        ),
+    ),
 }
 
 
@@ -803,6 +838,37 @@ HONEYPOT_TEXT = re.compile(
 )
 
 
+_SMS_OPT_IN_RE = re.compile(
+    r"phone-sms-opt-in|sms[\s_-]*opt[\s_-]*in",
+    re.I,
+)
+_PREVIOUS_EMPLOYEE_RE = re.compile(
+    r"previous.{0,80}\bemployee\b",
+    re.I,
+)
+
+
+def is_sms_opt_in_selector(sel: str = "") -> bool:
+    """True for Workday SMS opt-in — never a previous-employee control."""
+    return bool(_SMS_OPT_IN_RE.search(str(sel or "")))
+
+
+def is_previous_employee_label(label: str = "") -> bool:
+    """True for 'Are you a previous {Company} employee' (not 'previous employer')."""
+    return bool(_PREVIOUS_EMPLOYEE_RE.search(str(label or "")))
+
+
+def leftover_is_sms_miswired_previous_employee(row: dict | None) -> bool:
+    """Extract bound a previous-employee leftover to phone-sms-opt-in."""
+    if not isinstance(row, dict):
+        return False
+    sel = str(row.get("selector") or row.get("id") or "")
+    if not is_sms_opt_in_selector(sel):
+        return False
+    lab = str(row.get("label") or "")
+    return is_previous_employee_label(lab) or is_worked_here_label(lab)
+
+
 def is_worked_here_label(label: str = "", *, name: str = "", automation_id: str = "") -> bool:
     """True for prior-employer / worked-here screening questions (Sandoz, Owens, etc.)."""
     blob = " ".join(
@@ -810,7 +876,11 @@ def is_worked_here_label(label: str = "", *, name: str = "", automation_id: str 
     ).strip()
     if not blob:
         return False
+    if is_sms_opt_in_selector(blob) and not is_previous_employee_label(blob):
+        return False
     if re.search(r"candidateispreviousworker|previousworker|worked_here", blob, re.I):
+        return True
+    if is_previous_employee_label(blob):
         return True
     ftype, _ = classify_field({"label": label, "name": name, "id": automation_id})
     return ftype == WORKED_HERE_BEFORE
@@ -937,6 +1007,8 @@ def classify_field(field: dict) -> tuple[str | None, str]:
     """Returns (canonical_type_or_None, which_layer_resolved_it)."""
     if is_honeypot(field):
         return None, "honeypot_skipped"
+    if is_experience_role_description(field):
+        return EXPERIENCE_DESCRIPTION, "layer1_role_description"
     t = classify_by_input_type(field)
     if t:
         return t, "layer0_input_type"
@@ -946,7 +1018,7 @@ def classify_field(field: dict) -> tuple[str | None, str]:
     t = classify_layer1(field)
     if t:
         return t, "layer1_regex"
-    if _semantic_classify_enabled():
+    if _semantic_classify_enabled() and not is_experience_role_description(field):
         t = classify_semantic(field)
         if t:
             return t, "layer2_semantic"
@@ -1602,6 +1674,10 @@ def build_unique_values(profile: dict, address_text: str = "") -> dict:
         CURRENT_COMPANY: profile.get("experience", {}).get("current_company", "") or "",
         CURRENT_TITLE: title,
         APPLYING_FOR: title or ("Applied AI/ML Analyst" if is_dummy_like else ""),
+        EXPERIENCE_DESCRIPTION: (
+            "Applied AI/ML analysis supporting production models, data pipelines, "
+            "and stakeholder reporting for Example Corp. Dummy Workday Role Description."
+        ),
         SCHOOL: school,
         DEGREE: degree,
         DISCIPLINE: discipline,

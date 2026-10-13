@@ -1,0 +1,31 @@
+{
+  "fields": [
+    {
+      "key": "we_start",
+      "selector": "[data-automation-id='workExperience-1'] [data-automation-id='formField-startDate'] [data-automation-id='dateSectionMonth-input']",
+      "committed": "01",
+      "required": true
+    },
+    {
+      "key": "we_end",
+      "selector": "[data-automation-id='workExperience-1'] [data-automation-id='formField-endDate'] [data-automation-id='dateSectionYear-input']",
+      "committed": "2023",
+      "required": true
+    },
+    {
+      "key": "edu_start",
+      "selector": "[data-automation-id='educationPanel'] [data-automation-id='formField-startDate'] [data-automation-id='dateSectionYear-input']",
+      "committed": "2017",
+      "required": true
+    },
+    {
+      "key": "edu_end",
+      "selector": "[data-automation-id='educationPanel'] [data-automation-id='formField-endDate'] [data-automation-id='dateSectionYear-input']",
+      "committed": "2019",
+      "required": true
+    }
+  ],
+  "required_empty": [],
+  "gaps": [],
+  "notes": "Dummy-only; never submit. FAIL before ADVANCE if dates empty."
+}

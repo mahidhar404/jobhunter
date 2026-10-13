@@ -849,6 +849,17 @@ async def read_workday_formfield_chip(locator) -> str:
         raw = await locator.evaluate(
             """(el) => {
               const wrap = el.closest('[data-automation-id*="formField"]') || el;
+              const wrapAid = ((wrap.getAttribute && wrap.getAttribute('data-automation-id')) || '')
+                .toLowerCase();
+              const fosWrap = wrapAid.includes('fieldofstudy') || wrapAid.includes('discipline')
+                || wrapAid.includes('major')
+                || /field of study/i.test((wrap.innerText || '').slice(0, 80));
+              const withFosChrome = (t) => {
+                const s = String(t || '').trim();
+                if (!s || !fosWrap) return s;
+                if (/[×✕]/.test(s) || /items?\\s+selected/i.test(s)) return s;
+                return s + ' ×';
+              };
               const isShown = (node) => {
                 if (!node) return false;
                 let p = node;
@@ -869,7 +880,9 @@ async def read_workday_formfield_chip(locator) -> str:
                 clone.querySelectorAll('button').forEach((b) => b.remove());
                 const t = (clone.innerText || clone.textContent || '')
                   .replace(/\\s+/g, ' ').trim();
-                if (t) return t.slice(0, 120);
+                // Button text held the ×. FoS "Computer Science" from a real
+                // selectedItem must keep a chrome mark or it looks like filter text.
+                if (t) return withFosChrome(t).slice(0, 120);
               }
               const chip = wrap.querySelector(
                 '[data-automation-id="deleteSelected"], '
@@ -886,7 +899,9 @@ async def read_workday_formfield_chip(locator) -> str:
               if (chip && isShown(chip) && wt) {
                 // Truncate at × so promptOption labels after delete chrome are ignored.
                 const beforeX = wt.split('×')[0].replace(/\\s+/g, ' ').trim();
-                return (beforeX || wt).slice(0, 240);
+                const label = (beforeX || wt).trim();
+                if (!label) return '';
+                return withFosChrome(label).slice(0, 240);
               }
               // NXP-class FoS: bare chip label (Science-Computer) with empty filter
               if (filterEmpty && wt && !/select one/i.test(wt)) {
@@ -1185,6 +1200,10 @@ def committed_how_heard_leaf(shown: str | None) -> str | None:
     s = (shown or "").strip()
     if not s or is_multiselect_uncommitted(s):
         return None
+    # Bare leaf text ("LinkedIn") is typed filter, not a committed chip
+    # (Generac HH22: type-filter showed LinkedIn, chrome stayed empty).
+    if not multiselect_has_chip(s):
+        return None
     if looks_like_phone_country_or_address_chip(s):
         return None
     try:
@@ -1220,9 +1239,9 @@ def how_heard_source_committed(
     text (``Indeed`` typed into the search box, ``Internet job board``) are
     never enough — Walmart hierarchical menus leave that text without a chip.
 
-    Any *valid* source leaf (LinkedIn, Indeed, CareerBuilder, Glassdoor, …) is
-    done — do not reopen to swap siblings. Unknown chips (Antal Talent) still
-    fail when callers passed priority leaves.
+    Any committed chip (LinkedIn, Indeed, Career Fair, Antal Talent, …) is
+    done — do not reopen to swap siblings. FAIL only when chrome still shows
+    ``0 items selected``. LinkedIn is not required.
 
     Country Phone Code / Address Country chips must never count as how-heard.
     """
@@ -1234,20 +1253,7 @@ def how_heard_source_committed(
     if not multiselect_has_chip(s):
         # No chip chrome → typed filter / category header / single-value lookalike
         return False
-    # Chip present + known valid source → done (CareerBuilder vs Glassdoor: keep).
-    if committed_how_heard_leaf(s):
-        return True
-    cands = [str(c).strip() for c in (candidates or []) if str(c or "").strip()]
-    if not cands:
-        return True
-    leaf_cands = [c for c in cands if not is_how_heard_category_option(c)] or cands
-    sl = s.lower()
-    for c in leaf_cands:
-        if soft_value_match(c, s) or c.lower() in sl:
-            return True
-    # Callers passed priority leaves — unrelated chips (e.g. Antal Talent when
-    # LinkedIn was intended) are NOT committed; do not stop thrash on wrong chip.
-    return False
+    return True
 
 
 
@@ -1475,8 +1481,23 @@ async def how_heard_widget_expanded(page) -> bool:
         return False
 
 
-async def force_close_how_heard_widget(page) -> None:
-    """Close How-Heard/source dropdown chrome so it cannot steal State/Next."""
+async def force_close_how_heard_widget(page, *, hide_portal: bool | None = None) -> None:
+    """Close How-Heard/source dropdown chrome so it cannot steal State/Next.
+
+    Workday hierarchical menus portal ``promptList`` / ``[role=listbox]`` under
+    ``body``. Blur + ``aria-expanded=false`` + body click is not enough when
+    the portal ignores outside-click (Generac ``listbox_still_open`` after a
+    LinkedIn chip, ``generac_role_school_A_20260921T1843Z``).
+
+    After a committed chip, hide leftover non-Skills portals so Contact Next
+    is not blocked. Do not hide before a chip exists — hierarchical fill
+    still needs the open menu.
+    """
+    if hide_portal is None:
+        try:
+            hide_portal = await how_heard_chip_committed_on_page(page)
+        except Exception:
+            hide_portal = False
     try:
         await page.evaluate(
             """() => {
@@ -1503,6 +1524,10 @@ async def force_close_how_heard_widget(page) -> None:
                 if (active.blur) active.blur();
                 active.setAttribute('aria-expanded', 'false');
               }
+              const outside = document.querySelector(
+                'h1, h2, [data-automation-id="contactInformationPage"] label'
+              );
+              if (outside && outside.click) outside.click();
               document.body.click();
             }"""
         )
@@ -1514,9 +1539,142 @@ async def force_close_how_heard_widget(page) -> None:
 
         await press_escape_unless_captcha(page)
         await page.wait_for_timeout(60)
+        await press_escape_unless_captcha(page)
+        await page.wait_for_timeout(40)
+    except Exception:
+        pass
+    try:
+        await page.keyboard.press("Tab")
+        await page.wait_for_timeout(40)
     except Exception:
         pass
     await settle_open_listbox(page)
+    if hide_portal:
+        try:
+            await page.evaluate(
+                """() => {
+                  const vis = (el) => {
+                    if (!el) return false;
+                    const r = el.getBoundingClientRect();
+                    const cs = window.getComputedStyle(el);
+                    return r.width > 0 && r.height > 0
+                      && cs.visibility !== 'hidden' && cs.display !== 'none'
+                      && !el.hasAttribute('hidden');
+                  };
+                  const isSkills = (el) => {
+                    let n = el;
+                    for (let i = 0; i < 8 && n; i++, n = n.parentElement) {
+                      const aid = ((n.getAttribute && n.getAttribute('data-automation-id')) || '').toLowerCase();
+                      const cls = (n.className || '').toString().toLowerCase();
+                      if (/\\bskills?\\b|suggested.?skill|skill.?chip|formfield-skill/.test(aid + ' ' + cls))
+                        return true;
+                    }
+                    return false;
+                  };
+                  const menus = document.querySelectorAll(
+                    '[role="listbox"],[data-automation-id="promptList"]'
+                  );
+                  for (const lb of menus) {
+                    if (!vis(lb) || isSkills(lb)) continue;
+                    lb.setAttribute('hidden', '');
+                    lb.setAttribute('aria-hidden', 'true');
+                    lb.style.visibility = 'hidden';
+                  }
+                  document.querySelectorAll('[aria-expanded="true"]').forEach((el) => {
+                    const aid = ((el.getAttribute && el.getAttribute('data-automation-id')) || '').toLowerCase();
+                    const name = (el.getAttribute('name') || '').toLowerCase();
+                    if (aid.includes('source') || name.includes('source')
+                        || el.getAttribute('role') === 'combobox') {
+                      el.setAttribute('aria-expanded', 'false');
+                    }
+                  });
+                }"""
+            )
+            await page.wait_for_timeout(60)
+        except Exception:
+            pass
+
+
+async def dismiss_how_heard_listbox_portal(page) -> None:
+    """Dismiss a How-Heard prompt portal before Contact Next.
+
+    Escape and click-away first (CAPTCHA-gated). If the body portal ignores
+    those, hide leftover listboxes that are not inside School/FoS/other
+    form fields.     Never ``display:none`` a menu that still belongs to another
+    prompt — that sticks and blocks reclaim.
+    """
+    fos_open = False
+    try:
+        fos_open = await fos_widget_expanded(page)
+    except Exception:
+        fos_open = False
+    await force_close_how_heard_widget(page)
+    try:
+        if await listbox_still_open(page) or await how_heard_widget_expanded(page):
+            await page.mouse.click(2, 2)
+            await page.wait_for_timeout(80)
+    except Exception:
+        pass
+    try:
+        if await listbox_still_open(page) or await how_heard_widget_expanded(page):
+            from captcha_pause import press_escape_unless_captcha
+
+            await press_escape_unless_captcha(page)
+            await page.wait_for_timeout(60)
+    except Exception:
+        pass
+    try:
+        if not await listbox_still_open(page) and not await how_heard_widget_expanded(page):
+            return
+        if fos_open or await fos_widget_expanded(page):
+            return
+        await page.evaluate(
+            """() => {
+              const vis = (el) => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                const cs = window.getComputedStyle(el);
+                return r.width > 0 && r.height > 0
+                  && cs.visibility !== 'hidden' && cs.display !== 'none';
+              };
+              const otherField = (el) => {
+                const w = el.closest('[data-automation-id*="formField"]');
+                if (!w) return false;
+                const id = (w.getAttribute('data-automation-id') || '').toLowerCase();
+                return !(
+                  id.includes('source')
+                  || id.includes('how_heard')
+                  || id.includes('howdidyouhear')
+                  || id.includes('candidatesource')
+                );
+              };
+              document.querySelectorAll(
+                '[role="listbox"],[data-automation-id="promptList"]'
+              ).forEach((lb) => {
+                if (!vis(lb) || otherField(lb)) return;
+                // Author display:block beats the hidden attribute. Committed
+                // How-Heard only — School/FoS menus are otherField and stay.
+                lb.style.display = 'none';
+                lb.setAttribute('hidden', 'true');
+                lb.setAttribute('aria-hidden', 'true');
+              });
+              document.querySelectorAll('[aria-expanded="true"]').forEach((el) => {
+                const w = el.closest('[data-automation-id]');
+                const id = (w && w.getAttribute('data-automation-id') || '').toLowerCase();
+                const txt = (w && (w.innerText || w.textContent) || '').toLowerCase();
+                if (
+                  id.includes('formfield-source') || id.includes('how_heard')
+                  || id.includes('howdidyouhear') || id.includes('candidatesource')
+                  || txt.includes('how did you hear')
+                ) {
+                  if (el.blur) el.blur();
+                  el.setAttribute('aria-expanded', 'false');
+                }
+              });
+            }"""
+        )
+    except Exception:
+        pass
 
 
 async def how_heard_chip_committed_on_page(page) -> bool:
@@ -1527,7 +1685,159 @@ async def how_heard_chip_committed_on_page(page) -> bool:
         snip = ""
     if how_heard_source_committed(snip):
         return True
-    return bool(committed_how_heard_leaf(snip))
+    return False
+
+
+async def close_how_heard_before_advance(page) -> dict[str, Any]:
+    """Force-close How-Heard portal after any chip, before Contact Next.
+
+    Escape, click outside, ``aria-expanded=false``, then hide leftover
+    ``promptList`` / ``[role=listbox]`` when a chip is committed. FAIL only
+    when the chip is missing or the listbox is still open after close
+    attempts — do not leave hierarchical chrome open.
+    """
+    detail: dict[str, Any] = {"chip": False, "still_open": False, "settled": False}
+    try:
+        chip = await how_heard_chip_committed_on_page(page)
+        detail["chip"] = bool(chip)
+        await force_close_how_heard_widget(page, hide_portal=bool(chip))
+        try:
+            await page.wait_for_timeout(80)
+        except Exception:
+            pass
+        still = bool(
+            await listbox_still_open(page) or await how_heard_widget_expanded(page)
+        )
+        if still:
+            await force_close_how_heard_widget(page, hide_portal=bool(chip))
+            try:
+                await page.wait_for_timeout(80)
+            except Exception:
+                pass
+            still = bool(
+                await listbox_still_open(page) or await how_heard_widget_expanded(page)
+            )
+        detail["still_open"] = still
+        detail["settled"] = bool(chip) and not still
+    except Exception as e:
+        detail["error"] = str(e)[:80]
+        try:
+            detail["still_open"] = await listbox_still_open(page)
+        except Exception:
+            detail["still_open"] = True
+    return detail
+
+
+def how_heard_report_chip_allows_advance(report: dict | None) -> bool:
+    """True when ``filled`` already shows a committed How-Heard chip.
+
+    DOM probes miss while the prompt portal stays open (Generac contact
+    ``listbox_still_open``). Mirrors the report-backed FoS chip override.
+    Uncommitted chrome (``0 items selected``, bare filter text) does not count.
+    """
+    if not isinstance(report, dict):
+        return False
+    for row in report.get("filled") or []:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("type") or "").upper() != "HOW_HEARD":
+            continue
+        if not (
+            row.get("verified")
+            or row.get("ok")
+            or row.get("skipped_already_correct")
+            or row.get("committed")
+        ):
+            continue
+        rb = " ".join(
+            str(row.get(k) or "")
+            for k in ("readback", "value", "picked", "option_text")
+        )
+        if how_heard_source_committed(rb):
+            return True
+    return False
+
+
+async def page_has_how_heard_field(page) -> bool:
+    """True when this page still has a How-Heard / source control."""
+    try:
+        return bool(
+            await page.evaluate(
+                """() => !!document.querySelector(
+                  '[data-automation-id="formField-source"], '
+                  + '[data-automation-id*="formField-source"], '
+                  + '[data-automation-id*="howDidYouHear"], '
+                  + '[data-automation-id*="how_heard"], '
+                  + '[data-automation-id*="candidateSource"], '
+                  + 'input[name="source--source"]'
+                )"""
+            )
+        )
+    except Exception:
+        return False
+
+
+async def how_heard_selected_pill_on_page(page) -> bool:
+    """True when the source wrap has a selected pill, even without N-items chrome.
+
+    Advance-only. Does not treat typed filter text as a chip.
+    """
+    try:
+        text = await page.evaluate(
+            """() => {
+              const wrap = document.querySelector(
+                '[data-automation-id="formField-source"], '
+                + '[data-automation-id*="formField-source"], '
+                + '[data-automation-id*="howDidYouHear"], '
+                + '[data-automation-id*="how_heard"], '
+                + '[data-automation-id*="candidateSource"]'
+              );
+              if (!wrap) return '';
+              const pill = wrap.querySelector(
+                '[data-automation-id*="selectedItem"], [data-automation-id="deleteSelected"]'
+              );
+              if (!pill) return '';
+              return (pill.innerText || pill.textContent || '').replace(/\\s+/g, ' ').trim();
+            }"""
+        )
+    except Exception:
+        return False
+    text = str(text or "").strip()
+    if not text or is_multiselect_uncommitted(text):
+        return False
+    if looks_like_phone_country_or_address_chip(text):
+        return False
+    if re.search(r"select\s+one", text, re.I):
+        return False
+    if how_heard_source_committed(text) or how_heard_source_committed(
+        f"1 item selected, {text}"
+    ):
+        return True
+    return False
+
+
+async def how_heard_chip_present_for_advance(page, report: dict | None = None) -> bool:
+    """Chip on the page or in the report — enough to dismiss the portal and advance."""
+    if await how_heard_chip_committed_on_page(page):
+        return True
+    if await how_heard_selected_pill_on_page(page):
+        return True
+    return how_heard_report_chip_allows_advance(report)
+
+
+async def how_heard_chip_clears_listbox(page, report: dict | None = None) -> bool:
+    """How-Heard chip should clear ``listbox_still_open`` (FoS menus stay gated)."""
+    try:
+        if await fos_widget_expanded(page):
+            return False
+    except Exception:
+        pass
+    try:
+        if not await page_has_how_heard_field(page):
+            return False
+    except Exception:
+        return False
+    return await how_heard_chip_present_for_advance(page, report)
 
 
 async def listbox_still_open(page) -> bool:
@@ -1641,10 +1951,17 @@ async def settle_before_advance(page, report: dict | None = None) -> dict:
         await settle_fos_widget_until_closed(
             page, candidates=fos_cands or None, intent=fos_intent
         )
-        # How-Heard listbox left open steals State keystrokes (NXP 0842Z / 2244Z).
-        hh_chip = await how_heard_chip_committed_on_page(page)
+        # How-Heard portal left open blocks Contact Next (Generac listbox_still_open).
+        hh_chip = await how_heard_chip_present_for_advance(page, report)
         if hh_chip or await how_heard_widget_expanded(page) or await listbox_still_open(page):
-            await force_close_how_heard_widget(page)
+            if (
+                hh_chip
+                and await page_has_how_heard_field(page)
+                and not await fos_widget_expanded(page)
+            ):
+                await dismiss_how_heard_listbox_portal(page)
+            else:
+                await force_close_how_heard_widget(page)
         open_now = await listbox_still_open(page)
         expanded_now = await fos_widget_expanded(page)
         hh_exp = await how_heard_widget_expanded(page)
@@ -1721,13 +2038,21 @@ async def settle_before_advance(page, report: dict | None = None) -> dict:
                     detail["fos_chip_override"] = True
                     still = False
             if still:
-                # 0842Z: valid How-Heard leaf chip committed but portal listbox
-                # still open — close and do not block other fields / Next.
-                hh_ok = hh_chip or await how_heard_chip_committed_on_page(page)
+                # Force-close after any chip, then clear listbox_still_open so
+                # Contact Next is not stuck on a leftover How-Heard portal.
+                hh_close = await close_how_heard_before_advance(page)
+                hh_ok = (
+                    bool(hh_close.get("chip"))
+                    or hh_chip
+                    or await how_heard_chip_clears_listbox(page, report)
+                )
                 if hh_ok:
-                    await force_close_how_heard_widget(page)
+                    if hh_close.get("still_open"):
+                        await dismiss_how_heard_listbox_portal(page)
                     detail["how_heard_chip_override"] = True
                     still = False
+                elif hh_close.get("still_open"):
+                    still = True
             detail["still_open"] = still
             detail["settled"] = not still
             if report is not None:
@@ -2165,8 +2490,90 @@ def sanitized_typeahead_token(
         for a in cands:
             if a and "computer" in a.lower():
                 return "Computer Science"
-        return (cands[0][:28] if cands else "") or ""
+        head = (cands[0][:28] if cands else "") or ""
+        if head.strip().lower() in _FOS_GENERIC_ALIASES:
+            return ""
+        return head
     return ""
+
+
+def fos_filter_tokens(value: str = "", aliases: list[str] | None = None) -> list[str]:
+    """FoS type-filter tokens: ``computer science`` / ``computer``; never Other.
+
+    BBH Workday Field of Study is a searchable taxonomy. Typing the short
+    filter reveals Computer Science / Science-Computer. Never type generic
+    ``Other`` (NXP alias-steal lesson). Dummy-only.
+    """
+    cands = [str(c).strip() for c in ([value] + list(aliases or [])) if str(c or "").strip()]
+    tok = sanitized_typeahead_token("FIELD_OF_STUDY", value, cands)
+    out: list[str] = []
+
+    def _add(s: str) -> None:
+        t = (s or "").strip()
+        if not t or t.lower() in _FOS_GENERIC_ALIASES:
+            return
+        if t.lower() not in {x.lower() for x in out}:
+            out.append(t)
+
+    _add(tok)
+    # Shorter fallback so Science-Computer taxonomy still matches the filter.
+    if tok and "computer" in tok.lower() and tok.strip().lower() != "computer":
+        _add("computer")
+    if not out:
+        for a in cands:
+            if "computer" in a.lower():
+                _add("computer science")
+                _add("computer")
+                break
+    if not out and cands and cands[0].lower() not in _FOS_GENERIC_ALIASES:
+        _add(cands[0][:28])
+    return out[:2]
+
+
+def how_heard_filter_tokens(value: str = "", aliases: list[str] | None = None) -> list[str]:
+    """How-Heard type-filter tokens: LinkedIn first; never category headers.
+
+    National Indemnity / BBH-class Workday How-Heard is a searchable
+    combobox. Typing the leaf reveals LinkedIn. Never type
+    ``Internet job board`` (Capco: zeros the menu). Dummy-only.
+    """
+    out: list[str] = []
+
+    def _add(s: str) -> None:
+        t = (s or "").strip()
+        if not t:
+            return
+        try:
+            if is_how_heard_category_option(t):
+                return
+        except Exception:
+            if t.lower() in ("internet job board", "internet", "job board", "job boards"):
+                return
+        if t.lower() not in {x.lower() for x in out}:
+            out.append(t)
+
+    _add("LinkedIn")
+    try:
+        from fill_verify import how_heard_leaf_candidates
+        from gh_select import _type_fragment_for
+
+        for leaf in how_heard_leaf_candidates():
+            _add(str(leaf))
+            if len(out) >= 2:
+                break
+        frag = _type_fragment_for(
+            "HOW_HEARD",
+            [c for c in ([value] + list(aliases or [])) if c],
+        )
+        if frag:
+            _add(str(frag))
+    except Exception:
+        pass
+    for a in [value, *(aliases or [])]:
+        _add(str(a or ""))
+        if len(out) >= 2:
+            break
+    return out[:2] or ["LinkedIn"]
 
 
 def pick_best_scored_option(
@@ -2252,7 +2659,8 @@ async def enumerate_listbox_options(
         selectors=selectors,
         timeout_ms=timeout_ms,
         filter_input=filter_input,
-        nudge=True,
+        # FoS: never ArrowDown-nudge the unfiltered taxonomy (BBH scroll thrash).
+        nudge=False if ftype in _FOS_TYPES else True,
         allow_enter_nudge=False,
         root=root,
         field_type=field_type,
@@ -2261,6 +2669,10 @@ async def enumerate_listbox_options(
     )
     if not texts:
         return opts, []
+    if ftype in _FOS_TYPES:
+        # Type-filter is the FoS commit path. Snapshot visible rows only —
+        # do not scroll / ArrowDown a huge Workday taxonomy.
+        return opts, texts[:max_options]
 
     seen: list[str] = list(texts)
     # Scroll listbox container to force virtualized rows to mount
@@ -3272,11 +3684,17 @@ async def _list_how_heard_options(page, *, max_n: int = 40) -> list[dict[str, An
                           const chevron = !!(
                             el.querySelector('[data-automation-id*="icon" i], svg, [class*="caret" i], [class*="chevron" i], [class*="arrow" i]')
                           );
+                          const hasCheckbox = !!(
+                            el.querySelector(
+                              'input[type="checkbox"], [data-automation-id="promptCheckbox"], [role="checkbox"]'
+                            )
+                          );
                           return {
                             ariaExpanded: ariaExp,
                             hasPopup: hasPopup,
                             role: role,
                             chevron: chevron,
+                            hasCheckbox: hasCheckbox,
                             classHint: cls.slice(0, 80),
                           };
                         }"""
@@ -3304,7 +3722,12 @@ async def _list_how_heard_options(page, *, max_n: int = 40) -> list[dict[str, An
                 }
                 if not leafish:
                     is_cat = True
+            # Yogesh: a checkbox row is a commitable leaf even if the label
+            # looks like a category (Career Fair / Campus / Agency).
+            if meta.get("hasCheckbox"):
+                is_cat = False
             meta["is_category"] = bool(is_cat)
+            meta["has_checkbox"] = bool(meta.get("hasCheckbox"))
             out.append(meta)
         if out:
             break
@@ -3524,6 +3947,111 @@ async def _click_option_by_text(page, text: str, *, timeout_ms: int = 4000) -> b
     )
 
 
+_HOW_HEARD_OPTION_CHECKBOX_SEL = (
+    'input[type="checkbox"], [role="checkbox"], '
+    '[data-automation-id*="checkbox" i], [data-automation-id="promptCheckbox"]'
+)
+
+
+async def commit_how_heard_option_click(
+    page,
+    text: str,
+    *,
+    root: Any | None = None,
+    timeout_ms: int = 4000,
+) -> bool:
+    """Commit a How-Heard leaf so the multiselect chip sticks.
+
+    Generac: clicking the option row only copies LinkedIn into the filter.
+    The checkbox (or Space on the option) toggles selection. Never Enter.
+    """
+    want = (text or "").strip()
+    if not want:
+        return False
+    scope = root if root is not None else page
+
+    async def _option_loc():
+        try:
+            loc = scope.get_by_role("option", name=want, exact=True).first
+            if await loc.count():
+                return loc
+        except Exception:
+            pass
+        want_n = _norm_how_heard_label(want)
+        for sel in _OPTION_EXACT_SELS:
+            try:
+                loc = scope.locator(sel)
+                n = await loc.count()
+            except Exception:
+                n = 0
+            for i in range(min(n, 80)):
+                el = loc.nth(i)
+                try:
+                    if not await el.is_visible(timeout=120):
+                        continue
+                    t = ((await el.inner_text()) or "").strip()
+                except Exception:
+                    continue
+                if t == want or _norm_how_heard_label(t) == want_n:
+                    return el
+        return None
+
+    el = await _option_loc()
+    if el is None:
+        return await click_option_exact_text(
+            page,
+            want,
+            root=root,
+            timeout_ms=timeout_ms,
+            allow_soft=True,
+            field_type="HOW_HEARD",
+        )
+
+    async def _click_checkbox() -> bool:
+        box = None
+        try:
+            box = el.locator(_HOW_HEARD_OPTION_CHECKBOX_SEL).first
+            if await box.count() == 0:
+                return False
+            try:
+                if not await box.is_visible(timeout=250):
+                    return False
+            except Exception:
+                return False
+            await box.click(timeout=timeout_ms)
+            return True
+        except Exception:
+            if box is None:
+                return False
+            try:
+                await box.click(timeout=timeout_ms, force=True)
+                return True
+            except Exception:
+                return False
+
+    if await _click_checkbox():
+        return True
+    clicked = await click_option_exact_text(
+        page,
+        want,
+        root=root,
+        timeout_ms=timeout_ms,
+        allow_soft=True,
+        field_type="HOW_HEARD",
+    )
+    if not clicked:
+        return False
+    if await _click_checkbox():
+        return True
+    try:
+        if await el.is_visible(timeout=200):
+            await el.focus(timeout=400)
+            await page.keyboard.press("Space")
+        return True
+    except Exception:
+        return True
+
+
 def _rank_how_heard_categories(
     visible: list[str],
     preferred: list[str],
@@ -3705,7 +4233,7 @@ async def fill_hierarchical_how_heard(
 
     snip0 = await _read_how_heard_wrap_text(page)
     # Any valid source leaf chip is done — don't reopen to fight CareerBuilder vs Glassdoor.
-    if how_heard_source_committed(snip0, leaves) or committed_how_heard_leaf(snip0):
+    if how_heard_source_committed(snip0, leaves):
         try:
             await force_close_how_heard_widget(page)
         except Exception:
@@ -3735,7 +4263,7 @@ async def fill_hierarchical_how_heard(
         subsection: str = "",
         canonical: str = "",
     ) -> bool:
-        clicked = await _click_option_by_text(page, leaf_text)
+        clicked = await commit_how_heard_option_click(page, leaf_text)
         detail["option_clicked"] = clicked
         detail["picked"] = leaf_text
         detail["path"] = path
@@ -3778,8 +4306,29 @@ async def fill_hierarchical_how_heard(
         subsection: str = "",
     ) -> bool:
         texts = [str(o.get("text") or "") for o in opts if not o.get("is_category")]
+        if not texts:
+            texts = [
+                str(o.get("text") or "")
+                for o in opts
+                if o.get("has_checkbox") or o.get("hasCheckbox")
+            ]
+        if not texts:
+            texts = [str(o.get("text") or "") for o in opts]
+        # Yogesh: first visible leaf that checkbox-commits wins. LinkedIn not required.
+        # Cap attempts — a long taxonomy must not hang the fill.
+        for text in texts[:5]:
+            if not text:
+                continue
+            detail["attempted_leaf"] = text
+            if await _commit_leaf(
+                text,
+                path=path,
+                subsection=subsection,
+                canonical=text,
+            ):
+                return True
         picked = _pick_priority_leaf_option(texts, leaves)
-        if not picked:
+        if not picked or picked in texts:
             return False
         detail["attempted_leaf"] = picked
         return await _commit_leaf(
@@ -3861,6 +4410,31 @@ async def fill_hierarchical_how_heard(
             await page.wait_for_timeout(wait_ms)
         except Exception:
             pass
+        ok_cat, snip_cat = await _chip_ok(cat)
+        if ok_cat:
+            # Flat list: the "category" row checkbox-committed a chip.
+            try:
+                await force_close_how_heard_widget(page)
+            except Exception:
+                try:
+                    await settle_open_listbox(page)
+                except Exception:
+                    pass
+            leaf_c = committed_how_heard_leaf(snip_cat) or cat
+            detail.update(
+                {
+                    "status": "picked",
+                    "ok": True,
+                    "verified": True,
+                    "committed": True,
+                    "readback": snip_cat[:120],
+                    "picked": leaf_c,
+                    "value": leaf_c,
+                    "path": "category_was_leaf",
+                    "option_clicked": True,
+                }
+            )
+            return detail
         sub_opts = await _wait_for_how_heard_options(
             page, filter_input=filter_input, wait_ms=wait_ms
         )
@@ -4199,6 +4773,457 @@ def _early_unique_high_match(
     return None
 
 
+_FOS_FILTER_SELS = (
+    'input[data-automation-id*="searchBox" i]',
+    'input[data-automation-id*="promptSearch" i]',
+    'input[data-automation-id*="search" i]',
+    'input[placeholder*="Search" i]',
+    'input[aria-label*="Search" i]',
+    '[role="listbox"] input:not([type="hidden"])',
+    '[data-automation-id*="fieldOfStudy" i] input:not([type="hidden"])',
+    '[data-automation-id*="formField-fieldOfStudy" i] input:not([type="hidden"])',
+    '[data-automation-id*="formField-discipline" i] input:not([type="hidden"])',
+    '[data-automation-id*="formField-major" i] input:not([type="hidden"])',
+)
+
+
+async def resolve_fos_filter_input(page, preferred: Any | None = None, root: Any | None = None):
+    """Find the FoS search/filter input. Never a Skills search box."""
+
+    async def _is_real_input(loc) -> bool:
+        if loc is None:
+            return False
+        try:
+            if await loc.count() == 0:
+                return False
+        except Exception:
+            return False
+        try:
+            if not await loc.is_visible(timeout=400):
+                return False
+        except Exception:
+            return False
+        try:
+            tag = (
+                await loc.evaluate("el => (el.tagName || '').toLowerCase()")
+            ) or ""
+            if tag not in ("input", "textarea"):
+                return False
+            blob = await loc.evaluate(
+                """el => {
+                  const w = el.closest('[data-automation-id]') || el;
+                  const aid = (w.getAttribute && w.getAttribute('data-automation-id')) || '';
+                  const own = (el.getAttribute && el.getAttribute('data-automation-id')) || '';
+                  return (aid + ' ' + own).slice(0, 240);
+                }"""
+            )
+            if _SKILLS_AID_RE.search(str(blob or "")):
+                return False
+        except Exception:
+            return False
+        return True
+
+    if await _is_real_input(preferred):
+        return preferred
+    scope = root if root is not None else page
+    for sel in _FOS_FILTER_SELS:
+        try:
+            loc = scope.locator(sel).first
+        except Exception:
+            continue
+        if await _is_real_input(loc):
+            return loc
+    if root is not None:
+        for sel in _FOS_FILTER_SELS[:5]:
+            try:
+                loc = page.locator(sel).first
+            except Exception:
+                continue
+            if await _is_real_input(loc):
+                return loc
+    return preferred
+
+
+async def _fos_type_filter_then_click(
+    page,
+    *,
+    filter_input,
+    value: str,
+    aliases: list[str],
+    score_fn: Callable[[str, str], int] | None = None,
+    timeout_ms: int = 5000,
+    option_selectors: list[str] | None = None,
+    root: Any | None = None,
+    use_type: bool = True,
+    min_score: int = 70,
+    primary: str = "",
+) -> dict[str, Any]:
+    """Type FoS filter → wait for filtered options → click match.
+
+    Never ArrowDown-scroll the open taxonomy (BBH Workday). Never Enter.
+    Never type Other. Never steal Skills chips. Dummy-only.
+    """
+    score_fn = score_fn or _default_score_option
+    intent = (primary or value or "").strip()
+    cands = [c for c in (aliases or []) if c]
+    if intent and intent not in cands:
+        cands = [intent, *cands]
+    detail: dict[str, Any] = {
+        "mode": "fos_type_filter",
+        "algorithm": "fos_type_filter_then_click",
+        "option_clicked": False,
+        "words": split_select_words(intent)[:12],
+        "steps": [],
+        "typed_frag": "",
+        "aliases_tried": cands[:12],
+        "min_score": min_score,
+    }
+
+    async def _wait_and_pick(phase: str) -> bool:
+        _opts, texts = await wait_for_option_texts(
+            page,
+            selectors=option_selectors,
+            timeout_ms=min(int(timeout_ms or 5000), 2800),
+            filter_input=None,
+            nudge=False,
+            root=root,
+            field_type="FIELD_OF_STUDY",
+            portal_fallback=False,
+        )
+        pick = pick_best_scored_option(
+            texts, cands, score_fn, intent=intent, min_score=min_score
+        )
+        detail["steps"].append(
+            {
+                "phase": phase,
+                "n_options": len(texts),
+                "best": (pick[2], pick[1][:60]) if pick else None,
+            }
+        )
+        detail["options"] = (texts or [])[:20]
+        if not pick:
+            return False
+        _idx, picked, best_s = pick
+        clicked = await click_option_exact_text(
+            page,
+            picked,
+            root=root,
+            timeout_ms=timeout_ms,
+            allow_soft=True,
+            field_type="FIELD_OF_STUDY",
+        )
+        if not clicked:
+            return False
+        detail.update(
+            {
+                "option_clicked": True,
+                "picked": picked,
+                "score": best_s,
+                "algorithm": "fos_type_filter_then_click",
+            }
+        )
+        return True
+
+    async def _close() -> None:
+        if filt is not None:
+            try:
+                await filt.fill("")
+            except Exception:
+                pass
+        try:
+            await force_close_fos_widget(page)
+            await settle_open_listbox(page)
+        except Exception:
+            pass
+
+    filt = await resolve_fos_filter_input(page, filter_input, root)
+    tokens = fos_filter_tokens(intent, cands) if use_type else []
+
+    if filt is not None and tokens:
+        for tok in tokens:
+            detail["typed_frag"] = tok
+            ok_type = await _type_into_filter(filt, tok, timeout_ms=timeout_ms)
+            if not ok_type:
+                try:
+                    await page.keyboard.type(tok[:28], delay=25)
+                    ok_type = True
+                except Exception:
+                    ok_type = False
+            if not ok_type:
+                continue
+            try:
+                await page.wait_for_timeout(450)
+            except Exception:
+                pass
+            if await _wait_and_pick(f"filter:{tok}"):
+                return detail
+    elif await _wait_and_pick("visible_only"):
+        return detail
+
+    await _close()
+    detail["error"] = "no_matching_option"
+    detail["reason"] = "fos_filter_no_match"
+    return detail
+
+
+_HOW_HEARD_POPUP_FILTER_SELS = (
+    'input[data-automation-id*="searchBox" i]',
+    'input[data-automation-id*="promptSearch" i]',
+    'input[placeholder*="Search" i]',
+    'input[aria-label*="Search" i]',
+    '[role="listbox"] input:not([type="hidden"])',
+    '[data-automation-id*="wd-popup"] input:not([type="hidden"])',
+)
+
+
+async def resolve_how_heard_filter_input(page, preferred: Any | None = None, root: Any | None = None):
+    """Find the How-Heard search/filter input. Never a phone-country box."""
+
+    async def _is_real_safe(loc) -> bool:
+        if loc is None:
+            return False
+        try:
+            if await loc.count() == 0:
+                return False
+        except Exception:
+            return False
+        try:
+            if not await loc.is_visible(timeout=400):
+                return False
+        except Exception:
+            return False
+        try:
+            tag = (
+                await loc.evaluate("el => (el.tagName || '').toLowerCase()")
+            ) or ""
+            if tag not in ("input", "textarea"):
+                return False
+        except Exception:
+            return False
+        try:
+            if not await is_how_heard_safe_filter_input(loc):
+                return False
+        except Exception:
+            return False
+        return True
+
+    if await _is_real_safe(preferred):
+        return preferred
+    scope = root if root is not None else page
+    for sel in _HOW_HEARD_INPUT_SELS.split(", ") + list(_HOW_HEARD_POPUP_FILTER_SELS):
+        try:
+            loc = scope.locator(sel).first
+        except Exception:
+            continue
+        if await _is_real_safe(loc):
+            return loc
+    if root is not None:
+        for sel in _HOW_HEARD_POPUP_FILTER_SELS:
+            try:
+                loc = page.locator(sel).first
+            except Exception:
+                continue
+            if await _is_real_safe(loc):
+                return loc
+    return preferred
+
+
+async def _how_heard_type_filter_then_click(
+    page,
+    *,
+    filter_input,
+    value: str,
+    aliases: list[str],
+    score_fn: Callable[[str, str], int] | None = None,
+    timeout_ms: int = 5000,
+    option_selectors: list[str] | None = None,
+    root: Any | None = None,
+    use_type: bool = True,
+    min_score: int = 70,
+    primary: str = "",
+) -> dict[str, Any]:
+    """Type How-Heard filter → wait for filtered options → click leaf.
+
+    Never ArrowDown-scroll the unfiltered taxonomy. Never Enter.
+    Never type category headers (Internet job board). Dummy-only.
+    """
+    score_fn = score_fn or _default_score_option
+    intent = (primary or value or "").strip()
+    try:
+        if not intent or is_how_heard_category_option(intent):
+            intent = "LinkedIn"
+    except Exception:
+        if not intent or intent.lower() in ("internet job board", "job board"):
+            intent = "LinkedIn"
+    cands = [c for c in (aliases or []) if c]
+    if intent and intent not in cands:
+        cands = [intent, *cands]
+    try:
+        from fill_verify import how_heard_leaf_candidates, pick_how_heard_from_options
+
+        for leaf in how_heard_leaf_candidates():
+            if leaf and leaf not in cands:
+                cands.append(leaf)
+    except Exception:
+        pick_how_heard_from_options = None  # type: ignore[assignment]
+    detail: dict[str, Any] = {
+        "mode": "how_heard_type_filter",
+        "algorithm": "how_heard_type_filter_then_click",
+        "option_clicked": False,
+        "words": split_select_words(intent)[:12],
+        "steps": [],
+        "typed_frag": "",
+        "aliases_tried": cands[:12],
+        "min_score": min_score,
+    }
+
+    async def _wait_and_pick(phase: str) -> bool:
+        _opts, texts = await wait_for_option_texts(
+            page,
+            selectors=option_selectors or _HOW_HEARD_OPTION_SELS,
+            timeout_ms=min(int(timeout_ms or 5000), 1200),
+            filter_input=None,
+            nudge=False,
+            root=root,
+            field_type="HOW_HEARD",
+            portal_fallback=False,
+        )
+        picked = ""
+        best_s = 0
+        if pick_how_heard_from_options is not None and texts:
+            try:
+                picked = str(pick_how_heard_from_options(texts) or "")
+            except Exception:
+                picked = ""
+            if picked:
+                best_s = 100
+        if not picked:
+            pick = pick_best_scored_option(
+                texts, cands, score_fn, intent=intent, min_score=min_score
+            )
+            detail["steps"].append(
+                {
+                    "phase": phase,
+                    "n_options": len(texts),
+                    "best": (pick[2], pick[1][:60]) if pick else None,
+                }
+            )
+            if pick:
+                _idx, picked, best_s = pick
+        else:
+            detail["steps"].append(
+                {
+                    "phase": phase,
+                    "n_options": len(texts),
+                    "best": (best_s, picked[:60]),
+                }
+            )
+        detail["options"] = (texts or [])[:20]
+        if not picked:
+            return False
+        try:
+            if is_how_heard_category_option(picked):
+                return False
+        except Exception:
+            pass
+        clicked = await commit_how_heard_option_click(
+            page,
+            picked,
+            root=root,
+            timeout_ms=min(int(timeout_ms or 4000), 1800),
+        )
+        if not clicked:
+            return False
+        try:
+            await page.wait_for_timeout(350)
+        except Exception:
+            pass
+        try:
+            await settle_open_listbox(page)
+        except Exception:
+            pass
+        snip = ""
+        try:
+            snip = await _read_how_heard_wrap_text(page)
+        except Exception:
+            snip = ""
+        # Generac: leaf token in the filter is not a committed chip.
+        if not how_heard_source_committed(snip, [picked, *cands]):
+            detail["steps"].append(
+                {
+                    "phase": f"{phase}:uncommitted",
+                    "readback": (snip or "")[:120],
+                    "picked": picked[:60],
+                }
+            )
+            return False
+        detail.update(
+            {
+                "option_clicked": True,
+                "picked": picked,
+                "score": best_s,
+                "readback": (snip or "")[:120],
+                "committed": True,
+                "algorithm": "how_heard_type_filter_then_click",
+            }
+        )
+        return True
+
+    async def _close() -> None:
+        if filt is not None:
+            try:
+                await filt.fill("")
+            except Exception:
+                pass
+        try:
+            await force_close_how_heard_widget(page)
+            await settle_open_listbox(page)
+        except Exception:
+            pass
+
+    try:
+        if filter_input is not None:
+            await filter_input.click(timeout=800, force=True)
+    except Exception:
+        pass
+    try:
+        await page.wait_for_timeout(250)
+    except Exception:
+        pass
+    filt = await resolve_how_heard_filter_input(page, filter_input, root)
+    tokens = how_heard_filter_tokens(intent, cands) if use_type else []
+
+    if filt is not None and tokens:
+        for tok in tokens[:1]:
+            detail["typed_frag"] = tok
+            ok_type = await _type_into_filter(
+                filt, tok, timeout_ms=min(int(timeout_ms or 4000), 2000)
+            )
+            if not ok_type:
+                try:
+                    await page.keyboard.type(tok[:28], delay=25)
+                    ok_type = True
+                except Exception:
+                    ok_type = False
+            if not ok_type:
+                continue
+            try:
+                await page.wait_for_timeout(450)
+            except Exception:
+                pass
+            if await _wait_and_pick(f"filter:{tok}"):
+                return detail
+            # Typed + clicked but no chip (filter-text gym) — stop token thrash.
+            break
+    elif await _wait_and_pick("visible_only"):
+        return detail
+
+    await _close()
+    detail["error"] = "no_matching_option"
+    detail["reason"] = "how_heard_filter_no_match"
+    return detail
+
+
 async def typable_dropdown_narrow_and_click(
     page,
     *,
@@ -4220,6 +5245,10 @@ async def typable_dropdown_narrow_and_click(
     first. Open list is assumed already focused by caller; we collect options
     (scroll virtualized), score against aliases, commit only above threshold.
     Typing is a last resort with a sanitized token (\"Master\", not essays).
+
+    FoS exception (BBH live): type-filter first (``computer science`` /
+    ``computer``), wait for filtered options, click the match. Never
+    ArrowDown-scroll the unfiltered taxonomy. Never type Other. Never Enter.
     """
     score_fn = score_fn or _default_score_option
     cands = [c for c in (aliases or []) if c]
@@ -4271,6 +5300,41 @@ async def typable_dropdown_narrow_and_click(
     if not cands:
         detail["error"] = "no_aliases"
         return detail
+
+    # FoS: type-filter first. Never ArrowDown-scroll the unfiltered taxonomy
+    # (BBH live: listbox thrash, never commits Computer Science).
+    if ftype_u in _FOS_TYPES:
+        return await _fos_type_filter_then_click(
+            page,
+            filter_input=filter_input,
+            value=value,
+            aliases=cands,
+            score_fn=score_fn,
+            timeout_ms=timeout_ms,
+            option_selectors=option_selectors,
+            root=root,
+            use_type=use_type,
+            min_score=min_score,
+            primary=primary,
+        )
+
+    # How-Heard: type-filter LinkedIn then click (National Indemnity).
+    # Hierarchical tenants already committed in fill_workday_combobox.
+    # Never fiber Tab-commit; never type "Internet job board".
+    if ftype_u in ("HOW_HEARD", "SOURCE") or "how did you hear" in lab_l:
+        return await _how_heard_type_filter_then_click(
+            page,
+            filter_input=filter_input,
+            value=value,
+            aliases=cands,
+            score_fn=score_fn,
+            timeout_ms=timeout_ms,
+            option_selectors=option_selectors,
+            root=root,
+            use_type=use_type,
+            min_score=min_score,
+            primary=primary,
+        )
 
     # Fiber may open/filter async prompts — commit only when score ≥ threshold.
     # Never accept sc==0 (legacy "fiber didn't report") — that class committed
@@ -4418,10 +5482,10 @@ async def typable_dropdown_narrow_and_click(
             return detail
 
     # --- FALLBACK: sanitized type-to-filter only when list huge/empty ---
-    # HOW_HEARD / FoS: if this popup has no commit, SKIP — never type into
-    # Skills suggested chips or use filter-as-commit (MCP NXP).
+    # HOW_HEARD / SOURCE: if this popup has no commit, SKIP — never type as
+    # commit (MCP NXP). FoS type-filters earlier and never reaches here.
     safe_tok = sanitized_typeahead_token(ftype_u, primary, cands)
-    skip_type = ftype_u in ("HOW_HEARD", "SOURCE") or ftype_u in _FOS_TYPES
+    skip_type = ftype_u in ("HOW_HEARD", "SOURCE")
     allow_type = (
         (not skip_type)
         and bool(use_type)
@@ -4837,9 +5901,26 @@ async def fill_typable_dropdown(
 
     # Enumerate-first is inside typable_dropdown_narrow_and_click; use_type
     # only gates the sanitized type-to-filter fallback after scoring the list.
+    # FoS type-filters on the first attempt — never enumerate-only retry
+    # (ArrowDown-scroll thrash on the unfiltered taxonomy).
     first = await _attempt(use_type=True)
     detail.update(first)
     if detail.get("ok"):
+        return detail
+    # How-Heard: one type-filter pass only. Hierarchical is the caller's job.
+    if ftype_u == "HOW_HEARD":
+        try:
+            await force_close_how_heard_widget(page)
+            await settle_open_listbox(page)
+        except Exception:
+            pass
+        return detail
+    if ftype_u in _FOS_TYPES:
+        try:
+            await force_close_fos_widget(page)
+            await settle_open_listbox(page)
+        except Exception:
+            pass
         return detail
     # Wrong virtualized option (e.g. Idaho after aiming for Illinois): clear + retry once
     if first.get("error") == "readback_mismatch_after_click":
@@ -5435,6 +6516,8 @@ async def fill_workday_combobox(
 
     if rejectors:
 
+        base_score = score_fn
+
         def _score_with_reject(opt: str, alias: str) -> int:
             for rej in rejectors:
                 try:
@@ -5442,7 +6525,7 @@ async def fill_workday_combobox(
                         return 0
                 except Exception:
                     pass
-            return int(score_fn(opt, alias) or 0)
+            return int(base_score(opt, alias) or 0)
 
         score_fn = _score_with_reject
 
@@ -5457,34 +6540,6 @@ async def fill_workday_combobox(
         cands = [*leaves, *cats]
         if is_how_heard_category_option(value_n) and leaves:
             value_n = leaves[0]
-        # MCP NXP: click → category → leaf → chip. Never type as commit.
-        filt = filter_input if filter_input is not None else control
-        try:
-            hier = await fill_hierarchical_how_heard(
-                page,
-                filt,
-                leaf_candidates=leaves or None,
-                category_candidates=cats or None,
-            )
-            hier["mode"] = "workday_combobox"
-            if hier.get("ok") and hier.get("committed"):
-                return hier
-            if not hier.get("committed"):
-                hier["ok"] = False
-                hier["verified"] = False
-                hier["reason"] = hier.get("reason") or "how_heard_no_chip"
-                return hier
-        except Exception as e:
-            return {
-                "mode": "workday_combobox",
-                "algorithm": "hierarchical_how_heard",
-                "ok": False,
-                "verified": False,
-                "committed": False,
-                "option_clicked": False,
-                "error": f"how_heard_hier:{e}"[:120],
-                "reason": "how_heard_no_chip",
-            }
 
     detail = await fill_typable_dropdown(
         page,
@@ -5517,6 +6572,27 @@ async def fill_workday_combobox(
                 detail["verified"] = False
                 detail["committed"] = False
                 detail["reason"] = detail.get("reason") or "how_heard_category_not_chip"
+        if detail.get("ok") and detail.get("committed"):
+            return detail
+        # Type-filter miss (no LinkedIn in unfiltered list): NXP/Walmart
+        # hierarchy still needs click → category → leaf → chip.
+        try:
+            await force_close_how_heard_widget(page)
+        except Exception:
+            pass
+        filt = filter_input if filter_input is not None else control
+        try:
+            hier = await fill_hierarchical_how_heard(
+                page,
+                filt,
+                leaf_candidates=leaves or None,
+                category_candidates=cats or None,
+            )
+            hier["mode"] = "workday_combobox"
+            if hier.get("ok") and hier.get("committed"):
+                return hier
+        except Exception:
+            pass
     return detail
 
 
@@ -6029,6 +7105,11 @@ def self_test() -> None:
     ) is True
     assert _score_option("Idaho", "IL") == 0
     assert _score_option("Illinois", "IL") >= 70
+
+    toks = fos_filter_tokens("Computer Science")
+    assert toks and "computer" in toks[0].lower()
+    assert any(t.lower() == "computer" for t in toks)
+    assert all(t.lower() != "other" for t in fos_filter_tokens("Other", ["Other"]))
 
     print("verified_select.self_test: OK")
 

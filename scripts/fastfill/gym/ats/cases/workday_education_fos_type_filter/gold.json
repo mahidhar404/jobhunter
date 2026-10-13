@@ -1,0 +1,15 @@
+{
+  "fields": [
+    {
+      "key": "field_of_study",
+      "selector": "#fos-chip",
+      "committed": "Computer Science",
+      "required": true,
+      "notes": "Type-filter computer → click Computer Science. ArrowDown count must stay 0."
+    }
+  ],
+  "required_empty": [],
+  "gaps": [],
+  "arrowdown_count": 0,
+  "notes": "Empty FoS + virtualized-style taxonomy. CS is not in the unfiltered list. Type-filter then option click. Dummy-only; never submit."
+}

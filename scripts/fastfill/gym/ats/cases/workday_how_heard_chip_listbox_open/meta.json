@@ -1,0 +1,9 @@
+{
+  "id": "workday_how_heard_chip_listbox_open",
+  "platform": "workday",
+  "fail_class": "listbox_still_open",
+  "playbook": "how_heard",
+  "description": "How-Heard chip committed (LinkedIn) but hierarchical promptList left open. Close portal before Contact Next.",
+  "fidelity": "low",
+  "live_signoff": false
+}

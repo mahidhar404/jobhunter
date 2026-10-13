@@ -240,6 +240,18 @@ def pick_how_heard_from_options(
                     None,
                 )
                 return web_pref or opt
+    # No priority leaf in this menu. First non-category option may commit a chip.
+    try:
+        from dummy_answers import how_heard_accepts_any_committed_chip
+
+        accept_any = how_heard_accepts_any_committed_chip()
+    except Exception:
+        accept_any = False
+    if accept_any:
+        for opt in opts:
+            if is_how_heard_category_option(opt):
+                continue
+            return opt
     return None
 
 

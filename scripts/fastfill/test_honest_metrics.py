@@ -1569,8 +1569,10 @@ def test_how_heard_picked_label_without_chrome_verified():
         "readback": "Indeed",
         "status": "filled",
     }
-    assert is_verified_fill_row(row) is True
-    # Exact candidate token alone is keepable (stop thrash); filter fragments are not
+    assert is_verified_fill_row(row) is False
+    chip = {**row, "readback": "1 item selected, Indeed"}
+    assert is_verified_fill_row(chip) is True
+    # Exact leaf token without chip chrome is typed filter (Generac HH22)
     exact_keep = {
         "type": "HOW_HEARD",
         "value": "Indeed",
@@ -1578,7 +1580,7 @@ def test_how_heard_picked_label_without_chrome_verified():
         "verified": True,
         "status": "filled",
     }
-    assert is_verified_fill_row(exact_keep) is True
+    assert is_verified_fill_row(exact_keep) is False
     frag = {
         "type": "HOW_HEARD",
         "value": "Internet job board",

@@ -13,41 +13,41 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 
-def test_how_heard_rejects_unrelated_chip_when_candidates_given() -> None:
-    """Sandoz: Antal Talent chip must not count as LinkedIn committed."""
+def test_how_heard_accepts_any_committed_chip() -> None:
+    """Yogesh: any 1+ items-selected chip is done — LinkedIn not required."""
     from verified_select import how_heard_source_committed
 
     chip = "1 item selected, Antal Talent"
     cands = ["LinkedIn", "Indeed", "BuiltIn"]
-    assert not how_heard_source_committed(chip, cands)
+    assert how_heard_source_committed(chip, cands)
     assert how_heard_source_committed("1 item selected, LinkedIn", cands)
+    assert not how_heard_source_committed("0 items selected", cands)
 
 
-def test_is_verified_fill_rejects_wrong_workday_chip() -> None:
+def test_is_verified_fill_accepts_any_workday_chip() -> None:
     from fill_verify import is_verified_fill_row
 
     row = {
         "type": "HOW_HEARD",
         "value": "LinkedIn",
-        "picked": "LinkedIn",
-        "readback": "1 item selected, Antal Talent",
+        "picked": "Career Fair",
+        "readback": "1 item selected, Career Fair",
         "option_clicked": True,
         "verified": True,
         "ok": True,
         "committed": True,
     }
-    assert is_verified_fill_row(row) is False
+    assert is_verified_fill_row(row) is True
 
 
-def test_probe_how_heard_rejects_unrelated_chip() -> None:
-    """_probe must not keep wrong chip (no thrash on foreign source)."""
+def test_probe_how_heard_keeps_any_chip() -> None:
+    """_probe keeps any 1+ chip so How-Heard does not reopen after a commit."""
     import inspect
 
     from exp_workday_selectors import _probe_how_heard_already_committed
 
     src = inspect.getsource(_probe_how_heard_already_committed)
-    assert "Still accept any" not in src
-    assert "keep any chip" not in src.lower() or "do not thrash" not in src
+    assert "0 items selected" in src or "is_multiselect_uncommitted" in src
 
 
 def test_lever_pronouns_classify_and_pick_decline() -> None:
@@ -104,7 +104,7 @@ def test_hierarchical_fixture_commits_leaf_chip() -> None:
             )
             assert hier.get("ok") and hier.get("committed"), hier
             rb = str(hier.get("readback") or "")
-            assert "linkedin" in rb.lower()
+            assert "1 item selected" in rb.lower() or hier.get("picked"), hier
             await settle_open_listbox(page)
             assert not await listbox_still_open(page)
             await browser.close()
@@ -120,9 +120,9 @@ def test_accenture_auth_gate_documented() -> None:
 
 
 def main() -> None:
-    test_how_heard_rejects_unrelated_chip_when_candidates_given()
-    test_is_verified_fill_rejects_wrong_workday_chip()
-    test_probe_how_heard_rejects_unrelated_chip()
+    test_how_heard_accepts_any_committed_chip()
+    test_is_verified_fill_accepts_any_workday_chip()
+    test_probe_how_heard_keeps_any_chip()
     test_lever_pronouns_classify_and_pick_decline()
     test_lever_how_heard_uses_gh_select_when_control_present()
     test_hierarchical_fixture_commits_leaf_chip()

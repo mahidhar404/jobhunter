@@ -1,6 +1,6 @@
 {
-  "timestamp": "2026-08-13T13:34Z",
-  "out_dir": "skyvern_runtime/real_job_results/nxp_reliability_gate_20260813T1154Z",
+  "timestamp": "2026-09-21T11:20Z",
+  "out_dir": "skyvern_runtime/real_job_results/nxp_reliability_gate_20260921T1118Z",
   "pass": false,
   "confidence_lane": "live_workday_artifact",
   "gym_pass": null,
@@ -21,7 +21,7 @@
     }
   ],
   "verdict": "FAIL",
-  "filled_count": 40,
-  "leftover_count": 46,
+  "filled_count": 0,
+  "leftover_count": 22,
   "invented_leftover_count": 0
 }

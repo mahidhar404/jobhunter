@@ -53,6 +53,104 @@ def _is_degree_field(ftype: str) -> bool:
     return "DEGREE" in u
 
 
+_TEMPLATE_PLACEHOLDER_RE = re.compile(r"^\{\{([A-Z][A-Z0-9_]*)\}\}$")
+
+
+def _template_token(text: str | None) -> str:
+    """``{{PHONE}}`` → ``PHONE``. Empty when the string is not only a placeholder."""
+    m = _TEMPLATE_PLACEHOLDER_RE.match(str(text or "").strip())
+    return m.group(1) if m else ""
+
+
+def _readback_satisfies_template(token: str, readback: str, ftype: str) -> bool:
+    """Live readback stands in for a ``{{TEMPLATE}}`` intent.
+
+    Flight/report masking stores ``{{PHONE}}`` / ``{{EMAIL}}`` as the row value
+    while the DOM holds the dummy number or run alias. Do not compare the
+    braces to that readback. Empty, placeholder, or wrong-shaped text still fails.
+    """
+    rb = re.sub(r"\s+", " ", (readback or "")).strip()
+    if not rb or _template_token(rb):
+        return False
+    try:
+        from verified_select import is_multiselect_uncommitted, is_placeholder_select_value
+
+        if is_placeholder_select_value(rb) or is_multiselect_uncommitted(rb):
+            return False
+    except Exception:
+        if rb.lower() in ("select", "select one", "select..."):
+            return False
+    tok = (token or ftype or "").upper()
+    if tok in ("PHONE", "TEL") or (ftype == "PHONE" and tok in ("PHONE", "TEL", "")):
+        if "COUNTRY" in tok or "EXT" in tok:
+            return False
+        return len(re.sub(r"\D", "", rb)) >= 10
+    if tok in ("EMAIL", "REFERRAL_EMAIL") or ftype in ("EMAIL", "REFERRAL_EMAIL"):
+        return bool(re.search(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", rb))
+    if tok == "SSN":
+        return bool(re.fullmatch(r"\d{3}-\d{2}-\d{4}", rb))
+    return len(rb) >= 2
+
+
+def _norm_leaf_text(text: str | None) -> str:
+    return " ".join(str(text or "").strip().lower().split())
+
+
+def _how_heard_leaf_exact(
+    readback: str,
+    field_meta: dict,
+    intent: str | None,
+) -> bool:
+    """Bare How-Heard leaf stored without ``N items selected`` chrome.
+
+    Generac settle can CONTINUE with the option text alone (``Facebook`` /
+    ``Facebook``). That is a committed leaf. Priority filter tokens typed into
+    the box (``LinkedIn``) stay uncommitted — chrome is still required for those.
+    """
+    rb = " ".join(str(readback or "").strip().split())
+    if len(rb) < 3:
+        return False
+    try:
+        from verified_select import (
+            is_how_heard_category_option,
+            is_multiselect_uncommitted,
+            looks_like_phone_country_or_address_chip,
+            multiselect_has_chip,
+        )
+    except Exception:
+        return False
+    if (
+        is_multiselect_uncommitted(rb)
+        or is_how_heard_category_option(rb)
+        or looks_like_phone_country_or_address_chip(rb)
+        or multiselect_has_chip(rb)
+    ):
+        return False
+    primary: list[str] = []
+    if intent:
+        primary.append(str(intent))
+    for key in ("value", "picked", "option_text"):
+        raw = field_meta.get(key)
+        if isinstance(raw, str) and raw.strip():
+            primary.append(raw)
+    rb_n = _norm_leaf_text(rb)
+    if not any(
+        _norm_leaf_text(p) == rb_n and not is_how_heard_category_option(p)
+        for p in primary
+        if p and p.strip()
+    ):
+        return False
+    try:
+        from fill_verify import how_heard_leaf_candidates
+
+        priority = {_norm_leaf_text(x) for x in how_heard_leaf_candidates()}
+    except Exception:
+        priority = {"linkedin", "indeed"}
+    if rb_n in priority:
+        return False
+    return True
+
+
 def _intent_aliases(intent: str | None, field_meta: dict) -> list[str]:
     out: list[str] = []
     if intent:
@@ -207,10 +305,19 @@ def field_is_done_from_readback(
             or is_placeholder_select_value(chip)
         ):
             return DoneVerdict(False, "fos_uncommitted", rb)
-        has_chip = (
+        # Typed filter "computer" / "computer science" is not a chip (BBH).
+        # Science-Computer hyphen taxonomy and × / N-selected chrome still count.
+        cl = chip.strip().lower()
+        has_chrome = (
             multiselect_has_chip(s)
-            or dom_chip
             or workday_wrap_text_has_chip(s)
+            or "×" in s
+        )
+        if cl in {"computer", "computer science"} and not has_chrome:
+            return DoneVerdict(False, "fos_uncommitted_filter", rb)
+        has_chip = (
+            has_chrome
+            or (dom_chip and cl not in {"computer", "computer science"})
             or bool(fos_committed_chip_label(s))
         )
         if not has_chip:
@@ -230,19 +337,32 @@ def field_is_done_from_readback(
 
         if how_heard_source_committed(rb, cands):
             return DoneVerdict(True, "how_heard_chip", rb)
-        # Exact leaf token without chip chrome (Indeed == Indeed) is keepable.
-        # Never accept category headers, dial chips, or typed filter fragments.
-        rb_l = rb.strip().lower()
-        for token in cands:
-            tok = str(token or "").strip()
-            if (
-                tok
-                and rb_l == tok.lower()
-                and not is_how_heard_category_option(tok)
-                and not looks_like_phone_country_or_address_chip(rb)
-                and len(rb.strip()) >= 3
-            ):
-                return DoneVerdict(True, "how_heard_leaf_token", rb)
+        # Greenhouse native selects commit the leaf label without Workday
+        # "N items selected" chrome. Workday typed filter text must not.
+        via = str(field_meta.get("via") or "").lower()
+        platform = str(field_meta.get("platform") or "").lower()
+        gh_like = (
+            via.startswith("gh_")
+            or "greenhouse" in via
+            or "gh_select" in via
+            or platform in ("greenhouse", "gh")
+        )
+        if gh_like:
+            rb_l = rb.strip().lower()
+            for token in cands:
+                tok = str(token or "").strip()
+                if (
+                    tok
+                    and rb_l == tok.lower()
+                    and not is_how_heard_category_option(tok)
+                    and not looks_like_phone_country_or_address_chip(rb)
+                    and len(rb.strip()) >= 3
+                ):
+                    return DoneVerdict(True, "how_heard_leaf_token", rb)
+        # Workday row may store the committed leaf with no chip chrome after
+        # settle already continued (Facebook / Facebook). Filter tokens do not.
+        if _how_heard_leaf_exact(rb, field_meta, intent):
+            return DoneVerdict(True, "how_heard_leaf_exact", rb)
         if cands and any(
             is_uncommitted_filter_text(rb, str(c), from_input=True) for c in cands if c
         ):
@@ -329,6 +449,15 @@ def field_is_done_from_readback(
 
     if is_placeholder_select_value(rb) or is_multiselect_uncommitted(rb):
         return DoneVerdict(False, "placeholder_or_uncommitted", rb)
+
+    # {{PHONE}} / {{EMAIL}} are masked intents, not the text that was typed.
+    # A live phone or run-alias readback is the honest commit.
+    template_tokens = [t for t in (_template_token(c) for c in cands) if t]
+    real_cands = [c for c in cands if c and not _template_token(c)]
+    if template_tokens and not real_cands:
+        if _readback_satisfies_template(template_tokens[0], rb, ftype):
+            return DoneVerdict(True, "template_readback", rb)
+        return DoneVerdict(False, "text_mismatch", rb)
 
     if intent:
         # Match intended dummy (and aliases_tried) — a wrong ``picked`` must not
@@ -774,12 +903,69 @@ def is_optional_absent_empty(empty_row: dict | None) -> bool:
     return False
 
 
+def _row_is_how_heard(row: dict) -> bool:
+    ftype = str(row.get("type") or row.get("field_type") or "").upper().replace("-", "_")
+    if ftype in (HOW_HEARD, "HOW_HEARD"):
+        return True
+    aid = str(row.get("automation_id") or "").lower().replace("-", "").replace("_", "")
+    return "howheard" in aid or "sourcesource" in aid
+
+
+def _how_heard_override(report: dict) -> bool:
+    """Settle already accepted a How-Heard chip and continued."""
+    flag = report.get("how_heard_chip_override")
+    if flag is True:
+        return True
+    if isinstance(flag, str) and flag.strip().lower() in ("1", "true", "yes"):
+        return True
+    return False
+
+
+def how_heard_skip_offpage_demote(
+    report: dict | None,
+    row: dict | None = None,
+    *,
+    live_snip: str | None = "",
+) -> bool:
+    """Skip Experience demote of How-Heard from an empty off-page probe.
+
+    Contact settle CONTINUE sets ``how_heard_chip_override``. A bare Facebook
+    leaf (``how_heard_leaf_exact``) is already done. Neither may become
+    ``multiselect_uncommitted`` / ``live_empty_after_claimed_verified`` because
+    the Experience page has no How-Heard wrap (empty snip). On-page
+    ``0 items selected`` is a real miss and still demotes.
+    """
+    if isinstance(row, dict) and not _row_is_how_heard(row):
+        return False
+    protected = _how_heard_override(report or {})
+    if not protected and isinstance(row, dict) and _row_is_how_heard(row):
+        verdict = field_is_done_from_row(row)
+        protected = bool(verdict.ok and verdict.reason == "how_heard_leaf_exact")
+    if not protected:
+        return False
+    snip = str(live_snip or "").strip()
+    if not snip:
+        return True
+    try:
+        from verified_select import is_multiselect_uncommitted
+
+        if is_multiselect_uncommitted(snip) and snip:
+            return False
+    except Exception:
+        if "0 item" in snip.lower():
+            return False
+    return False
+
+
 def filled_rows_honest(report: dict) -> bool:
     """True when every *claimed* fill in filled[] passes field_is_done_from_row.
 
     Unverified ``not_in_dom`` / probe rows from earlier packs must not poison
     a later page's advance gate. Rows that claim verified/ok still must match.
+    A How-Heard row must not poison after ``how_heard_chip_override`` — settle
+    already CONTINUE'd on that chip.
     """
+    skip_hh = _how_heard_override(report)
     for row in report.get("filled") or []:
         if not isinstance(row, dict):
             continue
@@ -787,6 +973,8 @@ def filled_rows_honest(report: dict) -> bool:
         if reason in _ABSENT_FIELD_REASONS:
             continue
         if row.get("verified") is not True and row.get("ok") is not True:
+            continue
+        if skip_hh and _row_is_how_heard(row):
             continue
         if not field_is_done_from_row(row).ok:
             return False

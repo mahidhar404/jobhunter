@@ -1,0 +1,15 @@
+{
+  "fields": [
+    {
+      "key": "how_heard",
+      "selector": "#chip-chrome",
+      "committed": "LinkedIn",
+      "required": true,
+      "notes": "Type-filter LinkedIn → click leaf. ArrowDown count must stay 0."
+    }
+  ],
+  "required_empty": [],
+  "gaps": [],
+  "arrowdown_count": 0,
+  "notes": "Empty How-Heard + searchable taxonomy. LinkedIn is not in the unfiltered list. Type-filter then option click. Dummy-only; never submit."
+}

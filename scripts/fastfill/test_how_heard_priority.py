@@ -88,6 +88,17 @@ def test_gh_aliases_for_uses_priority() -> None:
     assert "Other" in cands
 
 
+def test_committed_leaf_requires_chip_chrome() -> None:
+    """Bare 'LinkedIn' is filter text; only N-items-selected chrome is a chip."""
+    from verified_select import committed_how_heard_leaf, how_heard_source_committed
+
+    assert committed_how_heard_leaf("LinkedIn") is None
+    assert committed_how_heard_leaf("0 items selected, LinkedIn") is None
+    assert committed_how_heard_leaf("1 item selected, LinkedIn") == "LinkedIn"
+    assert not how_heard_source_committed("LinkedIn", ["LinkedIn"])
+    assert how_heard_source_committed("1 item selected, LinkedIn", ["LinkedIn"])
+
+
 def test_any_valid_leaf_chip_is_committed() -> None:
     """0842Z: CareerBuilder vs Glassdoor is not a fight — any valid source chip is done."""
     from verified_select import committed_how_heard_leaf, how_heard_source_committed
@@ -98,10 +109,10 @@ def test_any_valid_leaf_chip_is_committed() -> None:
     assert how_heard_source_committed(gd, ["CareerBuilder", "LinkedIn"])
     assert committed_how_heard_leaf(cb) == "CareerBuilder"
     assert committed_how_heard_leaf(gd) == "Glassdoor"
-    # Empty / category / unknown agency still not done
+    # Empty / category still not done. Any 1+ chip is done (LinkedIn not required).
     assert not how_heard_source_committed("0 items selected", ["Glassdoor"])
     assert not how_heard_source_committed("Internet job board", ["Glassdoor"])
-    assert not how_heard_source_committed(
+    assert how_heard_source_committed(
         "1 item selected, Antal Talent", ["LinkedIn", "Glassdoor"]
     )
 
@@ -122,23 +133,24 @@ def test_verified_accepts_sibling_valid_how_heard_chip() -> None:
     assert is_verified_fill_row(row) is True
 
 
-def test_verified_rejects_unrelated_how_heard_chip() -> None:
-    """Unknown agency chip must not count as a valid source (Antal Talent ≠ LinkedIn)."""
+def test_verified_accepts_any_how_heard_chip() -> None:
+    """Yogesh: first committed chip is done — LinkedIn not required."""
     from fill_verify import is_verified_fill_row
 
     row = {
         "type": "HOW_HEARD",
         "value": "LinkedIn",
-        "picked": "LinkedIn",
-        "readback": "1 item selected, Antal Talent",
+        "picked": "Career Fair",
+        "readback": "1 item selected, Career Fair",
         "option_clicked": True,
         "verified": True,
         "ok": True,
     }
-    assert is_verified_fill_row(row) is False
+    assert is_verified_fill_row(row) is True
 
 
-def test_verified_accepts_priority_leaf_without_chrome() -> None:
+def test_verified_rejects_priority_leaf_without_chrome() -> None:
+    """Generac: typed/filter 'LinkedIn' without chip chrome is not committed."""
     from fill_verify import is_verified_fill_row
 
     row = {
@@ -149,7 +161,12 @@ def test_verified_accepts_priority_leaf_without_chrome() -> None:
         "verified": True,
         "ok": True,
     }
-    assert is_verified_fill_row(row) is True
+    assert is_verified_fill_row(row) is False
+    chip = {
+        **row,
+        "readback": "1 item selected, LinkedIn",
+    }
+    assert is_verified_fill_row(chip) is True
 
 
 def test_gh_select_wrong_readback_not_verified() -> None:
@@ -232,10 +249,11 @@ def main() -> None:
     test_job_board_generic_when_only_boards()
     test_candidates_follow_priority()
     test_gh_aliases_for_uses_priority()
+    test_committed_leaf_requires_chip_chrome()
     test_any_valid_leaf_chip_is_committed()
     test_verified_accepts_sibling_valid_how_heard_chip()
-    test_verified_rejects_unrelated_how_heard_chip()
-    test_verified_accepts_priority_leaf_without_chrome()
+    test_verified_accepts_any_how_heard_chip()
+    test_verified_rejects_priority_leaf_without_chrome()
     test_gh_select_wrong_readback_not_verified()
     test_gh_select_how_heard_priority_readback_verified()
     test_web_prefix_leaf_soft_match()

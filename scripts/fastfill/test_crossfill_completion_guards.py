@@ -164,6 +164,23 @@ def test_how_heard_not_classify_bare_if_other_essay():
     )
     assert ftype3 != HOW_HEARD
 
+    # Generac: Work Experience Role Description must never be HOW_HEARD
+    for field in (
+        {"label": "Role Description*", "name": "", "id": ""},
+        {
+            "label": "Role Description*",
+            "name": "workExperience-20--roleDescription",
+            "id": "workExperience-20--roleDescription",
+        },
+        {
+            "label": "Role Description",
+            "name": "workexperience-45--roledescription",
+            "id": "",
+        },
+    ):
+        ftype_rd, _ = classify_field(field)
+        assert ftype_rd != HOW_HEARD, (field, ftype_rd)
+
 
 def test_layer0_country_phone_override():
     from field_map import ADDRESS_COUNTRY, PHONE_COUNTRY_CODE, classify_field

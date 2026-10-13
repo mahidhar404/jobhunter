@@ -1,0 +1,9 @@
+{
+  "id": "workday_generac_experience_dates",
+  "platform": "workday",
+  "fail_class": "offscreen_skip_dates",
+  "playbook": "date_spin",
+  "description": "Generac Workday experience/education month-year spins start collapsed and below the fold; dummy MM/YYYY must commit after open+scroll.",
+  "fidelity": "low",
+  "live_signoff": false
+}

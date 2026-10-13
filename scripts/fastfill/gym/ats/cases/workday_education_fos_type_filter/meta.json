@@ -1,0 +1,8 @@
+{
+  "id": "workday_education_fos_type_filter",
+  "platform": "workday",
+  "family": "education_field_of_study",
+  "description": "BBH-shaped Education FoS: empty chip + huge taxonomy. Type computer science / computer into the filter, click Computer Science. Never ArrowDown-scroll the unfiltered list.",
+  "fidelity": "medium",
+  "live_signoff": false
+}

@@ -65,6 +65,26 @@ def test_education_fos_fill_uses_combobox_not_plain_text():
     assert "_fill_education_field_of_study" in edu_src
 
 
+def test_fos_typable_dropdown_type_filters_not_arrowdown():
+    """BBH FoS: type-filter then click — never skip_type + ArrowDown-scroll."""
+    import verified_select as vs
+
+    src = inspect.getsource(vs.typable_dropdown_narrow_and_click)
+    assert "_fos_type_filter_then_click" in src
+    skip_line = [
+        ln for ln in src.splitlines() if "skip_type" in ln and "=" in ln
+    ]
+    assert skip_line, src
+    assert "_FOS_TYPES" not in skip_line[0], skip_line[0]
+    enum = inspect.getsource(vs.enumerate_listbox_options)
+    assert "nudge=False if ftype in _FOS_TYPES" in enum
+    assert "do not scroll" in enum or "never scroll" in enum.lower()
+    toks = vs.fos_filter_tokens("Computer Science")
+    assert toks and "computer" in toks[0].lower()
+    assert any(t.lower() == "computer" for t in toks)
+    assert vs.fos_filter_tokens("Other", ["Other"]) == []
+
+
 def test_select_one_passes_nested_filter_for_fos():
     import exp_workday_selectors as wd
 
@@ -153,6 +173,7 @@ if __name__ == "__main__":
     test_dummy_answer_field_of_study_clean()
     test_fos_selectors_include_formfield()
     test_education_fos_fill_uses_combobox_not_plain_text()
+    test_fos_typable_dropdown_type_filters_not_arrowdown()
     test_select_one_passes_nested_filter_for_fos()
     test_automation_id_maps_fos_field_type()
     test_fos_candidates_include_computer_science()

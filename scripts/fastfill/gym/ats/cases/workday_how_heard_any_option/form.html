@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Gym — How-Heard any option chip</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 560px; margin: 2rem auto; }
+    label { display: block; margin-bottom: 0.35rem; font-weight: 600; }
+    .field { margin-bottom: 1.25rem; }
+    input[type=text] {
+      border: 1px solid #ccc; border-radius: 4px; padding: 8px 12px; width: 100%;
+      box-sizing: border-box;
+    }
+    #menu {
+      border: 1px solid #ccc; border-radius: 4px; padding: 4px; margin-top: 4px;
+      max-height: 160px; overflow-y: auto;
+    }
+    [role="option"] {
+      display: flex; align-items: center; gap: 8px;
+      padding: 6px 8px; cursor: pointer; border-radius: 3px;
+    }
+    button.nav { margin-top: 1.5rem; padding: 8px 16px; }
+  </style>
+</head>
+<body>
+  <h1>How Did You Hear — first visible leaf commits (no LinkedIn)</h1>
+  <p>Dummy only. Never submit. LinkedIn is absent; Career Fair must chip-commit.</p>
+
+  <div data-automation-id="contactInformationPage">
+    <div class="field" data-automation-id="formField-source" id="hh-field">
+      <label for="hh-input">How Did You Hear About Us?*</label>
+      <div id="chip-wrap">
+        <span id="chip-chrome">0 items selected</span>
+      </div>
+      <button id="hh-btn" type="button" aria-haspopup="listbox"
+              aria-label="How Did You Hear About Us">Select One</button>
+      <input id="hh-input" type="text" name="source--source"
+             data-automation-id="source--source"
+             role="combobox" aria-required="true" aria-expanded="false"
+             value="" autocomplete="off" />
+      <div id="menu" role="listbox" hidden></div>
+    </div>
+    <button class="nav" data-automation-id="pageFooterNextButton" type="button">Next</button>
+  </div>
+
+  <script>
+    const LEAVES = ['Career Fair', 'Employee Referral', 'Campus', 'Agency'];
+    const filter = document.getElementById('hh-input');
+    const menu = document.getElementById('menu');
+    const chrome = document.getElementById('chip-chrome');
+    const btn = document.getElementById('hh-btn');
+
+    function render(q) {
+      menu.innerHTML = '';
+      const needle = (q || '').toLowerCase();
+      const rows = LEAVES.filter(l => !needle || l.toLowerCase().includes(needle));
+      rows.forEach(label => {
+        const el = document.createElement('div');
+        el.setAttribute('role', 'option');
+        el.setAttribute('data-automation-id', 'promptOption');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.setAttribute('data-automation-id', 'promptCheckbox');
+        cb.addEventListener('click', (e) => {
+          e.stopPropagation();
+          chrome.textContent = '1 item selected, ' + label;
+          menu.hidden = true;
+          filter.setAttribute('aria-expanded', 'false');
+        });
+        el.appendChild(cb);
+        el.appendChild(document.createTextNode(label));
+        el.addEventListener('click', () => { filter.value = label; });
+        menu.appendChild(el);
+      });
+    }
+    function openMenu() {
+      menu.hidden = false;
+      filter.setAttribute('aria-expanded', 'true');
+      render(filter.value);
+    }
+    filter.addEventListener('focus', openMenu);
+    filter.addEventListener('click', openMenu);
+    btn.addEventListener('click', openMenu);
+    filter.addEventListener('input', () => render(filter.value));
+  </script>
+</body>
+</html>
