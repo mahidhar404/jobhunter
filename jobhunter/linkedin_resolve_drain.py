@@ -115,6 +115,29 @@ def is_open_job(job: dict) -> bool:
     return True
 
 
+def _newest_first_sort_key(job: dict) -> tuple:
+    """Newest-to-oldest order with deterministic id tie-breaker."""
+    for key in (
+        "created_at",
+        "discovered_at",
+        "first_seen",
+        "first_seen_at",
+        "date_posted",
+        "updated_at",
+    ):
+        raw = str(job.get(key) or "").strip()
+        if not raw:
+            continue
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return (-dt.timestamp(), str(job.get("id") or ""))
+        except ValueError:
+            continue
+    return (float("inf"), str(job.get("id") or ""))
+
+
 def select_linkedin_drain_candidates(
     jobs: list,
     *,
@@ -124,7 +147,8 @@ def select_linkedin_drain_candidates(
 ) -> list[dict]:
     """Open jobs that still need LinkedIn resolve (include_linkedin=True).
 
-    Easy Apply / terminal no_external / already-hopped ATS are excluded by
+    Strictly newest-to-oldest. Easy Apply / closed_posting / terminal
+    no_external / already-hopped ATS are excluded by
     ``should_auto_resolve_job(..., include_linkedin=True)``.
     """
     if should_resolve_fn is None:
@@ -147,8 +171,8 @@ def select_linkedin_drain_candidates(
             if not should_resolve_fn(job):
                 continue
         out.append(job)
+    out.sort(key=_newest_first_sort_key)
     if limit is not None and limit > 0 and len(out) > limit:
-        out.sort(key=lambda j: str(j.get("created_at") or j.get("updated_at") or ""))
         out = out[:limit]
     return out
 

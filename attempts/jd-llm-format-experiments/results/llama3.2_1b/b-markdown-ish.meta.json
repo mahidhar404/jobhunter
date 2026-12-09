@@ -1,0 +1,16 @@
+{
+  "wall_s": 0.597,
+  "error": null,
+  "total_duration_ns": 577852400,
+  "load_duration_ns": 4195400,
+  "prompt_eval_count": 219,
+  "prompt_eval_duration_ns": 11940000,
+  "eval_count": 92,
+  "eval_duration_ns": 553653000,
+  "chars": 394,
+  "done": true,
+  "done_reason": "stop",
+  "model": "llama3.2:1b",
+  "sample": "b-markdown-ish.txt",
+  "size_bytes": 1321098329
+}

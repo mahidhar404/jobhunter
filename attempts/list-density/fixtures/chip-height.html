@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=390">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/theme.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/omnidex-shell.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/portal.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/portal_extras.css">
+<style>
+  body { margin:0; background:#000; color:#d2d6dc; width:390px; }
+  #portal-app { width:390px; }
+</style>
+</head><body data-theme="dark">
+<div id="portal-app"><div id="job-list">
+  <div class="job-row" data-id="1">
+    <div class="status-rail open"></div>
+    <div>
+      <div class="co">TekWissen India</div>
+      <div class="ttl">Data Platform Support Engineer</div>
+      <div class="meta-line">
+        <span class="tag work-mode">Hybrid</span>
+        <span class="tag yoe">5+</span>
+        <span class="tag source">adzuna</span>
+        <span class="tag staffing-agency">Staffing agency</span>
+        <span class="tag incomplete-jd">Incomplete JD</span>
+        <span class="tag apply-direct">Direct apply</span>
+      </div>
+    </div>
+    <div class="row-trailing"><span class="job-age-rel">10m</span><button class="ux-hide" type="button">⋯</button></div>
+  </div>
+</div></div>
+<script>
+(function () {
+  var tags = document.querySelectorAll("#portal-app .job-row .meta-line .tag");
+  var heights = [];
+  for (var i = 0; i < tags.length; i++) {
+    heights.push(Math.round(tags[i].getBoundingClientRect().height * 100) / 100);
+  }
+  var sum = 0;
+  for (var j = 0; j < heights.length; j++) sum += heights[j];
+  var avg = heights.length ? Math.round((sum / heights.length) * 100) / 100 : 0;
+  var sample = tags[0];
+  var cs = sample ? getComputedStyle(sample) : null;
+  var out = {
+    count: heights.length,
+    heights: heights,
+    avg: avg,
+    paddingTop: cs ? cs.paddingTop : null,
+    paddingBottom: cs ? cs.paddingBottom : null,
+    lineHeight: cs ? cs.lineHeight : null,
+    fontSize: cs ? cs.fontSize : null,
+    minHeight: cs ? cs.minHeight : null
+  };
+  document.title = JSON.stringify(out);
+  var pre = document.createElement("pre");
+  pre.id = "measure";
+  pre.textContent = JSON.stringify(out, null, 2);
+  document.body.appendChild(pre);
+})();
+</script>
+</body></html>

@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import continuous_poll as cp  # noqa: E402
+import poll_units as pu  # noqa: E402
 
 
 class StatePersistenceTests(unittest.TestCase):
@@ -164,6 +165,35 @@ class StatePersistenceTests(unittest.TestCase):
             self.assertEqual(pa.throttle_units_cap(loaded), 48)
             self.assertTrue(pa.prefer_hot_tier(loaded))
             self.assertEqual(loaded["network_throttle"]["healthy_streak"], 0)
+
+
+    def test_load_state_skips_second_parse_and_ignores_caller_mutation(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "state.json"
+            state = cp.default_state()
+            state["units"]["greenhouse:acme"] = {
+                "interval_s": 900,
+                "last_checked_at": "2026-11-27T00:00:00+00:00",
+            }
+            cp._STATE_PARSE_CACHE.clear()
+            with mock.patch("continuous_poll.json.loads", wraps=json.loads) as loads:
+                cp.save_state(state, path)
+                self.assertEqual(loads.call_count, 0)
+                first = cp.load_state(path)
+                self.assertEqual(loads.call_count, 0)
+                first["units"]["greenhouse:acme"]["interval_s"] = 1
+                second = cp.load_state(path)
+                self.assertEqual(loads.call_count, 0)
+            self.assertEqual(second["units"]["greenhouse:acme"]["interval_s"], 900)
+            path.write_text(path.read_text().replace("900", "1800"), encoding="utf-8")
+            os.utime(path, (time.time() + 5, time.time() + 5))
+            third = cp.load_state(path)
+            self.assertEqual(third["units"]["greenhouse:acme"]["interval_s"], 1800)
+
+    def test_release_child_output_heap_collects_generation_zero(self):
+        with mock.patch("gc.collect") as collect, mock.patch("ctypes.CDLL"):
+            cp.release_child_output_heap()
+        collect.assert_called_once_with(0)
 
 
 class DueSelectionTests(unittest.TestCase):
@@ -463,13 +493,13 @@ class BuildCmdTests(unittest.TestCase):
             "builtin", Path("/tmp/bi.json"), lookback_days=1, skip_urls=None,
         )
         self.assertIn("--days-since-updated", cmd)
-        # Healthy lean: Past 24h (floor=1), aligned with Scout hours_old=24.
+        # Past month every tick so a 21-day repost is inside the search.
         days_idx = cmd.index("--days-since-updated")
-        self.assertEqual(cmd[days_idx + 1], "1")
-        self.assertEqual(cmd[days_idx + 1], str(cp.BUILTIN_POLL_DAYS_FLOOR))
+        self.assertEqual(cmd[days_idx + 1], "30")
+        self.assertEqual(cmd[days_idx + 1], str(cp.BUILTIN_POLL_DAYS))
         pages_idx = cmd.index("--max-pages-per-term")
         self.assertEqual(cmd[pages_idx + 1], str(cp.BUILTIN_POLL_MAX_PAGES))
-        self.assertEqual(cp.BUILTIN_POLL_MAX_PAGES, 9)
+        self.assertEqual(cp.BUILTIN_POLL_MAX_PAGES, 25)
         self.assertIn("--terms", cmd)
         # Default fallback when no builtin_terms passed: first continuous term only.
         # Live ticks pass next_builtin_terms() (2 terms) via run_one_source.
@@ -486,8 +516,8 @@ class BuildCmdTests(unittest.TestCase):
             "builtin", Path("/tmp/bi.json"), lookback_days=3, skip_urls=None,
         )
         days_idx = cmd.index("--days-since-updated")
-        # Gap lookback widens Past 24h → Past 3 days.
-        self.assertEqual(cmd[days_idx + 1], "3")
+        # Built In stays on Past month; lookback_days does not narrow it.
+        self.assertEqual(cmd[days_idx + 1], "30")
 
     def test_builtin_cmd_uses_passed_term(self):
         cmd = cp.build_scrape_cmd(
@@ -501,7 +531,7 @@ class BuildCmdTests(unittest.TestCase):
         pages_idx = cmd.index("--max-pages-per-term")
         self.assertEqual(cmd[pages_idx + 1], str(cp.BUILTIN_POLL_MAX_PAGES))
         days_idx = cmd.index("--days-since-updated")
-        self.assertEqual(cmd[days_idx + 1], str(cp.BUILTIN_POLL_DAYS_FLOOR))
+        self.assertEqual(cmd[days_idx + 1], str(cp.BUILTIN_POLL_DAYS))
 
     def test_scout_lean_hours_old_always_24(self):
         """Lean poll Scout stays past-24h even when lookback_days > 1."""
@@ -757,6 +787,107 @@ class MergeYieldOutcomeTests(unittest.TestCase):
             self.assertEqual(result.get("search_stage"), "failed")
             self.assertEqual(result.get("detail_stage"), "skipped")
             merge.assert_not_called()
+
+    def test_builtin_429_partial_merges_and_opens_circuit(self):
+        """Parsed rows survive a 429 storm; the circuit still backs off the next tick."""
+        import poll_units as pu
+
+        with tempfile.TemporaryDirectory() as td:
+            listing = Path(td) / "builtin.json"
+            listing.write_text(
+                json.dumps([{
+                    "title": "Data Analyst",
+                    "company": "Acme",
+                    "job_url": "https://builtin.com/job/data-analyst/1",
+                    "job_url_direct": "https://example.com/apply/1",
+                }]),
+                encoding="utf-8",
+            )
+            state = cp.default_state()
+            now = datetime(2026, 9, 10, 18, 0, tzinfo=timezone.utc)
+            proc = __import__("subprocess").CompletedProcess(
+                ["fake"],
+                0,
+                stdout="",
+                stderr=(
+                    "warn: HTTP 429 exhausted for https://builtin.com/company/sagesure\n"
+                    "partial: http 429 exhausted during detail — keeping 1 listing(s) for merge\n"
+                ),
+            )
+            with mock.patch.object(cp, "listing_path_for", return_value=listing), \
+                 mock.patch.object(cp, "build_scrape_cmd", return_value=["fake"]), \
+                 mock.patch.object(cp, "read_builtin_search_fp", return_value=None), \
+                 mock.patch.object(cp, "write_builtin_search_fp"), \
+                 mock.patch.object(cp, "merge_listing", return_value=(True, "added: 1", 1)) as merge:
+                result = cp.run_one_source(
+                    "builtin",
+                    state,
+                    merge=True,
+                    now=now,
+                    run_cmd=lambda _cmd: proc,
+                )
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["outcome"], "changed")
+            self.assertEqual(result["relevant_new"], 1)
+            merge.assert_called_once()
+            rec = state["sources"]["builtin"]
+            self.assertTrue(pu.is_circuit_open(rec, now))
+            self.assertIn("429", (rec.get("circuit_reason") or "").lower())
+
+    def test_builtin_429_circuit_reason_is_not_the_log_head(self):
+        """A long crawl log must not store a reason that a partial merge then clears."""
+        import poll_units as pu
+
+        with tempfile.TemporaryDirectory() as td:
+            listing = Path(td) / "builtin.json"
+            listing.write_text(
+                json.dumps([{
+                    "title": "Data Analyst",
+                    "company": "Acme",
+                    "job_url": "https://builtin.com/job/data-analyst/1",
+                    "job_url_direct": "https://example.com/apply/1",
+                }]),
+                encoding="utf-8",
+            )
+            state = cp.default_state()
+            now = datetime(2026, 9, 10, 18, 0, tzinfo=timezone.utc)
+            stderr = ("search page ok\n" * 80) + (
+                "warn: HTTP 429 exhausted for https://builtin.com/company/sagesure\n"
+                "partial: http 429 exhausted during detail — keeping 1 listing(s) for merge\n"
+            )
+            proc = __import__("subprocess").CompletedProcess(
+                ["fake"], 0, stdout="", stderr=stderr,
+            )
+            with mock.patch.object(cp, "listing_path_for", return_value=listing), \
+                 mock.patch.object(cp, "build_scrape_cmd", return_value=["fake"]), \
+                 mock.patch.object(cp, "read_builtin_search_fp", return_value=None), \
+                 mock.patch.object(cp, "write_builtin_search_fp"), \
+                 mock.patch.object(cp, "merge_listing", return_value=(True, "added: 1", 1)):
+                result = cp.run_one_source(
+                    "builtin", state, merge=True, now=now, run_cmd=lambda _cmd: proc,
+                )
+            self.assertTrue(result["ok"])
+            rec = state["sources"]["builtin"]
+            self.assertEqual(rec.get("circuit_reason"), "http 429 exhausted")
+            self.assertTrue(pu.is_circuit_open(rec, now))
+
+    def test_jobright_is_in_the_poll_catalog(self):
+        self.assertIn("jobright", cp.catalog_source_ids())
+        cmd = cp.build_scrape_cmd(
+            "jobright",
+            Path("/tmp/jobright.json"),
+            lookback_days=1,
+            skip_urls=None,
+        )
+        self.assertTrue(any(part.endswith("scrape_jobright.py") for part in cmd))
+        self.assertIn("--poll-mode", cmd)
+        self.assertNotIn("--headed", cmd)
+        with mock.patch.object(cp, "adzuna_api_keys_present", return_value=True):
+            enabled = cp.enabled_poll_sources(
+                india=False,
+                poll_sources=cp.default_poll_sources_map(india=False),
+            )
+        self.assertIn("jobright", enabled)
 
     def test_builtin_login_blocker_opens_circuit(self):
         import poll_units as pu
@@ -1058,14 +1189,18 @@ class PerBoardAtsOutcomeTests(unittest.TestCase):
         ) as reposts, mock.patch(
             "poll_batch_pipeline.run_poll_batch_pipeline",
             return_value={"prune": {"moved": 0}},
-        ) as pipeline:
+        ) as pipeline, mock.patch.object(
+            cp, "refresh_poll_skip_urls_after_merge", return_value=3,
+        ) as skip_refresh:
             result, _run = self._merge_listing_with_write_output(
                 "added_id: job-a\nadded_id: job-b\nadded: 2\n",
             )
         self.assertTrue(result[0])
+        skip_refresh.assert_called_once_with(["job-a", "job-b"])
         reposts.assert_called_once_with(["job-a", "job-b"])
         pipeline.assert_called_once_with(["job-a", "job-b"])
         self.assertIn("repost_merged=1", result[1])
+        self.assertIn("skip_urls+=3", result[1])
 
     def test_merge_listing_skips_incremental_repost_merge_without_added_ids(self):
         import dedup_jobs
@@ -1760,6 +1895,34 @@ class AtsProbeMetaTests(unittest.TestCase):
         self.assertEqual(probes[0]["source_id"], "workable")
 
 
+class WorkableCoverageSourceIntervalTests(unittest.TestCase):
+    def test_source_interval_not_poisoned_at_coverage_tmax(self):
+        rec = {"interval_s": 14400, "consecutive_failed": 0, "last_error": None}
+        self.assertFalse(cp.source_interval_is_poisoned("workable", rec))
+
+    def test_workable_not_due_while_cold_units_on_schedule(self):
+        now = datetime(2026, 11, 25, 9, 0, tzinfo=timezone.utc)
+        last = now - timedelta(hours=3)
+        state = cp.default_state()
+        state["sources"]["workable"] = {
+            "last_checked_at": last.isoformat(),
+            "last_ok_at": last.isoformat(),
+            "interval_s": 3600,
+            "consecutive_failed": 0,
+        }
+        state["units"]["workable:acme"] = {
+            "interval_s": 14400,
+            "tier": "COLD",
+            "last_checked_at": last.isoformat(),
+            "last_ok_at": last.isoformat(),
+        }
+        with mock.patch.object(pu, "load_poll_ats_slugs", return_value=[("workable", "acme")]):
+            with mock.patch.object(pu, "compute_tier", return_value="COLD"):
+                info = cp.source_due_info("workable", state, now=now)
+        self.assertFalse(info["due"])
+        self.assertGreaterEqual(info["interval_s"], 14400)
+
+
 class Breezy304AndRollupTests(unittest.TestCase):
     def test_rollup_all_304_is_ok_not_failed(self):
         self.assertEqual(
@@ -1819,6 +1982,176 @@ class Breezy304AndRollupTests(unittest.TestCase):
             self.assertIsNotNone(rec.get("last_ok_at"))
             self.assertEqual(state["units"]["breezy:alpha"]["outcome"], "skipped_304")
             self.assertEqual(state["units"]["breezy:alpha"]["consecutive_failed"], 0)
+
+
+class StateBatchFlushTests(unittest.TestCase):
+    def setUp(self):
+        cp._reset_state_buffers()
+
+    def tearDown(self):
+        cp._reset_state_buffers()
+
+    def test_multiple_updates_within_window_produce_one_write(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "continuous_poll_state.json"
+            # Seed initial state on disk
+            cp.save_state(cp.default_state(), path)
+            real_save = cp.save_state
+            writes = 0
+
+            def counting_save(*args, **kwargs):
+                nonlocal writes
+                writes += 1
+                return real_save(*args, **kwargs)
+
+            clock = [1000.0]
+            with mock.patch.dict(os.environ, {"JOBHUNTER_STATE_FLUSH_INTERVAL_S": "60"}), \
+                 mock.patch.object(cp, "save_state", side_effect=counting_save), \
+                 mock.patch.object(cp.time, "monotonic", side_effect=lambda: clock[0]):
+                base_now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+                # 5 deferred updates within 45s -> 0 disk writes yet
+                for i in range(5):
+                    clock[0] = 1000.0 + i * 10.0
+                    with cp.state_lock(path, save=True, defer_save=True) as state:
+                        cp.mark_checked(
+                            state,
+                            f"src_{i}",
+                            ok=True,
+                            now=base_now + timedelta(seconds=i * 10),
+                        )
+                self.assertEqual(writes, 0)
+
+                # In-memory read snapshot sees all 5 updates immediately
+                with cp.state_lock(path, save=False) as snap:
+                    for i in range(5):
+                        self.assertIn(f"src_{i}", snap["sources"])
+
+                # Advance past the 60s window -> next update flushes once
+                clock[0] = 1065.0
+                with cp.state_lock(path, save=True, defer_save=True) as state:
+                    cp.mark_checked(
+                        state,
+                        "src_5",
+                        ok=True,
+                        now=base_now + timedelta(seconds=65),
+                    )
+                self.assertEqual(writes, 1)
+
+                # Subsequent update within the new 60s window -> still 1 write
+                clock[0] = 1080.0
+                with cp.state_lock(path, save=True, defer_save=True) as state:
+                    cp.mark_checked(
+                        state,
+                        "src_6",
+                        ok=True,
+                        now=base_now + timedelta(seconds=80),
+                    )
+                self.assertEqual(writes, 1)
+
+            # Disk has src_0..src_5 from the single flushed batch
+            on_disk = json.loads(path.read_text(encoding="utf-8"))
+            for i in range(6):
+                self.assertIn(f"src_{i}", on_disk["sources"])
+            self.assertNotIn("src_6", on_disk["sources"])
+
+    def test_shutdown_flush_persists_latest_state_atomically(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "continuous_poll_state.json"
+            cp.save_state(cp.default_state(), path)
+            replace_calls: list[tuple[Path, Path]] = []
+            real_replace = os.replace
+
+            def spy_replace(src, dst):
+                replace_calls.append((Path(src), Path(dst)))
+                return real_replace(src, dst)
+
+            now = datetime(2026, 11, 30, 12, 5, tzinfo=timezone.utc)
+            with mock.patch.dict(os.environ, {"JOBHUNTER_STATE_FLUSH_INTERVAL_S": "300"}), \
+                 mock.patch.object(cp.os, "replace", side_effect=spy_replace):
+                with cp.state_lock(path, save=True, defer_save=True) as state:
+                    cp.mark_checked(state, "remoteok", ok=True, now=now)
+                    state["units"]["greenhouse:acme"] = {
+                        "last_checked_at": cp._iso(now),
+                        "interval_s": 1200,
+                        "outcome": "unchanged",
+                    }
+                # Not yet on disk because within 300s window
+                self.assertEqual(len(replace_calls), 0)
+                pre_disk = json.loads(path.read_text(encoding="utf-8"))
+                self.assertNotIn("remoteok", pre_disk.get("sources", {}))
+
+                # PollWorkerBundle.shutdown() flushes pending state atomically
+                bundle = cp.PollWorkerBundle()
+                bundle._state_path = path
+                bundle.shutdown(timeout=1.0)
+
+                self.assertEqual(len(replace_calls), 1)
+                self.assertEqual(replace_calls[0][1], path)
+                self.assertTrue(str(replace_calls[0][0]).endswith(".tmp"))
+
+            post_disk = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                post_disk["sources"]["remoteok"]["last_checked_at"],
+                cp._iso(now),
+            )
+            self.assertEqual(
+                post_disk["units"]["greenhouse:acme"]["interval_s"],
+                1200,
+            )
+
+    def test_scheduling_decisions_identical_batched_vs_unbatched(self):
+        def run_sequence(flush_interval_s: str) -> list[dict]:
+            cp._reset_state_buffers()
+            with cp._DUE_MEMORY_MU:
+                cp._DUE_MEMORY.clear()
+            with tempfile.TemporaryDirectory() as td:
+                path = Path(td) / "continuous_poll_state.json"
+                t0 = datetime(2026, 11, 30, 14, 0, tzinfo=timezone.utc)
+                enabled = ["remoteok", "remotive", "himalayas", "jobicy"]
+                init = cp.default_state()
+                stale = cp._iso(t0 - timedelta(hours=4))
+                for sid in enabled:
+                    rec = cp.source_record(init, sid)
+                    rec["last_checked_at"] = stale
+                    rec["interval_s"] = 1800
+                cp.save_state(init, path)
+                decisions: list[dict] = []
+                with mock.patch.dict(
+                    os.environ,
+                    {"JOBHUNTER_STATE_FLUSH_INTERVAL_S": flush_interval_s},
+                ):
+                    for step in range(4):
+                        now = t0 + timedelta(seconds=step * 30)
+                        with cp.state_lock(path, save=False) as snap:
+                            cp.ensure_source_clocks(snap, now)
+                            work = cp.select_family_work(
+                                "feeds",
+                                snap,
+                                now,
+                                enabled=enabled,
+                                unit_limit=10,
+                            )
+                        decisions.append({
+                            "step": step,
+                            "sources": list(work.get("sources") or []),
+                        })
+                        if work.get("sources"):
+                            chosen = work["sources"][0]
+                            with cp.state_lock(path, save=True, defer_save=True) as st:
+                                cp.mark_checked(
+                                    st,
+                                    chosen,
+                                    ok=True,
+                                    outcome="unchanged",
+                                    now=now,
+                                )
+                return decisions
+
+        unbatched = run_sequence("0")
+        batched = run_sequence("60")
+        self.assertEqual(batched, unbatched)
+        # Sanity: sources actually rotated out after being checked
+        self.assertNotEqual(batched[0]["sources"], batched[-1]["sources"])
 
 
 if __name__ == "__main__":

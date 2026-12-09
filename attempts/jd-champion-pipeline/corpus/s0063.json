@@ -1,0 +1,20 @@
+{
+  "id": "s0063",
+  "key": "332d4efae465",
+  "source": "adzuna",
+  "source_family": "adzuna",
+  "company": "United Technology",
+  "title": "Pega Data Scientist – Marketing Analytics / Banking",
+  "issue_tags": [
+    "wall"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 1703,
+  "text": "JOB TITLE: Pega Data Scientist – Marketing Analytics / Banking Job Summary We are seeking an experienced Pega Data Scientist / Marketing Analytics Consultant with expertise in Pega CDH, customer decisioning, predictive modeling, and marketing analytics within the Banking, Financial Services, or Credit Card domain. The ideal candidate should combine strong analytical skills with hands-on experience in customer decisioning implementations, marketing insights, and data-driven personalization. Key Responsibilities Support Pega CDH and decisioning implementations. Develop and analyze predictive models for customer engagement and marketing initiatives. Perform customer segmentation and campaign analytics. Analyze customer behavior, marketing performance, and business outcomes. Work with banking and financial services stakeholders to identify data-driven opportunities. Develop analytical insights using SQL and relevant analytical tools. Support customer personalization and marketing optimization initiatives. Collaborate with business and technical teams to translate analytical findings into actionable recommendations. Must-Have Skills Pega CDH / Decisioning Implementation Experience Data Science & Marketing Analytics Banking / Financial Services / Credit Card Domain Predictive Modeling Customer Segmentation Campaign Analytics Strong SQL & Data Analysis Stakeholder Communication & Business Consulting Preferred Skills Pega Decisioning Consultant Certification or Certified Pega Data Scientist. Python, R, or similar analytical tools. Customer Journey Analytics. AI-Driven Personalization. Customer Lifetime Value (CLV) Analysis. Churn Modeling. Propensity Modeling. Attribution Analytics.",
+  "html": "",
+  "gold": "JOB TITLE: Pega Data Scientist – Marketing Analytics / Banking Job Summary We are seeking an experienced Pega Data Scientist / Marketing Analytics Consultant with expertise in Pega CDH, customer decisioning, predictive modeling, and marketing analytics within the Banking, Financial Services, or Credit Card domain.\n\nThe ideal candidate should combine strong analytical skills with hands-on experience in customer decisioning implementations, marketing insights, and data-driven personalization.\n\n#### Key Responsibilities\n\nSupport Pega CDH and decisioning implementations.\n\nDevelop and analyze predictive models for customer engagement and marketing initiatives.\n\nPerform customer segmentation and campaign analytics.\n\nAnalyze customer behavior, marketing performance, and business outcomes.\n\nWork with banking and financial services stakeholders to identify data-driven opportunities.\n\nDevelop analytical insights using SQL and relevant analytical tools.\n\nSupport customer personalization and marketing optimization initiatives.\n\nCollaborate with business and technical teams to translate analytical findings into actionable recommendations.\n\nMust-Have Skills Pega CDH / Decisioning Implementation Experience Data Science & Marketing Analytics Banking / Financial Services / Credit Card Domain Predictive Modeling Customer Segmentation Campaign Analytics Strong SQL & Data Analysis Stakeholder Communication & Business Consulting Preferred Skills Pega Decisioning Consultant Certification or Certified Pega Data Scientist.\n\nPython, R, or similar analytical tools.\n\nCustomer Journey Analytics.\n\nAI-Driven Personalization.\n\nCustomer Lifetime Value (CLV) Analysis.\n\nChurn Modeling.\n\nPropensity Modeling.\n\nAttribution Analytics.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

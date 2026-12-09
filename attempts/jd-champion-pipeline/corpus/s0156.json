@@ -1,0 +1,22 @@
+{
+  "id": "s0156",
+  "key": "synth05",
+  "source": "other",
+  "source_family": "other",
+  "company": "Lumen Freight",
+  "title": "BI Analyst",
+  "issue_tags": [
+    "html_nested",
+    "short",
+    "tableish"
+  ],
+  "has_html": true,
+  "synthetic": true,
+  "orig_len": 109,
+  "text": "Area\nTool\nWarehouse\nSnowflake\nTransforms\nSQL\nLumen Freight reports on dock dwell. The posting lists no bonus.",
+  "html": "<table><tr><th>Area</th><th>Tool</th></tr><tr><td>Warehouse</td><td>Snowflake</td></tr><tr><td>Transforms</td><td>SQL</td></tr></table><p>Lumen Freight reports on dock dwell. The posting lists no bonus.</p>",
+  "gold": "| Area | Tool |\n| Warehouse | Snowflake |\n| Transforms | SQL |\n\nLumen Freight reports on dock dwell. The posting lists no bonus.",
+  "gold_provenance": "html_sanitize_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

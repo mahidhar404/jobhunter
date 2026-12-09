@@ -51,8 +51,16 @@ class PostingKeyTests(unittest.TestCase):
                 "builtin.com:424242",
             "https://remoteok.com/remote-jobs/7":
                 "remoteok.com:7",
+            "https://remoteOK.com/remote-jobs/remote-senior-data-engineer-lemon-io-1138229":
+                "remoteok.com:1138229",
             "https://remotive.com/remote-jobs/view/8/role":
                 "remotive.com:8",
+            "https://internshala.com/internship/detail/work-from-home-data-science-internship-at-acme1796633760":
+                "internshala.com:1796633760",
+            "https://weworkremotely.com/remote-jobs/upstart-senior-data-platform-engineer":
+                "weworkremotely.com:upstart-senior-data-platform-engineer",
+            "https://authenticjobs.com/job/1/openai-data-scientist/":
+                "authenticjobs.com:1",
         }
         for url, expected in cases.items():
             with self.subTest(url=url):
@@ -124,6 +132,30 @@ class PostingKeyTests(unittest.TestCase):
         }
         self.assertEqual(ats_org_key(ashby), "ashby:acme")
 
+    def test_ats_org_key_cache_matches_uncached_and_drops_on_edit(self):
+        from posting_identity import (
+            _ats_org_key_uncached,
+            ats_org_key,
+            clear_ats_org_key_cache,
+        )
+
+        clear_ats_org_key_cache()
+        job = {
+            "company": "Microsoft",
+            "apply_url": "https://www.linkedin.com/jobs/view/1234567890",
+            "description": "https://boards.greenhouse.io/acme/jobs/1234567",
+        }
+        self.assertEqual(ats_org_key(job), "greenhouse:acme")
+        self.assertEqual(ats_org_key(job), _ats_org_key_uncached(job))
+        self.assertIsNone(ats_org_key(None))
+        job["description"] = ""
+        self.assertEqual(ats_org_key(job), "company:microsoft")
+        job["apply_url"] = (
+            "https://jobs.ashbyhq.com/acme/11111111-1111-1111-1111-111111111111"
+        )
+        self.assertEqual(ats_org_key(job), "ashby:acme")
+        clear_ats_org_key_cache()
+
 
 class DiscoveryWriteIdentityTests(unittest.TestCase):
     def test_matches_existing_alternate_url_and_folds_new_urls(self):
@@ -187,6 +219,19 @@ class DiscoveryWriteIdentityTests(unittest.TestCase):
                 blocked_ids={"acme-data-scientist"},
             )
         )
+
+    def test_fresh_board_id_suffixes_past_blocked_base_id(self):
+        listing = {
+            "company": "Acme",
+            "title": "Data Scientist",
+            "job_url": "https://jobicy.com/jobs/2000-data-scientist",
+        }
+        minted = generated_job_id(
+            listing,
+            existing_ids={"acme-data-scientist"},
+            blocked_ids={"acme-data-scientist"},
+        )
+        self.assertEqual(minted, "acme-data-scientist-2")
 
     def test_does_not_fold_into_deleted_job_via_posting_key(self):
         deleted = {

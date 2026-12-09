@@ -14,12 +14,12 @@ sys.path.insert(0, str(ROOT / "dashboard"))
 import server as srv  # noqa: E402
 
 
-def test_discovery_settings_default_builtin_days_is_seven() -> None:
+def test_discovery_settings_default_builtin_days_is_past_month() -> None:
     with tempfile.TemporaryDirectory() as td:
         settings_file = Path(td) / "discovery_settings.json"
         with mock.patch.object(srv, "DISCOVERY_SETTINGS_FILE", settings_file):
             defaults = srv.load_discovery_settings()
-    assert defaults["builtin_days_since_updated"] == 7
+    assert defaults["builtin_days_since_updated"] == 30
 
 
 def test_discovery_settings_round_trip_allowlisted_days() -> None:
@@ -36,8 +36,10 @@ def test_discovery_settings_reject_unsupported_days() -> None:
     with tempfile.TemporaryDirectory() as td:
         settings_file = Path(td) / "discovery_settings.json"
         with mock.patch.object(srv, "DISCOVERY_SETTINGS_FILE", settings_file):
+            saved = srv.save_discovery_settings({"builtin_days_since_updated": 21})
+            assert saved["builtin_days_since_updated"] == 21
             try:
-                srv.save_discovery_settings({"builtin_days_since_updated": 14})
+                srv.save_discovery_settings({"builtin_days_since_updated": 31})
                 raise AssertionError("expected ValueError")
             except ValueError as e:
                 assert "builtin_days_since_updated" in str(e)
@@ -46,14 +48,11 @@ def test_discovery_settings_reject_unsupported_days() -> None:
 def test_normalize_builtin_days_allowlist() -> None:
     assert srv.normalize_builtin_days_since_updated(1) == 1
     assert srv.normalize_builtin_days_since_updated("10") == 10
-    assert srv.normalize_builtin_days_since_updated(None) == 7
+    assert srv.normalize_builtin_days_since_updated(21) == 21
+    assert srv.normalize_builtin_days_since_updated(30) == 30
+    assert srv.normalize_builtin_days_since_updated(None) == 30
     try:
-        srv.normalize_builtin_days_since_updated(14)
-        raise AssertionError("expected ValueError")
-    except ValueError:
-        pass
-    try:
-        srv.normalize_builtin_days_since_updated(30)
+        srv.normalize_builtin_days_since_updated(31)
         raise AssertionError("expected ValueError")
     except ValueError:
         pass
@@ -94,7 +93,7 @@ def test_ui_discover_popover_has_per_source_days_control() -> None:
 
 
 if __name__ == "__main__":
-    test_discovery_settings_default_builtin_days_is_seven()
+    test_discovery_settings_default_builtin_days_is_past_month()
     test_discovery_settings_round_trip_allowlisted_days()
     test_discovery_settings_reject_unsupported_days()
     test_normalize_builtin_days_allowlist()

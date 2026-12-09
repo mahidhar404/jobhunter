@@ -1,0 +1,22 @@
+{
+  "id": "s0152",
+  "key": "synth01",
+  "source": "other",
+  "source_family": "other",
+  "company": "Northwind Analytics",
+  "title": "Data Scientist",
+  "issue_tags": [
+    "amazon_style",
+    "boilerplate",
+    "wall"
+  ],
+  "has_html": false,
+  "synthetic": true,
+  "orig_len": 508,
+  "text": "Northwind Analytics is hiring a Data Scientist. Key job responsibilities include building ranking models, reviewing feature pipelines, and writing decision memos for the marketplace team. Basic Qualifications 3 or more years with Python and SQL. Preferred Qualifications experience with experiment readouts. A day in the life starts with a standup and ends with a written note. We do not state a salary in this posting. This role is not on-call. Equal Opportunity Employer Northwind does not ask for a photo.",
+  "html": "",
+  "gold": "Northwind Analytics is hiring a Data Scientist.\n\n#### Key job responsibilities\n\ninclude building ranking models, reviewing feature pipelines, and writing decision memos for the marketplace team.\n\n#### Basic Qualifications\n\n3 or more years with Python and SQL.\n\n#### Preferred Qualifications\n\nexperience with experiment readouts.\n\n#### A day in the life\n\nstarts with a standup and ends with a written note. We do not state a salary in this posting. This role is not on-call.\n\n#### Equal Opportunity Employer\n\nNorthwind does not ask for a photo.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

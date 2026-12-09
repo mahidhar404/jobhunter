@@ -1,0 +1,20 @@
+{
+  "id": "s0106",
+  "key": "fc1a4556cc14",
+  "source": "jazzhr",
+  "source_family": "other",
+  "company": "International Medical Group",
+  "title": "Business Intelligence Senior Data Engineer",
+  "issue_tags": [
+    "plain"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 677,
+  "text": "We are Hiring!\nWe at International Medical Group®, Inc. (IMG®) can only fully realize our mission when talented, passionate people come together to get the job done.\nAs one of the world’s top travel medical insurance companies, IMG® helps individuals and companies of all sizes. Every second of every day, vacationers, those working or living abroad, people traveling frequently between countries, and those who maintain multiple countries of residence find Global Peace of Mind® through our products.\nCome help IMG® get to work! We are looking to grow our teams with people who share our energy and enthusiasm for being there with our insured members wherever life takes them.",
+  "html": "",
+  "gold": "We are Hiring!\n\nWe at International Medical Group®, Inc. (IMG®) can only fully realize our mission when talented, passionate people come together to get the job done.\n\nAs one of the world’s top travel medical insurance companies, IMG® helps individuals and companies of all sizes.\n\nEvery second of every day, vacationers, those working or living abroad, people traveling frequently between countries, and those who maintain multiple countries of residence find Global Peace of Mind® through our products.\n\nCome help IMG® get to work!\n\nWe are looking to grow our teams with people who share our energy and enthusiasm for being there with our insured members wherever life takes them.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

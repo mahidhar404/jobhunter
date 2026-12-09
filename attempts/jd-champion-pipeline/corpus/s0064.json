@@ -1,0 +1,20 @@
+{
+  "id": "s0064",
+  "key": "4cf03728fc50",
+  "source": "adzuna",
+  "source_family": "adzuna",
+  "company": "AfterQuery",
+  "title": "Research Scientist - Frontier Evaluations",
+  "issue_tags": [
+    "plain"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 500,
+  "text": "About AfterQuery AfterQuery is an applied research lab curating data solutions for foundation model development. We serve every frontier AI lab with the mission of delivering the best data to power the best models. In doing so, we can make expertise that once took a lifetime to build available to anyone who needs it. Our customers are the ones building the foundation models themselves and our work sits directly in the loop of how those systems improve. This is a rare opportunity to join a compa…",
+  "html": "",
+  "gold": "About AfterQuery AfterQuery is an applied research lab curating data solutions for foundation model development.\n\nWe serve every frontier AI lab with the mission of delivering the best data to power the best models.\n\nIn doing so, we can make expertise that once took a lifetime to build available to anyone who needs it.\n\nOur customers are the ones building the foundation models themselves and our work sits directly in the loop of how those systems improve.\n\nThis is a rare opportunity to join a compa…",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

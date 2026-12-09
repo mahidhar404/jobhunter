@@ -1,0 +1,94 @@
+{
+  "kind": "test-uncapped",
+  "n_jobs": 83,
+  "n_scored": 83,
+  "missing": [],
+  "uncapped_n": 83,
+  "oom_n": 0,
+  "max_sent_chars": 18223,
+  "overall": {
+    "n": 83,
+    "gate_pass_rate": 0.3494,
+    "gate_pass_n": 29,
+    "mean_fidelity": 0.8259,
+    "mean_gram5": 0.7959,
+    "mean_invented": 0.95,
+    "structure_rate": 0.0,
+    "structure_n": 68,
+    "mean_length_ratio": 0.7269,
+    "name": "overall",
+    "gate_pass_rate_full": 0.3493975903614458,
+    "mean_fidelity_full": 0.8258662650602409,
+    "mean_invented_full": 0.9518072289156626,
+    "fail_reasons": {
+      "gram5": 51,
+      "list": 17,
+      "entity": 31,
+      "heading": 6
+    }
+  },
+  "by_stratum": {
+    "html_sidecar": {
+      "n": 18,
+      "gate_pass_rate": 0.3889,
+      "gate_pass_n": 7,
+      "mean_fidelity": 0.7836,
+      "mean_gram5": 0.8162,
+      "mean_invented": 0.67,
+      "structure_rate": 0.0,
+      "structure_n": 17,
+      "mean_length_ratio": 0.7258,
+      "name": "html_sidecar",
+      "gate_pass_rate_full": 0.3888888888888889,
+      "mean_fidelity_full": 0.7836055555555556,
+      "mean_invented_full": 0.6666666666666666,
+      "fail_reasons": {
+        "gram5": 10,
+        "entity": 8,
+        "list": 10,
+        "heading": 6
+      }
+    },
+    "plain_structured": {
+      "n": 51,
+      "gate_pass_rate": 0.2745,
+      "gate_pass_n": 14,
+      "mean_fidelity": 0.8219,
+      "mean_gram5": 0.7729,
+      "mean_invented": 1.1,
+      "structure_rate": 0.0,
+      "structure_n": 51,
+      "mean_length_ratio": 0.6579,
+      "name": "plain_structured",
+      "gate_pass_rate_full": 0.27450980392156865,
+      "mean_fidelity_full": 0.8219098039215686,
+      "mean_invented_full": 1.0980392156862746,
+      "fail_reasons": {
+        "gram5": 35,
+        "list": 7,
+        "entity": 20
+      }
+    },
+    "plain_unstructured": {
+      "n": 14,
+      "gate_pass_rate": 0.5714,
+      "gate_pass_n": 8,
+      "mean_fidelity": 0.8946,
+      "mean_gram5": 0.8532,
+      "mean_invented": 0.79,
+      "structure_rate": null,
+      "structure_n": 0,
+      "mean_length_ratio": 0.9794,
+      "name": "plain_unstructured",
+      "gate_pass_rate_full": 0.5714285714285714,
+      "mean_fidelity_full": 0.8946142857142857,
+      "mean_invented_full": 0.7857142857142857,
+      "fail_reasons": {
+        "gram5": 6,
+        "entity": 3
+      }
+    }
+  },
+  "truncated_lora_mean_fidelity": 0.797027,
+  "chain_mean_fidelity": 0.992057
+}

@@ -1,0 +1,9 @@
+- Clean messy operational tables  
+- Build metrics layer  
+- Keep definitions of revenue and active customer in one place  
+- Tools in use: SQL, dbt, and a BI tool  
+- You will not own machine learning models  
+- The hiring manager wants someone who has maintained a dbt project for at least one year  
+- Travel: none  
+- Page repeats the title Analytics Engineer below for tracking pixels  
+- <span class="track">job_id=pk-441</span>

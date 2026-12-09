@@ -14,13 +14,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from apply_urls import (  # noqa: E402
+    apply_type_for_listing,
     apply_url_is_accepted_hop_destination,
     enrich_listing_urls,
     is_aggregator_url,
     is_ats_or_company_apply,
     is_easy_apply_job,
     is_intermediate_board_url,
+    display_unresolved_apply_url,
     is_known_ats_url,
+    job_has_concrete_listing_url,
     merge_listing_pair,
     normalize_url,
     prefer_apply_url,
@@ -243,6 +246,33 @@ class TestEasyApplySSot(unittest.TestCase):
             )
         )
 
+    def test_apply_type_easy_direct_or_blank(self):
+        from apply_urls import stamp_apply_type
+
+        self.assertEqual(
+            apply_type_for_listing({"easy_apply": True, "job_url": "https://www.linkedin.com/jobs/view/1"}),
+            "easy_apply",
+        )
+        self.assertEqual(
+            apply_type_for_listing({"isEasyApply": True}),
+            "easy_apply",
+        )
+        self.assertEqual(
+            apply_type_for_listing({"apply_url": "https://boards.greenhouse.io/acme/jobs/1"}),
+            "direct",
+        )
+        self.assertIsNone(
+            apply_type_for_listing({"apply_url": "https://www.linkedin.com/jobs/view/1"})
+        )
+        self.assertIsNone(
+            apply_type_for_listing({"unresolved_apply_url": True, "apply_url": "https://builtin.com/job/x/1"})
+        )
+        row = {}
+        stamp_apply_type(row, "easy_apply")
+        self.assertEqual(row["apply_kind"], "easy_apply")
+        stamp_apply_type(row, None)
+        self.assertEqual(row["apply_kind"], "easy_apply")
+
     def test_resolve_and_export_reexport_same_function(self):
         import resolve_apply_urls as rau
 
@@ -282,6 +312,73 @@ class TestHopDestinationSSot(unittest.TestCase):
             )
         )
         self.assertFalse(apply_url_is_accepted_hop_destination(""))
+
+
+class TestUnresolvedUrlPredicate(unittest.TestCase):
+    def test_grnh_and_ats_are_concrete_even_when_stamped(self):
+        job = {
+            "apply_url": "https://grnh.se/abc123",
+            "job_url": "https://builtin.com/job/talkdesk",
+            "unresolved_apply_url": True,
+        }
+        self.assertTrue(job_has_concrete_listing_url(job))
+        self.assertFalse(display_unresolved_apply_url(job))
+
+    def test_known_ats_and_company_pages(self):
+        for url in (
+            "https://job-boards.greenhouse.io/talkdesk/jobs/1",
+            "https://jobs.lever.co/acme/abcd",
+            "https://jobs.ashbyhq.com/acme/role",
+            "https://acme.wd5.myworkdayjobs.com/en-US/job/1",
+            "https://fa-ertb.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/1",
+            "https://amazon.jobs/en/jobs/1",
+        ):
+            self.assertTrue(job_has_concrete_listing_url({"apply_url": url}), url)
+            self.assertFalse(
+                display_unresolved_apply_url({"apply_url": url, "unresolved_apply_url": True}),
+                url,
+            )
+
+    def test_aggregator_stamp_stays_unresolved(self):
+        for url in (
+            "https://www.linkedin.com/jobs/view/1",
+            "https://www.indeed.com/viewjob?jk=abc",
+            "https://www.dice.com/job-detail/abc",
+            "https://www.builtin.com/job/photon",
+            "https://jobright.ai/jobs/info/1",
+            "https://www.adzuna.com/details/1",
+        ):
+            job = {"apply_url": url, "unresolved_apply_url": True}
+            self.assertFalse(job_has_concrete_listing_url(job), url)
+            self.assertTrue(display_unresolved_apply_url(job), url)
+
+    def test_alternate_or_description_ats_clears_stamp(self):
+        self.assertTrue(
+            job_has_concrete_listing_url({
+                "apply_url": "https://www.linkedin.com/jobs/view/1",
+                "alternate_urls": ["https://jobs.lever.co/acme/role"],
+                "unresolved_apply_url": True,
+            })
+        )
+        self.assertTrue(
+            job_has_concrete_listing_url({
+                "apply_url": "https://www.indeed.com/viewjob?jk=1",
+                "job_description": "Apply at https://grnh.se/shortlink today",
+                "unresolved_apply_url": True,
+            })
+        )
+        self.assertFalse(
+            display_unresolved_apply_url({
+                "apply_url": "https://www.linkedin.com/jobs/view/1",
+                "source_url": "https://boards.greenhouse.io/acme/jobs/9",
+                "unresolved_apply_url": True,
+            })
+        )
+
+    def test_unstamped_aggregator_does_not_invent_a_chip(self):
+        self.assertFalse(
+            display_unresolved_apply_url({"apply_url": "https://www.linkedin.com/jobs/view/1"})
+        )
 
 
 class TestManualApplyUrl(unittest.TestCase):

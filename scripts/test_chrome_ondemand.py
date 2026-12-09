@@ -2,6 +2,7 @@
 """Unit tests for scripts/chrome_ondemand.py (on-demand dedicated Chromes)."""
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -22,6 +23,27 @@ from chrome_ondemand import (  # noqa: E402
     start_partyrock_noschtask,
     stop_role,
 )
+
+
+class PiSkipsChromeTests(unittest.TestCase):
+    def test_pi_linkedin_and_partyrock_return_without_starting(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "JOBHUNTER_INSTANCE": "orangepi",
+                "JOBHUNTER_DESKTOP_CHROME": "",
+                "JOBHUNTER_DOCTOR_SKIP_CDP": "",
+            },
+            clear=False,
+        ):
+            with mock.patch("chrome_ondemand._run_open_ps1") as run:
+                linkedin = start_linkedin_noschtask()
+                party = start_partyrock_noschtask()
+        run.assert_not_called()
+        self.assertEqual(linkedin.get("reason"), "desktop_only")
+        self.assertEqual(party.get("reason"), "desktop_only")
+        self.assertFalse(linkedin.get("started"))
+        self.assertFalse(party.get("started"))
 
 
 class MarkerTests(unittest.TestCase):
@@ -203,6 +225,47 @@ class StopRoleTests(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertEqual(out["killed"], [111, 222])
         self.assertEqual(term.call_count, 2)
+
+    def test_close_if_idle_skips_linkedin_when_keep_open(self) -> None:
+        from chrome_ondemand import close_if_idle
+
+        with mock.patch.dict(
+            os.environ, {"JOBHUNTER_LINKEDIN_KEEP_OPEN": "1"}, clear=False
+        ), mock.patch("chrome_ondemand.is_idle", return_value=True), mock.patch(
+            "chrome_ondemand.stop_role"
+        ) as stop:
+            out = close_if_idle(LINKEDIN)
+            stop.assert_not_called()
+        self.assertEqual(out.get("skipped"), "keep_open")
+
+    def test_close_if_idle_still_closes_linkedin_when_not_keep_open(self) -> None:
+        from chrome_ondemand import close_if_idle
+
+        with mock.patch.dict(
+            os.environ,
+            {"JOBHUNTER_LINKEDIN_KEEP_OPEN": "0", "JOBHUNTER_INSTANCE": ""},
+            clear=False,
+        ), mock.patch("chrome_ondemand.is_idle", return_value=True), mock.patch(
+            "chrome_ondemand.pids_for_role", return_value=[7]
+        ), mock.patch(
+            "chrome_ondemand.stop_role", return_value={"ok": True, "killed": [7]}
+        ) as stop:
+            out = close_if_idle(LINKEDIN)
+            stop.assert_called_once()
+        self.assertEqual(out.get("killed"), [7])
+
+    def test_close_if_idle_partyrock_unaffected_by_keep_open(self) -> None:
+        from chrome_ondemand import close_if_idle
+
+        with mock.patch.dict(
+            os.environ, {"JOBHUNTER_LINKEDIN_KEEP_OPEN": "1"}, clear=False
+        ), mock.patch("chrome_ondemand.is_idle", return_value=True), mock.patch(
+            "chrome_ondemand.pids_for_role", return_value=[9]
+        ), mock.patch(
+            "chrome_ondemand.stop_role", return_value={"ok": True, "killed": [9]}
+        ) as stop:
+            close_if_idle(PARTYROCK)
+            stop.assert_called_once()
 
     def test_pids_for_role_includes_cdp_listener_when_snapshot_empty(self) -> None:
         from chrome_ondemand import pids_for_role

@@ -54,6 +54,19 @@ class RssFeedTests(unittest.TestCase):
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["company"], "OpenAI")
 
+    def test_parse_authenticjobs_role_at_company_title(self):
+        xml = """<?xml version="1.0"?>
+        <rss><channel><item>
+          <title>Data Scientist at Reddit - Remote</title>
+          <link>https://authenticjobs.com/job/42/reddit-data-scientist/</link>
+          <pubDate>Mon, 18 Aug 2026 12:00:00 GMT</pubDate>
+          <description><![CDATA[<p>Build data models.</p>]]></description>
+        </item></channel></rss>"""
+        jobs = srf.parse_authenticjobs(ET.fromstring(xml))
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0]["company"], "Reddit")
+        self.assertEqual(jobs[0]["title"], "Data Scientist")
+
     def test_scrape_fixture(self):
         def fake_fetch(url: str):
             if "weworkremotely" in url:

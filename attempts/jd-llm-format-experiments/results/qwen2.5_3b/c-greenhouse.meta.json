@@ -1,0 +1,16 @@
+{
+  "wall_s": 1.655,
+  "error": null,
+  "total_duration_ns": 1633087200,
+  "load_duration_ns": 2072800,
+  "prompt_eval_count": 257,
+  "prompt_eval_duration_ns": 32445999,
+  "eval_count": 174,
+  "eval_duration_ns": 1590647000,
+  "chars": 827,
+  "done": true,
+  "done_reason": "stop",
+  "model": "qwen2.5:3b",
+  "sample": "c-greenhouse.txt",
+  "size_bytes": 1929912432
+}

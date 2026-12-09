@@ -1,0 +1,20 @@
+{
+  "id": "s0071",
+  "key": "d8a448f18332",
+  "source": "indeed",
+  "source_family": "indeed",
+  "company": "VGreenTek",
+  "title": "Statistical Programmer_100% REMOTE",
+  "issue_tags": [
+    "markdown"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 1338,
+  "text": "**Statistical Programmer\\_100% REMOTE**  \n\n**Job Type: Full TIme**  \n\n**Location: Remote**  \n\n**Experience: 5\\-15 years**  \n\n**Domain: R\\&D Analytics/Cosmetics/FMCG (preferred but not mandatory)**  \n\n  \n\n  \n\nRequired Skills  \n\n5\\+ years of hands\\-on experience in statistical data analysis.  \n\nStrong understanding of statistics: distributions, hypothesis testing, regression, non\\-parametric methods, DoE is a plus.  \n\nProficient in Python: pandas, numpy, scipy, matplotlib, seaborn.  \n\nGood knowledge of SQL (SELECT, JOIN, GROUP BY, filtering).  \n\nExperience in predictive modeling using scikit\\-learn (classification and/or regression models).  \n\nAbility to translate complex statistical outputs into simple, meaningful insights.  \n\nStrong attention to detail, structured thinking, and clear communication.  \n\nAbility to work independently in long\\-term research\\-oriented projects.  \n\nPreferred Skills (Nice\\-to\\-have)  \n\n  \n\nExperience with cosmetic, FMCG, pharmaceutical, or scientific datasets.  \n\nExperience with scikit\\-learn (for basic ML models).  \n\nExperience working with large datasets and multiple variable groups.  \n\nUnderstanding of sensory, instrumental or formulation data (big plus).\n\n\nEducation  \n\nMaster’s or Bachelor’s degree in Statistics, Data Science, Mathematics, Biostatistics, or a related quantitative field.",
+  "html": "",
+  "gold": "#### **Statistical Programmer\\_100% REMOTE**\n\n#### **Job Type: Full TIme**\n\n#### **Location: Remote**\n\n#### **Experience: 5\\-15 years**\n\n#### **Domain: R\\&D Analytics/Cosmetics/FMCG (preferred but not mandatory)**\n\n#### Required Skills\n\n5\\+ years of hands\\-on experience in statistical data analysis.\n\nStrong understanding of statistics: distributions, hypothesis testing, regression, non\\-parametric methods, DoE is a plus.\n\nProficient in Python: pandas, numpy, scipy, matplotlib, seaborn.\n\nGood knowledge of SQL (SELECT, JOIN, GROUP BY, filtering).\n\nExperience in predictive modeling using scikit\\-learn (classification and/or regression models).\n\nAbility to translate complex statistical outputs into simple, meaningful insights.\n\nStrong attention to detail, structured thinking, and clear communication.\n\nAbility to work independently in long\\-term research\\-oriented projects.\n\nPreferred Skills (Nice\\-to\\-have)\n\nExperience with cosmetic, FMCG, pharmaceutical, or scientific datasets.\n\nExperience with scikit\\-learn (for basic ML models).\n\nExperience working with large datasets and multiple variable groups.\n\nUnderstanding of sensory, instrumental or formulation data (big plus).\n\nEducation\n\nMaster’s or Bachelor’s degree in Statistics, Data Science, Mathematics, Biostatistics, or a related quantitative field.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

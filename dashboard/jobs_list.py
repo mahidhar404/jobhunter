@@ -19,6 +19,7 @@ _DASH = Path(__file__).resolve().parent
 for _p in (_DASH, _SCRIPTS):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
+from apply_urls import job_has_concrete_listing_url  # noqa: E402
 from discovery_complete import (  # noqa: E402
     deleted_reason_counts_from_jobs,
     is_silent_deleted_job,
@@ -52,6 +53,11 @@ VALID_QUEUES = frozenset(
     {"open", "applied", "ready", "stuck", "progress", "deleted", "all"}
 )
 COUNT_KEYS = ("open", "ready", "stuck", "progress", "applied", "deleted")
+# Dupes tab payload caps. groups_total still counts every open company+title pair.
+MAX_NEAR_DUP_OPEN_GROUPS = 64
+MAX_NEAR_DUP_OPEN_IDS = 64
+MAX_NEAR_DUP_FULL_GROUPS = 500
+MAX_NEAR_DUP_FULL_IDS = 40
 
 
 class JobsListQuery(NamedTuple):
@@ -246,6 +252,23 @@ def _release_jobs_list_slow_slot() -> None:
             _jobs_list_slow_slots -= 1
 
 
+def jobs_list_cache_snapshot() -> dict[str, Any]:
+    """Lightweight /api/jobs list cache stats for system health."""
+    with _jobs_list_cache_lock:
+        pages = _jobs_list_cache.get("pages")
+        page_count = len(pages) if isinstance(pages, dict) else 0
+        body = _jobs_list_cache.get("body_bytes")
+        return {
+            "revision": _jobs_list_cache.get("revision"),
+            "etag": _jobs_list_cache.get("etag"),
+            "fill_hold": _jobs_list_cache.get("fill_hold"),
+            "body_bytes": len(body) if isinstance(body, (bytes, bytearray)) else None,
+            "page_entries": page_count,
+            "slow_slots_in_use": _jobs_list_slow_slots,
+            "slow_slot_cap": _JOBS_LIST_SLOW_SLOTS,
+        }
+
+
 def invalidate_jobs_list_cache(cache: dict | None = None, lock: threading.Lock | None = None) -> None:
     target = cache if cache is not None else _jobs_list_cache
     with lock or _jobs_list_cache_lock:
@@ -418,6 +441,11 @@ def slim_job_for_list(
     else:
         out.pop("alternate_urls", None)
 
+    # Same rule as the portal catalog: a direct ATS/company URL clears a
+    # stale Unresolved URL stamp. Does not write jobs.db.
+    if out.get("unresolved_apply_url") and job_has_concrete_listing_url(job):
+        out["unresolved_apply_url"] = False
+
     if status == "deleted" or status.startswith("skipped_"):
         out = {k: v for k, v in out.items() if k in _DELETED_LIST_KEYS}
 
@@ -536,6 +564,318 @@ def jobs_matching_list_filters(
             continue
         out.append(job)
     return out
+
+
+def _region_stamp_matches(
+    job: dict,
+    region: str,
+    region_for_location,
+    is_clearly_non_us_location,
+    is_india_location,
+    india_only_sources,
+) -> bool:
+    """Region branch of production ``job_matches_list_filters``.
+
+    Stamped us/india wins. India-only boards are India unless stamped.
+    A blank location stays on US only. An unstamped India hit requires a
+    clear India location, not the older inclusive unknown rule.
+    """
+    want = str(region or "").strip()
+    if not want:
+        return True
+    stamped = str(job.get("region") or "").strip()
+    if stamped.startswith("~"):
+        return True
+    if stamped in ("us", "india"):
+        return stamped == want
+    src = str(job.get("source") or "").strip().lower()
+    if src in india_only_sources:
+        return want != "us"
+    loc = str(job.get("location") or "").strip()
+    if loc.startswith("~"):
+        return True
+    if not loc:
+        return want != "india"
+    inferred = region_for_location(loc)
+    if inferred in ("us", "india"):
+        return inferred == want
+    if want == "us":
+        return not is_clearly_non_us_location(loc)
+    if want == "india":
+        return bool(is_india_location(loc))
+    return True
+
+
+def _region_match_helpers():
+    from discovery_filters import (
+        is_clearly_non_us_location,
+        is_india_location,
+        region_for_location,
+    )
+    from discovery_sources import INDIA_ONLY_SOURCE_IDS
+
+    return (
+        region_for_location,
+        is_clearly_non_us_location,
+        is_india_location,
+        INDIA_ONLY_SOURCE_IDS,
+    )
+
+
+def job_matches_region_stamp(job: dict, region: str) -> bool:
+    """Region list rule used by the Open key scan."""
+    helpers = _region_match_helpers()
+    return _region_stamp_matches(job, region, *helpers)
+
+
+def filter_ids_for_region(rows: list, region: str) -> list[str]:
+    """Ids whose stamp or location matches ``region``, in input order."""
+
+    helpers = _region_match_helpers()
+    out: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        jid = row.get("id")
+        if not jid:
+            continue
+        if _region_stamp_matches(row, region, *helpers):
+            out.append(str(jid))
+    return out
+
+
+def _region_key_sql(where_sql: str, *, indexed: bool = False) -> str:
+    """``indexed`` reads the stored ``region_list`` column via the covering index.
+
+    The partial index already applied the open-stub predicate, so this select
+    does not parse ``payload_json``.
+    """
+    region_expr = (
+        "region_list" if indexed else "json_extract(payload_json, '$.region')"
+    )
+    index_clause = " INDEXED BY idx_jobs_open_region_keys" if indexed else ""
+    return (
+        "SELECT id, location, source, created_at, "
+        + region_expr
+        + " AS region FROM jobs"
+        + index_clause
+        + " WHERE "
+        + where_sql
+        + " ORDER BY created_at DESC, id ASC"
+    )
+
+
+def _region_keys_from_rows(fetched) -> list[dict]:
+    out: list[dict] = []
+    for row in fetched:
+        jid = row["id"]
+        if not jid:
+            continue
+        region = row["region"]
+        out.append(
+            {
+                "id": jid,
+                "location": row["location"] if row["location"] is not None else "",
+                "source": row["source"] if row["source"] is not None else "",
+                "created_at": row["created_at"],
+                "region": "" if region is None else region,
+            }
+        )
+    return out
+
+
+def _region_key_before(left: dict, right: dict) -> bool:
+    """True when ``left`` sorts first for ``ORDER BY created_at DESC, id ASC``."""
+    left_created = left.get("created_at")
+    right_created = right.get("created_at")
+    left_id = str(left.get("id") or "")
+    right_id = str(right.get("id") or "")
+    if left_created is None and right_created is None:
+        return left_id < right_id
+    if left_created is None:
+        return False
+    if right_created is None:
+        return True
+    if left_created != right_created:
+        return str(left_created) > str(right_created)
+    return left_id < right_id
+
+
+def _merge_region_keys(left: list[dict], right: list[dict]) -> list[dict]:
+    if not right:
+        return left
+    if not left:
+        return right
+    merged: list[dict] = []
+    i = 0
+    j = 0
+    while i < len(left) and j < len(right):
+        if _region_key_before(left[i], right[j]):
+            merged.append(left[i])
+            i += 1
+        else:
+            merged.append(right[j])
+            j += 1
+    if i < len(left):
+        merged.extend(left[i:])
+    if j < len(right):
+        merged.extend(right[j:])
+    return merged
+
+
+def _fetch_region_keys(
+    conn, db, where_sql: str, params: list, *, indexed: bool = False
+) -> list[dict]:
+    return _region_keys_from_rows(
+        db._hot_fetchall(
+            conn, _region_key_sql(where_sql, indexed=indexed), list(params)
+        )
+    )
+
+
+def _load_open_region_keys(db) -> list[dict]:
+    """Open keys via ``idx_jobs_status``.
+
+    ``status NOT IN (...)`` walks every row and parses JSON. Discovered is
+    almost all of Open, so each open status is an index lookup plus the same
+    stub predicate ``list_stamps`` uses. Rows are merged in stamp order.
+    """
+    stub = "NOT " + db._OPEN_STUB_SQL
+    non_open = set(db._NON_OPEN_STATUSES)
+    conn = None
+    try:
+        conn = db.connect_readonly_hot()
+        indexed = (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'index' "
+                "AND name = 'idx_jobs_open_region_keys'"
+            ).fetchone()
+            is not None
+        )
+        status_rows = db._hot_fetchall(
+            conn, "SELECT status FROM jobs GROUP BY status", []
+        )
+        open_statuses: list[str] = []
+        null_status = False
+        for row in status_rows:
+            status = row["status"]
+            if status is None:
+                null_status = True
+            elif status not in non_open:
+                open_statuses.append(str(status))
+        parts: list[list[dict]] = []
+        if "discovered" in open_statuses:
+            parts.append(
+                _fetch_region_keys(
+                    conn,
+                    db,
+                    "status = 'discovered' AND " + stub,
+                    [],
+                    indexed=indexed,
+                )
+            )
+        for status in open_statuses:
+            if status == "discovered":
+                continue
+            parts.append(
+                _fetch_region_keys(
+                    conn,
+                    db,
+                    "status = ? AND " + stub,
+                    [status],
+                    indexed=False,
+                )
+            )
+        if null_status:
+            parts.append(
+                _fetch_region_keys(
+                    conn, db, "status IS NULL AND " + stub, [], indexed=False
+                )
+            )
+    finally:
+        if conn is not None:
+            conn.close()
+    merged: list[dict] = []
+    for part in parts:
+        merged = _merge_region_keys(merged, part)
+    return [
+        {
+            "id": row["id"],
+            "location": row["location"],
+            "source": row["source"],
+            "region": row["region"],
+        }
+        for row in merged
+    ]
+
+
+def load_region_keys(queue: str) -> list[dict]:
+    """Stamp-order id, location, and region. No chip payload and no JD text."""
+    import jobs_db as db
+
+    if str(queue or "") == "open":
+        return _load_open_region_keys(db)
+    where, params = db._stamp_where(
+        status=None,
+        statuses=None,
+        queue=queue,
+        exclude_open_stubs=False,
+    )
+    conn = None
+    try:
+        conn = db.connect_readonly_hot()
+        if where:
+            fetched = _fetch_region_keys(conn, db, where[len(" WHERE ") :], list(params))
+        else:
+            fetched = _region_keys_from_rows(
+                db._hot_fetchall(
+                    conn,
+                    "SELECT id, location, source, created_at, "
+                    "json_extract(payload_json, '$.region') AS region "
+                    "FROM jobs ORDER BY created_at DESC, id ASC",
+                    [],
+                )
+            )
+    finally:
+        if conn is not None:
+            conn.close()
+    return [
+        {
+            "id": row["id"],
+            "location": row["location"],
+            "source": row["source"],
+            "region": row["region"],
+        }
+        for row in fetched
+    ]
+
+
+def load_chips_for_ids(ids: list[str]) -> list[dict]:
+    """Chip rows for ``ids``, in that order. Page slice only — not the queue."""
+    import jobs_db as db
+
+    wanted = [str(i) for i in ids if i]
+    if not wanted:
+        return []
+    by_id: dict[str, dict] = {}
+    conn = None
+    try:
+        conn = db.connect_readonly_hot()
+        for start in range(0, len(wanted), 400):
+            chunk = wanted[start : start + 400]
+            placeholders = ",".join("?" * len(chunk))
+            sql = db._CHIP_LIST_SELECT + f" WHERE id IN ({placeholders})"
+            for row in db._hot_fetchall(conn, sql, chunk):
+                job = db._chip_job_from_row(row)
+                if not isinstance(job, dict):
+                    continue
+                jid = str(job.get("id") or "")
+                if jid:
+                    by_id[jid] = job
+    finally:
+        if conn is not None:
+            conn.close()
+    return [by_id[i] for i in wanted if i in by_id]
 
 
 def jobs_list_response(
@@ -665,14 +1005,14 @@ def _cache_hit(
         etag = entry.get("etag")
         if cached_page is None or etag is None:
             return None
-        return cached_page, str(etag)
+        return _apply_store_counts_to_list_bytes(cached_page), str(etag)
     # Unpaged bodies are not keyed by filters — refuse cache when filters set.
     if filters_cache_key(filters):
         return None
     cached_body = target.get("body_bytes")
     if cached_body is None or target.get("fill_hold") != fill_hold:
         return None
-    return cached_body, str(target["etag"])
+    return _apply_store_counts_to_list_bytes(cached_body), str(target["etag"])
 
 
 def _store_list_cache(
@@ -741,6 +1081,23 @@ def _list_etag(
     return etag
 
 
+def _apply_store_counts_to_list_bytes(body: bytes) -> bytes:
+    """Re-patch cached list bodies with the latest store-wide queue counts."""
+    try:
+        payload = json.loads(body.decode())
+    except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
+        return body
+    if not isinstance(payload, dict):
+        return body
+    try:
+        from jobs_store import merge_store_counts_into_payload
+
+        merge_store_counts_into_payload(payload)
+    except Exception:
+        return body
+    return json.dumps(payload, separators=(",", ":")).encode()
+
+
 def _unchanged_list_payload(
     *,
     revision: int,
@@ -756,6 +1113,12 @@ def _unchanged_list_payload(
         "revision": int(revision),
         "unchanged": True,
     }
+    try:
+        from jobs_store import merge_store_counts_into_payload
+
+        merge_store_counts_into_payload(payload)
+    except Exception:
+        pass
     if queue:
         payload["queue"] = queue
     active = {k: v for k, v in (filters or {}).items() if v}
@@ -794,6 +1157,7 @@ def cached_jobs_list_response(
     since_rev: int | None = None,
     queue: str | None = None,
     filters: dict[str, str] | None = None,
+    post_build: Callable[[dict], None] | None = None,
 ) -> tuple[bytes, str]:
     """Build or reuse the slim /api/jobs body. Never takes a global jobs lock.
 
@@ -822,6 +1186,16 @@ def cached_jobs_list_response(
     page_limit = None if limit is None else int(limit)
     page_offset = max(0, int(offset or 0))
     page_filters = {k: v for k, v in (filters or {}).items() if v} or None
+
+    def _maybe_post_build(data: dict) -> None:
+        if post_build is None or not isinstance(data, dict):
+            return
+        if not data.get("page_already_sliced"):
+            return
+        try:
+            post_build(data)
+        except Exception:
+            pass
 
     def _cached_hold() -> bool | None:
         hold = target.get("fill_hold")
@@ -966,6 +1340,7 @@ def cached_jobs_list_response(
                         queue=queue,
                         filters=page_filters,
                     )
+                _maybe_post_build(data)
                 return body, etag
 
         # Unstable mtime after retry: return a correct body for this request
@@ -984,7 +1359,148 @@ def cached_jobs_list_response(
             queue,
             page_filters,
         )
+        if last_data is not None:
+            _maybe_post_build(data)
         return body, etag
     finally:
         if slow_ticket:
             _release_jobs_list_slow_slot()
+
+
+def _near_duplicate_company_key(job: dict) -> str:
+    persisted = str(job.get("company_key") or "").strip().lower()
+    if persisted:
+        return persisted
+    from text_normalize import normalize_company
+
+    return normalize_company(job.get("company"))
+
+
+def _near_dup_member_stub(job: dict) -> dict[str, str]:
+    apply = str(job.get("apply_url") or job.get("job_url") or "").strip()
+    return {
+        "id": str(job.get("id") or "").strip(),
+        "company": str(job.get("company") or "").strip(),
+        "title": str(job.get("title") or "").strip(),
+        "apply_url": apply,
+        "source": str(job.get("source") or "").strip(),
+    }
+
+
+def _near_dup_group_confidence(members: list[dict]) -> str:
+    """UI signal only. same_apply_url is the only group Hide extras may touch."""
+    if len(members) < 2:
+        return "ambiguous"
+    from apply_urls import normalize_url
+
+    keys: list[str] = []
+    for member in members:
+        if not isinstance(member, dict):
+            continue
+        raw = str(member.get("apply_url") or "").strip()
+        if not raw:
+            continue
+        keys.append(normalize_url(raw) or raw)
+    if len(keys) < 2:
+        return "ambiguous"
+    return "same_apply_url" if len(set(keys)) == 1 else "similar_title"
+
+
+def summarize_open_near_duplicates(
+    jobs: list,
+    *,
+    max_groups: int | None = MAX_NEAR_DUP_OPEN_GROUPS,
+    max_ids_per_group: int | None = MAX_NEAR_DUP_OPEN_IDS,
+) -> dict[str, Any]:
+    """Near-duplicate open listings by normalized company+title. No JD reads."""
+    from text_normalize import normalize_title
+
+    buckets: dict[tuple[str, str], dict[str, Any]] = {}
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        if queue_bucket(job.get("status")) != "open":
+            continue
+        if _is_needs_url_stub(job):
+            continue
+        company_key = _near_duplicate_company_key(job)
+        title_key = normalize_title(job.get("title"))
+        if not company_key or not title_key:
+            continue
+        key = (company_key, title_key)
+        group = buckets.get(key)
+        if group is None:
+            group = {
+                "company_key": company_key,
+                "title_key": title_key,
+                "company": str(job.get("company") or "").strip() or "(unknown company)",
+                "title": str(job.get("title") or "").strip() or "(unknown title)",
+                "count": 0,
+                "job_ids": [],
+                "members": [],
+            }
+            buckets[key] = group
+        group["count"] = int(group.get("count") or 0) + 1
+        jid = str(job.get("id") or "").strip()
+        if not jid:
+            continue
+        under_cap = (
+            max_ids_per_group is None
+            or len(group["job_ids"]) < int(max_ids_per_group)
+        )
+        if under_cap:
+            group["job_ids"].append(jid)
+            group["members"].append(_near_dup_member_stub(job))
+
+    groups = [g for g in buckets.values() if int(g.get("count") or 0) > 1]
+    groups.sort(
+        key=lambda g: (
+            -int(g.get("count") or 0),
+            str(g.get("company_key") or ""),
+            str(g.get("title_key") or ""),
+        )
+    )
+    shown = groups if max_groups is None else groups[: int(max_groups)]
+    return {
+        "groups_total": len(groups),
+        "jobs_total": sum(int(g.get("count") or 0) for g in groups),
+        "truncated": len(groups) > len(shown),
+        "pending": False,
+        "groups": [
+            {
+                "company": str(g.get("company") or ""),
+                "title": str(g.get("title") or ""),
+                "count": int(g.get("count") or 0),
+                "company_key": str(g.get("company_key") or ""),
+                "title_key": str(g.get("title_key") or ""),
+                "job_ids": [str(i) for i in (g.get("job_ids") or []) if str(i)],
+                "members": [
+                    m
+                    for m in (g.get("members") or [])
+                    if isinstance(m, dict) and str(m.get("id") or "").strip()
+                ],
+                "members_truncated": int(g.get("count") or 0) > len(g.get("job_ids") or []),
+                "confidence": _near_dup_group_confidence(g.get("members") or []),
+            }
+            for g in shown
+        ],
+    }
+
+
+def open_near_duplicates_full_payload() -> dict:
+    """On-demand Dupes payload. Identity columns only — no jd_full reads."""
+    import jobs_db as jdb
+    from jobs_store import slim_job_for_list
+
+    keys = jdb.list_open_near_dup_keys(readonly=True, fast=True)
+    near = summarize_open_near_duplicates(
+        keys,
+        max_groups=MAX_NEAR_DUP_FULL_GROUPS,
+        max_ids_per_group=MAX_NEAR_DUP_FULL_IDS,
+    )
+    revision = int(jdb.get_revision(readonly=True, fast=True) or 0)
+    return {
+        "revision": revision,
+        "near_duplicate_open": near,
+        "jobs": [],
+    }

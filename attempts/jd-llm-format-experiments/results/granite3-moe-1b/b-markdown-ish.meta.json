@@ -1,0 +1,13 @@
+{
+  "model": "granite3-moe:1b",
+  "sample": "b-markdown-ish.txt",
+  "wall_s": 0.745,
+  "error": null,
+  "total_duration_ns": 734230500,
+  "load_duration_ns": 2141600,
+  "prompt_eval_count": 248,
+  "prompt_eval_duration_ns": 20590000,
+  "eval_count": 260,
+  "eval_duration_ns": 690105000,
+  "chars": 973
+}

@@ -1,0 +1,973 @@
+{
+  "P0": {
+    "n": 163,
+    "structure": 3.699,
+    "fidelity": 5.0,
+    "messy_rate": 0.1227,
+    "latency_median_s": 0.001,
+    "recall": 1.0,
+    "novel4": 0.0,
+    "banned_rate": 0.0,
+    "by_source": {
+      "adzuna": {
+        "n": 14,
+        "structure": 2.643,
+        "fidelity": 5.0,
+        "messy_rate": 0.2857,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "ashby": {
+        "n": 13,
+        "structure": 4.846,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "greenhouse": {
+        "n": 18,
+        "structure": 3.833,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "indeed": {
+        "n": 15,
+        "structure": 3.733,
+        "fidelity": 5.0,
+        "messy_rate": 0.2667,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "lever": {
+        "n": 13,
+        "structure": 3.462,
+        "fidelity": 5.0,
+        "messy_rate": 0.2308,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "linkedin": {
+        "n": 17,
+        "structure": 3.824,
+        "fidelity": 5.0,
+        "messy_rate": 0.1176,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "other": {
+        "n": 73,
+        "structure": 3.671,
+        "fidelity": 5.0,
+        "messy_rate": 0.0959,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      }
+    },
+    "by_tag": {
+      "amazon_style": {
+        "n": 4,
+        "structure": 3.75,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "boilerplate": {
+        "n": 9,
+        "structure": 3.667,
+        "fidelity": 5.0,
+        "messy_rate": 0.1111,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "glued_lists": {
+        "n": 19,
+        "structure": 4.737,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "html_nested": {
+        "n": 4,
+        "structure": 3.5,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "long": {
+        "n": 105,
+        "structure": 3.8,
+        "fidelity": 5.0,
+        "messy_rate": 0.1333,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "markdown": {
+        "n": 39,
+        "structure": 4.256,
+        "fidelity": 5.0,
+        "messy_rate": 0.1282,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "non_english": {
+        "n": 3,
+        "structure": 2.333,
+        "fidelity": 5.0,
+        "messy_rate": 0.3333,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "plain": {
+        "n": 19,
+        "structure": 3.421,
+        "fidelity": 5.0,
+        "messy_rate": 0.1053,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "short": {
+        "n": 18,
+        "structure": 3.222,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "tableish": {
+        "n": 1,
+        "structure": 2,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "wall": {
+        "n": 65,
+        "structure": 3.538,
+        "fidelity": 5.0,
+        "messy_rate": 0.2308,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      }
+    }
+  },
+  "P1": {
+    "n": 163,
+    "structure": 3.589,
+    "fidelity": 4.613,
+    "messy_rate": 0.2086,
+    "latency_median_s": 0.001,
+    "recall": 0.991,
+    "novel4": 0.052,
+    "banned_rate": 0.0675,
+    "by_source": {
+      "adzuna": {
+        "n": 14,
+        "structure": 2.643,
+        "fidelity": 5.0,
+        "messy_rate": 0.2857,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "ashby": {
+        "n": 13,
+        "structure": 4.462,
+        "fidelity": 4.0,
+        "messy_rate": 0.2308,
+        "latency_median_s": 0.001,
+        "recall": 0.997,
+        "novel4": 0.095,
+        "banned_rate": 0.2308
+      },
+      "greenhouse": {
+        "n": 18,
+        "structure": 3.556,
+        "fidelity": 4.167,
+        "messy_rate": 0.2778,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.122,
+        "banned_rate": 0.1111
+      },
+      "indeed": {
+        "n": 15,
+        "structure": 3.733,
+        "fidelity": 5.0,
+        "messy_rate": 0.2667,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "lever": {
+        "n": 13,
+        "structure": 3.538,
+        "fidelity": 4.615,
+        "messy_rate": 0.3077,
+        "latency_median_s": 0.001,
+        "recall": 0.971,
+        "novel4": 0.067,
+        "banned_rate": 0.0
+      },
+      "linkedin": {
+        "n": 17,
+        "structure": 3.706,
+        "fidelity": 4.353,
+        "messy_rate": 0.2353,
+        "latency_median_s": 0.001,
+        "recall": 0.987,
+        "novel4": 0.08,
+        "banned_rate": 0.1176
+      },
+      "other": {
+        "n": 73,
+        "structure": 3.575,
+        "fidelity": 4.74,
+        "messy_rate": 0.137,
+        "latency_median_s": 0.001,
+        "recall": 0.988,
+        "novel4": 0.038,
+        "banned_rate": 0.0548
+      }
+    },
+    "by_tag": {
+      "amazon_style": {
+        "n": 4,
+        "structure": 2.75,
+        "fidelity": 3.75,
+        "messy_rate": 0.5,
+        "latency_median_s": 0.0011,
+        "recall": 1.0,
+        "novel4": 0.135,
+        "banned_rate": 0.25
+      },
+      "boilerplate": {
+        "n": 9,
+        "structure": 3.778,
+        "fidelity": 5.0,
+        "messy_rate": 0.1111,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "glued_lists": {
+        "n": 19,
+        "structure": 4.421,
+        "fidelity": 4.211,
+        "messy_rate": 0.1579,
+        "latency_median_s": 0.001,
+        "recall": 0.998,
+        "novel4": 0.088,
+        "banned_rate": 0.1579
+      },
+      "html_nested": {
+        "n": 4,
+        "structure": 4,
+        "fidelity": 4.5,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.0006,
+        "recall": 1.0,
+        "novel4": 0.108,
+        "banned_rate": 0.0
+      },
+      "long": {
+        "n": 105,
+        "structure": 3.619,
+        "fidelity": 4.419,
+        "messy_rate": 0.2571,
+        "latency_median_s": 0.001,
+        "recall": 0.986,
+        "novel4": 0.076,
+        "banned_rate": 0.1048
+      },
+      "markdown": {
+        "n": 39,
+        "structure": 4.077,
+        "fidelity": 4.564,
+        "messy_rate": 0.2308,
+        "latency_median_s": 0.001,
+        "recall": 0.999,
+        "novel4": 0.042,
+        "banned_rate": 0.1026
+      },
+      "non_english": {
+        "n": 3,
+        "structure": 3.333,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "plain": {
+        "n": 19,
+        "structure": 3.421,
+        "fidelity": 5.0,
+        "messy_rate": 0.1053,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "short": {
+        "n": 18,
+        "structure": 3.389,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.001,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "tableish": {
+        "n": 1,
+        "structure": 2,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.0004,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "wall": {
+        "n": 65,
+        "structure": 3.262,
+        "fidelity": 4.646,
+        "messy_rate": 0.3846,
+        "latency_median_s": 0.001,
+        "recall": 0.993,
+        "novel4": 0.041,
+        "banned_rate": 0.0615
+      }
+    }
+  },
+  "P2": {
+    "n": 163,
+    "structure": 4.288,
+    "fidelity": 3.577,
+    "messy_rate": 0.2883,
+    "latency_median_s": 5.844,
+    "recall": 0.866,
+    "novel4": 0.202,
+    "banned_rate": 0.0184,
+    "by_source": {
+      "adzuna": {
+        "n": 14,
+        "structure": 3.929,
+        "fidelity": 3.143,
+        "messy_rate": 0.3571,
+        "latency_median_s": 4.1695,
+        "recall": 0.854,
+        "novel4": 0.279,
+        "banned_rate": 0.0
+      },
+      "ashby": {
+        "n": 13,
+        "structure": 4,
+        "fidelity": 4.231,
+        "messy_rate": 0.3846,
+        "latency_median_s": 6.239,
+        "recall": 0.91,
+        "novel4": 0.103,
+        "banned_rate": 0.0
+      },
+      "greenhouse": {
+        "n": 18,
+        "structure": 4.222,
+        "fidelity": 3.889,
+        "messy_rate": 0.3889,
+        "latency_median_s": 7.098,
+        "recall": 0.881,
+        "novel4": 0.127,
+        "banned_rate": 0.0
+      },
+      "indeed": {
+        "n": 15,
+        "structure": 4.267,
+        "fidelity": 3.867,
+        "messy_rate": 0.3333,
+        "latency_median_s": 6.647,
+        "recall": 0.925,
+        "novel4": 0.17,
+        "banned_rate": 0.0
+      },
+      "lever": {
+        "n": 13,
+        "structure": 4.231,
+        "fidelity": 3.923,
+        "messy_rate": 0.3846,
+        "latency_median_s": 5.992,
+        "recall": 0.836,
+        "novel4": 0.107,
+        "banned_rate": 0.0
+      },
+      "linkedin": {
+        "n": 17,
+        "structure": 4.647,
+        "fidelity": 3.529,
+        "messy_rate": 0.1765,
+        "latency_median_s": 5.803,
+        "recall": 0.871,
+        "novel4": 0.224,
+        "banned_rate": 0.0
+      },
+      "other": {
+        "n": 73,
+        "structure": 4.356,
+        "fidelity": 3.356,
+        "messy_rate": 0.2329,
+        "latency_median_s": 5.673,
+        "recall": 0.85,
+        "novel4": 0.242,
+        "banned_rate": 0.0411
+      }
+    },
+    "by_tag": {
+      "amazon_style": {
+        "n": 4,
+        "structure": 4.5,
+        "fidelity": 2.5,
+        "messy_rate": 0.25,
+        "latency_median_s": 5.131,
+        "recall": 0.793,
+        "novel4": 0.34,
+        "banned_rate": 0.0
+      },
+      "boilerplate": {
+        "n": 9,
+        "structure": 4.333,
+        "fidelity": 2.889,
+        "messy_rate": 0.3333,
+        "latency_median_s": 5.98,
+        "recall": 0.853,
+        "novel4": 0.224,
+        "banned_rate": 0.2222
+      },
+      "glued_lists": {
+        "n": 19,
+        "structure": 4,
+        "fidelity": 3.947,
+        "messy_rate": 0.4211,
+        "latency_median_s": 6.001,
+        "recall": 0.889,
+        "novel4": 0.134,
+        "banned_rate": 0.0526
+      },
+      "html_nested": {
+        "n": 4,
+        "structure": 4.75,
+        "fidelity": 2.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.661,
+        "recall": 0.774,
+        "novel4": 0.553,
+        "banned_rate": 0.0
+      },
+      "long": {
+        "n": 105,
+        "structure": 4.114,
+        "fidelity": 3.943,
+        "messy_rate": 0.4095,
+        "latency_median_s": 6.72,
+        "recall": 0.883,
+        "novel4": 0.121,
+        "banned_rate": 0.019
+      },
+      "markdown": {
+        "n": 39,
+        "structure": 4.205,
+        "fidelity": 3.897,
+        "messy_rate": 0.3077,
+        "latency_median_s": 6.14,
+        "recall": 0.913,
+        "novel4": 0.173,
+        "banned_rate": 0.0
+      },
+      "non_english": {
+        "n": 3,
+        "structure": 5,
+        "fidelity": 2.333,
+        "messy_rate": 0.0,
+        "latency_median_s": 5.639,
+        "recall": 0.518,
+        "novel4": 0.363,
+        "banned_rate": 0.0
+      },
+      "plain": {
+        "n": 19,
+        "structure": 4.579,
+        "fidelity": 3.421,
+        "messy_rate": 0.0526,
+        "latency_median_s": 3.533,
+        "recall": 0.896,
+        "novel4": 0.255,
+        "banned_rate": 0.0
+      },
+      "short": {
+        "n": 18,
+        "structure": 4.611,
+        "fidelity": 1.889,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.91,
+        "recall": 0.755,
+        "novel4": 0.532,
+        "banned_rate": 0.0556
+      },
+      "tableish": {
+        "n": 1,
+        "structure": 5,
+        "fidelity": 1.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.48,
+        "recall": 0.692,
+        "novel4": 1.0,
+        "banned_rate": 0.0
+      },
+      "wall": {
+        "n": 65,
+        "structure": 3.8,
+        "fidelity": 3.523,
+        "messy_rate": 0.5692,
+        "latency_median_s": 6.14,
+        "recall": 0.847,
+        "novel4": 0.179,
+        "banned_rate": 0.0308
+      }
+    }
+  },
+  "P3": {
+    "n": 163,
+    "structure": 3.699,
+    "fidelity": 4.061,
+    "messy_rate": 0.2393,
+    "latency_median_s": 3.124,
+    "recall": 0.928,
+    "novel4": 0.155,
+    "banned_rate": 0.0429,
+    "by_source": {
+      "adzuna": {
+        "n": 14,
+        "structure": 2.786,
+        "fidelity": 3.571,
+        "messy_rate": 0.4286,
+        "latency_median_s": 2.525,
+        "recall": 0.92,
+        "novel4": 0.265,
+        "banned_rate": 0.0714
+      },
+      "ashby": {
+        "n": 13,
+        "structure": 4.385,
+        "fidelity": 4.308,
+        "messy_rate": 0.2308,
+        "latency_median_s": 3.604,
+        "recall": 0.966,
+        "novel4": 0.103,
+        "banned_rate": 0.0769
+      },
+      "greenhouse": {
+        "n": 18,
+        "structure": 3.778,
+        "fidelity": 4.278,
+        "messy_rate": 0.2778,
+        "latency_median_s": 3.7885,
+        "recall": 0.93,
+        "novel4": 0.112,
+        "banned_rate": 0.1111
+      },
+      "indeed": {
+        "n": 15,
+        "structure": 3.867,
+        "fidelity": 4.333,
+        "messy_rate": 0.2667,
+        "latency_median_s": 3.086,
+        "recall": 0.958,
+        "novel4": 0.117,
+        "banned_rate": 0.0
+      },
+      "lever": {
+        "n": 13,
+        "structure": 3.769,
+        "fidelity": 3.385,
+        "messy_rate": 0.1538,
+        "latency_median_s": 3.283,
+        "recall": 0.838,
+        "novel4": 0.209,
+        "banned_rate": 0.0769
+      },
+      "linkedin": {
+        "n": 17,
+        "structure": 3.588,
+        "fidelity": 4.294,
+        "messy_rate": 0.3529,
+        "latency_median_s": 3.142,
+        "recall": 0.949,
+        "novel4": 0.118,
+        "banned_rate": 0.0588
+      },
+      "other": {
+        "n": 73,
+        "structure": 3.712,
+        "fidelity": 4.068,
+        "messy_rate": 0.1781,
+        "latency_median_s": 3.018,
+        "recall": 0.927,
+        "novel4": 0.161,
+        "banned_rate": 0.0137
+      }
+    },
+    "by_tag": {
+      "amazon_style": {
+        "n": 4,
+        "structure": 2.5,
+        "fidelity": 2.75,
+        "messy_rate": 0.5,
+        "latency_median_s": 2.1965,
+        "recall": 0.758,
+        "novel4": 0.366,
+        "banned_rate": 0.0
+      },
+      "boilerplate": {
+        "n": 9,
+        "structure": 3,
+        "fidelity": 4.222,
+        "messy_rate": 0.4444,
+        "latency_median_s": 2.698,
+        "recall": 0.926,
+        "novel4": 0.067,
+        "banned_rate": 0.1111
+      },
+      "glued_lists": {
+        "n": 19,
+        "structure": 4.263,
+        "fidelity": 3.895,
+        "messy_rate": 0.2105,
+        "latency_median_s": 3.604,
+        "recall": 0.943,
+        "novel4": 0.22,
+        "banned_rate": 0.0526
+      },
+      "html_nested": {
+        "n": 4,
+        "structure": 4,
+        "fidelity": 3.5,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.2715,
+        "recall": 0.903,
+        "novel4": 0.295,
+        "banned_rate": 0.0
+      },
+      "long": {
+        "n": 105,
+        "structure": 3.781,
+        "fidelity": 4.286,
+        "messy_rate": 0.2667,
+        "latency_median_s": 3.333,
+        "recall": 0.945,
+        "novel4": 0.113,
+        "banned_rate": 0.0571
+      },
+      "markdown": {
+        "n": 39,
+        "structure": 3.974,
+        "fidelity": 4.128,
+        "messy_rate": 0.2564,
+        "latency_median_s": 3.086,
+        "recall": 0.944,
+        "novel4": 0.127,
+        "banned_rate": 0.0256
+      },
+      "non_english": {
+        "n": 3,
+        "structure": 3.667,
+        "fidelity": 2.667,
+        "messy_rate": 0.0,
+        "latency_median_s": 3.533,
+        "recall": 0.638,
+        "novel4": 0.144,
+        "banned_rate": 0.0
+      },
+      "plain": {
+        "n": 19,
+        "structure": 3.632,
+        "fidelity": 4.053,
+        "messy_rate": 0.2632,
+        "latency_median_s": 1.849,
+        "recall": 0.945,
+        "novel4": 0.221,
+        "banned_rate": 0.0526
+      },
+      "short": {
+        "n": 18,
+        "structure": 3.389,
+        "fidelity": 3.222,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.3295,
+        "recall": 0.851,
+        "novel4": 0.28,
+        "banned_rate": 0.0
+      },
+      "tableish": {
+        "n": 1,
+        "structure": 2,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.226,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "wall": {
+        "n": 65,
+        "structure": 3.231,
+        "fidelity": 4.046,
+        "messy_rate": 0.4154,
+        "latency_median_s": 3.144,
+        "recall": 0.931,
+        "novel4": 0.139,
+        "banned_rate": 0.0462
+      }
+    }
+  },
+  "P5": {
+    "n": 163,
+    "structure": 3.748,
+    "fidelity": 4.804,
+    "messy_rate": 0.3374,
+    "latency_median_s": 5.845,
+    "recall": 0.973,
+    "novel4": 0.041,
+    "banned_rate": 0.0184,
+    "by_source": {
+      "adzuna": {
+        "n": 14,
+        "structure": 2.643,
+        "fidelity": 5.0,
+        "messy_rate": 0.5714,
+        "latency_median_s": 4.17,
+        "recall": 0.991,
+        "novel4": 0.023,
+        "banned_rate": 0.0
+      },
+      "ashby": {
+        "n": 13,
+        "structure": 3.846,
+        "fidelity": 4.615,
+        "messy_rate": 0.4615,
+        "latency_median_s": 6.239,
+        "recall": 0.983,
+        "novel4": 0.055,
+        "banned_rate": 0.0769
+      },
+      "greenhouse": {
+        "n": 18,
+        "structure": 3.778,
+        "fidelity": 4.667,
+        "messy_rate": 0.4444,
+        "latency_median_s": 7.098,
+        "recall": 0.97,
+        "novel4": 0.089,
+        "banned_rate": 0.0
+      },
+      "indeed": {
+        "n": 15,
+        "structure": 4,
+        "fidelity": 5.0,
+        "messy_rate": 0.2667,
+        "latency_median_s": 6.648,
+        "recall": 0.995,
+        "novel4": 0.017,
+        "banned_rate": 0.0
+      },
+      "lever": {
+        "n": 13,
+        "structure": 4.154,
+        "fidelity": 4.615,
+        "messy_rate": 0.3846,
+        "latency_median_s": 5.992,
+        "recall": 0.922,
+        "novel4": 0.034,
+        "banned_rate": 0.0
+      },
+      "linkedin": {
+        "n": 17,
+        "structure": 4,
+        "fidelity": 4.882,
+        "messy_rate": 0.2941,
+        "latency_median_s": 5.8043,
+        "recall": 0.991,
+        "novel4": 0.039,
+        "banned_rate": 0.0
+      },
+      "other": {
+        "n": 73,
+        "structure": 3.753,
+        "fidelity": 4.808,
+        "messy_rate": 0.2603,
+        "latency_median_s": 5.673,
+        "recall": 0.969,
+        "novel4": 0.036,
+        "banned_rate": 0.0274
+      }
+    },
+    "by_tag": {
+      "amazon_style": {
+        "n": 4,
+        "structure": 3,
+        "fidelity": 4.75,
+        "messy_rate": 0.5,
+        "latency_median_s": 5.1321,
+        "recall": 0.998,
+        "novel4": 0.044,
+        "banned_rate": 0.0
+      },
+      "boilerplate": {
+        "n": 9,
+        "structure": 3.667,
+        "fidelity": 4.889,
+        "messy_rate": 0.3333,
+        "latency_median_s": 5.981,
+        "recall": 0.966,
+        "novel4": 0.019,
+        "banned_rate": 0.0
+      },
+      "glued_lists": {
+        "n": 19,
+        "structure": 3.842,
+        "fidelity": 4.684,
+        "messy_rate": 0.4737,
+        "latency_median_s": 6.001,
+        "recall": 0.968,
+        "novel4": 0.056,
+        "banned_rate": 0.0526
+      },
+      "html_nested": {
+        "n": 4,
+        "structure": 4,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.6616,
+        "recall": 0.996,
+        "novel4": 0.028,
+        "banned_rate": 0.0
+      },
+      "long": {
+        "n": 105,
+        "structure": 3.752,
+        "fidelity": 4.714,
+        "messy_rate": 0.4476,
+        "latency_median_s": 6.72,
+        "recall": 0.964,
+        "novel4": 0.056,
+        "banned_rate": 0.0286
+      },
+      "markdown": {
+        "n": 39,
+        "structure": 3.974,
+        "fidelity": 4.872,
+        "messy_rate": 0.3077,
+        "latency_median_s": 6.14,
+        "recall": 0.986,
+        "novel4": 0.03,
+        "banned_rate": 0.0256
+      },
+      "non_english": {
+        "n": 3,
+        "structure": 4,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 5.639,
+        "recall": 0.961,
+        "novel4": 0.033,
+        "banned_rate": 0.0
+      },
+      "plain": {
+        "n": 19,
+        "structure": 3.842,
+        "fidelity": 4.947,
+        "messy_rate": 0.1053,
+        "latency_median_s": 3.534,
+        "recall": 0.989,
+        "novel4": 0.019,
+        "banned_rate": 0.0
+      },
+      "short": {
+        "n": 18,
+        "structure": 3.556,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.911,
+        "recall": 0.994,
+        "novel4": 0.007,
+        "banned_rate": 0.0
+      },
+      "tableish": {
+        "n": 1,
+        "structure": 2,
+        "fidelity": 5.0,
+        "messy_rate": 0.0,
+        "latency_median_s": 0.4804,
+        "recall": 1.0,
+        "novel4": 0.0,
+        "banned_rate": 0.0
+      },
+      "wall": {
+        "n": 65,
+        "structure": 3.169,
+        "fidelity": 4.846,
+        "messy_rate": 0.6769,
+        "latency_median_s": 6.14,
+        "recall": 0.973,
+        "novel4": 0.034,
+        "banned_rate": 0.0154
+      }
+    },
+    "fallback_rate": 0.4724
+  }
+}

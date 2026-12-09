@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -21,6 +22,73 @@ _BACKOFF = (1.0, 2.0, 5.0, 10.0, 20.0, 30.0)
 _STOP = False
 
 
+def poll_memory_scope_command(
+    argv: list[str],
+    *,
+    platform: str | None = None,
+    systemd_run: str | None = None,
+) -> list[str]:
+    """Wrap the poll process in its own systemd scope when that is possible.
+
+    Web, poll, and worker share ``jobhunter-prod.service``. A fat merge in
+    that cgroup can get the dashboard killed with it. ``MemoryHigh`` makes
+    the kernel reclaim poll first; ``MemoryMax`` kills only the poll scope.
+    The supervisor still owns start/stop — this is not a second unit.
+
+    Skipped on macOS, when ``systemd-run`` is missing, and when
+    ``JOBHUNTER_POLL_MEMORY_SCOPE=0``.
+    """
+    plat = platform if platform is not None else sys.platform
+    if plat != "linux":
+        return list(argv)
+    raw = (os.environ.get("JOBHUNTER_POLL_MEMORY_SCOPE") or "1").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return list(argv)
+    binary = systemd_run if systemd_run is not None else shutil.which("systemd-run")
+    if not binary:
+        return list(argv)
+    high = (os.environ.get("JOBHUNTER_POLL_MEMORY_HIGH") or "2560M").strip() or "2560M"
+    maximum = (os.environ.get("JOBHUNTER_POLL_MEMORY_MAX") or "4096M").strip() or "4096M"
+    return [
+        binary,
+        "--user",
+        "--scope",
+        "--collect",
+        "--quiet",
+        "--unit=jobhunter-poll-mem",
+        f"--property=MemoryHigh={high}",
+        f"--property=MemoryMax={maximum}",
+        "--",
+        *argv,
+    ]
+
+
+def _stop_stale_poll_scope(argv: list[str]) -> None:
+    """Drop a leftover scope so the next poll can take the same unit name.
+
+    Called only when this supervisor is about to spawn poll (the previous
+    child is already dead). ``--collect`` usually removes the scope; stop
+    covers a crash before collect.
+    """
+    unit = ""
+    for part in argv:
+        if part.startswith("--unit="):
+            unit = part.split("=", 1)[1].strip()
+            break
+    if not unit:
+        return
+    try:
+        subprocess.run(
+            ["systemctl", "--user", "stop", f"{unit}.scope"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def apply_poll_child_env(env: dict[str, str]) -> dict[str, str]:
     """Force poll-process HTTP flags after env copy.
 
@@ -30,6 +98,8 @@ def apply_poll_child_env(env: dict[str, str]) -> dict[str, str]:
     env["JOBHUNTER_CONTINUOUS_POLL"] = env.get("JOBHUNTER_CONTINUOUS_POLL") or "1"
     env["JOBHUNTER_LISTING_CONDITIONAL"] = "1"
     env["JOBHUNTER_FINGERPRINT_GATE"] = "0"
+    # In-process merge avoids interpreter spawn per chunk on the Pi (soak: off via 0).
+    env["JOBHUNTER_POLL_MERGE_INPROC"] = env.get("JOBHUNTER_POLL_MERGE_INPROC") or "1"
     # Same cadence day and night. Do not inherit a quiet-hours stretch.
     env["JOBHUNTER_NIGHT_QUIET"] = "0"
     env["PYTHONUTF8"] = "1"
@@ -165,8 +235,12 @@ class Supervisor:
                 return None
         log = self._log_path(role)
         fh = open(log, "a", encoding="utf-8")
+        argv = self._argv(role)
+        if role == "poll":
+            argv = poll_memory_scope_command(argv)
+            _stop_stale_poll_scope(argv)
         proc = subprocess.Popen(
-            self._argv(role),
+            argv,
             cwd=str(self.root),
             env=self._env(role),
             stdout=fh,

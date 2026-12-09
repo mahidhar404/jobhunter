@@ -8,16 +8,15 @@ stamped ``adzuna_auto_enrich_pending`` at write time.
 
 On-demand Resolve & Fetch uses ``extract_adzuna_listing`` (HTML-first):
   1. GET Adzuna details/land HTML (cookie jar) → parse JobPosting JD
-  2. Detect Adzuna Easy Apply badge → ``reason=easy_apply`` (prune in run_enrich)
+  2. Detect Adzuna Easy Apply badge → ``reason=easy_apply`` (tag and keep)
   3. Extract Apply /land/ad/ hrefs and follow HTTP redirects to employer ATS
   4. Employer careers HTML recovery (req ID / title) when land/ad is WAF'd
   5. Free ATS board APIs (Ashby/Greenhouse/Lever) — same as resolve_apply_urls
   6. Playwright click-through only as last resort (optional)
 
-Adzuna Easy Apply is a website badge (not in the search API). Soft-delete via
-``_prune_easy_apply_job`` before Open — same ``easy_apply`` category as
-LinkedIn, not the same apply-automation semantics. ApplyIQ chrome alone is not
-Easy Apply.
+Adzuna Easy Apply is a website badge (not in the search API). Tag and keep via
+``_prune_easy_apply_job`` — same ``easy_apply`` category as LinkedIn.
+ApplyIQ chrome alone is not Easy Apply.
 
 Never submits, never CAPTCHA, never applicant PII.
 """
@@ -66,9 +65,7 @@ _ADZUNA_EASY_APPLY_JSON_RE = re.compile(
     r"hasEasyApply)[\"']\s*:\s*(?:true|1|[\"'](?:true|1|yes)[\"'])",
     re.I,
 )
-_ADZUNA_EASY_APPLY_MESSAGE = (
-    "Adzuna Easy Apply badge — pruned (not automating platform / Apply IQ apply)."
-)
+_ADZUNA_EASY_APPLY_MESSAGE = "Adzuna Easy Apply — kept in Open."
 
 
 def html_has_adzuna_easy_apply_markers(html: str | None) -> bool:
@@ -557,6 +554,7 @@ def extract_adzuna_listing(
     playwright_unwrap_fn=None,
     fetch_follow_fn=None,
     board_search_fn=None,
+    skip_tracker: bool = False,
 ) -> dict[str, Any]:
     """One Adzuna listing pass: HTML JD + HTTP unwrap (Playwright last resort).
 
@@ -607,22 +605,45 @@ def extract_adzuna_listing(
     fetch_url = details_url or url
     # Cookie-jar HTTP session so details → /land/ad/ hops share cookies.
     fetch = fetch_follow_fn
-    if fetch is None:
+    if fetch is None and not skip_tracker:
         fetch = rau._make_http_get_follow(referer=fetch_url)  # noqa: SLF001
 
-    try:
-        final_url, page_html = fetch(fetch_url)
-    except Exception:
+    # Host backoff: do not GET Adzuna / Appcast again. ATS and careers still run.
+    if skip_tracker or fetch is None:
         final_url, page_html = "", ""
-    # Details often WAF'd over plain HTTP — fall back to land/ad HTML (Appcast shell
-    # still embeds click.appcast.io for hop attempts).
-    if (not page_html or rau._html_looks_like_challenge(page_html)) and fetch_url != url:
+    else:
         try:
-            final_url, page_html = fetch(url)
+            final_url, page_html = fetch(fetch_url)
         except Exception:
-            pass
+            final_url, page_html = "", ""
 
-    # Easy Apply badge → prune in run_enrich before Open (same category as LI).
+    def _board_html_usable(html: str) -> bool:
+        if not html:
+            return False
+        if not rau._html_looks_like_challenge(html):
+            return True
+        # WAF shells sometimes still carry the Apply tracker.
+        low = html.lower()
+        return "click.appcast.io" in low or "/land/ad/" in low
+
+    # Details is often WAF'd. Also try the stored URL and /land/ad/{id}
+    # even when the stored URL is already /details/ (then fetch_url == url).
+    if fetch is not None and not skip_tracker and not _board_html_usable(page_html):
+        land_url = rau.adzuna_land_url(url)
+        for alt in (url, land_url):
+            if not alt or alt == fetch_url:
+                continue
+            try:
+                alt_final, alt_html = fetch(alt)
+            except Exception:
+                continue
+            if _board_html_usable(alt_html):
+                final_url, page_html = alt_final, alt_html
+                break
+            if alt_html and not page_html:
+                final_url, page_html = alt_final, alt_html
+
+    # Easy Apply badge → tag and keep (same category as LinkedIn).
     if page_html and html_has_adzuna_easy_apply_markers(page_html):
         jd_text = _jd_from_adzuna_html(page_html, page_url=final_url or fetch_url)
         jd_method: str | None = "adzuna_html" if jd_text else None
@@ -669,7 +690,7 @@ def extract_adzuna_listing(
                 accept_aggregators=False,
             )
         )
-    if not dest:
+    if not dest and fetch is not None and not skip_tracker:
         # Shared unwrap: Apply hrefs + /land/ad/ redirect hops (aggregators OK).
         dest = _acceptable_hop_dest(
             rau.unwrap_intermediate_board_url(
@@ -745,9 +766,25 @@ def extract_adzuna_listing(
             method = "ats_board_api"
             break
 
+    # Employer URL already written in the Adzuna/API description.
+    if not dest and jd_text:
+        try:
+            from apply_urls import extract_ats_urls_from_text
+        except ImportError:
+            extract_ats_urls_from_text = None  # type: ignore[assignment]
+        if extract_ats_urls_from_text is not None:
+            for cand_url in extract_ats_urls_from_text(jd_text):
+                cand = _acceptable_employer_dest(cand_url)
+                if not cand:
+                    continue
+                dest = cand
+                reason = "ats_in_jd"
+                method = "jd_text"
+                break
+
     # Playwright last resort after HTML+HTTP+careers+board miss.
     # When the Apply hop was a WAF page, this click is what stores the dest.
-    if not dest and allow_playwright:
+    if not dest and allow_playwright and not skip_tracker:
         pw_fn = playwright_unwrap_fn
         if pw_fn is None:
             def pw_fn(u: str) -> str | None:
@@ -772,6 +809,8 @@ def extract_adzuna_listing(
                 reason = "careers_search"
             elif method == "ats_board_api":
                 reason = "ats_board_api"
+            elif method == "jd_text":
+                reason = "ats_in_jd"
             elif method == "playwright_unwrap":
                 reason = "board_unwrap"
             else:
@@ -792,7 +831,7 @@ def extract_adzuna_listing(
             if (
                 conf != "high"
                 and candidate
-                and method == "ats_board_api"
+                and method in ("ats_board_api", "jd_text")
                 and rau.is_known_ats_url(candidate)
             ):
                 conf = "high"
@@ -821,6 +860,18 @@ def extract_adzuna_listing(
                 score = 0.0
                 message = "No company/ATS apply URL on Adzuna — kept listing JD."
 
+    # Tracker host is in backoff. Do not relabel the earlier wall as "no ATS",
+    # and do not fetch Adzuna/Appcast again on this pass.
+    if skip_tracker and not apply_url:
+        return _listing_payload(
+            jd_text=jd_text,
+            jd_method=jd_method,
+            reason="tracker_backed_off",
+            method="adzuna_offhost",
+            message="Apply tracker is backed off — no ATS or careers match yet.",
+            confidence="low",
+            score=0.0,
+        )
     if apply_url:
         return _listing_payload(
             jd_text=jd_text,
@@ -840,7 +891,7 @@ def extract_adzuna_listing(
             challenge_msg = rau._DEFAULT_RESOLVE_MESSAGES["challenge"]  # noqa: SLF001
         except Exception:
             pass
-        return _listing_payload(
+        payload = _listing_payload(
             jd_text=jd_text,
             jd_method=jd_method,
             reason="challenge",
@@ -849,6 +900,10 @@ def extract_adzuna_listing(
             confidence="low",
             score=0.0,
         )
+        wall = str(hop_notes.get("wall_host") or "").strip()
+        if wall:
+            payload["wall_host"] = wall
+        return payload
     if jd_text:
         return _listing_payload(
             jd_text=jd_text,
@@ -932,6 +987,25 @@ def enrich_adzuna_job_once(job_id: str) -> dict[str, Any]:
     return out
 
 
+def _jobs_for_ids(ids: list[str]) -> list[dict]:
+    """Rows for these ids only. Never hydrates the full jobs store."""
+    try:
+        from linkedin_auto_enrich import _jobs_for_ids as _shared
+    except Exception:
+        _shared = None
+    if _shared is not None:
+        return _shared(ids)
+    from jobs_lock import locked_jobs_for_read
+
+    want = {str(x) for x in ids if x}
+    with locked_jobs_for_read() as data:
+        return [
+            j
+            for j in (data.get("jobs") or [])
+            if isinstance(j, dict) and str(j.get("id") or "") in want
+        ]
+
+
 def enrich_adzuna_ids(job_ids: list[str]) -> dict[str, Any]:
     """Last-stage enrich for a batch of newly added ids (poll / completion)."""
     ids = [str(x) for x in job_ids if x]
@@ -947,17 +1021,11 @@ def enrich_adzuna_ids(job_ids: list[str]) -> dict[str, Any]:
         summary["skipped"] = len(ids)
         return summary
 
-    from jobs_lock import locked_jobs_for_read
-
-    want = set(ids)
     candidates: list[str] = []
-    with locked_jobs_for_read() as data:
-        for job in data.get("jobs") or []:
-            jid = str(job.get("id") or "")
-            if jid not in want:
-                continue
-            if should_auto_enrich_adzuna_job(job):
-                candidates.append(jid)
+    for job in _jobs_for_ids(ids):
+        jid = str(job.get("id") or "")
+        if jid and should_auto_enrich_adzuna_job(job):
+            candidates.append(jid)
 
     summary["skipped"] = len(ids) - len(candidates)
     for jid in candidates:

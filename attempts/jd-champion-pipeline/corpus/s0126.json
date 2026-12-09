@@ -1,0 +1,20 @@
+{
+  "id": "s0126",
+  "key": "08f1f048bbc0",
+  "source": "pinpoint",
+  "source_family": "other",
+  "company": "telesolvconsulting",
+  "title": "Data Analyst Fiscal - 592940",
+  "issue_tags": [
+    "plain"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 1649,
+  "text": "Data Analyst Fiscal - 592940\nDepartment:\nFederal Services\nEmployment Type:\nFull Time\nLocation:\nWashington, DC\nDescription\nThe\nContract Financial Data Analyst (Fiscal)\nprovides critical financial and administrative support to the financial management team, working closely with the Financial Analyst to ensure the accuracy, compliance, and timely processing of  financial activities. This role supports the review, tracking, analysis, and maintenance of financial documentation associated with funding.\nKey Responsibilities\nAssist the Government with ensuring accountability and accuracy of Government fiscal records.\nAssist the Government with the preparation of financial documents such as deposit slips, obligation, transfer, and payment forms using templates provided by the Government.\nAssist with financial records maintenance to ensure that information is input into the Government database and filed appropriately once received.\nEnter monetary assets and payment information into the Government database.\nAssist the Government with monthly, quarterly, and annual reconciliation and inventory reports for cash and monetary instruments.\nThe contractor shall assist with maintaining logs to track the movement of seized and forfeited monetary assets.\nOther duties as mission needed and within the scope of this contract.\nSkills, Knowledge & Expertise\nMinimum Education: Associates degree or High School diploma with two years of finance experience\nMinimum Years of experience: Two years of financial/data management work experience\nMinimum required skills:\nAnalytical Skills\nProficient in Excel\nAttention to detail\nExcellent communication skills",
+  "html": "",
+  "gold": "Data Analyst Fiscal - 592940\n\nDepartment:\n\n#### Federal Services\n\n#### Employment Type\n\n#### Full Time\n\nLocation:\n\nWashington, DC\n\nDescription\n\nThe\n\nContract Financial Data Analyst (Fiscal)\n\nprovides critical financial and administrative support to the financial management team, working closely with the Financial Analyst to ensure the accuracy, compliance, and timely processing of financial activities.\n\nThis role supports the review, tracking, analysis, and maintenance of financial documentation associated with funding.\n\n#### Key Responsibilities\n\nAssist the Government with ensuring accountability and accuracy of Government fiscal records.\n\nAssist the Government with the preparation of financial documents such as deposit slips, obligation, transfer, and payment forms using templates provided by the Government.\n\nAssist with financial records maintenance to ensure that information is input into the Government database and filed appropriately once received.\n\nEnter monetary assets and payment information into the Government database.\n\nAssist the Government with monthly, quarterly, and annual reconciliation and inventory reports for cash and monetary instruments.\n\nThe contractor shall assist with maintaining logs to track the movement of seized and forfeited monetary assets.\n\nOther duties as mission needed and within the scope of this contract.\n\nSkills, Knowledge & Expertise\n\nMinimum Education: Associates degree or High School diploma with two years of finance experience\n\nMinimum Years of experience: Two years of financial/data management work experience\n\nMinimum required skills:\n\n#### Analytical Skills\n\n#### Proficient in Excel\n\nAttention to detail\n\nExcellent communication skills",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

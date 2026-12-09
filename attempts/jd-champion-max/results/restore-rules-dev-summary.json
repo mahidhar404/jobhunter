@@ -1,0 +1,14 @@
+{
+  "n": 83,
+  "gate_pass_rate": 0.9518,
+  "gate_pass_n": 79,
+  "mean_fidelity": 0.9847,
+  "mean_gram5": 0.9969,
+  "mean_invented": 0.1,
+  "structure_rate": 0.9857,
+  "structure_n": 70,
+  "mean_length_ratio": 0.9993,
+  "pipeline": "restore-rules",
+  "split": "dev",
+  "jobs_restored": 2
+}

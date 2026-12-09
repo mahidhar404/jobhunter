@@ -98,16 +98,21 @@ class LinkedInResolveDrainSelectTests(unittest.TestCase):
         )
         self.assertEqual([j["id"] for j in picked], ["a"])
 
-    def test_select_respects_limit_oldest_first(self) -> None:
+    def test_select_respects_limit_newest_first(self) -> None:
         jobs = [
-            _li_job("new", created_at="2026-09-10T00:00:00+00:00"),
             _li_job("old", created_at="2026-08-01T00:00:00+00:00"),
+            _li_job("new", created_at="2026-09-10T00:00:00+00:00"),
             _li_job("mid", created_at="2026-09-05T00:00:00+00:00"),
         ]
         picked = drain.select_linkedin_drain_candidates(
             jobs, limit=2, should_resolve_fn=lambda j, include_linkedin=True: True
         )
-        self.assertEqual([j["id"] for j in picked], ["old", "mid"])
+        self.assertEqual([j["id"] for j in picked], ["new", "mid"])
+        # Even without hitting limit, order is strictly newest-to-oldest.
+        all_picked = drain.select_linkedin_drain_candidates(
+            jobs, limit=10, should_resolve_fn=lambda j, include_linkedin=True: True
+        )
+        self.assertEqual([j["id"] for j in all_picked], ["new", "mid", "old"])
 
     def test_select_skips_active_queue_ids(self) -> None:
         jobs = [_li_job("queued"), _li_job("free")]

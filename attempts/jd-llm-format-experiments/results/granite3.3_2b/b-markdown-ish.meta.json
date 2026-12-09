@@ -1,0 +1,16 @@
+{
+  "wall_s": 1.333,
+  "error": null,
+  "total_duration_ns": 1305267200,
+  "load_duration_ns": 8580200,
+  "prompt_eval_count": 232,
+  "prompt_eval_duration_ns": 33636000,
+  "eval_count": 138,
+  "eval_duration_ns": 1204290000,
+  "chars": 528,
+  "done": true,
+  "done_reason": "stop",
+  "model": "granite3.3:2b",
+  "sample": "b-markdown-ish.txt",
+  "size_bytes": 1545321637
+}

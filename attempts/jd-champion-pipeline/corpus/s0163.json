@@ -1,0 +1,21 @@
+{
+  "id": "s0163",
+  "key": "synth12",
+  "source": "greenhouse",
+  "source_family": "greenhouse",
+  "company": "Oak Library",
+  "title": "Catalog Analyst",
+  "issue_tags": [
+    "markdown",
+    "short"
+  ],
+  "has_html": true,
+  "synthetic": true,
+  "orig_len": 223,
+  "text": "About the job\nOak Library is retagging its catalog.\nResponsibilities\nSample records each week\nWrite the mismatch list\nStop when the rule is unclear\nRequirements\nComfort with spreadsheets\nCareful reading\nNo salary is listed.",
+  "html": "<h2>About the job</h2><p>Oak Library is retagging its catalog.</p><h3>Responsibilities</h3><ul><li>Sample records each week</li><li>Write the mismatch list</li><li>Stop when the rule is unclear</li></ul><h3>Requirements</h3><ul><li>Comfort with spreadsheets</li><li>Careful reading</li></ul><p>No salary is listed.</p>",
+  "gold": "## About the job\n\nOak Library is retagging its catalog.\n\n### Responsibilities\n\n- Sample records each week\n\n- Write the mismatch list\n\n- Stop when the rule is unclear\n\n### Requirements\n\n- Comfort with spreadsheets\n\n- Careful reading\n\nNo salary is listed.",
+  "gold_provenance": "html_sanitize_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

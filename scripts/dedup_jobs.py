@@ -728,6 +728,251 @@ def merge_reposts_for_ids(
     }
 
 
+_APPLY_DUP_STATUSES = frozenset({
+    "discovered",
+    "active",
+    "open",
+    "new",
+    "pending",
+    "applied",
+})
+_GENERIC_APPLY_HOSTS = frozenset({
+    "forms.gle",
+    "docs.google.com",
+})
+_GENERIC_APPLY_PATHS = frozenset({
+    "",
+    "/",
+    "/careers",
+    "/jobs",
+    "/job",
+    "/how-jobgether-works",
+})
+# Trailing crumbs that are not the posting id (Lever …/<uuid>/apply).
+_TRAILING_APPLY_SEGMENTS = frozenset({
+    "apply",
+    "view",
+    "job",
+    "jobs",
+    "posting",
+    "details",
+    "application",
+})
+# Explicit posting query keys — Greenhouse gh_jid is often 7 digits (<8).
+_POSTING_QUERY_KEYS = frozenset({
+    "gh_jid",
+    "jid",
+    "jobid",
+    "job_id",
+    "requisitionid",
+    "requisition_id",
+    "reqid",
+    "req_id",
+    "response_id",
+    "posting_id",
+    "opportunityid",
+})
+
+
+def _query_has_posting_id(query: str) -> bool:
+    for part in (query or "").split("&"):
+        if not part:
+            continue
+        if "=" in part:
+            key, value = part.split("=", 1)
+        else:
+            key, value = "", part
+        key_l = key.lower()
+        value = value or ""
+        if key_l in _POSTING_QUERY_KEYS and value:
+            return True
+        # Numeric / token ids: accept 6+ so 7-digit Greenhouse ids count.
+        if len(value) >= 6 and any(ch.isdigit() for ch in value):
+            return True
+        if len(value) >= 8:
+            return True
+    return False
+
+
+def specific_posting_url(url: str | None) -> bool:
+    """True when the URL identifies one posting, not a generic form or campaign."""
+    from urllib.parse import urlparse
+
+    nu = normalize_url(url)
+    if not nu:
+        return False
+    try:
+        parsed = urlparse(nu)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host in _GENERIC_APPLY_HOSTS or host.endswith("recruitics.com"):
+        return False
+    path = (parsed.path or "").rstrip("/").lower()
+    if path in _GENERIC_APPLY_PATHS:
+        return _query_has_posting_id(parsed.query)
+    segments = [segment for segment in path.split("/") if segment]
+    if not segments:
+        return _query_has_posting_id(parsed.query)
+    last = segments[-1]
+    if last in _TRAILING_APPLY_SEGMENTS and len(segments) >= 2:
+        last = segments[-2]
+    if any(ch.isdigit() for ch in last) or len(last) >= 8:
+        return True
+    return _query_has_posting_id(parsed.query)
+
+
+def apply_dup_key(job: dict | None) -> tuple[str, str, str] | None:
+    """Identity for same company + title + one specific apply URL."""
+    if not isinstance(job, dict):
+        return None
+    status = str(job.get("status") or "discovered").strip().lower()
+    if status not in _APPLY_DUP_STATUSES:
+        return None
+    company = normalize_company(job.get("company"))
+    title = normalize_title(job.get("title"))
+    url = normalize_url(job.get("apply_url") or "")
+    if not company or not title or not specific_posting_url(url):
+        return None
+    return company, title, url
+
+
+def apply_dup_winner(jobs: list[dict]) -> dict:
+    """Prefer an applied row, then the longer JD, then the earlier created_at."""
+
+    def rank(job: dict) -> tuple:
+        status = str(job.get("status") or "").strip().lower()
+        protected = 0 if status == "applied" else 1
+        jd_len = job.get("_jd_len")
+        if jd_len is None:
+            jd_len = len(str(job.get("job_description") or ""))
+        created = str(job.get("created_at") or "9999")
+        return (protected, -int(jd_len), created, str(job.get("id") or ""))
+
+    return min(jobs, key=rank)
+
+
+def fold_apply_dup_urls(winner: dict, loser: dict) -> None:
+    """Keep loser listing URLs on the winner without re-parsing JD text."""
+    alts = list(winner.get("alternate_urls") or [])
+    seen: set[str] = set()
+    for url in (
+        winner.get("apply_url"),
+        winner.get("job_url"),
+        winner.get("source_url"),
+        *alts,
+    ):
+        key = normalize_url(url)
+        if key:
+            seen.add(key)
+    for url in (
+        loser.get("apply_url"),
+        loser.get("job_url"),
+        loser.get("source_url"),
+        *(loser.get("alternate_urls") or []),
+    ):
+        key = normalize_url(url)
+        if key and key not in seen and url:
+            seen.add(key)
+            alts.append(url)
+    winner["alternate_urls"] = alts
+    names = merge_source_names(winner, loser)
+    if names:
+        winner["source_names"] = names
+
+
+def collapse_apply_url_peers(job_id: str) -> int:
+    """Soft-delete discovered peers that share this job's specific apply URL.
+
+    Does not block the shared URL. Applied rows are never deleted.
+    """
+    import sqlite3
+
+    from jobs_db import (
+        DEFAULT_DB_PATH,
+        get_job,
+        sqlite_readonly_uri,
+        upsert_jobs_batch,
+    )
+
+    seed = get_job(job_id, readonly=True)
+    if not isinstance(seed, dict):
+        return 0
+    key = apply_dup_key(seed)
+    if key is None:
+        return 0
+    company_key = str(seed.get("company_key") or "").strip().lower()
+    if not company_key:
+        company_key = normalize_company(seed.get("company"))
+    if not company_key or not DEFAULT_DB_PATH.is_file():
+        return 0
+    conn = sqlite3.connect(sqlite_readonly_uri(DEFAULT_DB_PATH), uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, company, title, apply_url, status, created_at,
+                   length(coalesce(json_extract(payload_json, '$.job_description'), '')) AS jd_len
+            FROM jobs
+            WHERE company_key = ?
+              AND lower(COALESCE(status, '')) IN (
+                'discovered','active','open','new','pending','applied'
+              )
+            """,
+            (company_key,),
+        ).fetchall()
+    finally:
+        conn.close()
+    group = []
+    for row in rows:
+        item = {
+            "id": row["id"],
+            "company": row["company"],
+            "title": row["title"],
+            "apply_url": row["apply_url"],
+            "status": row["status"],
+            "created_at": row["created_at"],
+            "_jd_len": row["jd_len"] or 0,
+        }
+        if apply_dup_key(item) == key:
+            group.append(item)
+    if len(group) < 2:
+        return 0
+    winner_id = str(apply_dup_winner(group).get("id") or "")
+    loser_ids = [
+        str(item["id"])
+        for item in group
+        if str(item["id"]) != winner_id
+        and str(item.get("status") or "").lower() != "applied"
+    ]
+    if not winner_id or not loser_ids:
+        return 0
+    winner = get_job(winner_id)
+    if not isinstance(winner, dict):
+        return 0
+    changed: list[dict] = []
+    merged = 0
+    winner_status = str(winner.get("status") or "").lower()
+    for loser_id in loser_ids:
+        loser = get_job(loser_id)
+        if not isinstance(loser, dict):
+            continue
+        if str(loser.get("status") or "").lower() == "applied":
+            continue
+        if winner_status != "applied":
+            fold_apply_dup_urls(winner, loser)
+        mark_loser_merged(loser, winner, why="apply_url", deleted_reason="duplicate")
+        changed.append(loser)
+        merged += 1
+    if merged and winner_status != "applied":
+        changed.append(winner)
+    if changed:
+        upsert_jobs_batch(changed)
+    return merged
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")

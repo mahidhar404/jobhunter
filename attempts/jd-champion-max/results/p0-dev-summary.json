@@ -1,0 +1,17 @@
+{
+  "n": 83,
+  "gate_pass_rate": 0.9518,
+  "gate_pass_n": 79,
+  "mean_fidelity": 0.9846,
+  "mean_gram5": 0.9964,
+  "mean_invented": 0.1,
+  "structure_rate": 0.9857,
+  "structure_n": 70,
+  "mean_length_ratio": 0.9988,
+  "fail_reasons": {
+    "list": 4,
+    "heading": 2
+  },
+  "split": "dev",
+  "pipeline": "p0"
+}

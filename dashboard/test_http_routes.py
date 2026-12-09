@@ -33,6 +33,7 @@ import http_poll  # noqa: E402
 import http_profile  # noqa: E402
 import http_settings  # noqa: E402
 import http_static  # noqa: E402
+import http_system_health  # noqa: E402
 from jobs_list import parse_jobs_list_query  # noqa: E402
 
 
@@ -57,6 +58,8 @@ def test_extracted_modules_have_no_fcntl():
         "http_cron.py",
         "http_profile.py",
         "http_static.py",
+        "http_system_health.py",
+        "system_health.py",
         "discovery_engine.py",
         "fill_engine.py",
         "poll_supervisor.py",
@@ -84,6 +87,8 @@ def test_server_imports_route_modules():
     assert 'parts == ["api", "jobs"]' in src
     assert 'parts == ["api", "build"]' in src
     assert 'parts == ["api", "health"]' in src
+    assert "http_system_health" in src
+    assert '["api", "system-health"]' in (HERE / "http_system_health.py").read_text(encoding="utf-8")
     assert "If-None-Match" in src
     disc = (HERE / "http_discovery.py").read_text(encoding="utf-8")
     settings = (HERE / "http_settings.py").read_text(encoding="utf-8")
@@ -1036,6 +1041,70 @@ def test_jobs_write_actions_upload_delete_and_resume_get():
     assert http_jobs_write.JOB_ACTION_POST["fetch-jd"] == ("_handle_fetch_jd", True)
 
 
+def test_search_default_limit_stays_small():
+    h = _RouteHandler()
+    seen = {}
+
+    def search_jobs(tokens, jobs=None, timeout_s=2.5, limit=8000):
+        seen["limit"] = limit
+        seen["timeout_s"] = timeout_s
+        return {"analyst": ["j1"]}
+
+    assert http_jobs_detail.try_handle_get(
+        h,
+        ["api", "jobs", "search"],
+        urlparse("/api/jobs/search?q=analyst"),
+        **_detail_kwargs(search_jobs=search_jobs),
+    )
+    assert seen["limit"] == 400
+    assert seen["timeout_s"] == 2.5
+
+    huge = _RouteHandler()
+    assert http_jobs_detail.try_handle_get(
+        huge,
+        ["api", "jobs", "search"],
+        urlparse("/api/jobs/search?q=analyst&limit=90000"),
+        **_detail_kwargs(search_jobs=search_jobs),
+    )
+    assert seen["limit"] == 8000
+
+
+def test_static_cache_control_is_immutable_for_this_build():
+    from http_static import static_cache_control
+
+    build = "abc123"
+    assert (
+        static_cache_control(
+            content_type="application/javascript",
+            filename="app.js",
+            query_v=build,
+            build_id=build,
+        )
+        == "public, max-age=31536000, immutable"
+    )
+    assert (
+        static_cache_control(
+            content_type="text/html",
+            filename="index.html",
+            query_v="",
+            build_id=build,
+        )
+        == "public, max-age=0, must-revalidate"
+    )
+    assert "no-store" in static_cache_control(
+        content_type="text/html",
+        filename="login.html",
+        query_v=build,
+        build_id=build,
+    )
+    assert "no-store" in static_cache_control(
+        content_type="application/javascript",
+        filename="service-worker.js",
+        query_v=build,
+        build_id=build,
+    )
+
+
 def test_static_head_and_get_contracts():
     import tempfile
 
@@ -1075,6 +1144,31 @@ def test_static_head_and_get_contracts():
             live_head, ["filters_snapshot.js"], static_dir=live
         )
         assert live_head.code == 200
+
+        sat_css_path, sat_css_ctype = http_static.resolve_static(
+            ["satellite.css"], live
+        )
+        assert sat_css_ctype == "text/css"
+        assert sat_css_path is not None and sat_css_path.name == "satellite.css"
+        if sat_css_path.is_file():
+            assert "satellite-skip-link" in sat_css_path.read_text(encoding="utf-8")
+            sat_css_head = _HeadHandler()
+            assert http_static.try_handle_head(
+                sat_css_head, ["satellite.css"], static_dir=live
+            )
+            assert sat_css_head.code == 200
+
+        sat_js_path, sat_js_ctype = http_static.resolve_static(
+            ["satellite_nav.js"], live
+        )
+        assert sat_js_ctype == "application/javascript"
+        assert sat_js_path is not None and sat_js_path.name == "satellite_nav.js"
+        if sat_js_path.is_file():
+            sat_js_head = _HeadHandler()
+            assert http_static.try_handle_head(
+                sat_js_head, ["satellite_nav.js"], static_dir=live
+            )
+            assert sat_js_head.code == 200
 
         missing = _HeadHandler()
         assert http_static.try_handle_head(
@@ -1150,6 +1244,8 @@ if __name__ == "__main__":
     test_poll_get_status_and_activity_limit()
     test_poll_post_start_stop_sources()
     test_jobs_detail_search_and_description()
+    test_search_default_limit_stays_small()
+    test_static_cache_control_is_immutable_for_this_build()
     test_jobs_detail_copy_kit_resume_activity_and_stamp()
     test_unknown_paths_fall_through()
     test_ops_get_session_stats_status_metrics()

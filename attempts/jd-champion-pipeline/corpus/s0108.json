@@ -1,0 +1,20 @@
+{
+  "id": "s0108",
+  "key": "493c6a4debc0",
+  "source": "jazzhr",
+  "source_family": "other",
+  "company": "OmegaHires",
+  "title": "Agentic AI for Quality Engineering",
+  "issue_tags": [
+    "short"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 274,
+  "text": "Skip To Job Description\nView All Jobs\nView Our Website\nThanks for visiting our Career Page. Please review our open positions and apply to the positions that match your qualifications.\nThis position is no longer available.\nClick here\nto view more opportunities at OmegaHires.",
+  "html": "",
+  "gold": "#### Skip To Job Description\n\n#### View All Jobs\n\n#### View Our Website\n\nThanks for visiting our Career Page. Please review our open positions and apply to the positions that match your qualifications.\n\nThis position is no longer available.\n\nClick here\n\nto view more opportunities at OmegaHires.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

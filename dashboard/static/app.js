@@ -32,7 +32,7 @@ const DELETED_REASON_LABELS = {
   non_us: { short: "Non-US location", long: "Non-US location" },
   non_us_location: { short: "Non-US location", long: "Non-US location" },
   staffing: { short: "Staffing agency", long: "Staffing / recruiting agency" },
-  stale_listing: { short: "Stale listing", long: "Listing posted more than 10 days ago" },
+  stale_listing: { short: "Stale listing", long: "Listing posted more than 15 days ago" },
   user: { short: "Skipped / deleted by you", long: "Skipped or deleted by you" },
   manual: { short: "Skipped / deleted by you", long: "Skipped or deleted by you" },
   skipped_manual: { short: "Skipped by you", long: "Skipped by you" },
@@ -132,7 +132,9 @@ const CLEARANCE_PREFERRED_ONLY_RE = /(\b(?:an?\s+)?(?:active\s+)?(?:secret|top[\
 const CLEARANCE_PUBLIC_TRUST_ONLY_RE = /(\bclearance\s*:.{0,80}?public\s+trust\b|\(\s*public\s+trust\s*\)|\bpublic\s+trust(?:\s+clearance)?\b)/gi;
 const INTEL_AGENCY_COMPANY_RE = /(national\s+security\s+agency|\bnsa\b|central\s+intelligence(?:\s+agency)?|\bcia\b|defense\s+intelligence(?:\s+agency)?|\bdia\b|national\s+geospatial(?:[\s\-]+intelligence)?(?:\s+agency)?|\bnga\b|national\s+reconnaissance\s+office|\bnro\b|office\s+of\s+the\s+director\s+of\s+national\s+intelligence|\bodni\b|national\s+counterterrorism\s+center|\bnctc\b|defense\s+counterintelligence\s+and\s+security\s+agency|\bdcsa\b|intelligence\s+community\s+agency|u\.?s\.?\s+intelligence\s+community|\bic\s+agency\b)/i;
 const INTEL_AGENCY_URL_RE = /(intelligencecareers\.gov|(?:^|[\.\/])nsa\.gov|(?:^|[\.\/])cia\.gov|(?:^|[\.\/])dia\.mil|(?:^|[\.\/])nga\.mil|(?:^|[\.\/])nro\.gov|(?:^|[\.\/])dni\.gov|(?:^|[\.\/])dcsa\.mil)/i;
-const STALE_LISTING_MAX_AGE_DAYS = 10;
+// Canonical Open age cap. Keep in sync with scripts/discovery_filters.py
+// STALE_LISTING_MAX_AGE_DAYS. Exact date_posted only; ~ fallback never counts.
+const STALE_LISTING_MAX_AGE_DAYS = 15;
 
 // Keep in sync with scripts/discovery_filters.py — YOE / citizenship / work mode.
 // Inclusive keep ceiling: ymin > 5 means 6+ YOE prunes (5 stays).
@@ -399,6 +401,24 @@ function isExcludedTitle(title) {
   return SENIORITY_EXCLUDE_RE.test(t);
 }
 
+function indiaAdminCodeLocation(loc) {
+  const codes = typeof INDIA_ADMIN_CODES !== "undefined" ? INDIA_ADMIN_CODES : null;
+  if (!codes) return false;
+  const parts = String(loc || "").split(",").map((p) => p.trim()).filter(Boolean);
+  if (parts.length < 2 || !/^[A-Za-z]{2}$/.test(parts[parts.length - 1])) return false;
+  if (parts[parts.length - 1].toUpperCase() !== "IN") return false;
+  // Any 2-letter code plus IN ("KA, IN", "UL, IN"), not "Indianapolis, IN".
+  void codes;
+  return parts.slice(0, -1).every((h) => /^[A-Za-z]{2}$/.test(h));
+}
+
+function workmodeInTail(loc) {
+  const parts = String(loc || "").split(",").map((p) => p.trim()).filter(Boolean);
+  if (parts.length !== 2 || !/^[A-Za-z]{2}$/.test(parts[1])) return false;
+  if (parts[1].toUpperCase() !== "IN") return false;
+  return /^(?:remote(?:\s+job)?|hybrid|on[\s-]?site|onsite|in[\s-]?person|in[\s-]?office|wfh|work\s+from\s+home)$/i.test(parts[0]);
+}
+
 function isClearlyNonUsLocation(location) {
   const loc = foldAccents(location || "").trim();
   if (!loc) return false; // undetermined — keep
@@ -430,6 +450,7 @@ function isClearlyNonUsLocation(location) {
     }
   }
   if (isIndiaLocation(loc) && !US_LOCATION_STRONG_RE.test(loc)) return true;
+  if (workmodeInTail(loc)) return false;
   if (US_LOCATION_RE.test(loc)) return false;
   // Canadian province abbrevs after US state check (Hamilton OH stays US).
   if (CA_PROVINCE_ABBREV_RE.test(loc) && !US_LOCATION_STRONG_RE.test(loc)) return true;
@@ -441,6 +462,7 @@ function isClearlyNonUsLocation(location) {
 function isIndiaLocation(location) {
   const loc = foldAccents(location || "").trim();
   if (!loc) return false;
+  if (indiaAdminCodeLocation(loc)) return true;
   const parts = loc.split(",").map((p) => p.trim());
   const tail = parts.length >= 2 && /^[A-Za-z]{2}$/.test(parts[parts.length - 1])
     ? parts[parts.length - 1]
@@ -473,6 +495,7 @@ function regionForLocation(location) {
   if (isIndiaLocation(location)) return "india";
   const loc = (location || "").trim();
   if (!loc) return "unknown";
+  if (workmodeInTail(loc)) return "unknown";
   if (!isClearlyNonUsLocation(location) && US_LOCATION_RE.test(foldAccents(loc))) {
     return "us";
   }
@@ -507,8 +530,37 @@ function updateEnabledRegionsFromDiscovery(disc) {
 // Region filter for the active list only: "" (All) | "us" | "india".
 // Prefers the stamped job.region, else derives from location. Kept in sync
 // with scripts/discovery_filters.py region_for_location.
-// Open defaults to US (PLAYBOOK: US roles); other families default to All.
-let regionFilter = "us";
+// Open: US-only when India discovery is off; All regions when discover_india is on.
+function defaultOpenRegionFilter() {
+  // Fresh load is no filter unless a saved favorite says otherwise.
+  return "";
+}
+
+let regionFilter = defaultOpenRegionFilter();
+let hideClearanceFilter = false;
+let hideYoe6Filter = false;
+let hideCitizenshipFilter = false;
+let hideManagementFilter = false;
+let hideNonUsFilter = false;
+let hideNonFtFilter = false;
+let hideAppliedCoFilter = false;
+
+function fitFlag(v) {
+  return v === true || v === 1 || v === "1" || v === "true" || v === "on";
+}
+
+function appliedCompanyMap() {
+  const map = {};
+  const list = typeof jobs !== "undefined" && Array.isArray(jobs) ? jobs : [];
+  for (const job of list) {
+    if (!job || job.status !== "applied") continue;
+    const key = typeof FitFilters !== "undefined"
+      ? FitFilters.normCo(job.company)
+      : String(job.company || "").trim().toLowerCase();
+    if (key) map[key] = true;
+  }
+  return map;
+}
 
 /** True when a stamped/tag value is marked approximate with a leading ~. */
 function stampedApproxPrefix(v) {
@@ -524,16 +576,19 @@ function listFilterUnsurePasses(unknown, approx) {
 function jobMatchesRegion(j) {
   if (!regionFilter) return true;
   const stamped = j && j.region != null ? String(j.region).trim() : "";
-  if (stampedApproxPrefix(stamped)) return true;
-  if (stamped === "us" || stamped === "india") return stamped === regionFilter;
   const loc = j && j.location != null ? String(j.location).trim() : "";
-  if (!loc || stampedApproxPrefix(loc)) return true;
+  if (stampedApproxPrefix(stamped) || stampedApproxPrefix(loc)) return true;
+  if (typeof jobMatchesCatalogRegion === "function") {
+    return jobMatchesCatalogRegion(j, regionFilter);
+  }
+  if (stamped === "us" || stamped === "india") return stamped === regionFilter;
+  if (!loc) return true;
   const r = regionForLocation(loc);
   if (r === regionFilter) return true;
   if (r === "us" || r === "india") return false;
   if (regionFilter === "us") return !isClearlyNonUsLocation(loc);
   if (regionFilter === "india") return isIndiaLocation(loc) || !isClearlyNonUsLocation(loc);
-  return true;
+  return false;
 }
 
 function isIntelAgencyEmployer(company, url) {
@@ -802,6 +857,20 @@ function jobWorkModeDisplay(job) {
     if (stampedFb === "remote" || stampedFb === "hybrid" || stampedFb === "onsite") {
       return { mode: stampedFb, approx: true };
     }
+    const cachedJd = typeof jdCache !== "undefined" ? jdCache.get(job.id) : null;
+    const cachedText = cachedJd && cachedJd.text;
+    if (cachedText && typeof detectWorkMode === "function") {
+      const body = detectWorkMode({ title: job.title, location: "", description: cachedText });
+      if (body === "remote" || body === "hybrid" || body === "onsite") {
+        return { mode: body, approx: false };
+      }
+      if (typeof detectWorkModeFallback === "function") {
+        const fb = detectWorkModeFallback({ title: job.title, location: "", description: cachedText });
+        if (fb === "remote" || fb === "hybrid" || fb === "onsite") {
+          return { mode: fb, approx: true };
+        }
+      }
+    }
     return { mode: "unknown", approx: false };
   }
   const args = {
@@ -943,18 +1012,12 @@ function bindJobListRow(row) {
   const id = row.getAttribute("data-id");
   if (!id) return;
   row.addEventListener("click", e => {
+    if (e.target.closest("a")) return;
     e.stopPropagation();
     selectJob(id, { appliedFocus: true });
   });
   row.addEventListener("keydown", e => {
     if (e.key === "Enter") selectJob(id, { appliedFocus: true });
-  });
-  // Hover/focus warm — never blocks list paint; cache hit makes click instant.
-  row.addEventListener("pointerenter", () => {
-    loadJobDescription(id, { background: true });
-  });
-  row.addEventListener("focus", () => {
-    loadJobDescription(id, { background: true });
   });
 }
 
@@ -1106,15 +1169,8 @@ function jobSalaryDisplay(job) {
 }
 
 function jobRequiresExcessiveYoe(job) {
-  // Re-parse JD; do not hide Open rows on a preferred-raised / title stamp.
-  const desc = jobDescriptionText(job);
-  const title = (job && job.title) || "";
-  const fromDesc = extractMinRequiredYoe(null, "", desc);
-  if (fromDesc != null) return fromDesc > MAX_ACCEPTABLE_MIN_YOE;
-  const fb = extractMinRequiredYoeFallback(null, "", desc);
-  if (fb != null) return fb > MAX_ACCEPTABLE_MIN_YOE;
-  const fromTitle = extractMinRequiredYoe(null, title, "");
-  return fromDesc == null && fromTitle != null && fromTitle > MAX_ACCEPTABLE_MIN_YOE;
+  const { n: ymin } = jobMinYoeDisplay(job);
+  return ymin != null && ymin > MAX_ACCEPTABLE_MIN_YOE;
 }
 
 function detectVisaSponsorship({ title, description, text } = {}) {
@@ -1200,14 +1256,57 @@ function resolveListWorkMode({ title, location, description } = {}, { fallback =
   return "unknown";
 }
 
+const LIVE_ATS_BOARD_SOURCES = {
+  greenhouse: 1, lever: 1, ashby: 1, recruitee: 1, personio: 1,
+  smartrecruiters: 1, workable: 1, rippling: 1, breezy: 1, bamboohr: 1,
+  teamtailor: 1, jazzhr: 1, pinpoint: 1,
+};
+const LIVE_ATS_HOST_MARKS = [
+  "greenhouse.io", "lever.co", "ashbyhq.com", "smartrecruiters.com",
+  "workable.com", "bamboohr.com", "recruitee.com", "personio.de",
+  "personio.com", "rippling.com", "teamtailor.com", "pinpointhq.com",
+  "breezy.hr", "applytojob.com",
+];
+
+function listingIsLiveAtsBoard(job) {
+  // Keep in sync with scripts/discovery_filters.py listing_is_live_ats_board.
+  // The board only returns roles that are still open, so posted age is not a close.
+  const src = String((job && job.source) || "").toLowerCase();
+  const site = String((job && job.site) || "").toLowerCase();
+  if (LIVE_ATS_BOARD_SOURCES[src] || LIVE_ATS_BOARD_SOURCES[site]) return true;
+  const names = Array.isArray(job && job.source_names) ? job.source_names : [];
+  if (names.some((name) => LIVE_ATS_BOARD_SOURCES[String(name || "").toLowerCase()])) {
+    return true;
+  }
+  const url = String((job && (job.job_url || job.apply_url || "")) || "").toLowerCase();
+  return LIVE_ATS_HOST_MARKS.some((mark) => url.includes(mark));
+}
+
+function staleMaxAgeDays(job) {
+  // Live ATS boards are not age-pruned. Built In keeps the past month.
+  // Feeds and scouts stay at 15.
+  if (listingIsLiveAtsBoard(job)) return null;
+  const src = String((job && job.source) || "").toLowerCase();
+  const site = String((job && job.site) || "").toLowerCase();
+  const url = String((job && (job.job_url || job.apply_url || "")) || "").toLowerCase();
+  const names = Array.isArray(job && job.source_names)
+    ? job.source_names.join(" ").toLowerCase()
+    : "";
+  if (src === "builtin" || site === "builtin" || url.includes("builtin.com") || /(^|[\s,])builtin([\s,]|$)/.test(names)) {
+    return 31;
+  }
+  return STALE_LISTING_MAX_AGE_DAYS;
+}
+
 function isStaleListing(job) {
-  // Exact date_posted only (via jobPostedDisplay). Never ~ fallback, never created_at.
-  // Calendar-day age matches the Posted column (postedAgeDays) and PDF export.
-  const { time, approx } = jobPostedDisplay(job);
-  if (time == null || approx) return false;
+  // Exact date_posted, or the ~ approx fallback when no exact day. Never created_at.
+  const cap = staleMaxAgeDays(job);
+  if (cap == null) return false;
+  const { time } = jobPostedDisplay(job);
+  if (time == null) return false;
   const days = typeof postedAgeDays === "function" ? postedAgeDays(job) : null;
   if (days == null) return false;
-  return days >= STALE_LISTING_MAX_AGE_DAYS;
+  return days >= cap;
 }
 
 function isNeedsUrlListing(job) {
@@ -1229,20 +1328,9 @@ function jobMatchesEnabledRegions(job) {
 }
 
 function isHiddenUntouchedListing(job) {
-  // Only ever applies to a job that's still exactly where discovery left
-  // it - never to anything already started, stuck, reviewed, or applied.
-  // Excessive YOE / citizen-GC are a client safety net; server backfill
-  // also moves them to deleted.
-  // Note: URL-less recovered stubs are NOT hidden here — see isNeedsUrlListing
-  // (Open queue / Open counts only) so All can still surface them.
-  return job.status === "discovered" && (
-    isExcludedTitle(job.title)
-    || isStaleListing(job)
-    || !jobMatchesEnabledRegions(job)
-    || jobRequiresClearance(job)
-    || jobRequiresExcessiveYoe(job)
-    || jobRequiresCitizenOrGc(job)
-  );
+  // Hard age only. Clearance, YOE, citizenship, title, and region are filters.
+  // URL-less recovered stubs stay in isNeedsUrlListing (Open queue only).
+  return job.status === "discovered" && isStaleListing(job);
 }
 
 function statusPriorityIndex(status) {
@@ -1276,12 +1364,12 @@ function createLruMap(max) {
 const jdCache = createLruMap(200);
 /** In-flight GET /description promises — dedupe click + prefetch. */
 const jdInflight = new Map();
-/** Cap idle prefetch so we never pull ~6k full JDs. Visible + next N only. */
-const JD_PREFETCH_MAX = 16;
-const JD_PREFETCH_CHUNK = 4;
-/** Neighbors around the selected / last-visible row (ahead = scroll direction). */
-const JD_PREFETCH_AHEAD = 8;
-const JD_PREFETCH_BEHIND = 2;
+/** Descriptions load when a job is opened, plus one neighbor. No viewport prefetch. */
+const JD_PREFETCH_MAX = 1;
+const JD_PREFETCH_CHUNK = 1;
+/** One row ahead of the opened job. Behind stays 0 so scroll does not pull JDs. */
+const JD_PREFETCH_AHEAD = 1;
+const JD_PREFETCH_BEHIND = 0;
 /** Page size for GET /api/jobs — one status tab, not the full 11k store. */
 const JOBS_PAGE_SIZE = 80;
 /** Virtualize sidebar list once a stamp page is full (~4k OPEN). */
@@ -1301,7 +1389,18 @@ let jdCopyFlashTimer = null;
 let jdEditJobId = null;
 let jdEditDraft = "";
 let jdEditSaving = false;
-let queue = "open"; // stuck | ready | progress | open | applied | deleted | all
+let queue = "open"; // stuck | ready | progress | open | dupes | applied | deleted | all
+
+/** Client-only Dupes tab. The stamp list still uses the Open queue. */
+function stampQueueTab(tab) {
+  const t = tab != null ? tab : queue;
+  return t === "dupes" ? "open" : t;
+}
+let nearDuplicateOpen = null;
+let nearDuplicateOpenDupes = null;
+let nearDupMemberJobs = [];
+let _nearDupFullInFlight = false;
+let _nearDupFullRevision = null;
 /** Session role from GET /api/session: owner | guest. Localhost → owner. */
 let dashboardRole = "owner";
 function isGuestRole() {
@@ -1320,6 +1419,9 @@ let copyKitPanelJobId = null;
 const copyKitCache = createLruMap(100);
 let copyKitCopiedKey = null;
 let copyKitCopiedTimer = null;
+/** Job id when the keyword-gap panel is open (dummy fixture only). */
+let keywordGapPanelJobId = null;
+const keywordGapCache = createLruMap(100);
 /** Unsaved editor state survives normal dashboard poll re-renders. */
 const resumeLatexDrafts = createLruMap(100);
 /** Session + localStorage: treat job as having a resume (skip tailor UX only). */
@@ -1662,12 +1764,19 @@ function captureFilterState() {
     flags: flagsFilter,
     deletedReason: deletedReasonFilter,
     region: regionFilter,
+    hide_clearance: hideClearanceFilter ? "1" : "",
+    hide_yoe6: hideYoe6Filter ? "1" : "",
+    hide_citizenship: hideCitizenshipFilter ? "1" : "",
+    hide_management: hideManagementFilter ? "1" : "",
+    hide_non_us: hideNonUsFilter ? "1" : "",
+    hide_non_ft: hideNonFtFilter ? "1" : "",
+    hide_applied_co: hideAppliedCoFilter ? "1" : "",
   };
 }
 
-/** Family-specific defaults when a stored blob omits a key (Open → Region US). */
+/** Family-specific defaults when a stored blob omits a key (Open → region default). */
 function defaultFilterStateForFamily(family) {
-  if (family === "open") return { region: "us" };
+  if (family === "open") return { region: defaultOpenRegionFilter() };
   return {};
 }
 
@@ -1699,6 +1808,13 @@ function applyFilterState(state, family = null) {
   }
   if (regionExplicit) regionFilter = str(state.region);
   else regionFilter = str(s.region);
+  hideClearanceFilter = fitFlag(s.hide_clearance);
+  hideYoe6Filter = fitFlag(s.hide_yoe6);
+  hideCitizenshipFilter = fitFlag(s.hide_citizenship);
+  hideManagementFilter = fitFlag(s.hide_management);
+  hideNonUsFilter = fitFlag(s.hide_non_us);
+  hideNonFtFilter = fitFlag(s.hide_non_ft);
+  hideAppliedCoFilter = fitFlag(s.hide_applied_co);
 }
 
 /** Screenshot Today preset: US + ≤5 YOE + posted last 2 days; other dropdowns default. */
@@ -1799,6 +1915,13 @@ function filterStateActivity(s) {
   if (s.postedAccuracy) n++;
   if (s.deletedReason) n++;
   if (s.region) n++;
+  if (s.hide_clearance) n++;
+  if (s.hide_yoe6) n++;
+  if (s.hide_citizenship) n++;
+  if (s.hide_management) n++;
+  if (s.hide_non_us) n++;
+  if (s.hide_non_ft) n++;
+  if (s.hide_applied_co) n++;
   return n;
 }
 
@@ -1860,12 +1983,10 @@ function migrateSidebarAgeLockSort(map) {
 }
 
 function loadFilterState() {
-  const { map, persist } = readStoredFilterMap();
-  const migrated = migrateSidebarAgeLockSort(map);
-  filterStateByFamily = migrated.map;
-  const fam = filterFamilyForQueue(queue);
-  applyFilterState(filterStateByFamily[fam] || {}, fam);
-  if (persist || migrated.changed) persistFilterMap();
+  // Fresh load applies no filter. A saved default favorite is applied once
+  // the preset store loads (OpsFilterPresets onReady).
+  filterStateByFamily = {};
+  applyFilterState({}, filterFamilyForQueue(queue));
 }
 
 function saveFilterState() {
@@ -1885,7 +2006,7 @@ function swapQueueFilterState(nextQueue) {
   }
 }
 
-/** Clears list filters back to the family default (Open keeps Region=US). */
+/** Clears list filters back to the family default (Open region from discovery toggles). */
 function clearListFilters() {
   applyFilterState(defaultFilterStateForFamily(filterFamilyForQueue(queue)));
   const searchEl = document.getElementById("search");
@@ -1914,7 +2035,8 @@ function syncFilterControlsFromState() {
     const el = document.getElementById(id);
     if (el) el.value = val;
   };
-  set("search", searchText);
+  if (typeof window.__jhSearchSetQuery === "function") window.__jhSearchSetQuery(searchText || "");
+  else set("search", searchText);
   set("source-filter", sourceFilter);
   set("group-by", groupBy);
   set("sort-by", sortBy);
@@ -1927,6 +2049,17 @@ function syncFilterControlsFromState() {
   set("flags-filter", flagsFilter);
   set("deleted-reason-filter", deletedReasonFilter);
   set("region-filter", regionFilter);
+  const check = (id, on) => {
+    const el = document.getElementById(id);
+    if (el) el.checked = !!on;
+  };
+  check("hide-clearance", hideClearanceFilter);
+  check("hide-yoe6", hideYoe6Filter);
+  check("hide-citizenship", hideCitizenshipFilter);
+  check("hide-management", hideManagementFilter);
+  check("hide-non-us", hideNonUsFilter);
+  check("hide-non-ft", hideNonFtFilter);
+  check("hide-applied-co", hideAppliedCoFilter);
 }
 
 function filtersAreActive() {
@@ -1947,6 +2080,13 @@ function activeFilterCount() {
   if (postedAccuracyFilter) n++;
   if (flagsFilter) n++;
   if (deletedReasonFilter) n++;
+  if (hideClearanceFilter) n++;
+  if (hideYoe6Filter) n++;
+  if (hideCitizenshipFilter) n++;
+  if (hideManagementFilter) n++;
+  if (hideNonUsFilter) n++;
+  if (hideNonFtFilter) n++;
+  if (hideAppliedCoFilter) n++;
   // Default Open Region=US is the tab default, not an extra FILTERS chip.
   // Same rule as listFiltersNarrowBeyondTabDefault.
   const fam = typeof filterFamilyForQueue === "function"
@@ -1960,16 +2100,28 @@ function activeFilterCount() {
   return n;
 }
 
-function filtersToggleLabel(active, visible) {
-  // Phone shows active-filter count only. Job total stays in aria-label/title.
+function filtersToggleChrome(active, visible) {
+  // Phone keeps the filter phrase only. Job total stays in aria-label/title.
   let phone = false;
   try {
     phone = typeof isMobileLayout === "function" && isMobileLayout();
   } catch (_) {
     phone = false;
   }
-  if (phone) return active > 0 ? `Filters · ${active}` : "Filters";
-  return active > 0 ? `Filters · ${active} · ${visible}` : `Filters · ${visible}`;
+  const n = Number(active) || 0;
+  const vis = Number(visible);
+  const visSafe = Number.isFinite(vis) ? vis : 0;
+  const jobs = visSafe === 1 ? "1 job" : `${visSafe} jobs`;
+  const head = n === 1 ? "1 filter" : (n > 1 ? `${n} filters` : "FILTERS");
+  return {
+    word: phone ? head : `${head} · ${jobs}`,
+    badge: "",
+    count: "",
+  };
+}
+
+function filtersToggleLabel(active, visible) {
+  return filtersToggleChrome(active, visible).word;
 }
 
 function filtersToggleTitle(active, visible) {
@@ -1993,6 +2145,9 @@ function listFiltersNarrowBeyondTabDefault() {
   if (postedAccuracyFilter) return true;
   if (flagsFilter) return true;
   if (deletedReasonFilter) return true;
+  if (hideClearanceFilter || hideYoe6Filter || hideCitizenshipFilter
+    || hideManagementFilter || hideNonUsFilter || hideNonFtFilter
+    || hideAppliedCoFilter) return true;
   const fam = typeof filterFamilyForQueue === "function"
     ? filterFamilyForQueue(queue)
     : "open";
@@ -2006,7 +2161,7 @@ function listFiltersNarrowBeyondTabDefault() {
   return false;
 }
 
-/** Match total for `FILTERS · N · M`.
+/** Match total for the Filters result count (`N jobs`).
  *  Always /api/jobs ``total`` for the current queue+filter query — never
  *  jobs.length / visibleJobs().length (those grow on scroll). Sidebar
  *  ``counts[queue]`` is the unfiltered tab badge fallback only. */
@@ -2052,7 +2207,20 @@ function updateFiltersChrome(visibleCount) {
   const popClear = document.getElementById("filters-popover-clear");
   const todayBtn = document.getElementById("filters-today");
   const title = filtersToggleTitle(n, vis);
-  if (label) label.textContent = filtersToggleLabel(n, vis);
+  const chrome = filtersToggleChrome(n, vis);
+  const word = document.getElementById("filters-toggle-word");
+  const badge = document.getElementById("filters-active-badge");
+  const count = document.getElementById("filters-match-count");
+  if (word) word.textContent = chrome.word;
+  if (badge) {
+    badge.hidden = chrome.badge === "";
+    badge.textContent = chrome.badge;
+  }
+  if (count) {
+    count.hidden = chrome.count === "";
+    count.textContent = chrome.count;
+  }
+  if (label && !word) label.textContent = filtersToggleLabel(n, vis);
   if (toggle) {
     toggle.classList.toggle("has-active", n > 0);
     toggle.title = title;
@@ -2359,10 +2527,14 @@ function sourceSupportsRecency(source) {
   return DISCOVERY_SOURCE_CATALOG.some(s => s.id === id && s.recency);
 }
 
-function clampSourceDays(value, fallback = 7) {
+function sourceDaysMax(sourceId) {
+  return sourceId === "builtin" ? 30 : SOURCE_DAYS_MAX;
+}
+
+function clampSourceDays(value, fallback = 7, max = SOURCE_DAYS_MAX) {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
-  return Math.max(SOURCE_DAYS_MIN, Math.min(SOURCE_DAYS_MAX, Math.round(n)));
+  return Math.max(SOURCE_DAYS_MIN, Math.min(max, Math.round(n)));
 }
 
 function lastDaysOptionLabel(d) {
@@ -2382,12 +2554,15 @@ function sourceDaysSelectOptions(selectedVal, { includeAuto = false, autoLabel =
 }
 
 function effectiveSourceDays(sourceId, disc) {
+  const max = sourceDaysMax(sourceId);
+  const fallback = sourceId === "builtin" ? 30 : 7;
   const pinned = disc?.source_days?.[sourceId];
-  if (pinned != null && pinned !== "") return clampSourceDays(pinned);
+  if (pinned != null && pinned !== "") return clampSourceDays(pinned, fallback, max);
+  if (sourceId === "builtin") return 30;
   const blanket = disc?.default_days;
   if (blanket != null && blanket !== "") return clampSourceDays(blanket);
-  const adaptive = Number(disc?.adaptive_recency_days || disc?.builtin_days_since_updated || 7);
-  return clampSourceDays(adaptive, 7);
+  const adaptive = Number(disc?.adaptive_recency_days || disc?.builtin_days_since_updated || fallback);
+  return clampSourceDays(adaptive, fallback, max);
 }
 
 function isSourceDaysPinned(sourceId, disc) {
@@ -2421,7 +2596,8 @@ async function saveDefaultDaysSetting(value, { clearOverrides = true } = {}) {
 async function saveSourceDaysSetting(sourceId, value) {
   const clear = value === "auto" || value === "" || value == null;
   const days = clear ? null : Number(value);
-  if (!clear && (days < SOURCE_DAYS_MIN || days > SOURCE_DAYS_MAX)) return;
+  const max = sourceDaysMax(sourceId);
+  if (!clear && (days < SOURCE_DAYS_MIN || days > max)) return;
   const { ok, data } = await apiPost("/api/discover/settings", {
     source_days: { [sourceId]: clear ? null : days },
   }, {
@@ -2880,6 +3056,45 @@ function jobIsUnresolvedApplyUrl(job) {
   return !!(job.unresolved_apply_url || applyUrlNeedsResolution(job));
 }
 
+function jobHasDirectListingUrl(job) {
+  // True for Greenhouse (including grnh.se), Lever, Ashby, Workday, other
+  // non-aggregator http(s) apply/listing URLs. Aggregators stay false so a
+  // LinkedIn/Indeed/Dice stamp can still show Unresolved URL.
+  if (!job) return false;
+  const urls = [job.apply_url, job.job_url, job.source_url];
+  if (Array.isArray(job.alternate_urls)) {
+    for (const item of job.alternate_urls) {
+      urls.push(typeof item === "string" ? item : item && (item.url || item.href));
+    }
+  }
+  const resolution = job.apply_url_resolution;
+  if (resolution && resolution.url) urls.push(resolution.url);
+  return urls.some((raw) => {
+    const href = String(raw || "").trim();
+    if (!/^https?:\/\//i.test(href)) return false;
+    if (typeof isAggregatorHost === "function" && isAggregatorHost(href)) return false;
+    if (/\.(png|jpe?g|gif|webp|svg|css|js|mjs|woff2?|ttf|eot|ico)(\?|$)/i.test(href)) return false;
+    try {
+      const host = new URL(href).hostname.replace(/^www\./, "").toLowerCase();
+      if (!host || host.includes("appcast.io") || host.includes("adzuna.")) return false;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  });
+}
+
+function jobShowsUnresolvedUrlBadge(job) {
+  // Badge predicate: hide when a direct ATS/company URL is already present,
+  // even if unresolved_apply_url is still stamped. Otherwise keep the stamp
+  // or the existing aggregator check (Dice/Jobright filter behavior is separate).
+  if (!job || jobHasDirectListingUrl(job)) return false;
+  return !!(
+    job.unresolved_apply_url
+    || (typeof jobIsUnresolvedApplyUrl === "function" && jobIsUnresolvedApplyUrl(job))
+  );
+}
+
 function jobHasResolvedAtsUrl(job) {
   if (!job || isEasyApplyJob(job)) return false;
   const href = applicationHref(job);
@@ -3295,7 +3510,9 @@ function scheduleJdSearch() {
     return;
   }
   const q = tokens.join(" ");
-  fetch(`/api/jobs/search?q=${encodeURIComponent(q)}`)
+  // Cap ids so the default search stays small. The server index is complete;
+  // a caller can still pass a higher limit.
+  fetch(`/api/jobs/search?q=${encodeURIComponent(q)}&limit=400&timeout=1.5`)
     .then(res => (res.ok ? res.json() : null))
     .then(data => {
       if (gen !== jdSearchGen) return;
@@ -3317,8 +3534,24 @@ function jobMatchesSearch(j) {
 }
 
 /** Sidebar list filters (not the KPI tab / queue). Shared by list + KPI counts. */
+function jobMatchesFitHides(j) {
+  if (typeof FitFilters === "undefined") return true;
+  const spec = {
+    hide_clearance: hideClearanceFilter ? "1" : "",
+    hide_yoe6: hideYoe6Filter ? "1" : "",
+    hide_citizenship: hideCitizenshipFilter ? "1" : "",
+    hide_management: hideManagementFilter ? "1" : "",
+    hide_non_us: hideNonUsFilter ? "1" : "",
+    hide_non_ft: hideNonFtFilter ? "1" : "",
+    hide_applied_co: hideAppliedCoFilter ? "1" : "",
+    appliedCompanies: hideAppliedCoFilter ? appliedCompanyMap() : null,
+  };
+  return !FitFilters.hiddenByFit(j, spec);
+}
+
 function jobMatchesListFilters(j) {
-  return jobMatchesWorkModeFilter(j)
+  return jobMatchesFitHides(j)
+    && jobMatchesWorkModeFilter(j)
     && jobMatchesYoeFilter(j)
     && jobMatchesDateFilter(j)
     && jobMatchesPostedAccuracyFilter(j)
@@ -3358,7 +3591,218 @@ function jobMatchesListFiltersForFamily(family, j) {
   return jobMatchesListFiltersForState(filterStateForFamily(family), j, family);
 }
 
+function dupeGroupStorageKey(g) {
+  const ck = String((g && g.company_key) || "").trim().toLowerCase();
+  const tk = String((g && g.title_key) || "").trim().toLowerCase();
+  return `dupe:${ck}\x1e${tk}`;
+}
+
+function normalizeNearDuplicateSummary(raw) {
+  const out = { groups_total: 0, jobs_total: 0, truncated: false, pending: false, groups: [] };
+  if (!raw || typeof raw !== "object") return out;
+  out.pending = !!raw.pending;
+  const groupsRaw = Array.isArray(raw.groups) ? raw.groups : [];
+  out.groups = groupsRaw.map((g) => {
+    const count = Number(g && g.count);
+    if (!Number.isFinite(count) || count < 2) return null;
+    const company = String((g && g.company) || "").trim();
+    const title = String((g && g.title) || "").trim();
+    if (!company || !title) return null;
+    const jobIds = Array.isArray(g && g.job_ids)
+      ? g.job_ids.map((id) => String(id || "").trim()).filter(Boolean)
+      : [];
+    const members = Array.isArray(g && g.members)
+      ? g.members.map((m) => {
+        if (!m || typeof m !== "object") return null;
+        const id = String(m.id || "").trim();
+        if (!id) return null;
+        return {
+          id,
+          company: String(m.company || company).trim(),
+          title: String(m.title || title).trim(),
+          apply_url: String(m.apply_url || "").trim(),
+          source: String(m.source || "").trim(),
+        };
+      }).filter(Boolean)
+      : [];
+    return {
+      company, title, count: Math.trunc(count),
+      company_key: String((g && g.company_key) || "").trim(),
+      title_key: String((g && g.title_key) || "").trim(),
+      confidence: String((g && g.confidence) || "ambiguous").trim() || "ambiguous",
+      job_ids: jobIds, members,
+      members_truncated: !!(g && g.members_truncated),
+    };
+  }).filter(Boolean);
+  const groupsTotalRaw = Number(raw.groups_total);
+  const jobsTotalRaw = Number(raw.jobs_total);
+  out.groups_total = Number.isFinite(groupsTotalRaw)
+    ? Math.max(out.groups.length, Math.trunc(groupsTotalRaw))
+    : out.groups.length;
+  const jobsFromGroups = out.groups.reduce((sum, g) => sum + g.count, 0);
+  out.jobs_total = Number.isFinite(jobsTotalRaw)
+    ? Math.max(jobsFromGroups, Math.trunc(jobsTotalRaw))
+    : jobsFromGroups;
+  out.truncated = !!raw.truncated || out.groups_total > out.groups.length;
+  if (out.groups.length || out.groups_total > 0) out.pending = false;
+  return out;
+}
+
+function activeNearDuplicateSummary() {
+  const raw = (queue === "dupes" && nearDuplicateOpenDupes)
+    ? nearDuplicateOpenDupes
+    : nearDuplicateOpen;
+  return normalizeNearDuplicateSummary(raw);
+}
+
+function isDupesGroupExpanded(key) {
+  if (expandedGroups.has(`dupe-collapsed:${key}`)) return false;
+  return expandedGroups.has(key) || queue === "dupes";
+}
+
+function toggleDupesGroup(key) {
+  if (isDupesGroupExpanded(key)) expandedGroups.add(`dupe-collapsed:${key}`);
+  else expandedGroups.delete(`dupe-collapsed:${key}`);
+  render();
+}
+
+function jobInNearDupGroup(job, group) {
+  if (!job || !group) return false;
+  const ids = Array.isArray(group.job_ids) ? group.job_ids : [];
+  if (job.id && ids.includes(job.id)) return true;
+  const members = Array.isArray(group.members) ? group.members : [];
+  return members.some((m) => m && m.id === job.id);
+}
+
+function dupeGroupJobs(group) {
+  if (!group) return [];
+  const loaded = new Map();
+  for (const job of jobs) {
+    if (job && job.id) loaded.set(job.id, job);
+  }
+  const ids = (group.job_ids && group.job_ids.length)
+    ? group.job_ids
+    : (group.members || []).map((m) => m && m.id).filter(Boolean);
+  const out = [];
+  for (const id of ids) {
+    let job = loaded.get(id);
+    if (!job) {
+      const member = (group.members || []).find((m) => m && m.id === id);
+      if (!member) continue;
+      job = {
+        id: member.id,
+        company: member.company,
+        title: member.title,
+        apply_url: member.apply_url,
+        source: member.source,
+        status: "discovered",
+      };
+    }
+    if (queueBucket(job.status) !== "open") continue;
+    if (isNeedsUrlListing(job)) continue;
+    if (!jobMatchesListFilters(job)) continue;
+    out.push(job);
+  }
+  return out;
+}
+
+function visibleDupesJobs() {
+  const summary = activeNearDuplicateSummary();
+  const seen = new Set();
+  const out = [];
+  for (const group of summary.groups) {
+    for (const job of dupeGroupJobs(group)) {
+      if (!job.id || seen.has(job.id)) continue;
+      seen.add(job.id);
+      out.push(job);
+    }
+  }
+  return out;
+}
+
+async function hideDupeGroupExtras(groupKey) {
+  if (isGuestRole()) return;
+  const summary = activeNearDuplicateSummary();
+  const group = summary.groups.find((g) => dupeGroupStorageKey(g) === groupKey) || null;
+  if (!group || String(group.confidence) !== "same_apply_url") return;
+  const groupJobs = dupeGroupJobs(group);
+  if (groupJobs.length < 2) return;
+  let keeper = groupJobs.find((j) => j.id === selectedId) || groupJobs[0];
+  const losers = groupJobs.filter((j) => j.id !== keeper.id);
+  const msg = (
+    `Hide ${losers.length} listing(s) with the same normalized apply URL?\n\n`
+    + `Keeps: ${keeper.company || group.company} — ${keeper.title || group.title} (${keeper.id})\n\n`
+    + "Others move to Deleted. Different-URL groups are never bulk-cleaned."
+  );
+  if (!confirm(msg)) return;
+  let failed = 0;
+  let moved = 0;
+  for (const j of losers) {
+    const wasDeleted = j.status === "deleted" || LEGACY_SKIPPED_STATUSES.has(j.status);
+    const { ok } = await apiPost(
+      `/api/jobs/${encodeURIComponent(j.id)}`,
+      undefined,
+      { method: "DELETE", failLabel: "Delete", alertOnError: false },
+    );
+    if (!ok) failed += 1;
+    else if (!wasDeleted) moved += 1;
+  }
+  if (failed && typeof showToast === "function") {
+    showToast(`${failed} delete(s) failed — list will refresh.`, { title: "Hide extras" });
+  }
+  if (moved && typeof adjustJobsListDeletedCount === "function") adjustJobsListDeletedCount(moved);
+  if (typeof invalidateJobsListCache === "function") invalidateJobsListCache();
+  nearDuplicateOpenDupes = null;
+  _nearDupFullRevision = null;
+  await ensureNearDuplicatesFull({ force: true, merge: true });
+  if (typeof poll === "function") poll();
+}
+
+async function ensureNearDuplicatesFull({ force = false, merge = false } = {}) {
+  const rev = typeof lastJobsRevision === "number" ? lastJobsRevision : null;
+  if (!force && nearDuplicateOpenDupes && _nearDupFullRevision != null && rev != null
+      && _nearDupFullRevision === rev) {
+    if (merge && queue === "dupes" && nearDupMemberJobs.length) {
+      applyJobsPage(nearDupMemberJobs, { reset: false });
+      render();
+    }
+    return;
+  }
+  if (_nearDupFullInFlight) return;
+  _nearDupFullInFlight = true;
+  const fillGen = _jobsFillGen;
+  try {
+    const res = await fetch("/api/jobs/near-duplicates", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (fillGen !== _jobsFillGen) return;
+    if (data && data.near_duplicate_open) {
+      const summary = normalizeNearDuplicateSummary(data.near_duplicate_open);
+      nearDuplicateOpen = summary;
+      nearDuplicateOpenDupes = summary;
+      const got = Number(data.revision);
+      _nearDupFullRevision = Number.isFinite(got) ? got : (rev != null ? rev : -1);
+    }
+    nearDupMemberJobs = Array.isArray(data.jobs) ? data.jobs : [];
+    if (merge && queue === "dupes" && nearDupMemberJobs.length) {
+      applyJobsPage(nearDupMemberJobs, { reset: false });
+    }
+    if (typeof renderDupesQueueChip === "function") renderDupesQueueChip();
+    if (merge || queue === "dupes") render();
+  } catch (_) { /* chip stays at the last summary */ }
+  finally {
+    _nearDupFullInFlight = false;
+  }
+}
+
+function scheduleNearDupChip() {
+  if (nearDuplicateOpen && _nearDupFullRevision != null
+      && _nearDupFullRevision === lastJobsRevision) return;
+  ensureNearDuplicatesFull({ force: false, merge: queue === "dupes" });
+}
+
 function visibleJobs() {
+  if (queue === "dupes") return visibleDupesJobs();
   let list = jobs.filter(j => {
     if (queue === "deleted") {
       if (!(j.status === "deleted" || LEGACY_SKIPPED_STATUSES.has(j.status))) return false;
@@ -4114,6 +4558,22 @@ function classifyJdLine(line) {
  * No raw HTML passthrough — only tags we emit after escaping.
  */
 function formatJobDescriptionHtml(text, pruneRegexes) {
+  if (typeof formatJdHtml === "function") {
+    if (text == null || text === "") return "";
+    const extra = Array.isArray(pruneRegexes) ? pruneRegexes : [];
+    const raw = String(text);
+    const prune = collectJdHighlightRanges(raw, extra);
+    const searchRanges = collectSearchMatchRanges(raw, activeSearchNeedles("jd"));
+    const layers = [];
+    if (prune.length) {
+      layers.push({ open: JD_PRUNE_MARK_OPEN, close: JD_PRUNE_MARK_CLOSE, ranges: prune });
+    }
+    if (searchRanges.length) {
+      layers.push({ open: SEARCH_MARK_OPEN, close: SEARCH_MARK_CLOSE, ranges: searchRanges });
+    }
+    const marked = layers.length ? applyLayeredHighlightMarks(raw, layers) : raw;
+    return finalizeSearchHighlightHtml(finalizePruneHighlightHtml(formatJdHtml(marked)));
+  }
   if (text == null || text === "") return "";
   const extra = Array.isArray(pruneRegexes) ? pruneRegexes : [];
   const inline = (piece) => formatJdInline(
@@ -4307,6 +4767,7 @@ function setQueue(next) {
   }
   if (next === "applied") appliedTableHidden = false;
   document.getElementById("queue-pane")?.classList.toggle("deleted-theme", queue === "deleted");
+  document.getElementById("queue-pane")?.classList.toggle("dupes-queue-mode", queue === "dupes");
   const emptyBtn = document.getElementById("empty-deleted-btn");
   if (emptyBtn) emptyBtn.classList.toggle("visible", queue === "deleted");
   const trashBtn = document.getElementById("trash-btn");
@@ -4320,6 +4781,9 @@ function setQueue(next) {
   }
   render();
   if (pendingScrollTop != null) restoreJobListScrollTop(pendingScrollTop);
+  if (next === "dupes") {
+    ensureNearDuplicatesFull({ force: !restoredFromSaved || !nearDuplicateOpenDupes, merge: true });
+  }
   // Refresh dossier extras for a restored selection without re-running selectJob
   // (avoids re-marking seen / flipping applied-table focus).
   if (restoredFromSaved && selectedId) {
@@ -4593,8 +5057,57 @@ function countBucket(bucket, applyFilters = true) {
   ).length;
 }
 
+function deletedQueueCount() {
+  if (jobsListCounts && typeof jobsListCounts.deleted === "number") {
+    return jobsListCounts.deleted;
+  }
+  return jobs.filter(j =>
+    (j.status === "deleted" || LEGACY_SKIPPED_STATUSES.has(j.status))
+    && !isHiddenFromDeletedUi(j)
+  ).length;
+}
+
+function adjustJobsListDeletedCount(delta) {
+  const d = Number(delta);
+  if (!Number.isFinite(d) || d === 0) return;
+  const cur = (jobsListCounts && typeof jobsListCounts.deleted === "number")
+    ? jobsListCounts.deleted
+    : 0;
+  jobsListCounts = { ...(jobsListCounts || {}), deleted: Math.max(0, cur + d) };
+}
+
+function renderDeletedQueueHead() {
+  const head = document.getElementById("deleted-queue-head");
+  const countEl = document.getElementById("deleted-tombstones-count");
+  if (!head || !countEl) return;
+  if (queue !== "deleted") return;
+  const n = deletedQueueCount();
+  countEl.textContent = _pollEverSucceeded ? String(n) : "—";
+}
+
+function renderDupesQueueChip() {
+  const summary = normalizeNearDuplicateSummary(nearDuplicateOpen);
+  const chipN = document.getElementById("stat-dupes");
+  const wrap = document.querySelector('#mission-stats .mstat[data-queue="dupes"]');
+  if (!chipN) return;
+  if (!summary.groups_total && !nearDuplicateOpen) {
+    chipN.textContent = "—";
+    return;
+  }
+  chipN.textContent = String(summary.groups_total);
+  if (wrap) {
+    wrap.classList.toggle("alert", summary.groups_total > 0);
+    wrap.title = summary.groups_total > 0
+      ? `Near-duplicate Open jobs: ${summary.groups_total} group(s), ${summary.jobs_total} job(s)`
+      : "Near-duplicate Open jobs";
+  }
+}
+
 function renderStats() {
-  if (!_pollEverSucceeded) return;
+  if (!_pollEverSucceeded) {
+    renderDeletedQueueHead();
+    return;
+  }
   const stuck = countBucket("stuck");
   const ready = countBucket("ready");
   const progress = countBucket("progress");
@@ -4602,12 +5115,7 @@ function renderStats() {
   const applied = TEMP_APPLIED_COUNT_OVERRIDE != null
     ? TEMP_APPLIED_COUNT_OVERRIDE
     : countBucket("applied");
-  const deletedN = (jobsListCounts && typeof jobsListCounts.deleted === "number")
-    ? jobsListCounts.deleted
-    : jobs.filter(j =>
-      (j.status === "deleted" || LEGACY_SKIPPED_STATUSES.has(j.status))
-      && !isHiddenFromDeletedUi(j)
-    ).length;
+  const deletedN = deletedQueueCount();
   const set = (id, n, queueKey, label) => {
     const el = document.getElementById(id);
     if (el) el.textContent = String(n);
@@ -4627,6 +5135,7 @@ function renderStats() {
   set("stat-progress", progress, "progress", "In progress");
   set("stat-open", open, "open", "Open / discovered");
   set("stat-applied", applied, "applied", "Applied tracking");
+  renderDupesQueueChip();
   updateDiscoveryChip();
 
   try { pushDiscoveryPipelineStatus(); } catch (_) { /* defined later; ignore on early boot */ }
@@ -4651,6 +5160,7 @@ function renderStats() {
   document.getElementById("queue-pane")?.classList.toggle("deleted-theme", queue === "deleted");
   const emptyBtn = document.getElementById("empty-deleted-btn");
   if (emptyBtn) emptyBtn.classList.toggle("visible", queue === "deleted");
+  renderDeletedQueueHead();
 
   if (lastPollAt) {
     updateSyncAgeIndicator();
@@ -4739,6 +5249,7 @@ function _notePollSuccess() {
   _pollFailCount = 0;
   _clearBannerGraceTimer();
   setSyncState("live");
+  try { refreshOpenEmployerPanel(first); } catch (_) { /* boot */ }
   if (first) {
     try { render(); } catch (_) { /* boot */ }
     // Activity parses poll JSONL on the server GIL — never start it before
@@ -5188,6 +5699,90 @@ function closeCopyKitPanel() {
   renderDossier();
 }
 
+function keywordGapRowsHtml(gap) {
+  const rows = Array.isArray(gap && gap.missing_high_freq_tokens)
+    ? gap.missing_high_freq_tokens
+    : [];
+  if (!rows.length) {
+    return `<div class="keyword-gap-status">No missing high-frequency tokens found for this job.</div>`;
+  }
+  return `<div class="keyword-gap-list">${rows.map((row) => {
+    const token = String((row && row.token) || "").trim();
+    const count = Number((row && row.count) || 0);
+    const sources = Array.isArray(row && row.sources) ? row.sources.filter(Boolean) : [];
+    const srcText = sources.length ? sources.join(" + ") : "title/skills";
+    return `<div class="keyword-gap-token">
+      <span class="keyword-gap-word">${escapeHtml(token || "token")}</span>
+      <span class="keyword-gap-meta">freq ${Number.isFinite(count) ? count : 0} · ${escapeHtml(srcText)}</span>
+    </div>`;
+  }).join("")}</div>`;
+}
+
+function renderKeywordGapPanel(job) {
+  if (!job || keywordGapPanelJobId !== job.id) return "";
+  const cached = keywordGapCache.get(job.id) || { loading: true, error: "", gap: null };
+  const gap = cached.gap;
+  let body = "";
+  if (cached.loading && !gap) {
+    body = `<div class="keyword-gap-status">Scanning title + skills tokens…</div>`;
+  } else if (cached.error && !gap) {
+    body = `<div class="keyword-gap-status keyword-gap-error">${escapeHtml(cached.error)}</div>`;
+  } else {
+    const minCount = Number((gap && gap.high_freq_min_count) || 1);
+    const basis = String((gap && gap.basis) || "");
+    body = `<div class="keyword-gap-basis">High-frequency floor: ${Number.isFinite(minCount) ? minCount : 1} · ${escapeHtml(basis)}</div>
+      ${keywordGapRowsHtml(gap)}
+      <div class="keyword-gap-note">Dummy resume fixture only. Never reads real resumes/.</div>`;
+  }
+  return `<div class="resume-latex-panel keyword-gap-panel">
+    <div class="resume-latex-head">
+      <div>
+        <span class="micro">Keyword gap · dummy fixture</span>
+        <span class="resume-latex-badge keyword-gap-badge">LLM-free</span>
+      </div>
+      <div class="resume-latex-actions">
+        <button type="button" class="resume-hide" onclick="closeKeywordGapPanel()" aria-label="Close">✕</button>
+      </div>
+    </div>
+    <div class="keyword-gap-body">${body}</div>
+  </div>`;
+}
+
+function closeKeywordGapPanel() {
+  keywordGapPanelJobId = null;
+  renderDossier();
+}
+
+function toggleKeywordGapPanel(jobId) {
+  if (!jobId) return;
+  if (keywordGapPanelJobId === jobId) {
+    keywordGapPanelJobId = null;
+    renderDossier();
+    return;
+  }
+  resumePanelJobId = null;
+  resumeLatexPanelJobId = null;
+  copyKitPanelJobId = null;
+  keywordGapPanelJobId = jobId;
+  fetchKeywordGap(jobId);
+}
+
+async function fetchKeywordGap(jobId) {
+  const prev = keywordGapCache.get(jobId);
+  keywordGapCache.set(jobId, { loading: true, error: "", gap: prev ? prev.gap : null });
+  if (keywordGapPanelJobId === jobId && selectedId === jobId) renderDossier();
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/keyword-gap?top_n=24`);
+    const data = await res.json().catch(() => ({}));
+    keywordGapCache.set(jobId, res.ok
+      ? { loading: false, error: "", gap: data }
+      : { loading: false, error: data.error || `Could not load keyword gap (${res.status})`, gap: null });
+  } catch (e) {
+    keywordGapCache.set(jobId, { loading: false, error: `Could not load keyword gap: ${e}`, gap: null });
+  }
+  if (keywordGapPanelJobId === jobId && selectedId === jobId) renderDossier();
+}
+
 function toggleCopyKitPanel(jobId) {
   if (!jobId) return;
   if (copyKitPanelJobId === jobId) {
@@ -5195,6 +5790,7 @@ function toggleCopyKitPanel(jobId) {
     renderDossier();
     return;
   }
+  keywordGapPanelJobId = null;
   resumePanelJobId = null;
   resumeLatexPanelJobId = null;
   copyKitPanelJobId = jobId;
@@ -5603,10 +6199,7 @@ function renderJobRow(job, { nested = false, showCompany = true } = {}) {
     pushUniqueListTag(tags, seenTagLabels, "Incomplete JD",
       `<span class="tag incomplete-jd" title="Empty or truncated job description">${highlightSearchInText("Incomplete JD", "tag")}</span>`);
   }
-  if (
-    job.unresolved_apply_url
-    || (typeof jobIsUnresolvedApplyUrl === "function" && jobIsUnresolvedApplyUrl(job))
-  ) {
+  if (jobShowsUnresolvedUrlBadge(job)) {
     pushUniqueListTag(tags, seenTagLabels, "Unresolved URL",
       `<span class="tag unresolved-url" title="Apply URL still LinkedIn / aggregator after resolve">${highlightSearchInText("Unresolved URL", "tag")}</span>`);
   }
@@ -5801,6 +6394,7 @@ function listFilterKey() {
     lastJobsRevision,
     [...expandedGroups].sort().join("\0"),
     [...expandedDeletedReasons].sort().join("\0"),
+    (activeNearDuplicateSummary().groups_total || 0),
   ].join("\x1e");
 }
 
@@ -5815,6 +6409,57 @@ function buildListRowPlan(visible) {
       opts,
     });
   };
+
+  if (queue === "dupes") {
+    const summary = activeNearDuplicateSummary();
+    const groups = summary.groups.slice().sort((a, b) => {
+      const ca = String(a.confidence) === "same_apply_url" ? 0 : 1;
+      const cb = String(b.confidence) === "same_apply_url" ? 0 : 1;
+      if (ca !== cb) return ca - cb;
+      return (b.count || 0) - (a.count || 0);
+    });
+    for (const g of groups) {
+      const storageKey = dupeGroupStorageKey(g);
+      const groupJobs = dupeGroupJobs(g);
+      if (!groupJobs.length) continue;
+      sortItems(groupJobs, sortBy);
+      const expanded = isDupesGroupExpanded(storageKey);
+      const containsSelected = groupJobs.some((j) => j.id === selectedId);
+      const conf = String(g.confidence || "ambiguous");
+      const confBadge = conf === "same_apply_url"
+        ? `<span class="tag dupe-confidence same-url">Same URL</span>`
+        : (conf === "similar_title"
+          ? `<span class="tag dupe-confidence similar-title">Different URLs</span>`
+          : `<span class="tag dupe-confidence ambiguous">Review URLs</span>`);
+      const hideExtrasBtn = (!isGuestRole() && conf === "same_apply_url" && groupJobs.length > 1)
+        ? `<button type="button" class="dupes-hide-extras-btn" data-dupes-hide="${escapeAttr(storageKey)}">Hide extras</button>`
+        : "";
+      rows.push({
+        kind: "group",
+        est: LIST_ROW_EST_GROUP,
+        groupKey: storageKey,
+        html: `<div class="job-row group-header dupe-group-header${expanded || containsSelected ? " selected" : ""}" role="button" tabindex="0" data-dupes-group="${escapeAttr(storageKey)}">
+          <div class="expand-icon">${expanded ? "▾" : "▸"}</div>
+          <div>
+            <div class="co">${escapeHtml(g.company)} <span class="count">${g.count}</span> ${confBadge}</div>
+            <div class="group-meta">${escapeHtml(g.title)}</div>
+          </div>
+          <div class="age">${hideExtrasBtn}</div>
+        </div>`,
+      });
+      if (expanded) {
+        for (const job of groupJobs) pushJob(job, { nested: true, showCompany: true });
+      }
+    }
+    if (summary.truncated) {
+      rows.push({
+        kind: "dupe-more",
+        est: LIST_ROW_EST_REASON,
+        html: `<div class="job-row reason-more nested"><div class="ttl">+${summary.groups_total - groups.length} more duplicate groups not shown</div></div>`,
+      });
+    }
+    return rows;
+  }
 
   if (queue === "deleted") {
     const groups = new Map();
@@ -6068,6 +6713,29 @@ function paintVirtualListIfNeeded(el) {
 
 function bindJobListRows(list) {
   list.querySelectorAll(".job-row[data-id]").forEach(bindJobListRow);
+  list.querySelectorAll(".job-row.dupe-group-header[data-dupes-group]").forEach(row => {
+    const key = row.getAttribute("data-dupes-group") || "";
+    const onToggle = (e) => {
+      if (e && e.target && e.target.closest(".dupes-hide-extras-btn")) return;
+      toggleDupesGroup(key);
+    };
+    row.addEventListener("click", onToggle);
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        if (e.target.closest(".dupes-hide-extras-btn")) return;
+        e.preventDefault();
+        toggleDupesGroup(key);
+      }
+    });
+  });
+  list.querySelectorAll(".dupes-hide-extras-btn[data-dupes-hide]").forEach(btn => {
+    const key = btn.getAttribute("data-dupes-hide") || "";
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      hideDupeGroupExtras(key);
+    });
+  });
   list.querySelectorAll(".job-row.group-header[data-group]").forEach(row => {
     const key = row.getAttribute("data-group");
     row.addEventListener("click", () => toggleGroup(key));
@@ -6150,12 +6818,23 @@ function queueListStillLoading() {
   return false;
 }
 
+function syncOmniMap(list) {
+  if (!window.JobsMap || !JobsMap.isOpen()) return;
+  JobsMap.setJobs(list || [], {
+    onSelect: function (id) {
+      if (window.JobsMap) JobsMap.close();
+      selectJob(id);
+    },
+  });
+}
+
 function renderList() {
   const list = document.getElementById("job-list");
   if (!list) return;
   if (typeof queueListStillLoading === "function" ? queueListStillLoading() : (!_pollEverSucceeded && !jobs.length)) {
     document.getElementById("filter-empty")?.classList.remove("visible");
     list.innerHTML = `<div class="list-boot-msg" id="list-boot-msg">Loading jobs…</div>`;
+    syncOmniMap([]);
     return;
   }
   document.getElementById("list-boot-msg")?.remove();
@@ -6181,6 +6860,7 @@ function renderList() {
       const clearBtn = document.getElementById("clear-filters-btn");
       if (clearBtn) clearBtn.style.display = filtersAreActive() ? "" : "none";
     }
+    syncOmniMap([]);
     return;
   }
   if (emptyEl) emptyEl.classList.remove("visible");
@@ -6195,6 +6875,7 @@ function renderList() {
   syncListSelection();
   // After first paint: idle-warm JDs for the viewport + next N (never blocks /api/jobs).
   scheduleJdCacheWarm();
+  syncOmniMap(visible);
 }
 
 function selectJob(id, opts = {}) {
@@ -6393,9 +7074,15 @@ function jobSourceNames(job) {
 }
 
 function sourceChipsHtml(job) {
-  const names = jobSourceNames(job);
-  if (!names.length) return "";
-  return names.map(n => `<span class="tag source">${highlightSearchInText(n, "source")}</span>`).join("");
+  const models = typeof sourceChipModels === "function"
+    ? sourceChipModels(job)
+    : jobSourceNames(job).map(n => ({ label: n, url: "" }));
+  if (!models.length) return "";
+  return models.map(c => (
+    typeof renderSourceChip === "function"
+      ? renderSourceChip(c.label, c.url, "tag source", highlightSearchInText(c.label, "source"))
+      : `<span class="tag source dead" title="${escapeHtml("No listing URL for " + c.label)}">${highlightSearchInText(c.label, "source")}</span>`
+  )).join("");
 }
 
 /** Equality key for apply/alt URLs: lowercased host+path (Ashby org slug twins, etc.). */
@@ -6481,7 +7168,7 @@ function secondaryApplyLinks(job) {
 async function loadJobDescription(jobId, { background = false } = {}) {
   if (!jobId) return;
   const existing = jdCache.get(jobId);
-  if (existing && !existing.loading && (existing.text != null || existing.error)) {
+  if (existing && !existing.loading && (existing.text != null || existing.html || existing.error)) {
     if (existing.text && !background) {
       if (stampListTagsFromCachedJd(jobId)) refreshJobListRow(jobId);
     }
@@ -6497,6 +7184,7 @@ async function loadJobDescription(jobId, { background = false } = {}) {
   jdCache.set(jobId, {
     loading: true,
     text: priorText,
+    html: (existing && existing.html) || "",
     error: null,
     source: (existing && existing.source) || null,
   });
@@ -6510,6 +7198,7 @@ async function loadJobDescription(jobId, { background = false } = {}) {
         jdCache.set(jobId, {
           loading: false,
           text: priorText,
+          html: (existing && existing.html) || "",
           error: data.error || `Failed (${res.status})`,
           source: null,
         });
@@ -6517,6 +7206,7 @@ async function loadJobDescription(jobId, { background = false } = {}) {
         jdCache.set(jobId, {
           loading: false,
           text: data.job_description || "",
+          html: data.description_html || "",
           error: null,
           source: data.source || null,
         });
@@ -6526,6 +7216,7 @@ async function loadJobDescription(jobId, { background = false } = {}) {
       jdCache.set(jobId, {
         loading: false,
         text: priorText,
+        html: (existing && existing.html) || "",
         error: "Failed to load job description",
         source: null,
       });
@@ -6577,31 +7268,8 @@ function scheduleJdCacheWarm() {
 }
 
 async function warmJdCacheForVisible(gen) {
-  const ids = [];
-  const push = (id) => {
-    if (!id || ids.includes(id)) return;
-    ids.push(id);
-  };
-  push(selectedId);
-  for (const id of _jdRecentlyViewed.slice(0, 4)) push(id);
-  const list = document.getElementById("job-list");
-  const scrollTop = list ? list.scrollTop : 0;
-  const viewH = list && list.clientHeight ? list.clientHeight : 480;
-  const windowIds = listWindowJobIds(
-    _listRowPlan,
-    scrollTop,
-    viewH,
-    JD_PREFETCH_AHEAD,
-    JD_PREFETCH_BEHIND,
-  );
-  for (const id of windowIds) push(id);
-  const need = ids.filter(jdNeedsFetch).slice(0, JD_PREFETCH_MAX);
-  for (let i = 0; i < need.length; i += JD_PREFETCH_CHUNK) {
-    if (gen !== _jdPrefetchGen) return;
-    const chunk = need.slice(i, i + JD_PREFETCH_CHUNK);
-    await Promise.all(chunk.map(id => loadJobDescription(id, { background: true })));
-    await new Promise(r => setTimeout(r, 0));
-  }
+  // Open path loads the selected description. Do not prefetch the viewport.
+  if (gen !== _jdPrefetchGen) return;
 }
 
 function prefetchJdNeighbors(jobId) {
@@ -6613,12 +7281,23 @@ function prefetchJdNeighbors(jobId) {
   }
 }
 
+const KEYWORD_GAP_ICON_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+  <path fill="currentColor" d="M2.25 2.25h1.5v11.5h-1.5zM6.25 6h1.5v7.75h-1.5zM10.25 4h1.5v9.75h-1.5zM13.75 2.25h-1.5v11.5h1.5z"/>
+</svg>`;
+
 const JD_COPY_ICON_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
   <path fill="currentColor" d="M5.5 1.5A1.5 1.5 0 0 0 4 3v8a1.5 1.5 0 0 0 1.5 1.5h6A1.5 1.5 0 0 0 13 11V5.31a1.5 1.5 0 0 0-.44-1.06l-2.31-2.31a1.5 1.5 0 0 0-1.06-.44H5.5zm0 1.25h3v2.13c0 .48.39.87.87.87h2.38V11a.25.25 0 0 1-.25.25h-6A.25.25 0 0 1 5.25 11V3a.25.25 0 0 1 .25-.25zM3 4.75a.625.625 0 0 0-.625.625V13A1.5 1.5 0 0 0 3.875 14.5H10a.625.625 0 0 0 0-1.25H3.875A.25.25 0 0 1 3.625 13V5.375A.625.625 0 0 0 3 4.75z"/>
 </svg>`;
 
 const JD_COPIED_ICON_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
   <path fill="currentColor" d="M13.53 4.22a.75.75 0 0 1 0 1.06l-6.5 6.5a.75.75 0 0 1-1.06 0l-3-3a.75.75 0 1 1 1.06-1.06L6.5 10.19l5.97-5.97a.75.75 0 0 1 1.06 0z"/>
+</svg>`;
+
+const IN_PROGRESS_CART_ICON_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+  <path fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"
+    d="M2.1 3.2h1.35l1.05 6.25a1.05 1.05 0 0 0 1.03.87h5.1a1.05 1.05 0 0 0 1.03-.8l.9-3.65H4.25"/>
+  <circle cx="6.35" cy="12.85" r="0.95" fill="currentColor" stroke="none"/>
+  <circle cx="10.85" cy="12.85" r="0.95" fill="currentColor" stroke="none"/>
 </svg>`;
 
 const MARK_APPLIED_ICON_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
@@ -7181,9 +7860,15 @@ function jdEvidenceHtml(job) {
   }
   const cached = jdCache.get(job.id);
   const text = (cached && cached.text) || "";
+  const storedHtml = (cached && cached.html) || "";
   // Optimistic: show cached/prefetched text immediately (even while a refresh loads).
-  if (text) {
-    return `<div class="evidence jd-body">${jdIdentityHtml(job)}${formatJobDescriptionHtml(text, jobPruneHighlightRegexes(job))}</div>`;
+  if (text || storedHtml) {
+    let body = "";
+    if (storedHtml && typeof renderStoredJdHtml === "function") {
+      body = renderStoredJdHtml(storedHtml);
+    }
+    if (!body) body = formatJobDescriptionHtml(text, jobPruneHighlightRegexes(job));
+    return `<div class="evidence jd-body">${jdIdentityHtml(job)}${body}</div>`;
   }
   const expectJd = job.has_description || (cached && (cached.loading || cached.error));
   if (!expectJd && !cached) {
@@ -7234,20 +7919,11 @@ async function refreshJobResumeFromServer(jobId) {
     if (!data || data.id !== jobId) return;
     const job = jobs.find(j => j.id === jobId);
     if (!job) return;
-    const prevOn = job.resume_on_disk;
-    const prevPath = job.resume_path;
-    if (typeof data.resume_on_disk === "boolean") job.resume_on_disk = data.resume_on_disk;
-    if ("resume_path" in data) job.resume_path = data.resume_path;
-    if ("resume_display_name" in data) job.resume_display_name = data.resume_display_name;
-    if ("resume_by_company_path" in data && data.resume_by_company_path) {
-      job.resume_by_company_path = data.resume_by_company_path;
+    for (const [k, v] of Object.entries(data)) {
+      if (k === "id") continue;
+      job[k] = v;
     }
-    if (
-      selectedId === jobId
-      && (job.resume_on_disk !== prevOn || job.resume_path !== prevPath)
-    ) {
-      renderDossier();
-    }
+    if (selectedId === jobId) renderDossier();
   } catch (_) { /* ignore — poll will refresh */ }
 }
 
@@ -7514,7 +8190,13 @@ function dossierSourceChipsHtml(job) {
     const s = String(label || "").trim();
     if (!s) return;
     const key = s.toLowerCase();
-    if (seen.has(key)) return;
+    if (seen.has(key)) {
+      if (url) {
+        const existing = chips.find(c => String(c.label || "").toLowerCase() === key);
+        if (existing && !existing.url) existing.url = url;
+      }
+      return;
+    }
     seen.add(key);
     chips.push({ label: s, url: url || "" });
   };
@@ -7526,15 +8208,18 @@ function dossierSourceChipsHtml(job) {
     }
   }
   for (const l of secondaryApplyLinks(job)) add(l.label, l.url);
-  for (const n of jobSourceNames(job)) add(n, "");
+  for (const n of jobSourceNames(job)) {
+    add(n, typeof sourceUrlForName === "function" ? sourceUrlForName(job, n) : "");
+  }
 
   if (!chips.length) return "";
   return `<div class="source-chips">
     <span class="chip-label">Sources</span>
-    ${chips.map(c => c.url
-      ? safeExternalAnchor(c.url, `${escapeHtml(c.label)}`, `class="source-chip" title="${escapeHtml(c.url)}"`)
-      : `<span class="source-chip dead">${escapeHtml(c.label)}</span>`
-    ).join("")}
+    ${chips.map(c => (
+      typeof renderSourceChip === "function"
+        ? renderSourceChip(c.label, c.url, "source-chip", escapeHtml(c.label))
+        : `<span class="source-chip dead" title="${escapeHtml("No listing URL for " + c.label)}">${escapeHtml(c.label)}</span>`
+    )).join("")}
   </div>`;
 }
 
@@ -7561,11 +8246,11 @@ function renderFillPopover(job) {
   const jid = jsStringEscape(job.id);
   // Exactly three menu actions — no pin title, radios, or long desc clutter.
   return `<div class="dossier-popover fill-pop-actions" id="fill-pop" role="menu">
-    <button type="button" class="pop-btn${mode === "tailor" ? " selected" : ""}" role="menuitem"
+    <button type="button" class="pop-btn beta-autofill-menu${mode === "tailor" ? " selected" : ""}" role="menuitem"
       ${fillBlocked ? "disabled" : ""}
       title="${escapeAttr(tailorTitle)}"
       onclick="${escapeAttr(`event.stopPropagation(); executeFillMenuOption('${jid}', 'tailor')`)}">Tailor + Fill</button>
-    <button type="button" class="pop-btn${mode === "with-resume" && !withResumeDisabled ? " selected" : ""}" role="menuitem"
+    <button type="button" class="pop-btn beta-autofill-menu${mode === "with-resume" && !withResumeDisabled ? " selected" : ""}" role="menuitem"
       ${fillBlocked || withResumeDisabled ? "disabled" : ""}
       title="${escapeAttr(withResumeTitle)}"
       onclick="${escapeAttr(`event.stopPropagation(); executeFillMenuOption('${jid}', 'with-resume')`)}">Fill</button>
@@ -7627,6 +8312,77 @@ function renderResumePopover(job) {
   </div>`;
 }
 
+function dossierOpenTagsHtml(job) {
+  const tags = [];
+  const seen = new Set();
+  const regionSlug = typeof catalogRegionForJob === "function" ? catalogRegionForJob(job) : "";
+  const regionLabel = regionSlug && typeof catalogRegionLabel === "function"
+    ? catalogRegionLabel(regionSlug)
+    : "";
+  if (regionLabel) {
+    pushUniqueListTag(tags, seen, "region:" + regionLabel, `<span class="tag region">${escapeHtml(regionLabel)}</span>`);
+  } else {
+    const region = String(job.region || "").trim().toLowerCase();
+    if (region && region !== "unknown") {
+      const label = region === "us" || region === "usa" ? "US" : region === "india" ? "India" : region.toUpperCase();
+      pushUniqueListTag(tags, seen, "region:" + label, `<span class="tag region">${escapeHtml(label)}</span>`);
+    }
+  }
+  if (typeof jobWorkModeDisplay === "function") {
+    const { mode, approx: modeApprox } = jobWorkModeDisplay(job);
+    if (mode && mode !== "unknown") {
+      const modeLabel = formatWorkMode(mode, modeApprox);
+      pushUniqueListTag(
+        tags,
+        seen,
+        modeLabel,
+        `<span class="tag work-mode mode-tag ${escapeHtml(mode)}">${escapeHtml(modeLabel)}</span>`
+      );
+    }
+  }
+  if (typeof jobMinYoeDisplay === "function") {
+    const { n: yminTag, approx: yoeApprox } = jobMinYoeDisplay(job);
+    if (yminTag != null && !Number.isNaN(Number(yminTag))) {
+      const label = formatYoeLabel(yminTag, yoeApprox, true);
+      if (label) pushUniqueListTag(tags, seen, label, `<span class="tag yoe">${escapeHtml(label)}</span>`);
+    }
+  }
+  if (typeof jobSalaryDisplay === "function") {
+    const { min: salMin, max: salMax, approx: salApprox } = jobSalaryDisplay(job);
+    if (salMin != null || salMax != null) {
+      const salLabel = formatSalaryLabel(salMin, salMax, { approx: salApprox, compact: true });
+      if (salLabel) pushUniqueListTag(tags, seen, salLabel, `<span class="tag salary">${escapeHtml(salLabel)}</span>`);
+    }
+  }
+  if (job.clearance) pushUniqueListTag(tags, seen, "Clearance", `<span class="tag clearance">Clearance</span>`);
+  if (job.us_person) pushUniqueListTag(tags, seen, "US Person", `<span class="tag us-person">US Person</span>`);
+  const detailSources = typeof sourceChipModels === "function"
+    ? sourceChipModels(job)
+    : jobSourceNames(job).map(n => ({ label: n, url: "" }));
+  for (const chipModel of detailSources) {
+    const chip = typeof renderSourceChip === "function"
+      ? renderSourceChip(chipModel.label, chipModel.url, "tag source", escapeHtml(chipModel.label))
+      : `<span class="tag source dead" title="${escapeHtml("No listing URL for " + chipModel.label)}">${escapeHtml(chipModel.label)}</span>`;
+    pushUniqueListTag(tags, seen, "src:" + chipModel.label, chip);
+  }
+  if (!tags.length) return "";
+  return `<div class="meta-line detail-tags">${tags.join("")}</div>`;
+}
+
+function dossierSkillsHtml(job) {
+  if (typeof renderSkillSectionsHtml !== "function" || typeof extractSkillGroups !== "function") return "";
+  return renderSkillSectionsHtml(extractSkillGroups({
+    title: job.title,
+    description: job.job_description || "",
+    skill_tags: job.skill_tags,
+    skills: job.skills,
+    tags: job.tags,
+    technologies: job.technologies,
+    languages: job.languages,
+    tools: job.tools,
+  }));
+}
+
 function renderDossier() {
   snapshotResumeLatexDraft();
   snapshotJdEditDraft();
@@ -7674,8 +8430,9 @@ function renderDossier() {
     && bucket !== "applied" && bucket !== "deleted";
   const needsRestore = bucket === "deleted";
   const canMarkApplied = bucket !== "applied" && bucket !== "deleted";
+  const canCartToProgress = bucket === "open" && !runInProgress && !holdBusySame;
   const markAppliedTitle = bucket === "ready"
-    ? "Mark applied after you submit on the employer site"
+    ? "Finish — mark as applied after you submit on the employer site"
     : runInProgress || STUCK_STATUSES.has(job.status)
       ? "Mark applied — cancels any running fill/tailor for this job"
       : "Shortcut: mark applied even before Ready — confirms first";
@@ -7709,7 +8466,7 @@ function renderDossier() {
       <span class="status-pill ${bucket}">${escapeHtml(statusPillText)}</span>
       ${job.multi_opening ? `<span class="tag multi" title="JD advertises multiple openings — informational tag only; fill/apply path is unchanged">Multi-opening</span>` : ""}
       ${(typeof jobIsIncompleteOrMissingJd === "function" ? jobIsIncompleteOrMissingJd(job) : job.jd_incomplete) ? `<span class="tag incomplete-jd" title="Empty or truncated job description">Incomplete JD</span>` : ""}
-      ${(job.unresolved_apply_url || (typeof jobIsUnresolvedApplyUrl === "function" && jobIsUnresolvedApplyUrl(job))) ? `<span class="tag unresolved-url" title="Apply URL still LinkedIn / aggregator after resolve">Unresolved URL</span>` : ""}
+      ${jobShowsUnresolvedUrlBadge(job) ? `<span class="tag unresolved-url" title="Apply URL still LinkedIn / aggregator after resolve">Unresolved URL</span>` : ""}
       ${job.staffing_agency ? `<span class="tag staffing-agency" title="Staffing / recruiting agency">Staffing agency</span>` : ""}
       ${job.visa_sponsorship === "no" ? `<span class="tag visa-sponsorship visa-no" title="No visa sponsorship">no visa</span>` : ""}
       ${job.visa_sponsorship === "yes" ? `<span class="tag visa-sponsorship visa-yes" title="Visa sponsorship available">yes visa</span>` : ""}
@@ -7722,6 +8479,7 @@ function renderDossier() {
       ${idMetaHtml(job, appHref)}
       ${appliedInfo ? `<span class="applied-badge">Already applied · ${appliedInfo.count}×${appliedInfo.lastDays != null ? ` · last ${appliedInfo.lastDays}d` : ""}</span>` : ""}
     </div>
+    ${dossierOpenTagsHtml(job)}
     ${dossierSourceChipsHtml(job)}
     ${outcome && (bucket === "stuck" || bucket === "ready")
       ? `<div class="fill-outcome${bucket === "ready" ? " ok" : ""}">${escapeHtml(outcome)}</div>` : ""}
@@ -7809,11 +8567,29 @@ function renderDossier() {
         onclick: `event.stopPropagation(); toggleCopyKitPanel('${jid}')`,
         icon: JD_COPY_ICON_SVG,
       })}
+      ${dossierIconBtnHtml({
+        id: "keyword-gap-btn",
+        theme: "keyword",
+        open: keywordGapPanelJobId === job.id,
+        title: "Keyword gap (dummy fixture)",
+        ariaLabel: "Keyword gap",
+        onclick: `event.stopPropagation(); toggleKeywordGapPanel('${jid}')`,
+        icon: KEYWORD_GAP_ICON_SVG,
+      })}
+      ${canCartToProgress
+        ? dossierIconBtnHtml({
+          theme: "cart",
+          title: "Move to In Progress — work on it later (no fill started)",
+          ariaLabel: "Move to In Progress",
+          onclick: `cartJobToProgress('${jid}')`,
+          icon: IN_PROGRESS_CART_ICON_SVG,
+        })
+        : ""}
       ${canMarkApplied
         ? dossierIconBtnHtml({
           theme: "applied",
           title: markAppliedTitle,
-          ariaLabel: "Mark as applied",
+          ariaLabel: bucket === "ready" ? "Finish — mark as applied" : "Mark as applied",
           onclick: `markSubmitted('${jid}')`,
           icon: MARK_APPLIED_ICON_SVG,
         })
@@ -7839,6 +8615,7 @@ function renderDossier() {
       ${jdFetchButtonHtml(job, { placement: "action" })}
     </div>
     ${renderCopyKitPanel(job)}
+    ${renderKeywordGapPanel(job)}
     ${renderResumeLatexPanel(job)}
     ${otherN > 0
       ? `<div class="same-co-link">
@@ -7853,7 +8630,7 @@ function renderDossier() {
   </section>`;
   }
 
-  let afterHtml = `<div class="section" style="border-bottom:0">
+  let afterHtml = `${dossierSkillsHtml(job)}<div class="section" style="border-bottom:0">
     <div class="sec-head">
       <span class="micro">Evidence · JD</span>
       <div class="sec-head-right">
@@ -8229,6 +9006,7 @@ function renderTimeline() {
 
 function render() {
   try {
+    if (typeof refreshRegionFilterOptions === "function") refreshRegionFilterOptions(jobs);
     if (typeof syncMobileListJobUnder === "function") syncMobileListJobUnder();
     rebuildCompanyAppliedCounts();
     renderStats();
@@ -8282,6 +9060,8 @@ function bindOpsChrome() {
 
   bindMobileChrome();
 
+  bindOpenEmployerPopover();
+
   let searchTimer;
   const searchEl = document.getElementById("search");
   if (searchEl) {
@@ -8293,7 +9073,9 @@ function bindOpsChrome() {
       syncSearchPlaceholder();
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => {
-        searchText = e.target.value;
+        searchText = (typeof window.__jhSearchQuery === "function")
+          ? (window.__jhSearchQuery() || "")
+          : e.target.value;
         saveFilterState();
         updateFiltersChrome();
         render();
@@ -8305,8 +9087,10 @@ function bindOpsChrome() {
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
-      if (!searchEl.value) return;
-      searchEl.value = "";
+      const hasQuery = !!(searchEl.value || (typeof window.__jhSearchQuery === "function" && window.__jhSearchQuery()));
+      if (!hasQuery) return;
+      if (typeof window.__jhSearchSetQuery === "function") window.__jhSearchSetQuery("");
+      else searchEl.value = "";
       searchText = "";
       jdSearchTokenHits = null;
       jdSearchGen++;
@@ -8355,6 +9139,22 @@ function bindOpsChrome() {
     }
   });
   onFilterChange("region-filter", v => { regionFilter = v; });
+  const onHide = (id, assign) => {
+    document.getElementById(id)?.addEventListener("change", e => {
+      assign(!!e.target.checked);
+      saveFilterState();
+      updateFiltersChrome();
+      render();
+      if (typeof refetchJobsForListFilters === "function") refetchJobsForListFilters();
+    });
+  };
+  onHide("hide-clearance", v => { hideClearanceFilter = v; });
+  onHide("hide-yoe6", v => { hideYoe6Filter = v; });
+  onHide("hide-citizenship", v => { hideCitizenshipFilter = v; });
+  onHide("hide-management", v => { hideManagementFilter = v; });
+  onHide("hide-non-us", v => { hideNonUsFilter = v; });
+  onHide("hide-non-ft", v => { hideNonFtFilter = v; });
+  onHide("hide-applied-co", v => { hideAppliedCoFilter = v; });
 
   syncFilterControlsFromState();
   updateFiltersChrome();
@@ -8368,6 +9168,15 @@ function bindOpsChrome() {
     const wrap = document.getElementById("list-filters");
     setFiltersPopoverOpen(!wrap?.classList.contains("open"));
   });
+  if (window.JobsMap) {
+    JobsMap.bind({
+      getJobs: function () { return visibleJobs(); },
+      onSelect: function (id) {
+        if (window.JobsMap) JobsMap.close();
+        selectJob(id);
+      },
+    });
+  }
   document.getElementById("filters-mobile-backdrop")?.addEventListener("click", e => {
     e.stopPropagation();
     setFiltersPopoverOpen(false);
@@ -8397,6 +9206,33 @@ function bindOpsChrome() {
   document.getElementById("clear-filters-btn")?.addEventListener("click", clearFilters);
   document.getElementById("filters-popover-clear")?.addEventListener("click", clearFilters);
   document.getElementById("filters-today")?.addEventListener("click", applyTodayFilterPreset);
+  if (typeof OpsFilterPresets !== "undefined") {
+    OpsFilterPresets.init({
+      $: (id) => document.getElementById(id),
+      getFamily: () => filterFamilyForQueue(queue),
+      capture: () => captureFilterState(),
+      apply: (filters, family) => {
+        applyFilterState(filters, family);
+        if (typeof syncFilterControlsFromState === "function") syncFilterControlsFromState();
+        if (typeof saveFilterState === "function") saveFilterState();
+        if (typeof updateFiltersChrome === "function") updateFiltersChrome();
+        render();
+        if (typeof scheduleJdSearch === "function") scheduleJdSearch();
+        if (typeof refetchJobsForListFilters === "function") refetchJobsForListFilters();
+      },
+      applyEmpty: () => clearListFilters(),
+      onReady: (store) => {
+        const preset = (store && store.presets || []).find((p) => p.id === store.default_id);
+        if (preset) {
+          applyFilterState(preset.filters || {}, preset.family || "open");
+          syncFilterControlsFromState();
+          saveFilterState();
+          updateFiltersChrome();
+          render();
+        }
+      },
+    }).catch(() => {});
+  }
   bindExportPopover();
 
   // Hover/focus-within shows add-URL panel; click pins for touch/keyboard.
@@ -9100,6 +9936,32 @@ async function skipJob(jobId, reason) {
   }
 }
 
+async function cartJobToProgress(jobId) {
+  const job = jobs.find(j => j.id === jobId);
+  if (!job) return;
+  const bucket = queueBucket(job.status);
+  if (bucket !== "open" || ACTIVE_PROGRESS_STATUSES.has(job.status)) {
+    alert("Only Open jobs can be moved to In Progress.");
+    return;
+  }
+  const { ok } = await apiPost(
+    `/api/jobs/${encodeURIComponent(jobId)}/cart`,
+    {},
+    { failLabel: "In Progress" },
+  );
+  if (!ok) {
+    await poll();
+    return;
+  }
+  invalidateJobsListCache();
+  job.status = "resume_ready";
+  job.status_detail = "Saved to In Progress — fill or tailor when ready.";
+  job.updated_at = new Date().toISOString();
+  syncPollTimers();
+  render();
+  await poll();
+}
+
 async function restoreJob(jobId) {
   const { ok } = await apiPost(`/api/jobs/${encodeURIComponent(jobId)}/restore`, {}, { failLabel: "Restore" });
   if (!ok) {
@@ -9478,19 +10340,15 @@ async function emptyDeletedReason(reason) {
 
 /** Cached prune settings so Discovery re-renders keep checkbox state. */
 const ALWAYS_ON_PRUNE_REASONS = [
-  "management_track",
-  "non_us_location",
   "stale_listing",
-  "excessive_yoe",
+  "missing_url",
+  "missing_jd",
 ];
 const DEFAULT_PRUNE_REASONS = [
-  "management_track",
   "not_relevant",
-  "non_us_location",
-  "clearance_or_intel",
-  "excessive_yoe",
-  "citizenship_or_greencard",
   "stale_listing",
+  "missing_url",
+  "missing_jd",
   "closed_posting",
 ];
 let pruneSettingsCache = {
@@ -9531,22 +10389,19 @@ function buildDiscoveryPrunePanelHtml(wasOpen) {
         <div class="dp-prune-panel" id="dp-prune-panel" role="dialog" aria-label="Prune jobs">
           <div class="prune-head">
             <div class="pop-title">Prune discovered jobs</div>
-            <p class="prune-desc">Move matching Open jobs to Deleted. Management track, non-US, stale, and 6+ YOE are always-on permanent tombstones. Staffing and Contract/C2C stay tagged.</p>
+            <p class="prune-desc">Move matching Open jobs to Deleted. Age (exact or ~ 15+ days), missing URL, and missing JD are always on. Clearance, YOE, citizenship, seniority, location, and employment type are Filters, not deletes. Duplicates stay on the dedup path.</p>
           </div>
           <div class="prune-rules">
-            <div class="prune-group" role="group" aria-label="Eligibility">
-              <div class="prune-group-label">Eligibility</div>
-              ${opt("management_track", "Management track")}
-              ${opt("not_relevant", "Not AI/ML/data role", "Title/JD outside AI, ML, data science, or data engineering — clear non-DS titles and keyword misses")}
-              ${opt("non_us_location", "Non-US location")}
-              ${opt("clearance_or_intel", "Requires clearance")}
-              ${opt("excessive_yoe", "Excessive YOE (6+)")}
-              ${opt("citizenship_or_greencard", "Citizenship / green card")}
+            <div class="prune-group" role="group" aria-label="Catalog">
+              <div class="prune-group-label">Catalog</div>
+              ${opt("not_relevant", "Not AI/ML/data role", "Title/JD outside AI, ML, data science, or data engineering")}
+              ${opt("stale_listing", "Posted over 15 days", "Exact date_posted, or the ~ fallback when no exact day, older than 15 days")}
+              ${opt("missing_url", "No usable URL", "No http(s) apply or listing URL after the existing resolve path")}
+              ${opt("missing_jd", "No job description", "Empty JD after backfill (plain text, jd_full, or description)")}
             </div>
             <div class="prune-group" role="group" aria-label="Listing health">
               <div class="prune-group-label">Listing health</div>
-              ${opt("stale_listing", "Posted over 10 days", "Exact date_posted older than 10 days — stops hidden listings from accumulating forever")}
-              ${opt("unresolved_apply_url", "Unresolved apply URL", "LinkedIn / aggregator still unresolved after apply-URL resolve — leave in Open by default; check only to soft-delete")}
+              ${opt("unresolved_apply_url", "Unresolved apply URL", "LinkedIn / aggregator still unresolved after apply-URL resolve — leave in Open by default")}
               ${opt("closed_posting", "Closed / dead apply URL", "HTTP-dead ATS / company careers — dead/404, closed/lever, closed/greenhouse, …")}
             </div>
           </div>
@@ -10077,6 +10932,148 @@ function jobIngestIso(job) {
  * Open-queue jobs first-ingested today (ET). Same definition as
  * stats_aggregate.count_open_pulled_today / /api/stats open_pulled_today.
  */
+let _openEmployerLastFetch = 0;
+const OPEN_EMPLOYER_FETCH_MS = 60_000;
+
+function pctEmployer(n) {
+  if (n == null || Number.isNaN(Number(n))) return "—";
+  return `${Number(n).toFixed(1)}%`;
+}
+
+let _openEmployerHideTimer = null;
+let _openEmployerShowTimer = null;
+const OPEN_EMPLOYER_POP_HIDE_MS = 180;
+const OPEN_EMPLOYER_POP_SHOW_MS = 120;
+
+function openEmployerAnchor() {
+  return document.querySelector('#mission-stats .mstat[data-queue="open"]');
+}
+
+function setOpenEmployerPopoverShow(show) {
+  const anchor = openEmployerAnchor();
+  if (!anchor || isGuestRole()) return;
+  anchor.classList.toggle("open-employer-show", !!show);
+  if (show) {
+    try { refreshOpenEmployerPanel(true); } catch (_) { /* hover */ }
+  }
+}
+
+function clearOpenEmployerPopoverTimers() {
+  if (_openEmployerShowTimer != null) {
+    clearTimeout(_openEmployerShowTimer);
+    _openEmployerShowTimer = null;
+  }
+  if (_openEmployerHideTimer != null) {
+    clearTimeout(_openEmployerHideTimer);
+    _openEmployerHideTimer = null;
+  }
+}
+
+function scheduleOpenEmployerPopoverHide() {
+  if (_openEmployerHideTimer != null) {
+    clearTimeout(_openEmployerHideTimer);
+  }
+  _openEmployerHideTimer = setTimeout(() => {
+    _openEmployerHideTimer = null;
+    const anchor = openEmployerAnchor();
+    const pop = document.getElementById("open-employer-popover");
+    if (anchor?.matches(":hover") || pop?.matches(":hover") || anchor?.matches(":focus-within")) return;
+    setOpenEmployerPopoverShow(false);
+  }, OPEN_EMPLOYER_POP_HIDE_MS);
+}
+
+function bindOpenEmployerPopover() {
+  const anchor = openEmployerAnchor();
+  const pop = document.getElementById("open-employer-popover");
+  if (!anchor || !pop) return;
+  const onEnter = () => {
+    if (isGuestRole()) return;
+    if (_openEmployerHideTimer != null) {
+      clearTimeout(_openEmployerHideTimer);
+      _openEmployerHideTimer = null;
+    }
+    if (anchor.classList.contains("open-employer-show")) {
+      try { refreshOpenEmployerPanel(false); } catch (_) { /* hover */ }
+      return;
+    }
+    if (_openEmployerShowTimer != null) return;
+    _openEmployerShowTimer = setTimeout(() => {
+      _openEmployerShowTimer = null;
+      setOpenEmployerPopoverShow(true);
+    }, OPEN_EMPLOYER_POP_SHOW_MS);
+  };
+  const onLeave = () => {
+    if (_openEmployerShowTimer != null) {
+      clearTimeout(_openEmployerShowTimer);
+      _openEmployerShowTimer = null;
+    }
+    scheduleOpenEmployerPopoverHide();
+  };
+  anchor.addEventListener("mouseenter", onEnter);
+  anchor.addEventListener("mouseleave", onLeave);
+  anchor.addEventListener("focusin", onEnter);
+  anchor.addEventListener("focusout", (e) => {
+    if (e.relatedTarget && anchor.contains(e.relatedTarget)) return;
+    scheduleOpenEmployerPopoverHide();
+  });
+  pop.addEventListener("mouseenter", onEnter);
+  pop.addEventListener("mouseleave", onLeave);
+  pop.addEventListener("click", (e) => e.stopPropagation());
+  pop.addEventListener("mousedown", (e) => e.stopPropagation());
+}
+
+function renderOpenEmployerPanel(data) {
+  const alertEl = document.getElementById("open-employer-alert");
+  const summaryEl = document.getElementById("open-employer-summary");
+  const listEl = document.getElementById("open-employer-top");
+  const detailsEl = document.getElementById("open-employer-details");
+  if (!summaryEl || !listEl) return;
+  if (!data || typeof data !== "object") {
+    summaryEl.textContent = "—";
+    listEl.innerHTML = "";
+    if (detailsEl) detailsEl.hidden = true;
+    if (alertEl) {
+      alertEl.hidden = true;
+      alertEl.textContent = "";
+    }
+    return;
+  }
+  const n = Number(data.n_open) || 0;
+  const label = data.label ? String(data.label) : "n/a";
+  summaryEl.textContent = `${n} open · HHI ${data.hhi != null ? data.hhi : "—"} · ${label}`;
+  if (alertEl) {
+    if (data.alert) {
+      const lead = data.top && data.top[0] ? `${data.top[0].name} (${pctEmployer(data.top[0].pct)})` : "";
+      const reasons = Array.isArray(data.alert_reasons) ? data.alert_reasons.join(", ") : "";
+      alertEl.hidden = false;
+      alertEl.textContent =
+        `Open queue is concentrated (${reasons}). Top employer: ${lead}. `
+        + `Top-10 share ${pctEmployer(data.top10_pct)}; HHI ${data.hhi ?? "—"}. `
+        + "Consider diversifying discovery sources.";
+    } else {
+      alertEl.hidden = true;
+      alertEl.textContent = "";
+    }
+  }
+  const rows = Array.isArray(data.top) ? data.top.slice(0, 10) : [];
+  listEl.innerHTML = rows
+    .map((row) => `<li><b>${escapeHtml(row.name)}</b> ${row.count} (${pctEmployer(row.pct)})</li>`)
+    .join("");
+  if (detailsEl) detailsEl.hidden = rows.length === 0;
+}
+
+async function refreshOpenEmployerPanel(force) {
+  if (!document.getElementById("open-employer-summary") || !_pollEverSucceeded) return;
+  const now = Date.now();
+  if (!force && now - _openEmployerLastFetch < OPEN_EMPLOYER_FETCH_MS) return;
+  _openEmployerLastFetch = now;
+  try {
+    const res = await fetch("/api/open-employers", { credentials: "same-origin", cache: "no-store" });
+    if (!res.ok) return;
+    renderOpenEmployerPanel(await res.json());
+  } catch (_) { /* offline / guest */ }
+}
+
 function countOpenPulledToday(jobList, now) {
   const today = etCalendarDateKey(now || new Date());
   if (!today || !Array.isArray(jobList)) return 0;
@@ -10873,10 +11870,10 @@ function updateStatusBar(runtime) {
 async function pollStatus() {
   try {
     const res = await fetch("/api/status", {
-      cache: "no-store",
       signal: _dashboardBootAbort ? _dashboardBootAbort.signal : undefined,
     });
     if (redirectToLoginIfUnauthorized(res)) return;
+    if (res.status === 304) return;
     if (!res.ok) return;
     const data = await res.json();
     const prevLiReady = linkedinResolveSessionReady();
@@ -10894,6 +11891,18 @@ async function pollStatus() {
     discoveryState = disc;
     await syncDiscoverySourcesFromStatus(discoveryState);
     const regionsChanged = updateEnabledRegionsFromDiscovery(discoveryState);
+    if (regionsChanged && queue === "open") {
+      const def = defaultOpenRegionFilter();
+      const saved = filterStateByFamily.open;
+      const regionAtOldUsDefault = !saved
+        || !Object.prototype.hasOwnProperty.call(saved, "region")
+        || saved.region === "us";
+      if (def === "" && regionAtOldUsDefault && regionFilter === "us") {
+        regionFilter = "";
+        syncFilterControlsFromState();
+        scheduleJdSearch();
+      }
+    }
     syncDiscoverUI();
     updateDiscoveryChip();
     updateStatusBar(data);
@@ -11509,6 +12518,7 @@ function checkReadyForReviewAnnouncements(jobList) {
 }
 
 function jobsListUrl({ limit = JOBS_PAGE_SIZE, offset = 0, sinceRev = null, queue: tab = queue, deletedReason } = {}) {
+  tab = stampQueueTab(tab);
   const q = new URLSearchParams();
   q.set("limit", String(limit));
   q.set("offset", String(offset));
@@ -11540,10 +12550,29 @@ function jobsListUrl({ limit = JOBS_PAGE_SIZE, offset = 0, sinceRev = null, queu
   return `/api/jobs?${q.toString()}`;
 }
 
+const JOBS_LIST_COUNT_KEYS = ["open", "ready", "stuck", "progress", "applied", "deleted"];
+
+function mergeJobsListCounts(incoming) {
+  if (!incoming || typeof incoming !== "object") return;
+  const prev = jobsListCounts && typeof jobsListCounts === "object" ? jobsListCounts : null;
+  const next = prev ? { ...prev } : Object.create(null);
+  for (const key of JOBS_LIST_COUNT_KEYS) {
+    const inc = incoming[key];
+    if (typeof inc !== "number" || !Number.isFinite(inc)) continue;
+    const had = prev && typeof prev[key] === "number" ? prev[key] : null;
+    // Stamp miss used to cache all-zero counts per queue; never clobber a warm badge.
+    if (inc > 0 || had == null || had === 0) {
+      next[key] = inc;
+    }
+  }
+  jobsListCounts = next;
+  if (typeof renderStats === "function") renderStats();
+}
+
 function applyJobsListCounts(data) {
   const counts = data && data.counts;
   if (counts && typeof counts === "object") {
-    jobsListCounts = counts;
+    mergeJobsListCounts(counts);
   }
   if (
     data
@@ -11556,6 +12585,7 @@ function applyJobsListCounts(data) {
   if (data && typeof data.total === "number" && Number.isFinite(data.total)) {
     jobsListTotal = data.total;
   }
+  if (typeof scheduleNearDupChip === "function") scheduleNearDupChip();
 }
 
 function applyJobsPage(incoming, { reset } = {}) {
@@ -11944,6 +12974,9 @@ async function poll() {
       return;
     }
     applyJobsPage(data.jobs || [], { reset: true });
+    if (queue === "dupes" && nearDupMemberJobs.length) {
+      applyJobsPage(nearDupMemberJobs, { reset: false });
+    }
     const newJobsJSON = JSON.stringify(jobs);
     if (newJobsJSON === lastJobsJSON && hold === fillHoldActive) {
       if (rev != null) lastJobsRevision = rev;
@@ -12000,26 +13033,47 @@ async function poll() {
 
 // ------------------------------------------------------------ Main views (Cases | Discovery)
 
-let mainView = "cases"; // "cases" | "discovery"
+let mainView = "cases"; // "cases" | "discovery" | "system-health"
 let _discoveryPipelineHandle = null;
+let _systemHealthData = null;
+let _systemHealthAutoTimer = null;
+let _systemHealthMenuDotStatus = "unknown";
 
 /**
  * Switch OmniDex between job Cases and Discovery particle pipeline.
  * Hash: #cases | #discovery
  */
 function setMainView(view, opts) {
-  const next = view === "discovery" ? "discovery" : "cases";
+  const next = view === "discovery"
+    ? "discovery"
+    : (view === "system-health" ? "system-health" : "cases");
+  if (next === "system-health" && !document.body.classList.contains("beta-on")) {
+    next = "cases";
+  }
   mainView = next;
   opts = opts || {};
 
   const opsBody = document.getElementById("ops-body");
   const discView = document.getElementById("view-discovery");
+  const healthView = document.getElementById("view-system-health");
   document.body.classList.toggle("view-discovery", next === "discovery");
+  document.body.classList.toggle("view-system-health", next === "system-health");
   if (opsBody) opsBody.classList.toggle("hidden-view", next !== "cases");
   if (discView) {
     discView.classList.toggle("active", next === "discovery");
     if (next === "discovery") discView.removeAttribute("hidden");
     else discView.setAttribute("hidden", "");
+  }
+  if (healthView) {
+    healthView.classList.toggle("active", next === "system-health");
+    if (next === "system-health") {
+      healthView.removeAttribute("hidden");
+      loadSystemHealth({ force: true });
+      ensureSystemHealthAutoRefresh();
+    } else {
+      healthView.setAttribute("hidden", "");
+      stopSystemHealthAutoRefresh();
+    }
   }
 
   // Mission-stats Discovery chip active state (also refreshed in renderStats).
@@ -12049,7 +13103,9 @@ function setMainView(view, opts) {
 
   if (!opts.skipHash) {
     try {
-      const hash = next === "discovery" ? "#discovery" : "#cases";
+      const hash = next === "discovery"
+        ? "#discovery"
+        : (next === "system-health" ? "#system-health" : "#cases");
       if (location.hash !== hash) history.replaceState(null, "", hash);
     } catch (_) { /* ignore */ }
   }
@@ -12149,11 +13205,630 @@ function initMainViewSwitcher() {
   window.addEventListener("hashchange", () => {
     const h = String(location.hash || "").toLowerCase();
     if (h === "#discovery") setMainView("discovery", { skipHash: true });
+    else if (h === "#system-health") setMainView("system-health", { skipHash: true });
     else if (h === "#cases" || h === "" || h === "#") setMainView("cases", { skipHash: true });
   });
   const h = String(location.hash || "").toLowerCase();
   if (h === "#discovery") setMainView("discovery", { skipHash: true });
-  else setMainView("cases", { skipHash: true });
+  else if (h === "#system-health" && document.body.classList.contains("beta-on")) {
+    setMainView("system-health", { skipHash: true });
+  } else setMainView("cases", { skipHash: true });
+}
+
+function syncSystemHealthMenuDot(status) {
+  _systemHealthMenuDotStatus = status || "unknown";
+  const dot = document.getElementById("system-health-menu-dot");
+  if (!dot) return;
+  dot.classList.remove("green", "amber", "red");
+  const map = { healthy: "green", degraded: "amber", critical: "red" };
+  const color = map[status] || status;
+  if (color === "green" || color === "amber" || color === "red") {
+    dot.classList.add(color);
+  }
+}
+
+function shFmt(n) {
+  if (n === null || n === undefined || n === "") return "—";
+  if (typeof n === "number" && Number.isFinite(n)) {
+    if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+    if (Math.abs(n) >= 10_000) return n.toLocaleString();
+    if (Number.isInteger(n)) return String(n);
+    return n.toFixed(1);
+  }
+  return String(n);
+}
+
+function shMetricGrid(entries) {
+  const safe = (entries || []).filter((e) => e && e.k);
+  if (!safe.length) return '<div class="sh-empty">No data</div>';
+  return `<div class="sh-grid">${safe.map((e) => (
+    `<div class="sh-metric"><span class="k">${escapeHtml(e.k)}</span><span class="v">${escapeHtml(shFmt(e.v))}</span></div>`
+  )).join("")}</div>`;
+}
+
+function shTempLevel(c) {
+  const t = Number(c);
+  if (!Number.isFinite(t)) return "cool";
+  if (t >= 75) return "hot";
+  if (t >= 55) return "warm";
+  return "cool";
+}
+
+function shOverallBanner(overall, legacy) {
+  const o = overall || {};
+  const st = o.status || (legacy === "red" ? "critical" : legacy === "amber" ? "degraded" : "healthy");
+  const labels = { healthy: "ALL SYSTEMS HEALTHY", degraded: "DEGRADED", critical: "CRITICAL" };
+  return { st, label: labels[st] || String(st).toUpperCase(), score: o.score };
+}
+
+function shBar(pct, level) {
+  const p = Math.max(0, Math.min(100, Number(pct) || 0));
+  return `<div class="sh-bar ${escapeHtml(level || "")}"><span style="width:${p}%"></span></div><span class="sh-bar-pct sh-num">${shFmt(p)}%</span>`;
+}
+
+function shChip(label, value, dot, accent) {
+  return `<button type="button" class="sh-jump-chip" data-sh-scroll="${escapeHtml(label)}"><span class="sh-jump-dot ${escapeHtml(dot || "muted")}"></span><span class="sh-jump-label">${escapeHtml(label)}</span><span class="sh-jump-val sh-num">${escapeHtml(String(value ?? "—"))}</span></button>`;
+}
+
+function shKpiCard(title, value, sub, accent) {
+  return `<div class="sh-kpi-card ${escapeHtml(accent || "")}"><div class="sh-kpi-title">${escapeHtml(title)}</div><div class="sh-kpi-value sh-num">${escapeHtml(shFmt(value))}</div>${sub ? `<div class="sh-kpi-sub">${escapeHtml(sub)}</div>` : ""}</div>`;
+}
+
+function shStatusPill(st) {
+  const s = String(st || "unknown").toLowerCase();
+  return `<span class="sh-pill ${escapeHtml(s)}">${escapeHtml(s)}</span>`;
+}
+
+function shSchedulePill(tier) {
+  const t = String(tier || "—").toUpperCase();
+  let cls = "sched-other";
+  if (t.includes("HOT")) cls = "sched-hot";
+  else if (t.includes("COLD")) cls = "sched-cold";
+  else if (t.includes("SCOUT")) cls = "sched-scout";
+  return `<span class="sh-sched ${cls}">${escapeHtml(t)}</span>`;
+}
+
+function shCheckChip(c) {
+  const lvl = (c && c.level) || "pass";
+  const cls = lvl === "fail" ? "fail" : (lvl === "warning" ? "warning" : "pass");
+  const lbl = (c && (c.label || c.name)) || "check";
+  const val = (c && (c.value || c.reason)) || lvl;
+  return `<span class="sh-check-chip ${cls}" title="${escapeHtml(String(val))}">${escapeHtml(lbl)}</span>`;
+}
+
+function shScoreRing(score, status) {
+  const sc = Math.max(0, Math.min(100, Number(score) || 0));
+  const r = 38;
+  const circ = 2 * Math.PI * r;
+  const off = circ * (1 - sc / 100);
+  const stroke = status === "critical" ? "#f43f5e" : (status === "degraded" ? "#f59e0b" : "#10b981");
+  return `<svg class="sh-score-ring" viewBox="0 0 88 88" aria-hidden="true">
+    <circle cx="44" cy="44" r="${r}" fill="none" stroke="color-mix(in srgb, var(--border) 70%, transparent)" stroke-width="8"/>
+    <circle cx="44" cy="44" r="${r}" fill="none" stroke="${stroke}" stroke-width="8"
+      stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}"
+      transform="rotate(-90 44 44)" stroke-linecap="round"/>
+    <text x="44" y="49" text-anchor="middle" class="sh-num">${shFmt(sc)}</text>
+  </svg>`;
+}
+
+function shSectionPanel(title, id, accent, body) {
+  return `<section class="sh-section ${escapeHtml(accent || "")}" id="sh-sec-${escapeHtml(id)}">
+    <div class="sh-section-head">${escapeHtml(title)}</div>
+    <div class="sh-section-body">${body}</div>
+  </section>`;
+}
+
+function shStatusSegBar(counts) {
+  const c = counts || {};
+  const palette = [
+    ["discovered", "sh-seg-discovered"],
+    ["applied", "sh-seg-applied"],
+    ["resume_ready", "sh-seg-ready"],
+    ["deleted", "sh-seg-deleted"],
+  ];
+  const labeled = palette.reduce((s, [k]) => s + (Number(c[k]) || 0), 0);
+  const total = Math.max(1, Object.values(c).reduce((s, v) => s + Number(v || 0), 0));
+  const other = Math.max(0, total - labeled);
+  const segs = palette.map(([k, cls]) => {
+    const n = Number(c[k]) || 0;
+    if (!n) return "";
+    const w = Math.max(1, Math.round((n / total) * 1000)) / 10;
+    return `<span class="${cls}" style="width:${w}%"></span>`;
+  }).join("") + (other ? `<span class="sh-seg-other" style="width:${Math.max(1, Math.round((other / total) * 1000)) / 10}%"></span>` : "");
+  return `<div class="sh-seg-bar">${segs}</div>`;
+}
+
+function bindSystemHealthInteractions(root, sources) {
+  root.querySelectorAll("[data-sh-scroll]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-sh-scroll");
+      const el = root.querySelector(`#sh-sec-${id}`);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
+  const tbody = root.querySelector("#sh-sources-tbody");
+  const filterBar = root.querySelector("#sh-source-filter");
+  const search = root.querySelector("#sh-source-search");
+  if (!tbody || !filterBar) return;
+  let activeFilter = "all";
+  let sortKey = "label";
+  let sortDir = 1;
+  const rerender = () => {
+    const q = (search && search.value ? search.value : "").trim().toLowerCase();
+    let rows = (sources || []).slice();
+    if (activeFilter === "stale") rows = rows.filter((r) => r.status === "stale");
+    else if (activeFilter === "circuit") rows = rows.filter((r) => r.status === "circuit");
+    else if (activeFilter === "disabled") rows = rows.filter((r) => !r.enabled);
+    else if (activeFilter === "hot") rows = rows.filter((r) => String(r.schedule || r.tier || "").toUpperCase().includes("HOT"));
+    else if (activeFilter === "cold") rows = rows.filter((r) => String(r.schedule || r.tier || "").toUpperCase().includes("COLD"));
+    else if (activeFilter === "scout") rows = rows.filter((r) => String(r.schedule || r.tier || "").toUpperCase().includes("SCOUT"));
+    if (q) rows = rows.filter((r) => (r.label || r.id || "").toLowerCase().includes(q));
+    rows.sort((a, b) => {
+      let av = a[sortKey];
+      let bv = b[sortKey];
+      if (sortKey === "ratio") { av = a.ratio ?? a.age_interval_ratio; bv = b.ratio ?? b.age_interval_ratio; }
+      if (av == null && bv == null) return 0;
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      if (typeof av === "string") return sortDir * av.localeCompare(String(bv));
+      return sortDir * (Number(av) - Number(bv));
+    });
+    tbody.innerHTML = rows.map((r) => {
+      const st = r.status || "unknown";
+      const ratio = r.ratio ?? r.age_interval_ratio;
+      const barPct = ratio != null ? Math.min(100, Math.round(Number(ratio) * 40)) : 0;
+      const barLevel = st === "stale" || st === "circuit" ? "hot" : ratio > 1.5 ? "warm" : "cool";
+      const dbAge = r.last_db_insert_age_s;
+      const dbStale = dbAge != null && dbAge > 86400;
+      const circ = r.circuit_open ? '<span class="sh-pill circuit">CIRCUIT</span>' : "—";
+      const errTxt = r.last_error ? escapeHtml(r.last_error) : "—";
+      return `<tr>
+        <td>${escapeHtml(r.label || r.id || "")}</td>
+        <td>${shSchedulePill(r.schedule || r.tier)}</td>
+        <td>${shStatusPill(st)}</td>
+        <td class="sh-num">${shFmt(r.age_s ?? r.last_ok_age_s)}s</td>
+        <td class="sh-num">${shFmt(r.interval_s)}</td>
+        <td><div class="sh-ratio-cell">${shBar(barPct, barLevel)}<span class="sh-num">${shFmt(ratio)}</span></div></td>
+        <td><span class="sh-db-inflow sh-num">+${shFmt(r.db_24h ?? 0)}</span></td>
+        <td class="sh-num">${dbAge != null ? `${shFmt(dbAge)}s` : "—"}${dbStale ? " ⚠" : ""}</td>
+        <td class="sh-num">${shFmt(r.consecutive_failed)}</td>
+        <td>${circ}</td>
+        <td>${escapeHtml(r.last_outcome || r.outcome || "—")}</td>
+        <td class="sh-err-cell">${errTxt}</td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="12">—</td></tr>';
+  };
+  filterBar.querySelectorAll("[data-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeFilter = btn.getAttribute("data-filter") || "all";
+      filterBar.querySelectorAll("[data-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+      rerender();
+    });
+  });
+  search?.addEventListener("input", rerender);
+  root.querySelectorAll("[data-sort]").forEach((th) => {
+    th.addEventListener("click", () => {
+      const key = th.getAttribute("data-sort");
+      if (sortKey === key) sortDir *= -1;
+      else { sortKey = key; sortDir = 1; }
+      rerender();
+    });
+  });
+  rerender();
+}
+
+function renderSystemHealthPanel(data) {
+  const root = document.getElementById("system-health-root");
+  if (!root || !data) return;
+  _systemHealthData = data;
+  const banner = shOverallBanner(data.overall, data.status);
+  syncSystemHealthMenuDot(banner.st || data.status);
+  const secs = data.sections || {};
+  const hw = secs.hardware || {};
+  const svc = secs.service || {};
+  const db = secs.database || {};
+  const pol = secs.polling || {};
+  const ingest = secs.ingest || {};
+  const dedup = secs.dedup || {};
+  const resolve = secs.resolve || {};
+  const web = secs.web || {};
+  const pollSvc = svc.continuous_poll || {};
+  const discoveryCfg = svc.discovery || {};
+  const companions = Array.isArray(svc.companion_units) ? svc.companion_units : [];
+  const roleHb = svc.role_heartbeats || {};
+  const pipelines = resolve.pipelines || {};
+  const liDrain = pipelines.linkedin_resolve_drain || {};
+  const deskChrome = pipelines.desktop_chrome || {};
+  const wqKinds = resolve.work_queue_by_kind || {};
+  const regionOpen = db.region_open || {};
+  const httpCache = web.http_cache || {};
+  const qc = db.queue_counts || {};
+  const sc = db.status_counts || {};
+  const vel = db.velocity || {};
+  const mem = hw.mem || {};
+  const disk = hw.disk_staging || hw.disk_root || {};
+  const fan = hw.fan || {};
+  const cool = (hw.cooling || [])[0] || {};
+  const pm = pol.poll_metrics_today || {};
+  const logTail = ingest.poll_log_tail || dedup.log_tail || {};
+  const sources = Array.isArray(pol.sources) ? pol.sources : [];
+  const okCount = sources.filter((r) => r.enabled && r.status === "ok").length;
+  const allChecks = (data.overall && data.overall.checks) ? data.overall.checks : [];
+  const checkRibbon = allChecks.map((c) => shCheckChip(c)).join("") || '<span class="sh-check-chip pass">No checks</span>';
+  const integrityOk = data.integrity_ok !== false && db.integrity_ok !== false;
+  const integrityBadge = `<span class="sh-badge ${integrityOk ? "ok" : "bad"}">${integrityOk ? "INTEGRITY OK" : "CORRUPT"}</span>`;
+
+  const thermalCards = (hw.thermals || []).map((z) => {
+    const lvl = shTempLevel(z.temp_c);
+    const pct = z.temp_c != null ? Math.min(100, Math.round((z.temp_c / 110) * 100)) : 0;
+    const trips = [z.trip_point_0, z.trip_point_1].filter((t) => t != null).map((t) => `${shFmt(t)}°`).join(" · ");
+    return `<div class="sh-thermal-card">
+      <div class="sh-thermal-card-head"><span>${escapeHtml(z.type || z.id || "zone")}</span><span class="sh-num">${shFmt(z.temp_c)}°C</span></div>
+      ${shBar(pct, lvl)}${trips ? `<div class="sh-kpi-sub sh-num">trips ${escapeHtml(trips)}</div>` : ""}
+    </div>`;
+  }).join("") || '<div class="sh-empty-inline">No thermal zones</div>';
+
+  const procHtml = (name, p, aliveFlag) => {
+    const p0 = p || {};
+    const alive = !!(p0.alive || aliveFlag);
+    return `<div class="sh-proc-card ${alive ? "alive" : "dead"}"><div class="sh-proc-head"><span class="sh-proc-pulse"></span>${escapeHtml(name)}</div><div class="sh-proc-meta sh-num">PID ${shFmt(p0.pid)} · RSS ${shFmt(p0.rss_mb)} MB · CPU ${shFmt(p0.cpu_time_s)}s</div></div>`;
+  };
+
+  const artifacts = hw.artifacts || {};
+  const storageChips = [
+    ["jobs.db", artifacts.jobs_db],
+    ["WAL", artifacts.jobs_db_wal],
+    ["listings", artifacts.listings_dir],
+    ["logs", artifacts.logs_dir],
+    ["metrics", artifacts.poll_metrics_dir],
+    ["blocked", artifacts.blocked_urls],
+    ["skip", artifacts.skip_urls],
+  ].map(([label, st]) => {
+    const mb = st && st.bytes != null ? (st.bytes / (1024 * 1024)).toFixed(1) : "—";
+    return `<span class="sh-storage-chip">${escapeHtml(label)} <strong class="sh-num">${mb} MB</strong></span>`;
+  }).join("");
+
+  const statusChips = Object.entries(sc).map(([k, v]) => (
+    `<span class="sh-db-chip">${escapeHtml(k)} <strong class="sh-num">${shFmt(v)}</strong></span>`
+  )).join("");
+
+  const clusters = hw.cpu_freq && hw.cpu_freq.clusters ? hw.cpu_freq.clusters : {};
+  const clusterChips = Object.entries(clusters).map(([k, v]) => {
+    const th = v && v.throttled;
+    return `<span class="sh-cluster-chip ${th ? "throttled" : ""}">${escapeHtml(k)} ${shFmt(v && (v.mhz_cur ?? v.mhz_avg))}/${shFmt(v && v.mhz_max)} MHz</span>`;
+  }).join("");
+
+  const relevantChips = Object.entries(ingest.relevant_new_by_source || {}).map(([k, v]) => (
+    `<span class="sh-src-chip">${escapeHtml(k)} <strong class="sh-num">+${shFmt(v)}</strong></span>`
+  )).join("");
+
+  const errList = (resolve.recent_errors || []).map((e) => (
+    `<div class="sh-err-line"><span class="sh-err-kind">${escapeHtml(e.kind || "task")}</span> ${escapeHtml(e.error || "")}</div>`
+  )).join("") || '<div class="sh-empty-inline">No recent queue errors</div>';
+
+  const wq = resolve.work_queue || {};
+  const sectionMs = data.section_ms || {};
+  const maxMs = Math.max(1, ...Object.values(sectionMs).map((v) => Number(v) || 0));
+  const timingBars = Object.entries(sectionMs).map(([k, v]) => {
+    const p = Math.round((Number(v) / maxMs) * 100);
+    return `<div class="sh-timing-bar-row"><span style="min-width:72px">${escapeHtml(k)}</span>${shBar(p, "cool")}<span class="sh-num">${shFmt(v)}ms</span></div>`;
+  }).join("");
+
+  const mergeCards = `
+    <div class="sh-merge-cards">
+      <div class="sh-merge-card ok">merge_ok <span class="sh-num">${shFmt(ingest.merge_ok ?? pm.merge_ok)}</span></div>
+      <div class="sh-merge-card ${ingest.merge_fail ? "warn" : "ok"}">merge_fail <span class="sh-num">${shFmt(ingest.merge_fail)}</span></div>
+      <div class="sh-merge-card ${(ingest.poll_log_watchdog && ingest.poll_log_watchdog.malformed_errors_recent != null ? ingest.poll_log_watchdog.malformed_errors_recent : (data.malformed_errors ?? logTail.malformed_errors)) ? "bad" : "ok"}">malformed <span class="sh-num" title="recent / tail total">${shFmt(ingest.poll_log_watchdog && ingest.poll_log_watchdog.malformed_errors_recent != null ? ingest.poll_log_watchdog.malformed_errors_recent : data.malformed_errors)}/${shFmt(logTail.malformed_errors ?? ingest.malformed_errors)}</span></div>
+    </div>`;
+
+  const eventChips = (ingest.recent_events || []).map((e) => `<div class="sh-event-chip">${escapeHtml(e)}</div>`).join("") || '<div class="sh-empty-inline">—</div>';
+
+  const fanMode = fan.mode === "thermal-auto" ? "THERMAL AUTO" : (fan.mode || "—").toUpperCase();
+  const coolPip = `${shFmt(cool.cur_state)}/${shFmt(cool.max_state)}`;
+
+  root.innerHTML = `
+    <div class="sh-hero">
+      <div class="sh-hero-grid">
+        ${shScoreRing(banner.score, banner.st)}
+        <div>
+          <div class="sh-hero-left">
+            <div class="sh-orb ${escapeHtml(banner.st)}"></div>
+            <div class="sh-hero-text">
+              <div class="sh-hero-title">${escapeHtml(banner.label)}</div>
+              <div class="sh-hero-score sh-num">Health ${shFmt(banner.score)} / 100</div>
+            </div>
+          </div>
+          <div class="sh-checks-ribbon">${checkRibbon}</div>
+        </div>
+      </div>
+      <div class="sh-hero-meta">
+        <span class="sh-meta-chip">Updated ${escapeHtml(String(data.collected_at || "—").slice(0, 19))}</span>
+        <span class="sh-meta-chip sh-num">${shFmt(data.collect_ms)} ms collect${data.cached ? " · cached" : ""}</span>
+        <button type="button" class="sh-btn-primary" id="system-health-refresh-btn">Refresh (fresh)</button>
+        <label class="sh-auto-label"><input type="checkbox" id="system-health-autorefresh" ${window._systemHealthAutoOn ? "checked" : ""}> Auto</label>
+        <select id="system-health-interval" class="sh-interval-select">
+          <option value="0" ${!window._systemHealthAutoMs ? "selected" : ""}>Off</option>
+          <option value="15000" ${window._systemHealthAutoMs === 15000 ? "selected" : ""}>15s</option>
+          <option value="30000" ${window._systemHealthAutoMs === 30000 ? "selected" : ""}>30s</option>
+        </select>
+      </div>
+    </div>
+    <div class="sh-jump-bar">
+      ${shChip("hardware", `${shFmt(hw.max_temp_c)}°C`, shTempLevel(hw.max_temp_c), "accent-teal")}
+      ${shChip("database", `${shFmt(db.total_rows)} rows`, "cool", "accent-blue")}
+      ${shChip("polling", `${okCount}/${pol.enabled_count || 0} OK`, pol.stale_enabled_no_circuit ? "warm" : "cool", "accent-coral")}
+      ${shChip("ingest", `${shFmt(logTail.merge_done_latest_s)}s merge`, "cool", "accent-amber")}
+      ${shChip("dedup", `${shFmt(logTail.url_keys_replay_latest_ms)}ms`, "cool", "accent-violet")}
+      ${shChip("resolve", `${shFmt(resolve.work_queue && resolve.work_queue.pending)} Q`, "cool", "accent-slate")}
+      ${shChip("web", `rev ${shFmt((web.jobs_list_cache || {}).revision)}`, "cool", "accent-green")}
+    </div>
+    <div class="sh-kpi-strip">
+      ${shKpiCard("Pi temp", hw.max_temp_c, fan.mode ? `Fan ${shFmt(fan.pwm1_duty_pct)}% ${fan.mode}` : null, "accent-teal")}
+      ${shKpiCard("Load", hw.loadavg && hw.loadavg[0], `${shFmt(mem.used_pct)}% RAM · ${shFmt(disk.free_gb)} GB free`, "accent-blue")}
+      ${shKpiCard("Database", db.total_rows, `+${shFmt(vel["1h"])} 1h · +${shFmt(vel["24h"])} 24h`, "accent-indigo")}
+      ${shKpiCard("Poll", `${okCount}/${pol.enabled_count || 0}`, pm["304_rate_pct"] != null ? `${shFmt(pm["304_rate_pct"])}% 304` : null, "accent-coral")}
+      ${shKpiCard("Merge replay", logTail.slim_rev_replay_latest_s, `p50 ${shFmt(logTail.merge_done_p50_s)}s`, "accent-amber")}
+      ${shKpiCard("Worker Q", resolve.work_queue && resolve.work_queue.pending, (() => {
+        const wq = resolve.work_queue || {};
+        const recent = wq.error_recent;
+        const total = wq.error_total != null ? wq.error_total : wq.error;
+        if (recent != null && total != null && Number(total) > Number(recent)) {
+          return `${shFmt(recent)} err (${shFmt(total)} life)`;
+        }
+        return `${shFmt(recent != null ? recent : wq.error)} err`;
+      })(), "accent-slate")}
+    </div>
+    <div class="sh-sections">
+      ${shSectionPanel(`Pi Hardware · ${shFmt(hw.max_temp_c)}°C`, "hardware", "accent-teal", `
+        <div class="sh-thermal-grid">${thermalCards}</div>
+        <div class="sh-cluster-chips">${clusterChips || "—"}</div>
+        <div class="sh-split-grid">
+          ${shMetricGrid([
+            { k: "Hostname", v: hw.hostname },
+            { k: "Fan", v: fan.pwm1_duty_pct != null ? `${fan.pwm1_duty_pct}% ${fanMode}` : fanMode },
+            { k: "Cooling", v: coolPip },
+            { k: "Load 1/5/15", v: hw.loadavg ? hw.loadavg.join(" / ") : null },
+            { k: "RAM used", v: mem.used_mb != null ? `${mem.used_mb} MB (${mem.used_pct}%)` : null },
+            { k: "Swap", v: mem.swap_used_pct != null ? `${mem.swap_used_pct}%` : null },
+            { k: "Disk staging", v: disk.used_gb != null ? `${disk.used_gb}/${disk.total_gb} GB` : null },
+          ])}
+          <div class="sh-bars-block">
+            <div class="sh-bar-row"><span>RAM</span>${shBar(mem.used_pct, mem.used_pct >= 85 ? "hot" : mem.used_pct >= 70 ? "warm" : "cool")}</div>
+            <div class="sh-bar-row"><span>Disk</span>${shBar(disk.used_pct, disk.used_pct >= 85 ? "hot" : disk.used_pct >= 70 ? "warm" : "cool")}</div>
+            <div class="sh-bar-row"><span>Fan PWM</span>${shBar(fan.pwm1_duty_pct, "cool")}</div>
+          </div>
+        </div>
+        <div class="sh-storage-chips">${storageChips}</div>
+        <div class="sh-subhead">Process roles</div>
+        <div class="sh-proc-row">
+          ${procHtml("Web", svc.processes && svc.processes.web, true)}
+          ${procHtml("Poll", svc.processes && svc.processes.poll, pollSvc.process_alive)}
+          ${procHtml("Worker", svc.processes && svc.processes.worker, (roleHb.worker && roleHb.worker.alive) || (svc.roles && svc.roles.worker && svc.roles.worker.alive))}
+        </div>
+        <div class="sh-subhead">Companion units (optional)</div>
+        <div class="sh-src-chip-row">
+          ${companions.map((u) => {
+            const st = u.active || u.active_state || "—";
+            const lvl = u.active_ok ? "ok" : (u.optional ? "info" : "bad");
+            return `<span class="sh-pill ${lvl}" title="${escapeHtml(u.unit)}">${escapeHtml(String(u.unit || "").replace(".service", ""))} <strong>${escapeHtml(st)}</strong></span>`;
+          }).join("") || '<span class="sh-empty-inline">—</span>'}
+        </div>
+        <div class="sh-subhead">Discovery regions & poll toggles</div>
+        <div class="sh-src-chip-row">
+          <span class="sh-pill ${discoveryCfg.discover_us !== false ? "ok" : "warn"}">US discover <strong>${discoveryCfg.discover_us !== false ? "on" : "off"}</strong></span>
+          <span class="sh-pill ${discoveryCfg.discover_india ? "ok" : "info"}">India discover <strong>${discoveryCfg.discover_india ? "on" : "off"}</strong></span>
+          <span class="sh-db-chip">poll sources <strong class="sh-num">${shFmt(discoveryCfg.poll_sources_enabled)}/${shFmt(discoveryCfg.poll_sources_total)}</strong></span>
+          ${(discoveryCfg.india_poll_sources_enabled || []).map((sid) => `<span class="sh-src-chip">${escapeHtml(sid)} <strong>on</strong></span>`).join("")}
+        </div>`)}
+      ${shSectionPanel(`Database · ${shFmt(db.total_rows)} jobs`, "database", "accent-sky", `
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px">
+          ${integrityBadge}
+          <span class="sh-meta-chip">WAL ${db.wal_bytes != null ? (db.wal_bytes / (1024 * 1024)).toFixed(1) : "—"} MB</span>
+          <span class="sh-meta-chip">rev ${shFmt(db.revision)}</span>
+          <span class="sh-meta-chip">url_gen ${shFmt(db.url_generation)}</span>
+          <span class="sh-meta-chip">FTS lag ${shFmt((db.fts || {}).lag)}</span>
+        </div>
+        ${shStatusSegBar(sc)}
+        <div class="sh-db-chips">${statusChips || "—"}</div>
+        <div class="sh-kpi-strip" style="margin:10px 0">
+          ${shKpiCard("+1h", vel["1h"], "inserts", "accent-green")}
+          ${shKpiCard("+24h", vel["24h"], "inserts", "accent-teal")}
+          ${shKpiCard("+7d", vel["7d"], "inserts", "accent-indigo")}
+          ${shKpiCard("needs_url", db.needs_url_open, `total ${shFmt(db.needs_url_total)}`, "accent-amber")}
+        </div>
+        ${shMetricGrid([
+          { k: "Journal", v: db.journal_mode },
+          { k: "DB file MB", v: db.file && db.file.bytes != null ? (db.file.bytes / (1024 * 1024)).toFixed(1) : null },
+          { k: "Integrity", v: (db.integrity && db.integrity.message) || "—" },
+          { k: "FTS rows", v: (db.fts || {}).job_search_rows },
+          { k: "url_gen_events", v: ((db.events || {}).url_gen_events || {}).rows },
+          { k: "slim_rev_events", v: ((db.events || {}).slim_rev_events || {}).rows },
+        ])}
+        <div class="sh-subhead">Open region breakdown (discovered)</div>
+        <div class="sh-src-chip-row">
+          ${Object.entries(regionOpen).map(([r, n]) => `<span class="sh-pill ${r === "india" ? "ok" : r === "us" ? "cool" : "info"}">${escapeHtml(r)} <strong class="sh-num">${shFmt(n)}</strong></span>`).join("") || "—"}
+          <span class="sh-db-chip">JD incomplete open <strong class="sh-num">${shFmt(db.jd_incomplete_open)}</strong></span>
+        </div>
+        <div class="sh-subhead">Queue sidebar vs DB</div>
+        <div class="sh-queue-chips">
+          ${Object.entries(qc).map(([k, v]) => `<span class="sh-queue-chip">${escapeHtml(k)} <strong class="sh-num">${shFmt(v)}</strong></span>`).join("")}
+          <span class="sh-queue-chip">discovered <strong class="sh-num">${shFmt(sc.discovered)}</strong></span>
+        </div>`)}
+      ${shSectionPanel(`Polling · ${okCount}/${pol.enabled_count || 0} OK · ${sources.length} sources`, "polling", "accent-coral", `
+        <div class="sh-src-chip-row">
+          <span class="sh-pill ok">${shFmt(pol.enabled_count)} enabled</span>
+          <span class="sh-pill ${pol.stale_enabled_no_circuit ? "stale" : "ok"}">${shFmt(pol.stale_enabled_no_circuit)} stale</span>
+          <span class="sh-pill ${pol.open_circuits_count ? "circuit" : "ok"}">${shFmt(pol.open_circuits_count)} circuits</span>
+          <span class="sh-db-chip">ATS due ${shFmt(pol.ats_due_count)}</span>
+          <span class="sh-db-chip">304 ${pm["304_rate_pct"] != null ? `${pm["304_rate_pct"]}%` : "—"}</span>
+          <span class="sh-db-chip">tick ${escapeHtml(String(pol.last_tick_at || "—").slice(0, 19))}</span>
+        </div>
+        <div class="sh-filter-bar" id="sh-source-filter">
+          ${["all", "stale", "circuit", "hot", "cold", "scout", "disabled"].map((f) => (
+            `<button type="button" data-filter="${f}" class="${f === "all" ? "active" : ""}">${f}</button>`
+          )).join("")}
+          <input type="search" id="sh-source-search" placeholder="Search sources…" class="sh-search-input" />
+        </div>
+        <div class="sh-table-wrap"><table class="sh-table sh-table-dense"><thead><tr>
+          <th data-sort="label">Source</th><th>Tier</th><th data-sort="status">Status</th>
+          <th data-sort="age_s">Poll age</th><th data-sort="interval_s">Interval</th><th data-sort="ratio">Ratio</th>
+          <th data-sort="db_24h">DB 24h</th><th>Last DB</th>
+          <th data-sort="consecutive_failed">Fails</th><th>Circuit</th><th>Outcome</th><th>Last error</th>
+        </tr></thead><tbody id="sh-sources-tbody"></tbody></table></div>`)}
+      ${shSectionPanel("Merging & Ingest", "ingest", "accent-amber", `
+        ${mergeCards}
+        ${shMetricGrid([
+          { k: "p50", v: logTail.merge_done_p50_s },
+          { k: "p90", v: logTail.merge_done_p90_s },
+          { k: "max", v: logTail.merge_done_max_s },
+          { k: "latest", v: logTail.merge_done_latest_s },
+          { k: "slim-rev replay", v: logTail.slim_rev_replay_latest_s },
+          { k: "writer ok", v: logTail.merge_writer_ok_lines },
+          { k: "writer err", v: logTail.merge_writer_error_lines },
+        ])}
+        <div class="sh-subhead">Relevant new by source (today)</div>
+        <div class="sh-src-chip-row">${relevantChips || "—"}</div>
+        <div class="sh-subhead">Recent merge events</div>
+        <div class="sh-event-chips">${eventChips}</div>`)}
+      ${shSectionPanel("Dedup, Tombstones & Pruning", "dedup", "accent-violet", `
+        <div class="sh-bar-row"><span>url-keys replay</span>${shBar(50, "cool")}<span class="sh-num">${shFmt(logTail.url_keys_replay_latest_ms)} ms</span></div>
+        <div class="sh-bar-row"><span>url-keys scanned</span>${shBar(50, "cool")}<span class="sh-num">${shFmt(logTail.url_keys_scanned_latest_s)} s</span></div>
+        ${shMetricGrid([
+          { k: "blocked_urls MB", v: dedup.blocked_urls && dedup.blocked_urls.bytes != null ? (dedup.blocked_urls.bytes / (1024 * 1024)).toFixed(2) : null },
+          { k: "blocked keys", v: (dedup.blocked_urls && (dedup.blocked_urls.url_keys ?? dedup.blocked_urls.url_keys_estimate)) },
+          { k: "tombstones", v: dedup.blocked_urls && dedup.blocked_urls.tombstones },
+          { k: "skip_urls MB", v: dedup.skip_urls && dedup.skip_urls.bytes != null ? (dedup.skip_urls.bytes / 1024).toFixed(1) : null },
+          { k: "listings files", v: dedup.listings && dedup.listings.file_count },
+          { k: "listings MB", v: dedup.listings && dedup.listings.bytes != null ? (dedup.listings.bytes / (1024 * 1024)).toFixed(1) : null },
+          { k: "poll_metrics shards", v: dedup.poll_metrics && dedup.poll_metrics.shard_count },
+          { k: "poll_metrics MB", v: dedup.poll_metrics && dedup.poll_metrics.mb },
+          { k: "prune mentions", v: (dedup.listing_retention && dedup.listing_retention.prune_mentions_in_tail) },
+        ])}`)}
+      ${shSectionPanel("Resolving, Backfill & Worker Queue", "resolve", "accent-indigo", `
+        <div class="sh-kpi-strip">
+          ${shKpiCard("needs_url open", resolve.needs_url_open, `total ${shFmt(resolve.needs_url_total)}`, "accent-amber")}
+          ${shKpiCard("backfill filled", resolve.backfill && resolve.backfill.filled, resolve.backfill && resolve.backfill.finished_at, "accent-teal")}
+        </div>
+        ${resolve.backfill ? shMetricGrid([
+          { k: "attempted", v: resolve.backfill.attempted },
+          { k: "failed", v: resolve.backfill.failed },
+          { k: "timeouts", v: resolve.backfill.timeouts },
+          { k: "block_pages", v: resolve.backfill.block_pages },
+        ]) : ""}
+        <div class="sh-wq-grid">
+          <div class="sh-wq-tile pending"><div class="n sh-num">${shFmt(wq.pending)}</div>Pending</div>
+          <div class="sh-wq-tile running"><div class="n sh-num">${shFmt(wq.running)}</div>Running</div>
+          <div class="sh-wq-tile done"><div class="n sh-num">${shFmt(wq.done)}</div>Done</div>
+          <div class="sh-wq-tile error"><div class="n sh-num">${shFmt(wq.error)}</div>Errors</div>
+        </div>
+        <div class="sh-subhead">LinkedIn resolve & desktop Chrome</div>
+        <div class="sh-src-chip-row">
+          <span class="sh-pill ${liDrain.session_ready || liDrain.last_session_ready ? "ok" : "warn"}">LI session <strong>${liDrain.session_ready || liDrain.last_session_ready ? "ready" : "not ready"}</strong></span>
+          <span class="sh-db-chip">pending est <strong class="sh-num">${shFmt(liDrain.pending_estimate)}</strong></span>
+          <span class="sh-db-chip">last enq <strong class="sh-num">${shFmt(liDrain.last_enqueued)}</strong></span>
+          <span class="sh-pill ${deskChrome.enabled ? "ok" : "info"}">desktop Chrome <strong>${deskChrome.enabled ? "on" : "off (Pi)"}</strong></span>
+          ${deskChrome.enabled ? `<span class="sh-pill ${deskChrome.cdp_reachable ? "ok" : "bad"}">CDP :${shFmt(deskChrome.cdp_port)} <strong>${deskChrome.cdp_reachable ? "up" : "down"}</strong></span>` : ""}
+        </div>
+        <div class="sh-subhead">Worker queue by kind</div>
+        <div class="sh-src-chip-row">${Object.entries(wqKinds).map(([kind, counts]) => {
+          const pending = counts && counts.pending;
+          const err = counts && counts.error;
+          return `<span class="sh-src-chip">${escapeHtml(kind)} <strong class="sh-num">p${shFmt(pending)} e${shFmt(err)}</strong></span>`;
+        }).join("") || "—"}</div>
+        <div class="sh-subhead">Recent queue errors</div>
+        <div class="sh-err-list">${errList}</div>`)}
+      ${shSectionPanel("Web, API & Telemetry", "web", "accent-slate", `
+        <div class="sh-src-chip-row">
+          <span class="sh-timing-chip">build <strong>${escapeHtml((web.build && web.build.build_id) || "—")}</strong></span>
+          <span class="sh-timing-chip">port <strong class="sh-num">${shFmt(web.build && web.build.port)}</strong></span>
+          <span class="sh-timing-chip">uptime <strong class="sh-num">${shFmt(web.uptime_s)}s</strong></span>
+          <span class="sh-timing-chip">cache rev <strong class="sh-num">${shFmt((web.jobs_list_cache || {}).revision)}</strong></span>
+          <span class="sh-timing-chip">pages <strong class="sh-num">${shFmt((web.jobs_list_cache || {}).page_entries)}</strong></span>
+          <span class="sh-timing-chip">http_cache <strong class="sh-num">${shFmt(httpCache.rows)}</strong> rows</span>
+          ${web.deferred_batch_log && web.deferred_batch_log.bytes != null ? `<span class="sh-timing-chip">deferred log <strong class="sh-num">${(web.deferred_batch_log.bytes / (1024 * 1024)).toFixed(1)}</strong> MB</span>` : ""}
+        </div>
+        <div class="sh-subhead">Collector section_ms</div>
+        <div class="sh-timing-bars">${timingBars || "—"}</div>`)}
+    </div>`;
+
+  bindSystemHealthInteractions(root, sources);
+  const auto = document.getElementById("system-health-autorefresh");
+  const refreshBtn = document.getElementById("system-health-refresh-btn");
+  const intervalSel = document.getElementById("system-health-interval");
+  if (auto) {
+    auto.onchange = () => {
+      window._systemHealthAutoOn = !!auto.checked;
+      if (auto.checked) ensureSystemHealthAutoRefresh();
+      else stopSystemHealthAutoRefresh();
+    };
+  }
+  intervalSel?.addEventListener("change", () => {
+    const v = parseInt(intervalSel.value, 10);
+    window._systemHealthAutoMs = Number.isFinite(v) ? v : 0;
+    if (!v) {
+      window._systemHealthAutoOn = false;
+      if (auto) auto.checked = false;
+      stopSystemHealthAutoRefresh();
+    } else if (window._systemHealthAutoOn) ensureSystemHealthAutoRefresh();
+  });
+  refreshBtn?.addEventListener("click", () => loadSystemHealth({ force: true }));
+}
+
+async function loadSystemHealth(opts) {
+  opts = opts || {};
+  if (!document.body.classList.contains("beta-on")) return;
+  const root = document.getElementById("system-health-root");
+  if (!root) return;
+  if (opts.force || !_systemHealthData) {
+    root.querySelector(".sh-empty")?.remove();
+  }
+  try {
+    const fresh = !!(opts && opts.force);
+    const res = await fetch(`/api/system-health${fresh ? "?fresh=1" : ""}`, { credentials: "same-origin" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      root.innerHTML = `<div class="sh-empty">System health error (${res.status}): ${escapeHtml(data.error || "unknown")}</div>`;
+      return;
+    }
+    renderSystemHealthPanel(data);
+    if (!opts.silent && document.body.classList.contains("beta-on")) {
+      prefetchSystemHealthMenuDot();
+    }
+  } catch (e) {
+    root.innerHTML = `<div class="sh-empty">Could not load system health: ${escapeHtml(String(e))}</div>`;
+  }
+}
+
+function ensureSystemHealthAutoRefresh() {
+  if (!window._systemHealthAutoOn || mainView !== "system-health") return;
+  stopSystemHealthAutoRefresh();
+  const ms = Number(window._systemHealthAutoMs) || 30000;
+  _systemHealthAutoTimer = setInterval(() => {
+    if (mainView === "system-health") loadSystemHealth({ silent: true });
+  }, ms);
+}
+
+function stopSystemHealthAutoRefresh() {
+  if (_systemHealthAutoTimer) {
+    clearInterval(_systemHealthAutoTimer);
+    _systemHealthAutoTimer = null;
+  }
+}
+
+async function prefetchSystemHealthMenuDot() {
+  if (!document.body.classList.contains("beta-on")) {
+    syncSystemHealthMenuDot(null);
+    return;
+  }
+  if (_systemHealthData && _systemHealthData.status) {
+    syncSystemHealthMenuDot(_systemHealthData.status);
+    return;
+  }
+  try {
+    const res = await fetch("/api/system-health", { credentials: "same-origin" });
+    const data = await res.json();
+    if (res.ok) syncSystemHealthMenuDot(data.status || "amber");
+  } catch (_) { /* ignore */ }
 }
 
 // Expose for brand menu onclick / console / diagram hover Abort.
@@ -13247,10 +14922,153 @@ function setBrandPopoverOpen(open) {
   wrap.classList.toggle("open", !!open);
   wrap.setAttribute("aria-expanded", open ? "true" : "false");
 }
+
+const OMNIDEX_BETA_STORAGE_KEY = "omnidex-beta";
+const OMNIDEX_BETA_SUB_TOUCH_KEY = "omnidex-beta-subs-touched";
+const OMNIDEX_BETA_BODY_CLASSES = ["beta-on", "beta-live-flow", "beta-autofill", "beta-widgets"];
+
+function omnidexBetaDefaultState() {
+  return { enabled: false, liveFlowDemo: false, autofill: false, widgets: false };
+}
+
+function loadOmnidexBetaState() {
+  try {
+    const raw = localStorage.getItem(OMNIDEX_BETA_STORAGE_KEY);
+    if (!raw) return omnidexBetaDefaultState();
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return omnidexBetaDefaultState();
+    return {
+      enabled: !!parsed.enabled,
+      liveFlowDemo: !!parsed.liveFlowDemo,
+      autofill: !!parsed.autofill,
+      widgets: !!parsed.widgets,
+    };
+  } catch (_) {
+    return omnidexBetaDefaultState();
+  }
+}
+
+function saveOmnidexBetaState(state) {
+  try {
+    localStorage.setItem(OMNIDEX_BETA_STORAGE_KEY, JSON.stringify({
+      enabled: !!state.enabled,
+      liveFlowDemo: !!state.liveFlowDemo,
+      autofill: !!state.autofill,
+      widgets: !!state.widgets,
+    }));
+  } catch (_) { /* quota / private mode */ }
+}
+
+function omnidexBetaSubsEverTouched() {
+  try {
+    return sessionStorage.getItem(OMNIDEX_BETA_SUB_TOUCH_KEY) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
+function markOmnidexBetaSubsTouched() {
+  try {
+    sessionStorage.setItem(OMNIDEX_BETA_SUB_TOUCH_KEY, "1");
+  } catch (_) { /* ignore */ }
+}
+
+function applyOmnidexBetaClasses(state) {
+  const body = document.body;
+  if (!body) return;
+  for (const cls of OMNIDEX_BETA_BODY_CLASSES) body.classList.remove(cls);
+  if (!state.enabled) return;
+  body.classList.add("beta-on");
+  if (state.liveFlowDemo) body.classList.add("beta-live-flow");
+  if (state.autofill) body.classList.add("beta-autofill");
+  if (state.widgets) body.classList.add("beta-widgets");
+}
+
+function syncOmnidexBetaUi(state) {
+  const master = document.getElementById("beta-master-toggle");
+  const experimental = document.getElementById("beta-experimental");
+  const brandMenu = document.getElementById("beta-brand-menu");
+  const badge = document.getElementById("beta-badge");
+  const live = document.getElementById("beta-live-flow-toggle");
+  const autofill = document.getElementById("beta-autofill-toggle");
+  const widgets = document.getElementById("beta-widgets-toggle");
+  if (master) master.checked = !!state.enabled;
+  if (live) live.checked = !!state.liveFlowDemo;
+  if (autofill) autofill.checked = !!state.autofill;
+  if (widgets) widgets.checked = !!state.widgets;
+  if (experimental) experimental.hidden = !state.enabled;
+  if (brandMenu) brandMenu.hidden = !state.enabled;
+  if (badge) badge.hidden = !state.enabled;
+}
+
+function setOmnidexBetaState(mutator) {
+  const next = mutator(loadOmnidexBetaState());
+  saveOmnidexBetaState(next);
+  applyOmnidexBetaClasses(next);
+  syncOmnidexBetaUi(next);
+  if (!next.enabled && mainView === "system-health") {
+    try { setMainView("cases"); } catch (_) { /* boot */ }
+  } else if (next.enabled) {
+    try { prefetchSystemHealthMenuDot(); } catch (_) { /* boot */ }
+  } else {
+    try { syncSystemHealthMenuDot(null); } catch (_) { /* boot */ }
+  }
+}
+
+function initOmnidexBetaToggles() {
+  const state = loadOmnidexBetaState();
+  applyOmnidexBetaClasses(state);
+  syncOmnidexBetaUi(state);
+
+  const master = document.getElementById("beta-master-toggle");
+  const live = document.getElementById("beta-live-flow-toggle");
+  const autofill = document.getElementById("beta-autofill-toggle");
+  const widgets = document.getElementById("beta-widgets-toggle");
+
+  const stopPin = (e) => { e.stopPropagation(); };
+  for (const el of [
+    document.getElementById("beta-experimental"),
+    document.getElementById("beta-brand-menu"),
+    ...document.querySelectorAll(".brand-beta-switch"),
+  ]) {
+    el?.addEventListener("click", stopPin);
+  }
+
+  master?.addEventListener("change", (e) => {
+    e.stopPropagation();
+    const on = !!master.checked;
+    setOmnidexBetaState((prev) => {
+      const next = { ...prev, enabled: on };
+      if (on && !omnidexBetaSubsEverTouched()
+        && !prev.liveFlowDemo && !prev.autofill && !prev.widgets) {
+        next.liveFlowDemo = true;
+        next.autofill = true;
+        next.widgets = true;
+      }
+      return next;
+    });
+  });
+
+  const subHandler = (key) => (e) => {
+    e.stopPropagation();
+    markOmnidexBetaSubsTouched();
+    setOmnidexBetaState((prev) => ({ ...prev, [key]: !!e.target.checked }));
+  };
+  live?.addEventListener("change", subHandler("liveFlowDemo"));
+  autofill?.addEventListener("change", subHandler("autofill"));
+  widgets?.addEventListener("change", subHandler("widgets"));
+}
+
+initOmnidexBetaToggles();
+if (document.body.classList.contains("beta-on")) {
+  prefetchSystemHealthMenuDot();
+}
+
 document.getElementById("brand-wrap")?.addEventListener("click", (e) => {
   const wrap = document.getElementById("brand-wrap");
   if (!wrap) return;
-  if (e.target.closest("button")) return;
+  if (e.target.closest("button, a")) return;
+  if (e.target.closest("label, input, .brand-beta-experimental, #beta-brand-menu")) return;
   setBrandPopoverOpen(!wrap.classList.contains("open"));
 });
 document.addEventListener("click", (e) => {

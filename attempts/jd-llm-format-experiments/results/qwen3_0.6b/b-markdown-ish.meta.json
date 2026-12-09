@@ -1,0 +1,16 @@
+{
+  "wall_s": 0.371,
+  "error": null,
+  "total_duration_ns": 349564200,
+  "load_duration_ns": 2689400,
+  "prompt_eval_count": 215,
+  "prompt_eval_duration_ns": 12125000,
+  "eval_count": 104,
+  "eval_duration_ns": 316318000,
+  "chars": 461,
+  "done": true,
+  "done_reason": "stop",
+  "model": "qwen3:0.6b",
+  "sample": "b-markdown-ish.txt",
+  "size_bytes": 522653767
+}

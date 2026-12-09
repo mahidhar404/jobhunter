@@ -17,6 +17,36 @@ TTL_SECONDS = 14 * 86400
 MAX_ROWS = 200_000
 
 _lock = threading.Lock()
+_CONN_BY_KEY: dict[str, sqlite3.Connection] = {}
+_INIT_DONE: set[str] = set()
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS http_cache (
+    url TEXT PRIMARY KEY NOT NULL,
+    etag TEXT,
+    last_modified TEXT,
+    body_hash TEXT,
+    fingerprint TEXT,
+    pending_fingerprint TEXT,
+    etag_useless_streak INTEGER DEFAULT 0,
+    disable_etag INTEGER DEFAULT 0,
+    updated_at REAL NOT NULL,
+    accessed_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_http_cache_accessed ON http_cache(accessed_at);
+CREATE TABLE IF NOT EXISTS detail_404 (
+    url TEXT PRIMARY KEY NOT NULL,
+    hits INTEGER NOT NULL DEFAULT 0,
+    first_at REAL NOT NULL,
+    last_at REAL NOT NULL,
+    cooldown_until REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_detail_404_cooldown ON detail_404(cooldown_until);
+"""
+
+
+def _db_key(path: Path) -> str:
+    return str(path.resolve())
 
 
 def _connect(path: Path) -> sqlite3.Connection:
@@ -28,50 +58,36 @@ def _connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _ensure_conn_unlocked(path: Path) -> sqlite3.Connection:
+    key = _db_key(path)
+    conn = _CONN_BY_KEY.get(key)
+    if conn is None:
+        conn = _connect(path)
+        _CONN_BY_KEY[key] = conn
+    if key not in _INIT_DONE:
+        conn.executescript(_SCHEMA_SQL)
+        conn.commit()
+        _INIT_DONE.add(key)
+    return conn
+
+
 def init_db(path: Path | None = None) -> None:
     db = path or DEFAULT_DB_PATH
-    conn = _connect(db)
-    try:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS http_cache (
-                url TEXT PRIMARY KEY NOT NULL,
-                etag TEXT,
-                last_modified TEXT,
-                body_hash TEXT,
-                fingerprint TEXT,
-                pending_fingerprint TEXT,
-                etag_useless_streak INTEGER DEFAULT 0,
-                disable_etag INTEGER DEFAULT 0,
-                updated_at REAL NOT NULL,
-                accessed_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_http_cache_accessed ON http_cache(accessed_at);
-            CREATE TABLE IF NOT EXISTS detail_404 (
-                url TEXT PRIMARY KEY NOT NULL,
-                hits INTEGER NOT NULL DEFAULT 0,
-                first_at REAL NOT NULL,
-                last_at REAL NOT NULL,
-                cooldown_until REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_detail_404_cooldown ON detail_404(cooldown_until);
-            """
-        )
-        conn.commit()
-    finally:
-        conn.close()
+    with _lock:
+        _ensure_conn_unlocked(db)
 
 
 @contextmanager
 def _db(path: Path | None = None):
-    init_db(path or DEFAULT_DB_PATH)
+    db = path or DEFAULT_DB_PATH
     with _lock:
-        conn = _connect(path or DEFAULT_DB_PATH)
+        conn = _ensure_conn_unlocked(db)
         try:
             yield conn
             conn.commit()
-        finally:
-            conn.close()
+        except BaseException:
+            conn.rollback()
+            raise
 
 
 def normalize_url(url: str) -> str:

@@ -1,0 +1,16 @@
+{
+  "wall_s": 0.861,
+  "error": null,
+  "total_duration_ns": 824019400,
+  "load_duration_ns": 2095000,
+  "prompt_eval_count": 271,
+  "prompt_eval_duration_ns": 18662000,
+  "eval_count": 155,
+  "eval_duration_ns": 796213000,
+  "chars": 583,
+  "done": true,
+  "done_reason": "stop",
+  "model": "qwen2.5:1.5b",
+  "sample": "d-html-mess.txt",
+  "size_bytes": 986061892
+}

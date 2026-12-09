@@ -5,9 +5,12 @@
   "location": "Remote, US",
   "description": "Build LLM evaluation and retrieval systems. No clearance required.",
   "expect": {
-    "keep": false,
-    "reason": "management_track",
-    "tags": { "clearance": false, "us_person": false },
+    "keep": true,
+    "reason": null,
+    "tags": {
+      "clearance": false,
+      "us_person": false
+    },
     "work_mode": "remote"
   }
 }

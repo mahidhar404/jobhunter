@@ -1,0 +1,7 @@
+{
+  "wall_s": 0.852,
+  "error": "{\"error\":\"tensor \\\"token_embd.weight\\\" size overflow\"}",
+  "model": "hf.co/prism-ml/Ternary-Bonsai-2-2B-gguf:Q2_0",
+  "sample": "d-html-mess.txt",
+  "size_bytes": 881988146
+}

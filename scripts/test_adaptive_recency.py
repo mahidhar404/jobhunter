@@ -61,12 +61,15 @@ def test_never_run_moderate_jobs_gap() -> None:
     assert adaptive_recency_days(None, now=NOW, jobs_gap_days=10) == 10
 
 
-def test_snap_builtin_clamps_1_to_10() -> None:
+def test_snap_builtin_clamps_1_to_30() -> None:
     assert snap_builtin_days(7) == 7
     assert snap_builtin_days(8) == 8
     assert snap_builtin_days(6) == 6
     assert snap_builtin_days(1) == 1
-    assert snap_builtin_days(11) == 10
+    assert snap_builtin_days(11) == 11
+    assert snap_builtin_days(21) == 21
+    assert snap_builtin_days(30) == 30
+    assert snap_builtin_days(31) == 30
     assert snap_builtin_days(0) == 1
 
 

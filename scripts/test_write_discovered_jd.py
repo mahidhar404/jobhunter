@@ -228,6 +228,7 @@ class PostedDateAndDescriptionHardeningTests(unittest.TestCase):
         self.assertIn("Ship models", text)
 
     def test_contract_job_type_kept_with_c2c_tag(self):
+        from datetime import datetime, timezone
         data = {"jobs": []}
         listing = {
             "company": "Acme",
@@ -237,7 +238,7 @@ class PostedDateAndDescriptionHardeningTests(unittest.TestCase):
             "job_url": "https://www.linkedin.com/jobs/view/contract-1",
             "apply_url": "https://www.linkedin.com/jobs/view/contract-1",
             "description": "Build models. 3+ years of experience required.",
-            "date_posted": "2026-09-08",
+            "date_posted": datetime.now(timezone.utc).date().isoformat(),
             "job_type": "contract",
         }
         stats = wdj.ingest_qualified_listings(

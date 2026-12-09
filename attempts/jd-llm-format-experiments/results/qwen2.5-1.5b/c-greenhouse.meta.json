@@ -1,0 +1,13 @@
+{
+  "model": "qwen2.5:1.5b",
+  "sample": "c-greenhouse.txt",
+  "wall_s": 0.962,
+  "error": null,
+  "total_duration_ns": 948803700,
+  "load_duration_ns": 2212600,
+  "prompt_eval_count": 275,
+  "prompt_eval_duration_ns": 18542000,
+  "eval_count": 180,
+  "eval_duration_ns": 921960000,
+  "chars": 821
+}

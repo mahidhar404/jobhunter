@@ -1,0 +1,21 @@
+{
+  "id": "s0041",
+  "key": "76143eb26efe",
+  "source": "linkedin",
+  "source_family": "linkedin",
+  "company": "Cubiq Recruitment",
+  "title": "Research Scientist",
+  "issue_tags": [
+    "glued_lists",
+    "markdown"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 1393,
+  "text": "I'm working with a early\\-stage robotics startup on a mission to make robots commonplace.\n \n\n\n\n  \n\n\n\n\n\n The team is looking for a\n **Research Scientist** \n to help architect and deploy the machine learning models that power their next\\-generation robotic systems. This is a chance to take cutting\\-edge research, imitation learning, RL, and vision\\-language\\-action (VLA) models\n \n\n\n\n  \n\n\n\n\n\n**What You’ll Be Doing:** \n\n\n\n\n • Training, deploying, and maintaining manipulation models on physical systems\n \n\n\n\n • Building autonomy stacks using imitation learning, RL, and VLA approaches\n \n\n\n\n • Developing robust teleoperation and data collection frameworks\n \n\n\n\n • Extending state\\-of\\-the\\-art robotics research and adapting it for real\\-world use\n \n\n\n\n • Iterating hands\\-on with real robots in the San Francisco lab\n \n\n\n\n • Collaborating with a highly skilled, design\\-conscious engineering team\n \n\n\n\n  \n\n\n\n\n\n**What We’re Looking For:** \n\n\n\n\n • PhD (or near completion) in Robotics, Machine Learning, or related field\n \n\n\n\n • Strong publication record (NeurIPS, ICRA, RSS, CoRL, T\\-RO, etc.)\n \n\n\n\n • Expertise in robot learning \\- imitation learning, RL, or classical control\n \n\n\n\n • Experience deploying models on real\\-world robotic systems\n \n\n\n\n • Ability to lead independent research and thrive in fast\\-paced environments\n \n\n\n\n • Excellent communication skills and collaborative mindset",
+  "html": "",
+  "gold": "I'm working with a early\\-stage robotics startup on a mission to make robots commonplace.\n\nThe team is looking for a\n\n#### **Research Scientist**\n\nto help architect and deploy the machine learning models that power their next\\-generation robotic systems. This is a chance to take cutting\\-edge research, imitation learning, RL, and vision\\-language\\-action (VLA) models\n\nWhat You’ll Be Doing:\n\n- Training, deploying, and maintaining manipulation models on physical systems\n\n- Building autonomy stacks using imitation learning, RL, and VLA approaches\n\n- Developing robust teleoperation and data collection frameworks\n\n- Extending state\\-of\\-the\\-art robotics research and adapting it for real\\-world use\n\n- Iterating hands\\-on with real robots in the San Francisco lab\n\n- Collaborating with a highly skilled, design\\-conscious engineering team\n\nWhat We’re Looking For:\n\n- PhD (or near completion) in Robotics, Machine Learning, or related field\n\n- Strong publication record (NeurIPS, ICRA, RSS, CoRL, T\\-RO, etc.)\n\n- Expertise in robot learning \\- imitation learning, RL, or classical control\n\n- Experience deploying models on real\\-world robotic systems\n\n- Ability to lead independent research and thrive in fast\\-paced environments\n\n- Excellent communication skills and collaborative mindset",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

@@ -1,0 +1,22 @@
+{
+  "id": "s0153",
+  "key": "synth02",
+  "source": "other",
+  "source_family": "other",
+  "company": "Paperkite",
+  "title": "Analytics Engineer",
+  "issue_tags": [
+    "glued_lists",
+    "short",
+    "wall"
+  ],
+  "has_html": false,
+  "synthetic": true,
+  "orig_len": 268,
+  "text": "Paperkite builds internal metrics. You will: - maintain the orders mart - document grain in the README - reject dashboards that hide refunds - pair with finance on month close. We do not require a PhD. Visa sponsorship is not offered. Spark is preferred, not required.",
+  "html": "",
+  "gold": "Paperkite builds internal metrics. You will:\n\n- maintain the orders mart\n\n- document grain in the README\n\n- reject dashboards that hide refunds\n\n- pair with finance on month close. We do not require a PhD. Visa sponsorship is not offered. Spark is preferred, not required.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

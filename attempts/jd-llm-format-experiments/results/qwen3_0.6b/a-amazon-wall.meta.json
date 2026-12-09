@@ -1,0 +1,16 @@
+{
+  "wall_s": 5.049,
+  "error": null,
+  "total_duration_ns": 5026124200,
+  "load_duration_ns": 4084511900,
+  "prompt_eval_count": 291,
+  "prompt_eval_duration_ns": 400073000,
+  "eval_count": 164,
+  "eval_duration_ns": 537808000,
+  "chars": 873,
+  "done": true,
+  "done_reason": "stop",
+  "model": "qwen3:0.6b",
+  "sample": "a-amazon-wall.txt",
+  "size_bytes": 522653767
+}

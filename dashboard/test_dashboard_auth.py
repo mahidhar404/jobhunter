@@ -335,7 +335,7 @@ def test_login_issues_httponly_cookie():
         assert "Path=/" in set_cookie
         assert "SameSite=Lax" in set_cookie
         assert f"Max-Age={srv.SESSION_IDLE_TIMEOUT_S}" in set_cookie
-        assert srv.SESSION_IDLE_TIMEOUT_S == 30 * 60
+        assert srv.SESSION_IDLE_TIMEOUT_S == 14 * 24 * 3600
         # Plain HTTP login must not force Secure (breaks http://100.x phone access).
         assert "Secure" not in set_cookie
 
@@ -568,7 +568,7 @@ def test_legacy_three_part_token_is_owner():
 
 
 def test_session_idle_timeout_rejects_expired_token():
-    """After 30 minutes with no activity, cookie token is invalid."""
+    """After the idle window with no activity, cookie token is invalid."""
     srv = _load_server()
     with mock.patch.dict(os.environ, {"JOBHUNTER_DASHBOARD_PASSWORD": "gate"}, clear=False):
         # Craft a token whose idle_exp is already in the past.
@@ -624,7 +624,7 @@ def test_unauth_401_queues_clear_cookie_after_status():
 
 
 def test_session_activity_extends_idle_window():
-    """Authenticated polls mint a refreshed idle cookie (sliding 30m window)."""
+    """Authenticated polls mint a refreshed idle cookie (sliding 14d window)."""
     srv = _load_server()
     with mock.patch.dict(os.environ, {"JOBHUNTER_DASHBOARD_PASSWORD": "gate"}, clear=False):
         token = srv._issue_session_token("guest")

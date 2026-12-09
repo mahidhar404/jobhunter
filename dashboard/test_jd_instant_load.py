@@ -34,6 +34,9 @@ def test_fetch_job_description_file_first_skips_read_jobs():
         with (
             mock.patch.object(srv, "RESUMES_DIR", resumes),
             mock.patch.object(srv, "read_jobs", side_effect=_boom_read_jobs),
+            mock.patch.object(
+                srv, "_http_load_job_stamp", side_effect=_boom_read_jobs
+            ),
         ):
             raw, source = srv.fetch_job_description_for_api(job_id)
         assert source == "jd_full.txt"
@@ -46,19 +49,18 @@ def test_fetch_job_description_falls_back_to_preview():
     with tempfile.TemporaryDirectory() as td:
         resumes = Path(td) / "resumes"
         resumes.mkdir(parents=True)
-        data = {
-            "jobs": [
-                {
-                    "id": job_id,
-                    "title": "Dummy Role",
-                    "job_description": preview,
-                }
-            ]
-        }
+
+        def _boom_read_jobs():
+            raise AssertionError("read_jobs must not run for one-row JD fallback")
+
         with (
             mock.patch.object(srv, "RESUMES_DIR", resumes),
-            mock.patch.object(srv, "read_jobs", return_value=data),
-            mock.patch.object(srv, "_lock", mock.MagicMock()),
+            mock.patch.object(srv, "read_jobs", side_effect=_boom_read_jobs),
+            mock.patch.object(
+                srv,
+                "_http_load_job_stamp",
+                return_value={"id": job_id, "job_description": preview},
+            ),
         ):
             raw, source = srv.fetch_job_description_for_api(job_id)
         assert source == "jobs.json"
@@ -69,10 +71,14 @@ def test_fetch_job_description_unknown_id_is_none():
     with tempfile.TemporaryDirectory() as td:
         resumes = Path(td) / "resumes"
         resumes.mkdir(parents=True)
+
+        def _boom_read_jobs():
+            raise AssertionError("read_jobs must not run for a missing id")
+
         with (
             mock.patch.object(srv, "RESUMES_DIR", resumes),
-            mock.patch.object(srv, "read_jobs", return_value={"jobs": []}),
-            mock.patch.object(srv, "_lock", mock.MagicMock()),
+            mock.patch.object(srv, "read_jobs", side_effect=_boom_read_jobs),
+            mock.patch.object(srv, "_http_load_job_stamp", return_value=None),
         ):
             raw, source = srv.fetch_job_description_for_api("missing-job")
         assert raw is None
@@ -87,17 +93,18 @@ def test_app_js_has_jd_prefetch_and_optimistic_cache():
     assert "function listWindowJobIds(" in src
     assert "function jdNeighborIds(" in src
     assert "jdInflight" in src
-    assert "loadJobDescription(id, { background: true })" in src
+    assert "loadJobDescription(id)" in src or "loadJobDescription(id, { background: true })" in src
     # Must not blank the dossier with the long loading copy when text exists.
     assert "Loading job description…" not in src
     assert 'class="evidence jd-loading"' in src
-    # List paint must schedule idle warm — never put jd_full on /api/jobs.
+    # List paint may schedule idle work, but must not prefetch a viewport of JDs.
     assert "scheduleJdCacheWarm()" in src
-    assert "const JD_PREFETCH_AHEAD = 8" in src
+    assert "const JD_PREFETCH_AHEAD = 1" in src
+    assert "const JD_PREFETCH_BEHIND = 0" in src
     warm = src.split("async function warmJdCacheForVisible(", 1)[1].split(
         "\nfunction prefetchJdNeighbors(", 1
     )[0]
-    assert "listWindowJobIds(" in warm
+    assert "listWindowJobIds(" not in warm
     assert "visibleJobs()" not in warm
 
 

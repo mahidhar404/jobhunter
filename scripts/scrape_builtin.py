@@ -19,8 +19,8 @@ official docs, since none exist:
   When the embedded apply field is not a real http(s) company URL, this
   scraper resolves the company's public ATS via GraphQL
   `companyATSDetails` (Greenhouse / Lever / Ashby / Workday CXS /
-  Aspentech XML feeds / iCIMS public search) and exact-title-matches the posting. isEasyApply
-  is still skipped unconditionally — never use Built In's hosted apply.
+  Aspentech XML feeds / iCIMS public search) and exact-title-matches the posting.
+  isEasyApply stays in the catalog and is tagged Easy Apply. It is not dropped.
 - The full job description isn't in that JSON - it's the first
   `bg-midnight` section header's next sibling div ("The Role"), which in
   every page checked contains the complete posting text (What you'll do/
@@ -31,11 +31,9 @@ official docs, since none exist:
   template: "<Company> is hiring for a <Title> in <Location>. Find more
   details..." - reliable enough to regex out the location cleanly.
 
-isEasyApply is skipped unconditionally, never just deprioritized - the
-user's explicit instruction (matching the same policy already applied to
-LinkedIn) is to never use a platform-hosted Easy Apply flow, only a real
-external application route. A job with isEasyApply=true or no resolvable
-external http(s) apply URL is dropped here, not passed downstream.
+isEasyApply is kept and tagged Easy Apply. A real external http(s) apply
+URL is tagged Direct Apply. No resolvable external URL stays ingestible
+with no apply-type tag (Unresolved URL), not dropped.
 
 Usage:
   python3 scrape_builtin.py [--out PATH] [--max-pages-per-term N]
@@ -123,10 +121,13 @@ DEFAULT_MAX_PAGES_PER_TERM = 15
 # pages that add no new job URLs (duplicates already seen this run).
 # Do not stop on a partial page — Built In last pages can have fewer than 25
 # listings and still contain new URLs.
-# Built In "New Jobs" UI options only (postedDateFilterOptions filterValue):
-# Past 24 hours=1, Past 3 days=3, Past week=7, Past month=30. No 14-day option.
-SUPPORTED_DAYS_SINCE_UPDATED = tuple(range(1, 11))
-DEFAULT_DAYS_SINCE_UPDATED = 7
+# Built In's posted-date control presets are 1, 3, 7, and 30 (Past month).
+# The daysSinceUpdated query accepts every integer in between (verified live
+# 2026-12-08: 10, 21, and 30 return different result sets). 30 is the harvest
+# window so a repost aged ~21 days (Comcast "Reposted 22 Days Ago",
+# datePosted 21 days back) is inside the search, not dropped before fetch.
+SUPPORTED_DAYS_SINCE_UPDATED = tuple(range(1, 31))
+DEFAULT_DAYS_SINCE_UPDATED = 30
 DAYS_SINCE_UPDATED = DEFAULT_DAYS_SINCE_UPDATED  # CLI/dashboard can override
 # National board (builtin.com/jobs) is US-scoped; criteria.country=USA is the
 # verified United States filter. allLocations=true clears country and pulls
@@ -423,6 +424,104 @@ def _note_exhausted_429() -> bool:
 
 def should_abort_for_429() -> bool:
     return bool(_abort_on_429)
+
+
+# Detail URLs that exhausted HTTP 429 are not dropped with the tick. The
+# poller still merges listings already parsed. This queue is drained later,
+# a slice at a time, after DETAIL_RETRY_BACKOFF_S (and after the Built In
+# circuit, which the 429 log line still opens).
+DETAIL_RETRY_NAME = "builtin_detail_retry.json"
+DETAIL_RETRY_BACKOFF_S = 45 * 60
+DETAIL_RETRY_PER_RUN = 40
+
+
+def detail_retry_path() -> Path:
+    return Path(__file__).resolve().parent.parent / "logs" / DETAIL_RETRY_NAME
+
+
+def load_detail_retry() -> dict:
+    path = detail_retry_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def due_detail_retry_urls(*, now: float | None = None, limit: int | None = None) -> list[str]:
+    """URLs whose 429 backoff has elapsed, capped so one tick cannot re-hammer."""
+    rec = load_detail_retry()
+    urls = [
+        u for u in (rec.get("urls") or [])
+        if isinstance(u, str) and u.startswith("http")
+    ]
+    if not urls:
+        return []
+    try:
+        not_before = float(rec.get("not_before") or 0)
+    except (TypeError, ValueError):
+        not_before = 0.0
+    if (time.time() if now is None else now) < not_before:
+        return []
+    cap = DETAIL_RETRY_PER_RUN if limit is None else max(0, int(limit))
+    return urls[:cap]
+
+
+def save_detail_retry(urls: list[str], *, now: float | None = None) -> None:
+    path = detail_retry_path()
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for url in urls:
+        if not isinstance(url, str) or not url.startswith("http") or url in seen:
+            continue
+        seen.add(url)
+        cleaned.append(url)
+    if not cleaned:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return
+    stamp = time.time() if now is None else now
+    payload = {
+        "urls": cleaned,
+        "not_before": stamp + DETAIL_RETRY_BACKOFF_S,
+        "reason": "http_429",
+        "updated_at": datetime.now().astimezone().isoformat(),
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    except OSError as exc:
+        log(f"warn: could not write detail retry queue: {exc}", err=True)
+
+
+def record_detail_retry_result(
+    *,
+    fetched_ok: set[str],
+    permanent_miss: set[str],
+    deferred: list[str],
+    attempted: bool,
+) -> int:
+    """Drop finished URLs, keep new 429 deferrals, and back off whatever remains."""
+    if not deferred and not attempted:
+        prior = load_detail_retry().get("urls") or []
+        return len(prior) if isinstance(prior, list) else 0
+    prior = [
+        u for u in (load_detail_retry().get("urls") or [])
+        if isinstance(u, str)
+    ]
+    remaining: list[str] = []
+    seen: set[str] = set()
+    for url in prior + list(deferred):
+        if url in fetched_ok or url in permanent_miss or url in seen:
+            continue
+        seen.add(url)
+        remaining.append(url)
+    save_detail_retry(remaining)
+    return len(remaining)
 
 
 def adaptive_sleep(*, search: bool = False) -> None:
@@ -1081,9 +1180,7 @@ def parse_job_page(url: str, search_term: str) -> dict | None:
             raise RuntimeError(f"builtin_blocker:{blocker}")
         return None
     job = data.get("job") or {}
-
-    if job.get("isEasyApply"):
-        return None  # never use Built In's own hosted apply form
+    easy = bool(job.get("isEasyApply"))
 
     company = job.get("companyName") or ""
     title = job.get("title") or ""
@@ -1094,15 +1191,19 @@ def parse_job_page(url: str, search_term: str) -> dict | None:
         (job.get("howToApply") or "").strip()
         or (job.get("applyUrl") or "").strip()
     )
-    apply_url = resolve_external_apply_url(
-        title=title, html=html, embedded_apply=embedded,
-    )
     unresolved_apply = False
-    if not apply_url:
-        # Bot wall / unmatched ATS: keep the listing. Drip retries the Apply URL.
-        # Do not substitute Built In's hosted apply form. Easy Apply already returned.
-        unresolved_apply = True
+    if easy:
+        # The button is Easy Apply. Keep the Built In listing URL; do not
+        # relabel it as a company apply link.
         apply_url = url
+    else:
+        apply_url = resolve_external_apply_url(
+            title=title, html=html, embedded_apply=embedded,
+        )
+        if not apply_url:
+            # Bot wall / unmatched ATS: keep the listing. No apply-type tag.
+            unresolved_apply = True
+            apply_url = url
 
     location = None
     m = _META_DESC_RE.search(html)
@@ -1143,6 +1244,12 @@ def parse_job_page(url: str, search_term: str) -> dict | None:
         "location": location,
         "search_term": search_term,
     }
+    if easy:
+        out["easy_apply"] = True
+        out["apply_kind"] = "easy_apply"
+    elif not unresolved_apply:
+        out["easy_apply"] = False
+        out["apply_kind"] = "direct"
     if unresolved_apply:
         out["unresolved_apply_url"] = True
         out["apply_resolve_status"] = "failed"
@@ -1278,7 +1385,7 @@ def main() -> None:
         type=int,
         default=DEFAULT_DAYS_SINCE_UPDATED,
         choices=list(SUPPORTED_DAYS_SINCE_UPDATED),
-        help="Built In daysSinceUpdated lookback: 1–10 days (default: 7)",
+        help="Built In daysSinceUpdated lookback: 1–30 days (default: 30)",
     )
     parser.add_argument(
         "--skip-urls", default=None,
@@ -1358,13 +1465,18 @@ def main() -> None:
             pass
         out_path.write_text("[]\n", encoding="utf-8")
         raise SystemExit(2)
+    retry_urls = due_detail_retry_urls()
+    retries_only = False
     if status == "hash_skip":
         # Prior runs could fingerprint a healthy search set then still write
         # ``[]`` (apply-URL resolve miss). Force detail/ATS resolve once per
         # search FP. Do not thrash: if we already detail-crawled this FP and
         # it stayed empty, keep hash_skip until DETAIL_EXHAUSTED_RETRY_S.
         if not listings:
-            if detail_exhausted_for_fp(fp, search_fp_out=args.search_fp_out):
+            if (
+                detail_exhausted_for_fp(fp, search_fp_out=args.search_fp_out)
+                and not retry_urls
+            ):
                 log(
                     "hash_skip: empty listing but detail already exhausted "
                     "for this search FP — skip re-crawl (no empty-detail thrash)"
@@ -1388,47 +1500,85 @@ def main() -> None:
                     f"(total {time.monotonic() - run_start:.1f}s)"
                 )
                 return
-            log("hash_skip suppressed: on-disk listing empty — run detail crawl")
-            status = "ok"
+            if retry_urls and detail_exhausted_for_fp(fp, search_fp_out=args.search_fp_out):
+                log(
+                    "hash_skip: detail exhausted for this search FP — "
+                    f"draining {len(retry_urls)} deferred 429 detail URL(s)"
+                )
+                retries_only = True
+            else:
+                log("hash_skip suppressed: on-disk listing empty — run detail crawl")
+                status = "ok"
         else:
-            log("hash_skip: search URL set unchanged — skip detail crawl")
-            try:
-                from poll_log import emit_metrics
+            if not retry_urls:
+                log("hash_skip: search URL set unchanged — skip detail crawl")
+                try:
+                    from poll_log import emit_metrics
 
-                emit_metrics({
-                    "type": "builtin_stage",
-                    "source_id": "builtin",
-                    "stage": "search",
-                    "outcome": "hash_skip",
-                    "url_count": len(url_to_term),
-                    "detail_skipped": True,
-                })
-            except Exception:
-                pass
+                    emit_metrics({
+                        "type": "builtin_stage",
+                        "source_id": "builtin",
+                        "stage": "search",
+                        "outcome": "hash_skip",
+                        "url_count": len(url_to_term),
+                        "detail_skipped": True,
+                    })
+                except Exception:
+                    pass
+                log(
+                    f"left {out_path} unchanged (hash_skip) "
+                    f"(total {time.monotonic() - run_start:.1f}s)"
+                )
+                return
             log(
-                f"left {out_path} unchanged (hash_skip) "
-                f"(total {time.monotonic() - run_start:.1f}s)"
+                "hash_skip: search URL set unchanged — "
+                f"draining {len(retry_urls)} deferred 429 detail URL(s)"
             )
-            return
+            retries_only = True
 
-    skipped_unusable = 0  # Easy Apply, or no real apply link - a genuine "don't want this one"
+    skipped_unusable = 0  # no title/company/description, or fetch returned nothing
     fetch_failed = 0  # 404/malformed/exhausted 429 retries - not the same thing, don't conflate in the log
     blocker_streak = 0
     detail_blocker: str | None = None
-    # Only fetch detail pages we don't already have.
-    to_fetch = {
-        url: term for url, term in url_to_term.items()
-        if url not in already_have and not url_is_known(url, skip_keys)
-    }
-    skipped_known = len(url_to_term) - len(to_fetch)
+    deferred: list[str] = []
+    fetched_ok: set[str] = set()
+    permanent_miss: set[str] = set()
+    for url in retry_urls:
+        if url in already_have or url_is_known(url, skip_keys):
+            fetched_ok.add(url)
+    # Only fetch detail pages we don't already have. Due 429 retries are
+    # included even when this tick's search terms no longer list them.
+    if retries_only:
+        to_fetch = {
+            url: "429-retry"
+            for url in retry_urls
+            if url not in fetched_ok
+        }
+    else:
+        to_fetch = {
+            url: term for url, term in url_to_term.items()
+            if url not in already_have and not url_is_known(url, skip_keys)
+        }
+        for url in retry_urls:
+            if url not in fetched_ok:
+                to_fetch.setdefault(url, "429-retry")
+    skipped_known = (
+        0 if retries_only
+        else sum(1 for url in url_to_term if url not in to_fetch)
+    )
     if skipped_known:
         log(f"skipping {skipped_known} URL(s) already known / previously collected")
     total = len(to_fetch)
-    for i, (url, term) in enumerate(to_fetch.items(), start=1):
+    items = list(to_fetch.items())
+    idx = 0
+    while idx < total:
         if should_abort_for_429():
             detail_blocker = detail_blocker or "http 429 exhausted"
+            deferred.extend(url for url, _term in items[idx:])
             log("abort detail: 429 budget exhausted for this tick", err=True)
             break
+        url, term = items[idx]
+        hits_before = _exhausted_429_hits
         try:
             job = parse_job_page(url, term)
         except RuntimeError as exc:
@@ -1444,27 +1594,38 @@ def main() -> None:
                         err=True,
                     )
                     break
+                idx += 1
                 continue
             log(f"warn: parse failed for {url}: {exc}", err=True)
             fetch_failed += 1
+            permanent_miss.add(url)
+            idx += 1
             continue
         except Exception as exc:
             log(f"warn: parse failed for {url}: {exc}", err=True)
             fetch_failed += 1
+            permanent_miss.add(url)
+            idx += 1
             continue
         if job:
             listings.append(job)
+            fetched_ok.add(url)
             blocker_streak = 0
-        elif job is None:
+        elif _exhausted_429_hits > hits_before or should_abort_for_429():
+            deferred.append(url)
+            blocker_streak = 0
+        else:
             skipped_unusable += 1
+            permanent_miss.add(url)
             blocker_streak = 0
-        if total and (i % 20 == 0 or i == total):
-            log(f"  processed {i}/{total} ({len(listings)} usable so far)")
+        idx += 1
+        if total and (idx % 20 == 0 or idx == total):
+            log(f"  processed {idx}/{total} ({len(listings)} usable so far)")
             # Written periodically, not just at the end - if this run gets
             # killed by the caller's own timeout, whatever's completed so
             # far survives on disk instead of the whole run vanishing.
             out_path.write_text(json.dumps(listings, indent=2, default=str))
-        if i < total:
+        if idx < total and not should_abort_for_429():
             adaptive_sleep(search=False)
 
     out_path.write_text(json.dumps(listings, indent=2, default=str))
@@ -1474,12 +1635,26 @@ def main() -> None:
         search_fp_out=args.search_fp_out,
     )
     save_persisted_pacing()
-    log(f"skipped {skipped_unusable} (Easy Apply, no usable apply link, or fetch failure)")
+    log(f"skipped {skipped_unusable} (empty page, or no title/company/description)")
     if skipped_known:
         log(f"skipped {skipped_known} (already known / collected)")
     if _pw_fallback_hits:
         log(f"playwright fallback succeeded {_pw_fallback_hits} time(s)")
     log(f"wrote {len(listings)} listings -> {out_path} (total {time.monotonic() - run_start:.1f}s)")
+    queued = record_detail_retry_result(
+        fetched_ok=fetched_ok,
+        permanent_miss=permanent_miss,
+        deferred=deferred,
+        attempted=bool(retry_urls),
+    )
+    if deferred:
+        log(f"queued {queued} detail URL(s) for HTTP 429 retry after backoff")
+    partial_429 = should_abort_for_429() and bool(listings)
+    stage_outcome = "ok"
+    if partial_429:
+        stage_outcome = "partial"
+    elif detail_blocker or should_abort_for_429():
+        stage_outcome = "failed"
     try:
         from poll_log import emit_metrics
 
@@ -1487,14 +1662,25 @@ def main() -> None:
             "type": "builtin_stage",
             "source_id": "builtin",
             "stage": "detail",
-            "outcome": "failed" if detail_blocker else "ok",
+            "outcome": stage_outcome,
             "url_count": len(url_to_term),
             "listing_count": len(listings),
             "detail_skipped": False,
             "blocker": detail_blocker,
+            "deferred_429": len(deferred),
         })
     except Exception:
         pass
+    # A 429 storm with rows already parsed must exit 0 so the poller merges
+    # them. The "http 429 exhausted" line still opens the Built In circuit,
+    # which is the backoff that keeps the next tick from hammering.
+    if partial_429:
+        log(
+            "partial: http 429 exhausted during detail — "
+            f"keeping {len(listings)} listing(s) for merge",
+            err=True,
+        )
+        return
     if should_abort_for_429() and not listings:
         log("failed: builtin_blocker:http 429 exhausted during detail", err=True)
         raise SystemExit(2)

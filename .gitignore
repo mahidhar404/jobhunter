@@ -129,6 +129,7 @@ export_build/
 scripts/fastfill/learning_store/llm_traces.jsonl
 
 # Jobs SQLite store (regenerable via scripts/jobs_db.py import)
+data/user_resumes/
 data/jobs.db
 data/jobs.db-wal
 data/jobs.db-shm
@@ -141,6 +142,7 @@ jobs.sqlite-*
 *.db-wal
 *.db-shm
 data/http_cache.db
+data/portal_catalog_snap/
 jobs.db
 
 # Experiment / probe outputs (keep PLAN/SUMMARY if tracked; ignore bulky dumps)

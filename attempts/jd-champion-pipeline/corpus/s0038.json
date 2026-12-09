@@ -1,0 +1,20 @@
+{
+  "id": "s0038",
+  "key": "639021e23139",
+  "source": "ashby",
+  "source_family": "ashby",
+  "company": "pear-vc",
+  "title": "ML Software Engineer at Infi Robotics",
+  "issue_tags": [
+    "plain"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 1099,
+  "text": "ABOUT INFI ROBOTICS\n\nInfi's mission is to build a general-purpose fully autonomous factory to unlock physical abundance and reindustrialize America.\n\nWe are a robotics-native contract manufacturer helping hardware companies take their products from prototype to production at our factory in the San Francisco Bay Area. Our initial focus is automated assembly for robots, drones, and other intelligent hardware.\n\n\nTHE ROLE\n\nBuild the learning systems and software that turn human assembly expertise into robot capability: the path from demonstrations and production data to trained policies, and the tools to collect data, evaluate behavior, and ship improvements. You have strong software foundations and want to test your ideas against the physical world.\n\n\nJOIN US\n\nAt Infi, you’ll own foundational projects across robotics, ML, the factory floor, and our first customer programs, and help shape the company’s direction and pace.\n\nApply with a short introduction and something you’ve built. Portfolio, project links, or resumes are welcome.\n\nLearn more at infirobotics.com http://infirobotics.com.",
+  "html": "",
+  "gold": "#### ABOUT INFI ROBOTICS\n\nInfi's mission is to build a general-purpose fully autonomous factory to unlock physical abundance and reindustrialize America.\n\nWe are a robotics-native contract manufacturer helping hardware companies take their products from prototype to production at our factory in the San Francisco Bay Area.\n\nOur initial focus is automated assembly for robots, drones, and other intelligent hardware.\n\n#### THE ROLE\n\nBuild the learning systems and software that turn human assembly expertise into robot capability: the path from demonstrations and production data to trained policies, and the tools to collect data, evaluate behavior, and ship improvements.\n\nYou have strong software foundations and want to test your ideas against the physical world.\n\n#### JOIN US\n\nAt Infi, you’ll own foundational projects across robotics, ML, the factory floor, and our first customer programs, and help shape the company’s direction and pace.\n\nApply with a short introduction and something you’ve built. Portfolio, project links, or resumes are welcome.\n\nLearn more at infirobotics.com http://infirobotics.com.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

@@ -195,6 +195,35 @@ class ExtractAdzunaListingTests(unittest.TestCase):
         job.update(extra)
         return job
 
+    def test_details_waf_also_fetches_land_ad(self):
+        """A stored /details/ URL that is a bot wall must still try /land/ad/."""
+        details = "https://www.adzuna.in/details/5994796166"
+        land = "https://adzuna.in/land/ad/5994796166"
+        seen: list[str] = []
+
+        def fetch(u: str):
+            seen.append(u)
+            if "/details/" in u:
+                return (u, "<html>awsWafCookieDomainList challenge</html>")
+            return (
+                u,
+                '<a href="https://boards.greenhouse.io/acme/jobs/42">Apply</a>',
+            )
+
+        listing = aae.extract_adzuna_listing(
+            self._job(
+                company="Acme",
+                title="Data Engineer",
+                apply_url=details,
+                job_url=details,
+            ),
+            allow_playwright=False,
+            fetch_follow_fn=fetch,
+            board_search_fn=lambda *_a, **_k: [],
+        )
+        self.assertIn(land, seen)
+        self.assertNotEqual(listing.get("reason"), "challenge")
+
     def test_listing_jd_when_unwrap_misses(self):
         """ATS miss must still return Adzuna listing JD (LinkedIn JD-first parallel)."""
         listing = aae.extract_adzuna_listing(
@@ -837,9 +866,9 @@ class EnrichAdzunaJdFirstTests(unittest.TestCase):
         }
         pruned = {
             **snap,
-            "status": "deleted",
-            "deleted_reason": "easy_apply",
+            "status": "discovered",
             "easy_apply": True,
+            "apply_kind": "easy_apply",
             "apply_resolve_status": "easy_apply",
         }
         with mock.patch.object(tasks, "_read_job", return_value=dict(snap)):
@@ -849,29 +878,30 @@ class EnrichAdzunaJdFirstTests(unittest.TestCase):
             ) as extract:
                 with mock.patch.object(
                     tasks, "_prune_easy_apply_job", return_value=pruned
-                ) as prune:
-                    with mock.patch.object(
-                        tasks, "_persist_adzuna_listing"
-                    ) as persist:
-                        with mock.patch.object(tasks, "run_resolve") as resolve:
-                            with mock.patch.object(tasks, "run_fetch_jd") as fetch:
-                                code, body = tasks.run_enrich(
-                                    "az-ea-enrich-1", {"force": False}
-                                )
+                ) as prune, mock.patch.object(
+                    tasks, "_persist_adzuna_listing"
+                ) as persist, mock.patch.object(
+                    tasks, "_write_jd_to_job", return_value=pruned
+                ):
+                    with mock.patch.object(tasks, "run_resolve") as resolve:
+                        with mock.patch.object(tasks, "run_fetch_jd") as fetch:
+                            code, body = tasks.run_enrich(
+                                "az-ea-enrich-1", {"force": False}
+                            )
         self.assertEqual(code, 200)
         extract.assert_called_once()
         prune.assert_called_once()
         persist.assert_not_called()
         resolve.assert_not_called()
         fetch.assert_not_called()
-        self.assertTrue(body.get("pruned"))
-        self.assertEqual(body.get("deleted_reason"), "easy_apply")
+        self.assertFalse(body.get("pruned"))
+        self.assertTrue(body.get("easy_apply"))
         self.assertEqual(body.get("reason"), "easy_apply")
-        self.assertEqual((body.get("job") or {}).get("status"), "deleted")
+        self.assertEqual((body.get("job") or {}).get("status"), "discovered")
 
 
 class AdzunaApplyHrefPolicyTests(unittest.TestCase):
-    """Any Apply-button destination is kept. Easy Apply still prunes.
+    """Any Apply-button destination is kept. Easy Apply is tagged, not deleted.
 
     "no ATS found" is not the outcome when an Apply href exists.
     """
@@ -985,6 +1015,88 @@ class AdzunaApplyHrefPolicyTests(unittest.TestCase):
         self.assertFalse(listing.get("apply_url"))
         self.assertEqual(listing.get("reason"), "challenge")
         self.assertNotEqual(listing.get("reason"), "no_ats_host")
+        self.assertIn("adzuna.com", str(listing.get("wall_host") or ""))
+
+    def test_skip_tracker_uses_ats_without_fetch(self):
+        calls: list[str] = []
+        dest = "https://boards.greenhouse.io/workday/jobs/1"
+
+        def fetch(u: str):
+            calls.append(u)
+            return (u, "<html></html>")
+
+        listing = aae.extract_adzuna_listing(
+            self._job(
+                company="Workday",
+                title="Software Development Engineer - AI Tools",
+                job_description="Build AI platform layers for internal tools. " * 8,
+            ),
+            allow_playwright=False,
+            skip_tracker=True,
+            fetch_follow_fn=fetch,
+            board_search_fn=lambda *_a: [dest],
+        )
+        self.assertFalse(any("adzuna" in u or "appcast" in u for u in calls))
+        self.assertEqual(listing.get("apply_url"), dest)
+        self.assertEqual(listing.get("reason"), "ats_board_api")
+        self.assertNotEqual(listing.get("reason"), "challenge")
+
+    def test_skip_tracker_miss_is_not_a_new_wall(self):
+        listing = aae.extract_adzuna_listing(
+            self._job(job_description="Build models and pipelines for analytics. " * 8),
+            allow_playwright=False,
+            skip_tracker=True,
+            fetch_follow_fn=lambda u: (u, "<html></html>"),
+            board_search_fn=lambda *_a: [],
+        )
+        self.assertEqual(listing.get("reason"), "tracker_backed_off")
+        self.assertNotEqual(listing.get("reason"), "challenge")
+        self.assertNotEqual(listing.get("reason"), "no_ats_host")
+        self.assertFalse(listing.get("captcha"))
+
+    def test_ats_url_in_listing_jd_resolves(self):
+        dest = "https://boards.greenhouse.io/acme/jobs/42"
+        details = "https://www.adzuna.in/details/1"
+        html = """
+        <html><head>
+        <script type="application/ld+json">
+        {"@type":"JobPosting","title":"AI Cloud Data Scientist",
+          "description":"<p>Apply at https://boards.greenhouse.io/acme/jobs/42 for this role building models.</p>"}
+        </script>
+        </head><body>
+        <a href="https://www.adzuna.in/land/ad/1" data-js="apply">Apply</a>
+        </body></html>
+        """
+
+        def fetch(u: str):
+            if "land/ad" in u:
+                return (u, "<html><script>window.awsWafCookieDomainList</script></html>")
+            return (details, html)
+
+        listing = aae.extract_adzuna_listing(
+            self._job(apply_url=details, job_url=details, company="Acme"),
+            allow_playwright=False,
+            board_search_fn=lambda *_a: [],
+            fetch_follow_fn=fetch,
+        )
+        self.assertEqual(listing.get("apply_url"), dest)
+        self.assertNotEqual(listing.get("reason"), "challenge")
+        self.assertIn(listing.get("reason"), ("ats_in_jd", "board_unwrap"))
+
+    def test_ats_url_in_stored_jd_resolves_without_tracker(self):
+        dest = "https://boards.greenhouse.io/acme/jobs/42"
+        listing = aae.extract_adzuna_listing(
+            self._job(
+                company="Acme",
+                job_description=f"Apply at {dest} to build ranking models and pipelines. " * 3,
+            ),
+            allow_playwright=False,
+            skip_tracker=True,
+            fetch_follow_fn=lambda u: (u, "<html></html>"),
+            board_search_fn=lambda *_a: [],
+        )
+        self.assertEqual(listing.get("apply_url"), dest)
+        self.assertEqual(listing.get("reason"), "ats_in_jd")
 
     def test_waf_hop_keeps_playwright_apply_dest(self):
         """Bot-walled /land/ad/ still stores the click destination, not no ATS."""

@@ -1,0 +1,21 @@
+{
+  "id": "s0157",
+  "key": "synth06",
+  "source": "other",
+  "source_family": "other",
+  "company": "Solstice",
+  "title": "Data Engineer",
+  "issue_tags": [
+    "non_english",
+    "short"
+  ],
+  "has_html": false,
+  "synthetic": true,
+  "orig_len": 161,
+  "text": "Solstice is a small data team in Lyon. El equipo escribe en español a veces: pipelines de pedidos y calidad. English writing is required. No visa line is stated.",
+  "html": "",
+  "gold": "Solstice is a small data team in Lyon. El equipo escribe en español a veces: pipelines de pedidos y calidad. English writing is required. No visa line is stated.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

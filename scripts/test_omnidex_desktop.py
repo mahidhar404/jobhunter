@@ -28,7 +28,7 @@ class OmnidexDesktopTests(unittest.TestCase):
     def test_applescript_source_opens_tailscale_not_local_launcher(self):
         src = APPLESCRIPT.read_text(encoding="utf-8")
         code = _applescript_code_lines(src)
-        self.assertIn("https://spiderman.tail393012.ts.net", src)
+        self.assertIn("https://orangepizero3w.tail393012.ts.net", src)
         self.assertIn("jhOpenDashboard", code)
         self.assertIn("/usr/bin/open", code)
         self.assertIn("JOB_HUNTER_DASHBOARD_URL", code)

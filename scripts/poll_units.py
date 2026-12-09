@@ -2,12 +2,14 @@
 """Work-unit catalog, tiering, and adaptive intervals for continuous poll."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
 import random
 import re
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -111,8 +113,9 @@ FAST_POLL_SOURCE_IDS = frozenset({
 })
 SCOUT_SOURCE_ID_SET = frozenset({"indeed", "linkedin"})
 _FEED_AND_SCOUT_IDS = frozenset({
-    "builtin", "adzuna_us", "adzuna", "expresskaam", "internshala",
-    "remoteok", "remotive", "jobicy", "rss_feeds", "himalayas",
+    "builtin", "adzuna_us", "adzuna", "expresskaam", "expresskaam_in", "internshala",
+    "remoteok", "remotive", "jobicy", "jobright", "rss_feeds", "himalayas",
+    "startupjobs", "fourdayweek", "hackernews",
     "indeed", "linkedin",
 })
 # Two-phase HTML: page-1 on the 1h drip; full pass at T_max / anchor / new IDs.
@@ -391,8 +394,11 @@ INTERVAL_ADZUNA_TERM_S = 45 * 60
 INTERVAL_DRIP_HIMALAYAS_S = FLOOR_TIER0_S
 INTERVAL_DRIP_RSS_S = 30 * 60
 INTERVAL_SHALLOW_FEED_S = 60 * 60  # Jobicy --poll-mode (1 JSON GET)
+INTERVAL_JOBRIGHT_S = 2 * 3600  # signed-in headless Chromium; VNC only to refresh login
 # Remotive: cheap one-GET JSON (peer Jobicy). Mean 1h (was 4h); T_max stays 8h.
 INTERVAL_REMOTIVE_S = 60 * 60
+# Startup Jobs RSS, 4dayweek JSON, HN jobstories: a few public GETs, no key.
+INTERVAL_PUBLIC_BOARD_S = 60 * 60
 # RemoteOK: 3 tagged JSON GETs (~1 req/s). Mean 1h (was 4h).
 # Empty stays at mean; failures backoff up to REMOTEOK_TMAX_S (12h).
 INTERVAL_REMOTEOK_S = 60 * 60
@@ -432,7 +438,24 @@ def builtin_error_is_blocker(text: str | None) -> bool:
     blob = (text or "").lower()
     if not blob:
         return False
-    return any(m in blob for m in BUILTIN_BLOCKER_MARKERS)
+    # Builtin child stdout often includes concurrent ATS JSON warnings; those
+    # are not Built In login/429 blockers.
+    if "ats json fetch failed" in blob and (
+        "too many requests" in blob or "error 429" in blob
+    ):
+        return False
+    specific = tuple(
+        m for m in BUILTIN_BLOCKER_MARKERS if m != "too many requests"
+    )
+    if any(m in blob for m in specific):
+        return True
+    if "too many requests" in blob or "error 429" in blob:
+        return (
+            "builtin_blocker" in blob
+            or "builtin.com" in blob
+            or "http 429 exhausted" in blob
+        )
+    return False
 
 
 def open_builtin_circuit(
@@ -534,8 +557,8 @@ def _load_slug_patterns() -> dict[str, re.Pattern[str]]:
     if SLUG_PATTERNS:
         return SLUG_PATTERNS
     try:
-        import scrape_ats as sa
-        SLUG_PATTERNS = dict(sa.SLUG_PATTERNS)
+        from ats_slug_patterns import SLUG_PATTERNS as _sp
+        SLUG_PATTERNS = dict(_sp)
     except Exception:
         pass
     return SLUG_PATTERNS
@@ -599,6 +622,9 @@ def load_hot_slugs() -> list[tuple[str, str]]:
     return out
 
 
+_COVERAGE_POOL_CACHE: tuple[Any, list[tuple[str, str]]] | None = None
+
+
 def load_coverage_pool_slugs(
     *,
     now: datetime | None = None,
@@ -608,20 +634,14 @@ def load_coverage_pool_slugs(
 
     Does not promote into the HOT allowlist (VIP 20m lane stays intact). Day
     buckets rotate so long-tail boards get coverage slots over a week.
+    The ranking is reused while the allowlist objects, day bucket, and cap
+    stay put. Callers receive a copy.
     """
     try:
         from scrape_ats import load_cold_tier1, load_hot_allowlist
         hot = load_hot_allowlist()
         tier1 = load_cold_tier1()
     except Exception:
-        return []
-    missing: list[tuple[str, str]] = []
-    for plat, slugs in sorted(tier1.items()):
-        hot_set = hot.get(plat) or set()
-        for slug in sorted(slugs):
-            if slug not in hot_set:
-                missing.append((plat, slug))
-    if not missing:
         return []
     cap = COVERAGE_POOL_MAX if max_n is None else max(0, int(max_n))
     if cap <= 0:
@@ -630,6 +650,19 @@ def load_coverage_pool_slugs(
     day_i = int(ts.astimezone(timezone.utc).timestamp() // 86400)
     rotate = max(1, int(COVERAGE_POOL_ROTATE_DAYS))
     bucket = day_i % rotate
+    cache_key = (id(hot), id(tier1), bucket, cap, rotate)
+    global _COVERAGE_POOL_CACHE
+    if _COVERAGE_POOL_CACHE is not None and _COVERAGE_POOL_CACHE[0] == cache_key:
+        return list(_COVERAGE_POOL_CACHE[1])
+    missing: list[tuple[str, str]] = []
+    for plat, slugs in sorted(tier1.items()):
+        hot_set = hot.get(plat) or set()
+        for slug in sorted(slugs):
+            if slug not in hot_set:
+                missing.append((plat, slug))
+    if not missing:
+        _COVERAGE_POOL_CACHE = (cache_key, [])
+        return []
     # Stable shuffle into rotate buckets, then take first ``cap``.
     ranked: list[tuple[int, str, str]] = []
     for plat, slug in missing:
@@ -646,7 +679,8 @@ def load_coverage_pool_slugs(
         out.append(key)
         if len(out) >= cap:
             break
-    return out
+    _COVERAGE_POOL_CACHE = (cache_key, out)
+    return list(out)
 
 
 def load_poll_ats_slugs(*, now: datetime | None = None) -> list[tuple[str, str]]:
@@ -685,16 +719,96 @@ def _ats_source_ids() -> set[str]:
         return set()
 
 
+_ACTIVE_SLUGS_FROM_DB_CACHE: tuple[
+    float, str, int, frozenset[tuple[str, str]]
+] | None = None
+# utc_day, days, max created_at iso in window, slug set — survives jobs.db mtime bumps
+_ACTIVE_SLUGS_WATERMARK: tuple[str, int, str, frozenset[tuple[str, str]]] | None = None
+
+
+def clear_active_slugs_from_db_cache() -> None:
+    global _ACTIVE_SLUGS_FROM_DB_CACHE, _ACTIVE_SLUGS_WATERMARK
+    _ACTIVE_SLUGS_FROM_DB_CACHE = None
+    _ACTIVE_SLUGS_WATERMARK = None
+
+
+def _slugs_from_job_url(
+    url: str,
+    patterns: dict,
+    out: set[tuple[str, str]],
+) -> None:
+    for plat, pat in patterns.items():
+        m = pat.search(url)
+        if m:
+            out.add((plat, m.group(1).lower()))
+            return
+
+
+def _max_created_at_since(conn, cutoff: str) -> str | None:
+    try:
+        row = conn.execute(
+            "SELECT MAX(created_at) AS m FROM jobs WHERE created_at >= ?",
+            (cutoff,),
+        ).fetchone()
+    except Exception:
+        return None
+    if row is None:
+        return None
+    val = row[0] if not hasattr(row, "keys") else row["m"]
+    return str(val) if val else None
+
+
+def _scan_active_slugs_rows(
+    conn,
+    patterns: dict,
+    *,
+    cutoff: str,
+    after: str | None,
+    out: set[tuple[str, str]],
+) -> str:
+    """Regex-scan job rows; return max ``created_at`` seen (or ``after`` / cutoff)."""
+    peak = after or cutoff
+    if after:
+        cur = conn.execute(
+            "SELECT job_url, apply_url, created_at FROM jobs "
+            "WHERE created_at > ? AND created_at >= ?",
+            (after, cutoff),
+        )
+    else:
+        cur = conn.execute(
+            "SELECT job_url, apply_url, created_at FROM jobs WHERE created_at >= ?",
+            (cutoff,),
+        )
+    for job_url, apply_url, created_at in cur:
+        if created_at and str(created_at) > peak:
+            peak = str(created_at)
+        url = job_url or apply_url or ""
+        if url:
+            _slugs_from_job_url(url, patterns, out)
+    return peak
+
+
 def active_slugs_from_db(days: int = 7) -> set[tuple[str, str]]:
     """jobs.db rows created in last N days attributable to platform:slug."""
+    global _ACTIVE_SLUGS_FROM_DB_CACHE, _ACTIVE_SLUGS_WATERMARK
     db = ROOT / "data" / "jobs.db"
     if not db.is_file():
         return set()
+    try:
+        db_mtime = float(db.stat().st_mtime)
+    except OSError:
+        db_mtime = -1.0
+    utc_day = datetime.now(timezone.utc).date().isoformat()
+    if _ACTIVE_SLUGS_FROM_DB_CACHE is not None:
+        cm, cd, cdays, cached = _ACTIVE_SLUGS_FROM_DB_CACHE
+        if cm == db_mtime and cd == utc_day and cdays == days:
+            return set(cached)
     patterns = _load_slug_patterns()
     if not patterns:
         return set()
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     out: set[tuple[str, str]] = set()
+    peak = cutoff
     try:
         try:
             from jobs_db import connect_readonly
@@ -702,23 +816,39 @@ def active_slugs_from_db(days: int = 7) -> set[tuple[str, str]]:
         except Exception:
             conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
         try:
-            cur = conn.execute(
-                "SELECT job_url, apply_url, created_at FROM jobs WHERE created_at >= ?",
-                (cutoff,),
-            )
-            for job_url, apply_url, _ in cur:
-                url = job_url or apply_url or ""
-                for plat, pat in patterns.items():
-                    m = pat.search(url)
-                    if m:
-                        slug = m.group(1).lower()
-                        out.add((plat, slug))
-                        break
+            wm = _ACTIVE_SLUGS_WATERMARK
+            if wm is not None and wm[0] == utc_day and wm[1] == days:
+                db_max = _max_created_at_since(conn, cutoff)
+                if db_max is not None and db_max <= wm[2]:
+                    cached = wm[3]
+                    _ACTIVE_SLUGS_FROM_DB_CACHE = (
+                        db_mtime,
+                        utc_day,
+                        days,
+                        cached,
+                    )
+                    return set(cached)
+                if wm[2]:
+                    out = set(wm[3])
+                    peak = _scan_active_slugs_rows(
+                        conn, patterns, cutoff=cutoff, after=wm[2], out=out
+                    )
+                else:
+                    peak = _scan_active_slugs_rows(
+                        conn, patterns, cutoff=cutoff, after=None, out=out
+                    )
+            else:
+                peak = _scan_active_slugs_rows(
+                    conn, patterns, cutoff=cutoff, after=None, out=out
+                )
         finally:
             conn.close()
     except Exception:
         pass
-    return out
+    frozen = frozenset(out)
+    _ACTIVE_SLUGS_WATERMARK = (utc_day, days, peak, frozen)
+    _ACTIVE_SLUGS_FROM_DB_CACHE = (db_mtime, utc_day, days, frozen)
+    return set(frozen)
 
 
 def active_slugs_from_scrape_log(days: int = 7) -> set[tuple[str, str]]:
@@ -754,8 +884,56 @@ def active_slugs_from_scrape_log(days: int = 7) -> set[tuple[str, str]]:
     return out
 
 
+_ACTIVE_SET_TTL_S = 45.0
+_ACTIVE_SET_CACHE: tuple[float, int, set[tuple[str, str]]] | None = None
+_HOT_PAIRS_TTL_S = 1.0
+_HOT_PAIRS_CACHE: tuple[tuple[int, int] | None, set[tuple[str, str]]] | None = None
+_HOT_PAIRS_STAT_AT = 0.0
+
+
 def _active_set(days: int = 7) -> set[tuple[str, str]]:
-    return active_slugs_from_db(days) | active_slugs_from_scrape_log(days)
+    """Recent active boards. The default window is cached for one poll wake."""
+    global _ACTIVE_SET_CACHE
+    now = time.monotonic()
+    if (
+        days == 7
+        and _ACTIVE_SET_CACHE is not None
+        and _ACTIVE_SET_CACHE[1] == days
+        and (now - _ACTIVE_SET_CACHE[0]) < _ACTIVE_SET_TTL_S
+    ):
+        return _ACTIVE_SET_CACHE[2]
+    found = active_slugs_from_db(days) | active_slugs_from_scrape_log(days)
+    if days == 7:
+        _ACTIVE_SET_CACHE = (now, days, found)
+    return found
+
+
+def _hot_pairs() -> set[tuple[str, str]]:
+    """HOT allowlist as pairs. Reloads when the allowlist file changes.
+
+    A due-check calls this once per slug. Stat the file at most once per
+    ``_HOT_PAIRS_TTL_S`` so those calls share one token. The next wake is
+    longer than that window, so a promotion is visible on the following check.
+    """
+    global _HOT_PAIRS_CACHE, _HOT_PAIRS_STAT_AT
+    now = time.monotonic()
+    if (
+        _HOT_PAIRS_CACHE is not None
+        and (now - _HOT_PAIRS_STAT_AT) < _HOT_PAIRS_TTL_S
+    ):
+        return _HOT_PAIRS_CACHE[1]
+    path = ROOT / "logs" / "ats_hot_allowlist.json"
+    try:
+        st = path.stat()
+        token: tuple[int, int] | None = (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        token = None
+    _HOT_PAIRS_STAT_AT = now
+    if _HOT_PAIRS_CACHE is not None and _HOT_PAIRS_CACHE[0] == token:
+        return _HOT_PAIRS_CACHE[1]
+    pairs = {(p, s.lower()) for p, s in load_hot_slugs()}
+    _HOT_PAIRS_CACHE = (token, pairs)
+    return pairs
 
 
 def compute_tier(
@@ -767,8 +945,7 @@ def compute_tier(
     active = active if active is not None else _active_set()
     if (platform, slug.lower()) in active:
         return "ACTIVE"
-    hot = {(p, s.lower()) for p, s in load_hot_slugs()}
-    if (platform, slug.lower()) in hot:
+    if (platform, slug.lower()) in _hot_pairs():
         return "WARM"
     return "COLD"
 
@@ -1060,9 +1237,14 @@ def source_mean_s(source_id: str) -> int:
         "himalayas": INTERVAL_DRIP_HIMALAYAS_S,
         "rss_feeds": INTERVAL_DRIP_RSS_S,
         "jobicy": INTERVAL_SHALLOW_FEED_S,
+        "jobright": INTERVAL_JOBRIGHT_S,
         "remotive": INTERVAL_REMOTIVE_S,
+        "startupjobs": INTERVAL_PUBLIC_BOARD_S,
+        "fourdayweek": INTERVAL_PUBLIC_BOARD_S,
+        "hackernews": INTERVAL_PUBLIC_BOARD_S,
         "remoteok": INTERVAL_REMOTEOK_S,
         "expresskaam": 60 * 60,
+        "expresskaam_in": 60 * 60,
         "indeed": INTERVAL_SCOUT_INDEED_S,
         "linkedin": INTERVAL_SCOUT_LINKEDIN_S,
         "internshala": 60 * 60,
@@ -1088,9 +1270,14 @@ def source_tmax_s(source_id: str, *, tier: str | None = None) -> int:
         "himalayas": DRIP_CEILING_S,
         "rss_feeds": DRIP_CEILING_S,
         "jobicy": SHALLOW_FEED_FULL_TMAX_S,
+        "jobright": SHALLOW_FEED_FULL_TMAX_S,
         "remotive": max(INTERVAL_REMOTIVE_S, SHALLOW_FEED_FULL_TMAX_S),
+        "startupjobs": max(INTERVAL_PUBLIC_BOARD_S, SHALLOW_FEED_FULL_TMAX_S),
+        "fourdayweek": max(INTERVAL_PUBLIC_BOARD_S, SHALLOW_FEED_FULL_TMAX_S),
+        "hackernews": max(INTERVAL_PUBLIC_BOARD_S, SHALLOW_FEED_FULL_TMAX_S),
         "remoteok": REMOTEOK_TMAX_S,
         "expresskaam": EXPRESSKAAM_TMAX_S,
+        "expresskaam_in": EXPRESSKAAM_TMAX_S,
         "indeed": INTERVAL_SCOUT_INDEED_S,
         "linkedin": INTERVAL_SCOUT_LINKEDIN_S,
         "internshala": 12 * 3600,
@@ -1098,6 +1285,40 @@ def source_tmax_s(source_id: str, *, tier: str | None = None) -> int:
     if sid in mapping:
         return int(mapping[sid])
     return COVERAGE_TMAX_S
+
+
+def coverage_platform_source_interval_s(
+    state: dict[str, Any],
+    platform: str,
+    now: datetime,
+) -> int:
+    """Source-row interval for coverage ATS must match unit COLD/WARM scheduling.
+
+    Platform ``sources`` rows are stamped once per ats_batch tick; without this
+  rollup a 4h COLD board still looks stale at the 1h default.
+    """
+    plat = (platform or "").strip().lower()
+    if plat in ATS_VIP_PLATFORMS:
+        return int(source_mean_s(plat))
+    units = state.get("units") or {}
+    active = _active_set()
+    max_iv = FLOOR_WARM_S
+    for plat_k, slug in load_poll_ats_slugs(now=now):
+        if plat_k != plat:
+            continue
+        key = f"{plat_k}:{slug}"
+        rec = units.get(key) if isinstance(units.get(key), dict) else {}
+        tier = compute_tier(plat_k, slug, active=active)
+        base = unit_backoff_base_s(tier, plat_k)
+        tmax = source_tmax_s(plat_k, tier=tier)
+        try:
+            stored = int(rec.get("interval_s") or base)
+        except (TypeError, ValueError):
+            stored = base
+        stored = clamp_interval_to_tmax(stored, tmax, floor_s=min(base, tmax))
+        iv = effective_interval_s(stored, now, platform=plat_k)
+        max_iv = max(max_iv, int(iv))
+    return int(max_iv)
 
 
 def watchdog_threshold_s(mean_s: int, tmax_s: int) -> int:
@@ -1384,6 +1605,7 @@ def drip_next_wait_s(
     return int(picker.uniform(lo, hi))
 
 
+@functools.lru_cache(maxsize=8192)
 def anchor_offset_s(key: str, day_iso: str) -> int:
     """0–20 min deterministic jitter so anchors are not a :00 metronome."""
     sid = (key or "").strip().lower().split(":", 1)[0]
@@ -1401,13 +1623,57 @@ def jittered_anchor_seconds(key: str, day_iso: str) -> list[int]:
     return out
 
 
+def _now_s_could_hit_any_floor_anchor(now_s: int) -> bool:
+    """True when ``now_s`` is inside some jittered anchor band (ET seconds since midnight)."""
+    w = int(FLOOR_ANCHOR_WINDOW_S)
+    jitter = int(FLOOR_ANCHOR_JITTER_S)
+    for hour, minute in FLOOR_ANCHORS_HM:
+        base = hour * 3600 + minute * 60
+        lo = base - w
+        hi = base + jitter + w
+        if lo <= now_s <= hi:
+            return True
+    return False
+
+
+_FLOOR_ANCHOR_CTX: tuple[float, float, dict[str, Any]] | None = None
+
+
+def _floor_anchor_ctx(now: datetime) -> dict[str, Any]:
+    """Blitz gate + ET clock for one due-check; reused for 1s like ``_hot_pairs``."""
+    global _FLOOR_ANCHOR_CTX
+    now_ts = now.timestamp()
+    mono = time.monotonic()
+    if (
+        _FLOOR_ANCHOR_CTX is not None
+        and _FLOOR_ANCHOR_CTX[1] == now_ts
+        and (mono - _FLOOR_ANCHOR_CTX[0]) < _HOT_PAIRS_TTL_S
+    ):
+        return _FLOOR_ANCHOR_CTX[2]
+    if not floor_blitz_allowed(now):
+        ctx: dict[str, Any] = {"ok": False}
+    else:
+        local = _local_et(now)
+        now_s = local.hour * 3600 + local.minute * 60 + local.second
+        ctx = {
+            "ok": True,
+            "now_s": now_s,
+            "day_iso": local.date().isoformat(),
+            "bands_ok": _now_s_could_hit_any_floor_anchor(now_s),
+        }
+    _FLOOR_ANCHOR_CTX = (mono, now_ts, ctx)
+    return ctx
+
+
 def which_floor_anchor(now: datetime, key: str) -> str | None:
     """Return ``09:10`` / ``12:15`` / ``15:40`` when ``now`` is in that jittered window."""
-    if not floor_blitz_allowed(now):
+    ctx = _floor_anchor_ctx(now)
+    if not ctx.get("ok"):
         return None
-    local = _local_et(now)
-    now_s = local.hour * 3600 + local.minute * 60 + local.second
-    day_iso = local.date().isoformat()
+    if not ctx.get("bands_ok"):
+        return None
+    now_s = int(ctx["now_s"])
+    day_iso = str(ctx["day_iso"])
     offset = anchor_offset_s(key, day_iso)
     for hour, minute in FLOOR_ANCHORS_HM:
         target = hour * 3600 + minute * 60 + offset
@@ -1970,7 +2236,10 @@ def update_source_after_check(
                 interval_s=int(BUILTIN_CIRCUIT_OPEN_S),
                 outcome=outcome,
             )
-        if source_id in ("remoteok", "remotive", "jobicy", "rss_feeds") and streak >= 3:
+        if source_id in (
+            "remoteok", "remotive", "jobicy", "jobright", "rss_feeds",
+            "startupjobs", "fourdayweek", "hackernews",
+        ) and streak >= 3:
             open_s = 6 * 3600 if source_id == "remoteok" else 3 * 3600
             rec["circuit_open_until"] = (
                 now + timedelta(seconds=open_s)

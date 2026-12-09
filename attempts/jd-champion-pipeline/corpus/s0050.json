@@ -1,0 +1,20 @@
+{
+  "id": "s0050",
+  "key": "77fa56c41866",
+  "source": "linkedin",
+  "source_family": "linkedin",
+  "company": "Fonzi AI",
+  "title": "AI Engineer",
+  "issue_tags": [
+    "plain"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 1279,
+  "text": "Fonzi is an AI recruiting company powering the hiring behind NYC and SF's top startups.\nCompensation\nTypical base: $200K to $400K\nSalary is on the request before your first call. Many roles include equity.\nWho's hiring\n113 AI engineering roles open across NYC and SF\n140+ startups from pre-seed to late stage, backed by YC, a16z, Sequoia, General Catalyst and Founders Fund\n85% are pre-seed to Series A, so teams are small and you own real scope\nWho we're looking for\nBuilt AI-powered products end to end, systems handling real users and not only prototypes\nFluent in retrieval, memory, agent frameworks, context engineering and eval pipelines\nStrong software engineering fundamentals plus awareness of what is happening at the frontier of LLMs and agents\n2 to 8 years of experience, ideally at one high-growth company\nYou live in or near NYC or SF and want hybrid or onsite\nWhat you could work on\nAgents and AI products that real customers use daily\nRetrieval, memory and context systems behind those products\nEval pipelines that make AI reliable enough for enterprise customers\nHow it works\nApply in 5 minutes.\nWe text you, learn what you want, and sharpen your profile.\nStartups send interview requests with a salary bid. You choose who to meet. It's free.\nShow more\nShow less",
+  "html": "",
+  "gold": "Fonzi is an AI recruiting company powering the hiring behind NYC and SF's top startups.\n\nCompensation\n\nTypical base: $200K to $400K\n\nSalary is on the request before your first call. Many roles include equity.\n\nWho's hiring\n\n113 AI engineering roles open across NYC and SF\n\n140+ startups from pre-seed to late stage, backed by YC, a16z, Sequoia, General Catalyst and Founders Fund\n\n85% are pre-seed to Series A, so teams are small and you own real scope\n\nWho we're looking for\n\nBuilt AI-powered products end to end, systems handling real users and not only prototypes\n\nFluent in retrieval, memory, agent frameworks, context engineering and eval pipelines\n\nStrong software engineering fundamentals plus awareness of what is happening at the frontier of LLMs and agents\n\n2 to 8 years of experience, ideally at one high-growth company\n\nYou live in or near NYC or SF and want hybrid or onsite\n\nWhat you could work on\n\nAgents and AI products that real customers use daily\n\nRetrieval, memory and context systems behind those products\n\nEval pipelines that make AI reliable enough for enterprise customers\n\nHow it works\n\nApply in 5 minutes.\n\nWe text you, learn what you want, and sharpen your profile.\n\nStartups send interview requests with a salary bid. You choose who to meet. It's free.\n\nShow more\n\nShow less",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

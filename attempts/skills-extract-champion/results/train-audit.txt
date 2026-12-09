@@ -1,0 +1,340 @@
+train_jobs 172 extra_only_mentions 449 alias_mentions 15 new_mentions 434
+--- extra skills ---
+new	31	data	RAG
+  adobe-senior-machine-learning-engineer-6 :: rastructure depth . You've built agent loops, tool-use orchestration, RAG pipelines, long-term memory systems, or fine-tuning/serving infrastru
+  angeheuert-gmbh-ai-platform-engineer-m-w-d :: loud Umgebungen Berührungspunkte mit LLM Frameworks, Agents, MCP oder RAG Erfahrung mit Open Source Projekten Französischkenntnisse Klingt nach
+new	28	cloud	CI/CD
+  15five-senior-data-scientist :: dern software development workflows, including version control (Git), CI/CD pipelines, code review, testing practices, and agile development meth
+  anduril-industries-machine-learning-tracking-engineer-2 :: Codex) as part of your day-to-day workflow Experience with GitHub and CI/CD pipelines Machine learning background particularly in: Hyperparameter
+new	22	data	Generative AI
+  15five-senior-data-scientist ::  accelerating engagement, performance, and retention. 15Five combines generative AI, custom analytics, and human-centered principles within a complete pl
+  adobe-senior-machine-learning-engineer-5 :: volutionizing the landscape of digital experiences through agents and generative AI, and we’re seeking a highly accomplished Machine Learning Engineer to
+new	20	tools	REST
+  anduril-industries-machine-learning-tracking-engineer-2 :: s, including object-oriented programming, functional programming, and REST API design Experience building low-latency or real-time software Expe
+  arizona-state-university-ai-software-engineer-senior :: s and integration patterns, including HTTP or HTTPS, XML, JSON, AJAX, REST APIs, and GraphQL. Experience with responsive design frameworks and m
+new	20	data	Statistics
+  15five-senior-data-scientist :: / ATTRIBUTES Education: BS or higher (preferred) in Computer Science, Statistics, Mathematics, Physics, or a related quantitative field, or equivalent
+  a19lab-senior-computer-vision-engineer :: -end. — Algorithms, data structures — Math: linear algebra, calculus, statistics, Bayesian filtering, smoothing, nonlinear optimizations — Experience 
+alias	14	data	Machine Learning
+  angeheuert-gmbh-data-engineer-m-f-d :: Enablement: Provide suitable data and interfaces for AI use cases and MLOps. Collaboration: Support business teams with data analysis and work
+  billigence-consultant-m-d-w-data-engineering ::  Practices Mitarbeit an datengetriebenen Strategien – auch im Bereich ML/AI Fachliche Kompetenzen: 2+ Jahre Erfahrung als Data Engineer – du k
+new	14	data	Prompt Engineering
+  bls-bikeleasing-service-gmbh-co-kg-product-owner-gn-ai ::  und priorisiert) Kein Muss, aber ein echter Pluspunkt: Erfahrung mit Prompt Engineering, KI-basierten Automatisierungen oder der Evaluation von KI-Outputs im
+  deloitte-applied-ai-software-engineer-iii :: ntegration (OpenAI, Anthropic, or open-source models), RAG pipelines, prompt engineering, vector databases, evaluations, and AI agent orchestration. 3+ years 
+new	12	tools	OpenAI
+  brillio-2-data-scientist-r01574060 :: ys, RBAC) 9. Experience with MCP implementations and leading AI SDKs (OpenAI, Anthropic) Preferred Skills: 1. Experience building custom MCP serve
+  caltech-data-scientist :: lt in Python and supporting multiple LLM providers (Anthropic Claude, OpenAI, Google Gemini, and local models). You will develop the software that
+new	10	data	GPT
+  bls-bikeleasing-service-gmbh-co-kg-product-owner-gn-ai :: nn zum Beispiel bedeuten: Du nutzt Prompting und generative KI (z. B. ChatGPT, Copilot, Claude) zur Erstellung von User Stories, Akzeptanzkriterien
+  celanese-senior-engineer-digital-innovation :: I models and algorithms utilizing state-of-the-art techniques such as GPT, VAE, and GANs.  Collaborating with cross-functional teams to define
+new	10	data	MLOps
+  15five-senior-data-scientist :: ouses, relational databases, and distributed data processing systems. MLOps and production systems: Familiarity with MLOps practices and tools fo
+  angeheuert-gmbh-data-engineer-m-f-d :: Enablement: Provide suitable data and interfaces for AI use cases and MLOps. Collaboration: Support business teams with data analysis and work cl
+new	8	tools	Anthropic
+  brillio-2-data-scientist-r01574060 :: ) 9. Experience with MCP implementations and leading AI SDKs (OpenAI, Anthropic) Preferred Skills: 1. Experience building custom MCP servers 2. Famil
+  caltech-data-scientist :: lready exists, built in Python and supporting multiple LLM providers (Anthropic Claude, OpenAI, Google Gemini, and local models). You will develop th
+new	8	languages	JSON
+  arizona-state-university-ai-software-engineer-senior ::  technologies and integration patterns, including HTTP or HTTPS, XML, JSON, AJAX, REST APIs, and GraphQL. Experience with responsive design fram
+  brillio-2-senior-ai-engineer-r01573854 :: I concepts 3. Integration of enterprise applications using REST APIs, JSON, and web services 4. Proficiency in ServiceNow ITSM, HRSD, Service Ca
+new	7	frameworks	GraphQL
+  arizona-state-university-ai-software-engineer-senior :: on patterns, including HTTP or HTTPS, XML, JSON, AJAX, REST APIs, and GraphQL. Experience with responsive design frameworks and modern development 
+  brillio-2-data-scientist-r01574060 :: inuous improvement of AI systems. 8. Integrate enterprise APIs (REST, GraphQL) and backend databases (SQL, NoSQL) with robust authentication and au
+new	7	data	Microsoft Fabric
+  babel-data-ai-engineer-junior :: Deseables * Plataformas Cloud: Microsoft Azure, AWS o Google Cloud. * Microsoft Fabric. * Power BI y herramientas de visualización de datos. * Databricks. *
+  billigence-consultant-m-d-w-data-engineering :: timierung der Dateninfrastruktur mit Tools wie Snowflake, Databricks, Microsoft Fabric, DBT, Alteryx oder ähnlichen Plattformen Entwicklung von BI-Lösungen 
+new	7	tools	Salesforce
+  empire-state-realty-trust-revenue-data-analytics-engineer :: nd forecasts * Integrate data from third\-party platforms (e.g., GA4, Salesforce, Yardi, Ventrata) and external sources into a unified data and Power 
+  fuel-cycle-ai-operations-associate :: ls, Competencies & Attributes - Strong systems thinker — able to hold Salesforce architecture, a marketing automation platform, a finance stack, and o
+new	7	tools	ServiceNow
+  b3-consulting-poland-ai-trainer ::  narzędzi przez MCP, API, konektory oraz RAG (Jira, SharePoint, wiki, ServiceNow, repozytoria kodu, dane Azure i GCP), z doborem rozwiązania do archit
+  brillio-2-senior-ai-engineer-r01573854 :: o connect Moveworks assistants with enterprise applications including ServiceNow and Microsoft Teams. 3. Implement and maintain integrations for IT se
+new	7	data	SQL Server
+  barclays-software-engineer-ai-8 ::  Back-end development with Java/SpringBoot. Relational databases like SQL Server and Oracle. Experience using observability tools such as logging and 
+  bitwarden-senior-database-engineer :: WHAT YOU BRING TO BITWARDEN Must haves: Expert knowledge of Microsoft SQL Server and T-SQL: execution plans, indexing, locking and blocking, and query
+new	6	data	Bedrock
+  care-access-senior-machine-learning-engineer-2 :: ’ll use technologies like Python (and Clojure), AWS services (Athena, Bedrock, SageMaker, etc.), dbt, Prefect, and CI/CD automation with monitoring
+  deloitte-applied-ai-software-engineer-iii :: AWS, or GCP, including their AI/ML services such as Azure OpenAI, AWS Bedrock, or Vertex AI, plus application-level infrastructure-as-code and cost
+new	6	data	Computer Vision
+  a19lab-senior-computer-vision-engineer :: Senior Computer Vision Engineer Привіт! Ми створюємо системи автономної навігації для Drones
+  adobe-senior-machine-learning-engineer-5 :: on: PhD or master’s degree in computer engineering, Computer Science, Computer Vision, Robotics, or a related field, or equivalent experience. Technical Ex
+new	6	frameworks	JAX
+  adobe-senior-machine-learning-engineer-6 :: h at least one modern deep learning framework ( PyTorch , TensorFlow, JAX). Production experience with LLMs: prompt/context engineering, workin
+  calicolabs-intern-machine-learning-for-molecule-design-ms-or-phd ::  of Python and deep learning frameworks (such as PyTorch, TensorFlow, JAX) Strong analytical and quantitative problem solving skills Detail-ori
+new	6	data	NoSQL
+  brillio-2-data-scientist-r01574060 :: Integrate enterprise APIs (REST, GraphQL) and backend databases (SQL, NoSQL) with robust authentication and authorization patterns. Required Skil
+  codeforai-software-engineer-ai-code-trainer-python-web-full-stack ::  or Python. DevOps & Database Engineers familiar with API design, SQL/NoSQL databases, or scripting. Role & Responsibilities As an AI Code Traine
+new	6	data	Time Series
+  applied-product-data-analyst :: nce analysing telemetry, IoT, communications, networking, geospatial, time-series or event-based data. Experience defining analytical rules, classifica
+  caltech-data-scientist :: he analysis and visualization tools the assistant uses with catalogs, time series, spectra, and other archive data products, including the move from st
+new	5	cloud	Azure DevOps
+  datamatics-technologies-data-engineer-2 :: tioning, performance tuning, and incremental loading. Experience with Azure DevOps, Docker, Kubernetes, or Terraform. Exposure to Data Lake and Lakehous
+  global-force-usa-azure-devops-mlops-engineer-w2-no-c2c-or-1099-onsite-in-woburn-ma-posted-sam :: Azure Devops & Mlops Engineer - W2 (No C2C or 1099) - Onsite in Woburn, MA (Posted
+new	5	cloud	CDK
+  angeheuert-gmbh-ai-platform-engineer-m-w-d :: nfrastructure as Code – unter anderem Erfahrung mit Bicep, Terraform, CDK oder CloudFormation Sicherer Umgang mit Linux, Docker, Git und CI/CD 
+  moser-consulting-senior-aws-databricks-cloud-data-engineer-2 :: yed via code/infrastructure-as-code (e.g., CloudFormation, Terraform, CDK, SAM) — GUI/console-based Lambda creation is not acceptable - Hands-o
+new	5	data	Feature Engineering
+  care-access-senior-machine-learning-engineer-2 :: machine learning fundamentals (model selection, training, evaluation, feature engineering) and statistical modeling. Familiarity with NLP and large language mo
+  eso-data-scientist :: sets for modelling and analysis. * Conduct exploratory data analysis, feature engineering, model selection, and hyperparameter tuning using modern ML libraries
+new	5	cloud	Microservices
+  adobe-senior-machine-learning-engineer-6 :: als: proficiency in Python and/or Java, experience designing APIs and microservices, and comfort owning production systems end-to-end (deployment, monito
+  barclays-software-engineer-ai-8 ::  in Core Java, multi-threading processing, RESTful API, Spring Batch, Microservices Architecture. Spring MVC / Spring Boot / Spring Security. React, Java
+new	5	tools	Outlook
+  compasshealthnetwork-audit-data-analyst :: oficient in Microsoft Office applications, including Word, Excel, and Outlook, as required for the role QUALIFICATION(S): ADDITIONAL REQUIREMENTS M
+  edgewoodpartnersinsurancecenter-healthcare-claims-senior-data-analyst :: ple priorities and deadlines. Proficiency with Microsoft Excel, Word, Outlook, and PowerPoint. Advanced Excel skills a plus. Ability for some trave
+new	5	tools	PowerPoint
+  edgewoodpartnersinsurancecenter-healthcare-claims-senior-data-analyst :: s and deadlines. Proficiency with Microsoft Excel, Word, Outlook, and PowerPoint. Advanced Excel skills a plus. Ability for some travel, up to 10%. Pr
+  ewor-gmbh-applied-ai-robotics-engineer-100-remote-m-f-d-4 :: trong market validation and scalable traction as fast as possible. No PowerPoint presentations, no 7 layers of approval. Good ideas and fast execution
+new	5	tools	Slack
+  coupang-senior-enterprise-data-governance-platform-engineer :: gement. Experience integrating Microsoft 365, Google Workspace, Wiki, Slack, or Microsoft Teams with enterprise governance and security platforms
+  evolutioniq-senior-talent-sourcer-ai-insurance-saas :: ) proficient and savvy in other systems (LinkedIn Recruiter, G-Suite, Slack, etc) The ability to pitch and sell candidates on the opportunity to 
+new	5	data	Vertex AI
+  brillio-2-data-scientist-r01574060 :: Scientist - R01574060 Data Scientist Primary Skills Sagemaker Studio, Vertex AI, Data Robot, SageMaker, Privacy (Federated Learning, Privacy preservi
+  capgemini-google-agentic-ai-engineer :: rrollo de soluciones basadas en IA. Valoramos Experiencia con Gemini, Vertex AI, Agent Builder o herramientas equivalentes. Conocimientos en arquitec
+new	4	cloud	CloudFormation
+  angeheuert-gmbh-ai-platform-engineer-m-w-d :: ture as Code – unter anderem Erfahrung mit Bicep, Terraform, CDK oder CloudFormation Sicherer Umgang mit Linux, Docker, Git und CI/CD Erfahrung mit Postgr
+  mindex-data-engineer-hybrid :: bda and/or AWS Glue. Experience with infrastructure as code using AWS CloudFormation and Terraform, and familiarity with DevOps tools like AWS CodePipelin
+new	4	cloud	Lambda
+  mindex-data-engineer-hybrid :: databases, plus hands-on experience with serverless platforms such as AWS Lambda and/or AWS Glue. Experience with infrastructure as code using AWS Clo
+  moser-consulting-senior-aws-databricks-cloud-data-engineer-2 :: non-technical stakeholders - Build and maintain AWS-native pipelines (Lambda, ECS, EKS, S3) that ingest and store genomic data retrieved via API c
+new	4	frameworks	LangGraph
+  brillio-2-data-scientist-r01574060 ::  AI systems 2. Hands-on experience with agentic AI frameworks such as LangGraph, Google ADK, Mastra, or Claude Agent SDK 3. Operational expertise wit
+  deloitte-applied-ai-software-engineer-iii :: S, Python, C#, .NET, Java, SQL/NoSQL, PyTorch, TensorFlow, LangChain, LangGraph, as well as unit testing frameworks. 3+ years of experience building 
+new	4	frameworks	Matplotlib
+  caltech-data-scientist :: luding the scientific Python ecosystem (e.g., NumPy, pandas, Astropy, Matplotlib). Experience working with astronomical or other large scientific data
+  celanese-senior-engineer-digital-innovation :: You are familiar with data visualization tools and libraries, such as Matplotlib, Seaborn, or Plotly.  You have knowledge of software development met
+new	4	data	Neural Networks
+  a19lab-senior-computer-vision-engineer :: ing, nonlinear optimizations — Experience with some of the well-known neural network architectures — Ability to work with scientific articles, experience 
+  huawei-research-center-germany-phd-student-multi-tier-optical-circuit-switching-for-ai-datacenters :: rity with learning-based methods (e.g., reinforcement learning, graph neural networks), is a plus Solid understanding of datacenter network architectures a
+new	4	tools	SAP
+  aliz-senior-business-intelligence-developer-2 :: ecting or migrating BI tooling, especially off legacy platforms (e.g. SAP BusinessObjects, MicroStrategy, Cognos). Familiarity with the modern 
+  cbs-corporate-business-solutions-gmbh-senior-consultant-sap-bi-business-intelligence-m-w-d :: (Senior) Consultant SAP BI/ Business Intelligence (m/w/d) Wir sind die Berater der Weltmarktf
+new	4	tools	SharePoint
+  b3-consulting-poland-ai-trainer :: ji źródeł wiedzy i narzędzi przez MCP, API, konektory oraz RAG (Jira, SharePoint, wiki, ServiceNow, repozytoria kodu, dane Azure i GCP), z doborem roz
+  jobgether-digital-innovation-and-ai-developer :: support informed decision-making and improve operational performance. SharePoint and Digital Collaboration: Develop and maintain SharePoint Online sit
+new	3	data	Azure Data Factory
+  care-access-senior-data-engineer-2 :: tend engineering capacity. Technology and Tools: Use Databricks, DBT, Azure Data Factory, and SQL to architect and deploy robust data engineering solutions. I
+  datamatics-technologies-data-engineer-2 ::  data solutions. The ideal candidate will have strong experience with Azure Data Factory, Databricks, ETL processes, and CI/CD practices to support enterprise
+new	3	data	Delta Lake
+  jpmorgan-chase-software-engineer-iii-data-ai-ml :: ring. Implement Lakehouse solutions using Snowflake, Apache Spark and Delta Lake. Develop feature engineering capabilities that support machine-learni
+  nationsbenefits-llc-senior-data-engineer :: alable, high-performance ETL/ELT workflows using Databricks, PySpark, Delta Lake, and SQL Server. Claims & Encounter Processing Manage Medicaid encoun
+new	3	data	Fivetran
+  billigence-consultant-m-d-w-data-engineering :: das ist deine tägliche Basis Erfahrung mit Snowflake, DBT, Matillion, Fivetran oder Microsoft Fabric ist ein klares Plus Du kommunizierst klar und s
+  datamatics-technologies-data-engineer-2 :: Redshift, or BigQuery. Experience with Airflow, dbt, Glue, Talend, or Fivetran. Knowledge of Kafka or Kinesis. Experience with Git, data quality, da
+new	3	frameworks	LlamaIndex
+  blcks-ai-ai-engineer-m-w-d ::  Optimierung autonomer AI-Agenten mit modernen Frameworks (LangChain, LlamaIndex) oder Custom Runtimes Implementierung komplexer RAG-Systeme, semantis
+  ice-senior-ai-engineer-release-engineering :: nd Experience Experience with agentic technologies such as LangChain, LlamaIndex, LiteLLM, or AutoGen, along with the judgment to determine when a lea
+new	3	data	Pinecone
+  boosters-middle-data-engineer-justdone :: даних, alerts і troubleshooting. - Досвід роботи з Vector DB (Milvus, Pinecone, Weaviate, Qdrant) буде перевагою. - Ownership і самостійність - вміє
+  muki-technologies-ai-engineer :: l\-Augmented Generation). * Familiarity with vector databases such as Pinecone, ChromaDB, or FAISS. * Knowledge of PyTorch or TensorFlow. * Basic kn
+new	3	frameworks	Plotly
+  caltech-data-scientist ::  move from static plots to interactive visualizations (e.g., Bokeh or Plotly). Connect AstroFetch to additional archives (such as the Keck Observa
+  celanese-senior-engineer-digital-innovation :: ta visualization tools and libraries, such as Matplotlib, Seaborn, or Plotly.  You have knowledge of software development methodologies, such as 
+new	3	cloud	S3
+  moser-consulting-senior-aws-databricks-cloud-data-engineer-2 :: eholders - Build and maintain AWS-native pipelines (Lambda, ECS, EKS, S3) that ingest and store genomic data retrieved via API calls - Generat
+  mydna-inc-senior-data-pipeline-engineer-developer :: s (Nextflow, WDL/Cromwell, or Snakemake). AWS data stack proficiency (S3, Glue, EMR, Batch, Lambda, Redshift) and/or AWS HealthOmics. Distribu
+new	3	frameworks	Spring
+  barclays-software-engineer-ai-8 :: ood experience in Core Java, multi-threading processing, RESTful API, Spring Batch, Microservices Architecture. Spring MVC / Spring Boot / Spring 
+  devoteam-ai-engineering-s-nior ::  constituerait un avantage ● Expérience de plus de 10 ans en Dev Java/Spring Boot . Stack Technologique : Must Have : ● Utilisation de l' IA Agent
+new	3	data	Synapse
+  brillio-2-data-scientist-r01574060 :: EY), Azure ML, Bias Detection/Correction in Data, Big Query ML, Azure Synapse ML, Deployment Strategies (A/B, Blue green, Canary), Model testing, I
+  datamatics-technologies-data-engineer-2 :: nd Python and/or Scala programming skills. Experience with Snowflake, Synapse Analytics, Redshift, or BigQuery. Experience with Airflow, dbt, Glue,
+new	2	data	A/B Testing
+  kredivo-group-data-scientist-ai-collection :: is a strong plus - Solid grounding in experimentation and statistics (A/B testing, causal inference basics) - Experience deploying models to production
+  te-connectivity-analyst-data-insights-ii ::  Understanding of marketing measurement concepts such as attribution, A/B testing, customer lifetime value, retention, and funnel analysis. Exceptional
+new	2	data	Azure Machine Learning
+  brillio-2-data-scientist-r01574060 :: tabricks ML, Model Monitoring, Explainability (SHAPE, LIME, SHAPLEY), Azure ML, Bias Detection/Correction in Data, Big Query ML, Azure Synapse ML, D
+  eso-data-scientist :: s** (It’s a plus if you have): * Experience deploying ML models using Azure Machine Learning or other cloud\-native ML platforms. * Familiarity with Snowflake for
+new	2	cloud	Bicep
+  angeheuert-gmbh-ai-platform-engineer-m-w-d :: t Azure oder AWS Infrastructure as Code – unter anderem Erfahrung mit Bicep, Terraform, CDK oder CloudFormation Sicherer Umgang mit Linux, Docker
+  mission-underwriting-services-machine-learning-ops-ai-engineer :: ent, test, and production environments. Create reusable Terraform and Bicep modules with version control, peer review, automated validation, and 
+new	2	tools	Bitbucket
+  ice-senior-ai-engineer-release-engineering :: e with CI/CD and Git-based source control platforms such as GitHub or Bitbucket (GitHub preferred). AI, Agents, and LLMs Understanding of agentic pat
+  mission-underwriting-services-machine-learning-ops-ai-engineer :: ion, release controls, and rollback procedures using Azure DevOps and Bitbucket Pipelines. Security, governance, and risk controls Implement identity
+new	2	frameworks	Bootstrap
+  arizona-state-university-ai-software-engineer-senior ::  responsive design frameworks and modern development tooling, such as Bootstrap, Material Design, Webpack, or Gulp. Demonstrated knowledge of the sof
+  omgtech-bioinformatics-pipeline-engineer-remote-us :: s JSON-based RESTful APIs Web Frameworks: Python Flask, React Native, Bootstrap Reporting: Familiarity with R Markdown and Jupyter Notebook Visualiza
+new	2	languages	C
+  anduril-industries-machine-learning-tracking-engineer-2 :: ualifications Professional experience in one or more of Python, Rust, C++, or C, with a clear track record of using these languages professionally So
+  nvidia-senior-applications-software-engineer-perception-and-sensor-fusion :: ing, or related technical field (or equivalent experience). Excellent C/C++ development skills with good knowledge of Python. Ability to adapt to
+new	2	tools	Google Analytics
+  empire-state-realty-trust-revenue-data-analytics-engineer :: is, and forecasts * Integrate data from third\-party platforms (e.g., GA4, Salesforce, Yardi, Ventrata) and external sources into a unified dat
+  te-connectivity-analyst-data-insights-ii :: omation, CRM, and digital analytics platforms (e.g., Adobe Analytics, Google Analytics, Eloqua, Salesforce, and advertising platforms). Understanding of mar
+new	2	cloud	Kibana
+  barclays-software-engineer-ai-8 :: bservability tools such as logging and metrics for debugging (Elastic/Kibana). Some other highly valued skills may include: GitLab/Bit Bucket. Und
+  brillio-2-data-scientist-r01574060 :: ning, Privacy preserving Algorithms), Model Provisioning: Kubernetes, Kibana, Databricks ML, Model Monitoring, Explainability (SHAPE, LIME, SHAPLE
+new	2	data	Kinesis
+  datamatics-technologies-data-engineer-2 :: e with Airflow, dbt, Glue, Talend, or Fivetran. Knowledge of Kafka or Kinesis. Experience with Git, data quality, data lineage, and data governance
+  mydna-inc-senior-data-pipeline-engineer-developer :: Omics. Distributed processing and streaming frameworks (Spark, Kafka, Kinesis). Data warehouse and transformation tooling (Snowflake, dbt). Infrast
+new	2	tools	Maven
+  barclays-software-engineer-ai-8 :: ript. Design and implementation of RESTful services. Build Tools like Maven or Gradle. Using Test Framework - Unit Test (Junit/Mockito) / Mutatio
+  maven-robotics-robotics-ai-research-engineer :: Robotics AI Research Engineer About Maven Maven Robotics designs, builds, and deploys intelligent robotics for 
+new	2	cloud	OpenShift
+  barclays-software-engineer-ai-8 :: egration and DevOps using GitLab. Hands-on experience with Docker/K8s/OpenShift. Good experience in Database queries design and Unix commands. Bankin
+  ice-senior-ai-engineer-release-engineering :: nce with containers and orchestration platforms such as Kubernetes or OpenShift, along with proficiency in Linux environments. Experience troubleshoo
+new	2	data	Pub/Sub
+  boosters-middle-data-engineer-justdone ::  event-driven pipelines - Airflow, Prefect, Dagster, Kafka, RabbitMQ, Pub/Sub або аналоги. - Розуміння Data Quality та Observability - моніторинг, 
+  ontrac-solutions-sr-full-stack-software-engineer-ai-agents-2 :: nts and services with Cloud Trace, Cloud Logging, and OpenTelemetry • Pub/Sub, Memorystore, and BigQuery • Integration of agents with Gemini Enterp
+new	2	data	Reinforcement Learning
+  huawei-research-center-germany-phd-student-multi-tier-optical-circuit-switching-for-ai-datacenters :: tive optimization, and familiarity with learning-based methods (e.g., reinforcement learning, graph neural networks), is a plus Solid understanding of datacenter 
+  maven-robotics-robotics-ai-research-engineer :: ion systems evolve Innovate Real-World RL: Formulate and deploy novel Reinforcement Learning and policy extraction methods specifically designed for physical, rea
+new	2	cloud	Serverless
+  mindex-data-engineer-hybrid :: xperience with OLTP and OLAP databases, plus hands-on experience with serverless platforms such as AWS Lambda and/or AWS Glue. Experience with infrast
+  node-digital-ai-ml-engineer-midlevel :: entations) is a plus Knowledge of AWS cloud architecture patterns and serverless computing Experience with CI/CD pipelines and DevSecOps practices Kno
+new	2	tools	Unix
+  barclays-software-engineer-ai-8 ::  Docker/K8s/OpenShift. Good experience in Database queries design and Unix commands. Banking domain / Reg Reporting knowledge. Problem solving s
+  servicenow-software-engineer-ai-developer-products :: ource control, ServiceNow instances, profilers, system administration/Unix tools) Qualifications Experience in leveraging or critically thinking
+new	2	data	Weaviate
+  boosters-middle-data-engineer-justdone :: rts і troubleshooting. - Досвід роботи з Vector DB (Milvus, Pinecone, Weaviate, Qdrant) буде перевагою. - Ownership і самостійність - вмієш не лише 
+  my-amazon-guy-ai-engineer :: kflows Familiarity with vector databases such as Chroma, Pinecone, or Weaviate Comfortable working with APIs and webhooks (Slack, Asana, Gmail, etc.
+new	2	tools	Windows
+  iserv-it-support-technician-tier-i-ai-integrated-3 :: al contact through resolution or appropriate escalation. Troubleshoot Windows operating systems, Microsoft 365, email, networking, hardware, and so
+  us-acute-care-solutions-ai-engineer-4 :: onment, including GPU infrastructure, inference serving, and Linux or Windows server administration. Working knowledge of SQL Server, including wri
+new	2	languages	XML
+  arizona-state-university-ai-software-engineer-senior :: d web technologies and integration patterns, including HTTP or HTTPS, XML, JSON, AJAX, REST APIs, and GraphQL. Experience with responsive desig
+  node-digital-ai-ml-engineer-midlevel ::  optimization, caching and security Experience with JSON, SOAP, Rest, XML, XHTML, XSD and XSLT Strong knowledge of object-oriented concepts and
+new	1	tools	Alteryx
+  billigence-consultant-m-d-w-data-engineering :: astruktur mit Tools wie Snowflake, Databricks, Microsoft Fabric, DBT, Alteryx oder ähnlichen Plattformen Entwicklung von BI-Lösungen mit Tableau, P
+new	1	tools	Amplitude
+  boosters-middle-data-engineer-justdone :: s. Підтримуватимеш і розвиватимеш потоки даних від RabbitMQ до DWH та Amplitude / Reteno. - Інтеграція джерел даних. Підключатимеш нові та підтримува
+new	1	tools	Android
+  lxt-part-time-retail-data-collection-associate-connecticut-driving-role :: tween multiple retail locations during the workday Smartphone (iOS or Android) capable of running the required application Reliable internet access
+new	1	data	Athena
+  care-access-senior-machine-learning-engineer-2 :: ale. You’ll use technologies like Python (and Clojure), AWS services (Athena, Bedrock, SageMaker, etc.), dbt, Prefect, and CI/CD automation with m
+new	1	frameworks	AutoGen
+  ice-senior-ai-engineer-release-engineering ::  with agentic technologies such as LangChain, LlamaIndex, LiteLLM, or AutoGen, along with the judgment to determine when a leaner custom approach i
+new	1	data	Avro
+  ligadata-junior-data-engineer :: ured and semi-structured data formats such as Parquet, JSON, CSV, and Avro . Support applications and data workloads running on Kubernetes (K8s)
+new	1	data	AWS Glue
+  mindex-data-engineer-hybrid :: nds-on experience with serverless platforms such as AWS Lambda and/or AWS Glue. Experience with infrastructure as code using AWS CloudFormation and 
+new	1	languages	Clojure
+  care-access-senior-machine-learning-engineer-2 ::  and deploy models at scale. You’ll use technologies like Python (and Clojure), AWS services (Athena, Bedrock, SageMaker, etc.), dbt, Prefect, and 
+new	1	cloud	Cloud Run
+  ontrac-solutions-sr-full-stack-software-engineer-ai-agents-2 :: loyment and operation of agents and application services on GCP using Cloud Run and Agent Engine • Gemini models on Vertex AI, including prompt desig
+new	1	data	CUDA
+  nvidia-senior-applications-software-engineer-perception-and-sensor-fusion :: mes. Familiarity of NVIDIA DRIVE platform and NVIDIA GPU hardware and CUDA programming. Software development experience on QNX or equivalent RTO
+new	1	cloud	ECS
+  moser-consulting-senior-aws-databricks-cloud-data-engineer-2 :: nical stakeholders - Build and maintain AWS-native pipelines (Lambda, ECS, EKS, S3) that ingest and store genomic data retrieved via API calls 
+new	1	cloud	EKS
+  moser-consulting-senior-aws-databricks-cloud-data-engineer-2 ::  stakeholders - Build and maintain AWS-native pipelines (Lambda, ECS, EKS, S3) that ingest and store genomic data retrieved via API calls - Gen
+new	1	data	EMR
+  mydna-inc-senior-data-pipeline-engineer-developer :: w, WDL/Cromwell, or Snakemake). AWS data stack proficiency (S3, Glue, EMR, Batch, Lambda, Redshift) and/or AWS HealthOmics. Distributed process
+new	1	frameworks	FAISS
+  muki-technologies-ai-engineer :: ). * Familiarity with vector databases such as Pinecone, ChromaDB, or FAISS. * Knowledge of PyTorch or TensorFlow. * Basic knowledge of Docker, A
+new	1	tools	Gradle
+  barclays-software-engineer-ai-8 :: ign and implementation of RESTful services. Build Tools like Maven or Gradle. Using Test Framework - Unit Test (Junit/Mockito) / Mutation (Pi Test
+new	1	data	Great Expectations
+  jellyfish-data-engineer ::  data. You have experience with data quality testing frameworks (like Great Expectations or Soda). You’ve interacted with cloud cost allocation tracking or to
+new	1	data	HBase
+  ligadata-junior-data-engineer :: hnologies such as Hadoop, HDFS, Hive, Spark, Presto/Trino, Kafka, and HBase . Perform data validation, reconciliation, and data-quality checks. D
+new	1	data	HDFS
+  ligadata-junior-data-engineer :: sing Apache Airflow . Work with Big Data technologies such as Hadoop, HDFS, Hive, Spark, Presto/Trino, Kafka, and HBase . Perform data validatio
+alias	1	data	Hive
+  ligadata-junior-data-engineer :: pache Airflow . Work with Big Data technologies such as Hadoop, HDFS, Hive, Spark, Presto/Trino, Kafka, and HBase . Perform data validation, rec
+new	1	cloud	IAM
+  mission-underwriting-services-machine-learning-ops-ai-engineer :: rol, peer review, and policy as code. Experience with cloud security, IAM, networking, secrets management, encryption, vulnerability management
+new	1	tools	iOS
+  lxt-part-time-retail-data-collection-associate-connecticut-driving-role :: rive between multiple retail locations during the workday Smartphone (iOS or Android) capable of running the required application Reliable inte
+new	1	frameworks	JUnit
+  barclays-software-engineer-ai-8 :: . Build Tools like Maven or Gradle. Using Test Framework - Unit Test (Junit/Mockito) / Mutation (Pi Test/Stryker) / Component Test (Karate Wiremo
+new	1	tools	Jupyter
+  omgtech-bioinformatics-pipeline-engineer-remote-us :: k, React Native, Bootstrap Reporting: Familiarity with R Markdown and Jupyter Notebook Visualization: Experience with any of ggplot2/tidyverse, Plo
+new	1	tools	Metabase
+  advatix-inc-data-analyst :: Cloud Platform (GCP) BigQuery Snowflake Redshift dbt Python Terraform Metabase ETL and data automation Business intelligence and data visualization 
+new	1	tools	MicroStrategy
+  aliz-senior-business-intelligence-developer-2 :: I tooling, especially off legacy platforms (e.g. SAP BusinessObjects, MicroStrategy, Cognos). Familiarity with the modern data stack: dbt, orchestration 
+new	1	data	Milvus
+  boosters-middle-data-engineer-justdone :: у на перетині Data та AI. Зможеш долучатися до NLP-задач, працювати з Milvus і переймати досвід команди. - Перспективи зростання. Розвиватися до S
+new	1	tools	Miro
+  jobgether-digital-innovation-and-ai-developer :: on, process mapping, diagramming, and design platforms such as Lucid, Miro, Visio, or equivalent tools. Communication Skills: Excellent written 
+new	1	frameworks	NLTK
+  celanese-senior-engineer-digital-innovation :: atural language processing (NLP) techniques and tools, such as SpaCy, NLTK, or Hugging Face.  You are familiar with data visualization tools an
+new	1	tools	npm
+  supabase-software-engineer-ai-tooling :: ence. Write strong TypeScript and know the JavaScript ecosystem well: npm, ES modules, bundlers, compatibility. Are deeply familiar with the AI
+new	1	frameworks	ONNX
+  mythic-compiler-engineer-machine-learning-compiler ::  not required Experience with machine learning compiler stacks (e.g., ONNX, MLIR, TVM, XLA, IREE, PyTorch), with contributions to MLIR or LLVM p
+new	1	tools	OpenAPI
+  jobgether-digital-innovation-and-ai-developer :: and Integration Knowledge: Working knowledge of RESTful APIs, Swagger/OpenAPI specifications, data integrations, and technical documentation. Devel
+new	1	cloud	OpenTelemetry
+  ontrac-solutions-sr-full-stack-software-engineer-ai-agents-2 :: vability for agents and services with Cloud Trace, Cloud Logging, and OpenTelemetry • Pub/Sub, Memorystore, and BigQuery • Integration of agents with Gem
+new	1	data	Parquet
+  ligadata-junior-data-engineer :: issues. Work with structured and semi-structured data formats such as Parquet, JSON, CSV, and Avro . Support applications and data workloads runnin
+new	1	frameworks	Polars
+  eso-data-scientist :: ore data science libraries: pandas, numpy, scikit\-learn, matplotlib, polars, etc. * Experience with ML model development, evaluation, and deploym
+new	1	data	Presto
+  ligadata-junior-data-engineer ::  . Work with Big Data technologies such as Hadoop, HDFS, Hive, Spark, Presto/Trino, Kafka, and HBase . Perform data validation, reconciliation, an
+new	1	cloud	Pulumi
+  mydna-inc-senior-data-pipeline-engineer-developer ::  Infrastructure as code practices (Terraform, CDK, CloudFormation, or Pulumi). Familiarity with .NET (C#) and/or C++ as supporting languages for i
+new	1	tools	Qlik
+  aliz-senior-business-intelligence-developer-2 :: lding. Build the migrated reports in the corporate BI tool (Looker or Qlik) based on BigQuery models. Retire and hand over. Decommission accepte
+new	1	data	RabbitMQ
+  boosters-middle-data-engineer-justdone :: иток event pipelines. Підтримуватимеш і розвиватимеш потоки даних від RabbitMQ до DWH та Amplitude / Reteno. - Інтеграція джерел даних. Підключатиме
+new	1	data	RDS
+  moser-consulting-senior-aws-databricks-cloud-data-engineer-2 :: esource provisioning - Database experience with databases such as AWS RDS, MySQL, or PostgreSQL - Familiarity with D3.js for building custom da
+new	1	frameworks	React Native
+  omgtech-bioinformatics-pipeline-engineer-remote-us :: rfaces, such as JSON-based RESTful APIs Web Frameworks: Python Flask, React Native, Bootstrap Reporting: Familiarity with R Markdown and Jupyter Noteboo
+new	1	frameworks	SciPy
+  kla-senior-applied-scientist-ai-ml-calibration-optimization-2 :: -computing framework such as PyTorch, TensorFlow, JAX, scikit\-learn, SciPy or a comparable environment. * Experience working with substantial en
+new	1	frameworks	Seaborn
+  celanese-senior-engineer-digital-innovation :: liar with data visualization tools and libraries, such as Matplotlib, Seaborn, or Plotly.  You have knowledge of software development methodologie
+new	1	frameworks	Semantic Kernel
+  everest-technologies-sr-c-developer-ai-exp :: e AI build phase) 1+ year hands-on LLM integration RAG implementation Semantic Kernel or a similar orchestration framework Building APIs for AI use cases P
+new	1	cloud	Splunk
+  tsg-risk-management-senior-cribl-pipeline-engineer-security-data-engineer :: working with security telemetry, OCSF mapping, Snowflake engineering, Splunk, AWS, and enterprise-scale data environments is strongly preferred. C
+new	1	data	SSIS
+  michigan-farm-bureau-family-of-companies-data-engineer :: lt In Job Summary & Responsibilities To build, manage, optimize, and assist in the design of data pipelines in support of information, analytics
+new	1	cloud	Step Functions
+  mydna-inc-senior-data-pipeline-engineer-developer :: . Production experience with a workflow orchestrator (Argo Workflows, Step Functions, Prefect, Dagster, Airflow, or similar). Production experience with c
+new	1	frameworks	Streamlit
+  apexanalytix-data-engineering-intern-summer-2027 :: data pipelines, architectures, and tools. Build UI applications using Streamlit or a similar framework to create product prototypes and gather feedba
+new	1	tools	SVN
+  node-digital-ai-ml-engineer-midlevel :: s is desirable Experience working with a toolchain that includes TFS, SVN, Git Involved in different phases of SDLC and have good working expos
+new	1	tools	Swagger
+  jobgether-digital-innovation-and-ai-developer :: ns. API and Integration Knowledge: Working knowledge of RESTful APIs, Swagger/OpenAPI specifications, data integrations, and technical documentatio
+new	1	data	Talend
+  datamatics-technologies-data-engineer-2 :: Analytics, Redshift, or BigQuery. Experience with Airflow, dbt, Glue, Talend, or Fivetran. Knowledge of Kafka or Kinesis. Experience with Git, dat
+new	1	tools	ThoughtSpot
+  billigence-consultant-m-d-w-data-engineering :: en Plattformen Entwicklung von BI-Lösungen mit Tableau, Power BI oder ThoughtSpot Zusammenarbeit mit Stakeholdern zur Erfassung von Anforderungen und U
+new	1	frameworks	Transformers
+  jobverse-io-senior-machine-learning-engineer :: nference strategies, leveraging PyTorch, TensorFlow, and Hugging Face Transformers for model development, fine-tuning, and optimization Implement model 
+new	1	data	Trino
+  ligadata-junior-data-engineer ::  with Big Data technologies such as Hadoop, HDFS, Hive, Spark, Presto/Trino, Kafka, and HBase . Perform data validation, reconciliation, and data
+new	1	tools	Visio
+  jobgether-digital-innovation-and-ai-developer :: ocess mapping, diagramming, and design platforms such as Lucid, Miro, Visio, or equivalent tools. Communication Skills: Excellent written and ver
+new	1	tools	Visual Studio
+  michigan-farm-bureau-family-of-companies-data-engineer :: e to five years' experience working with Microsoft SQL Server, T-SQL, Visual Studio IDE, and SSIS (or equivalent ETL platforms) required. Current knowled
+new	1	frameworks	Webpack
+  arizona-state-university-ai-software-engineer-senior :: s and modern development tooling, such as Bootstrap, Material Design, Webpack, or Gulp. Demonstrated knowledge of the software development lifecycl
+--- baseline watch ---
+R	3
+  beghouconsulting-consultant-data-warehouse-300 :: ciency in Microsoft Office products & data analysis tools (e.g., SQL, Python, R) Strong project management and people management skills. Excellent ve
+  kohl-s-senior-data-scientist-remote-2 :: g modern analytics tools, programming languages, and cloud platforms (Python, R, Spark, SQL, GCP, etc.) * Strong problem\-solving skills with an emph
+Go	5
+  askable-software-engineer-ai-coding-tasks :: mployer or client code) Strong in at least one of Python, TypeScript, Go, Rust, Java or C++ Solid with Docker, Linux, Git and automated testin
+  brillio-2-data-scientist-r01574060 :: a Robot, SageMaker, Privacy (Federated Learning, Privacy preserving Algorithms), Model Provisioning: Kubernetes, Kibana, Databricks ML, Model 
+Rust	4
+  adobe-senior-machine-learning-engineer-5 :: n one or more programming languages, including Python, C++, Java, and Rust. Strengths you’ll need: Exceptional analytical and quantitative probl
+  anduril-industries-machine-learning-tracking-engineer-2 :: ired Qualifications Professional experience in one or more of Python, Rust, C++, or C, with a clear track record of using these languages profes
+Flask	3
+  caltech-data-scientist ::  Plotly, or similar). Experience with Python web frameworks (FastAPI, Flask), Git-based collaboration, automated testing, and CI. Familiarity wit
+  my-amazon-guy-ai-engineer :: ing or backend LLM development Strong proficiency in Python (FastAPI, Flask, or similar frameworks) Hands-on experience with LangChain or OpenAI 
+Spark	11
+  babel-data-ai-engineer-junior ::  * Power BI y herramientas de visualización de datos. * Databricks. * Apache Spark y PySpark. * Integración y consumo de APIs REST. * Conceptos básicos 
+  bluesight-data-engineer :: nsive field * Working skills in SQL\-style or distributed (MapReduce, Spark, etc) querying, comfortable with different data types, joins and aggr
+Excel	6
+  compasshealthnetwork-audit-data-analyst ::  Must be proficient in Microsoft Office applications, including Word, Excel, and Outlook, as required for the role QUALIFICATION(S): ADDITIONAL R
+  edgewoodpartnersinsurancecenter-healthcare-claims-senior-data-analyst :: anaging multiple priorities and deadlines. Proficiency with Microsoft Excel, Word, Outlook, and PowerPoint. Advanced Excel skills a plus. Ability
+SAS	0
+Helm	0
+Looker	4
+  aliz-senior-business-intelligence-developer-2 :: on and building. Build the migrated reports in the corporate BI tool (Looker or Qlik) based on BigQuery models. Retire and hand over. Decommission
+  capgemini-google-agentic-ai-engineer :: hando datos de Enterprise Data Warehouse (EDW) y la capa semántica de Looker. Integrar agentes de IA con APIs, aplicaciones empresariales y servic
+dbt	10
+  advatix-inc-data-analyst :: th data warehouses and large-scale data environments. Experience with dbt, Python, and Terraform. Strong experience within the Google Cloud Pla
+  aliz-senior-business-intelligence-developer-2 :: ects, MicroStrategy, Cognos). Familiarity with the modern data stack: dbt, orchestration (e.g. Airflow), and data cataloguing / governance tool
+Java	13
+  adobe-senior-machine-learning-engineer-5 :: ficiency in one or more programming languages, including Python, C++, Java, and Rust. Strengths you’ll need: Exceptional analytical and quantita
+  adobe-senior-machine-learning-engineer-6 :: trong software engineering fundamentals: proficiency in Python and/or Java, experience designing APIs and microservices, and comfort owning prod
+React	10
+  anduril-industries-machine-learning-tracking-engineer-2 :: security clearance Preferred Qualifications TypeScript or JavaScript, React, and/or NodeJS Pytorch Python FastAPI CesiumJS Experience with faster
+  arizona-state-university-ai-software-engineer-senior :: 5, CSS3, Node.js, and a major JavaScript library or framework such as React or Vue. Experience with front-end and back-end web technologies and i
+Hive	0

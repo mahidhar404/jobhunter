@@ -1,0 +1,13 @@
+{
+  "model": "qwen2.5:0.5b",
+  "sample": "b-markdown-ish.txt",
+  "wall_s": 0.281,
+  "error": null,
+  "total_duration_ns": 264371000,
+  "load_duration_ns": 1753700,
+  "prompt_eval_count": 225,
+  "prompt_eval_duration_ns": 11063000,
+  "eval_count": 92,
+  "eval_duration_ns": 246208000,
+  "chars": 409
+}

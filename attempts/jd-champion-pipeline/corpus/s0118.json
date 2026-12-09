@@ -1,0 +1,20 @@
+{
+  "id": "s0118",
+  "key": "ed620ba53a80",
+  "source": "breezy",
+  "source_family": "other",
+  "company": "Dewpoint",
+  "title": "Sr. Full Stack Java Developer - AI Assisted Development",
+  "issue_tags": [
+    "markdown"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 1674,
+  "text": "- Must be local to Lansing, Michigan for onsite reviews and on-site work requirements. \n- No remote option. \n- 4 days working onsite required. \n- W2 only (Direct / 1-layer visa). \n- Please No C2C or 3rd Party Submissions.\nSummary\nWe are looking for a Sr. Full Stack Developer - AI Assisted Development.  The ideal candidate should have at least 8 years of experience and be a strong problem solver with excellent analytical reasoning and critical thinking skills.  The candidate should be a forward thinker with a solution-oriented mindset and the ability to communicate ideas clearly.\nIn addition, the ideal candidate should demonstrate strong proficiency for leveraging AI assisted development tools (e.g. GitHub Copilot or similar coding agents) to improve efficiency, code quality, and delivery timelines. A strong technical foundation is required to effectively generate, validate, and delivery production-ready code.\nMust Have Technical Skills:\n- Hands-on experience using AI coding assistants (e.g., GitHub Copilot) for code generation, debugging, and optimization\n- Ability to effectively write, refine, and iterate prompts to guide AI tools for development tasks\n- Experience validating AI-generated code for accuracy, performance, and security\n- Core Java\n- Java EE\n- RESTful Microservices\n- Jersey\n- SQL, PL/SQL\n- Oracle Database\n- Angular / TypeScript / Node.js\n- HTML/CSS\n- Deep understanding of JVM and performance profiling\nNice to Have Technical Skills:\n- Advanced usage of GitHub Copilot or other AI-based development tools and prompt engineering expertise\n- CI/CD processes\n- DevOps methodologies\n- Unix / Shell scripting\n- Docker\n- Memcache / Redis\n- SAML",
+  "html": "",
+  "gold": "- Must be local to Lansing, Michigan for onsite reviews and on-site work requirements.\n\n- No remote option.\n\n- 4 days working onsite required.\n\n- W2 only (Direct / 1-layer visa).\n\n- Please No C2C or 3rd Party Submissions.\n\nSummary\n\nWe are looking for a Sr. Full Stack Developer - AI Assisted Development.\n\nThe ideal candidate should have at least 8 years of experience and be a strong problem solver with excellent analytical reasoning and critical thinking skills.\n\nThe candidate should be a forward thinker with a solution-oriented mindset and the ability to communicate ideas clearly.\n\nIn addition, the ideal candidate should demonstrate strong proficiency for leveraging AI assisted development tools (e.g. GitHub Copilot or similar coding agents) to improve efficiency, code quality, and delivery timelines.\n\nA strong technical foundation is required to effectively generate, validate, and delivery production-ready code.\n\n#### Must Have Technical Skills\n\n- Hands-on experience using AI coding assistants (e.g., GitHub Copilot) for code generation, debugging, and optimization\n\n- Ability to effectively write, refine, and iterate prompts to guide AI tools for development tasks\n\n- Experience validating AI-generated code for accuracy, performance, and security\n\n- Core Java\n\n- Java EE\n\n- RESTful Microservices\n\n- Jersey\n\n- SQL, PL/SQL\n\n- Oracle Database\n\n- Angular / TypeScript / Node.js\n\n- HTML/CSS\n\n- Deep understanding of JVM and performance profiling\n\n#### Nice to Have\n\n#### Technical Skills\n\n- Advanced usage of GitHub Copilot or other AI-based development tools and prompt engineering expertise\n\n- CI/CD processes\n\n- DevOps methodologies\n\n- Unix / Shell scripting\n\n- Docker\n\n- Memcache / Redis\n\n- SAML",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

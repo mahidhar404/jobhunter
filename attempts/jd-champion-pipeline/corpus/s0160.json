@@ -1,0 +1,22 @@
+{
+  "id": "s0160",
+  "key": "synth09",
+  "source": "indeed",
+  "source_family": "indeed",
+  "company": "Example Retail",
+  "title": "Reporting Analyst",
+  "issue_tags": [
+    "boilerplate",
+    "short",
+    "wall"
+  ],
+  "has_html": false,
+  "synthetic": true,
+  "orig_len": 410,
+  "text": "Example Retail needs a Reporting Analyst who can refresh the Monday pack, trace a metric back to the source table, and explain a miss without a slide deck. The team is four people. Tools already in use are Excel and SQL. This employer is an equal opportunity employer and recruits without regard to race, color, religion, sex, or veteran status. Salary is not stated. No degree is named beyond the work itself.",
+  "html": "",
+  "gold": "Example Retail needs a Reporting Analyst who can refresh the Monday pack, trace a metric back to the source table, and explain a miss without a slide deck.\n\nThe team is four people.\n\nTools already in use are Excel and SQL. This employer is an equal opportunity employer and recruits without regard to race, color, religion, sex, or veteran status.\n\nSalary is not stated.\n\nNo degree is named beyond the work itself.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

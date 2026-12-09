@@ -1,0 +1,16 @@
+{
+  "wall_s": 10.586,
+  "error": null,
+  "total_duration_ns": 10553631700,
+  "load_duration_ns": 8284961800,
+  "prompt_eval_count": 305,
+  "prompt_eval_duration_ns": 392980000,
+  "eval_count": 318,
+  "eval_duration_ns": 1863931000,
+  "chars": 1437,
+  "done": true,
+  "done_reason": "stop",
+  "model": "granite3-moe:1b",
+  "sample": "a-amazon-wall.txt",
+  "size_bytes": 821857243
+}

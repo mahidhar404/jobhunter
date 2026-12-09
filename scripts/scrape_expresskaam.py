@@ -72,6 +72,8 @@ COUNTRY_ALIASES: dict[str, str] = {
     "u.s.a.": "USA",
     "united states": "USA",
     "united states of america": "USA",
+    "in": "India",
+    "india": "India",
 }
 
 
@@ -155,7 +157,7 @@ def jobs_url(
     return f"{JOBS_API}?{urlencode(params)}"
 
 
-def normalize_job(job: dict) -> dict | None:
+def normalize_job(job: dict, *, country: str | None = None) -> dict | None:
     title = (job.get("title") or "").strip()
     apply_url = (job.get("url") or "").strip()
     if not title or not apply_url:
@@ -173,6 +175,12 @@ def normalize_job(job: dict) -> dict | None:
         location = f"{location} ({remote})"
     elif remote:
         location = remote
+    effective_country = (country or job.get("country") or "").strip()
+    is_india = effective_country.lower() == "india"
+    if not location:
+        location = effective_country or ("India" if is_india else "")
+    elif is_india and "india" not in location.lower() and location.lower() in ("remote", "work from home", "wfh", "hybrid", "onsite", "on-site"):
+        location = f"{location}, India"
     company = job.get("source_name") or ""
     posted = _parse_date(job.get("posted_date"))
     return {
@@ -185,8 +193,8 @@ def normalize_job(job: dict) -> dict | None:
         "description": description,
         "date_posted": posted,
         "job_type": "fulltime",
-        "location": location or (job.get("country") or ""),
-        "search_term": f"us:{SITE}",
+        "location": location,
+        "search_term": f"{'india' if is_india else 'us'}:{SITE}",
         "expresskaam_id": job.get("id"),
     }
 
@@ -266,7 +274,7 @@ def scrape(
         for job in jobs:
             if not isinstance(job, dict):
                 continue
-            row = normalize_job(job)
+            row = normalize_job(job, country=country)
             if not row:
                 continue
             if known and listing_is_known(row, known):

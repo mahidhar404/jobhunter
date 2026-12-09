@@ -1,0 +1,21 @@
+{
+  "id": "s0146",
+  "key": "33e97f000d89",
+  "source": "recovered",
+  "source_family": "other",
+  "company": "4P Consulting",
+  "title": "Inc Data Engineer Iv 4P",
+  "issue_tags": [
+    "markdown",
+    "short"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 484,
+  "text": "**Position: Data Engineer IV**\n\n**Location: Atlanta, GA**\n\n**Duration: 6 Months**  \n\n**Client: Southern Company Services**  \n\n  \n\n\n\nSouthern Company Services is seeking an experienced Data Engineer IV to design, build, and support scalable data pipelines, integrations, and cloud\\-based data solutions.\n\n\nThis role is focused on data engineering in a software development environment, including ETL/ELT pipelines, APIs, event\\-driven integrations, microservices, and enterprise system",
+  "html": "",
+  "gold": "#### **Position: Data Engineer IV**\n\n#### **Location: Atlanta, GA**\n\n#### **Duration: 6 Months**\n\n#### **Client: Southern Company Services**\n\nSouthern Company Services is seeking an experienced Data Engineer IV to design, build, and support scalable data pipelines, integrations, and cloud\\-based data solutions.\n\nThis role is focused on data engineering in a software development environment, including ETL/ELT pipelines, APIs, event\\-driven integrations, microservices, and enterprise system",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

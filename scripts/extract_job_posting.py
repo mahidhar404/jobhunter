@@ -84,6 +84,9 @@ MIN_DESCRIPTION_CHARS = 200  # below this, treat a generic-fallback extraction a
 UNREACHABLE_PATTERNS = {
     "icims (Akamai-protected)": re.compile(r"icims\.com"),
     "linkedin (needs authenticated session)": re.compile(r"linkedin\.com"),
+    # Indeed viewjob/rc URLs return HTTP 401 to this worker. Do not spend
+    # a Playwright launch on them.
+    "indeed (HTTP 401)": re.compile(r"(?:^|[./])indeed\.com", re.I),
 }
 
 WORKDAY_HOST_RE = re.compile(

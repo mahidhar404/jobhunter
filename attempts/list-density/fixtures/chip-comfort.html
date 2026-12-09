@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=390">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/theme.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/omnidex-shell.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/portal.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/portal_extras.css">
+<style>
+  body { margin:0; background:#000; color:#d2d6dc; width:390px; }
+  #portal-app { width:390px; }
+</style>
+</head><body data-theme="dark">
+<div id="portal-app"><div id="job-list">
+  <div class="job-row" data-id="booz">
+    <div class="status-rail open"></div>
+    <div>
+      <div class="co">Booz Allen Hamilton</div>
+      <div class="ttl">Data Scientist, Mid</div>
+      <div class="meta-line">
+        <span class="tag salary">$112.8K–$257K</span>
+        <span class="tag yoe">10+</span>
+        <span class="tag work-mode">Hybrid</span>
+        <span class="tag source">adzuna</span>
+        <span class="tag source">indeed</span>
+        <span class="tag apply-direct">Direct apply</span>
+      </div>
+    </div>
+    <div class="row-trailing"><span class="job-age-rel">4m</span><button class="ux-hide" type="button">⋯</button></div>
+  </div>
+</div></div>
+<script>
+(function () {
+  var row = document.querySelector(".job-row");
+  var ttl = row.querySelector(".ttl");
+  var line = row.querySelector(".meta-line");
+  var tags = line.querySelectorAll(".tag:not([hidden])");
+  var csLine = getComputedStyle(line);
+  var sample = tags[0];
+  var cs = sample ? getComputedStyle(sample) : null;
+  var ttlBox = ttl.getBoundingClientRect();
+  var lineBox = line.getBoundingClientRect();
+  var titleOffset = Math.round((lineBox.top - ttlBox.bottom) * 100) / 100;
+  var heights = [];
+  for (var i = 0; i < tags.length; i++) heights.push(tags[i].getBoundingClientRect().height);
+  // wrap row gap: first chip on row2 top - first chip on row1 bottom
+  var row1Bottom = -Infinity, row2Top = Infinity;
+  var tops = {};
+  for (var j = 0; j < tags.length; j++) {
+    var r = tags[j].getBoundingClientRect();
+    var key = Math.round(r.top);
+    if (!tops[key]) tops[key] = [];
+    tops[key].push(r);
+  }
+  var rows = Object.keys(tops).map(Number).sort(function (a, b) { return a - b; });
+  var wrapGap = null;
+  if (rows.length >= 2) {
+    var r1 = tops[rows[0]];
+    var r2 = tops[rows[1]];
+    var b1 = Math.max.apply(null, r1.map(function (x) { return x.bottom; }));
+    var t2 = Math.min.apply(null, r2.map(function (x) { return x.top; }));
+    wrapGap = Math.round((t2 - b1) * 100) / 100;
+  }
+  // clipped?
+  var clipped = 0;
+  for (var k = 0; k < tags.length; k++) {
+    var tr = tags[k].getBoundingClientRect();
+    if (tr.width < 1) continue;
+    if (tr.right > lineBox.right + 0.5 || tr.left < lineBox.left - 0.5) clipped++;
+  }
+  var padV = cs ? parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) : null;
+  var padH = cs ? parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) : null;
+  var out = {
+    gap: csLine.gap || csLine.rowGap,
+    rowGap: csLine.rowGap,
+    columnGap: csLine.columnGap,
+    marginTop: csLine.marginTop,
+    titleOffset: titleOffset,
+    wrapGap: wrapGap,
+    wrapRows: rows.length,
+    paddingTop: cs ? cs.paddingTop : null,
+    paddingBottom: cs ? cs.paddingBottom : null,
+    paddingLeft: cs ? cs.paddingLeft : null,
+    paddingRight: cs ? cs.paddingRight : null,
+    padV: padV,
+    padH: padH,
+    chipH: heights[0] || null,
+    clipped: clipped,
+    hideInTrailing: !!row.querySelector(".row-trailing .ux-hide"),
+    fullWidthHide: !!row.querySelector(".ux-reasons .ux-hide:not([style*='display: none'])")
+  };
+  var pre = document.createElement("pre");
+  pre.id = "measure";
+  pre.textContent = JSON.stringify(out, null, 2);
+  document.body.appendChild(pre);
+})();
+</script>
+</body></html>

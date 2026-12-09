@@ -1,0 +1,13 @@
+{
+  "model": "granite3-moe:1b",
+  "sample": "d-html-mess.txt",
+  "wall_s": 0.673,
+  "error": null,
+  "total_duration_ns": 671331200,
+  "load_duration_ns": 2627700,
+  "prompt_eval_count": 310,
+  "prompt_eval_duration_ns": 22711000,
+  "eval_count": 234,
+  "eval_duration_ns": 631046000,
+  "chars": 1009
+}

@@ -134,7 +134,9 @@ def test_patch_job_refuses_clobber_abort_statuses():
         def _fake_locked(*, allow_purge=False):
             yield jobs
 
-        with mock.patch.object(srv, "locked_jobs_for_write", _fake_locked):
+        with mock.patch.object(srv, "_jl_use_jobs_db", return_value=False), mock.patch.object(
+            srv, "locked_jobs_for_write", _fake_locked
+        ):
             srv._patch_job("x", status="ready_for_review", status_detail="should not apply")
             assert jobs["jobs"][0]["status"] == abort
 
@@ -156,7 +158,9 @@ def test_patch_job_allows_normal_progress():
     def _fake_locked(*, allow_purge=False):
         yield jobs
 
-    with mock.patch.object(srv, "locked_jobs_for_write", _fake_locked):
+    with mock.patch.object(srv, "_jl_use_jobs_db", return_value=False), mock.patch.object(
+        srv, "locked_jobs_for_write", _fake_locked
+    ):
         srv._patch_job("x", status="ready_for_review", status_detail="Ready")
         assert jobs["jobs"][0]["status"] == "ready_for_review"
 
@@ -1377,6 +1381,31 @@ def test_temp_applied_count_override_is_null():
     assert "const TEMP_APPLIED_COUNT_OVERRIDE = null;" in src
 
 
+def test_app_js_merge_jobs_list_counts_lossless():
+    """Stamp zeros must not clobber warm tab badges from another queue fetch."""
+    src = APP_JS.read_text(encoding="utf-8")
+    assert "function mergeJobsListCounts(" in src
+    assert "applyJobsListCounts" in src
+    fn = src.split("function mergeJobsListCounts(", 1)[1].split("\nfunction ", 1)[0]
+    assert "inc > 0" in fn
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert ".btn-icon-cart" in html
+
+
+def test_app_js_in_progress_cart_before_finish():
+    """Dossier cart parks Open jobs; Finish (mark applied) sits to its right."""
+    src = APP_JS.read_text(encoding="utf-8")
+    assert "cartJobToProgress" in src
+    assert "IN_PROGRESS_CART_ICON_SVG" in src
+    assert 'ariaLabel: bucket === "ready" ? "Finish — mark as applied"' in src
+    dossier = src.split("function renderDossier()", 1)[1].split("\nfunction ", 1)[0]
+    cart_pos = dossier.find("cartJobToProgress")
+    finish_pos = dossier.find("markSubmitted")
+    assert cart_pos > 0 and finish_pos > cart_pos
+    assert '"cart"' in _src()
+    assert "_handle_cart" in _src()
+
+
 def test_kpi_counts_use_per_family_filter_state():
     """Each mission KPI uses its queue family's saved filters, not the active tab's."""
     src = APP_JS.read_text(encoding="utf-8")
@@ -1440,9 +1469,12 @@ def test_comprehensive_list_filters_and_lt5_yoe():
     )[0]
     assert 'key === "staffing_agency"' in flags_fn
     assert 'key === "c2c"' in flags_fn
-    assert 'cache: "no-store"' in src.split("async function pollStatus()", 1)[1].split(
+    poll_fn = src.split("async function pollStatus()", 1)[1].split(
         "\nasync function ", 1
     )[0]
+    assert 'cache: "no-store"' not in poll_fn
+    assert 'fetch("/api/status"' in poll_fn
+    assert "res.status === 304" in poll_fn
 
 
 def _setqueue_call_lines(src: str) -> list[str]:
@@ -1625,6 +1657,82 @@ def test_header_branding_omnidex_without_insights():
     assert "insightsStats" not in src
     assert "setBrandPopoverOpen" in src
     assert '"brand-wrap"' in src
+
+
+def test_omnidex_beta_toggles():
+    """OmniDex brand popover: master Beta + gated experimental features."""
+    html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
+    src = APP_JS.read_text(encoding="utf-8")
+    for el_id in (
+        "beta-master-toggle",
+        "beta-experimental",
+        "beta-live-flow-toggle",
+        "beta-autofill-toggle",
+        "beta-widgets-toggle",
+        "beta-badge",
+        "beta-brand-menu",
+        "system-health-btn",
+        "view-system-health",
+        "discovery-view-btn",
+        "pipeline-demo-link",
+        "pipeline-particles-link",
+        "tools-hub-link",
+        "applicant-kit-link",
+    ):
+        assert f'id="{el_id}"' in html
+    badge_idx = html.index('id="beta-badge"')
+    badge_close = html.index("</span>", badge_idx)
+    assert "beta" in html[badge_idx:badge_close]
+    assert "OmniDex" in html[badge_idx - 200 : badge_idx]
+    beta_block_start = html.index('id="beta-master-toggle"')
+    beta_block_end = html.index('id="beta-brand-menu"')
+    beta_block = html[beta_block_start:beta_block_end]
+    assert "Pi" not in beta_block, "beta UI must not contain the substring Pi"
+    assert 'id="beta-brand-menu"' in html
+    assert "brand-beta-menu" in html
+    assert "max-height: min(78vh, 640px)" in html
+    menu_tail = html.split('id="beta-brand-menu"', 1)[1]
+    assert "/pipeline-demo-particles" in menu_tail
+    try:
+        import satellite_nav as sn  # noqa: WPS433
+
+        for link in sn.BRAND_POPOVER_APP_LINKS:
+            assert f'id="{link.popover_id}"' in html
+            assert link.href in menu_tail
+    except ImportError:
+        for pid in (
+            "market-explorer-link",
+            "market-intel-link",
+            "hive-analytics-link",
+            "cover-letter-link",
+            "applicant-funnel-link",
+            "applicant-checklist-link",
+            "applicant-prep-link",
+            "applicant-gap-link",
+            "applicant-signals-link",
+            "applicant-dashboard-link",
+            "tools-glossary-link",
+        ):
+            assert f'id="{pid}"' in html
+    assert "omnidex-beta" in src
+    assert "OMNIDEX_BETA_STORAGE_KEY" in src or '"omnidex-beta"' in src
+    assert "beta-brand-menu" in src
+    brand_idx = html.index('id="brand-wrap"')
+    refresh_idx = html.index('id="refresh-btn"')
+    quit_idx = html.index('id="quit-btn"')
+    header_actions_idx = html.index('id="header-actions"')
+    assert brand_idx < refresh_idx < quit_idx < header_actions_idx
+    assert 'id="list-filters"' in html or "list-filters" in html
+    assert 'id="mission-stats"' in html
+    assert 'id="partyrock-toggle"' in html
+    assert 'id="resume-wrap"' in html or "resume-wrap" in src
+    assert "beta-live-flow" in html or "beta-autofill" in html
+    assert "body:not(.beta-autofill) #fill-wrap" in html
+    assert "loadOmnidexBetaState" in src or "applyOmnidexBetaClasses" in src
+    assert "beta-on) .beta-system-health" in html or "body:not(.beta-on) .beta-system-health" in html
+    assert "body:not(.beta-on) #beta-brand-menu" in html
+    assert "loadSystemHealth" in src
+    assert "system-health" in src
 
 
 def test_app_js_activity_dot_active_vs_ready():
@@ -2199,6 +2307,8 @@ if __name__ == "__main__":
     test_app_js_start_switches_to_progress_tab()
     test_app_js_company_apply_count_badge()
     test_app_js_mark_applied_while_in_progress()
+    test_app_js_merge_jobs_list_counts_lossless()
+    test_app_js_in_progress_cart_before_finish()
     test_force_stuck_orphaned_in_progress_ignores_age_on_startup()
     test_startup_orphan_grace_skips_fresh_in_progress()
     test_force_stuck_orphaned_respects_stale_age()

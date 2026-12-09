@@ -182,7 +182,8 @@ def test_handle_resolve_apply_separate_worker_does_not_run_in_process():
 
 def test_handle_fetch_jd_missing_job_is_404():
     handler = _FakeHandler()
-    with _force_inline_fetch(), mock.patch("server.read_jobs", return_value={"jobs": []}):
+    _mock_locked_job(handler, data={"jobs": []}, job=None)
+    with _force_inline_fetch():
         handler._handle_fetch_jd("ghost", {})
     status, _payload = handler.last
     assert status == 404

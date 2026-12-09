@@ -15,6 +15,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/theme.css?v=themes-picker-1">
+<script src="/theme.js?v=themes-picker-1"></script>
 <style>
   :root {
     color-scheme: dark;
@@ -506,7 +508,41 @@
     background: var(--cyan-dim);
     box-shadow: 0 0 0 1px var(--blue-edge);
   }
-  .filters-toggle-label { flex: 0 1 auto; text-align: center; white-space: nowrap; }
+  .filters-toggle-label {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex: 0 1 auto;
+    text-align: center;
+    white-space: nowrap;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+  .filters-active-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--cyan);
+    color: #041018;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0;
+    text-transform: none;
+    line-height: 1;
+  }
+  .filters-active-badge[hidden],
+  .filters-match-count[hidden] { display: none !important; }
+  .filters-match-count {
+    color: var(--text-dim);
+    letter-spacing: 0;
+    text-transform: none;
+    font-weight: 500;
+  }
   .filters-popover {
     display: none;
     position: absolute;
@@ -569,7 +605,7 @@
   }
   .list-filter-group label {
     font-size: 9px;
-    color: var(--text-mute);
+    color: var(--text-dim);
     text-transform: uppercase;
     letter-spacing: 0.04em;
     line-height: 1.2;
@@ -615,7 +651,7 @@
     border-color: var(--cyan);
     box-shadow: 0 0 0 1px var(--cyan);
   }
-  .list-search input::placeholder { color: var(--text-mute); }
+  .list-search input::placeholder { color: var(--text-dim); }
   .list-search input[type="search"]::-webkit-search-decoration,
   .list-search input[type="search"]::-webkit-search-cancel-button {
     -webkit-appearance: none;
@@ -626,7 +662,7 @@
     top: 7px;
     width: 14px;
     height: 14px;
-    color: var(--text-mute);
+    color: var(--text-dim);
     pointer-events: none;
     display: block;
   }
@@ -678,6 +714,17 @@
     gap: 8px;
     width: 100%;
   }
+  .fit-hide-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px 10px;
+    width: 100%;
+    font-size: 11px;
+  }
+  .fit-hide-title { grid-column: 1 / -1; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-mute); }
+  .fit-hide-grid label { display: flex; gap: 6px; align-items: center; }
+  .filters-preset-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .filters-preset-note { margin: 4px 0 0; font-size: 10px; color: var(--text-mute); }
   .filters-popover-export {
     width: 100%;
     box-sizing: border-box;
@@ -1079,15 +1126,23 @@
   .status-rail.deleted { background: var(--red); }
   .status-rail.activity-active { background: var(--orange); }
   .status-rail.activity-ready { background: var(--green); }
+  .job-row > :nth-child(2) { min-width: 0; }
   .job-row .co {
     font-weight: 600;
     font-size: 12px;
     color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .job-row .ttl {
     font-size: 11px;
     color: var(--text-dim);
     margin-top: 1px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
   .job-row .meta-line {
     display: flex;
@@ -1234,6 +1289,50 @@
     text-transform: none;
     letter-spacing: 0.02em;
   }
+  .detail-tags { margin-top: 8px; }
+  .skill-cat {
+    display: grid;
+    grid-template-columns: 14em minmax(0, 1fr);
+    column-gap: 6px;
+    align-items: baseline;
+    margin: 5px 0;
+    font-size: 10px;
+  }
+  .skill-cat-label {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.04em;
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+  .skill-cat .meta-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .tag.skill-lang,
+  .tag.skill-fw,
+  .tag.skill-tool,
+  .tag.skill-cloud,
+  .tag.skill-data,
+  .tag.skill-other,
+  .tag.region,
+  .tag.posted {
+    text-transform: none;
+    letter-spacing: 0.02em;
+  }
+  .tag.skill-lang { color: var(--blue); border-color: var(--blue-edge); background: var(--blue-dim); }
+  .tag.skill-fw { color: var(--green); border-color: var(--green-edge); background: var(--green-dim); }
+  .tag.skill-tool { color: var(--blood-orange); border-color: var(--blood-orange-edge); background: var(--blood-orange-dim); }
+  .tag.skill-cloud { color: var(--orange); border-color: var(--orange-edge); background: var(--orange-dim); }
+  .tag.skill-data { color: var(--green); border-color: var(--blue-edge); background: var(--blue-dim); }
+  .tag.skill-other { color: var(--text); border-color: var(--orange-edge); background: var(--orange-dim); }
+  .tag.region { color: var(--blue); border-color: var(--green-edge); background: var(--green-dim); }
+  .tag.posted { color: var(--orange); border-color: var(--orange-edge); background: var(--orange-dim); }
+  .tag.easy-apply { color: var(--orange); border-color: var(--orange-edge); background: var(--orange-dim); text-transform: none; letter-spacing: 0.02em; }
+  .tag.apply-direct { color: var(--green); border-color: var(--green-edge); background: var(--green-dim); text-transform: none; letter-spacing: 0.02em; }
   .tag.multi { color: var(--blue); border-color: var(--blue-edge); background: var(--blue-dim); }
   .tag.badge-stuck { color: var(--orange); border-color: var(--orange-edge); background: var(--orange-dim); }
   .tag.badge-ready { color: var(--green); border-color: var(--green-edge); background: var(--green-dim); }
@@ -1247,7 +1346,7 @@
     align-items: center;
     justify-content: center;
     height: 100%;
-    color: var(--text-mute);
+    color: var(--text-dim);
     font-family: var(--mono);
     font-size: 11px;
     letter-spacing: 0.08em;
@@ -3260,6 +3359,27 @@
   .jd-body .jd-ident + .jd-heading {
     margin-top: 0;
   }
+  /* jd-section-headings-1: side heading, OmniDex tokens */
+  .jd-body h2.jd-section,
+  .jd-body h3.jd-section,
+  .jd-body h4.jd-section,
+  .jd-body .jd-heading.jd-section {
+    font-family: var(--sans);
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+    line-height: 1.3;
+    letter-spacing: 0.01em;
+    margin: 14px 0 6px;
+    padding: 1px 0 1px 8px;
+    border-left: 3px solid var(--blue);
+    background: transparent;
+  }
+  .jd-body h2.jd-section:first-child,
+  .jd-body .jd-ident + h2.jd-section,
+  .jd-body .jd-ident + .jd-heading.jd-section {
+    margin-top: 0;
+  }
   .jd-body .jd-list {
     list-style: none;
     margin: 2px 0 10px;
@@ -3281,6 +3401,16 @@
     color: var(--text-mute);
     font-weight: 600;
   }
+  .jd-body .jd-list.jd-ol {
+    list-style: decimal;
+    padding-left: 1.5em;
+  }
+  .jd-body .jd-list.jd-ol > li {
+    padding-left: 0.15em;
+  }
+  .jd-body .jd-list.jd-ol > li::before {
+    content: none;
+  }
   .jd-body .jd-p {
     margin: 0 0 0.65em;
     color: var(--text-dim);
@@ -3294,6 +3424,11 @@
   .jd-body .jd-strong {
     font-weight: 650;
     color: var(--text);
+  }
+  .jd-body .jd-field {
+    margin: 0.15em 0;
+    color: var(--text-dim);
+    line-height: 1.45;
   }
   .jd-body .jd-em {
     font-style: italic;
@@ -3492,6 +3627,7 @@
     body {
       font-size: 13px;
     }
+    .filters-match-count { display: none !important; }
     /* Compact phone chrome — tappable (~36–40px) without dominating the pane. */
     #ops-shell,
     .ops-shell {
@@ -4626,6 +4762,9 @@
   body.role-guest .mstat:not([data-queue="open"]) { display: none !important; }
 
 </style>
+<link rel="stylesheet" href="/vendor/leaflet/leaflet.css?v=1.9.4">
+<link rel="stylesheet" href="/vendor/leaflet.markercluster/MarkerCluster.css?v=1.5.3">
+<link rel="stylesheet" href="/jobs_map.css?v=jobs-map-17">
 </head>
 <body>
 
@@ -4701,6 +4840,7 @@
         <span class="n" id="stat-discovery">—</span><span class="l">Coverage</span>
       </div>
       <div class="mstat open" data-queue="open" title="Open / discovered"><span class="n" id="stat-open">—</span><span class="l">Open</span></div>
+      <div class="mstat near-dup guest-hide" data-queue="dupes" title="Near-duplicate Open jobs"><span class="n" id="stat-dupes">—</span><span class="l">Dupes</span></div>
       <div class="mstat progress" data-queue="progress" title="In progress"><span class="n" id="stat-progress">—</span><span class="l">In progress</span></div>
       <div class="mstat stuck" data-queue="stuck" title="Stuck / CAPTCHA"><span class="n" id="stat-stuck">—</span><span class="l">Stuck</span></div>
       <div class="mstat ready" data-queue="ready" title="Ready for review"><span class="n" id="stat-ready">—</span><span class="l">Ready</span></div>
@@ -4794,7 +4934,11 @@
         aria-label="Dismiss filters" tabindex="-1"></button>
       <button type="button" class="filters-toggle" id="filters-toggle"
         aria-expanded="false" aria-controls="filters-popover" tabindex="1">
-        <span class="filters-toggle-label" id="filters-toggle-label">Filters</span>
+        <span class="filters-toggle-label" id="filters-toggle-label">
+          <span class="filters-toggle-word">Filters</span>
+          <span class="filters-active-badge" id="filters-active-badge" hidden></span>
+          <span class="filters-match-count" id="filters-match-count" hidden></span>
+        </span>
       </button>
       <div class="filters-popover" id="filters-popover" role="dialog" aria-label="List filters">
         <button type="button" class="filters-popover-today" id="filters-today"
@@ -4932,11 +5076,39 @@
             <div class="list-filter-group">
               <label for="region-filter">Region</label>
               <select id="region-filter" aria-label="Filter by region" tabindex="14">
-                <option value="">All</option>
-                <option value="us" selected>US</option>
+                <option value="" selected>All</option>
+                <option value="us">US</option>
                 <option value="india">India</option>
               </select>
             </div>
+          </div>
+          <div class="fit-hide-grid" id="fit-hide-grid">
+            <span class="fit-hide-title">Hide</span>
+            <label><input type="checkbox" id="hide-clearance"> Clearance / intel</label>
+            <label><input type="checkbox" id="hide-yoe6"> YOE ≥ 6</label>
+            <label><input type="checkbox" id="hide-citizenship"> Citizenship / ITAR</label>
+            <label><input type="checkbox" id="hide-management"> Management / staff+</label>
+            <label><input type="checkbox" id="hide-non-us"> Non-US</label>
+            <label><input type="checkbox" id="hide-non-ft"> Part-time / temp / intern</label>
+            <label><input type="checkbox" id="hide-applied-co"> Companies I've applied to</label>
+          </div>
+          <div class="list-filter-presets">
+            <div class="list-filter-group">
+              <label for="ops-preset-select">Saved presets</label>
+              <select id="ops-preset-select" aria-label="Saved filter preset" tabindex="15">
+                <option value="">— saved preset —</option>
+              </select>
+            </div>
+            <div class="filters-preset-actions">
+              <button type="button" class="filters-popover-today" id="ops-preset-apply">Apply</button>
+              <button type="button" class="filters-popover-clear" id="ops-preset-save">Save</button>
+              <button type="button" class="filters-popover-clear" id="ops-preset-rename">Rename</button>
+              <button type="button" class="filters-popover-clear" id="ops-preset-default">Set default</button>
+              <button type="button" class="filters-popover-clear" id="ops-preset-none">No filter default</button>
+              <button type="button" class="filters-popover-clear" id="ops-preset-restore" hidden>Restore</button>
+              <button type="button" class="filters-popover-clear" id="ops-preset-delete">Delete</button>
+            </div>
+            <p class="filters-preset-note" id="ops-preset-note"></p>
           </div>
           <div class="filters-popover-actions">
             <button type="button" class="filters-popover-clear" id="filters-popover-clear">Clear filters</button>
@@ -4951,6 +5123,13 @@
         </div>
       </div>
       </div><!-- /.list-filters -->
+      <button type="button" class="map-toggle" id="map-toggle" title="Map" data-tooltip="Map" aria-label="Map" aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/>
+          <ellipse cx="12" cy="12" rx="4.2" ry="9" fill="none" stroke="currentColor" stroke-width="1.4"/>
+          <path d="M3 12h18M5 8.2h14M5 15.8h14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>
+      </button>
       <button type="button" class="empty-deleted-btn guest-hide" id="empty-deleted-btn" onclick="emptyDeleted()"
         title="Empty deleted" aria-label="Empty deleted">
         <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
@@ -5029,9 +5208,19 @@
   };
 </script>
 <script src="/job_sort.js" onerror="window.__jhBootFailed('job_sort.js')"></script>
-<script src="/filters_snapshot.js" onerror="window.__jhBootFailed('filters_snapshot.js')"></script>
+<script src="/filters_snapshot.js?v=region-in-1" onerror="window.__jhBootFailed('filters_snapshot.js')"></script>
+  <script src="/catalog_tags.js?v=source-chips-2&amp;ri=region-in-1" onerror="window.__jhBootFailed('catalog_tags.js')"></script>
+<script src="/fit_filters.js" onerror="window.__jhBootFailed('fit_filters.js')"></script>
+<script src="/ops_filter_presets.js" onerror="window.__jhBootFailed('ops_filter_presets.js')"></script>
+<template id="keyword-gap-slot"><button type="button" id="keyword-gap-btn" hidden>Keyword gap</button></template>
 <script src="/discovery-pipeline.js" onerror="window.__jhBootFailed('discovery-pipeline.js')"></script>
-<script src="/app.js" onerror="window.__jhBootFailed('app.js')"></script>
+<script src="/skills_extract.js?v=skills-tags-6" onerror="window.__jhBootFailed('skills_extract.js')"></script>
+<script src="/jd_format.js?v=jd-links-1" onerror="window.__jhBootFailed('jd_format.js')"></script>
+<script src="/vendor/leaflet/leaflet.js?v=1.9.4"></script>
+<script src="/vendor/leaflet.markercluster/leaflet.markercluster.js?v=1.5.3"></script>
+<script src="/jobs_geo.js?v=jobs-map-1"></script>
+<script src="/jobs_map.js?v=jobs-map-17"></script>
+<script src="/app.js?v=skills-tags-1&amp;label=filters-dot-1&amp;polish=ui-polish-1&amp;tags=tags-regions-1&amp;chips=source-chips-2&amp;map=jobs-map-1&amp;ri=region-in-1&amp;bi=bi-window-1" onerror="window.__jhBootFailed('app.js')"></script>
 <script>
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/service-worker.js", { scope: "/" }).catch(function () {});

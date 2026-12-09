@@ -2,7 +2,7 @@
 # Readonly Mac→Tailscale dashboard smoke (no login required beyond HTTPS reachability).
 # Not part of CI. Usage: ./scripts/smoke_tailscale_dashboard.sh
 set -euo pipefail
-URL="${JOB_HUNTER_DASHBOARD_URL:-https://spiderman.tail393012.ts.net/}"
+URL="${JOB_HUNTER_DASHBOARD_URL:-https://orangepizero3w.tail393012.ts.net/}"
 echo "GET $URL"
 code="$(curl -fsS -o /tmp/jh_dash_smoke_body -w '%{http_code}' --max-time 20 "$URL" || true)"
 echo "http_code=$code"

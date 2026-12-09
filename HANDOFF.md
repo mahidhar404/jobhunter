@@ -1,5 +1,11 @@
 # JobHunter Autofill Handoff
 
+> **Prod ops (Nov 2026):** [`PROJECT_STATE.md`](PROJECT_STATE.md) — Orange Pi is production (`https://orangepizero3w.tail393012.ts.net`).  
+> **Windows OmniDex stays OFF** — do not start `JobHunterNativeStart`, `:8787`, or `spiderman` Serve.  
+> **PartyRock** and **LinkedIn apply-URL resolve** need a human signed-in desktop Chrome (`:18800` / `:18801`) — not on the Pi.  
+> This file is **autofill lessons only** (Sep 2026); it is not the live ops handoff.  
+> Never submit applications; never solve CAPTCHA.
+
 **As of:** 2026-09-24 (America/New_York)  
 **Branch for this note:** `Autofill-Grokking`  
 **Branch history:** `cursor/generac-school-chip-8145` was renamed/deleted. This file lives on `Autofill-Grokking`.  

@@ -215,6 +215,12 @@ def normalize_results(
         location = ((job.get("location") or {}) if isinstance(job.get("location"), dict) else {}).get(
             "display_name"
         )
+        if country == "in":
+            loc_str = (location or "").strip()
+            if not loc_str:
+                location = "India"
+            elif "india" not in loc_str.lower() and loc_str.lower() in ("remote", "work from home", "wfh", "hybrid"):
+                location = f"{loc_str}, India"
         created = job.get("created") or ""
         prefix = COUNTRY_CONFIG[country]["search_term_prefix"]
         adzuna_id = job.get("id")

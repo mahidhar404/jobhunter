@@ -1,0 +1,16 @@
+{
+  "wall_s": 1.165,
+  "error": null,
+  "total_duration_ns": 1137975700,
+  "load_duration_ns": 3682300,
+  "prompt_eval_count": 270,
+  "prompt_eval_duration_ns": 42576000,
+  "eval_count": 129,
+  "eval_duration_ns": 1072458000,
+  "chars": 514,
+  "done": true,
+  "done_reason": "stop",
+  "model": "gemma2:2b",
+  "sample": "d-html-mess.txt",
+  "size_bytes": 1629518495
+}

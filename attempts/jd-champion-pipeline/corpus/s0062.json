@@ -1,0 +1,20 @@
+{
+  "id": "s0062",
+  "key": "0b6e28685725",
+  "source": "adzuna",
+  "source_family": "adzuna",
+  "company": "DataAnnotation",
+  "title": "Full Stack Software Engineer (part-time work from home) - AI Trainer",
+  "issue_tags": [
+    "short"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 292,
+  "text": "Job DescriptionAbout the Role: We are looking for existing software engineers and developers to help advance AI development. As a member of DataAnnotation's Software Engineering team, you'll be part of a growing community of over 100,000 professionals, including front-end, back-end, full-...",
+  "html": "",
+  "gold": "Job DescriptionAbout the Role: We are looking for existing software engineers and developers to help advance AI development.\n\nAs a member of DataAnnotation's Software Engineering team, you'll be part of a growing community of over 100,000 professionals, including front-end, back-end, full-...",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

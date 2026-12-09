@@ -88,15 +88,23 @@ const matchCtx = vm.createContext({
   filterFamilyForQueue: (q) => (q === "applied" ? "applied" : "open"),
   defaultFilterStateForFamily: (fam) => (fam === "open" ? { region: "us" } : {}),
 });
-vm.runInContext(extractFunction("filtersToggleLabel"), matchCtx);
+vm.runInContext(
+  extractFunction("filtersToggleChrome") + "\n" + extractFunction("filtersToggleLabel"),
+  matchCtx,
+);
 vm.runInContext(extractFunction("listFiltersNarrowBeyondTabDefault"), matchCtx);
 vm.runInContext(extractFunction("listFilterMatchTotal"), matchCtx);
 assert.strictEqual(matchCtx.listFiltersNarrowBeyondTabDefault(), false);
 assert.strictEqual(matchCtx.listFilterMatchTotal(80), 450, "paged Open must use API total, not page size");
 assert.strictEqual(
   matchCtx.filtersToggleLabel(1, matchCtx.listFilterMatchTotal(80)),
-  "Filters · 1 · 450",
+  "1 filter · 450 jobs",
 );
+assert.strictEqual(matchCtx.filtersToggleLabel(2, 450), "2 filters · 450 jobs");
+assert.strictEqual(matchCtx.filtersToggleLabel(1, 1), "1 filter · 1 job");
+assert.strictEqual(matchCtx.filtersToggleLabel(0, 740), "FILTERS · 740 jobs");
+assert.strictEqual(matchCtx.filtersToggleChrome(1, 450).badge, "");
+assert.strictEqual(matchCtx.filtersToggleChrome(0, 740).badge, "");
 // Mode=Remote: chip must use filtered API total (stable), never loaded visible count.
 matchCtx.workModeFilter = "remote";
 matchCtx.jobsListTotal = 240;
@@ -163,13 +171,29 @@ assert.strictEqual(filterCountCtx.activeFilterCount(), 1);
 const countsCtx = vm.createContext({
   jobsListCounts: null,
   jobsListTotal: null,
+  renderStats: () => {},
+  JOBS_LIST_COUNT_KEYS: [
+    "open",
+    "ready",
+    "stuck",
+    "progress",
+    "applied",
+    "deleted",
+  ],
 });
+vm.runInContext(extractFunction("mergeJobsListCounts"), countsCtx);
 vm.runInContext(extractFunction("applyJobsListCounts"), countsCtx);
 countsCtx.applyJobsListCounts({ counts: { open: 450, applied: 32 }, total: 450 });
 assert.strictEqual(countsCtx.jobsListTotal, 450);
 assert.strictEqual(countsCtx.jobsListCounts.open, 450);
 countsCtx.applyJobsListCounts({ unchanged: true, jobs: [] });
 assert.strictEqual(countsCtx.jobsListTotal, 450, "unchanged poll must keep queue total");
+countsCtx.jobsListCounts = { open: 450, applied: 32, deleted: 10 };
+vm.runInContext(extractFunction("mergeJobsListCounts"), countsCtx);
+countsCtx.mergeJobsListCounts({ open: 0, applied: 0, ready: 1, stuck: 0, progress: 0, deleted: 0 });
+assert.strictEqual(countsCtx.jobsListCounts.open, 450, "zeros must not clobber warm open");
+assert.strictEqual(countsCtx.jobsListCounts.applied, 32, "zeros must not clobber warm applied");
+assert.strictEqual(countsCtx.jobsListCounts.ready, 1, "new non-zero ready still lands");
 
 const mergeCtx = vm.createContext({
   jobs: [

@@ -1,0 +1,20 @@
+{
+  "id": "s0138",
+  "key": "5f40b423dc0a",
+  "source": "expresskaam",
+  "source_family": "other",
+  "company": "Flexon Technologies",
+  "title": "Payer Healthcare Data Scientist(112272-1)",
+  "issue_tags": [
+    "glued_lists"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 1332,
+  "text": "ONSITE ROLE\n\nPayer Healthcare Data Scientist\n\nResponsibilities:\n\n• - Apply advanced data science and machine learning methodologies to analyze vast claims and clinical data\n• - Generate actionable insights aimed at reducing healthcare costs and enhancing population health\n• - Lead and mentor teams while managing client relationships and expectations\n• - Secure successful project execution while upholding quality standards\n• - Collaborate with industry leaders to develop innovative analytics solutions\n• - Present findings and strategies to senior stakeholders, including Chief Actuaries\n• - Play a key role in the development of new analytics products for payer strategies\n• - Foster a culture of continuous improvement and knowledge sharing within the team\n• - Bachelor's Degree\n\nTech/Background:\n\n• - Master's Degree in Statistics, Computer Science, Applied Mathematics, Biotechnology preferred\n• -At least 6 years of experience in data science and machine learning\n• -Prior consulting or advisory firm experience preferred\n• - Contributing to commercial analytics product development\n• - Familiarity with NCQA HEDIS specifications and CMS Star Ratings\n• - Knowledge of government payer programs and Medicaid\n• - Experience with NLP or unstructured clinical text\n• - Exposure to social determinants of health data integration",
+  "html": "",
+  "gold": "#### ONSITE ROLE\n\n#### Payer Healthcare Data Scientist\n\n#### Responsibilities\n\n:\n\n- - Apply advanced data science and machine learning methodologies to analyze vast claims and clinical data\n\n- - Generate actionable insights aimed at reducing healthcare costs and enhancing population health\n\n- - Lead and mentor teams while managing client relationships and expectations\n\n- - Secure successful project execution while upholding quality standards\n\n- - Collaborate with industry leaders to develop innovative analytics solutions\n\n- - Present findings and strategies to senior stakeholders, including Chief Actuaries\n\n- - Play a key role in the development of new analytics products for payer strategies\n\n- - Foster a culture of continuous improvement and knowledge sharing within the team\n\n- - Bachelor's Degree\n\nTech/Background:\n\n- - Master's Degree in Statistics, Computer Science, Applied Mathematics, Biotechnology preferred\n\n- -At least 6 years of experience in data science and machine learning\n\n- -Prior consulting or advisory firm experience preferred\n\n- - Contributing to commercial analytics product development\n\n- - Familiarity with NCQA HEDIS specifications and CMS Star Ratings\n\n- - Knowledge of government payer programs and Medicaid\n\n- - Experience with NLP or unstructured clinical text\n\n- - Exposure to social determinants of health data integration",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

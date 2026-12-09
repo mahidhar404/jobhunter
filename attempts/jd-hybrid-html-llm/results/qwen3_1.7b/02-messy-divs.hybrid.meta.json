@@ -1,0 +1,13 @@
+{
+  "wall_s": 2.023,
+  "error": null,
+  "http": 200,
+  "eval_count": 58,
+  "tok_s": 32.8,
+  "done_reason": "stop",
+  "chars": 243,
+  "load_duration_ns": 4729700,
+  "model": "qwen3:1.7b",
+  "sample": "02-messy-divs",
+  "arm": "hybrid"
+}

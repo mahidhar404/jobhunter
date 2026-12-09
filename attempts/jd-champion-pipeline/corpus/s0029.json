@@ -1,0 +1,21 @@
+{
+  "id": "s0029",
+  "key": "c39a414b7d1b",
+  "source": "ashby",
+  "source_family": "ashby",
+  "company": "bjakcareer",
+  "title": "AI Phone - Senior Android System Engineer",
+  "issue_tags": [
+    "glued_lists",
+    "markdown"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 1569,
+  "text": "ABOUT\n\nWe are reimagining the phone. AI phones need to be proactive, intuitive, intelligent and low cost. This is a mission critical for rest of the world to adopt intelligence.\n\nThere are over 5 billion people using everyday applications such as email, messaging, notes, tasks, and calendars, yet most are not AI-native. Our mission is to build proactive applications and devices that bring intelligence into daily conversations, coordination and workflows, with minimal prompting.\n\nFocus: Android Framework, system services and OS-level AI integration.\n\n\n\n\nRESPONSIBILITIES\n\n - Implement and modify Android system services.\n\n - Develop privileged system APIs for AI capabilities.\n\n - Build interfaces that allow AI agents to interact with Android system functionality.\n\n - Work on permissions, IPC, application lifecycle and background execution.\n\n - Integrate AI services with Android system components.\n\n - Optimize system performance and resource consumption.\n\n - Collaborate with agent engineers to implement reliable execution interfaces.\n\n\nREQUIREMENTS\n\n - Strong Android engineering experience.\n\n - Experience with Android Framework or AOSP development.\n\n - Strong Java / Kotlin knowledge.\n\n - Understanding of Binder IPC, Android processes and system services.\n\n - Experience with Android permissions and application lifecycle.\n\n - Strong debugging and performance optimization skills.\n\n\nNICE TO HAVE\n\n - Custom ROM or AOSP contributions.\n\n - C++ experience.\n\n - Experience with Android System UI.\n\n - Experience with background services and power management.",
+  "html": "",
+  "gold": "ABOUT\n\nWe are reimagining the phone. AI phones need to be proactive, intuitive, intelligent and low cost. This is a mission critical for rest of the world to adopt intelligence.\n\nThere are over 5 billion people using everyday applications such as email, messaging, notes, tasks, and calendars, yet most are not AI-native.\n\nOur mission is to build proactive applications and devices that bring intelligence into daily conversations, coordination and workflows, with minimal prompting.\n\nFocus: Android Framework, system services and OS-level AI integration.\n\n#### RESPONSIBILITIES\n\n- Implement and modify Android system services.\n\n- Develop privileged system APIs for AI capabilities.\n\n- Build interfaces that allow AI agents to interact with Android system functionality.\n\n- Work on permissions, IPC, application lifecycle and background execution.\n\n- Integrate AI services with Android system components.\n\n- Optimize system performance and resource consumption.\n\n- Collaborate with agent engineers to implement reliable execution interfaces.\n\n#### REQUIREMENTS\n\n- Strong Android engineering experience.\n\n- Experience with Android Framework or AOSP development.\n\n- Strong Java / Kotlin knowledge.\n\n- Understanding of Binder IPC, Android processes and system services.\n\n- Experience with Android permissions and application lifecycle.\n\n- Strong debugging and performance optimization skills.\n\n#### NICE TO\n\nHAVE\n\n- Custom ROM or AOSP contributions.\n\n- C++ experience.\n\n- Experience with Android System UI.\n\n- Experience with background services and power management.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

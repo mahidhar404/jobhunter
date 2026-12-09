@@ -1,0 +1,20 @@
+{
+  "id": "s0054",
+  "key": "888c6e38800a",
+  "source": "linkedin",
+  "source_family": "linkedin",
+  "company": "InstantServe LLC",
+  "title": "Artificial Intelligence Intern",
+  "issue_tags": [
+    "plain"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 1142,
+  "text": "Evaluate emerging AI trends, tools, and vendor solutions against business use-cases.\nRun proof-of-concepts (PoCs) to test feasibility of new ideas.\nDesign and build applications and AI/ML models tailored to specific use cases (e.g., predictive analytics, natural language processing, computer vision) prioritized for the AI Program.\nCreate scalable AI pipelines that can be integrated into existing systems.\nCollaborate with data, engineering, and software development teams.\nMinimum Yrs of Experience, Skills, and Qualifications\nPossesses raw knowledge and skillset through coursework with some hands on\nwork experience in the following areas:\nStrong Python, familiarity with Java / C++ / Go for production environments\nObject-oriented programming & design patterns\nUnit testing, CI/CD, Git, containerization (Docker)\nData pipelines (Airflow, Prefect, or cloud-native equivalents)\nModel deployment (REST APIs, gRPC, serverless), monitoring, and versioning\nAWS / Azure / Google Cloud Platform / OCI AI services\nCloud-native training/inference environments (SageMaker, Vertex AI, Azure ML)\nKubernetes for scalable inference\nShow more\nShow less",
+  "html": "",
+  "gold": "Evaluate emerging AI trends, tools, and vendor solutions against business use-cases.\n\nRun proof-of-concepts (PoCs) to test feasibility of new ideas.\n\nDesign and build applications and AI/ML models tailored to specific use cases (e.g., predictive analytics, natural language processing, computer vision) prioritized for the AI Program.\n\nCreate scalable AI pipelines that can be integrated into existing systems.\n\nCollaborate with data, engineering, and software development teams.\n\nMinimum Yrs of Experience, Skills, and\n\n#### Qualifications\n\nPossesses raw knowledge and skillset through coursework with some hands on\n\nwork experience in the following areas:\n\nStrong Python, familiarity with Java / C++ / Go for production environments\n\nObject-oriented programming & design patterns\n\nUnit testing, CI/CD, Git, containerization (Docker)\n\nData pipelines (Airflow, Prefect, or cloud-native equivalents)\n\nModel deployment (REST APIs, gRPC, serverless), monitoring, and versioning\n\nAWS / Azure / Google Cloud Platform / OCI AI services\n\nCloud-native training/inference environments (SageMaker, Vertex AI, Azure ML)\n\nKubernetes for scalable inference\n\nShow more\n\nShow less",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

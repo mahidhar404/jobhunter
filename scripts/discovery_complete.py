@@ -51,22 +51,34 @@ DISCOVERY_LIVE_STATUSES = frozenset({"running", "completing"})
 
 CHECKPOINT_VERSION = 2
 
-# Always-on permanent prune **policy**. Soft-delete keeps the jobs.db row
-# (status=deleted + URLs + posting_key + company + title) and also writes
-# blocked_urls so the same listing cannot remint as Open. A later pull
-# with a new URL / LinkedIn id still matches the tombstone by posting_key
-# or company-org + exact title.
+# Always-on hard catalog prune. Soft-delete keeps the jobs.db row
+# (status=deleted) so rediscovery stays deleted. Not a hard row wipe.
 #
-# Trigger timing (not thresholds) — when these run:
-# - management_track / non_us_location → ingest write (title/location known)
-# - excessive_yoe → ingest when stamps/JD present; else on-JD update
-# - stale_listing → ingest when date_posted already old; else daily midnight ET
-# Manual Prune still runs the full locked always-on set.
+# - stale_listing → exact date_posted, or ~ fallback when no exact day, ≥ 15d
+# - missing_url → no http(s) apply/listing URL after URL projection
+# - missing_jd → no plain JD / jd_full / description after JD backfill
+# Duplicates stay on the dedup path (not a checkbox reason).
+# Personal fit (clearance, YOE, citizenship, management, non-US, contract)
+# is a per-user filter and must not be unioned back on.
 ALWAYS_ON_PRUNE_REASONS: tuple[str, ...] = (
-    "management_track",
-    "non_us_location",
     "stale_listing",
-    "excessive_yoe",
+    "missing_url",
+    "missing_jd",
+)
+# Age tombstones still swallow a new URL for the same company + title.
+# Personal fit (YOE, clearance, citizenship, management, non-US, contract)
+# must not. A deleted row with one of those reasons does not keep a fresh
+# listing deleted.
+ORG_TITLE_TOMBSTONE_REASONS: frozenset[str] = frozenset({"stale_listing"})
+PERSONAL_FIT_PRUNE_REASONS: frozenset[str] = frozenset(
+    {
+        "management_track",
+        "non_us_location",
+        "clearance_or_intel",
+        "excessive_yoe",
+        "citizenship_or_greencard",
+        "contract",
+    }
 )
 
 # Always-on permanent tombstones that stay in jobs.db / blocked_urls for
@@ -196,33 +208,55 @@ def deleted_reason_counts_from_jobs(jobs: list) -> dict[str, int]:
     return rollup_deleted_reason_counts(rows)
 
 
-# Title/location known at ingest — do NOT hourly re-scan Open for these.
-INGEST_TITLE_LOCATION_PRUNE_REASONS: tuple[str, ...] = (
-    "management_track",
-    "non_us_location",
-)
+# Personal title/location deletes are retired. Kept as an empty tuple so
+# older sweep code that subtracts this set stays a no-op.
+INGEST_TITLE_LOCATION_PRUNE_REASONS: tuple[str, ...] = ()
 
-# Run when JD text / key stamps newly appear or materially update.
+# Run when JD text newly appears. Personal-fit codes are not in this set.
 JD_DEPENDENT_PRUNE_REASONS: tuple[str, ...] = (
-    "excessive_yoe",
-    "clearance_or_intel",
-    "citizenship_or_greencard",
     "not_relevant",
+    "missing_jd",
 )
 
 STALE_PRUNE_REASON = "stale_listing"
 STALE_PRUNE_TZ = "America/New_York"
 
 # Rule-based prune only — no HTTP closed-posting liveness on auto paths.
-# unresolved_apply_url is intentionally omitted: leave Open for manual Resolve ATS.
+# unresolved_apply_url stays opt-in. Personal-fit codes are not auto deletes.
+# not_relevant stays: the shared catalog is AI/ML/data roles (global scope).
 AUTO_PRUNE_REASONS: tuple[str, ...] = (
-    "management_track",
     "not_relevant",
-    "non_us_location",
-    "clearance_or_intel",
-    "excessive_yoe",
-    "citizenship_or_greencard",
     "stale_listing",
+    "missing_url",
+    "missing_jd",
+)
+
+def awaiting_auto_enrich(job: dict | None) -> bool:
+    """True when last-stage LinkedIn/Adzuna enrich has not run yet.
+
+    Generic JD backfill skips these rows on purpose. ``missing_jd`` must not
+    delete them in the prune step that runs before that enrich.
+    """
+    if not isinstance(job, dict):
+        return False
+    if job.get("linkedin_auto_enrich_pending") and not str(
+        job.get("linkedin_auto_enrich_at") or ""
+    ).strip():
+        return True
+    if job.get("adzuna_auto_enrich_pending") and not str(
+        job.get("adzuna_auto_enrich_at") or ""
+    ).strip():
+        return True
+    return False
+
+
+# Completion prune (after JD backfill + apply resolve). Not the immediate
+# post-write event, which must not delete a row whose JD has not been fetched.
+POST_ENRICH_PRUNE_REASONS: tuple[str, ...] = (
+    "not_relevant",
+    "stale_listing",
+    "missing_url",
+    "missing_jd",
 )
 
 # Post-ingest event prune (completion / streaming / on-JD): JD-dependent +
@@ -230,7 +264,8 @@ AUTO_PRUNE_REASONS: tuple[str, ...] = (
 POST_INGEST_EVENT_PRUNE_REASONS: tuple[str, ...] = tuple(
     r
     for r in AUTO_PRUNE_REASONS
-    if r not in INGEST_TITLE_LOCATION_PRUNE_REASONS and r != STALE_PRUNE_REASON
+    if r not in INGEST_TITLE_LOCATION_PRUNE_REASONS
+    and r not in (STALE_PRUNE_REASON, "missing_url", "missing_jd")
 )
 
 
@@ -242,14 +277,19 @@ def with_always_on_prune_reasons(reasons=None) -> set[str]:
 def soft_nest_prune_reasons(reasons=None) -> set[str]:
     """Nest schedule reasons without redundant title/location/stale/YOE rescans.
 
-    Soft Nest may still run closed_posting HTTP, not_relevant, clearance, etc.
-    Title/location always-on apply at ingest; stale is the daily ET sweep;
-    excessive_yoe runs on-JD / ingest when stamps are present.
+    Soft Nest may still run closed_posting HTTP and not_relevant.
+    Stale age is the daily ET sweep. Personal fit (clearance, YOE,
+    citizenship, management, non-US, contract) is not a delete.
     """
     out = {str(r).strip() for r in (reasons or ()) if str(r).strip()}
     out -= set(INGEST_TITLE_LOCATION_PRUNE_REASONS)
+    out -= set(PERSONAL_FIT_PRUNE_REASONS)
     out.discard(STALE_PRUNE_REASON)
     out.discard("excessive_yoe")
+    # URL/JD hard prune runs after backfill/resolve and on the daily sweep,
+    # not on the early heal pass that can race a JD fetch.
+    out.discard("missing_url")
+    out.discard("missing_jd")
     return out
 
 

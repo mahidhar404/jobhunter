@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1280">
+<title>header strip before</title>
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/theme.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/omnidex-shell.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/portal.css">
+<style>
+  html, body { margin: 0; background: #000; color: #d2d6dc; }
+  #portal-app.ops-shell {
+    position: relative; inset: auto; display: flex; flex-direction: column;
+    min-height: 80px; background: #000;
+  }
+  /* Mirror portal.html idle globe inline (current jobs-map-10 sizes). */
+  #map-toggle {
+    flex: 0 0 52px !important;
+    flex-shrink: 0 !important;
+    align-self: stretch !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 52px !important;
+    min-width: 52px !important;
+    min-height: 44px !important;
+    height: auto !important;
+    padding: 6px 4px !important;
+    margin: 0 !important;
+    box-sizing: border-box !important;
+    line-height: 0 !important;
+    color: var(--cyan,#3b9eff) !important;
+    background: var(--cyan-dim,rgba(59,158,255,.18)) !important;
+    border: 1px solid var(--blue-edge,#1a3550) !important;
+    border-radius: 4px !important;
+  }
+  #map-toggle svg {
+    width: 22px !important;
+    height: 22px !important;
+    min-width: 22px !important;
+    min-height: 22px !important;
+    display: block !important;
+    flex: none !important;
+  }
+</style>
+</head>
+<body>
+<div id="portal-app" class="ops-shell">
+  <header class="ops-header">
+    <div class="header-start">
+      <div class="brand"><span class="sync-dot"></span><div class="mark">OmniDex</div></div>
+    </div>
+    <div class="mission-center">
+      <div class="mission-stats" id="mission-stats" role="toolbar">
+        <button type="button" class="map-toggle" id="map-toggle" aria-pressed="false"
+          style="flex:0 0 52px;flex-shrink:0;align-self:stretch;display:inline-flex;align-items:center;justify-content:center;width:52px;min-width:52px;min-height:44px;height:auto;padding:6px 4px;margin:0;box-sizing:border-box;line-height:0;color:var(--cyan,#3b9eff);background:var(--cyan-dim,rgba(59,158,255,.18));border:1px solid var(--blue-edge,#1a3550);border-radius:4px;">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" style="width:22px;height:22px;display:block;flex:none;">
+            <circle cx="12" cy="12" r="9" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="2"/>
+            <ellipse cx="12" cy="12" rx="4.2" ry="9" fill="none" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M3 12h18M5 8.2h14M5 15.8h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <button type="button" class="mstat open queue-tab active" data-queue="open">
+          <span class="n">128</span><span class="l">Open</span>
+        </button>
+        <button type="button" class="mstat progress queue-tab" data-queue="in_progress">
+          <span class="n">12</span><span class="l">In progress</span>
+        </button>
+        <button type="button" class="mstat queue-tab" data-queue="applied">
+          <span class="n">40</span><span class="l">Applied</span>
+        </button>
+      </div>
+    </div>
+    <div class="header-actions"></div>
+  </header>
+</div>
+<script>
+  const stats = document.getElementById("mission-stats");
+  const map = document.getElementById("map-toggle");
+  const mstat = document.querySelector(".mstat");
+  const center = document.querySelector(".mission-center");
+  const header = document.querySelector(".ops-header");
+  const out = {
+    missionStatsH: stats.offsetHeight,
+    mapToggleH: map.offsetHeight,
+    mapToggleW: map.offsetWidth,
+    mstatH: mstat.offsetHeight,
+    missionCenterH: center.offsetHeight,
+    opsHeaderH: header.offsetHeight,
+    mapMinHeight: getComputedStyle(map).minHeight,
+    mapPadding: getComputedStyle(map).padding,
+    svgH: map.querySelector("svg").getBoundingClientRect().height
+  };
+  document.title = JSON.stringify(out);
+  console.log("STRIP_MEASURE " + JSON.stringify(out));
+</script>
+</body></html>

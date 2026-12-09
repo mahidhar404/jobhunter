@@ -1,0 +1,13 @@
+{
+  "model": "granite3-moe:1b",
+  "sample": "a-amazon-wall.txt",
+  "wall_s": 24.184,
+  "error": null,
+  "total_duration_ns": 24182606500,
+  "load_duration_ns": 12333131100,
+  "prompt_eval_count": 321,
+  "prompt_eval_duration_ns": 9628404000,
+  "eval_count": 800,
+  "eval_duration_ns": 2216432000,
+  "chars": 3176
+}

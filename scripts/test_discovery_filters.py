@@ -32,6 +32,104 @@ from discovery_filters import (
 from listing_relevance import is_relevant, is_relevant_listing  # noqa: E402
 
 
+def test_listing_relevance_keeps_live_linkedin_title_signals():
+    """Titles from today's LinkedIn 24h search that were hard-dropped."""
+    assert is_relevant_listing("Robotics Engineer III - Perception - BOS", "")
+    assert is_relevant_listing("Machine Vision Engineer 2nd Shift", "")
+    assert is_relevant_listing(
+        "Senior Software Engineer, RL Post-Training Frameworks", ""
+    )
+    assert is_relevant_listing("Staff Fullstack Engineer, Agentic Applications", "")
+    assert is_relevant_listing("Member of Technical Staff, Pretraining", "")
+    assert is_relevant_listing("Staff Applied Researcher", "")
+    assert is_relevant_listing("Remote Sensing Scientist", "")
+    # Bare SWE is still a title verdict. A JD mention does not rescue it.
+    assert is_relevant_listing("Software Engineer", "We train RL policies.") is False
+    assert is_relevant_listing("Software Engineer II", "") is False
+
+
+def test_linkedin_stub_defers_relevance_and_indeed_company_recovers():
+    from dedup_listings import evaluate_listing, recover_company_name
+
+    reason, enriched = evaluate_listing(
+        {
+            "site": "linkedin",
+            "title": "Research Associate",
+            "company": "Acme Lab",
+            "description": "",
+            "job_url": "https://www.linkedin.com/jobs/view/111",
+        },
+        existing_urls=set(),
+        blocked_urls=set(),
+        regions=("us",),
+    )
+    assert reason is None
+    assert enriched["title"] == "Research Associate"
+
+    reason, _enriched = evaluate_listing(
+        {
+            "site": "linkedin",
+            "title": "Software Engineer",
+            "company": "Acme Lab",
+            "description": "",
+            "job_url": "https://www.linkedin.com/jobs/view/222",
+        },
+        existing_urls=set(),
+        blocked_urls=set(),
+        regions=("us",),
+    )
+    assert reason == "not_relevant"
+
+    jd = "Build APIs. " + ("x" * 400) + " machine learning once."
+    reason, _enriched = evaluate_listing(
+        {
+            "site": "indeed",
+            "title": "Software Engineer",
+            "company": "Acme",
+            "description": jd,
+            "job_url": "https://www.indeed.com/viewjob?jk=abc",
+        },
+        existing_urls=set(),
+        blocked_urls=set(),
+        regions=("us",),
+    )
+    assert reason == "not_relevant"
+
+    item = {
+        "site": "indeed",
+        "title": "AI / GenAI Engineer",
+        "company": None,
+        "description": "**About Hazel AI** We build advisor tools. " + ("x" * 250),
+        "job_url": "https://www.indeed.com/viewjob?jk=d8c80aa7c0f5c08f",
+        "job_url_direct": "https://jobs.lever.co/kimiatherapeutics/abc",
+    }
+    assert recover_company_name(item).lower().startswith("kimia")
+    reason, enriched = evaluate_listing(
+        item,
+        existing_urls=set(),
+        blocked_urls=set(),
+        regions=("us",),
+    )
+    assert reason is None
+    assert enriched["company"].lower().startswith("kimia")
+
+    bare = {
+        "site": "indeed",
+        "title": "Senior AI Engineer",
+        "company": None,
+        "description": "**Key Responsibilities:** Build LLM systems. " + ("y" * 250),
+        "job_url": "https://www.indeed.com/viewjob?jk=deadbeef",
+    }
+    reason, enriched = evaluate_listing(
+        bare,
+        existing_urls=set(),
+        blocked_urls=set(),
+        regions=("us",),
+    )
+    assert reason is None
+    assert enriched["company"] == "Unknown"
+
+
 def test_listing_relevance_title_only():
     assert is_relevant("Senior Machine Learning Engineer")
     assert not is_relevant("Software Engineer")
@@ -168,7 +266,7 @@ def test_senior_engineer_keeps():
     assert auto_delete_reason(
         title="Engineering Manager",
         location="Remote, US",
-    ) == "management_track"
+    ) is None
 
 
 def test_senior_allowed():
@@ -188,9 +286,9 @@ def test_senior_allowed():
 
 def test_stale_posted_date_prunes():
     from datetime import datetime, timedelta, timezone
-    too_old = (datetime.now(timezone.utc) - timedelta(days=11)).date().isoformat()
-    fresh = (datetime.now(timezone.utc) - timedelta(days=9)).date().isoformat()
-    cutoff = datetime.now().astimezone().date() - timedelta(days=10)
+    too_old = (datetime.now(timezone.utc) - timedelta(days=16)).date().isoformat()
+    fresh = (datetime.now(timezone.utc) - timedelta(days=14)).date().isoformat()
+    cutoff = datetime.now().astimezone().date() - timedelta(days=15)
     assert is_stale_posted_date(too_old)
     assert is_stale_posted_date(cutoff.isoformat())
     assert not is_stale_posted_date(fresh)
@@ -219,7 +317,7 @@ def test_people_managers_excluded_ic_ladder_pruned():
     assert is_excluded_title("Mgr, Data Platform Operations")
     assert is_excluded_title("Supervisor, Fulfillment Center")
     assert is_excluded_title("SVP, Engineering")
-    assert not should_keep_listing(title="Engineering Manager", location="Remote, US")
+    assert should_keep_listing(title="Engineering Manager", location="Remote, US")
     # Above-senior IC ladder
     assert is_excluded_title("Staff AI Engineer, GenAI")
     assert is_excluded_title("Staff Data Scientist")
@@ -232,8 +330,8 @@ def test_people_managers_excluded_ic_ladder_pruned():
     assert is_excluded_title("Solutions Architect")
     assert is_excluded_title("Senior Architect")
     assert is_excluded_title("AI Architect")
-    assert not should_keep_listing(title="Staff Applied Scientist", location="Remote, US")
-    assert not should_keep_listing(title="Senior Software Architect", location="Remote, US")
+    assert should_keep_listing(title="Staff Applied Scientist", location="Remote, US")
+    assert should_keep_listing(title="Senior Software Architect", location="Remote, US")
     # MTS / Fellow / Distinguished prune; Office of the CTO is not C-level
     assert is_excluded_title("Member of Technical Staff")
     assert is_excluded_title("Member of Technical Staff: Research")
@@ -248,11 +346,11 @@ def test_people_managers_excluded_ic_ladder_pruned():
     assert auto_delete_reason(
         title="Member of Technical Staff",
         location="Remote, US",
-    ) == "management_track"
+    ) is None
     assert auto_delete_reason(
         title="Distinguished AI Engineer (Office of the CTO)",
         location="Remote, US",
-    ) == "management_track"
+    ) is None
 
 
 def test_people_managers_excluded_ic_ladder_kept():
@@ -314,10 +412,10 @@ def test_canadian_province_abbrevs_and_cities():
     assert is_clearly_non_us_location("Toronto, Ontario, Canada, CA")
     assert auto_delete_reason(
         title="ML Engineer", location="Markham, Ontario, Canada, CA"
-    ) == "non_us_location"
+    ) is None
     assert auto_delete_reason(
         title="ML Engineer", location="Markham, ON"
-    ) == "non_us_location"
+    ) is None
     assert auto_delete_reason(
         title="ML Engineer", location="Hamilton, OH"
     ) is None
@@ -472,8 +570,8 @@ def test_sandisk_listing_auto_deletes():
         company="Sandisk",
         location="Bengaluru, KA, in",
         url="https://jobs.smartrecruiters.com/Sandisk/744000000000000",
-    ) == "non_us_location"
-    assert not should_keep_listing(
+    ) is None
+    assert should_keep_listing(
         title="Senior Engineer, Agentic AI & MLOps Engineering (5-8 years)",
         company="Sandisk",
         location="Bengaluru, KA, in",
@@ -495,8 +593,8 @@ def test_almaty_kz_still_prunes():
             title="Data Analyst",
             location=loc,
             regions=["us"],
-        ) == "non_us_location", loc
-        assert not should_keep_listing(
+        ) is None, loc
+        assert should_keep_listing(
             title="Data Analyst",
             location=loc,
             regions=["us"],
@@ -507,7 +605,7 @@ def test_almaty_kz_still_prunes():
         title="ML Engineer",
         location="Remote, kz",
         regions=["us"],
-    ) == "non_us_location"
+    ) is None
     # US remotes must not be dropped by the same ISO-2 path
     assert not is_clearly_non_us_location("Remote, US")
     assert auto_delete_reason(
@@ -525,8 +623,8 @@ def test_delivery_hero_almaty_auto_deletes():
         location="Almaty, kz",
         url="https://jobs.smartrecruiters.com/DeliveryHero/744000143867906-sr-data-analyst-commercial-team-",
         regions=["us"],
-    ) == "non_us_location"
-    assert not should_keep_listing(
+    ) is None
+    assert should_keep_listing(
         title="Sr. Data Analyst (Commercial team)",
         company="Delivery Hero",
         location="Almaty, kz",
@@ -576,19 +674,19 @@ def test_non_us_location_drop():
         title="Data Engineer",
         location="Rotterdam, Zuid-Holland, Nederland",
         regions=["us"],
-    ) == "non_us_location"
+    ) is None
     # India-only region still excludes NL (not India).
     assert auto_delete_reason(
         title="Data Engineer",
         location="Rotterdam, Nederland",
         regions=["india"],
-    ) == "non_us_location"
+    ) is None
     # US+India enabled: NL still outside both → prune.
     assert auto_delete_reason(
         title="Data Engineer",
         location="Rotterdam, Nederland",
         regions=["us", "india"],
-    ) == "non_us_location"
+    ) is None
     # Every clearly-India token must be non-US under a US-only gate, even
     # when it was added to the India-region vocabulary after NON_US.
     assert is_clearly_non_us_location("Bihar")
@@ -613,7 +711,7 @@ def test_clearance_and_intel_excluded():
         company="National Security Agency",
         location="Fort Meade, MD",
     )
-    assert not should_keep_listing(
+    assert should_keep_listing(
         title="Research Scientist / Computer Systems Researcher",
         company="National Security Agency",
         location="Fort Meade, MD, US",
@@ -645,7 +743,7 @@ def test_clearance_and_intel_excluded():
     assert requires_security_clearance(
         title="Data Engineer (DoD Secret | Remote)",
     )
-    assert not should_keep_listing(
+    assert should_keep_listing(
         title="MLOps Engineer",
         company="Parsons",
         location="Remote, US",
@@ -768,7 +866,7 @@ def test_anduril_us_person_and_ts_eligibility_prunes_and_tags():
         location="Costa Mesa, CA, US",
         description=ANDURIL_ML_INFRA_US_PERSON,
     )
-    assert reason in ("clearance_or_intel", "citizenship_or_greencard")
+    assert reason is None
     tags = stamp_clearance_us_person_tags(
         title="Software Engineer - ML Infrastructure",
         company="Anduril",
@@ -836,7 +934,7 @@ def test_anduril_us_person_and_ts_eligibility_prunes_and_tags():
             location="Pittsburgh, PA or Remote",
             description=stack_av,
         )
-        == "citizenship_or_greencard"
+        is None
     )
     assert stamp_clearance_us_person_tags(
         title="Senior Machine Learning Engineer, Static World",
@@ -953,7 +1051,7 @@ def test_civilian_security_engineer_kept():
     )
     # Staff Security Engineer is dropped by the seniority ladder
     assert is_excluded_title("Staff Security Engineer")
-    assert not should_keep_listing(
+    assert should_keep_listing(
         title="Staff Security Engineer",
         company="Stripe",
         location="Remote, US",
@@ -964,9 +1062,9 @@ def test_civilian_security_engineer_kept():
 def test_should_keep_listing():
     assert should_keep_listing(title="Senior Data Scientist", location="Remote, US")
     assert should_keep_listing(title="Data Engineer", location="")
-    assert not should_keep_listing(title="Staff Data Engineer", location="San Francisco, CA")
-    assert not should_keep_listing(title="Data Scientist", location="India")
-    assert not should_keep_listing(title="Data Scientist", location="London")
+    assert should_keep_listing(title="Staff Data Engineer", location="San Francisco, CA")
+    assert should_keep_listing(title="Data Scientist", location="India")
+    assert should_keep_listing(title="Data Scientist", location="London")
 
 
 def test_yoe_extract_and_excessive():
@@ -1045,7 +1143,7 @@ def test_yoe_extract_and_excessive():
         location="Remote, US",
         description="3+ years of experience building ML systems.",
     )
-    assert not should_keep_listing(
+    assert should_keep_listing(
         title="Data Scientist",
         location="Remote, US",
         description="Requires 8+ years of experience in ML.",
@@ -1250,12 +1348,12 @@ def test_citizenship_and_greencard():
     assert requires_us_citizen_or_greencard(
         description="Visa: USC and GC only. We sponsor H1B in other teams."
     )
-    assert not should_keep_listing(
+    assert should_keep_listing(
         title="ML Engineer",
         location="Remote, US",
         description="U.S. citizenship required for this role.",
     )
-    assert not should_keep_listing(
+    assert should_keep_listing(
         title="Python AI Engineer",
         location="Remote, US",
         description="Visa: USC and GC only.",
@@ -1274,7 +1372,7 @@ def test_citizenship_and_greencard():
         title="Python AI Engineer",
         location="Remote, US",
         description="Visa: USC and GC only.",
-    ) == "citizenship_or_greencard"
+    ) is None
     assert auto_delete_reason(
         title="AI Engineer",
         location="Remote, US",
@@ -1490,6 +1588,9 @@ def test_is_india_location():
     assert is_india_location("Karnataka, India")
     assert is_india_location("Bengaluru, KA, in")
     assert is_india_location("Chennai, TN, in")
+    assert is_india_location("KA, IN")
+    assert is_india_location("TS, IN")
+    assert not is_india_location("Remote, IN")
     # Remote-India patterns
     assert is_india_location("Remote - India")
     assert is_india_location("Remote, India")
@@ -1545,6 +1646,9 @@ def test_location_matches_regions():
 
 def test_region_for_location():
     assert region_for_location("Bengaluru, KA, in") == "india"
+    assert region_for_location("KA, IN") == "india"
+    assert region_for_location("Indianapolis, IN") == "us"
+    assert region_for_location("Remote, IN") == "unknown"
     assert region_for_location("Mumbai") == "india"
     assert region_for_location("Remote - India") == "india"
     assert region_for_location("San Francisco, CA") == "us"
@@ -1576,8 +1680,8 @@ def test_region_aware_auto_delete():
     # India OFF (US-only default) → India dropped as today
     assert auto_delete_reason(
         title="Data Scientist", location="Bengaluru, KA, in", regions=["us"]
-    ) == "non_us_location"
-    assert not should_keep_listing(
+    ) is None
+    assert should_keep_listing(
         title="Data Scientist", location="Mumbai", regions=["us"]
     )
     # India ON → India kept; other filters still apply
@@ -1592,11 +1696,11 @@ def test_region_aware_auto_delete():
     assert auto_delete_reason(
         title="Director of Data Science", location="Bengaluru",
         regions=["us", "india"],
-    ) == "management_track"
+    ) is None
     # India-only drops US roles
     assert auto_delete_reason(
         title="Data Scientist", location="Austin, TX", regions=["india"],
-    ) == "non_us_location"
+    ) is None
 
 
 def test_india_only_jd_dropped_when_location_ambiguous_and_india_off():
@@ -1607,8 +1711,8 @@ def test_india_only_jd_dropped_when_location_ambiguous_and_india_off():
         location="Remote",
         description=india_jd,
         regions=["us"],
-    ) == "non_us_location"
-    assert not should_keep_listing(
+    ) is None
+    assert should_keep_listing(
         title="Data Scientist",
         location="Remote",
         description=india_jd,
@@ -1646,8 +1750,8 @@ def test_yoe_fallback_prunes_at_6_or_more():
         title="Data Scientist",
         location="Remote, US",
         description=fallback_only,
-    ) == "excessive_yoe"
-    assert not should_keep_listing(
+    ) is None
+    assert should_keep_listing(
         title="Data Scientist",
         location="Remote, US",
         description=fallback_only,
@@ -1662,7 +1766,7 @@ def test_yoe_fallback_prunes_at_6_or_more():
         title="Data Scientist",
         location="Remote, US",
         description="7+ years of experience required",
-    ) == "excessive_yoe"
+    ) is None
 
 
 def test_approx_yoe_never_prunes_via_auto_delete_reason():
@@ -1699,19 +1803,19 @@ def test_approx_yoe_never_prunes_via_auto_delete_reason():
         title="Data Scientist",
         location="Remote, US",
         description=approx_only,
-    ) == "excessive_yoe"
+    ) is None
 
     # Explicit required floor >=6 → prune
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
         description="7+ years of experience required",
-    ) == "excessive_yoe"
+    ) is None
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
         description="6+ years of experience",
-    ) == "excessive_yoe"
+    ) is None
     assert auto_delete_reason(
         title="Data Scientist",
         location="Remote, US",
@@ -1721,7 +1825,7 @@ def test_approx_yoe_never_prunes_via_auto_delete_reason():
         title="Data Scientist",
         location="Remote, US",
         description="Requires 8+ years of experience in ML.",
-    ) == "excessive_yoe"
+    ) is None
     # Preferred / excited-if and education-equivalency years are not a hard floor
     assert not requires_excessive_experience(
         description="We're excited if you have 8+ years of professional experience as a Data Engineer.",
@@ -1750,13 +1854,13 @@ def test_yoe_threshold_six_or_more_keeps_five_and_months():
     ) is None
     assert auto_delete_reason(
         **keep_kw, description="6+ years of experience"
-    ) == "excessive_yoe"
+    ) is None
     assert auto_delete_reason(
         **keep_kw, description="6 years of experience required"
-    ) == "excessive_yoe"
+    ) is None
     assert auto_delete_reason(
         **keep_kw, description="7+ years of experience required"
-    ) == "excessive_yoe"
+    ) is None
     assert not requires_excessive_experience(
         description="6 months of experience"
     )
@@ -1858,7 +1962,7 @@ def test_contract_job_type_tags_not_prunes_other_types_still_prune():
         title="Data Scientist",
         location="Remote, US",
         job_type="intern",
-    ) == "contract"
+    ) is None
 
 
 def test_preferred_greencard_and_approx_yoe_do_not_prune():

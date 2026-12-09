@@ -5,6 +5,103 @@ No fcntl.
 """
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parents[1]
+_LOGS = _ROOT / "logs"
+# Standalone callers (e.g. system_health → _continuous_poll_health_snapshot) must
+# not NameError when server adoption has not injected globals. Adopted server
+# copies rebind LOAD_GLOBAL to server.py paths for tests/patches.
+CONTINUOUS_POLL_SUPERVISED_SH = _ROOT / "scripts" / "run_continuous_poll_supervised.sh"
+CONTINUOUS_POLL_PID_FILE = _LOGS / "continuous_poll_supervised.pid"
+CONTINUOUS_POLL_LOCK_FILE = _LOGS / "continuous_poll_supervised.lock"
+CONTINUOUS_POLL_LOG = _LOGS / "continuous_poll_supervised.out"
+CONTINUOUS_POLL_STATE_FILE = _LOGS / "continuous_poll_state.json"
+CONTINUOUS_POLL_DISCOVERY_PAUSE_FILE = _LOGS / "continuous_poll_discovery_pause.json"
+CONTINUOUS_POLL_ORCHESTRATOR_FILE = _LOGS / "continuous_poll_orchestrator.json"
+POLL_METRICS_FILE = _LOGS / "poll_metrics.jsonl"
+
+import poll_discovery_pause as _poll_discovery_pause  # noqa: E402
+import poll_orchestrator as _poll_orchestrator  # noqa: E402
+
+DISCOVERY_SESSION_KEY = "agent:job-hunter:discovery"
+_catchup_active = False
+_catchup_lookback_override_days: int | None = None
+
+
+def _pid_is_alive(pid: int) -> bool:
+    """True if *pid* is a live (non-zombie) process (standalone + adopted)."""
+    from jobhunter.platform.process import pid_alive
+
+    if not pid_alive(int(pid or 0)):
+        return False
+    if os.name == "nt":
+        return True
+    try:
+        state = subprocess.check_output(
+            ["ps", "-p", str(pid), "-o", "state="],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if state.upper().startswith("Z"):
+            return False
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return True
+
+
+def _discovery_running_blocks_poll() -> bool:
+    """True while Discover owns the pipeline (in-process state or live session)."""
+    try:
+        import server as _srv  # noqa: WPS433 — optional adoption path
+
+        fn = getattr(_srv, "_discovery_running_blocks_poll", None)
+        if callable(fn):
+            return bool(fn())
+    except Exception:
+        pass
+    try:
+        from fill_engine import is_session_running
+
+        if is_session_running(DISCOVERY_SESSION_KEY):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def is_session_running(session_key: str) -> bool:
+    """Thin delegate for heal paths when server has not adopted this module."""
+    try:
+        import server as _srv  # noqa: WPS433
+
+        fn = getattr(_srv, "is_session_running", None)
+        if callable(fn):
+            return bool(fn(session_key))
+    except Exception:
+        pass
+    try:
+        from fill_engine import is_session_running as _ise
+
+        return bool(_ise(session_key))
+    except Exception:
+        return False
+
+
+def now_iso() -> str:
+    try:
+        from jobs_store import now_iso as _ni
+
+        return _ni()
+    except Exception:
+        return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 def _read_continuous_poll_pid() -> int | None:
     try:
         raw = CONTINUOUS_POLL_PID_FILE.read_text(encoding="utf-8").strip()

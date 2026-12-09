@@ -94,7 +94,7 @@ def test_resolve_recency_widens_after_gap() -> None:
             })
             rec = srv.resolve_discovery_recency(now=now)
     assert rec["days"] == 10
-    assert rec["builtin_days"] == 10  # unpinned → adaptive cap 10
+    assert rec["builtin_days"] == 30  # unpinned Built In → past month
 
 
 if __name__ == "__main__":

@@ -72,23 +72,219 @@ def test_prune_subset_moves_only_selected_reason() -> None:
         jobs_file = Path(td) / "jobs.json"
         jobs_file.write_text(json.dumps(jobs))
         with _isolated_jobs_file(jobs_file):
+            # Retired personal codes must not delete. Empty JD is still
+            # always-on missing_jd for discovered rows.
+            for job in jobs["jobs"]:
+                if job["status"] == "discovered":
+                    job["job_description"] = "Machine learning role."
+            jobs_file.write_text(json.dumps(jobs))
             moved, by_reason = srv._auto_delete_sweep_once({"non_us_location"})
             saved = json.loads(jobs_file.read_text())["jobs"]
 
     by_id = {job["id"]: job for job in saved}
-    # Always-on union also prunes management_track even when only non_us asked.
-    assert moved == 2
-    assert by_reason["non_us_location"] == 1
-    assert by_reason["management_track"] == 1
-    assert by_id["canada"]["status"] == "deleted"
-    assert by_id["canada"]["deleted_reason"] == "non_us_location"
-    assert by_id["manager"]["status"] == "deleted"
-    assert by_id["manager"]["deleted_reason"] == "management_track"
+    assert moved == 0
+    assert "non_us_location" not in by_reason
+    assert "management_track" not in by_reason
+    assert by_id["canada"]["status"] == "discovered"
+    assert by_id["manager"]["status"] == "discovered"
     assert by_id["started"]["status"] == "tailoring"
 
 
-def test_anduril_us_person_ts_sweep_prunes_and_tags() -> None:
-    """Full JD (not truncated preview) drives US Person + obtain-TS prune and chips."""
+def test_pending_enrich_is_not_missing_jd_and_deleted_shells_restore() -> None:
+    """Empty JD while LinkedIn/Adzuna enrich is still pending stays in Open.
+
+    The poll prune used to tombstone those shells before enrich ran, so the
+    Open tab never saw them. A row already deleted for that reason comes back.
+    """
+    jobs = {
+        "jobs": [
+            {
+                "id": "pending-li",
+                "title": "ML Engineer",
+                "company": "Acme",
+                "status": "discovered",
+                "source": "linkedin",
+                "apply_url": "https://www.linkedin.com/jobs/view/pending-li",
+                "job_url": "https://www.linkedin.com/jobs/view/pending-li",
+                "job_description": "",
+                "linkedin_auto_enrich_pending": True,
+                "date_posted": datetime.now(timezone.utc).date().isoformat(),
+            },
+            {
+                "id": "pending-az",
+                "title": "Data Scientist",
+                "company": "Beta",
+                "status": "discovered",
+                "source": "adzuna",
+                "apply_url": "https://www.adzuna.com/details/pending-az",
+                "job_url": "https://www.adzuna.com/details/pending-az",
+                "job_description": "",
+                "adzuna_auto_enrich_pending": True,
+                "date_posted": datetime.now(timezone.utc).date().isoformat(),
+            },
+            {
+                "id": "empty-other",
+                "title": "Data Engineer",
+                "company": "Gamma",
+                "status": "discovered",
+                "source": "greenhouse",
+                "apply_url": "https://boards.greenhouse.io/gamma/jobs/1",
+                "job_url": "https://boards.greenhouse.io/gamma/jobs/1",
+                "job_description": "",
+                "date_posted": datetime.now(timezone.utc).date().isoformat(),
+            },
+            {
+                "id": "restore-li",
+                "title": "ML Engineer",
+                "company": "Delta",
+                "status": "deleted",
+                "deleted_reason": "missing_jd",
+                "deleted_at": "2026-12-08T00:00:00+00:00",
+                "source": "linkedin",
+                "apply_url": "https://www.linkedin.com/jobs/view/restore-li",
+                "job_url": "https://www.linkedin.com/jobs/view/restore-li",
+                "job_description": "",
+                "linkedin_auto_enrich_pending": True,
+                "date_posted": datetime.now(timezone.utc).date().isoformat(),
+            },
+        ]
+    }
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.json"
+        jobs_file.write_text(json.dumps(jobs))
+        with _isolated_jobs_file(jobs_file):
+            moved, by_reason = srv._auto_delete_sweep_once(
+                {"missing_jd"},
+                honor_discovery_abort=False,
+            )
+            saved = json.loads(jobs_file.read_text())["jobs"]
+
+    by_id = {job["id"]: job for job in saved}
+    assert by_id["pending-li"]["status"] == "discovered"
+    assert "deleted_reason" not in by_id["pending-li"]
+    assert by_id["pending-az"]["status"] == "discovered"
+    assert by_id["empty-other"]["status"] == "deleted"
+    assert by_id["empty-other"]["deleted_reason"] == "missing_jd"
+    assert by_id["restore-li"]["status"] == "discovered"
+    assert "deleted_reason" not in by_id["restore-li"]
+    assert by_reason.get("missing_jd") == 1
+    assert by_reason.get("restored_pending_jd") == 1
+    assert moved == 2
+
+
+def test_easy_apply_is_not_deleted_by_unresolved_sweep() -> None:
+    """Easy Apply stays Open even when the unresolved-URL prune checkbox is on."""
+    today = datetime.now(timezone.utc).date().isoformat()
+    jobs = {
+        "jobs": [
+            {
+                "id": "ea-keep",
+                "title": "ML Engineer",
+                "company": "Acme",
+                "status": "discovered",
+                "source": "linkedin",
+                "apply_url": "https://www.linkedin.com/jobs/view/ea-keep",
+                "job_url": "https://www.linkedin.com/jobs/view/ea-keep",
+                "easy_apply": True,
+                "apply_kind": "easy_apply",
+                "apply_resolve_status": "easy_apply",
+                "apply_resolve_reason": "easy_apply",
+                "date_posted": today,
+            },
+            {
+                "id": "ea-signal-only",
+                "title": "Data Scientist",
+                "company": "Beta",
+                "status": "discovered",
+                "source": "adzuna",
+                "apply_url": "https://www.adzuna.com/details/ea-signal",
+                "job_url": "https://www.adzuna.com/details/ea-signal",
+                "apply_resolve_status": "easy_apply",
+                "date_posted": today,
+            },
+            {
+                "id": "unresolved-other",
+                "title": "Data Engineer",
+                "company": "Gamma",
+                "status": "discovered",
+                "source": "linkedin",
+                "apply_url": "https://www.linkedin.com/jobs/view/unresolved-other",
+                "job_url": "https://www.linkedin.com/jobs/view/unresolved-other",
+                "apply_resolve_status": "failed",
+                "apply_resolve_reason": "no_ats_host",
+                "apply_resolve_search_attempted": True,
+                "job_description": "Build data pipelines for the analytics team.",
+                "date_posted": today,
+            },
+        ]
+    }
+    with tempfile.TemporaryDirectory() as td:
+        jobs_file = Path(td) / "jobs.json"
+        jobs_file.write_text(json.dumps(jobs))
+        with _isolated_jobs_file(jobs_file):
+            srv._auto_delete_sweep_once(
+                {"unresolved_apply_url"},
+                honor_discovery_abort=False,
+            )
+            saved = json.loads(jobs_file.read_text())["jobs"]
+
+    by_id = {job["id"]: job for job in saved}
+    assert by_id["ea-keep"]["status"] == "discovered"
+    assert by_id["ea-keep"]["apply_kind"] == "easy_apply"
+    assert "deleted_reason" not in by_id["ea-keep"]
+    assert by_id["ea-signal-only"]["status"] == "discovered"
+    assert by_id["ea-signal-only"]["easy_apply"] is True
+    assert by_id["ea-signal-only"]["apply_kind"] == "easy_apply"
+    assert by_id["unresolved-other"]["status"] == "deleted"
+    assert by_id["unresolved-other"]["deleted_reason"] == "unresolved_apply_url"
+
+
+def test_skipped_easy_apply_migrates_to_open_tag() -> None:
+    """Legacy skipped_easy_apply rows are tagged and kept, not deleted."""
+    jobs = {
+        "jobs": [
+            {
+                "id": "ea-skip",
+                "status": "skipped_easy_apply",
+                "status_detail": "Skipped: easy apply.",
+                "apply_url": "https://www.linkedin.com/jobs/view/ea-skip",
+            },
+            {
+                "id": "contract",
+                "status": "skipped_contract",
+                "status_detail": "Skipped: contract.",
+            },
+        ]
+    }
+
+    @contextmanager
+    def _fake_locked(*, allow_purge=False):
+        yield jobs
+
+    blocker = mock.Mock(return_value=[])
+    with (
+        mock.patch.object(srv, "locked_jobs_for_write", _fake_locked),
+        mock.patch.object(srv, "block_deleted_job", blocker),
+    ):
+        counts = srv.migrate_triage_holding_pen_once()
+
+    by_id = {job["id"]: job for job in jobs["jobs"]}
+    assert by_id["ea-skip"]["status"] == "discovered"
+    assert by_id["ea-skip"]["easy_apply"] is True
+    assert by_id["ea-skip"]["apply_kind"] == "easy_apply"
+    assert "deleted_reason" not in by_id["ea-skip"]
+    assert by_id["ea-skip"]["status_detail"] == "Easy Apply — kept in Open."
+    assert by_id["contract"]["status"] == "deleted"
+    assert by_id["contract"]["deleted_reason"] == "contract"
+    assert counts["easy_apply_kept"] == 1
+    assert counts["skipped_to_deleted"] == 1
+    blocked_ids = [call.args[0].get("id") for call in blocker.call_args_list]
+    assert "ea-skip" not in blocked_ids
+    assert "contract" in blocked_ids
+
+
+def test_anduril_us_person_ts_sweep_tags_without_prune() -> None:
+    """Full JD still stamps US Person + TS chips. Clearance is a filter, not a delete."""
     jd = (
         "U.S. Person status is required as this position needs to access "
         "export controlled data. Eligibility to obtain/maintain a US Top Secret "
@@ -135,12 +331,8 @@ def test_anduril_us_person_ts_sweep_prunes_and_tags() -> None:
             saved = json.loads(jobs_file.read_text())["jobs"]
 
     by_id = {job["id"]: job for job in saved}
-    assert moved == 1
-    assert by_id["anduril-ml-infra"]["status"] == "deleted"
-    assert by_id["anduril-ml-infra"]["deleted_reason"] in (
-        "clearance_or_intel",
-        "citizenship_or_greencard",
-    )
+    assert moved == 0
+    assert by_id["anduril-ml-infra"]["status"] == "discovered"
     assert by_id["anduril-ml-infra"]["clearance"] is True
     assert by_id["anduril-ml-infra"]["us_person"] is True
     assert by_id["keep-sponsor"]["status"] == "discovered"
@@ -159,14 +351,24 @@ def test_prune_settings_round_trip_and_defaults() -> None:
 
             saved = srv.save_prune_settings({
                 "interval_s": 3600,
-                "reasons": ["clearance_or_intel", "non_us_location"],
+                "reasons": ["not_relevant", "closed_posting"],
             })
             reloaded = srv.load_prune_settings()
+            try:
+                srv.save_prune_settings({
+                    "interval_s": 3600,
+                    "reasons": ["clearance_or_intel"],
+                })
+            except ValueError as exc:
+                assert "clearance_or_intel" in str(exc)
+            else:
+                raise AssertionError("personal-fit prune reason was accepted")
 
     assert saved == reloaded
     assert reloaded["interval_s"] == 3600
     assert set(srv.ALWAYS_ON_PRUNE_REASONS).issubset(reloaded["reasons"])
-    assert "clearance_or_intel" in reloaded["reasons"]
+    assert "not_relevant" in reloaded["reasons"]
+    assert "clearance_or_intel" not in reloaded["reasons"]
     assert "unresolved_apply_url" not in reloaded["reasons"]
 
 
@@ -186,15 +388,15 @@ def test_prune_settings_ignores_legacy_staffing_reason() -> None:
             loaded = srv.load_prune_settings()
     assert "staffing" not in loaded["reasons"]
     assert set(srv.ALWAYS_ON_PRUNE_REASONS).issubset(loaded["reasons"])
-    assert "management_track" in loaded["reasons"]
+    assert "management_track" not in loaded["reasons"]
     assert "stale_listing" in loaded["reasons"]
-    assert "non_us_location" in loaded["reasons"]
+    assert "non_us_location" not in loaded["reasons"]
     assert "staffing" not in srv.PRUNE_REASON_CODES
     assert "staffing" not in srv.AUTO_PRUNE_REASONS
 
 
-def test_sweep_prunes_intern_not_c2c_or_staffing() -> None:
-    """Excluded job types (intern) still prune; C2C/staffing stay Open."""
+def test_sweep_keeps_intern_c2c_and_staffing() -> None:
+    """Employment type and staffing are filters. A real JD keeps the row."""
     jobs = {
         "jobs": [
             {
@@ -204,6 +406,7 @@ def test_sweep_prunes_intern_not_c2c_or_staffing() -> None:
                 "location": "Remote, US",
                 "status": "discovered",
                 "job_type": "intern",
+                "job_description": "Internship building ML models.",
                 "apply_url": "https://example.com/intern",
             },
             {
@@ -213,6 +416,7 @@ def test_sweep_prunes_intern_not_c2c_or_staffing() -> None:
                 "location": "Remote, US",
                 "status": "discovered",
                 "job_type": "contract",
+                "job_description": "Contract data engineering.",
                 "apply_url": "https://example.com/c2c",
             },
             {
@@ -221,6 +425,7 @@ def test_sweep_prunes_intern_not_c2c_or_staffing() -> None:
                 "company": "Insight Global",
                 "location": "Austin, TX",
                 "status": "discovered",
+                "job_description": "ML engineering at a staffing firm.",
                 "apply_url": "https://example.com/agency",
             },
         ]
@@ -235,12 +440,11 @@ def test_sweep_prunes_intern_not_c2c_or_staffing() -> None:
             saved = json.loads(jobs_file.read_text())["jobs"]
 
     by_id = {job["id"]: job for job in saved}
-    assert by_id["intern"]["status"] == "deleted"
-    assert by_id["intern"]["deleted_reason"] == "contract"
+    assert by_id["intern"]["status"] == "discovered"
     assert by_id["c2c"]["status"] == "discovered"
     assert by_id["agency"]["status"] == "discovered"
-    assert by_reason.get("contract") == 1
-    assert moved == 1
+    assert "contract" not in by_reason
+    assert moved == 0
     assert "staffing" not in srv.PRUNE_REASON_CODES
     assert "contract" not in srv.PRUNE_REASON_CODES
 
@@ -259,15 +463,16 @@ def test_prune_ui_has_no_staffing_or_c2c_checkbox() -> None:
     assert 'data-prune-reason="c2c"' not in js
     for code in srv.PRUNE_REASON_CODES:
         assert f'"{code}"' in js or f"'{code}'" in js
-    assert "Eligibility" in js
     assert "Listing health" in js
     assert "ALWAYS_ON_PRUNE_REASONS" in js
     assert "always on" in js.lower()
     always_block = js.split("const ALWAYS_ON_PRUNE_REASONS = [", 1)[1].split("];", 1)[0]
     for code in srv.ALWAYS_ON_PRUNE_REASONS:
         assert f'"{code}"' in always_block
-    assert "excessive_yoe" in srv.ALWAYS_ON_PRUNE_REASONS
-    assert "6+ YOE" in js
+    assert "excessive_yoe" not in srv.ALWAYS_ON_PRUNE_REASONS
+    assert "No usable URL" in js
+    assert "No job description" in js
+    assert "Filters, not deletes" in js
 
 
 def test_prune_settings_missing_keys_do_not_keyerror() -> None:
@@ -297,18 +502,26 @@ def test_prune_settings_reject_unknown_reason_and_interval() -> None:
                 raise AssertionError("invalid prune settings were accepted")
 
 
-def test_scheduled_prune_uses_persisted_reason_subset() -> None:
-    """Soft Nest keeps optional reasons; does not re-union ingest-static always-on."""
+def test_scheduled_prune_drops_personal_fit_reasons() -> None:
+    """Soft Nest keeps catalog reasons and drops retired personal-fit codes."""
     settings = {
         "interval_s": 900,
-        "reasons": ["clearance_or_intel", "management_track", "stale_listing"],
+        "reasons": [
+            "clearance_or_intel",
+            "management_track",
+            "stale_listing",
+            "not_relevant",
+        ],
     }
-    with mock.patch.object(srv, "_auto_delete_sweep_once", return_value=(4, {"clearance_or_intel": 4})) as sweep:
+    with mock.patch.object(
+        srv, "_auto_delete_sweep_once", return_value=(1, {"not_relevant": 1})
+    ) as sweep:
         moved = srv._run_scheduled_prune_once(settings)
 
-    assert moved == 4
+    assert moved == 1
     called = sweep.call_args[0][0]
-    assert "clearance_or_intel" in called
+    assert "not_relevant" in called
+    assert "clearance_or_intel" not in called
     assert "management_track" not in called
     assert "stale_listing" not in called
     assert "non_us_location" not in called
@@ -323,6 +536,7 @@ def test_prune_uses_persisted_discovery_regions() -> None:
             "title": "Data Scientist",
             "location": "Bihar",
             "status": "discovered",
+            "job_description": "Data science role in India.",
             "apply_url": "https://example.com/india-role",
         }]
     }
@@ -341,10 +555,10 @@ def test_prune_uses_persisted_discovery_regions() -> None:
 
 
 def test_stale_listing_prune_is_optional_and_defaults_on() -> None:
-    assert srv.STALE_LISTING_MAX_AGE_DAYS == 10
-    too_old = (datetime.now(timezone.utc) - timedelta(days=11)).date().isoformat()
-    still_fresh = (datetime.now(timezone.utc) - timedelta(days=9)).date().isoformat()
-    on_cutoff = datetime.now().astimezone().date() - timedelta(days=10)
+    assert srv.STALE_LISTING_MAX_AGE_DAYS == 15
+    too_old = (datetime.now(timezone.utc) - timedelta(days=16)).date().isoformat()
+    still_fresh = (datetime.now(timezone.utc) - timedelta(days=14)).date().isoformat()
+    on_cutoff = datetime.now().astimezone().date() - timedelta(days=15)
     jobs = {
         "jobs": [
             {
@@ -360,6 +574,7 @@ def test_stale_listing_prune_is_optional_and_defaults_on() -> None:
                 "title": "Data Scientist",
                 "location": "Remote, US",
                 "date_posted": on_cutoff.isoformat(),
+                "job_description": "Data science role.",
                 "status": "discovered",
                 "apply_url": "https://example.com/cutoff-role",
             },
@@ -368,6 +583,7 @@ def test_stale_listing_prune_is_optional_and_defaults_on() -> None:
                 "title": "Data Scientist",
                 "location": "Remote, US",
                 "date_posted": still_fresh,
+                "job_description": "Data science role.",
                 "status": "discovered",
                 "apply_url": "https://example.com/fresh-role",
             },
@@ -394,7 +610,7 @@ def test_stale_listing_prune_is_optional_and_defaults_on() -> None:
 
 def test_nest_stale_sweep_ignores_sticky_discovery_abort() -> None:
     """Discover abort at row 0 must not no-op Nest always-on stale prune."""
-    too_old = (datetime.now(timezone.utc) - timedelta(days=11)).date().isoformat()
+    too_old = (datetime.now(timezone.utc) - timedelta(days=16)).date().isoformat()
     jobs = {
         "jobs": [
             {
@@ -450,8 +666,8 @@ def test_stale_does_not_use_created_at() -> None:
     assert saved["undated-old-discovery"]["status"] == "discovered"
 
 
-def test_stale_uses_exact_date_posted_only() -> None:
-    """Stale prune / hide must ignore date_posted_fallback (UI ``~``)."""
+def test_stale_uses_exact_or_approx_fallback() -> None:
+    """Stale prune uses exact date_posted, else the ~ fallback. Never created_at."""
     old_approx = (datetime.now(timezone.utc) - timedelta(days=45)).date().isoformat()
     jobs = {
         "jobs": [
@@ -483,8 +699,9 @@ def test_stale_uses_exact_date_posted_only() -> None:
             moved, _ = srv._auto_delete_sweep_once({"stale_listing"})
             saved = {j["id"]: j for j in json.loads(jobs_file.read_text())["jobs"]}
 
-    assert moved == 1
-    assert saved["fallback-only"]["status"] == "discovered"
+    assert moved == 2
+    assert saved["fallback-only"]["status"] == "deleted"
+    assert saved["fallback-only"]["deleted_reason"] == "stale_listing"
     assert saved["exact-old"]["status"] == "deleted"
     assert saved["exact-old"]["deleted_reason"] == "stale_listing"
 
@@ -496,8 +713,8 @@ def test_stale_uses_exact_date_posted_only() -> None:
     assert "date_posted_fallback" not in stale_fn
 
 
-def test_approx_stamps_do_not_trigger_prune_sweep() -> None:
-    """Approx posted date never prunes; display YOE fallback >5 does."""
+def test_approx_posted_prunes_yoe_does_not() -> None:
+    """~ posted date at 15+ days prunes. Display YOE does not."""
     old_approx = (datetime.now(timezone.utc) - timedelta(days=45)).date().isoformat()
     jobs = {
         "jobs": [
@@ -546,17 +763,17 @@ def test_approx_stamps_do_not_trigger_prune_sweep() -> None:
                 j["id"]: j for j in json.loads(jobs_file.read_text())["jobs"]
             }
 
-    # Display YOE > 5 (fallback ~10 from JD) now prunes; approx posted still stays.
+    # YOE is a filter. Exact and ~ posted dates both prune at 15+ days.
     assert moved == 2
-    assert saved["approx-yoe-only"]["status"] == "deleted"
-    assert saved["approx-yoe-only"]["deleted_reason"] == "excessive_yoe"
-    assert saved["approx-posted-only"]["status"] == "discovered"
+    assert saved["approx-yoe-only"]["status"] == "discovered"
+    assert saved["approx-posted-only"]["status"] == "deleted"
+    assert saved["approx-posted-only"]["deleted_reason"] == "stale_listing"
     assert saved["strict-old-posted"]["status"] == "deleted"
     assert saved["strict-old-posted"]["deleted_reason"] == "stale_listing"
 
 
-def test_always_on_excessive_yoe_prunes_stamp_and_jd() -> None:
-    """6+ stamp or JD prunes even when only another reason is requested; 5 and months stay."""
+def test_excessive_yoe_does_not_prune_stamp_or_jd() -> None:
+    """6+ stamp or JD stays Open. YOE is a filter, not a delete."""
     jobs = {
         "jobs": [
             {
@@ -628,13 +845,17 @@ def test_always_on_excessive_yoe_prunes_stamp_and_jd() -> None:
             moved, by_reason = srv._auto_delete_sweep_once({"non_us_location"})
             saved = {j["id"]: j for j in json.loads(jobs_file.read_text())["jobs"]}
 
-    assert by_reason.get("excessive_yoe") == 4
-    assert moved == 4
-    for jid in ("stamp-six", "jd-six", "jd-seven", "fallback-six"):
-        assert saved[jid]["status"] == "deleted"
-        assert saved[jid]["deleted_reason"] == "excessive_yoe"
-    assert saved["stamp-five"]["status"] == "discovered"
-    assert saved["months-six"]["status"] == "discovered"
+    assert by_reason.get("excessive_yoe") is None
+    assert moved == 0
+    for jid in (
+        "stamp-six",
+        "jd-six",
+        "jd-seven",
+        "fallback-six",
+        "stamp-five",
+        "months-six",
+    ):
+        assert saved[jid]["status"] == "discovered"
 
 
 def test_app_js_open_excludes_needs_url_listings() -> None:
@@ -657,8 +878,8 @@ def test_app_js_open_excludes_needs_url_listings() -> None:
     assert "needs_url" not in hide_fn
 
 
-def test_app_js_stale_and_yoe_hide_ignore_approx() -> None:
-    """Client hide: display YOE (incl. fallback) for excessive; exact posted only."""
+def test_app_js_stale_hide_includes_approx() -> None:
+    """Client stale hide uses exact posted date, else the ~ approx fallback."""
     js = (ROOT / "dashboard" / "static" / "app.js").read_text(encoding="utf-8")
     assert "function jobMinYoe(job)" in js
     assert "Strict YOE only" in js
@@ -679,8 +900,8 @@ def test_app_js_stale_and_yoe_hide_ignore_approx() -> None:
     assert "jobPostedDisplay" in stale_fn
     assert "approx" in stale_fn
     assert "date_posted_fallback" not in stale_fn
-    assert "STALE_LISTING_MAX_AGE_DAYS = 10" in js
-    assert "Listing posted more than 10 days ago" in js
+    assert "STALE_LISTING_MAX_AGE_DAYS = 15" in js
+    assert "Listing posted more than 15 days ago" in js
 
 
 def test_unresolved_apply_url_opt_in_not_default_or_auto() -> None:
@@ -753,6 +974,7 @@ def test_manual_prune_wires_closed_posting_liveness() -> None:
                 "title": "Data Engineer",
                 "company": "AnaVation",
                 "status": "discovered",
+                "job_description": "Data engineering role.",
                 "apply_url": (
                     "https://jobs.lever.co/anavationllc/"
                     "a3b73ff5-1556-4963-aef6-39881a5cda0e/apply"
@@ -763,6 +985,7 @@ def test_manual_prune_wires_closed_posting_liveness() -> None:
                 "title": "ML Engineer",
                 "location": "Remote, US",
                 "status": "discovered",
+                "job_description": "Machine learning engineering.",
                 "apply_url": "https://example.com/keep",
             },
         ]
@@ -1288,6 +1511,9 @@ def test_nest_auto_prune_loop_started_in_main() -> None:
     )
     assert "target=_backfill_auto_delete_loop" in src
     assert 'name="nest-auto-prune"' in src
+    assert 'name="stamp-backfills"' in src
+    assert "target=_serial_stamp_backfills" in src
+    assert 'name="company-key-backfill"' not in src
     start = src.find("def _backfill_auto_delete_loop")
     assert start > 0
     end = src.find("\ndef _stamp_jd_incomplete_into_jobs", start)
@@ -1306,8 +1532,8 @@ def test_nest_auto_prune_loop_started_in_main() -> None:
 def test_no_hourly_always_on_management_idle_sweep() -> None:
     """Schedule Off must not hourly re-scan Open for management/non_us."""
     assert not hasattr(srv, "ALWAYS_ON_PRUNE_IDLE_INTERVAL_S")
-    assert "management_track" in srv.INGEST_TITLE_LOCATION_PRUNE_REASONS
-    assert "non_us_location" in srv.INGEST_TITLE_LOCATION_PRUNE_REASONS
+    assert "management_track" not in srv.INGEST_TITLE_LOCATION_PRUNE_REASONS
+    assert "non_us_location" not in srv.INGEST_TITLE_LOCATION_PRUNE_REASONS
     assert "stale_listing" not in srv.POST_INGEST_EVENT_PRUNE_REASONS
     assert "management_track" not in srv.POST_INGEST_EVENT_PRUNE_REASONS
 
@@ -1330,7 +1556,7 @@ def test_soft_nest_strips_title_location_and_stale() -> None:
     assert "excessive_yoe" not in reasons
     assert "not_relevant" in reasons
     assert "closed_posting" in reasons
-    assert "clearance_or_intel" in reasons
+    assert "clearance_or_intel" not in reasons
 
 
 def test_seconds_until_next_midnight_et_positive() -> None:
@@ -1346,7 +1572,7 @@ def test_seconds_until_next_midnight_et_positive() -> None:
 
 
 def test_daily_stale_prune_only_stale_reason() -> None:
-    too_old = (datetime.now(timezone.utc) - timedelta(days=11)).date().isoformat()
+    too_old = (datetime.now(timezone.utc) - timedelta(days=16)).date().isoformat()
     jobs = {
         "jobs": [
             {
@@ -1362,6 +1588,7 @@ def test_daily_stale_prune_only_stale_reason() -> None:
                 "title": "Engineering Manager",
                 "location": "Remote, US",
                 "status": "discovered",
+                "job_description": "People management for an ML platform team.",
                 "apply_url": "https://example.com/mgr",
             },
         ]
@@ -1375,7 +1602,7 @@ def test_daily_stale_prune_only_stale_reason() -> None:
     assert summary["moved"] == 1
     assert saved["old-role"]["status"] == "deleted"
     assert saved["old-role"]["deleted_reason"] == "stale_listing"
-    # Daily stale must not also tombstone management (ingest-only trigger).
+    # Daily hard prune must not tombstone a management title that has a JD.
     assert saved["mgr"]["status"] == "discovered"
 
 
@@ -1406,14 +1633,16 @@ def test_soft_nest_prune_skips_title_location_rescan() -> None:
     assert saved["status"] == "discovered"
 
 
-def test_manual_prune_still_forces_always_on() -> None:
+def test_manual_prune_does_not_force_personal_fit() -> None:
+    """Manual prune still forces age / URL / JD. Management is not a delete."""
     jobs = {
         "jobs": [
             {
                 "id": "mgr",
-                "title": "Engineering Manager",
+                "title": "ML Engineer",
                 "location": "Remote, US",
                 "status": "discovered",
+                "job_description": "Build machine learning models.",
                 "apply_url": "https://example.com/mgr",
             },
         ]
@@ -1427,13 +1656,12 @@ def test_manual_prune_still_forces_always_on() -> None:
                 manual=True,
             )
             saved = json.loads(jobs_file.read_text())["jobs"][0]
-    assert summary["moved"] == 1
-    assert saved["status"] == "deleted"
-    assert saved["deleted_reason"] == "management_track"
+    assert summary["moved"] == 0
+    assert saved["status"] == "discovered"
 
 
-def test_prune_on_jd_update_excessive_yoe() -> None:
-    """JD backfill path must prune when new JD reveals excessive YOE."""
+def test_prune_on_jd_update_does_not_delete_for_yoe() -> None:
+    """JD backfill stamps YOE. It does not delete the row for 6+ years."""
     from backfill_missing_jds import apply_jd_fields
 
     job = {
@@ -1449,9 +1677,10 @@ def test_prune_on_jd_update_excessive_yoe() -> None:
         "minimum 8 years of experience in machine learning."
     )
     reason = apply_jd_fields(job, jd)
-    assert reason == "excessive_yoe"
-    assert job["status"] == "deleted"
-    assert job["deleted_reason"] == "excessive_yoe"
+    assert reason is None
+    assert job["status"] == "discovered"
+    assert job.get("deleted_reason") in (None, "")
+    assert job["min_yoe"] is not None and job["min_yoe"] >= 6
 
 
 def test_nest_auto_prune_runs_when_interval_positive() -> None:
@@ -1507,7 +1736,7 @@ def test_post_ingest_cleanup_prunes_nest_reasons_not_unresolved_by_default() -> 
 
 
 def test_hidden_from_deleted_ui_reasons_are_exactly_three() -> None:
-    """Display-hide is the three Yogesh listed — not excessive_yoe."""
+    """Historical noise stays hidden. Personal fit is no longer always-on."""
     from discovery_complete import (
         ALWAYS_ON_PRUNE_REASONS,
         HIDDEN_FROM_DELETED_UI_REASONS,
@@ -1516,9 +1745,10 @@ def test_hidden_from_deleted_ui_reasons_are_exactly_three() -> None:
     assert HIDDEN_FROM_DELETED_UI_REASONS == frozenset(
         {"management_track", "non_us_location", "stale_listing"}
     )
-    assert "excessive_yoe" in ALWAYS_ON_PRUNE_REASONS
+    assert "excessive_yoe" not in ALWAYS_ON_PRUNE_REASONS
     assert "excessive_yoe" not in HIDDEN_FROM_DELETED_UI_REASONS
-    assert HIDDEN_FROM_DELETED_UI_REASONS <= set(ALWAYS_ON_PRUNE_REASONS)
+    assert "stale_listing" in ALWAYS_ON_PRUNE_REASONS
+    assert "management_track" not in ALWAYS_ON_PRUNE_REASONS
     assert "HIDDEN_FROM_DELETED_UI_REASONS" in srv.__dict__ or hasattr(
         srv, "HIDDEN_FROM_DELETED_UI_REASONS"
     )

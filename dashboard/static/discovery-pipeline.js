@@ -1197,9 +1197,9 @@
       </div>
       <div class="dp-body">
         <div class="dp-stage-wrap" data-dp="wrap">
-          <canvas class="dp-canvas" data-dp="canvas" aria-hidden="true"></canvas>
-          <svg class="dp-edges" data-dp="edges" aria-hidden="true"></svg>
-          <div class="dp-topo" data-dp="topo" role="img" aria-label="Discovery architecture topology">
+          <canvas class="dp-canvas beta-widget-chrome" data-dp="canvas" aria-hidden="true"></canvas>
+          <svg class="dp-edges beta-widget-chrome" data-dp="edges" aria-hidden="true"></svg>
+          <div class="dp-topo beta-widget-chrome" data-dp="topo" role="img" aria-label="Discovery architecture topology">
             <div class="dp-lane-col">
               <div class="dp-col-label">Sources (parallel)</div>
               <div class="dp-lane-body">

@@ -290,9 +290,10 @@ def keep_open_after_resolve_miss(job: dict, result: dict | None = None) -> dict:
     reason = str((result or {}).get("reason") or "").strip().lower()
     resolve_status = str(job.get("apply_resolve_status") or "").strip().lower()
     if (
-        reason == "easy_apply"
-        or resolve_status == "easy_apply"
+        reason in ("easy_apply", "closed_posting")
+        or resolve_status in ("easy_apply", "closed_posting")
         or job.get("easy_apply") is True
+        or job.get("closed_posting") is True
     ):
         return job
     cur = str(job.get("status") or "").strip().lower()
@@ -400,12 +401,13 @@ def finalize_ingest_prune_reason(
 ) -> str | None:
     """Prune reason from information already on the listing. None → stay Open.
 
-    Easy Apply, dead link, and title/location/contract/stale filters apply
-    immediately. ``not_relevant`` applies only when the listing description
-    is already a real JD — a stub is not a relevance verdict.
+    Dead link and title/location/contract/stale filters apply immediately.
+    Easy Apply is a tag, not a delete. ``not_relevant`` applies only when
+    the listing description is already a real JD — a stub is not a verdict.
     """
-    if listing_clearly_easy_apply(item):
-        return "easy_apply"
+    if isinstance(item, dict) and listing_clearly_easy_apply(item):
+        item["easy_apply"] = True
+        item["apply_kind"] = "easy_apply"
     dead = listing_clearly_dead_reason(item)
     if dead:
         return dead
@@ -425,7 +427,8 @@ def finalize_ingest_prune_reason(
 def prune_reason_after_drip(job: dict | None, result: dict | None) -> str | None:
     """Prune reason once the drip has new Apply URL or page information.
 
-    Bot walls stay Open. Title/location/stale already ran at ingest.
+    Bot walls stay Open. Easy Apply is tagged by the enrich path, not
+    deleted here. Title/location/stale already ran at ingest.
     """
     if not isinstance(job, dict) or not isinstance(result, dict):
         return None
@@ -442,7 +445,7 @@ def prune_reason_after_drip(job: dict | None, result: dict | None) -> str | None
         or result.get("easy_apply") is True
         or listing_clearly_easy_apply(result)
     ):
-        return "easy_apply"
+        return None
     if reason in _DEAD_LINK_REASONS or listing_clearly_dead_reason(result):
         return "closed_posting"
     brought_new = bool(
@@ -466,6 +469,11 @@ def prune_reason_after_drip(job: dict | None, result: dict | None) -> str | None
         url=result.get("apply_url") or result.get("url") or job.get("apply_url") or job.get("job_url"),
         job_type=job.get("job_type"),
         date_posted=job.get("date_posted"),
+        date_posted_fallback=job.get("date_posted_fallback"),
+        job_url=job.get("job_url"),
+        site=job.get("site") or job.get("source"),
+        source=job.get("source"),
+        source_names=job.get("source_names"),
     )
     if filt in _INGEST_ALREADY_APPLIED:
         filt = None
@@ -492,7 +500,7 @@ def job_needs_unresolved_drip(job: dict, *, session_ready: bool) -> bool:
     if is_easy_apply_job(job):
         return False
     resolve_status = str(job.get("apply_resolve_status") or "").strip().lower()
-    if resolve_status == "easy_apply":
+    if resolve_status in ("easy_apply", "closed_posting") or job.get("closed_posting") is True:
         return False
     try:
         import resolve_apply_urls as rau
@@ -503,7 +511,7 @@ def job_needs_unresolved_drip(job: dict, *, session_ready: bool) -> bool:
     except Exception:
         still_li = False
     if still_li:
-        if resolve_status in ("easy_apply", "no_external"):
+        if resolve_status in ("easy_apply", "no_external", "closed_posting"):
             return False
         return bool(session_ready)
     try:
@@ -516,13 +524,16 @@ def _latest_open_sort_key(job: dict) -> tuple:
     """Newest Open-list pull first.
 
     Matches dashboard ``compareByPulled`` and ``jobs.db`` ``ORDER BY created_at
-    DESC, id ASC``: ``created_at``, else ``discovered_at``, else ``first_seen``.
-    Newest ingested wins over ``date_posted``. Missing timestamps sort last.
+    DESC, id ASC``: ``created_at``, else ``discovered_at``, else ``first_seen``
+    / ``first_seen_at``, else ``date_posted``. Newest ingested wins over
+    ``date_posted``. Missing timestamps sort last.
     """
     raw = (
         job.get("created_at")
         or job.get("discovered_at")
         or job.get("first_seen")
+        or job.get("first_seen_at")
+        or job.get("date_posted")
         or ""
     )
     ts = _parse_iso(str(raw))
@@ -597,6 +608,106 @@ def count_unresolved_drain_candidates(
     )
 
 
+# Hosts already inside jobs_db's unresolved predicate. Other aggregator
+# hosts (Himalayas, Jobicy, Remote OK, …) never enter that page, so the
+# drip never resolves them. LinkedIn / Adzuna / Built In / Indeed stay on
+# the existing newest-first query.
+_STORE_UNRESOLVED_HOSTS = (
+    "linkedin.com",
+    "adzuna",
+    "builtin.com",
+    "indeed.com",
+)
+
+
+def _omitted_aggregator_host_hints() -> list[str]:
+    """Aggregator host fragments the store unresolved SQL does not match."""
+    try:
+        from apply_urls import AGGREGATOR_HOST_HINTS, INTERMEDIATE_BOARD_HOST_HINTS
+    except ImportError:
+        return ["himalayas.app", "jobicy.com", "remoteok.com", "weworkremotely.com"]
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in tuple(AGGREGATOR_HOST_HINTS) + tuple(INTERMEDIATE_BOARD_HOST_HINTS):
+        hint = str(raw or "").strip().lower()
+        if len(hint) < 4 or hint in seen:
+            continue
+        if any(hint in covered or covered in hint for covered in _STORE_UNRESOLVED_HOSTS):
+            continue
+        seen.add(hint)
+        out.append(hint)
+    return out
+
+
+def _payload_jobs(rows) -> list[dict]:
+    import json
+
+    out: list[dict] = []
+    for row in rows or []:
+        raw = row["payload_json"] if hasattr(row, "keys") else row[0]
+        try:
+            job = json.loads(raw) if isinstance(raw, str) else None
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if isinstance(job, dict) and job.get("id"):
+            out.append(job)
+    return out
+
+
+def list_omitted_aggregator_open_jobs(*, limit: int = 40) -> list[dict]:
+    """Newest open jobs on aggregator hosts the store unresolved SQL skips.
+
+    Read-only. Terminal resolve statuses stay out. Does not change cadence.
+    """
+    try:
+        import jobs_db
+        from jobs_lock import use_jobs_db
+    except ImportError:
+        return []
+    if not use_jobs_db():
+        return []
+    hints = _omitted_aggregator_host_hints()
+    if not hints:
+        return []
+    likes: list[str] = []
+    params: list[Any] = ["", "discovered", "open", "new", "pending"]
+    for hint in hints:
+        likes.append("lower(COALESCE(apply_url, '')) LIKE ?")
+        params.append(f"%{hint}%")
+        likes.append("lower(COALESCE(job_url, '')) LIKE ?")
+        params.append(f"%{hint}%")
+    lim = max(1, min(int(limit), 80))
+    sql = (
+        "SELECT payload_json FROM jobs "
+        "WHERE COALESCE(status, '') IN (?, ?, ?, ?, ?) "
+        "AND lower(COALESCE(json_extract(payload_json, '$.apply_resolve_status'), '')) "
+        "NOT IN ('ok', 'easy_apply', 'no_external', 'closed_posting') "
+        f"AND ({' OR '.join(likes)}) "
+        "ORDER BY created_at DESC, id ASC LIMIT ?"
+    )
+    params.append(lim)
+    try:
+        with jobs_db.connect_readonly() as conn:
+            rows = conn.execute(sql, params).fetchall()
+    except Exception:
+        return []
+    return _payload_jobs(rows)
+
+
+def _dedupe_jobs(jobs: list) -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    for job in jobs or []:
+        if not isinstance(job, dict):
+            continue
+        jid = str(job.get("id") or "").strip()
+        if not jid or jid in seen:
+            continue
+        seen.add(jid)
+        out.append(job)
+    return out
+
+
 def select_unresolved_drain_candidates_from_store(
     *,
     limit: int | None = None,
@@ -608,7 +719,12 @@ def select_unresolved_drain_candidates_from_store(
     page_size: int = 20,
     max_scan: int = 400,
 ) -> list[dict]:
-    """Newest-first unresolved batch via paged SQLite — not ``list(jobs)``."""
+    """Newest-first unresolved batch via paged SQLite — not ``list(jobs)``.
+
+    Also folds in aggregator hosts the store predicate omits (Himalayas and
+    the rest). Those rows join the same newest-first sort. A newer LinkedIn
+    row still wins when the session is ready.
+    """
     try:
         import jobs_db
         from jobs_lock import use_jobs_db
@@ -618,8 +734,10 @@ def select_unresolved_drain_candidates_from_store(
         return []
     need = int(limit) if limit is not None and limit > 0 else drain_batch_size()
     page = max(int(page_size), need)
+    extra = list_omitted_aggregator_open_jobs(limit=max(page, min(int(max_scan), 40)))
     found: list[dict] = []
     offset = 0
+    pool: list[dict] = list(extra)
     while len(found) < need and offset < int(max_scan):
         chunk = jobs_db.list_open_jobs_newest(
             limit=page,
@@ -628,10 +746,10 @@ def select_unresolved_drain_candidates_from_store(
             unresolved_only=True,
             exclude_linkedin=not session_ready,
         )
-        if not chunk:
-            break
+        if chunk:
+            pool.extend(chunk)
         picked = select_unresolved_drain_candidates(
-            chunk,
+            _dedupe_jobs(pool),
             limit=None,
             skip_ids=skip_ids,
             now_ts=now_ts,
@@ -639,7 +757,9 @@ def select_unresolved_drain_candidates_from_store(
             session_ready=session_ready,
             enqueue_times=enqueue_times,
         )
-        found.extend(picked)
+        found = picked
+        if not chunk:
+            break
         offset += len(chunk)
         if len(chunk) < page:
             break
@@ -773,12 +893,51 @@ def host_backoff_until(host: str, *, now_ts: float | None = None) -> float:
     return float(_HOST_BACKOFF.get(key) or 0.0)
 
 
+def _is_adzuna_listing_host(host: str) -> bool:
+    """True for adzuna.com / adzuna.in / other Adzuna listing hosts.
+
+    A bot wall on the Apply tracker must not drop these jobs from the drip.
+    The tracker GET is skipped while the host is backed off; ATS and careers
+    resolution still run.
+    """
+    h = wall_host_key(host)
+    if not h:
+        return False
+    return (
+        h == "adzuna.com"
+        or h.endswith(".adzuna.com")
+        or h.startswith("adzuna.")
+        or ".adzuna." in h
+    )
+
+
+def adzuna_tracker_backed_off(job: dict, *, now_ts: float | None = None) -> bool:
+    """True when this Adzuna listing's host is in backoff.
+
+    The job stays eligible. Enrich should pass ``skip_tracker`` so the
+    walled /land/ad/ or Appcast hop is not fetched again.
+    """
+    if not isinstance(job, dict):
+        return False
+    host = _job_wall_host(job)
+    if not _is_adzuna_listing_host(host):
+        return False
+    now = time.time() if now_ts is None else float(now_ts)
+    return host_backoff_until(host, now_ts=now) > now
+
+
 def job_blocked_by_host_backoff(job: dict, *, now_ts: float | None = None) -> bool:
     now = time.time() if now_ts is None else float(now_ts)
     host = _job_wall_host(job)
     if not host:
         return False
-    return host_backoff_until(host) > now
+    if host_backoff_until(host, now_ts=now) <= now:
+        return False
+    # Adzuna listing pages still load. Freezing the whole TLD left every
+    # Open Adzuna row unresolved. Skip the tracker fetch instead.
+    if _is_adzuna_listing_host(host):
+        return False
+    return True
 
 
 def backoff_until_ts(*, now_ts: float | None = None) -> float:
@@ -1049,9 +1208,41 @@ def drain_once(
     except Exception:
         session_is_ready = lambda **_k: False  # type: ignore[assignment]
 
-    ready = bool(session_is_ready(session_ready_fn=session_ready_fn))
+    desktop = True
+    try:
+        from jobhunter.desktop_chrome import desktop_chrome_enabled
+
+        desktop = bool(desktop_chrome_enabled())
+    except Exception:
+        desktop = True
+    summary["desktop_chrome"] = desktop
+    # Background LinkedIn drip is opt-in on the Pi (JOBHUNTER_LINKEDIN_DRIP=1);
+    # queued / manual Resolve & Fetch still uses the browser when desktop is on.
+    li_drip = desktop
+    if desktop:
+        try:
+            from jobhunter.desktop_chrome import linkedin_drip_enabled
+
+            li_drip = bool(linkedin_drip_enabled())
+        except Exception:
+            li_drip = True
+    summary["linkedin_drip"] = li_drip
+    # Pi has no signed-in Chrome. Do not probe CDP and do not wait for it.
+    # LinkedIn rows stay Open (session_ready false) for a desktop worker.
+    if li_drip:
+        ready = bool(session_is_ready(session_ready_fn=session_ready_fn))
+    else:
+        ready = False
     summary["session_ready"] = ready
-    summary["linkedin_chrome"] = {"requested": False, "reason": "no_linkedin_work"}
+    summary["linkedin_chrome"] = (
+        {"requested": False, "reason": "desktop_only", "started": False}
+        if not desktop
+        else (
+            {"requested": False, "reason": "no_linkedin_work"}
+            if li_drip
+            else {"requested": False, "reason": "linkedin_drip_off", "started": False}
+        )
+    )
 
     if enqueue_fn is None:
 
@@ -1075,54 +1266,55 @@ def drain_once(
         waiting_li = _linkedin_waiting_count(load_jobs_fn=None)
     summary["linkedin_waiting_session"] = waiting_li
 
-    cdp_up = False
-    session0_only = False
-    if linkedin_cdp_up_fn is not None:
-        cdp_up = bool(linkedin_cdp_up_fn())
-    else:
-        try:
-            from chrome_ondemand import linkedin_cdp_up as _li_cdp_up
+    if li_drip:
+        cdp_up = False
+        session0_only = False
+        if linkedin_cdp_up_fn is not None:
+            cdp_up = bool(linkedin_cdp_up_fn())
+        else:
+            try:
+                from chrome_ondemand import linkedin_cdp_up as _li_cdp_up
 
-            cdp_up = bool(_li_cdp_up())
-        except Exception:
-            cdp_up = False
-    if linkedin_session0_fn is not None:
-        session0_only = bool(linkedin_session0_fn())
-    else:
-        try:
-            from chrome_ondemand import linkedin_is_session0_only as _li_s0
+                cdp_up = bool(_li_cdp_up())
+            except Exception:
+                cdp_up = False
+        if linkedin_session0_fn is not None:
+            session0_only = bool(linkedin_session0_fn())
+        else:
+            try:
+                from chrome_ondemand import linkedin_is_session0_only as _li_s0
 
-            session0_only = bool(_li_s0())
-        except Exception:
-            session0_only = False
+                session0_only = bool(_li_s0())
+            except Exception:
+                session0_only = False
 
-    if drip_should_start_linkedin(
-        waiting_li=waiting_li,
-        session_ready=ready,
-        cdp_up=cdp_up,
-        session0_only=session0_only,
-    ):
-        chrome = _ensure_linkedin_chrome_for_drip(
-            start_fn=start_linkedin_fn,
-            wait_ready_fn=(session_ready_fn if session_ready_fn is not None else None),
-            wait_s=(
-                _DEFAULT_LINKEDIN_CHROME_WAIT_S
-                if chrome_wait_s is None
-                else float(chrome_wait_s)
-            ),
-            sleep_fn=sleep_fn,
-        )
-        summary["linkedin_chrome"] = chrome
-        ready = bool(chrome.get("session_ready")) or bool(
-            session_is_ready(session_ready_fn=session_ready_fn)
-        )
-        summary["session_ready"] = ready
-    elif waiting_li > 0:
-        summary["linkedin_chrome"] = {
-            "requested": False,
-            "reason": "already_session1",
-            "started": False,
-        }
+        if drip_should_start_linkedin(
+            waiting_li=waiting_li,
+            session_ready=ready,
+            cdp_up=cdp_up,
+            session0_only=session0_only,
+        ):
+            chrome = _ensure_linkedin_chrome_for_drip(
+                start_fn=start_linkedin_fn,
+                wait_ready_fn=(session_ready_fn if session_ready_fn is not None else None),
+                wait_s=(
+                    _DEFAULT_LINKEDIN_CHROME_WAIT_S
+                    if chrome_wait_s is None
+                    else float(chrome_wait_s)
+                ),
+                sleep_fn=sleep_fn,
+            )
+            summary["linkedin_chrome"] = chrome
+            ready = bool(chrome.get("session_ready")) or bool(
+                session_is_ready(session_ready_fn=session_ready_fn)
+            )
+            summary["session_ready"] = ready
+        elif waiting_li > 0:
+            summary["linkedin_chrome"] = {
+                "requested": False,
+                "reason": "already_session1",
+                "started": False,
+            }
 
     if load_jobs_fn is None:
         selected = select_unresolved_drain_candidates_from_store(
@@ -1172,8 +1364,11 @@ def drain_once(
         jid = str(job.get("id") or "").strip()
         if not jid:
             continue
+        payload: dict[str, Any] = {"source": "apply_resolve_drain"}
+        if adzuna_tracker_backed_off(job, now_ts=now):
+            payload["skip_tracker"] = True
         try:
-            tid = enqueue_fn(_KIND, jid, {"source": "apply_resolve_drain"})
+            tid = enqueue_fn(_KIND, jid, payload)
         except Exception as e:
             summary["ok"] = False
             summary["error"] = str(e)[:200]

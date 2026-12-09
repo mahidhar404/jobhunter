@@ -63,6 +63,7 @@ import re
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,6 +87,46 @@ from apply_urls import (  # noqa: E402
 )
 from jd_fingerprint import description_text, normalize_jd_text  # noqa: E402
 from jobs_lock import locked_jobs_for_read, locked_jobs_for_write  # noqa: E402
+
+
+def _sqlite_jobs() -> bool:
+    try:
+        from jobs_lock import use_jobs_db
+
+        return bool(use_jobs_db())
+    except Exception:
+        return False
+
+
+def _read_one_job(job_id: str) -> dict | None:
+    """One payload. SQLite reads that row; JSON mode still scans the file."""
+    jid = str(job_id or "")
+    if _sqlite_jobs():
+        try:
+            import jobs_db
+
+            job = jobs_db.get_job(jid, readonly=True)
+        except Exception:
+            job = None
+        return dict(job) if isinstance(job, dict) else None
+    with locked_jobs_for_read() as data:
+        job = next((j for j in data.get("jobs") or [] if j.get("id") == job_id), None)
+        return dict(job) if isinstance(job, dict) else None
+
+
+@contextmanager
+def _locked_one_job(job_id: str):
+    """Mutate one job. SQLite upserts that row instead of the full store."""
+    jid = str(job_id or "")
+    if _sqlite_jobs():
+        from jobs_lock import locked_job_for_write
+
+        with locked_job_for_write(jid) as job:
+            yield job if isinstance(job, dict) else None
+        return
+    with locked_jobs_for_write() as data:
+        job = next((j for j in data.get("jobs") or [] if j.get("id") == job_id), None)
+        yield job if isinstance(job, dict) else None
 from text_normalize import normalize_company, normalize_title  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -108,6 +149,7 @@ APPLY_RESOLVE_MSG_MAX = 200
 # Machine reason → compact status stamped on the job.
 _REASON_STATUS = {
     "easy_apply": "easy_apply",
+    "closed_posting": "closed_posting",
     "no_external_apply": "no_external",
     "not_needed": "skipped",
     "medium_no_overwrite": "skipped",
@@ -127,7 +169,7 @@ _REASON_STATUS = {
 
 # Terminal outcomes — discovery auto-resolve skips these unless apply_url is
 # still LinkedIn (ok stamped but never upgraded).
-TERMINAL_APPLY_RESOLVE_STATUSES = frozenset({"ok", "easy_apply", "no_external"})
+TERMINAL_APPLY_RESOLVE_STATUSES = frozenset({"ok", "easy_apply", "no_external", "closed_posting"})
 
 # Default HTTP batch size for post-discover LinkedIn resolve (clamped 1–40).
 DISCOVERY_RESOLVE_HTTP_CONCURRENCY = 36
@@ -183,14 +225,14 @@ _ATS_BOARD_MAX_PROBES = 12
 
 # LinkedIn HTTP/session outcomes that are terminal — do not fall back to search.
 _LINKEDIN_TERMINAL_NO_SEARCH = frozenset(
-    {"easy_apply", "blocked_captcha", "profile_in_use", "not_logged_in", "authwall"}
+    {"easy_apply", "closed_posting", "blocked_captcha", "profile_in_use", "not_logged_in", "authwall"}
 )
 # Login/authwall: terminal skip — persist message, never prune/tombstone.
 _LINKEDIN_LOGIN_SKIP_REASONS = frozenset({"not_logged_in", "authwall"})
 # May soft-delete without a public-search attempt (search cannot help).
 # Intentionally excludes not_logged_in/authwall (user must login; keep Open).
 _PRUNE_OK_WITHOUT_SEARCH_REASONS = frozenset(
-    {"easy_apply", "blocked_captcha", "profile_in_use"}
+    {"easy_apply", "closed_posting", "blocked_captcha", "profile_in_use"}
 )
 # Reasons that imply public company+title search already ran (legacy + current).
 _SEARCH_ATTEMPTED_REASONS = frozenset(
@@ -312,6 +354,18 @@ def adzuna_details_url(url: str) -> str | None:
     except ValueError:
         q = ""
     return f"{base}?{q}" if q else base
+
+
+def adzuna_land_url(url: str) -> str | None:
+    """Same Adzuna id as ``/land/ad/{id}``.
+
+    ``/details/{id}`` is often a WAF page over plain HTTP. The land URL is the
+    Apply hop and may still embed the Appcast tracker.
+    """
+    details = adzuna_details_url(url)
+    if not details:
+        return None
+    return details.replace("/details/", "/land/ad/", 1)
 
 
 def is_adzuna_landing_url(url) -> bool:
@@ -1054,9 +1108,35 @@ def adzuna_apply_control_hrefs(html: str, page_url: str) -> tuple[list[str], lis
     return buttons, text
 
 
-def _note_apply_hop_challenge(notes: dict | None) -> None:
-    if notes is not None:
-        notes["apply_hop_challenge"] = True
+def _note_apply_hop_challenge(notes: dict | None, url: str | None = None) -> None:
+    """Record a bot wall on an Apply hop. Never a solve signal.
+
+    ``url`` is the hop that walled us (Appcast, /land/ad/, …), not the
+    listing page. Callers use it so a tracker wall does not freeze every
+    other Adzuna job.
+    """
+    if notes is None:
+        return
+    notes["apply_hop_challenge"] = True
+    hop = str(url or "").strip()
+    if hop and not notes.get("wall_host"):
+        notes["wall_host"] = hop
+
+
+def _tracker_host_backed_off(url: str) -> bool:
+    """True when this hop's host is already in the drain backoff window.
+
+    Skips another GET of a known bot wall (Appcast 403, /land/ad/ WAF).
+    Does not solve anything.
+    """
+    try:
+        from jobhunter.apply_resolve_drain import host_backoff_until, wall_host_key
+    except Exception:
+        return False
+    host = wall_host_key(url)
+    if not host:
+        return False
+    return host_backoff_until(host) > time.time()
 
 
 def unwrap_intermediate_board_url(
@@ -1152,11 +1232,14 @@ def unwrap_intermediate_board_url(
             continue
         seen_hop.add(key)
         hops += 1
+        if adzuna_mode and _tracker_host_backed_off(u):
+            _note_apply_hop_challenge(notes, u)
+            continue
         try:
             hop_final, hop_html = fetch(u)
         except HTTPError as exc:
             if adzuna_mode and getattr(exc, "code", 0) in (401, 403, 429):
-                _note_apply_hop_challenge(notes)
+                _note_apply_hop_challenge(notes, u)
             continue
         except (URLError, TimeoutError, OSError, ValueError):
             continue
@@ -1168,7 +1251,7 @@ def unwrap_intermediate_board_url(
         )
         if _html_looks_like_challenge(hop_html or "") and not hop_ok:
             if adzuna_mode:
-                _note_apply_hop_challenge(notes)
+                _note_apply_hop_challenge(notes, hop_final or u)
             continue
         if hop_final and hop_ok:
             picked = pick_unwrap_destination(
@@ -1918,6 +2001,29 @@ def job_touched_since(job: dict, since_iso: str | None) -> bool:
     return bool(stamp and stamp >= since)
 
 
+def _newest_first_sort_key(job: dict) -> tuple:
+    """Strictly newest-to-oldest order with deterministic id tie-breaker."""
+    for key in (
+        "created_at",
+        "discovered_at",
+        "first_seen",
+        "first_seen_at",
+        "date_posted",
+        "updated_at",
+    ):
+        raw = str((job or {}).get(key) or "").strip()
+        if not raw:
+            continue
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return (-dt.timestamp(), str((job or {}).get("id") or ""))
+        except ValueError:
+            continue
+    return (float("inf"), str((job or {}).get("id") or ""))
+
+
 def select_jobs_for_discovery_resolve(
     jobs: list,
     *,
@@ -1928,9 +2034,9 @@ def select_jobs_for_discovery_resolve(
 ) -> list[dict]:
     """Jobs Discover should HTTP-resolve after merge (this-run filter optional).
 
-    ``limit`` caps how many jobs are returned (oldest-first by created_at)
-    so backlog / continuous resolve stays rate-limited. LinkedIn is excluded
-    unless ``include_linkedin`` / ``JOBHUNTER_DISCOVERY_RESOLVE_LINKEDIN`` is on.
+    Always sorted newest-to-oldest so fresh listings resolve first. ``limit``
+    caps how many jobs are returned. LinkedIn is excluded unless
+    ``include_linkedin`` / ``JOBHUNTER_DISCOVERY_RESOLVE_LINKEDIN`` is on.
     """
     if include_linkedin is None:
         include_linkedin = discovery_auto_resolve_linkedin_enabled()
@@ -1946,8 +2052,8 @@ def select_jobs_for_discovery_resolve(
             continue
         if should_auto_resolve_job(job, include_linkedin=include_linkedin):
             out.append(job)
+    out.sort(key=_newest_first_sort_key)
     if limit is not None and limit > 0 and len(out) > limit:
-        out.sort(key=lambda j: str(j.get("created_at") or j.get("updated_at") or ""))
         out = out[:limit]
     return out
 
@@ -3805,6 +3911,7 @@ def select_jobs_for_resolution(
             continue
         if needs_apply_resolution(job):
             out.append(job)
+    out.sort(key=_newest_first_sort_key)
     return out
 
 
@@ -3824,8 +3931,7 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
     auto-delete. Accepted Apply hops (company, ATS, Dice, Jobright, …) and
     successful ATS upgrades clear the chip.
     """
-    with locked_jobs_for_write() as data:
-        job = next((j for j in data.get("jobs") or [] if j.get("id") == job_id), None)
+    with _locked_one_job(job_id) as job:
         if job is None:
             return None
         before_url = job.get("apply_url")
@@ -3875,10 +3981,34 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
             reason_now in ("board_unwrap",)
             or method_now in ("board_unwrap", "playwright_unwrap")
         ) and is_adzuna_apply_hop_destination_url(apply_now)
+        pruned_closed_snap: dict | None = None
         if apply_url_is_accepted_hop_destination(apply_now) or adzuna_hop_ok:
             stamp_unresolved_apply_url_tag(job, on=False)
         elif str(job.get("apply_resolve_status") or "").strip().lower() == "easy_apply":
             pass
+        elif (
+            reason_now == "closed_posting"
+            or str(job.get("apply_resolve_status") or "").strip().lower() == "closed_posting"
+        ):
+            cur_st = str(job.get("status") or "").strip().lower()
+            if cur_st in ("discovered", "", "open", "new", "pending"):
+                now = now_iso()
+                detail = (
+                    str((scored or {}).get("message") or "").strip()
+                    or "LinkedIn job is no longer accepting applications — pruned."
+                )[:500]
+                job["status"] = "deleted"
+                job["deleted_reason"] = "closed_posting"
+                job["deleted_at"] = now
+                job["closed_posting"] = True
+                job["closed_posting_label"] = str(
+                    (scored or {}).get("closed_posting_label") or "closed/linkedin"
+                ).strip()[:60]
+                job["status_detail"] = detail
+                job["jd_incomplete"] = False
+                job.pop("unresolved_apply_url", None)
+                job.pop("linkedin_auto_enrich_pending", None)
+                pruned_closed_snap = dict(job)
         else:
             try:
                 from jobhunter.apply_resolve_drain import (
@@ -3919,17 +4049,20 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
             if scored.get("confidence") == "high"
             else ""
         )
+    if pruned_closed_snap is not None:
+        try:
+            from blocked_urls import block_deleted_job
+
+            block_deleted_job(pruned_closed_snap, keep_tombstone=True)
+        except Exception:
+            pass
     if ats_url:
         try:
             upgraded = maybe_upgrade_jd_from_ats_url(out_job, ats_url)
         except Exception:
             upgraded = False
         if upgraded:
-            with locked_jobs_for_write() as data:
-                job = next(
-                    (j for j in data.get("jobs") or [] if j.get("id") == job_id),
-                    None,
-                )
+            with _locked_one_job(job_id) as job:
                 if job is not None:
                     for key in (
                         "job_description",
@@ -3956,6 +4089,18 @@ def persist_job_resolution(job_id: str, scored: dict) -> dict | None:
                     job.pop("jd_fetch_message", None)
                     job.pop("jd_fetch_at", None)
                     out_job = dict(job)
+    if (
+        isinstance(out_job, dict)
+        and str(out_job.get("status") or "").strip().lower()
+        in ("discovered", "active", "open", "new", "pending")
+        and str(out_job.get("apply_url") or "").strip()
+    ):
+        try:
+            from dedup_jobs import collapse_apply_url_peers
+
+            collapse_apply_url_peers(str(out_job.get("id") or ""))
+        except Exception:
+            pass
     return out_job
 
 
@@ -3968,11 +4113,9 @@ def resolve_job_id(
     delay_s: float = 0.0,
     linkedin_session: bool = True,
 ) -> dict:
-    with locked_jobs_for_read() as data:
-        job = next((j for j in data.get("jobs") or [] if j.get("id") == job_id), None)
-        if job is None:
-            return {"ok": False, "error": f"no job found with id {job_id!r}"}
-        snapshot = dict(job)
+    snapshot = _read_one_job(job_id)
+    if snapshot is None:
+        return {"ok": False, "error": f"no job found with id {job_id!r}"}
     result = resolve_job(
         snapshot,
         search_fn=search_fn,

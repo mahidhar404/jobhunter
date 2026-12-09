@@ -47,10 +47,10 @@ def try_handle_get(
     if parts == ["api", "status"]:
         if handler._reject_if_unauthenticated():
             return True
-        if handler._request_is_guest():
-            handler._send_json(guest_status())
-            return True
-        handler._send_json(owner_status())
+        from http_system_health import send_revalidated_json
+
+        payload = guest_status() if handler._request_is_guest() else owner_status()
+        send_revalidated_json(handler, payload)
         return True
     if parts == ["api", "metrics", "timeline"]:
         if handler._reject_if_unauthenticated() or handler._reject_if_guest():

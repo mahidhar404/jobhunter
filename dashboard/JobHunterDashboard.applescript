@@ -2,12 +2,12 @@
 -- Rebuild with custom icon: ./dashboard/rebuild_desktop_app.sh
 --
 -- Thin client (Mac): do NOT start local dashboard/server.py.
--- Opens the Windows Tailscale HTTPS dashboard in the default browser.
+-- Opens the Orange Pi Tailscale HTTPS dashboard in the default browser.
 -- Override URL: JOB_HUNTER_DASHBOARD_URL=https://...
 --
--- Local Mac :8787 LaunchAgent should stay unloaded (Windows is source of truth).
+-- Local Mac dashboard stays unloaded. Pi owns jobs.db. Do not start Windows :8787.
 
-property jhDashboardURL : "https://spiderman.tail393012.ts.net"
+property jhDashboardURL : "https://orangepizero3w.tail393012.ts.net"
 
 on jhResolveURL()
 	try

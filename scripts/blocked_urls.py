@@ -21,6 +21,7 @@ import os
 import sys
 import time
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
@@ -46,8 +47,22 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# When True, ``urls`` holds final skip keys (from merge); load must not re-expand.
+URLS_KEYS_EXPANDED = "urls_keys_expanded"
+# When True, ``identity_keys`` holds final (org, title) pairs from tombstones.
+IDENTITY_KEYS_EXPANDED = "identity_keys_expanded"
+
+
 def _empty() -> dict:
-    return {"urls": [], "ids": [], "tombstones": [], "updated_at": None}
+    return {
+        "urls": [],
+        "ids": [],
+        "tombstones": [],
+        "updated_at": None,
+        URLS_KEYS_EXPANDED: True,
+        IDENTITY_KEYS_EXPANDED: True,
+        "identity_keys": [],
+    }
 
 
 def _indeed_host(host: str) -> bool:
@@ -160,12 +175,9 @@ def _path_only_key(url: str) -> str:
     return urlunparse((scheme, host, path, "", "", ""))
 
 
-def block_keys_for_url(url: str) -> list[str]:
-    """Normalized keys that should all match this apply/job URL.
-
-    Includes a host-agnostic ``posting:<key>`` token for supported ATS URLs so
-    Greenhouse ``boards`` vs ``job-boards`` (same numeric id) share one tombstone.
-    """
+@lru_cache(maxsize=131072)
+def _block_keys_for_url_tuple(url: str) -> tuple[str, ...]:
+    """Cached key expansion; URL-only input is safe to memoize in-process."""
     keys: list[str] = []
     n = normalize_url(url) or (url or "").strip()
     if n:
@@ -178,18 +190,23 @@ def block_keys_for_url(url: str) -> list[str]:
         posting_key_token = f"posting:{posting}"
         if posting_key_token not in keys:
             keys.append(posting_key_token)
-    return keys
+    return tuple(keys)
 
 
-def _read_unlocked() -> dict:
-    if not BLOCKED_URLS_FILE.exists():
-        return _empty()
-    try:
-        raw = json.loads(BLOCKED_URLS_FILE.read_text())
-    except (json.JSONDecodeError, OSError):
-        return _empty()
-    if not isinstance(raw, dict):
-        return _empty()
+def clear_block_keys_for_url_cache() -> None:
+    _block_keys_for_url_tuple.cache_clear()
+
+
+def block_keys_for_url(url: str) -> list[str]:
+    """Normalized keys that should all match this apply/job URL.
+
+    Includes a host-agnostic ``posting:<key>`` token for supported ATS URLs so
+    Greenhouse ``boards`` vs ``job-boards`` (same numeric id) share one tombstone.
+    """
+    return list(_block_keys_for_url_tuple(url or ""))
+
+
+def _normalize_blocked_doc(raw: dict) -> dict:
     urls = raw.get("urls") or []
     ids = raw.get("ids") or []
     tombs = raw.get("tombstones") or []
@@ -207,7 +224,49 @@ def _read_unlocked() -> dict:
         "ids": [i for i in ids if isinstance(i, str) and i],
         "tombstones": slim,
         "updated_at": raw.get("updated_at"),
+        URLS_KEYS_EXPANDED: bool(raw.get(URLS_KEYS_EXPANDED)),
+        IDENTITY_KEYS_EXPANDED: bool(raw.get(IDENTITY_KEYS_EXPANDED)),
+        "identity_keys": _normalize_identity_keys_list(raw.get("identity_keys")),
     }
+
+
+def _clone_blocked_doc(data: dict) -> dict:
+    """Shallow copy so lock holders can mutate without poisoning the doc cache."""
+    return {
+        "urls": list(data.get("urls") or []),
+        "ids": list(data.get("ids") or []),
+        "tombstones": [dict(t) for t in (data.get("tombstones") or [])],
+        "updated_at": data.get("updated_at"),
+        URLS_KEYS_EXPANDED: bool(data.get(URLS_KEYS_EXPANDED)),
+        IDENTITY_KEYS_EXPANDED: bool(data.get(IDENTITY_KEYS_EXPANDED)),
+        "identity_keys": list(data.get("identity_keys") or []),
+    }
+
+
+# (blocked_urls.json mtime, normalized document). Cleared with URL-set cache.
+_BLOCKED_DOC_CACHE: tuple[float, dict] | None = None
+
+
+def _read_unlocked_from_disk() -> dict:
+    if not BLOCKED_URLS_FILE.exists():
+        return _empty()
+    try:
+        raw = json.loads(BLOCKED_URLS_FILE.read_text())
+    except (json.JSONDecodeError, OSError):
+        return _empty()
+    if not isinstance(raw, dict):
+        return _empty()
+    return _normalize_blocked_doc(raw)
+
+
+def _read_unlocked() -> dict:
+    global _BLOCKED_DOC_CACHE
+    mtime = _blocked_urls_mtime()
+    if _BLOCKED_DOC_CACHE is not None and _BLOCKED_DOC_CACHE[0] == mtime:
+        return _clone_blocked_doc(_BLOCKED_DOC_CACHE[1])
+    data = _read_unlocked_from_disk()
+    _BLOCKED_DOC_CACHE = (mtime, data)
+    return _clone_blocked_doc(data)
 
 
 def _write_blocked_atomic(data: dict) -> None:
@@ -218,6 +277,7 @@ def _write_blocked_atomic(data: dict) -> None:
     try:
         tmp.write_text(json.dumps(data, indent=2) + "\n")
         os.replace(tmp, BLOCKED_URLS_FILE)
+        clear_blocked_url_set_cache()
     finally:
         if tmp.exists():
             try:
@@ -263,17 +323,86 @@ def _is_poison_bare_query_board_key(key: str) -> bool:
     return segments[0].lower() in _QUERY_BOARD_PATH_TAILS
 
 
+# (blocked_urls.json mtime, expanded keys). Stale reads match load_blocked_url_set doc.
+_BLOCKED_URL_SET_CACHE: tuple[float, frozenset[str]] | None = None
+# One expanded set for the active qualify_listing_files pass (no re-read mid-loop).
+_QUALIFY_PASS_BLOCKED: frozenset[str] | None = None
+
+
+def _blocked_urls_mtime() -> float:
+    try:
+        return BLOCKED_URLS_FILE.stat().st_mtime if BLOCKED_URLS_FILE.exists() else 0.0
+    except OSError:
+        return 0.0
+
+
+def clear_blocked_url_set_cache() -> None:
+    global _BLOCKED_URL_SET_CACHE, _QUALIFY_PASS_BLOCKED, _BLOCKED_DOC_CACHE
+    _BLOCKED_URL_SET_CACHE = None
+    _QUALIFY_PASS_BLOCKED = None
+    _BLOCKED_DOC_CACHE = None
+    clear_block_keys_for_url_cache()
+
+
+def _expand_blocked_url_keys_fast(data: dict) -> frozenset[str]:
+    """Trust persisted ``urls`` as final keys (poison filter only)."""
+    out: set[str] = set()
+    for u in data.get("urls") or []:
+        if u and not _is_poison_bare_query_board_key(u):
+            out.add(u)
+    return frozenset(out)
+
+
+def _expand_blocked_url_keys_legacy(data: dict) -> frozenset[str]:
+    out: set[str] = set()
+    for u in data.get("urls") or []:
+        for key in block_keys_for_url(u):
+            if key and not _is_poison_bare_query_board_key(key):
+                out.add(key)
+    return frozenset(out)
+
+
+def _expand_blocked_url_keys(data: dict) -> frozenset[str]:
+    if data.get(URLS_KEYS_EXPANDED):
+        return _expand_blocked_url_keys_fast(data)
+    return _expand_blocked_url_keys_legacy(data)
+
+
+def _fresh_blocked_url_set() -> frozenset[str]:
+    return _expand_blocked_url_keys(_read_unlocked())
+
+
 def load_blocked_url_set() -> set[str]:
     """Normalized URL keys currently blocked (read-only, no lock needed for
     discovery skip checks — stale reads only risk a brief re-add race that
     the next delete would re-block)."""
-    data = _read_unlocked()
-    out: set[str] = set()
-    for u in data["urls"]:
-        for key in block_keys_for_url(u):
-            if key and not _is_poison_bare_query_board_key(key):
-                out.add(key)
-    return out
+    global _BLOCKED_URL_SET_CACHE
+    if _QUALIFY_PASS_BLOCKED is not None:
+        return set(_QUALIFY_PASS_BLOCKED)
+    mtime = _blocked_urls_mtime()
+    if _BLOCKED_URL_SET_CACHE is not None and _BLOCKED_URL_SET_CACHE[0] == mtime:
+        return set(_BLOCKED_URL_SET_CACHE[1])
+    built = _fresh_blocked_url_set()
+    _BLOCKED_URL_SET_CACHE = (mtime, built)
+    return set(built)
+
+
+def pin_qualify_blocked_url_set() -> set[str]:
+    """Load blocked keys once at qualify start; reuse until ``unpin_qualify_blocked_url_set``."""
+    global _QUALIFY_PASS_BLOCKED, _BLOCKED_URL_SET_CACHE
+    mtime = _blocked_urls_mtime()
+    if _BLOCKED_URL_SET_CACHE is not None and _BLOCKED_URL_SET_CACHE[0] == mtime:
+        _QUALIFY_PASS_BLOCKED = _BLOCKED_URL_SET_CACHE[1]
+    else:
+        built = _fresh_blocked_url_set()
+        _BLOCKED_URL_SET_CACHE = (mtime, built)
+        _QUALIFY_PASS_BLOCKED = built
+    return set(_QUALIFY_PASS_BLOCKED)
+
+
+def unpin_qualify_blocked_url_set() -> None:
+    global _QUALIFY_PASS_BLOCKED
+    _QUALIFY_PASS_BLOCKED = None
 
 
 def purge_poison_indeed_viewjob_keys() -> int:
@@ -301,6 +430,7 @@ def purge_poison_bare_query_board_keys() -> int:
             if removed:
                 data["urls"] = kept
                 data["updated_at"] = _now_iso()
+                data[URLS_KEYS_EXPANDED] = True
                 _write_blocked_atomic(data)
             return removed
         finally:
@@ -309,6 +439,9 @@ def purge_poison_bare_query_board_keys() -> int:
 
 def load_blocked_id_set() -> set[str]:
     """Durable user-deleted job ids; discovery/recovery must not reuse them."""
+    mtime = _blocked_urls_mtime()
+    if _BLOCKED_DOC_CACHE is not None and _BLOCKED_DOC_CACHE[0] == mtime:
+        return set(_BLOCKED_DOC_CACHE[1]["ids"])
     return set(_read_unlocked()["ids"])
 
 
@@ -336,6 +469,71 @@ def identity_keys_from_tombstones(tombs: list | None) -> set[tuple[str, str]]:
         if key:
             keys.add(key)
     return keys
+
+
+def _normalize_identity_keys_list(raw) -> list[list[str]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[list[str]] = []
+    for row in raw:
+        if isinstance(row, (list, tuple)) and len(row) >= 2:
+            org, title = row[0], row[1]
+            if org and title:
+                out.append([str(org), str(title)])
+    return out
+
+
+def _identity_keys_set_from_stored(data: dict) -> set[tuple[str, str]]:
+    out: set[tuple[str, str]] = set()
+    for row in data.get("identity_keys") or []:
+        if isinstance(row, (list, tuple)) and len(row) >= 2:
+            org, title = row[0], row[1]
+            if org and title:
+                out.add((str(org), str(title)))
+    return out
+
+
+def _refresh_stored_identity_keys(data: dict, *, force: bool = False) -> None:
+    """Persist expanded tombstone identity keys on the blocked doc."""
+    if (
+        not force
+        and data.get(IDENTITY_KEYS_EXPANDED)
+        and data.get("identity_keys") is not None
+    ):
+        return
+    tombs = [t for t in (data.get("tombstones") or []) if isinstance(t, dict)]
+    keys = identity_keys_from_tombstones(tombs)
+    data["identity_keys"] = [list(pair) for pair in sorted(keys)]
+    data[IDENTITY_KEYS_EXPANDED] = True
+
+
+def load_blocked_identity_keys() -> set[tuple[str, str]]:
+    """(org, title) identity keys for ingest rematch — skips re-derive when stamped."""
+    data = _read_unlocked()
+    if data.get(IDENTITY_KEYS_EXPANDED):
+        stored = _identity_keys_set_from_stored(data)
+        if stored or not (data.get("tombstones") or []):
+            return stored
+    return identity_keys_from_tombstones(data.get("tombstones"))
+
+
+def stamp_blocked_identity_keys_if_missing() -> bool:
+    """One-shot stamp for deploy when tombstones exist but identity_keys were never stored."""
+    if not BLOCKED_URLS_FILE.exists():
+        return False
+    LOCK_FILE.touch(exist_ok=True)
+    with open(LOCK_FILE, "r+") as lockfile:
+        _ensure_lock_byte(lockfile)
+        flock(lockfile, LOCK_EX)
+        try:
+            data = _read_unlocked()
+            if data.get(IDENTITY_KEYS_EXPANDED) and data.get("identity_keys") is not None:
+                return False
+            _refresh_stored_identity_keys(data, force=True)
+            _write_blocked_atomic(data)
+            return True
+        finally:
+            flock(lockfile, LOCK_UN)
 
 
 def urls_from_job(job: dict | None) -> list[str]:
@@ -402,8 +600,13 @@ def _merge_block_payloads(
 ) -> list[str]:
     """Mutate blocklist `data` with many payloads; return all URL keys added."""
     url_set: set[str] = set()
+    stored_expanded = bool(data.get(URLS_KEYS_EXPANDED))
     for u in data["urls"]:
-        url_set.update(block_keys_for_url(u))
+        if stored_expanded:
+            if u and not _is_poison_bare_query_board_key(u):
+                url_set.add(u)
+        else:
+            url_set.update(block_keys_for_url(u))
     id_set = set(data["ids"])
     all_keys: list[str] = []
     new_tombs: list[dict] = []
@@ -459,6 +662,9 @@ def _merge_block_payloads(
     data["urls"] = sorted(url_set)
     data["ids"] = sorted(id_set)
     data["updated_at"] = _now_iso()
+    data[URLS_KEYS_EXPANDED] = True
+    if new_tombs or not data.get(IDENTITY_KEYS_EXPANDED):
+        _refresh_stored_identity_keys(data, force=True)
     return all_keys
 
 
@@ -596,6 +802,8 @@ def unblock_jobs_batch(jobs: list | None) -> dict:
             data["ids"] = sorted(id_set)
             data["tombstones"] = keep_tombs
             data["updated_at"] = _now_iso()
+            if tombs_removed or not data.get(IDENTITY_KEYS_EXPANDED):
+                _refresh_stored_identity_keys(data, force=True)
             _write_blocked_atomic(data)
             return {
                 "urls": removed_urls,

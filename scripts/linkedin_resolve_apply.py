@@ -301,6 +301,94 @@ def page_looks_like_signin_wall(text: str, url: str) -> bool:
     return False
 
 
+_LINKEDIN_CLOSED_TEXT_RE = re.compile(
+    r"(?:"
+    r"no\s+longer\s+accepting\s+applications|"
+    r"this\s+job\s+is\s+no\s+longer\s+available|"
+    r"the\s+job\s+you(?:'|’|&#39;)?re\s+looking\s+for\s+is\s+no\s+longer\s+available|"
+    r"the\s+job\s+you\s+are\s+looking\s+for\s+is\s+no\s+longer\s+available|"
+    r"this\s+job\s+posting\s+is\s+no\s+longer\s+available|"
+    r"job\s+is\s+no\s+longer\s+available|"
+    r"this\s+job\s+has\s+expired|"
+    r"applications\s+are\s+closed"
+    r")",
+    re.I,
+)
+_LINKEDIN_CLOSED_HTML_MARKER_RE = re.compile(
+    r"(?:"
+    r"class\s*=\s*[\"'][^\"']*\bclosed-job(?:__flavor--closed)?\b|"
+    r"class\s*=\s*[\"'][^\"']*\bjobs-details-top-card__apply-error\b|"
+    r"[\"'](?:applyClosed|isClosed|jobClosed)[\"']\s*:\s*true\b|"
+    r"[\"']jobState[\"']\s*:\s*[\"']CLOSED[\"']"
+    r")",
+    re.I,
+)
+_LINKEDIN_DESC_BOUNDARY_RE = re.compile(
+    r"\b(?:about\s+the\s+job|job\s+description|about\s+this\s+role)\b",
+    re.I,
+)
+_LINKEDIN_CLOSED_MESSAGE = "LinkedIn job is no longer accepting applications — pruned."
+
+
+def _top_card_text_for_closed_check(text: str | None) -> str:
+    """Slice visible text before JD body so body mentions cannot false-positive."""
+    blob = (text or "").strip()
+    if not blob:
+        return ""
+    m = _LINKEDIN_DESC_BOUNDARY_RE.search(blob)
+    if m and m.start() > 0:
+        return blob[: m.start()]
+    return blob
+
+
+def page_looks_like_linkedin_closed(
+    text: str | None = None,
+    html: str | None = None,
+    *,
+    apply_labels: list[str] | None = None,
+) -> bool:
+    """True when a LinkedIn job page says it is no longer accepting applications.
+
+    Checks structural LinkedIn closed-job HTML/JSON markers first, then the
+    visible top-card text (above 'About the job' / 'Job description') so a live
+    posting's JD body cannot trigger a false positive. When no active Apply
+    controls exist at all, also checks the full visible snippet.
+    """
+    raw_html = html or ""
+    if raw_html and _LINKEDIN_CLOSED_HTML_MARKER_RE.search(raw_html):
+        return True
+    vis = (text or "").strip()
+    if not vis and raw_html:
+        vis = _http_page_text_snippet(raw_html)
+    if not vis:
+        return False
+    top_card = _top_card_text_for_closed_check(vis)
+    if _LINKEDIN_CLOSED_TEXT_RE.search(top_card):
+        return True
+    has_active_apply = any(
+        classify_apply_control(str(lab)) in ("external", "easy_apply", "external_or_unknown")
+        for lab in (apply_labels or [])
+        if str(lab).strip()
+    )
+    if not has_active_apply and _LINKEDIN_CLOSED_TEXT_RE.search(vis):
+        return True
+    return False
+
+
+def _closed_posting_decision(*, method: str = "linkedin_session") -> dict:
+    return {
+        "confidence": "low",
+        "url": None,
+        "reason": "closed_posting",
+        "closed_posting": True,
+        "closed_posting_label": "closed/linkedin",
+        "message": _LINKEDIN_CLOSED_MESSAGE,
+        "captcha": False,
+        "method": method,
+        "score": 0.0,
+    }
+
+
 def classify_apply_control(label: str) -> str:
     t = re.sub(r"\s+", " ", (label or "").strip().lower())
     if not t:
@@ -788,7 +876,7 @@ def decide_from_http_html(
     elif (
         not decision.get("url")
         and str(decision.get("reason") or "")
-        not in ("easy_apply", "blocked_captcha", "not_logged_in", "authwall")
+        not in ("easy_apply", "closed_posting", "blocked_captcha", "not_logged_in", "authwall")
         and has_easy_signal
         and not has_external_label
     ):
@@ -983,7 +1071,10 @@ def _http_fetch_linkedin_guest(
         has_apply = False
         try:
             dec = decide_from_http_html(job_url=job_url, html=html, final_url=final)
-            has_apply = bool(dec.get("url") or dec.get("reason") in ("easy_apply",))
+            has_apply = bool(
+                dec.get("url")
+                or dec.get("reason") in ("easy_apply", "closed_posting")
+            )
         except Exception:
             has_apply = False
         if page_looks_like_signin_wall(text, final) and not has_desc and not has_apply:
@@ -1186,7 +1277,7 @@ def resolve_via_http(
     needs_cdp = bool(decision.get("needs_browser"))
     if decision.get("confidence") == "high" and decision.get("url"):
         needs_cdp = False
-    if decision.get("reason") in ("easy_apply", "blocked_captcha"):
+    if decision.get("reason") in ("easy_apply", "closed_posting", "blocked_captcha"):
         needs_cdp = False
     if decision.get("reason") == "no_external_apply" and not decision.get("needs_browser"):
         needs_cdp = False
@@ -1366,6 +1457,11 @@ def decide_from_snapshot(
             "method": "linkedin_session",
             "score": 0.0,
         }
+
+    # Check LinkedIn closed-job banner BEFORE href/JSON extraction: SSR/guest
+    # HTML can still carry companyApplyUrl after the posting stops accepting.
+    if page_looks_like_linkedin_closed(text, page_html, apply_labels=apply_labels):
+        return _closed_posting_decision(method="linkedin_session")
 
     # Prefer copying Apply href / data-* destination — no click needed.
     href_hit = offsite_apply_url_from_snapshot(
@@ -2043,7 +2139,7 @@ def resolve_linkedin_apply_url(
             http_decision.pop("needs_cdp", None)
             return http_decision
         reason = str(http_decision.get("reason") or "")
-        if reason in ("easy_apply", "blocked_captcha"):
+        if reason in ("easy_apply", "closed_posting", "blocked_captcha"):
             http_decision.pop("needs_cdp", None)
             return http_decision
         if reason == "no_external_apply" and not http_decision.get("needs_cdp"):
@@ -2141,6 +2237,7 @@ def resolve_linkedin_apply_url(
             if http_reason in (
                 "no_external_apply",
                 "easy_apply",
+                "closed_posting",
                 "blocked_captcha",
             ) or (http_decision.get("confidence") == "high" and http_decision.get("url")):
                 out = dict(http_decision)
@@ -2231,6 +2328,38 @@ def job_linkedin_url(job: dict) -> str | None:
         if is_linkedin_job_url(str(u)):
             return str(u).strip()
     return None
+
+
+def _job_recency_ts(job: dict) -> float:
+    from datetime import datetime, timezone
+
+    for key in (
+        "created_at",
+        "discovered_at",
+        "first_seen",
+        "first_seen_at",
+        "date_posted",
+        "updated_at",
+    ):
+        raw = str((job or {}).get(key) or "").strip()
+        if not raw:
+            continue
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+        except ValueError:
+            continue
+    return float("-inf")
+
+
+def sort_linkedin_jobs_newest_first(jobs: list[dict]) -> list[dict]:
+    """Return jobs ordered strictly newest-to-oldest with deterministic id tie-break."""
+    return sorted(
+        (j for j in (jobs or []) if isinstance(j, dict)),
+        key=lambda j: (-_job_recency_ts(j), str(j.get("id") or "")),
+    )
 
 
 _LINKEDIN_DESC_MIN_CHARS = 200
@@ -2430,6 +2559,11 @@ def _listing_payload(
     for key in ("date_posted", "date_posted_fallback", "date_posted_source"):
         if apply.get(key):
             out[key] = apply[key]
+    if apply.get("closed_posting") or out.get("reason") == "closed_posting":
+        out["closed_posting"] = True
+        out["closed_posting_label"] = str(
+            apply.get("closed_posting_label") or "closed/linkedin"
+        )
     _merge_posted_into_listing(out, posted)
     return out
 
@@ -2484,6 +2618,16 @@ def extract_linkedin_listing(
             http_jd = guest_jd
             jd_method = guest_method
         if guest_html:
+            if page_looks_like_linkedin_closed(
+                html=guest_html, apply_labels=_apply_labels_from_html(guest_html)
+            ):
+                closed = _closed_posting_decision(method="linkedin_guest")
+                return _listing_payload(
+                    apply=closed,
+                    reason="closed_posting",
+                    message=str(closed.get("message") or _LINKEDIN_CLOSED_MESSAGE),
+                    posted=guest_posted,
+                )
             offsite = offsite_href_from_html(guest_html, method="linkedin_guest")
             if http_jd and offsite.get("url"):
                 return _listing_payload(
@@ -2533,6 +2677,13 @@ def extract_linkedin_listing(
                     ),
                     posted=guest_posted,
                 )
+            if http_apply.get("reason") == "closed_posting":
+                return _listing_payload(
+                    apply=http_apply,
+                    reason="closed_posting",
+                    message=str(http_apply.get("message") or _LINKEDIN_CLOSED_MESSAGE),
+                    posted=guest_posted,
+                )
             # Accept LinkedIn JD immediately — do not wait on ATS extract.
             if http_jd:
                 return _listing_payload(
@@ -2542,7 +2693,17 @@ def extract_linkedin_listing(
                     posted=guest_posted,
                 )
         elif fetched.get("ok") and html and guest_fetch:
-            # Guest HTML: JD + posted only. Never classify Easy Apply from guest.
+            # Guest HTML: JD + posted + closed-job banner. Never classify Easy Apply from guest.
+            if page_looks_like_linkedin_closed(
+                html=html, apply_labels=_apply_labels_from_html(html)
+            ):
+                closed = _closed_posting_decision(method="linkedin_guest")
+                return _listing_payload(
+                    apply=closed,
+                    reason="closed_posting",
+                    message=str(closed.get("message") or _LINKEDIN_CLOSED_MESSAGE),
+                    posted=guest_posted,
+                )
             if not guest_posted:
                 guest_posted = _posted_fields_from_html(html, source="linkedin_guest")
             guest_only_jd = _usable_linkedin_jd(
@@ -2703,6 +2864,14 @@ def extract_linkedin_listing(
                     decision.get("message")
                     or "Easy Apply only (stays on LinkedIn) — not automating apply."
                 ),
+                followed_ats=followed,
+                posted=guest_posted,
+            )
+        if str(decision.get("reason") or "") == "closed_posting":
+            return _listing_payload(
+                apply=decision,
+                reason="closed_posting",
+                message=str(decision.get("message") or _LINKEDIN_CLOSED_MESSAGE),
                 followed_ats=followed,
                 posted=guest_posted,
             )

@@ -1,0 +1,20 @@
+{
+  "id": "s0069",
+  "key": "931c4437f4e7",
+  "source": "adzuna",
+  "source_family": "adzuna",
+  "company": "Intone Networks Inc.",
+  "title": "Data Engineer with Python, Snowflake, SQL Contract on W2 Remote",
+  "issue_tags": [
+    "wall"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 1567,
+  "text": "Role: Data Engineer Duration 6+ Months Location Remote W2 Candidates only Must Have Skills: 4-7 years of experience Data Engineer, hands-on expertise in Python, Snowflake, SQL, and modern cloud data platforms, Experience integrating Salesforce data and APIs is highly desired. The client is seeking a mid-level Data Engineer (4-7 years of experience) with strong hands-on expertise in Python, Snowflake, SQL, and modern cloud data platforms. The ideal candidate will own and support existing Python-based data ingestion pipelines, build API integrations, and lead ELT/ETL modernization efforts using Snowflake, Airflow (Astronomer), Fivetran, and Coalesce/dbt. This individual will be responsible for designing, automating, monitoring, and optimizing end-to-end data pipelines, implementing data quality and governance standards, and supporting reporting and analytics initiatives. Candidates should have experience working with large-scale data integrations, CI/CD pipelines, Terraform, Azure environments, and enterprise data warehousing concepts such as bronze/silver/gold architecture. Experience integrating Salesforce data and APIs is highly desired, while familiarity with Litify, Sage Intacct, financial services, or legal industry environments is a plus. The manager is looking for a technically strong engineer who is comfortable owning production support, troubleshooting pipeline failures, improving data reliability, and collaborating with business, analytics, and software engineering teams to deliver scalable, secure, and well-governed data solutions.",
+  "html": "",
+  "gold": "Role: Data Engineer Duration 6+ Months Location Remote W2 Candidates only Must Have Skills: 4-7 years of experience Data Engineer, hands-on expertise in Python, Snowflake, SQL, and modern cloud data platforms, Experience integrating Salesforce data and APIs is highly desired.\n\nThe client is seeking a mid-level Data Engineer (4-7 years of experience) with strong hands-on expertise in Python, Snowflake, SQL, and modern cloud data platforms.\n\nThe ideal candidate will own and support existing Python-based data ingestion pipelines, build API integrations, and lead ELT/ETL modernization efforts using Snowflake, Airflow (Astronomer), Fivetran, and Coalesce/dbt.\n\nThis individual will be responsible for designing, automating, monitoring, and optimizing end-to-end data pipelines, implementing data quality and governance standards, and supporting reporting and analytics initiatives.\n\nCandidates should have experience working with large-scale data integrations, CI/CD pipelines, Terraform, Azure environments, and enterprise data warehousing concepts such as bronze/silver/gold architecture.\n\nExperience integrating Salesforce data and APIs is highly desired, while familiarity with Litify, Sage Intacct, financial services, or legal industry environments is a plus.\n\nThe manager is looking for a technically strong engineer who is comfortable owning production support, troubleshooting pipeline failures, improving data reliability, and collaborating with business, analytics, and software engineering teams to deliver scalable, secure, and well-governed data solutions.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

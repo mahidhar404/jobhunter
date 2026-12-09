@@ -6,9 +6,24 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const src = fs.readFileSync(path.join(__dirname, "static", "app.js"), "utf8");
+const appSrc = fs.readFileSync(path.join(__dirname, "static", "app.js"), "utf8");
+const snapSrc = fs.readFileSync(
+  path.join(__dirname, "static", "filters_snapshot.js"),
+  "utf8"
+);
 
-function extractConst(name) {
+const SNAP_CONSTS = new Set([
+  "NON_US_LOCATION_RE",
+  "US_LOCATION_STRONG_RE",
+  "US_STATE_ABBREV_RE",
+  "CA_PROVINCE_ABBREV_RE",
+  "US_LOCATION_RE",
+  "US_STATE_ABBREVS",
+  "NON_US_ISO2_CODES",
+  "INDIA_ADMIN_CODES",
+]);
+
+function extractConst(name, src) {
   const token = `const ${name} =`;
   const start = src.indexOf(token);
   if (start === -1) throw new Error(`missing const ${name}`);
@@ -18,10 +33,10 @@ function extractConst(name) {
 
 function extractFunction(name) {
   const token = `function ${name}(`;
-  const start = src.indexOf(token);
+  const start = appSrc.indexOf(token);
   if (start === -1) throw new Error(`missing function ${name}`);
-  const end = src.indexOf("\nfunction ", start + 1);
-  return src.slice(start, end === -1 ? src.length : end);
+  const end = appSrc.indexOf("\nfunction ", start + 1);
+  return appSrc.slice(start, end === -1 ? appSrc.length : end);
 }
 
 const ctx = vm.createContext({});
@@ -33,13 +48,17 @@ for (const name of [
   "US_LOCATION_RE",
   "US_STATE_ABBREVS",
   "NON_US_ISO2_CODES",
+  "INDIA_ADMIN_CODES",
   "INDIA_LOCATION_RE",
   "INDIA_REMOTE_RE",
   "GEORGIA_COUNTRY_CITY_RE",
 ]) {
-  vm.runInContext(extractConst(name), ctx);
+  const src = SNAP_CONSTS.has(name) ? snapSrc : appSrc;
+  vm.runInContext(extractConst(name, src), ctx);
 }
 vm.runInContext(extractFunction("foldAccents"), ctx);
+vm.runInContext(extractFunction("indiaAdminCodeLocation"), ctx);
+vm.runInContext(extractFunction("workmodeInTail"), ctx);
 vm.runInContext(extractFunction("isIndiaLocation"), ctx);
 vm.runInContext(extractFunction("isClearlyNonUsLocation"), ctx);
 vm.runInContext(extractFunction("locationMatchesRegions"), ctx);
@@ -96,5 +115,12 @@ assert.strictEqual(
   true,
   "Explicit Canada + ISO CA tail is non-US",
 );
+assert.strictEqual(isClearlyNonUsLocation("KA, IN"), true, "KA, IN is India");
+assert.strictEqual(isClearlyNonUsLocation("Indianapolis, IN"), false);
+assert.strictEqual(ctx.isIndiaLocation("KA, IN"), true);
+assert.strictEqual(ctx.isIndiaLocation("Remote, IN"), false);
+assert.strictEqual(ctx.regionForLocation("KA, IN"), "india");
+assert.strictEqual(ctx.regionForLocation("Indianapolis, IN"), "us");
+assert.strictEqual(ctx.regionForLocation("Remote, IN"), "unknown");
 
 console.log("ok: non-US location (Nederland / Recruitee NL + CA provinces)");

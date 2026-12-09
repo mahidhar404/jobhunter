@@ -1,0 +1,13 @@
+{
+  "model": "hf.co/prism-ml/Bonsai-1.7B-gguf:Q1_0",
+  "sample": "c-greenhouse.txt",
+  "wall_s": 0.657,
+  "error": null,
+  "total_duration_ns": 634427400,
+  "load_duration_ns": 2810100,
+  "prompt_eval_count": 277,
+  "prompt_eval_duration_ns": 16050000,
+  "eval_count": 238,
+  "eval_duration_ns": 600373000,
+  "chars": 273
+}

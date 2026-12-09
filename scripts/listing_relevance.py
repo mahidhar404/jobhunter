@@ -107,7 +107,15 @@ _ML_DATA_CONTEXT_RE = re.compile(
     r"\bdata platform\b|\bdata pipeline\b|\bdata analyst\b|"
     r"\bnlp\b|\bllm\b|\bgenerative ai\b|\bgenai\b|"
     r"\bcomputer vision\b|\bmodel training\b|\banalytics engineer\b|"
-    r"\bmlops\b|\bai/ml\b|\banalytics\b"
+    r"\bmlops\b|\bai/ml\b|\banalytics\b|"
+    # Title signals that LinkedIn/Indeed return for our queries but that
+    # the older keyword list treated as out of circle (empty LinkedIn
+    # descriptions never got a second chance).
+    r"\bperception\b|\bmachine vision\b|\brobotics\b|\bimage analysis\b|"
+    r"\bagentic\b|\bagent systems\b|\bapplied research|"
+    r"\bpre-?training\b|\bpost-?training\b|\breinforcement learning\b|\brl\b|"
+    r"\bremote sensing\b|\bcomputational scientist\b|\bforward deployed\b|"
+    r"\balgorithm\b"
     r")",
     re.I,
 )
@@ -212,6 +220,24 @@ def match_skill_tags(title: str | None, description: str | None = "") -> list[st
     extra = _matched_keywords(blob, EXTRA_TITLE_KEYWORDS)
     merged = list(dict.fromkeys([*hits, *extra]))
     return merged[:3]
+
+
+def title_relevance_needs_jd(title: str | None) -> bool:
+    """True when an empty description must not be a not-relevant verdict.
+
+    Generic software-engineering titles stay a title verdict: a JD mention
+    does not rescue them. Perception, RL, agentic, and research titles are
+    already decided by ``is_relevant_listing`` once those words are in the
+    title. What remains is a non-generic title we cannot score without text.
+    """
+    t = _normalize_relevance_text(title or "")
+    if not t or _ALWAYS_IRRELEVANT_TITLE_RE.search(t):
+        return False
+    if is_relevant_listing(title, "", title_only=True):
+        return False
+    if _GENERIC_ENG_TITLE_RE.search(t) and not _ML_DATA_CONTEXT_RE.search(t):
+        return False
+    return True
 
 
 def is_relevant(title: str | None) -> bool:

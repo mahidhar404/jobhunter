@@ -1,0 +1,279 @@
+/* Setup wizard. Uses the OmniDex shell tokens. No separate accent palette. */
+
+html.jh-setup-hold #portal-app {
+  visibility: hidden !important;
+}
+
+html.jh-setup-open #portal-app {
+  display: none !important;
+}
+
+.jh-ob {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  overflow: auto;
+  padding: 24px 16px 32px;
+  background: var(--bg, #000);
+  color: var(--text, #d2d6dc);
+  font-family: var(--sans, "IBM Plex Sans", sans-serif);
+  font-size: 12px;
+}
+
+.jh-ob[hidden] { display: none !important; }
+
+.jh-ob-card {
+  width: min(720px, 100%);
+  margin: auto;
+  background: var(--panel, #000);
+  border: 1px solid var(--border, #222);
+  border-radius: var(--radius-md, 8px);
+  padding: 16px 16px 12px;
+}
+
+.jh-ob-head {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px 12px;
+  align-items: start;
+}
+
+.jh-ob-brand .mark {
+  margin: 0;
+  font-family: "Orbitron", "Avenir Next Condensed", "DIN Alternate", "Futura", var(--mono), sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  line-height: 1.1;
+  color: var(--cyan, #7fd1ff);
+  text-shadow: 0 0 16px var(--blue-mid, #1a4c6e);
+}
+
+.jh-ob-brand p {
+  margin: 4px 0 0;
+  color: var(--text-dim, #9aa3ad);
+  font-size: 11px;
+}
+
+.jh-ob-progress {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.jh-ob-progress li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-mute, #6d7680);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.jh-ob-progress li span {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--border, #333);
+  border-radius: 99px;
+}
+
+.jh-ob-progress li.done,
+.jh-ob-progress li.current { color: var(--text, #d2d6dc); }
+
+.jh-ob-progress li.current span {
+  border-color: var(--blue-edge, #3d7ea6);
+  background: var(--blue-dim, #102838);
+  color: var(--cyan, #7fd1ff);
+}
+
+.jh-ob-body { margin-top: 14px; }
+
+.jh-ob-body h2 {
+  margin: 0 0 6px;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  outline: none;
+}
+
+.jh-ob-lead,
+.jh-ob-note {
+  margin: 0 0 12px;
+  color: var(--text-dim, #9aa3ad);
+  line-height: 1.45;
+}
+
+.jh-ob-label {
+  margin: 12px 0 6px;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-mute, #6d7680);
+}
+
+.jh-ob-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.jh-ob-chip,
+.jh-ob-text,
+.jh-ob-go,
+.jh-ob-seg button {
+  font: 11px/1.2 var(--mono, ui-monospace, monospace);
+  letter-spacing: 0.04em;
+  border-radius: var(--radius-sm, 4px);
+  cursor: pointer;
+}
+
+.jh-ob-chip,
+.jh-ob-text,
+.jh-ob-seg button {
+  border: 1px solid var(--border, #333);
+  background: transparent;
+  color: var(--text-dim, #9aa3ad);
+  padding: 6px 8px;
+}
+
+.jh-ob-chip.on,
+.jh-ob-seg button[aria-pressed="true"] {
+  color: var(--cyan, #7fd1ff);
+  border-color: var(--blue-edge, #3d7ea6);
+  background: var(--blue-dim, #102838);
+}
+
+.jh-ob-chip.hide,
+.jh-ob-chip.on.hide {
+  color: var(--red, #e07070);
+  border-color: var(--red-edge, #6a3030);
+  background: var(--red-dim, #2a1212);
+}
+
+.jh-ob-chip.nice { color: var(--text, #d2d6dc); }
+
+.jh-ob-chip[hidden] { display: none !important; }
+
+.jh-ob-count { color: var(--text-mute, #6d7680); }
+
+.jh-ob-field { display: block; margin: 10px 0; }
+.jh-ob-field span {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-mute, #6d7680);
+}
+
+.jh-ob-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 28px;
+  padding: 6px 8px;
+  color: var(--text, #d2d6dc);
+  background: var(--bg, #000);
+  border: 1px solid var(--border, #333);
+  border-radius: var(--radius-sm, 4px);
+  font: 11px/1.3 var(--mono, ui-monospace, monospace);
+}
+
+.jh-ob-input:focus {
+  outline: none;
+  border-color: var(--cyan, #7fd1ff);
+  box-shadow: 0 0 0 1px var(--cyan, #7fd1ff);
+}
+
+.jh-ob-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.jh-ob-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  color: var(--text, #d2d6dc);
+}
+
+.jh-ob-seg { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.jh-ob-inline { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+
+.jh-ob-summary { margin: 0 0 12px; padding-left: 18px; }
+.jh-ob-summary li { margin: 3px 0; }
+
+.jh-ob-count {
+  margin: 0 0 10px;
+  font-family: var(--mono, ui-monospace, monospace);
+  color: var(--cyan, #7fd1ff);
+}
+
+.jh-ob-err {
+  min-height: 1em;
+  margin: 8px 0 0;
+  color: var(--red, #e07070);
+}
+
+.jh-ob-err:empty { display: none; }
+
+.jh-ob-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border, #222);
+}
+
+.jh-ob-go {
+  border: 1px solid var(--blue-edge, #3d7ea6);
+  background: var(--blue-dim, #102838);
+  color: var(--cyan, #7fd1ff);
+  padding: 7px 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.jh-ob-go:disabled { opacity: 0.45; cursor: default; }
+
+.jh-ob-go:hover:not(:disabled) { background: var(--blue-mid, #1a4c6e); }
+
+.jh-ob a { color: var(--cyan, #7fd1ff); }
+
+.jh-onboard-bar {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border, #222);
+  background: var(--bg, #000);
+  color: var(--text-dim, #9aa3ad);
+  font: 11px/1.3 var(--mono, ui-monospace, monospace);
+}
+
+.jh-onboard-bar[hidden] { display: none !important; }
+
+.jh-ob-edit {
+  display: inline-block;
+  margin-top: 6px;
+  color: var(--cyan, #7fd1ff);
+  font: 11px/1.2 var(--mono, ui-monospace, monospace);
+}
+
+@media (max-width: 640px) {
+  .jh-ob { padding: 12px 10px 20px; }
+  .jh-ob-grid { grid-template-columns: 1fr; }
+  .jh-ob-progress li { font-size: 0; }
+  .jh-ob-progress li span { font-size: 9px; }
+  .jh-ob-progress li.current { font-size: 9px; }
+}

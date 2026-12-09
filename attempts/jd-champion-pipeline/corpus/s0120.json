@@ -1,0 +1,20 @@
+{
+  "id": "s0120",
+  "key": "bc01500ee5cc",
+  "source": "breezy",
+  "source_family": "other",
+  "company": "Kredivo Group",
+  "title": "Senior Data Scientist",
+  "issue_tags": [
+    "short"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 481,
+  "text": "As a Data Scientist you’ll be part of a team that is working on cutting edge machine learning models. You will work side by side with Analysts and Machine Learning Engineers and take full ownership of your work – from the initial idea-generation phase to the implementation of the final product. Our ideal candidate is result-focused, innovative, has a solid quantitative background and a good business understanding.\nAbout the role:\nAbout you:\nBonus points (optional) for:\n#LI-AL1",
+  "html": "",
+  "gold": "As a Data Scientist you’ll be part of a team that is working on cutting edge machine learning models.\n\nYou will work side by side with Analysts and Machine Learning Engineers and take full ownership of your work – from the initial idea-generation phase to the implementation of the final product.\n\nOur ideal candidate is result-focused, innovative, has a solid quantitative background and a good business understanding.\n\n#### About the role\n\n#### About you\n\nBonus points (optional) for:\n\n#LI-AL1",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

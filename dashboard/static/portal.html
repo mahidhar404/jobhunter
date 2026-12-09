@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>OmniDex</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/theme.css?v=themes-picker-1&amp;tc=tag-colors-1&amp;tp=tag-masculine-1&amp;sk=tag-masculine-1&amp;samples=theme-samples-1">
+<script src="/theme.js?v=themes-picker-1&amp;samples=theme-samples-1&amp;v2=web-themes-v2-1"></script>
+<link rel="stylesheet" href="/omnidex-shell.css?v=jd-format-2&amp;label=filters-dot-1&amp;polish=ui-polish-1&amp;gap=skill-gap-1&amp;align=skill-col-1&amp;section=jd-sec-1&amp;findbar=findbar-chips-1">
+<link rel="stylesheet" href="/portal.css?v=portal-resume-1&amp;settings=portal-settings-1&amp;detail=portal-roles-3&amp;move=portal-status-1&amp;polish=ui-polish-1&amp;density=list-density-4&amp;narrow=narrow-width-1&amp;icon=jobs-map-17&amp;header=header-compact-4&amp;meta=detail-meta-1&amp;findbar=findbar-icon-1&amp;list=list-panel-1&amp;glitch=glitch-1&amp;feed=live-feed-1&amp;ft=filters-tags-1&amp;ct=country-tag-1&amp;seen=seen-eye-1&amp;loc=location-title-1&amp;bo=banner-overlay-1&amp;pc=pill-close-1&amp;rl=other-roles-look-1&amp;hr=hide-removal-1&amp;sg=show-green-1&amp;pw=signin-eye-1&amp;tc=tag-colors-1&amp;eye=eye-dim-1&amp;tp=tag-masculine-1&amp;sk=tag-masculine-1&amp;rh=roles-height-1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@500;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;family=Inter:wght@400;500;600;700&amp;family=Libre+Franklin:wght@600;700;800&amp;family=Nunito:wght@700;800&amp;family=Outfit:wght@400;500;700;800&amp;family=Source+Sans+3:wght@400;600;700&amp;family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&amp;display=swap">
+<link rel="stylesheet" href="/portal-web-themes-v2.css?v=web-themes-v2-9">
+  <!-- Map CSS/JS deferred until Map opens (portal.js ensureMapTools). -->
+<!-- portal-themes-1 portal-nostuck-1 portal-settings-1 portal-actions-1 blaze-1 blaze-2 blaze-3 blaze-4 eff-1 -->
+<style>
+  html, body { margin: 0; height: 100%; background: var(--bg, #000); color: var(--text, #d2d6dc); }
+  #portal-app.ops-shell {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    min-height: 480px; background: var(--bg, #000); color: var(--text, #d2d6dc);
+  }
+  /* Idle globe. Inline so it does not wait for deferred jobs_map.css.
+     #map-toggle beats .map-toggle, including after that file loads.
+     header-compact-4: +20% over compact-3 (29→35); square globe 35×35, radius 8. */
+  #map-toggle {
+    flex: 0 0 35px !important;
+    flex-shrink: 0 !important;
+    align-self: center !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 35px !important;
+    min-width: 35px !important;
+    max-width: 35px !important;
+    min-height: 35px !important;
+    height: 35px !important;
+    max-height: 35px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-sizing: border-box !important;
+    line-height: 0 !important;
+    color: var(--cyan, #3b9eff) !important;
+    background: var(--cyan-dim, rgba(59, 158, 255, 0.18)) !important;
+    border: 1px solid var(--blue-edge, #1a3550) !important;
+    border-radius: 8px !important;
+    cursor: pointer;
+  }
+  #map-toggle svg {
+    width: 18px !important;
+    height: 18px !important;
+    min-width: 18px !important;
+    min-height: 18px !important;
+    display: block !important;
+    flex: none !important;
+    overflow: visible !important;
+    stroke: currentColor;
+  }
+</style>
+</head>
+<body>
+  <section id="portal-auth" class="portal-auth-wrap hidden" aria-label="Sign in or register">
+    <div class="auth-theme-corner">
+      <label class="auth-theme-label">
+        <span class="visually-hidden">Theme</span>
+        <select id="auth-theme-toggle" data-jh-theme-toggle aria-label="Theme">
+          <option value="classic">Classic</option>
+          <option value="dim">Dim</option>
+          <option value="slate">Slate</option>
+          <option value="midnight">Midnight</option>
+          <option value="forest">Forest</option>
+          <option value="umber">Umber</option>
+          <option value="contrast">Contrast</option>
+          <option value="light">Light</option>
+          <option value="offwhite">Off-white</option>
+          <option value="paper">Paper</option>
+          <option value="ink">Ink</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="auth-card">
+      <div class="auth-brand">
+        <h1 class="mark">OmniDex</h1>
+      </div>
+      <p class="auth-sub">Browse the shared US &amp; India AI/ML/Data job pool and track your own application pipeline.</p>
+
+      <div class="auth-tabs" role="tablist">
+        <button type="button" class="auth-tab active" id="tab-signin" role="tab" aria-selected="true">Sign in</button>
+        <button type="button" class="auth-tab" id="tab-signup" role="tab" aria-selected="false">Create account</button>
+      </div>
+
+      <form id="portal-auth-form" novalidate>
+        <div class="field hidden" id="field-name">
+          <label for="auth-name">Name (optional)</label>
+          <input id="auth-name" name="display_name" type="text" maxlength="80" autocomplete="name" placeholder="Alex Chen">
+        </div>
+        <div class="field">
+          <label for="auth-email">Email</label>
+          <input id="auth-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com">
+        </div>
+        <div class="field">
+          <label for="auth-password">Password</label>
+          <div class="pw-wrap">
+            <input id="auth-password" name="password" type="password" required minlength="8" autocomplete="current-password" placeholder="At least 8 characters">
+            <button type="button" class="pw-toggle" aria-controls="auth-password" aria-label="Show password" aria-pressed="false">
+              <svg data-pw-icon="hidden" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><path d="M1 1l22 22"/></svg>
+              <svg data-pw-icon="shown" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+        <button type="submit" class="btn-primary" id="auth-submit">Sign in</button>
+        <div id="auth-msg" class="auth-msg hidden" role="alert"></div>
+      </form>
+    </div>
+  </section>
+
+  <div id="portal-app" class="ops-shell hidden" data-portal-layout="portal-subtract-1" style="position:fixed;inset:0;min-height:480px;display:flex;flex-direction:column">
+    <header class="ops-header">
+      <div class="header-start">
+        <button type="button" class="mobile-chrome-btn" id="mobile-list-toggle"
+          aria-label="Job list" aria-expanded="false" aria-controls="queue-pane"
+          title="Job list">
+          <svg class="icon-hamburger" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+            <path fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" d="M2.5 3.5h9M2.5 7h9M2.5 10.5h9"/>
+          </svg>
+          <svg class="icon-back-list" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+            <path fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" d="M9 3.25 5.25 7 9 10.75"/>
+          </svg>
+        </button>
+        <div class="brand">
+          <span class="sync-dot" title="Signed in"></span>
+          <div class="mark">OmniDex</div>
+        </div>
+      </div>
+      <div class="mission-center">
+        <div class="mission-stats" id="mission-stats" role="toolbar" aria-label="Application queues">
+          <button type="button" class="map-toggle" id="map-toggle" title="Map" data-tooltip="Map" aria-label="Map" aria-pressed="false" style="flex:0 0 35px;flex-shrink:0;align-self:center;display:inline-flex;align-items:center;justify-content:center;width:35px;min-width:35px;max-width:35px;min-height:35px;height:35px;max-height:35px;padding:0;margin:0;box-sizing:border-box;line-height:0;color:var(--cyan,#3b9eff);background:var(--cyan-dim,rgba(59,158,255,.18));border:1px solid var(--blue-edge,#1a3550);border-radius:8px;">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" style="width:18px;height:18px;display:block;flex:none;">
+              <circle cx="12" cy="12" r="9" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="2"/>
+              <ellipse cx="12" cy="12" rx="4.2" ry="9" fill="none" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M3 12h18M5 8.2h14M5 15.8h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+          </button>
+          <button type="button" class="mstat open queue-tab active" data-queue="open" title="Open / discovered">
+            <span class="n" id="stat-open">—</span><span class="l">Open</span>
+          </button>
+          <button type="button" class="mstat progress queue-tab" data-queue="in_progress" title="In progress">
+            <span class="n" id="stat-progress">—</span><span class="l">In progress</span>
+          </button>
+          <button type="button" class="mstat queue-tab" data-queue="applied" title="Applied tracking">
+            <span class="n" id="stat-applied">—</span><span class="l">Applied</span>
+          </button>
+        </div>
+      </div>
+      <div class="header-actions" id="header-actions">
+        <div class="profile-menu" id="profile-menu">
+          <button type="button" class="profile-symbol" id="profile-symbol"
+            aria-label="Account menu" aria-haspopup="true" aria-expanded="false"
+            aria-controls="profile-popover">
+            <span class="profile-initials" id="profile-initials" aria-hidden="true">?</span>
+          </button>
+          <div class="profile-popover" id="profile-popover" role="menu" aria-label="Account">
+            <div class="profile-account">
+              <span class="profile-avatar" id="profile-avatar" aria-hidden="true">?</span>
+              <span class="profile-id">
+                <span class="profile-name" id="profile-name">Account</span>
+                <span class="profile-email micro mono" id="portal-user-email"></span>
+              </span>
+            </div>
+            <div class="profile-group" role="group" aria-label="Preferences">
+              <div class="profile-label">Preferences</div>
+              <label class="profile-item profile-theme">
+                <span>Theme</span>
+                <select id="portal-theme-toggle" data-jh-theme-toggle aria-label="Theme">
+          <option value="classic">Classic</option>
+          <option value="dim">Dim</option>
+          <option value="slate">Slate</option>
+          <option value="midnight">Midnight</option>
+          <option value="forest">Forest</option>
+          <option value="umber">Umber</option>
+          <option value="contrast">Contrast</option>
+          <option value="light">Light</option>
+          <option value="offwhite">Off-white</option>
+          <option value="paper">Paper</option>
+          <option value="ink">Ink</option>
+        </select>
+              </label>
+              <button type="button" class="profile-item" id="portal-density" role="menuitem"
+                aria-pressed="false" aria-label="Toggle compact density">
+                <span>Density</span>
+                <span class="profile-item-value" id="portal-density-label">Comfortable</span>
+              </button>
+              <label class="profile-item profile-queue">
+                <span>Start on</span>
+                <select id="portal-default-queue" aria-label="Default queue">
+                  <option value="open">Open</option>
+                  <option value="in_progress">In progress</option>
+                  <option value="applied">Applied</option>
+                </select>
+              </label>
+            </div>
+            <div class="profile-group" role="group" aria-label="Account actions">
+              <div class="profile-label">Account</div>
+              <button type="button" class="profile-item" id="portal-account-settings" role="menuitem">Account settings</button>
+              <div class="profile-resume" id="portal-resume">
+                <div class="profile-resume-meta" id="portal-resume-meta">No resume</div>
+                <div class="profile-resume-actions">
+                  <label class="profile-item profile-resume-upload" id="portal-resume-upload-label">
+                    <span id="portal-resume-action">Upload</span>
+                    <input class="profile-resume-file" id="portal-resume-file" type="file"
+                      accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                      aria-label="Upload resume">
+                  </label>
+                  <button type="button" class="profile-item" id="portal-resume-remove" hidden>Remove</button>
+                </div>
+              </div>
+              <button type="button" class="profile-item profile-signout" id="portal-signout" role="menuitem">Sign out</button>
+            </div>
+            <div class="profile-group" role="group" aria-label="Help">
+              <div class="profile-label">Help</div>
+              <button type="button" class="profile-item" id="portal-about" role="menuitem">About</button>
+              <button type="button" class="profile-item" id="portal-contact" role="menuitem">Contact us</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <section id="portal-settings" class="portal-settings" hidden aria-label="Account settings">
+      <div class="portal-settings-scroll">
+        <div class="portal-settings-head">
+          <button type="button" class="portal-settings-back" id="portal-settings-back">Back to jobs</button>
+          <h1 id="portal-settings-title">Account settings</h1>
+        </div>
+
+        <section id="portal-settings-profile" class="portal-settings-card" aria-labelledby="portal-settings-profile-title">
+          <h2 id="portal-settings-profile-title">Profile</h2>
+          <form id="portal-settings-name-form">
+            <div class="field">
+              <label for="portal-settings-name">Display name</label>
+              <input id="portal-settings-name" name="display_name" type="text" maxlength="80" autocomplete="name">
+            </div>
+            <div class="field">
+              <label for="portal-settings-email">Email</label>
+              <input id="portal-settings-email" type="email" readonly autocomplete="email">
+            </div>
+            <button type="submit" class="btn-primary" id="portal-settings-name-save">Save name</button>
+            <p class="auth-msg hidden" id="portal-settings-name-msg" role="status"></p>
+          </form>
+          <form id="portal-settings-password-form">
+            <div class="field">
+              <label for="portal-settings-current-password">Current password</label>
+              <input id="portal-settings-current-password" type="password" autocomplete="current-password" required>
+            </div>
+            <div class="field">
+              <label for="portal-settings-new-password">New password</label>
+              <input id="portal-settings-new-password" type="password" minlength="10" autocomplete="new-password" required>
+            </div>
+            <button type="submit" class="btn-primary" id="portal-settings-password-save">Change password</button>
+            <p class="auth-msg hidden" id="portal-settings-password-msg" role="status"></p>
+          </form>
+        </section>
+
+        <section id="portal-settings-preferences" class="portal-settings-card" aria-labelledby="portal-settings-preferences-title">
+          <h2 id="portal-settings-preferences-title">Preferences</h2>
+          <div class="portal-theme-picker" id="portal-settings-themes" role="radiogroup" aria-label="Theme">
+            <button type="button" data-theme-choice="classic" aria-pressed="false">Classic</button>
+            <button type="button" data-theme-choice="dim" aria-pressed="false">Dim</button>
+            <button type="button" data-theme-choice="slate" aria-pressed="false">Slate</button>
+            <button type="button" data-theme-choice="midnight" aria-pressed="false">Midnight</button>
+            <button type="button" data-theme-choice="forest" aria-pressed="false">Forest</button>
+            <button type="button" data-theme-choice="umber" aria-pressed="false">Umber</button>
+            <button type="button" data-theme-choice="contrast" aria-pressed="false">Contrast</button>
+            <button type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+            <button type="button" data-theme-choice="offwhite" aria-pressed="false">Off-white</button>
+            <button type="button" data-theme-choice="paper" aria-pressed="false">Paper</button>
+            <button type="button" data-theme-choice="ink" aria-pressed="false">Ink</button>
+          </div>
+          <div class="field">
+            <label for="portal-settings-density">Density</label>
+            <select id="portal-settings-density" aria-label="Density">
+              <option value="comfortable">Comfortable</option>
+              <option value="compact">Compact</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="portal-settings-queue">Default start queue</label>
+            <select id="portal-settings-queue" aria-label="Default start queue">
+              <option value="open">Open</option>
+              <option value="in_progress">In progress</option>
+              <option value="applied">Applied</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="portal-settings-region">Region default</label>
+            <select id="portal-settings-region" aria-label="Region default">
+              <option value="">All</option>
+              <option value="us">US</option>
+              <option value="india">India</option>
+            </select>
+          </div>
+        </section>
+
+        <section id="portal-settings-resume" class="portal-settings-card" aria-labelledby="portal-settings-resume-title">
+          <h2 id="portal-settings-resume-title">Resume</h2>
+          <p class="portal-settings-resume-meta" id="portal-settings-resume-meta">No resume on file</p>
+          <div class="portal-settings-actions">
+            <label class="btn-primary portal-settings-file">
+              <span id="portal-settings-resume-action">Upload</span>
+              <input id="portal-settings-resume-file" type="file"
+                accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                aria-label="Upload or replace resume">
+            </label>
+            <a class="portal-settings-link" id="portal-settings-resume-download" href="/api/u/resume/file" hidden>Download</a>
+            <button type="button" class="portal-settings-link" id="portal-settings-resume-remove" hidden>Remove</button>
+          </div>
+        </section>
+
+        <section id="portal-settings-session" class="portal-settings-card" aria-labelledby="portal-settings-session-title">
+          <h2 id="portal-settings-session-title">Privacy and session</h2>
+          <div class="portal-settings-actions">
+            <button type="button" class="portal-settings-link" id="portal-settings-signout">Sign out</button>
+            <button type="button" class="portal-settings-link danger" id="portal-settings-signout-all">Sign out all sessions</button>
+          </div>
+        </section>
+
+        <section id="portal-settings-about" class="portal-settings-card" aria-labelledby="portal-settings-about-title">
+          <h2 id="portal-settings-about-title">About</h2>
+          <p>OmniDex tracks your own statuses on the shared US and India job pool. It does not submit applications.</p>
+          <div class="portal-settings-actions">
+            <button type="button" class="portal-settings-link" id="portal-settings-about-link">About</button>
+            <button type="button" class="portal-settings-link" id="portal-settings-contact-link">Contact us</button>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <div class="ops-body" id="ops-body">
+      <button type="button" class="mobile-list-backdrop" id="mobile-list-backdrop"
+        aria-label="Close job list" tabindex="-1"></button>
+      <aside class="pane" id="queue-pane" aria-label="Job list">
+        <div class="list-filters-toolbar">
+          <div class="list-filters" id="list-filters">
+            <button type="button" class="filters-mobile-backdrop" id="filters-mobile-backdrop"
+              aria-label="Dismiss filters" tabindex="-1"></button>
+            <button type="button" class="filters-toggle" id="filters-toggle"
+              aria-expanded="false" aria-controls="filters-popover" aria-label="Filters" title="Filters">
+              <svg class="filters-toggle-icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 4.5h18l-7 8.25V19l-4 2v-8.25z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+              <span class="filters-toggle-label" id="filters-toggle-label">
+                <span class="filters-toggle-word">Filters</span>
+                <span class="filters-active-badge" id="filters-active-badge" hidden></span>
+                <span class="filters-match-count" id="filters-match-count" hidden></span>
+              </span>
+            </button>
+            <div class="filters-popover" id="filters-popover" role="dialog" aria-label="List filters">
+              <button type="button" class="filters-popover-today" id="filters-today"
+                title="US · ≤5 YOE · posted last 2 days" aria-pressed="false">Today</button>
+              <select id="source-filter" aria-label="Filter by source">
+                <option value="">All sources</option>
+              </select>
+              <div class="list-filter-extra">
+                <div class="list-filter-controls">
+                  <div class="list-filter-group">
+                    <label for="work-mode-filter">Mode</label>
+                    <select id="work-mode-filter" aria-label="Filter by work mode">
+                      <option value="">All</option>
+                      <option value="remote">Remote</option>
+                      <option value="hybrid">Hybrid</option>
+                      <option value="onsite">In-person</option>
+                      <option value="unknown">Unknown</option>
+                    </select>
+                  </div>
+                  <div class="list-filter-group">
+                    <label for="yoe-filter">YOE</label>
+                    <select id="yoe-filter" aria-label="Filter by years of experience">
+                      <option value="">All</option>
+                      <option value="lt5">&lt;5</option>
+                      <option value="le3">≤3</option>
+                      <option value="le5">≤5</option>
+                      <option value="le6">≤6</option>
+                      <option value="has">Has YOE</option>
+                      <option value="unknown">Unknown YOE</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="list-filter-controls">
+                  <div class="list-filter-group">
+                    <label for="date-filter">Posted</label>
+                    <select id="date-filter" aria-label="Filter by date posted">
+                      <option value="">All</option>
+                      <option value="1d">1 day</option>
+                      <option value="2d">2 days</option>
+                      <option value="3d">Last 3d</option>
+                      <option value="7d">Last 7d</option>
+                      <option value="14d">Last 14d</option>
+                      <option value="30d">Last 30d</option>
+                      <option value="older">Older than 30d</option>
+                    </select>
+                  </div>
+                  <div class="list-filter-group">
+                    <label for="salary-filter">Pay</label>
+                    <select id="salary-filter" aria-label="Filter by salary">
+                      <option value="">All</option>
+                      <option value="has">Has salary</option>
+                      <option value="unknown">Unknown</option>
+                      <option value="ge100">≥$100K</option>
+                      <option value="ge150">≥$150K</option>
+                      <option value="ge200">≥$200K</option>
+                      <option value="le120">≤$120K</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="list-filter-controls">
+                  <div class="list-filter-group">
+                    <label for="posted-accuracy-filter">Posted date</label>
+                    <select id="posted-accuracy-filter" aria-label="Filter by posted date accuracy">
+                      <option value="">Any accuracy</option>
+                      <option value="exact">Exact date</option>
+                      <option value="approx">~Fallback / discovered</option>
+                      <option value="unknown">Unknown posted</option>
+                    </select>
+                  </div>
+                  <div class="list-filter-group">
+                    <label for="apply-filter">Apply URL</label>
+                    <select id="apply-filter" aria-label="Filter by apply URL state">
+                      <option value="">All</option>
+                      <option value="unresolved_url">Unresolved URL</option>
+                      <option value="resolved_ats">Resolved ATS URL</option>
+                      <option value="aggregator_url">Still LinkedIn / aggregator</option>
+                      <option value="easy_apply">Easy Apply</option>
+                      <option value="has_url">Has apply URL</option>
+                      <option value="missing_url">No apply URL</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="list-filter-controls">
+                  <div class="list-filter-group">
+                    <label for="flags-filter">Flags</label>
+                    <select id="flags-filter" aria-label="Filter by listing flags">
+                      <option value="">All</option>
+                      <option value="stale">Stale (&gt;10d exact posted)</option>
+                      <option value="closed_dead">Closed / dead link</option>
+                      <option value="clearance">Clearance required</option>
+                      <option value="us_person">US person required</option>
+                      <option value="staffing_agency">Staffing agency</option>
+                      <option value="no_visa">No visa sponsorship</option>
+                      <option value="yes_visa">Yes visa sponsorship</option>
+                      <option value="c2c">Contract / C2C</option>
+                      <option value="has_jd">Has description</option>
+                      <option value="no_jd">No / incomplete JD</option>
+                      <option value="multi_source">Multi-source</option>
+                    </select>
+                  </div>
+                  <div class="list-filter-group">
+                    <label for="region-filter">Region</label>
+                    <select id="region-filter" aria-label="Filter by region">
+                      <option value="" selected>All</option>
+                      <option value="us">US</option>
+                      <option value="india">India</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="fit-hide-grid" id="fit-hide-grid">
+                  <span class="fit-hide-title">Hide</span>
+                  <label><input type="checkbox" id="hide-clearance"> Clearance / intel</label>
+                  <label><input type="checkbox" id="hide-yoe6"> YOE ≥ 6</label>
+                  <label><input type="checkbox" id="hide-citizenship"> Citizenship / ITAR</label>
+                  <label><input type="checkbox" id="hide-management"> Management / staff+</label>
+                  <label><input type="checkbox" id="hide-non-us"> Non-US</label>
+                  <label><input type="checkbox" id="hide-non-ft"> Part-time / temp / intern</label>
+                  <label><input type="checkbox" id="hide-applied-co"> Companies I've applied to</label>
+                </div>
+                <div class="list-filter-presets">
+                  <div class="list-filter-group">
+                    <label for="portal-fav-select">Favorites</label>
+                    <select id="portal-fav-select" aria-label="Saved filter favorite">
+                      <option value="">— favorite —</option>
+                    </select>
+                  </div>
+                  <div class="filters-preset-actions">
+                    <button type="button" class="filters-popover-today" id="portal-fav-apply">Apply</button>
+                    <button type="button" class="filters-popover-clear" id="portal-fav-save">Save</button>
+                    <button type="button" class="filters-popover-clear" id="portal-fav-rename">Rename</button>
+                    <button type="button" class="filters-popover-clear" id="portal-fav-default">Set default</button>
+                    <button type="button" class="filters-popover-clear" id="portal-fav-none">No filter default</button>
+                    <button type="button" class="filters-popover-clear" id="portal-fav-delete">Delete</button>
+                  </div>
+                  <p class="filters-preset-note" id="portal-fav-note"></p>
+                </div>
+                <div class="filters-popover-actions">
+                  <button type="button" class="filters-popover-clear" id="filters-popover-clear">Clear filters</button>
+                  <button type="button" class="filters-popover-clear" id="portal-refresh" title="Check for new jobs (ETag 304)">Refresh</button>
+                </div>
+                <span class="micro mono" id="portal-meta">Loading…</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="list-search">
+          <input id="search" type="search" placeholder="Search titles, companies, skills…" autocomplete="off" aria-label="Search jobs" aria-keyshortcuts="/">
+          <span class="list-search-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" focusable="false">
+              <path fill="currentColor" d="M11.5 10.4a5.5 5.5 0 1 0-1.1 1.1l3.05 3.05a.75.75 0 1 0 1.06-1.06L11.5 10.4zM6.75 11a4.25 4.25 0 1 1 0-8.5 4.25 4.25 0 0 1 0 8.5z"/>
+            </svg>
+          </span>
+        </div>
+        <div class="ux-banner-slot" id="ux-banner-slot"></div>
+        <div class="job-list" id="job-list"></div>
+      </aside>
+      <main class="pane dossier" id="dossier-pane" aria-label="Job details">
+        <div class="dossier-scroll" id="dossier">
+          <div class="dossier-empty">SELECT A CASE</div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div id="toast-host" aria-live="polite"></div>
+
+  <dialog id="portal-about-dialog" class="portal-sheet" aria-labelledby="portal-about-title">
+    <form method="dialog">
+      <div class="portal-sheet-head">
+        <h2 id="portal-about-title">About</h2>
+        <button type="submit" class="portal-sheet-close" value="close" aria-label="Close">×</button>
+      </div>
+      <p>OmniDex is the shared job pool for US and India AI, ML, and data roles. This portal tracks your own application statuses. It does not submit applications.</p>
+    </form>
+  </dialog>
+
+  <dialog id="portal-contact-dialog" class="portal-sheet" aria-labelledby="portal-contact-title">
+    <form method="dialog">
+      <div class="portal-sheet-head">
+        <h2 id="portal-contact-title">Contact us</h2>
+        <button type="submit" class="portal-sheet-close" value="close" aria-label="Close">×</button>
+      </div>
+      <p id="portal-contact-body">Contact is via the site operator. Email the operator from your account email.</p>
+    </form>
+  </dialog>
+
+  <script src="/catalog_tags.js?v=source-chips-2&amp;ri=region-in-1"></script>
+  <script src="/filters_snapshot.js?v=filters-tags-1&amp;hr=hide-removal-1&amp;fl=filter-labels-1&amp;rs=region-search-1&amp;ux=filters-ux-1&amp;nc=no-caps-1&amp;sc=skill-caps-1&amp;ri=region-in-1&amp;flat=filter-flat-1"></script>
+  <script src="/fit_filters.js"></script>
+  <script src="/ops_filter_presets.js"></script>
+  <!-- skills/jd_format/map/extras deferred by portal.js until first need -->
+  <script src="/portal.js?v=eff-1&amp;themes=portal-themes-1&amp;queue=portal-nostuck-1&amp;settings=portal-settings-1&amp;detail=portal-roles-3&amp;move=portal-status-1&amp;label=filters-dot-1&amp;posted=no-dup-1&amp;unresolved=ats-1&amp;tags=tags-regions-1&amp;live=portal-live-4&amp;chips=source-chips-2&amp;map=jobs-map-17&amp;ux=list-density-6&amp;banner=new-since-1&amp;header=header-compact-4&amp;speed=blaze-4&amp;guard=blaze-2&amp;session=me-cookie-refresh-1&amp;filter=filter-drawer-6&amp;suggest=list-search-7&amp;findbar=findbar-chips-1&amp;eff=eff-1&amp;meta=detail-meta-1&amp;edge=row-edge-1&amp;glitch=glitch-1&amp;feed=live-feed-1&amp;ft=filters-tags-1&amp;ct=country-tag-1&amp;nb=new-banner-1&amp;seen=seen-eye-1&amp;loc=location-tags-1&amp;bo=banner-overlay-1&amp;pc=pill-close-1&amp;rl=other-roles-look-1&amp;hr=hide-removal-1&amp;sg=show-green-1&amp;pw=signin-eye-1&amp;pa=pills-audit-1&amp;cc=country-caps-1&amp;sc=skill-caps-1"></script>
+</body>
+</html>

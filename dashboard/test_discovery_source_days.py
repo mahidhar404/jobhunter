@@ -26,7 +26,7 @@ def _isolated_settings():
 
 def test_recency_capable_sources_are_date_filtered() -> None:
     assert set(srv.RECENCY_SOURCE_IDS) == {
-        "indeed", "linkedin", "builtin", "expresskaam", "adzuna_us", "adzuna",
+        "indeed", "linkedin", "builtin", "expresskaam", "expresskaam_in", "adzuna_us", "adzuna",
     }
     for sid in srv.ATS_SOURCE_IDS:
         assert sid not in srv.RECENCY_SOURCE_IDS
@@ -117,12 +117,13 @@ def test_builtin_days_alias_pins_source_days() -> None:
     assert saved["builtin_days_since_updated"] == 9
 
 
-def test_normalize_builtin_days_is_1_to_10() -> None:
+def test_normalize_builtin_days_is_1_to_30() -> None:
     assert srv.normalize_builtin_days_since_updated(5) == 5
     assert srv.normalize_builtin_days_since_updated("10") == 10
+    assert srv.normalize_builtin_days_since_updated(30) == 30
     try:
-        srv.normalize_builtin_days_since_updated(30)
-        raise AssertionError("expected ValueError for 30")
+        srv.normalize_builtin_days_since_updated(31)
+        raise AssertionError("expected ValueError for 31")
     except ValueError:
         pass
 
@@ -216,10 +217,10 @@ def test_unpinned_uses_adaptive_clamped_1_to_10() -> None:
     assert rec["days"] == 7
     assert rec["default_days"] is None
     assert rec["source_days"]["indeed"] == 7
-    assert rec["builtin_days"] == 7
-    assert rec["source_days"] == {
-        sid: 7 for sid in srv.RECENCY_SOURCE_IDS
-    }
+    assert rec["builtin_days"] == 30
+    expected = {sid: 7 for sid in srv.RECENCY_SOURCE_IDS}
+    expected["builtin"] = 30
+    assert rec["source_days"] == expected
 
 
 def test_scout_cmd_uses_source_hours() -> None:
@@ -283,7 +284,7 @@ def test_ui_blanket_and_per_source_days_controls() -> None:
     assert "discover-recency-block" in html or "src-days-blanket" in html
 
 
-def test_load_clamps_legacy_thirty_builtin_days() -> None:
+def test_load_keeps_thirty_builtin_days() -> None:
     td, p1, p2 = _isolated_settings()
     with td, p1, p2:
         srv.DISCOVERY_SETTINGS_FILE.write_text(json.dumps({
@@ -292,8 +293,8 @@ def test_load_clamps_legacy_thirty_builtin_days() -> None:
             "discover_india": False,
         }))
         loaded = srv.load_discovery_settings()
-    assert loaded["builtin_days_since_updated"] == 10
-    assert loaded["source_days"].get("builtin") == 10
+    assert loaded["builtin_days_since_updated"] == 30
+    assert loaded["source_days"].get("builtin") == 30
     assert loaded["default_days"] is None
 
 
@@ -307,7 +308,7 @@ if __name__ == "__main__":
     test_source_days_null_clears_pin()
     test_source_days_invalid_on_save()
     test_builtin_days_alias_pins_source_days()
-    test_normalize_builtin_days_is_1_to_10()
+    test_normalize_builtin_days_is_1_to_30()
     test_blanket_default_days_alone_drives_all_filterable()
     test_blanket_clears_overrides_when_requested()
     test_apply_default_days_to_all_clears_pins()
@@ -319,5 +320,5 @@ if __name__ == "__main__":
     test_adzuna_cmd_includes_max_days()
     test_discovery_status_exposes_source_days_and_catalog_recency()
     test_ui_blanket_and_per_source_days_controls()
-    test_load_clamps_legacy_thirty_builtin_days()
+    test_load_keeps_thirty_builtin_days()
     print("ok: discovery source days tests passed")

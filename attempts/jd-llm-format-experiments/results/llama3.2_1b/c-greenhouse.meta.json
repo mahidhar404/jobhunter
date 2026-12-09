@@ -1,0 +1,16 @@
+{
+  "wall_s": 0.975,
+  "error": null,
+  "total_duration_ns": 945671900,
+  "load_duration_ns": 3147300,
+  "prompt_eval_count": 269,
+  "prompt_eval_duration_ns": 13759000,
+  "eval_count": 153,
+  "eval_duration_ns": 922740000,
+  "chars": 762,
+  "done": true,
+  "done_reason": "stop",
+  "model": "llama3.2:1b",
+  "sample": "c-greenhouse.txt",
+  "size_bytes": 1321098329
+}

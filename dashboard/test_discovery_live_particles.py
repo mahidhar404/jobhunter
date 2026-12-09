@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PIPELINE_JS = ROOT / "dashboard" / "static" / "discovery-pipeline.js"
 APP_JS = ROOT / "dashboard" / "static" / "app.js"
 SERVER_PY = ROOT / "dashboard" / "server.py"
+DISCOVERY_ENGINE_PY = ROOT / "dashboard" / "discovery_engine.py"
 
 
 def test_live_particle_hooks_present() -> None:
@@ -91,7 +92,7 @@ def test_app_js_forces_live_while_running() -> None:
 
 
 def test_server_does_not_clobber_listings_on_write() -> None:
-    src = SERVER_PY.read_text(encoding="utf-8")
+    src = DISCOVERY_ENGINE_PY.read_text(encoding="utf-8")
     assert "Do not clobber a known listing total" in src
     assert 'scrape_phases' in src or "scrape_phases" in src
 

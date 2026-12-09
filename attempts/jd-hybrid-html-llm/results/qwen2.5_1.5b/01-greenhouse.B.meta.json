@@ -1,0 +1,13 @@
+{
+  "wall_s": 3.115,
+  "error": null,
+  "http": 200,
+  "eval_count": 67,
+  "tok_s": 41.0,
+  "done_reason": "stop",
+  "chars": 297,
+  "load_duration_ns": 1127062200,
+  "model": "qwen2.5:1.5b",
+  "sample": "01-greenhouse",
+  "arm": "B"
+}

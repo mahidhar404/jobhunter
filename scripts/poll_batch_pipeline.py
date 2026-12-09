@@ -64,6 +64,12 @@ def spawn_deferred_enrichment(job_ids: list[str]) -> dict[str, Any]:
         *ids,
         "--enrichment-only",
     ]
+    try:
+        from maintenance_priority import nice_prefix
+
+        cmd = nice_prefix(cmd)
+    except Exception:
+        pass
     log_file = open(DEFERRED_LOG, "a", encoding="utf-8")
     try:
         from jobhunter.platform.spawn import hidden_child_kwargs
@@ -109,19 +115,22 @@ def backfill_jd_for_ids(job_ids: list[str], *, force: bool = True) -> dict[str, 
         return {"ok": True, "attempted": 0, "filled": 0}
     try:
         import backfill_missing_jds as bj
-        from jobs_lock import locked_jobs_for_write
+        from jobs_lock import locked_job_for_write
     except Exception as e:
         return {"ok": False, "error": f"import: {e}"}
 
-    want = {str(x) for x in job_ids if x}
     filled = 0
     attempted = 0
     errors: list[str] = []
+    seen: set[str] = set()
     try:
-        with locked_jobs_for_write() as data:
-            for job in data.get("jobs") or []:
-                jid = str(job.get("id") or "")
-                if jid not in want:
+        for raw_id in job_ids:
+            jid = str(raw_id or "")
+            if not jid or jid in seen:
+                continue
+            seen.add(jid)
+            with locked_job_for_write(jid) as job:
+                if not isinstance(job, dict):
                     continue
                 # Defer LinkedIn / Adzuna pending rows to last-stage *_enrich.
                 if job.get("linkedin_auto_enrich_pending") and not job.get(
@@ -153,10 +162,7 @@ def backfill_jd_for_ids(job_ids: list[str], *, force: bool = True) -> dict[str, 
                     continue
                 text = result.get("text")
                 if text:
-                    prune = bj.apply_jd_fields(job, text)
-                    if prune:
-                        # apply_jd_fields may mark deleted — count as filled+pruned
-                        pass
+                    bj.apply_jd_fields(job, text)
                     filled += 1
     except Exception as e:
         return {"ok": False, "error": str(e), "attempted": attempted, "filled": filled}
@@ -194,7 +200,6 @@ def tag_jobs_for_ids(job_ids: list[str]) -> dict[str, Any]:
     """Stamp yoe / work_mode / clearance / salary for specific discovered jobs."""
     if not job_ids:
         return {"ok": True, "changed": 0}
-    want = {str(x) for x in job_ids if x}
     try:
         from discovery_filters import (
             detect_work_mode,
@@ -203,7 +208,7 @@ def tag_jobs_for_ids(job_ids: list[str]) -> dict[str, Any]:
             extract_min_required_yoe_fallback,
             stamp_clearance_us_person_tags,
         )
-        from jobs_lock import locked_jobs_for_write
+        from jobs_lock import locked_job_for_write
         from datetime import datetime, timezone
     except Exception as e:
         return {"ok": False, "error": str(e)}
@@ -220,11 +225,15 @@ def tag_jobs_for_ids(job_ids: list[str]) -> dict[str, Any]:
 
     changed = 0
     now = datetime.now(timezone.utc).isoformat()
+    seen: set[str] = set()
     try:
-        with locked_jobs_for_write() as data:
-            for job in data.get("jobs") or []:
-                jid = str(job.get("id") or "")
-                if jid not in want or job.get("status") != "discovered":
+        for raw_id in job_ids:
+            jid = str(raw_id or "")
+            if not jid or jid in seen:
+                continue
+            seen.add(jid)
+            with locked_job_for_write(jid) as job:
+                if not isinstance(job, dict) or job.get("status") != "discovered":
                     continue
                 desc = _desc(job)
                 title = job.get("title") or ""
@@ -275,28 +284,27 @@ def prune_jobs_for_ids(job_ids: list[str]) -> dict[str, Any]:
     """Apply rule-based prune to specific discovered jobs only."""
     if not job_ids:
         return {"ok": True, "moved": 0}
-    want = {str(x) for x in job_ids if x}
     try:
         from discovery_filters import (
-            auto_delete_reason,
-            job_stamp_requires_excessive_yoe,
+            has_plain_job_description,
             not_relevant_prune_reason,
             stamp_clearance_us_person_tags,
+            usable_http_url,
         )
         from discovery_complete import (
-            ALWAYS_ON_PRUNE_REASONS,
             POST_INGEST_EVENT_PRUNE_REASONS,
+            awaiting_auto_enrich,
         )
-        from jobs_lock import locked_jobs_for_write
+        from apply_urls import is_easy_apply_job
+        from jobs_lock import locked_job_for_write
         from datetime import datetime, timezone
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
-    # ID-scoped post-JD prune: JD-dependent + contract; title/location/stale
-    # already applied at ingest / daily ET.
-    enabled = set(POST_INGEST_EVENT_PRUNE_REASONS) | {"contract"}
-    # Keep always-on excessive_yoe in the enabled set (it's JD-dependent).
-    enabled |= {"excessive_yoe"} & set(ALWAYS_ON_PRUNE_REASONS)
+    # ID-scoped post-JD prune. Personal fit does not delete. Age and missing
+    # URL already ran at ingest. missing_jd is not safe for rows still waiting
+    # on last-stage LinkedIn/Adzuna enrich — that stage runs after this prune.
+    enabled = set(POST_INGEST_EVENT_PRUNE_REASONS) | {"missing_jd", "missing_url"}
     moved = 0
     by_reason: dict[str, int] = {}
     now = datetime.now(timezone.utc).isoformat()
@@ -313,17 +321,14 @@ def prune_jobs_for_ids(job_ids: list[str]) -> dict[str, Any]:
             return ""
 
     try:
-        regions = None
-        try:
-            # Optional; prune works without region context.
-            from discovery_settings import enabled_discovery_regions  # type: ignore
-            regions = enabled_discovery_regions()
-        except Exception:
-            regions = None
-        with locked_jobs_for_write() as data:
-            for job in data.get("jobs") or []:
-                jid = str(job.get("id") or "")
-                if jid not in want or job.get("status") != "discovered":
+        seen: set[str] = set()
+        for raw_id in job_ids:
+            jid = str(raw_id or "")
+            if not jid or jid in seen:
+                continue
+            seen.add(jid)
+            with locked_job_for_write(jid) as job:
+                if not isinstance(job, dict) or job.get("status") != "discovered":
                     continue
                 desc = _desc(job)
                 tags = stamp_clearance_us_person_tags(
@@ -336,45 +341,31 @@ def prune_jobs_for_ids(job_ids: list[str]) -> dict[str, Any]:
                 )
                 for k, v in tags.items():
                     job[k] = v
-                kwargs = dict(
-                    title=job.get("title"),
-                    location=job.get("location"),
-                    company=job.get("company"),
-                    description=desc,
-                    url=job.get("apply_url") or job.get("job_url"),
-                    job_type=job.get("job_type"),
-                )
-                if regions is not None:
-                    kwargs["regions"] = regions
-                kwargs["date_posted"] = job.get("date_posted")
-                try:
-                    reason = auto_delete_reason(**kwargs)
-                except TypeError:
-                    kwargs.pop("regions", None)
-                    kwargs.pop("date_posted", None)
-                    reason = auto_delete_reason(**kwargs)
-                # Ingest-static / daily-stale: not re-applied on post-JD id prune.
-                if reason in (
-                    "management_track",
-                    "non_us_location",
-                    "stale_listing",
+                reason = None
+                if "missing_url" in enabled and not usable_http_url(
+                    job.get("apply_url"),
+                    job.get("job_url"),
+                    job.get("job_url_direct"),
                 ):
-                    reason = None
+                    reason = "missing_url"
                 if (
                     not reason
-                    and "excessive_yoe" in enabled
-                    and job_stamp_requires_excessive_yoe(job)
+                    and "missing_jd" in enabled
+                    and not awaiting_auto_enrich(job)
+                    and not is_easy_apply_job(job)
+                    and not has_plain_job_description(desc)
                 ):
-                    reason = "excessive_yoe"
+                    reason = "missing_jd"
                 if (
                     not reason
                     and "not_relevant" in enabled
+                    and has_plain_job_description(desc)
                 ):
                     reason = not_relevant_prune_reason(
                         title=job.get("title"),
                         description=desc,
                     )
-                if reason == "contract" or reason in enabled:
+                if reason in enabled:
                     job["status"] = "deleted"
                     job["deleted_reason"] = reason
                     job["deleted_at"] = now
@@ -517,24 +508,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-tag", action="store_true")
     parser.add_argument("--no-prune", action="store_true")
     args = parser.parse_args(argv)
-    if args.enrichment_only:
-        summary = run_poll_batch_pipeline(
-            args.ids,
-            do_jd=True,
-            do_resolve=False,
-            do_tag=True,
-            do_prune=True,
-            defer_jd=False,
-        )
-    else:
-        summary = run_poll_batch_pipeline(
-            args.ids,
-            do_jd=not args.no_jd,
-            do_resolve=not args.no_resolve,
-            do_tag=not args.no_tag,
-            do_prune=not args.no_prune,
-            defer_jd=False,
-        )
+    try:
+        from maintenance_priority import maintenance_slot, renice_self
+
+        renice_self()
+    except Exception:
+        from contextlib import nullcontext
+
+        maintenance_slot = lambda name="poll-batch": nullcontext()  # type: ignore[assignment]
+    with maintenance_slot("poll-batch"):
+        if args.enrichment_only:
+            summary = run_poll_batch_pipeline(
+                args.ids,
+                do_jd=True,
+                do_resolve=False,
+                do_tag=True,
+                do_prune=True,
+                defer_jd=False,
+            )
+        else:
+            summary = run_poll_batch_pipeline(
+                args.ids,
+                do_jd=not args.no_jd,
+                do_resolve=not args.no_resolve,
+                do_tag=not args.no_tag,
+                do_prune=not args.no_prune,
+                defer_jd=False,
+            )
     print(json.dumps(summary, default=str), flush=True)
     ok = summary.get("skipped") or summary.get("stopped_early") is None
     if summary.get("deferred_enrichment", {}).get("error"):

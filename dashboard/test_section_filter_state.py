@@ -219,8 +219,16 @@ def read_controls(page) -> dict[str, str]:
 
 
 def badge(page) -> str:
-    """The Filters button label (textContent: the CSS uppercases it)."""
-    return (page.locator("#filters-toggle-label").text_content() or "").strip()
+    """Visible Filters chrome: word, optional filled count, optional result total."""
+    word = (page.locator(".filters-toggle-word").text_content() or "").strip()
+    parts = [word]
+    active = page.locator("#filters-active-badge")
+    if active.count() and active.is_visible():
+        parts.append((active.text_content() or "").strip())
+    total = page.locator("#filters-match-count")
+    if total.count() and total.is_visible():
+        parts.append((total.text_content() or "").strip())
+    return " ".join(p for p in parts if p)
 
 
 def list_job_count(page) -> int:
@@ -229,9 +237,12 @@ def list_job_count(page) -> int:
 
 
 def expected_badge(active: int, visible: int) -> str:
-    if active > 0:
-        return f"Filters · {active} · {visible}"
-    return f"Filters · {visible}"
+    jobs = f"{visible} job" if visible == 1 else f"{visible} jobs"
+    if active == 1:
+        return f"1 filter · {jobs}"
+    if active > 1:
+        return f"{active} filters · {jobs}"
+    return f"FILTERS · {jobs}"
 
 
 def expected_title(active: int, visible: int) -> str:

@@ -10,8 +10,11 @@ from discovery_sources import RECENCY_SOURCE_IDS
 SOURCE_DAYS_MIN = 1
 SOURCE_DAYS_MAX = 10
 SOURCE_DAYS_DEFAULT = 7
-BUILTIN_SUPPORTED_DAYS = tuple(range(SOURCE_DAYS_MIN, SOURCE_DAYS_MAX + 1))
-BUILTIN_DEFAULT_DAYS = SOURCE_DAYS_DEFAULT
+# Built In harvest is Past month. Other recency sources stay 1–10.
+BUILTIN_DAYS_MIN = 1
+BUILTIN_DAYS_MAX = 30
+BUILTIN_DEFAULT_DAYS = 30
+BUILTIN_SUPPORTED_DAYS = tuple(range(BUILTIN_DAYS_MIN, BUILTIN_DAYS_MAX + 1))
 
 
 def normalize_source_days(value, *, default: int = SOURCE_DAYS_DEFAULT) -> int:
@@ -43,7 +46,7 @@ def normalize_default_days(value) -> int | None:
 
 
 def clamp_source_days(value, *, default: int = SOURCE_DAYS_DEFAULT) -> int:
-    """Load-time clamp for corrupt / legacy values (e.g. Built In's old 30)."""
+    """Load-time clamp for corrupt values on the 1–10 recency sources."""
     if value is None:
         return int(default)
     try:
@@ -51,6 +54,17 @@ def clamp_source_days(value, *, default: int = SOURCE_DAYS_DEFAULT) -> int:
     except (TypeError, ValueError):
         return int(default)
     return max(SOURCE_DAYS_MIN, min(SOURCE_DAYS_MAX, days))
+
+
+def clamp_builtin_days(value, *, default: int = BUILTIN_DEFAULT_DAYS) -> int:
+    """Load-time clamp for Built In. 30 (Past month) is valid."""
+    if value is None:
+        return int(default)
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        return int(default)
+    return max(BUILTIN_DAYS_MIN, min(BUILTIN_DAYS_MAX, days))
 
 
 def normalize_source_days_map(raw, *, current: dict | None = None) -> dict:
@@ -66,19 +80,30 @@ def normalize_source_days_map(raw, *, current: dict | None = None) -> dict:
         if val is None:
             out.pop(sid, None)
             continue
-        out[sid] = normalize_source_days(val)
+        if sid == "builtin":
+            out[sid] = normalize_builtin_days_since_updated(val)
+        else:
+            out[sid] = normalize_source_days(val)
     return {sid: out[sid] for sid in RECENCY_SOURCE_IDS if sid in out}
 
 
 def normalize_builtin_days_since_updated(value) -> int:
-    """Validate Built In lookback (1–10). Alias of per-source days."""
+    """Validate Built In lookback (1–30, Past month)."""
+    if value is None:
+        return int(BUILTIN_DEFAULT_DAYS)
     try:
-        return normalize_source_days(value, default=BUILTIN_DEFAULT_DAYS)
-    except ValueError:
+        days = int(value)
+    except (TypeError, ValueError):
         raise ValueError(
             f"builtin_days_since_updated must be an integer from "
-            f"{SOURCE_DAYS_MIN} to {SOURCE_DAYS_MAX}"
+            f"{BUILTIN_DAYS_MIN} to {BUILTIN_DAYS_MAX}"
         ) from None
+    if days < BUILTIN_DAYS_MIN or days > BUILTIN_DAYS_MAX:
+        raise ValueError(
+            f"builtin_days_since_updated must be an integer from "
+            f"{BUILTIN_DAYS_MIN} to {BUILTIN_DAYS_MAX}"
+        )
+    return days
 
 
 def load_source_days_from_raw(raw: dict) -> dict:
@@ -88,7 +113,10 @@ def load_source_days_from_raw(raw: dict) -> dict:
     if has_map:
         for sid in RECENCY_SOURCE_IDS:
             if sid in raw_map:
-                source_days[sid] = clamp_source_days(raw_map[sid])
+                if sid == "builtin":
+                    source_days[sid] = clamp_builtin_days(raw_map[sid])
+                else:
+                    source_days[sid] = clamp_source_days(raw_map[sid])
     # Legacy files (no source_days object) treated Built In's global
     # days field as an explicit pin.
     if (
@@ -96,7 +124,7 @@ def load_source_days_from_raw(raw: dict) -> dict:
         and not has_map
         and "builtin_days_since_updated" in raw
     ):
-        source_days["builtin"] = clamp_source_days(
+        source_days["builtin"] = clamp_builtin_days(
             raw.get("builtin_days_since_updated")
         )
     return source_days

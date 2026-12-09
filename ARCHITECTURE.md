@@ -1,15 +1,16 @@
 # ARCHITECTURE.md — job-hunter device & data map
 
-**Production truth:** native Windows hosts the server; Mac only fills + browses. WSL systemd is DISABLED.
+**Production truth:** Orange Pi hosts prod (`jobhunter-prod.service`, `:8788`); Mac edits + thin OmniDex client; Windows OmniDex off. WSL systemd is DISABLED.
 
 ## Device map
 
 | Device | Identity | Role |
 |--------|----------|------|
-| Windows 10 laptop | LAN `10.0.0.110` · Tailscale `100.105.181.12` · MagicDNS `spiderman.tail393012.ts.net` | Dashboard `:8787` (`JobHunterNativeStart` + `.venv-win` at `C:\Users\yoges\job-hunter`), Discover, poll, worker, PartyRock Chrome |
+| Orange Pi `orangepizero3w` | Tailscale `100.126.51.72` · MagicDNS `orangepizero3w.tail393012.ts.net` | **Production.** `/home/yoges/job-hunter-staging`, user `jobhunter-prod.service`, web `:8788` + poll + worker, `data/jobs.db`. PartyRock Chrome is **not** on the Pi. |
+| Windows 10 laptop (off) | LAN `10.0.0.110` · Tailscale `100.105.181.12` · MagicDNS `spiderman.tail393012.ts.net` | Historical. Do **not** start dashboard `:8787` or Tailscale Serve. |
 | WSL Ubuntu | `/home/yoges/job-hunter` | **DISABLED** — do not start the systemd trio; do not enable `JobHunterWSLWatchdog` |
-| Mac | Tailscale `100.88.62.64` · repo `/Users/job/Projects/job-hunter` | Fill worker `:8791`, OmniDex thin client → `https://spiderman.tail393012.ts.net`, code edit. Never `jobhunter start` while Windows owns `jobs.db`. |
-| Android | Same Tailscale account | Phone UI via `https://spiderman.tail393012.ts.net` |
+| Mac | Tailscale `100.88.62.64` · repo `/Users/job/Projects/job-hunter` | Edit tree + OmniDex thin client → `https://orangepizero3w.tail393012.ts.net`. Never `jobhunter start` while the Pi owns `jobs.db`. |
+| Android | Same Tailscale account | Phone UI via `https://orangepizero3w.tail393012.ts.net` |
 
 ## Browser matrix (do not cross-wire)
 
@@ -27,7 +28,7 @@ Markers: `scripts/chrome_for_testing.partyrock_exclude_markers()`, `scripts/fast
 
 | Store | Where | When |
 |-------|-------|------|
-| **`data/jobs.db` (SQLite WAL)** | Windows `C:\Users\yoges\job-hunter\data` | **Production** (`JOBS_STORE=sqlite`). Keep `jobs.db.bak-native-*`. |
+| **`data/jobs.db` (SQLite WAL)** | Pi `/home/yoges/job-hunter-staging/data` | **Production** (`JOBS_STORE=sqlite`). Windows path is historical only. |
 | `jobs.json` | Export/backup | Intentional `jobs_db.py export` only |
 | `JOBS_STORE=json` | Local tests | Critical/thorough suites force JSON so patched temp files work |
 | `JOBS_JSON_EXPORT=1` | Dual-write | **Leave OFF** during HOT Discover/poll (warns if set) |
@@ -36,7 +37,7 @@ Never migrate live DB recklessly; never hand-edit `jobs.json` (use `jobs_lock`).
 
 ## Process split
 
-**Prod (Windows only):** Task Scheduler `JobHunterNativeStart` (AtStartup + AtLogon) → `scripts\windows_jobhunter_start.bat` → `.venv-win\Scripts\python.exe -m jobhunter start`. The venv stub + `Python311\python.exe` is **one process tree** — never kill “the other” python. Wrapper no-ops if the supervisor lock is held or `:8787` is already ours.
+**Prod (Orange Pi):** user `jobhunter-prod.service` — web `:8788` + poll + worker. **Historical (Windows — do not start):** `JobHunterNativeStart` → `:8787`.
 
 ```
 JobHunterNativeStart     # Windows supervisor: web + poll + worker
@@ -47,12 +48,12 @@ data\jobs.db             # one SQLite, WAL — keep jobs.db.bak-native-*
 Chrome :18801            # Windows Chrome LinkedIn CDP; never destructively managed
 ```
 
-**Never** run `python -m jobhunter start` on Mac while Windows owns `jobs.db`.  
+**Never** run `python -m jobhunter start` on Mac while the Pi owns `jobs.db`.  
 WSL systemd trio is **DISABLED** — do not start; do not enable `JobHunterWSLWatchdog`.
 
 `GET /api/health` — uptime, process roles, queue depth (no job-row PII).  
 `GET /api/jobs` stamp/ETag contract unchanged.  
-Clients: `https://spiderman.tail393012.ts.net`.
+Clients: `https://orangepizero3w.tail393012.ts.net`.
 
 ## WSL (DISABLED — not prod)
 
@@ -60,7 +61,7 @@ Do **not** start or enable `jobhunter-dashboard` / `jobhunter-poll` / `jobhunter
 
 ## Sync
 
-Mac edit tree is `/Users/job/Projects/job-hunter`. Runtime is Windows `C:\Users\yoges\job-hunter` — not WSL. SSH: `ssh -i ~/.ssh/jobhunter_win yoges@100.105.181.12` (do not start WSL units over SSH).
+Mac edit tree is `/Users/job/Projects/job-hunter`. Runtime is Pi `/home/yoges/job-hunter-staging`. SSH: `ssh -i ~/.ssh/jobhunter_pi yoges@100.126.51.72` (`orangepi`). Do not start WSL or Windows `:8787` for prod.
 
 ## Auth notes
 

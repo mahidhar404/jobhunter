@@ -1,0 +1,2 @@
+## Summary
+Harbor Analytics is a remote role that allows you to work from anywhere. You will focus on building and evaluating forecasting models, pulling data from warehouses, and communicating with clinicians. No on-call is required, and you will not deploy to production.

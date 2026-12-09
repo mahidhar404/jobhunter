@@ -121,10 +121,40 @@ def _decompress(raw: bytes, encoding: str | None) -> bytes:
 
 
 
-def _note_greenhouse_304(url: str, platform: str | None, entry: dict) -> None:
-    """Count Greenhouse listing 304s so sticky ETags eventually force a body GET."""
-    if (platform or "").strip().lower() != "greenhouse":
-        return
+def _body_is_listing_feed(body: bytes, content_type: str | None) -> bool:
+    """True when a listing response is JSON or an XML/RSS job feed.
+
+    HTML career shells (Webflow on a Teamtailor host, bot interstitials)
+    must not be stored as ETags. A later 304 would treat that shell as a
+    fully synced empty board.
+    """
+    ctype = (content_type or "").lower()
+    if "html" in ctype:
+        return False
+    sample = (body or b"").lstrip()[:800].lower()
+    if not sample:
+        return False
+    if sample[:1] in (b"{", b"["):
+        return True
+    if sample[:1] != b"<":
+        return False
+    return (
+        sample.startswith(b"<?xml")
+        or b"<rss" in sample
+        or b"<feed" in sample
+        or b"<workzag-jobs" in sample
+        or b"<positions" in sample
+        or b"<position>" in sample
+    )
+
+
+def _note_listing_304(url: str, entry: dict) -> None:
+    """Count listing 304s so a sticky ETag eventually forces a body GET.
+
+    Greenhouse started this heal. The same weak-ETag pattern shows up on
+    Pinpoint, Teamtailor, Lever, and Ashby: the board stays
+    ``skipped_304`` while a relevant posting never lands in jobs.db.
+    """
     try:
         streak = int((entry or {}).get("etag_useless_streak") or 0) + 1
     except (TypeError, ValueError):
@@ -133,6 +163,13 @@ def _note_greenhouse_304(url: str, platform: str | None, entry: dict) -> None:
         update_validators(url, etag_useless_streak=streak)
     except Exception:
         pass
+
+
+def _note_greenhouse_304(url: str, platform: str | None, entry: dict) -> None:
+    """Greenhouse-only wrapper kept for callers that have not moved yet."""
+    if (platform or "").strip().lower() != "greenhouse":
+        return
+    _note_listing_304(url, entry)
 
 
 def fetch_conditional(
@@ -172,8 +209,10 @@ def fetch_conditional(
     validator_sent = False
     # SQLite stores disable_etag as 0/1; treat any truthy value as disabled.
     etag_disabled = bool(entry.get("disable_etag"))
-    plat_l = (platform or "").strip().lower()
-    if not force_body and plat_l == "greenhouse":
+    # Every ATS listing, not only Greenhouse. Pending fingerprint != promoted
+    # means the last body never finished ingest. A long 304 streak means the
+    # validator may be hiding new postings.
+    if not force_body:
         try:
             from poll_greenhouse import should_force_listing_body
 
@@ -201,6 +240,7 @@ def fetch_conditional(
     enc = None
     resp_etag = None
     resp_lm = None
+    resp_ct = None
     last_http_error: HTTPError | None = None
     for attempt in range(5):
         try:
@@ -209,9 +249,10 @@ def fetch_conditional(
                 enc = resp.headers.get("Content-Encoding")
                 resp_etag = resp.headers.get("ETag")
                 resp_lm = resp.headers.get("Last-Modified")
+                resp_ct = resp.headers.get("Content-Type")
                 if status == 304:
                     duration_ms = int((time.monotonic() - t0) * 1000)
-                    _note_greenhouse_304(url, platform, entry)
+                    _note_listing_304(url, entry)
                     _log_request(
                         url, host, bucket_key, url_class, platform, source_id, unit_id,
                         status=304, bytes_wire=0, bytes_plain=0, was_304=True,
@@ -231,7 +272,7 @@ def fetch_conditional(
         except HTTPError as exc:
             if exc.code == 304:
                 duration_ms = int((time.monotonic() - t0) * 1000)
-                _note_greenhouse_304(url, platform, entry)
+                _note_listing_304(url, entry)
                 _log_request(
                     url, host, bucket_key, url_class, platform, source_id, unit_id,
                     status=304, bytes_wire=0, bytes_plain=0, was_304=True,
@@ -265,17 +306,21 @@ def fetch_conditional(
     etag_changed = bool(entry.get("etag") and resp_etag and entry.get("etag") != resp_etag)
     useless = int(entry.get("etag_useless_streak") or 0)
     disable_etag = bool(entry.get("disable_etag"))
-    if plat_l == "greenhouse" and status == 200:
-        # Body obtained — clear 304 streak. Sticky weak ETag (same validator,
-        # different body) gets disabled so future polls do not 304-mask misses.
+    feed_ok = _body_is_listing_feed(plain, resp_ct)
+    if status == 200 and not feed_ok:
+        # HTML shell or other non-feed. Forget the validator so the next
+        # poll does not 304-lock an empty sync.
+        disable_etag = True
+        useless = 0
+    elif status == 200 and "weworkremotely" in host and validator_sent and not bh_changed:
+        useless += 1
+        if useless >= WWR_ETAG_DISABLE_AFTER:
+            disable_etag = True
+    elif status == 200:
+        # Body obtained — clear the 304 streak. Same ETag with a new body
+        # is a sticky validator; stop sending it.
         if entry.get("etag") and resp_etag and entry.get("etag") == resp_etag and bh_changed:
             disable_etag = True
-        useless = 0
-    elif validator_sent and validator_type == "etag" and status == 200 and not bh_changed:
-        useless += 1
-        if useless >= WWR_ETAG_DISABLE_AFTER and "weworkremotely" in host:
-            disable_etag = True
-    elif validator_sent and status == 200 and bh_changed:
         useless = 0
 
     update_validators(
@@ -325,7 +370,12 @@ def fetch_listing_json(
                 return {"__not_modified__": True}
             if result.body is None:
                 return None
-            return json.loads(result.body)
+            try:
+                return json.loads(result.body)
+            except json.JSONDecodeError:
+                # HTML or other non-JSON already disabled the ETag in
+                # fetch_conditional. A second GET would just download it again.
+                return None
         except Exception as exc:
             # Do not silently discard validators: log and fall through to body GET.
             try:

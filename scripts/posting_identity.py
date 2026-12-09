@@ -2,6 +2,7 @@
 """Deterministic ATS posting and organization identity extraction."""
 from __future__ import annotations
 
+import hashlib
 import re
 from urllib.parse import parse_qs, urlparse
 
@@ -17,7 +18,21 @@ _AGGREGATOR_BOARD_ORGS = frozenset({
     "remoteok:jobs",
     "remotive:jobs",
     "jobicy:jobs",
+    "internshala:jobs",
+    "weworkremotely:jobs",
+    "authenticjobs:jobs",
 })
+# These boards republish the same company+title under a new numeric/slug id.
+# A prior delete of that title must not swallow the new posting. LinkedIn and
+# Indeed stay on the org+title tombstone (a new id there is the same role).
+_FRESH_BOARD_KEY_PREFIXES = (
+    "jobicy.com:",
+    "remoteok.com:",
+    "remotive.com:",
+    "internshala.com:",
+    "weworkremotely.com:",
+    "authenticjobs.com:",
+)
 
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -156,10 +171,15 @@ def posting_identity_for_url(url: str) -> tuple[str | None, str | None]:
         if len(path) >= 3 and lower[0] == "job" and path[2].isdigit():
             return f"builtin.com:{path[2]}", "builtin:jobs"
 
-    # RemoteOK /remote-jobs/{id} (numeric id is stable).
+    # RemoteOK /remote-jobs/{id} or /remote-jobs/{slug}-{id}. The id is the
+    # posting; the slug form is what the public API returns.
     if host.endswith("remoteok.com") and len(path) >= 2:
         if lower[0] == "remote-jobs" and path[1].isdigit():
             return f"remoteok.com:{path[1]}", "remoteok:jobs"
+        if lower[0] == "remote-jobs":
+            m = re.search(r"-(\d{5,})$", path[1])
+            if m:
+                return f"remoteok.com:{m.group(1)}", "remoteok:jobs"
         if lower[0] == "l" and path[1].isdigit():
             return f"remoteok.com:{path[1]}", "remoteok:jobs"
 
@@ -175,7 +195,37 @@ def posting_identity_for_url(url: str) -> tuple[str | None, str | None]:
         if lower[0] == "remote-jobs" and lower[1] == "view" and path[2].isdigit():
             return f"remotive.com:{path[2]}", "remotive:jobs"
 
+    # Internshala /job|internship/detail/{slug}{numeric_id}
+    if host.endswith("internshala.com") and len(path) >= 3 and lower[1] == "detail":
+        m = re.search(r"(\d{6,})$", path[-1])
+        if m:
+            return f"internshala.com:{m.group(1)}", "internshala:jobs"
+
+    # We Work Remotely /remote-jobs/{company-role-slug}
+    if (
+        host.endswith("weworkremotely.com")
+        and len(path) >= 2
+        and lower[0] == "remote-jobs"
+        and path[1]
+    ):
+        return f"weworkremotely.com:{lower[1]}", "weworkremotely:jobs"
+
+    # Authentic Jobs /job/{id}/slug
+    if host.endswith("authenticjobs.com") and len(path) >= 2 and lower[0] == "job":
+        if path[1].isdigit():
+            return f"authenticjobs.com:{path[1]}", "authenticjobs:jobs"
+
     return None, None
+
+
+def fresh_board_posting_key(key: str | None) -> str | None:
+    """Posting key whose id is a new job, not a republish of a deleted title."""
+    text = str(key or "").strip().lower()
+    if not text:
+        return None
+    if any(text.startswith(prefix) for prefix in _FRESH_BOARD_KEY_PREFIXES):
+        return text
+    return None
 
 
 def posting_key(item: dict) -> str | None:
@@ -206,7 +256,59 @@ def company_org_key(item: dict) -> str | None:
     return f"company:{key}" if key else None
 
 
+_ATS_ORG_CACHE: dict[tuple, str | None] = {}
+_ATS_ORG_CACHE_MAX = 65536
+
+
+def clear_ats_org_key_cache() -> None:
+    """Drop memoized employer orgs (tests and process recycle)."""
+    _ATS_ORG_CACHE.clear()
+
+
+def _ats_org_cache_key(item: dict) -> tuple:
+    """Fields ``ats_org_key`` actually reads. Description is hashed so JDs are not pinned."""
+    desc = item.get("description") or ""
+    if desc:
+        desc_key = hashlib.blake2s(
+            str(desc).encode("utf-8", "replace"), digest_size=16
+        ).digest()
+    else:
+        desc_key = b""
+    alts = item.get("alternate_urls") or ()
+    if isinstance(alts, (list, tuple)):
+        alt_key = tuple(str(u) for u in alts)
+    else:
+        alt_key = (str(alts),)
+    return (
+        str(item.get("apply_url") or ""),
+        str(item.get("job_url_direct") or ""),
+        str(item.get("application_url") or ""),
+        desc_key,
+        str(item.get("job_url") or ""),
+        str(item.get("url") or ""),
+        str(item.get("source_url") or ""),
+        str(item.get("discovery_url") or ""),
+        alt_key,
+        str(item.get("company_key") or ""),
+        str(item.get("company") or ""),
+    )
+
+
 def ats_org_key(item: dict) -> str | None:
+    """Employer org, memoized for unchanged URL and company fields."""
+    if not isinstance(item, dict):
+        return _ats_org_key_uncached(item)
+    key = _ats_org_cache_key(item)
+    if key in _ATS_ORG_CACHE:
+        return _ATS_ORG_CACHE[key]
+    result = _ats_org_key_uncached(item)
+    if len(_ATS_ORG_CACHE) >= _ATS_ORG_CACHE_MAX:
+        _ATS_ORG_CACHE.clear()
+    _ATS_ORG_CACHE[key] = result
+    return result
+
+
+def _ats_org_key_uncached(item: dict) -> str | None:
     """Employer identity for repost / JD-fingerprint gates.
 
     ATS boards stay per-org (``ashby:acme``). Aggregator boards are company-
@@ -237,6 +339,8 @@ def is_foreign_ats_sibling_url(
     url: str,
     primary_posting: str | None,
     primary_org: str | None = None,
+    *,
+    url_identity: tuple[str | None, str | None] | None = None,
 ) -> bool:
     """True when ``url`` is another posting on the same ATS org as the job.
 
@@ -246,7 +350,10 @@ def is_foreign_ats_sibling_url(
     """
     if not primary_posting or not url:
         return False
-    url_posting, url_org = posting_identity_for_url(url)
+    if url_identity is not None:
+        url_posting, url_org = url_identity
+    else:
+        url_posting, url_org = posting_identity_for_url(url)
     if not url_posting or url_posting == primary_posting:
         return False
     if not url_org or is_aggregator_board_org(url_org):
@@ -260,16 +367,54 @@ def is_foreign_ats_sibling_url(
     return primary_posting.rsplit(":", 1)[0] == url_posting.rsplit(":", 1)[0]
 
 
+def _posting_key_from_identities(
+    item: dict,
+    urls: list[str],
+    identities: dict[str, tuple[str | None, str | None]],
+) -> str | None:
+    explicit = str((item or {}).get("posting_key") or "").strip().lower()
+    if explicit:
+        return explicit
+    for url in urls:
+        key, _org = identities.get(url, (None, None))
+        if key:
+            return key
+    return None
+
+
+def _ats_org_key_from_identities(
+    item: dict,
+    urls: list[str],
+    identities: dict[str, tuple[str | None, str | None]],
+) -> str | None:
+    saw_aggregator = False
+    for url in urls:
+        _key, org = identities.get(url, (None, None))
+        if not org:
+            continue
+        if is_aggregator_board_org(org):
+            saw_aggregator = True
+            continue
+        return org
+    if saw_aggregator:
+        return company_org_key(item)
+    return None
+
+
 def owned_job_urls(job: dict | None) -> list[str]:
     """URLs that identify this job — exclude foreign same-org ATS siblings."""
     if not isinstance(job, dict):
         return []
-    primary = posting_key(job)
-    org = ats_org_key(job)
+    urls = collect_all_urls(job)
+    identities = {u: posting_identity_for_url(u) for u in urls}
+    primary = _posting_key_from_identities(job, urls, identities)
+    org = _ats_org_key_from_identities(job, urls, identities)
     out: list[str] = []
     seen: set[str] = set()
-    for u in collect_all_urls(job):
-        if is_foreign_ats_sibling_url(u, primary, org):
+    for u in urls:
+        if is_foreign_ats_sibling_url(
+            u, primary, org, url_identity=identities.get(u)
+        ):
             continue
         key = str(u or "").strip().lower()
         if not key or key in seen:

@@ -1,0 +1,16 @@
+{
+  "wall_s": 1.287,
+  "error": null,
+  "total_duration_ns": 1265311700,
+  "load_duration_ns": 4199800,
+  "prompt_eval_count": 196,
+  "prompt_eval_duration_ns": 26569000,
+  "eval_count": 107,
+  "eval_duration_ns": 1210525000,
+  "chars": 472,
+  "done": true,
+  "done_reason": "stop",
+  "model": "phi4-mini",
+  "sample": "b-markdown-ish.txt",
+  "size_bytes": 2491876774
+}

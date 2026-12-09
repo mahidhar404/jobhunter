@@ -2,6 +2,7 @@
 """Backfill skip policy: recovered stubs, Workday/iCIMS, LinkedIn Easy Apply."""
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -11,6 +12,30 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 import backfill_missing_jds as bf  # noqa: E402
+
+
+class BackfillReportTests(unittest.TestCase):
+    def test_subprocess_timeout_budget_caps_at_180(self):
+        self.assertEqual(bf.backfill_subprocess_timeout_s(5), 180.0)
+        self.assertEqual(bf.backfill_subprocess_timeout_s(1), 65.0)
+
+    def test_write_worker_outcome_merges_progress(self):
+        with mock.patch.object(bf, "REPORT_PATH", Path("/tmp/jh-test-backfill-report.json")):
+            bf.REPORT_PATH.unlink(missing_ok=True)
+            bf.write_backfill_worker_outcome(
+                batch_status="timeout",
+                limit=5,
+                stdout=(
+                    "[12:00:01] progress: 2/5 filled=1 failed=1 "
+                    "skipped=603 remaining=2565 detail=x\n"
+                ),
+                error="timed out",
+            )
+            data = json.loads(bf.REPORT_PATH.read_text(encoding="utf-8"))
+            self.assertEqual(data["batch_status"], "timeout")
+            self.assertEqual(data["filled"], 1)
+            self.assertEqual(data["jobs_done"], 2)
+            bf.REPORT_PATH.unlink(missing_ok=True)
 
 
 class NeedsJdTests(unittest.TestCase):
@@ -55,6 +80,15 @@ class NeedsJdTests(unittest.TestCase):
             "apply_url": "https://acme.icims.com/jobs/123",
         }
         self.assertEqual(bf.skip_reason(job), "icims")
+
+    def test_indeed_only_url_skips_before_fetch(self):
+        job = {
+            "id": "in-1",
+            "job_description": "",
+            "apply_url": "https://in.indeed.com/viewjob?jk=c7a888dc4855da7a",
+        }
+        self.assertEqual(bf.skip_reason(job), "indeed")
+        self.assertEqual(bf._url_hard_skip_reason(job["apply_url"]), "indeed")
 
     def test_linkedin_only_allows_authenticated_fetch(self):
         job = {
@@ -428,6 +462,351 @@ class JdQualityStampTests(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertEqual(out["reason"], "fetch_failed")
         self.assertEqual(out.get("stamp_quality"), "fetch_failed")
+
+
+class IterBackfillCandidatesTests(unittest.TestCase):
+    def test_limit_two_sqlite_stream_skips_full_read(self):
+        import sqlite3
+
+        import jobs_db
+        import jobs_lock
+
+        conn = sqlite3.connect(":memory:")
+        conn.execute(
+            """
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY,
+                source TEXT,
+                title TEXT,
+                location TEXT,
+                apply_url TEXT,
+                job_url TEXT,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        full_jd = (
+            "Requirements:\n- Python\n- SQL\n\n"
+            "Responsibilities:\n- Ship models\n\n"
+            + ("We build data products. " * 80)
+        )
+        inserts = [
+            (
+                "complete-1",
+                "https://boards.greenhouse.io/acme/jobs/99",
+                {"job_description": full_jd},
+            ),
+            (
+                "icims-1",
+                "https://acme.icims.com/jobs/1",
+                {"job_description": ""},
+            ),
+            (
+                "job-b",
+                "https://boards.greenhouse.io/acme/jobs/2",
+                {"job_description": "x" * 40},
+            ),
+            (
+                "acme-nextgenfed-9",
+                "https://boards.greenhouse.io/acme/jobs/3",
+                {"job_description": ""},
+            ),
+            (
+                "job-a",
+                "https://boards.greenhouse.io/acme/jobs/4",
+                {"job_description": ""},
+            ),
+        ]
+        for jid, apply_url, payload in inserts:
+            conn.execute(
+                "INSERT INTO jobs (id, source, title, location, apply_url, "
+                "job_url, payload_json) VALUES (?, 'gh', 'Role', 'Remote', ?,"
+                " NULL, ?)",
+                (jid, apply_url, json.dumps(payload)),
+            )
+        conn.commit()
+
+        with mock.patch.object(bf, "use_jobs_db", return_value=True), mock.patch.object(
+            jobs_db, "connect_readonly", return_value=conn
+        ), mock.patch.object(bf, "jd_file_sizes", return_value={}), mock.patch.object(
+            jobs_lock, "locked_jobs_for_read"
+        ) as read_mock:
+            targets, before_by_source, _skipped, before_total = (
+                bf.select_backfill_candidates([], limit=2)
+            )
+        read_mock.assert_not_called()
+        self.assertEqual(before_total, 4)
+        self.assertEqual(len(targets), 2)
+        self.assertEqual(
+            [t["id"] for t in targets],
+            ["acme-nextgenfed-9", "job-a"],
+        )
+
+    def test_complete_stamp_long_file_stays_out_of_scan(self):
+        """jd_incomplete=false and a long jd_full must not become a target.
+
+        Empty preview alone would look truncated. The stamp plus file size
+        is what keeps the full-table walk from reading that file.
+        """
+        import sqlite3
+
+        import jobs_db
+        import jobs_lock
+
+        conn = sqlite3.connect(":memory:")
+        conn.execute(
+            """
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY,
+                source TEXT,
+                title TEXT,
+                location TEXT,
+                apply_url TEXT,
+                job_url TEXT,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO jobs (id, source, title, location, apply_url, "
+            "job_url, payload_json) VALUES (?, 'gh', 'Role', 'Remote', ?, "
+            "NULL, ?)",
+            (
+                "stamped-ok",
+                "https://boards.greenhouse.io/acme/jobs/1",
+                json.dumps({"job_description": "", "jd_incomplete": False}),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO jobs (id, source, title, location, apply_url, "
+            "job_url, payload_json) VALUES (?, 'gh', 'Role', 'Remote', ?, "
+            "NULL, ?)",
+            (
+                "stamped-short",
+                "https://boards.greenhouse.io/acme/jobs/2",
+                json.dumps({"job_description": "x" * 40, "jd_incomplete": False}),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO jobs (id, source, title, location, apply_url, "
+            "job_url, payload_json) VALUES (?, 'gh', 'Role', 'Remote', ?, "
+            "NULL, ?)",
+            (
+                "stamped-missing",
+                "https://boards.greenhouse.io/acme/jobs/3",
+                json.dumps({"job_description": "", "jd_incomplete": False}),
+            ),
+        )
+        conn.commit()
+        sizes = {"stamped-ok": 4000, "stamped-short": 80}
+        with mock.patch.object(bf, "use_jobs_db", return_value=True), mock.patch.object(
+            jobs_db, "connect_readonly", return_value=conn
+        ), mock.patch.object(bf, "jd_file_sizes", return_value=sizes), mock.patch.object(
+            jobs_lock, "locked_jobs_for_read"
+        ):
+            targets, _by_source, _skipped, before_total = (
+                bf.select_backfill_candidates([], limit=0)
+            )
+        self.assertEqual(
+            [t["id"] for t in targets],
+            ["stamped-missing", "stamped-short"],
+        )
+        self.assertEqual(before_total, 2)
+        self.assertIsNone(bf._ACTIVE_JD_SIZES)
+
+    def test_api_board_outranks_indeed_when_limited(self):
+        import sqlite3
+
+        import jobs_db
+        import jobs_lock
+
+        conn = sqlite3.connect(":memory:")
+        conn.execute(
+            """
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY,
+                source TEXT,
+                title TEXT,
+                location TEXT,
+                apply_url TEXT,
+                job_url TEXT,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        rows = [
+            (
+                "aaa-indeed",
+                "https://www.indeed.com/viewjob?jk=abc",
+                "https://example.com/jobs/1",
+            ),
+            (
+                "mmm-indeed-only",
+                "https://www.indeed.com/viewjob?jk=only",
+                None,
+            ),
+            (
+                "zzz-greenhouse",
+                "https://boards.greenhouse.io/acme/jobs/42",
+                None,
+            ),
+        ]
+        for jid, apply_url, job_url in rows:
+            conn.execute(
+                "INSERT INTO jobs (id, source, title, location, apply_url, "
+                "job_url, payload_json) VALUES (?, 'gh', 'Role', 'Remote', ?,"
+                " ?, ?)",
+                (jid, apply_url, job_url, json.dumps({})),
+            )
+        conn.commit()
+        with mock.patch.object(bf, "use_jobs_db", return_value=True), mock.patch.object(
+            jobs_db, "connect_readonly", return_value=conn
+        ), mock.patch.object(bf, "jd_file_sizes", return_value={}), mock.patch.object(
+            jobs_lock, "locked_jobs_for_read"
+        ):
+            targets, _by, skipped, before_total = bf.select_backfill_candidates(
+                [], limit=1
+            )
+        self.assertEqual(before_total, 3)
+        self.assertEqual(skipped.get("indeed"), 1)
+        self.assertEqual([t["id"] for t in targets], ["zzz-greenhouse"])
+
+
+def _open_jd_sqlite(rows: list[tuple[str, str, dict]]):
+    """In-memory jobs table matching the backfill candidate SELECT."""
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        """
+        CREATE TABLE jobs (
+            id TEXT PRIMARY KEY,
+            source TEXT,
+            title TEXT,
+            location TEXT,
+            apply_url TEXT,
+            job_url TEXT,
+            payload_json TEXT NOT NULL
+        )
+        """
+    )
+    for jid, source, payload in rows:
+        conn.execute(
+            "INSERT INTO jobs (id, source, title, location, apply_url, "
+            "job_url, payload_json) VALUES (?, ?, 'Role', 'Remote', ?, "
+            "NULL, ?)",
+            (
+                jid,
+                source,
+                payload.get("apply_url"),
+                json.dumps(payload),
+            ),
+        )
+    conn.commit()
+    return conn
+
+
+class OpenJdBackfillTests(unittest.TestCase):
+    """Limited batches must reach untried open jobs.
+
+    Baseline before the fix: rank is (tier, nextgenfed, size, id) and status
+    is ignored, so the deleted greenhouse id wins limit 1. An empty ``none``
+    fetch is not stamped.
+    """
+
+    def _select(self, conn, limit: int):
+        import jobs_db
+        import jobs_lock
+
+        with mock.patch.object(bf, "use_jobs_db", return_value=True), mock.patch.object(
+            jobs_db, "connect_readonly", return_value=conn
+        ), mock.patch.object(bf, "jd_file_sizes", return_value={}), mock.patch.object(
+            jobs_lock, "locked_jobs_for_read"
+        ):
+            return bf.select_backfill_candidates([], limit=limit)
+
+    def test_limit_one_prefers_untried_open_over_deleted_and_failed(self):
+        gh = "https://boards.greenhouse.io/acme/jobs/{}"
+        conn = _open_jd_sqlite(
+            [
+                (
+                    "aaa-deleted",
+                    "greenhouse",
+                    {
+                        "apply_url": gh.format(1),
+                        "status": "deleted",
+                        "job_description": "",
+                        "jd_incomplete": True,
+                    },
+                ),
+                (
+                    "bbb-failed-open",
+                    "greenhouse",
+                    {
+                        "apply_url": gh.format(2),
+                        "status": "discovered",
+                        "job_description": "",
+                        "jd_incomplete": True,
+                        "jd_fetch_status": "fetch_failed",
+                        "jd_fetch_at": "2026-11-27T00:00:00+00:00",
+                    },
+                ),
+                (
+                    "zzz-fresh-open",
+                    "lever",
+                    {
+                        "apply_url": "https://jobs.lever.co/acme/abc",
+                        "status": "discovered",
+                        "job_description": "",
+                        "jd_incomplete": True,
+                    },
+                ),
+            ]
+        )
+        targets, _by, skipped, before_total = self._select(conn, 1)
+        self.assertEqual([t["id"] for t in targets], ["zzz-fresh-open"])
+        self.assertGreaterEqual(skipped.get("not_open", 0), 1)
+        self.assertEqual(before_total, 2)
+
+    def test_failed_open_still_selected_when_it_is_the_only_open_row(self):
+        conn = _open_jd_sqlite(
+            [
+                (
+                    "aaa-deleted",
+                    "greenhouse",
+                    {
+                        "apply_url": "https://boards.greenhouse.io/acme/jobs/9",
+                        "status": "deleted",
+                        "job_description": "",
+                        "jd_incomplete": True,
+                    },
+                ),
+                (
+                    "bbb-failed-open",
+                    "greenhouse",
+                    {
+                        "apply_url": "https://boards.greenhouse.io/acme/jobs/8",
+                        "status": "discovered",
+                        "job_description": "",
+                        "jd_incomplete": True,
+                        "jd_fetch_status": "blocked",
+                        "jd_fetch_at": "2026-11-26T00:00:00+00:00",
+                    },
+                ),
+            ]
+        )
+        targets, _by, _skipped, before_total = self._select(conn, 1)
+        self.assertEqual([t["id"] for t in targets], ["bbb-failed-open"])
+        self.assertEqual(before_total, 1)
+
+    def test_batch_fetch_miss_stamp_records_empty_none(self):
+        self.assertEqual(bf.batch_fetch_miss_stamp("none", ""), "fetch_failed")
+        self.assertEqual(bf.batch_fetch_miss_stamp("extract", ""), "fetch_failed")
+        self.assertEqual(bf.batch_fetch_miss_stamp("skip:blocked", ""), "blocked")
+        self.assertIsNone(bf.batch_fetch_miss_stamp("skip:indeed", ""))
+        stamps: dict[str, str] = {}
+        bf.note_batch_fetch_miss(stamps, "job-1", "none", "")
+        self.assertEqual(stamps["job-1"], "fetch_failed")
 
 
 if __name__ == "__main__":

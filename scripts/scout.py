@@ -39,6 +39,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discovery_filters import enabled_regions_from_env, normalize_regions  # noqa: E402
 from known_job_urls import listing_is_known, load_skip_urls_file  # noqa: E402
 from apply_urls import normalize_url  # noqa: E402
+from scout_paging import install_jobspy_paging_fixes  # noqa: E402
+
+install_jobspy_paging_fixes()
 
 # Never inherit CDP opt-in into JobSpy guest scrapes.
 os.environ["LINKEDIN_ALLOW_CDP"] = "0"
@@ -274,6 +277,8 @@ def main() -> None:
     if skip_keys:
         log(f"skip-urls: {len(skip_keys)} known key(s) (filter after JobSpy; cannot skip JobSpy network)")
 
+    from scout_yield import write_scout_yield_summary
+
     run_start = time.monotonic()
     if args.hours_old:
         log(f"regions: {', '.join(regions)}; hours_old={args.hours_old}")
@@ -283,6 +288,14 @@ def main() -> None:
     all_listings: list[dict] = []
     skipped_known = 0
     soft_fail_count = 0  # timeouts / exceptions — empty+soft-fail → exit 2
+    term_stats: dict[str, dict[str, int]] = {}
+
+    def _term_bucket(term: str) -> dict[str, int]:
+        bucket = term_stats.setdefault(
+            term,
+            {"listing_new": 0, "skipped_known": 0, "jobspy_rows": 0, "soft_fails": 0},
+        )
+        return bucket
     # Seed from an existing out file so a region-gap re-run (US after an
     # India-only pass) does not clobber prior-region rows still on disk /
     # not yet merged.
@@ -345,14 +358,17 @@ def main() -> None:
                     rows = collect_child_result(site, term, region, proc, q)
                 except TimeoutError:
                     soft_fail_count += 1
+                    _term_bucket(term)["soft_fails"] += 1
                     log(f"warn: {site}/{term} [{region}] timed out after {PER_CALL_TIMEOUT_S}s, skipping", err=True)
                     continue
                 except Exception as exc:  # one site/term failing shouldn't kill the whole run
                     soft_fail_count += 1
+                    _term_bucket(term)["soft_fails"] += 1
                     log(f"warn: scrape failed for {site}/{term!r} [{region}]: {exc}", err=True)
                     continue
 
                 added = 0
+                _term_bucket(term)["jobspy_rows"] += len(rows)
                 for row in rows:
                     url = _cell_str(row.get("job_url"))
                     if not url:
@@ -367,6 +383,7 @@ def main() -> None:
                     }
                     if listing_is_known(listing, skip_keys):
                         skipped_known += 1
+                        _term_bucket(term)["skipped_known"] += 1
                         continue
                     seen_urls.add(url_key)
                     listing = {
@@ -381,12 +398,13 @@ def main() -> None:
                         "location": _cell_str(row.get("location")),
                         "search_term": term,
                     }
-                    # JobSpy's easy_apply flag is already on the listing.
-                    # Ingest prunes it immediately; do not wait for the drip.
+                    # JobSpy's easy_apply flag stays on the listing. Ingest tags
+                    # it Easy Apply and keeps the row. It does not delete.
                     if _cell_bool(row.get("easy_apply")):
                         listing["easy_apply"] = True
                     all_listings.append(listing)
                     added += 1
+                    _term_bucket(term)["listing_new"] += 1
                 site_elapsed = time.monotonic() - call_site_start
                 log(f"  got {added} new results from {site}/{term} [{region}] in {site_elapsed:.1f}s")
 
@@ -399,7 +417,23 @@ def main() -> None:
 
     if skipped_known:
         log(f"skipped {skipped_known} already-known URL(s)")
-    log(f"done: {len(all_listings)} listings -> {out_path} (total {time.monotonic() - run_start:.1f}s)")
+    duration_s = round(time.monotonic() - run_start, 2)
+    log(f"done: {len(all_listings)} listings -> {out_path} (total {duration_s}s)")
+    write_scout_yield_summary(
+        out_path,
+        {
+            "terms_run": list(search_terms),
+            "regions": list(regions),
+            "sites": list(sites),
+            "hours_old": int(args.hours_old) if args.hours_old else None,
+            "results_per_term": int(args.results_per_term),
+            "total_listing_rows": len(all_listings),
+            "skipped_known_total": skipped_known,
+            "soft_fail_count": soft_fail_count,
+            "term_stats": term_stats,
+            "duration_s": duration_s,
+        },
+    )
     # 0 listings after timeouts/errors is not a successful complete — exit 2
     # so discovery marks the source failed and resume will re-run it.
     # Clean empty (all known / genuinely no hits, no errors) stays exit 0.

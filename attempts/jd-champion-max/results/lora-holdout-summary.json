@@ -1,0 +1,82 @@
+{
+  "kind": "holdout",
+  "n_jobs": 43,
+  "n_scored": 43,
+  "missing": [],
+  "overall": {
+    "n": 43,
+    "gate_pass_rate": 0.8605,
+    "gate_pass_n": 37,
+    "mean_fidelity": 0.9643,
+    "mean_gram5": 0.9863,
+    "mean_invented": 1.58,
+    "structure_rate": 0.0,
+    "structure_n": 33,
+    "mean_length_ratio": 1.0154,
+    "name": "overall",
+    "gate_pass_rate_full": 0.8604651162790697,
+    "mean_fidelity_full": 0.9642790697674418,
+    "mean_invented_full": 1.5813953488372092,
+    "fail_reasons": {
+      "list": 6,
+      "heading": 2,
+      "gram5": 1
+    }
+  },
+  "by_stratum": {
+    "html_sidecar": {
+      "n": 10,
+      "gate_pass_rate": 0.5,
+      "gate_pass_n": 5,
+      "mean_fidelity": 0.8913,
+      "mean_gram5": 0.9956,
+      "mean_invented": 1.2,
+      "structure_rate": 0.0,
+      "structure_n": 10,
+      "mean_length_ratio": 1.1108,
+      "name": "html_sidecar",
+      "gate_pass_rate_full": 0.5,
+      "mean_fidelity_full": 0.8912800000000001,
+      "mean_invented_full": 1.2,
+      "fail_reasons": {
+        "list": 5,
+        "heading": 2
+      }
+    },
+    "plain_structured": {
+      "n": 23,
+      "gate_pass_rate": 0.9565,
+      "gate_pass_n": 22,
+      "mean_fidelity": 0.9825,
+      "mean_gram5": 0.9802,
+      "mean_invented": 2.13,
+      "structure_rate": 0.0,
+      "structure_n": 23,
+      "mean_length_ratio": 0.9817,
+      "name": "plain_structured",
+      "gate_pass_rate_full": 0.9565217391304348,
+      "mean_fidelity_full": 0.9824521739130434,
+      "mean_invented_full": 2.130434782608696,
+      "fail_reasons": {
+        "gram5": 1,
+        "list": 1
+      }
+    },
+    "plain_unstructured": {
+      "n": 10,
+      "gate_pass_rate": 1.0,
+      "gate_pass_n": 10,
+      "mean_fidelity": 0.9955,
+      "mean_gram5": 0.991,
+      "mean_invented": 0.7,
+      "structure_rate": null,
+      "structure_n": 0,
+      "mean_length_ratio": 0.9976,
+      "name": "plain_unstructured",
+      "gate_pass_rate_full": 1.0,
+      "mean_fidelity_full": 0.99548,
+      "mean_invented_full": 0.7,
+      "fail_reasons": {}
+    }
+  }
+}

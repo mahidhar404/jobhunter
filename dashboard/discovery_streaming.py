@@ -707,6 +707,11 @@ class DiscoveryCompletionPool:
                 job_type=job.get("job_type"),
                 regions=regions,
                 date_posted=job.get("date_posted"),
+                date_posted_fallback=job.get("date_posted_fallback"),
+                job_url=job.get("job_url"),
+                site=job.get("site") or job.get("source"),
+                source=job.get("source"),
+                source_names=job.get("source_names"),
             )
             if reason == "contract":
                 pass

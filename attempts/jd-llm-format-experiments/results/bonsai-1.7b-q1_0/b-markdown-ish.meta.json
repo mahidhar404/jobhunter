@@ -1,0 +1,13 @@
+{
+  "model": "hf.co/prism-ml/Bonsai-1.7B-gguf:Q1_0",
+  "sample": "b-markdown-ish.txt",
+  "wall_s": 0.615,
+  "error": null,
+  "total_duration_ns": 598201700,
+  "load_duration_ns": 1735400,
+  "prompt_eval_count": 227,
+  "prompt_eval_duration_ns": 13080000,
+  "eval_count": 224,
+  "eval_duration_ns": 564320000,
+  "chars": 488
+}

@@ -26,11 +26,13 @@ from discovery_filters import (  # noqa: E402
     is_clearly_non_us_location,
     is_excluded_title,
     is_india_location,
+    catalog_region,
     location_matches_regions,
     region_for_location,
     requires_excessive_experience,
     requires_security_clearance,
     requires_us_citizen_or_greencard,
+    stale_max_age_days_for,
 )
 from apply_urls import (  # noqa: E402
     apply_url_is_accepted_hop_destination,
@@ -50,7 +52,6 @@ PROGRESS_STATUSES = frozenset({
     "tailoring", "navigating", "filling", "resuming", "resume_ready",
 })
 OPEN_STATUSES = frozenset({"discovered"})
-STALE_LISTING_MAX_AGE_DAYS = 10
 DEFAULT_ENABLED_REGIONS = ("us",)
 JD_EXPORT_MAX_CHARS = 6000
 EXPORT_JOB_CAP = 500
@@ -460,13 +461,23 @@ def is_needs_url_listing(job: dict, *, is_aggregator: Callable[[str], bool]) -> 
 
 
 def is_stale_listing(job: dict, *, now_ms: int | None = None) -> bool:
+    """Exact posted day, or the ~ fallback when no exact day exists."""
     posted = job_posted_display(job)
-    if posted.get("time") is None or posted.get("approx"):
+    if posted.get("time") is None:
         return False
     days = posted_age_days(job, now_ms=now_ms)
     if days is None:
         return False
-    return days >= STALE_LISTING_MAX_AGE_DAYS
+    cap = stale_max_age_days_for(
+        source=job.get("source"),
+        site=job.get("site"),
+        job_url=job.get("job_url"),
+        url=job.get("apply_url"),
+        source_names=job.get("source_names"),
+    )
+    if cap is None:
+        return False
+    return days >= cap
 
 
 def is_hidden_untouched_listing(
@@ -477,28 +488,15 @@ def is_hidden_untouched_listing(
     jd_loader: Callable[[dict], str] | None = None,
     now_ms: int | None = None,
 ) -> bool:
+    """Open-queue safety net for hard age only.
+
+    Clearance, YOE, citizenship, title, and region are filters. ``enabled_regions``,
+    ``is_aggregator``, and ``jd_loader`` stay in the signature for callers.
+    """
+    del enabled_regions, is_aggregator, jd_loader
     if job.get("status") != "discovered":
         return False
-    desc = _job_description_text(job, jd_loader)
-    if is_excluded_title(job.get("title")):
-        return True
-    if is_stale_listing(job, now_ms=now_ms):
-        return True
-    if not location_matches_regions(job.get("location"), enabled_regions):
-        return True
-    if requires_security_clearance(
-        title=job.get("title"),
-        company=job.get("company"),
-        location=job.get("location"),
-        description=desc,
-        url=job.get("apply_url") or job.get("job_url") or "",
-    ):
-        return True
-    if requires_excessive_experience(title=job.get("title"), description=desc):
-        return True
-    if requires_us_citizen_or_greencard(title=job.get("title"), description=desc):
-        return True
-    return False
+    return is_stale_listing(job, now_ms=now_ms)
 
 
 def _list_filter_unsure_passes(unknown: bool, approx: bool) -> bool:
@@ -957,30 +955,20 @@ def job_matches_list_filters(
 
     if region:
         stamped = str(job.get("region") or "").strip()
-        if _stamped_approx(stamped):
+        loc = str(job.get("location") or "").strip()
+        if _stamped_approx(stamped) or _stamped_approx(loc):
             pass
-        elif stamped in ("us", "india"):
-            if stamped != region:
-                return False
         else:
-            loc = str(job.get("location") or "").strip()
-            if _stamped_approx(loc):
-                pass
-            else:
-                r = region_for_location(loc)
-                if r in ("us", "india"):
-                    if r != region:
-                        return False
-                elif region == "us":
-                    # Match app.js jobMatchesRegion: exclude clearly non-US.
-                    if is_clearly_non_us_location(loc):
-                        return False
-                elif region == "india":
-                    # Match app.js: india OR not-clearly-non-US (inclusive unknown).
-                    if not (
-                        is_india_location(loc) or not is_clearly_non_us_location(loc)
-                    ):
-                        return False
+            cat = catalog_region(loc, stamped)
+            if region in ("us", "india"):
+                if cat == region:
+                    pass
+                elif cat in ("", "unknown") and not is_clearly_non_us_location(loc):
+                    pass
+                else:
+                    return False
+            elif cat != region:
+                return False
 
     if source:
         names = job_source_names(job)

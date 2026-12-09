@@ -4,27 +4,48 @@
 
 | Field | Value |
 |-------|--------|
-| **As of** | Friday Sep 18, 2026 (cleanup v1 in progress — scratch/dead/docs/SSOT) |
-| **Mac edit tree** | `/Users/job/Projects/job-hunter` (also `~/.openclaw/workspace/job-hunter` → same path) |
-| **Windows prod tree** | `C:\Users\yoges\job-hunter` |
-| **Mac branch / HEAD** | (secondary) — primary ops is Windows |
-| **Windows `git` (prod)** | branch `arch/portable-runtime` (RAM thrash cut, coverage adapt, night quiet off, PartyRock AMD, Discover single-row RMW) |
-| **Primary ops seat** | **Windows Remote-SSH Cursor** |
-| **PartyRock product** | **B1 Grokbot** |
+| **As of** | Monday Nov 23, 2026 — **Orange Pi is production**. Windows OmniDex stays off. |
+| **Mac edit / client** | `/Users/job/Projects/job-hunter` (Cursor workspace; historically also `~/.openclaw/workspace/job-hunter`). Thin browser client only — do **not** `python -m jobhunter start` on Mac. |
+| **Pi prod tree** | `/home/yoges/job-hunter-staging` on `orangepizero3w` · SSH `ssh -i ~/.ssh/jobhunter_pi yoges@100.126.51.72` (Host `orangepi`) |
+| **Prod unit** | user systemd `jobhunter-prod.service` — web + poll + worker. Web listens **:8788**. Tailscale Serve → that port. |
+| **UI** | `https://orangepizero3w.tail393012.ts.net` |
+| **Job store** | Pi `data/jobs.db` only. One writer. Do not start Windows `:8787` or a Mac dashboard against this DB. |
+| **Windows** | Historical. `spiderman` Serve / `:8787` stays **off**. Do not turn it back on. |
+| **PartyRock product** | **B1 Grokbot** — human Chrome login; not hosted on the Pi |
 
-**How to use:** read §1–§4 and **§0 Handoff** first; dive into linked SOAK / CERTAINTY / tools only when your task needs them. Update §4 when soak ends, after deploys, or when agent roles change (§10). Lean pointer: [`HANDOFF.md`](HANDOFF.md).
+**How to use:** read **Current production** and §1–§2 first; §0 and §4 are **historical Windows-era** soak notes. Dive into linked SOAK / CERTAINTY only when your task needs that history. After Pi deploys or role changes, update this header + §3 (§10). Autofill lessons: [`HANDOFF.md`](HANDOFF.md) (not prod ops).
 
 ---
 
-## 0. Handoff (Mon Sep 14, 2026)
+## Current production (Mon Nov 23, 2026)
 
-**Cleanup v1 in progress** (scratch / dead / docs / SSOT). This file stays the hub.
+Orange Pi is the only writer. Mac is the Cursor edit tree and a thin browser client. Windows OmniDex is off.
 
-Windows Remote-SSH Cursor is primary ops; **B1 = PartyRock / OmniDex product**. Poll stays **On** — do not stop or casually recycle.
+| Check | State |
+|-------|--------|
+| `jobhunter-prod.service` | user unit on Pi — web + poll + worker on **:8788** |
+| Serve | `https://orangepizero3w.tail393012.ts.net` → `127.0.0.1:8788` |
+| Health / poll | **Live only** — SSH to Pi (`Host orangepi`) and inspect unit + `/api/build`; do not copy stale soak PIDs or ages into this hub. |
+| Prod without Beta | Always on: browse, search, filters, tabs, poll basics, core actions (resume, mark applied, cancel, delete, copy). |
+| Beta menu (`omnidex-beta`) | Hover **OmniDex**. Master **Beta** plus Experimental: live flow demo, autofill, experimental widgets. Badge text is exactly `beta` (no “Pi”). `localStorage` key `omnidex-beta`. **Pi** loads `dashboard/static/omnidex-beta.js` (do not replace that file or Pi `index.html` / `app.js` with the Mac copies — Pi has satellite pages and `data-beta-feature` gates). **Mac** keeps the same toggles in `app.js`; its `omnidex-beta.js` is a stub and is not script-tagged. |
+| JD search | `GET /api/jobs/search` streams title/company/preview from `jobs.db` and stops at the timeout. It does not `load_all_as_dict` the full store. |
+| PartyRock / LinkedIn | **Human gates** — not on the Pi. No CDP `:18800` / `:18801` on Pi (`JOBHUNTER_DOCTOR_SKIP_CDP=1`). Desktop Chrome sign-in required before tailor (PartyRock, Windows `ChromePartyRock` `:18800` — never wipe profile) or LinkedIn apply-URL resolve (`:18801`, not Easy Apply submit). Never submit; never CAPTCHA. |
 
-### Must-know for the next agent
+Do not rsync the whole Mac `dashboard/` onto the Pi. The Pi tree has satellite pages (market, applicant lab, hive) that the Mac checkout does not.
 
-- **Start here:** this file on Windows `C:\Users\yoges\job-hunter`. Lean arc: [`HANDOFF.md`](HANDOFF.md).
+Sections below this line through the Sep 2026 soak are **historical Windows-era** notes. Do not start that stack.
+
+---
+
+## 0. Handoff (Mon Sep 14, 2026) — historical Windows era
+
+**Archive only.** Orange Pi is production today (see **Current production** above). Nothing below tells you to start Windows OmniDex, `JobHunterNativeStart`, or `:8787`.
+
+**Cleanup v1 in progress** (scratch / dead / docs / SSOT) — snapshot from when Windows Remote-SSH was primary ops.
+
+### Must-know for the next agent (Sep 2026 context only)
+
+- **Was primary ops seat:** Windows Remote-SSH on `C:\Users\yoges\job-hunter` — **do not use for prod today.** Autofill arc: [`HANDOFF.md`](HANDOFF.md).
 - **Poll On** — NativeStart supervisor + continuous_poll; sticky `logs/continuous_poll_enabled.json` enabled=true. Trampoline `.venv-win` stub + Python311 child is **one** tree (not duplicate stacks).
 - **Night quiet OFF** — `JOBHUNTER_NIGHT_QUIET` default unset/0; daytime cadence overnight (no ×3 stretch). Opt-in only with `=1`.
 - **Coverage adapt** — lag raises slots/scale (levels up to 32 / 0.25). Sensor samples the current ATS catalog and ignores open circuits; expired `circuit_open_until` stamps are cleared on state load (they do not block scheduling). ~2k coverage boards at 24 slots/tick can still read `lag_severe` — that is unit-count math, not a dead source. Teamtailor is coverage ATS (not VIP); last_ok ~2h is the coverage cycle, not a drop. Zero-yield skip no longer parks boards past `t_max`. ATS/Built In batch wall-clock must not count as `tick_overrun`.
@@ -34,7 +55,7 @@ Windows Remote-SSH Cursor is primary ops; **B1 = PartyRock / OmniDex product**. 
 - **OmniDex** — client loads `/api/jobs` before `/activity`; server activity response cached ~2.5s; Deleted list stamp path + `discovery_complete.is_silent_deleted_job` export (jobs-wedge NameError fix).
 - **PartyRock** — `ChromePartyRock` CDP `:18800` on AMD iGPU (`GpuPreference=1` / power saving; GPU-on preferred over `--disable-gpu`); **never wipe** profile.
 - **Reboot notes** — prior VIDEO_TDR / dirty reboot thrash tied to GPU + pinned jobs hydrates; after code ship, recycle **web only** (supervisor respawns) and keep poll sticky On.
-- **Do not dual-own `jobs.db`** — Windows owns prod SQLite; never `python -m jobhunter start` on Mac while Windows owns the DB; never native+WSL both on `:8787`.
+- **Do not dual-own `jobs.db` (historical)** — when Windows held prod SQLite; today Pi is sole writer — same dual-start rules apply to Mac vs Pi.
 - **Do not start WSL** / `JobHunterWSLWatchdog`.
 - **Before recycle / ship** of any breakable surface (not only PartyRock/fit/resolve): `JOBHUNTER_TEST_PYTHON=.venv-win/Scripts/python.exe ./scripts/run_critical_tests.sh` (offline unit/contract gate). Live PartyRock signed-in, headed CAPTCHA, Tailscale e2e, and live ATS scrapes stay manual. Do not own `app.js` snappiness here (parallel agent).
 
@@ -67,7 +88,18 @@ Fill detail: [`.cursor/skills/job-hunter-fill-safety/SKILL.md`](.cursor/skills/j
 
 ## 2. Production map
 
-**Windows (`spiderman`) owns production.** Mac is edit tree + fill client + thin UI browser. WSL is rollback only.
+**Orange Pi owns production.** Mac is the edit tree and thin UI client. Windows OmniDex stays off. Do not run a second writer.
+
+| Role | Device | Detail |
+|------|--------|--------|
+| **Server (source of truth)** | Orange Pi `orangepizero3w` | `/home/yoges/job-hunter-staging` · user `jobhunter-prod.service` · Tailscale `100.126.51.72` · MagicDNS `orangepizero3w.tail393012.ts.net` · web **:8788** |
+| **UI** | Any Tailscale client | **`https://orangepizero3w.tail393012.ts.net`** (Serve → Pi `:8788`). Desktop OmniDex is a thin client. |
+| **Mac** | Edit + browser | `/Users/job/Projects/job-hunter`. Loopback `:8787` is local debug only — not prod. |
+| **Windows** | Off | Do not enable `JobHunterNativeStart`, `:8787`, or `https://spiderman.tail393012.ts.net`. |
+
+### Historical Windows map (do not start)
+
+**Windows (`spiderman`) used to own production.** Kept below so old recover notes stay findable. WSL stays disabled.
 
 | Role | Device | Detail |
 |------|--------|--------|
@@ -83,10 +115,10 @@ Fill detail: [`.cursor/skills/job-hunter-fill-safety/SKILL.md`](.cursor/skills/j
 
 ### Hard ops rules
 
-- Never run `python -m jobhunter start` on Mac while Windows owns `jobs.db`.
+- Never run `python -m jobhunter start` on Mac while the Pi owns `jobs.db`. Do not start Windows `:8787` either.
 - Never dual-own `:8787` / `jobs.db` (native + WSL).
 - `GET /api/jobs` is stamp-only + ETag; JD search is `/api/jobs/search`.
-- Verify prod: `curl -sf https://spiderman.tail393012.ts.net/api/build`
+- Verify prod: `curl -sf https://orangepizero3w.tail393012.ts.net/api/build`
 
 Full device / browser matrix: [`ARCHITECTURE.md`](ARCHITECTURE.md). Ops specifics: [`TOOLS.md`](TOOLS.md) (Production run). Debt / sync notes: [`TECH_DEBT.md`](TECH_DEBT.md).
 
@@ -105,18 +137,21 @@ Full device / browser matrix: [`ARCHITECTURE.md`](ARCHITECTURE.md). Ops specific
 
 | Agent / seat | Owns | Does **not** own | Notes |
 |--------------|------|------------------|-------|
-| **Windows Remote-SSH chat** (Cursor on `spiderman`) | **Primary ops** — disk on `C:\Users\yoges\job-hunter`; live prod edits; NativeStart / recover when needed; poll observe/ship when Yogesh asks | Mac-only fill profile; committing unless asked | **Takes over** after Mac Cursor retirement (Sep 10) |
-| **B1 Grokbot** | **PartyRock** / OmniDex product lead (UI, tailor UX, resume widgets, dashboard product) | Continuous-poll On/Off; soak recycles; cadence SLA theater | Not the poll operator |
-| **Mac Cursor** | ~~Coordination~~ — **RETIRED** (coord ended Sep 10). Mac edit tree still exists at `/Users/job/Projects/job-hunter` for git / fill client | Must not dual-start prod against Windows `jobs.db` | Do not reopen this chat for ops; use Windows Remote-SSH |
-| **Claude Code** (peer) | Same repo peer as Cursor; own branch `claude/<topic>`; see [`CLAUDE.md`](CLAUDE.md) | Not a manager of Cursor | Split areas; don’t edit same file simultaneously; note in `memory/YYYY-MM-DD.md` |
+| **Mac Cursor** (`/Users/job/Projects/job-hunter`) | **Edit tree + thin OmniDex client** — doc/code edits; git; headed fill client on Mac; browse prod at `https://orangepizero3w.tail393012.ts.net` | Starting prod (`python -m jobhunter start` on Mac); owning Pi `jobs.db`; Windows `:8787` | Never dual-write against Pi `data/jobs.db` |
+| **Orange Pi** (`orangepi` SSH) | **Production** — `jobhunter-prod.service`, poll, worker, sole `data/jobs.db` writer | PartyRock / LinkedIn Chrome (human desktop gates) | Deploy/rsync **surgical** slices only — not whole Mac `dashboard/` |
+| **B1 Grokbot** | **PartyRock / OmniDex product** (UI, tailor UX, resume widgets) when scoped | Pi poll start/stop; Windows revival | PartyRock still needs signed-in **Windows** `ChromePartyRock` |
+| **Windows (`spiderman`)** | **Off** — historical soak/recover notes in §0 / §4 only | Prod dashboard, `jobs.db`, NativeStart | Do not enable `JobHunterNativeStart` or `https://spiderman.tail393012.ts.net` |
+| **Claude Code** (peer) | Same repo peer as Cursor; branch `claude/<topic>`; see [`CLAUDE.md`](CLAUDE.md) | Not a manager of Cursor | Split areas; don’t edit same file simultaneously; note in `memory/YYYY-MM-DD.md` |
 
-**Yogesh rule:** changes land on Windows. Prefer identical content on Mac git tree so the branch can commit later.
+**Yogesh rule:** land code/docs on Mac git; deploy to Pi when asked. Windows stack stays off.
 
 ---
 
-## 4. Current state (as of Sep 10, 2026)
+## 4. Current state (as of Sep 10, 2026) — historical Windows soak
 
-**Chat / roles:** Mac Cursor **retired** (~05:40 ET). **Windows Remote-SSH = primary ops.** **B1 = PartyRock.** Poll remains **On** (no stop/recycle for this handoff).
+**Archive only — not current ops.** Live production is Orange Pi (see **Current production**). The table below is Sep 2026 Windows soak evidence; do not start Windows OmniDex from these notes.
+
+**Chat / roles (Sep 2026):** Mac Cursor **retired** (~05:40 ET). **Windows Remote-SSH was primary ops.** **B1 = PartyRock.** Poll was **On** for that soak handoff.
 
 Primary soak evidence: [`skyvern_runtime/poll_opt_20260910/SOAK.md`](skyvern_runtime/poll_opt_20260910/SOAK.md) (observe-only pass ~Thu 01:25 ET). Prior mid-soak: [`skyvern_runtime/poll_opt_20260909/SOAK.md`](skyvern_runtime/poll_opt_20260909/SOAK.md). Lean pointer: [`HANDOFF.md`](HANDOFF.md).
 
@@ -224,40 +259,49 @@ Signed in **2026-09-02**. Mac is **not** the PartyRock browser for prod. More: [
 
 ## 7. Deploy / recover / SSH
 
-### SSH
+### SSH (production — Orange Pi)
 
 ```bash
-# Preferred Host alias (key jobhunter_win → Windows OpenSSH)
-ssh -i ~/.ssh/jobhunter_win yoges@100.105.181.12
+ssh -i ~/.ssh/jobhunter_pi yoges@100.126.51.72
 # or:
-ssh spiderman
+ssh orangepi
 ```
 
 | Host alias | Target |
 |------------|--------|
-| `spiderman` / `spiderman.tail393012.ts.net` | Windows OpenSSH (prod) |
-| `spiderman-wsl` | Same IP — only when you explicitly want Ubuntu WSL |
-
-Do **not** start WSL units over SSH for prod. Platform is **Windows**.
-
-### When to recover vs recycle
-
-| Situation | Action |
-|-----------|--------|
-| `:8787` down after reboot / no desktop | `schtasks /Run /TN JobHunterNativeRecover` or `scripts\windows_jobhunter_recover.ps1` |
-| Poll healthy, docs / analysis / UI-only work | **Do nothing to poll** |
-| One-line crash / stuck dead supervisor | Recover / NativeStart path — don’t invent cadence |
-| Code ship while Built In mid long crawl | Prefer wait; avoid supervisor thrash (Wed evening lesson) |
-| Interactive login available | `JobHunterNativeStart` (AtLogon path); `schtasks /Run /TN JobHunterNativeStart` needs interactive session |
+| `orangepi` / `orangepizero3w.tail393012.ts.net` | Pi prod tree `/home/yoges/job-hunter-staging` · `jobhunter-prod.service` · `:8788` |
+| `spiderman` | Windows — **off**; historical recover only (see below) |
 
 Smoke from Mac:
 
 ```bash
-ssh -i ~/.ssh/jobhunter_win yoges@100.105.181.12 \
-  'curl -sS http://127.0.0.1:8787/api/build; curl -sS -m 3 http://100.88.62.64:8791/health || true'
+curl -sf https://orangepizero3w.tail393012.ts.net/api/build
+ssh -i ~/.ssh/jobhunter_pi yoges@100.126.51.72 \
+  'systemctl --user status jobhunter-prod.service; curl -sS http://127.0.0.1:8788/api/build'
 ```
 
-Sync helper notes: `scripts/sync_to_wsl.sh` (Mac↔Windows; `--restart` opt-in). Prefer landing files on `C:\Users\yoges\job-hunter` via scp/Remote-SSH.
+Tailscale SSH on the Pi stays **on** (`RunSSH`). Do not run `sudo tailscale set --ssh=false`. The tailnet SSH rule is `action: accept` (`autogroup:member` → `autogroup:self`, users `autogroup:nonroot` and `root`), so unattended SSH does not need the 12-hour browser check. Node key expiry is disabled on `bots-macbook-air` and `orangepizero3w`. Serve is unchanged: `https://orangepizero3w.tail393012.ts.net` → `127.0.0.1:8788` (tailnet only).
+
+Unattended check:
+
+```bash
+ssh -o BatchMode=yes -o ConnectTimeout=12 -i ~/.ssh/jobhunter_pi yoges@100.126.51.72 hostname
+```
+
+### When to touch prod on Pi
+
+| Situation | Action |
+|-----------|--------|
+| UI down / unit failed | SSH Pi — inspect `jobhunter-prod.service`; see live logs — do not invent health numbers in docs |
+| Docs / Mac-only code edit | **Do nothing** to Pi poll |
+| Deploy | Surgical rsync — **not** whole Mac `dashboard/` |
+
+### Historical Windows recover (do not start for prod)
+
+| Situation | Action |
+|-----------|--------|
+| Legacy `:8787` notes | `JobHunterNativeRecover` / `windows_jobhunter_recover.ps1` — **Windows OmniDex stays off** |
+| WSL | Do **not** start WSL units |
 
 ---
 
@@ -265,8 +309,8 @@ Sync helper notes: `scripts/sync_to_wsl.sh` (Mac↔Windows; `--restart` opt-in).
 
 | Doc | Status | Notes |
 |-----|--------|-------|
-| **`PROJECT_STATE.md` (this file)** | **Authoritative hub** | Update §4 on soak/deploy/role change; §0 = Mac retirement handoff |
-| [`HANDOFF.md`](HANDOFF.md) | Lean retirement pointer | Sep 10 Mac Cursor closed → Windows Remote-SSH + B1 |
+| **`PROJECT_STATE.md` (this file)** | **Authoritative hub** | **Current production** = live Pi; §0/§4 = historical Windows soak |
+| [`HANDOFF.md`](HANDOFF.md) | Autofill lessons (Sep 2026) | Banner points here for prod; not ops handoff |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Authoritative | Device + data map |
 | [`TOOLS.md`](TOOLS.md) | Authoritative ops | Long; prefer Production run + PartyRock + fill-worker sections |
 | [`PLAYBOOK.md`](PLAYBOOK.md) | Authoritative workflow + hard rules | Some passages still say `jobs.json` status — **prod truth is `jobs.db`**; JSON is export/test |
@@ -289,7 +333,7 @@ Sync helper notes: `scripts/sync_to_wsl.sh` (Mac↔Windows; `--restart` opt-in).
 | Path | What |
 |------|------|
 | [`PROJECT_STATE.md`](PROJECT_STATE.md) | This hub |
-| [`HANDOFF.md`](HANDOFF.md) | Lean Mac→Windows retirement pointer (Sep 10) |
+| [`HANDOFF.md`](HANDOFF.md) | Autofill lessons + banner → this hub for prod |
 | [`PLAYBOOK.md`](PLAYBOOK.md) | Mission + hard rules + pipeline |
 | [`AGENTS.md`](AGENTS.md) | Workspace agent norms |
 | [`CLAUDE.md`](CLAUDE.md) | Claude peer + safety cheat sheet |
@@ -342,22 +386,23 @@ Sync helper notes: `scripts/sync_to_wsl.sh` (Mac↔Windows; `--restart` opt-in).
 | `docs/archive/` | Stale audits, `ats_notes/`, sota/superpowers |
 | `scripts/manual_e2e_checklist.md` | Manual e2e including PartyRock / Tailscale |
 
-### Data (prod on Windows)
+### Data (prod on Orange Pi)
 
 | Path | What |
 |------|------|
-| `C:\Users\yoges\job-hunter\data\jobs.db` | **Production truth** |
-| `logs/` | Env, poll jsonl, state (gitignored; don’t read unless asked) |
+| `/home/yoges/job-hunter-staging/data/jobs.db` | **Production truth** (sole writer) |
+| `logs/` | Env, poll jsonl, state on Pi (gitignored; don’t read unless asked) |
+| `C:\Users\yoges\job-hunter\data\jobs.db` | Historical Windows — **off** |
 
 ---
 
 ## 10. How to update this file
 
-1. **Soak ends or new SOAK.md** — rewrite §4 from the new SOAK; bump “As of”; keep kill list unless CERTAINTY is explicitly revised.
-2. **Deploy / recycle** — record new poll PID, web `started_at`, build overlay / HEAD, sticky timestamp; note whether Mac and Windows SHAs still diverge.
-3. **Agent role change** — edit §3 only when Yogesh reassigns (e.g. who owns poll On/Off).
+1. **Pi deploy / health** — refresh **Current production** (no stale PIDs/ages); bump header “As of”.
+2. **Historical soak** — rewrite §4 only when archiving new SOAK evidence (label historical).
+3. **Agent role change** — edit §3 when Yogesh reassigns.
 4. **New authoritative doc** — add to §5 reading order and/or §9 index; mark stale peers in §8.
-5. **Land both places** — write Mac `/Users/job/Projects/job-hunter/PROJECT_STATE.md` and Windows `C:\Users\yoges\job-hunter\PROJECT_STATE.md` with the same content.
-6. **Do not** stop poll or recycle solely to refresh this file.
+5. **Land** — Mac `/Users/job/Projects/job-hunter/PROJECT_STATE.md` is canonical; mirror to Pi tree when deploy includes docs.
+6. **Do not** stop Pi poll or recycle solely to refresh this file.
 
 Commit only when Yogesh asks.

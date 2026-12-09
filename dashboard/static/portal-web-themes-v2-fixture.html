@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  document.documentElement.setAttribute(
+    "data-theme",
+    new URLSearchParams(location.search).get("t") || "v2-night"
+  );
+</script>
+<title>Portal theme specimen</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@500;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;family=Inter:wght@400;500;600;700&amp;family=Libre+Franklin:wght@600;700;800&amp;family=Nunito:wght@700;800&amp;family=Outfit:wght@400;500;700;800&amp;family=Source+Sans+3:wght@400;600;700&amp;family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&amp;display=swap">
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="omnidex-shell.css">
+<link rel="stylesheet" href="portal.css">
+<link rel="stylesheet" href="portal-web-themes-v2.css?v=fixed-4">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg, #000); }
+  #portal-app.ops-shell {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    --portal-list-w: 340px;
+  }
+  #portal-app .job-list,
+  #portal-app .dossier-scroll { scrollbar-width: none; }
+  #portal-app .job-list::-webkit-scrollbar,
+  #portal-app .dossier-scroll::-webkit-scrollbar { display: none; }
+</style>
+</head>
+<body>
+<div id="portal-app" class="ops-shell" data-portal-layout="portal-subtract-1">
+  <header class="ops-header">
+    <div class="header-start">
+      <div class="brand">
+        <span class="sync-dot" title="Signed in"></span>
+        <div class="mark">OmniDex</div>
+      </div>
+    </div>
+    <div class="mission-center">
+      <div class="mission-stats" role="toolbar" aria-label="Application queues">
+        <button type="button" class="map-toggle" id="map-toggle" aria-label="Map" aria-pressed="false" style="flex:0 0 35px;flex-shrink:0;align-self:center;display:inline-flex;align-items:center;justify-content:center;width:35px;min-width:35px;max-width:35px;min-height:35px;height:35px;max-height:35px;padding:0;margin:0;box-sizing:border-box;line-height:0;color:var(--cyan,#3b9eff);background:var(--cyan-dim,rgba(59,158,255,.18));border:1px solid var(--blue-edge,#1a3550);border-radius:8px;">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" style="width:18px;height:18px;display:block;">
+            <circle cx="12" cy="12" r="9" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="2"/>
+            <ellipse cx="12" cy="12" rx="4.2" ry="9" fill="none" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M3 12h18M5 8.2h14M5 15.8h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <button type="button" class="mstat open queue-tab active" data-queue="open"><span class="n">128</span><span class="l">Open</span></button>
+        <button type="button" class="mstat progress queue-tab" data-queue="in_progress"><span class="n">6</span><span class="l">In progress</span></button>
+        <button type="button" class="mstat queue-tab" data-queue="applied"><span class="n">14</span><span class="l">Applied</span></button>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button type="button" class="profile-symbol" aria-label="Account menu"><span class="profile-initials">AY</span></button>
+    </div>
+  </header>
+  <div class="ops-body" id="ops-body">
+    <aside class="pane" id="queue-pane" aria-label="Job list">
+      <div class="list-filters-toolbar">
+        <div class="list-filters">
+          <button type="button" class="filters-toggle" aria-label="Filters">
+            <svg class="filters-toggle-icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4.5h18l-7 8.25V19l-4 2v-8.25z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+            <span class="filters-toggle-label"><span class="filters-toggle-word">Filters</span></span>
+          </button>
+        </div>
+      </div>
+      <div class="list-search">
+        <input id="search" class="specimen-focus" type="search" value="machine learning" aria-label="Search jobs">
+        <span class="list-search-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><path fill="currentColor" d="M11.5 10.4a5.5 5.5 0 1 0-1.1 1.1l3.05 3.05a.75.75 0 1 0 1.06-1.06L11.5 10.4zM6.75 11a4.25 4.25 0 1 1 0-8.5 4.25 4.25 0 0 1 0 8.5z"/></svg>
+        </span>
+      </div>
+      <div class="job-list" id="job-list">
+        <div class="job-row selected" role="button">
+          <div class="status-rail open"></div>
+          <div>
+            <div class="co">Northwind Labs</div>
+            <div class="ttl-line"><div class="ttl">Machine Learning Engineer</div></div>
+            <div class="meta-line">
+              <span class="tag loc-tag">Austin, TX</span>
+              <span class="tag region">US</span>
+              <span class="tag yoe">3–5 YOE</span>
+              <span class="tag work-mode remote">Remote</span>
+              <span class="tag salary">$160–190k</span>
+              <span class="tag source">Greenhouse</span>
+              <span class="tag apply-direct">Apply direct</span>
+            </div>
+          </div>
+          <div class="row-trailing"><span class="job-age-rel">2h</span></div>
+        </div>
+        <div class="job-row force-hover" role="button">
+          <div class="status-rail progress"></div>
+          <div>
+            <div class="co">Harbor &amp; Pine</div>
+            <div class="ttl-line"><div class="ttl">Data Engineer</div></div>
+            <div class="meta-line">
+              <span class="tag loc-tag">Seattle, WA</span>
+              <span class="tag work-mode hybrid">Hybrid</span>
+              <span class="tag yoe">4–6 YOE</span>
+              <span class="tag easy-apply">Easy Apply</span>
+              <span class="tag source">LinkedIn</span>
+            </div>
+          </div>
+          <div class="row-trailing"><span class="job-age-rel">5h</span></div>
+        </div>
+        <div class="job-row" role="button">
+          <div class="status-rail open"></div>
+          <div>
+            <div class="co">Kite Analytics</div>
+            <div class="ttl-line"><div class="ttl">Applied Scientist</div></div>
+            <div class="meta-line">
+              <span class="tag loc-tag">Denver, CO</span>
+              <span class="tag work-mode">On-site</span>
+              <span class="tag salary">$140–170k</span>
+              <span class="tag unresolved-url">Unresolved URL</span>
+            </div>
+          </div>
+          <div class="row-trailing"><span class="job-age-rel">1d</span></div>
+        </div>
+        <div class="job-row" role="button">
+          <div class="status-rail applied"></div>
+          <div>
+            <div class="co">Fieldnote Transit</div>
+            <div class="ttl-line"><div class="ttl">ML Platform Engineer</div></div>
+            <div class="meta-line">
+              <span class="tag region">US</span>
+              <span class="tag work-mode remote">Remote</span>
+              <span class="tag source">Ashby</span>
+              <span class="tag apply-direct">Apply direct</span>
+            </div>
+          </div>
+          <div class="row-trailing"><span class="job-age-rel">3d</span></div>
+        </div>
+        <div class="job-row" role="button">
+          <div class="status-rail open"></div>
+          <div>
+            <div class="co">Paperweight Studio</div>
+            <div class="ttl-line"><div class="ttl">Data Scientist</div></div>
+            <div class="meta-line">
+              <span class="tag loc-tag">Chicago, IL</span>
+              <span class="tag yoe">2–4 YOE</span>
+              <span class="tag source">Lever</span>
+              <span class="tag closed-posting">Closed</span>
+            </div>
+          </div>
+          <div class="row-trailing"><span class="job-age-rel">6d</span></div>
+        </div>
+      </div>
+    </aside>
+    <main class="pane dossier" id="dossier-pane" aria-label="Job details">
+      <div class="dossier-scroll" id="dossier">
+        <header class="id-band">
+          <div class="id-title-row">
+            <h2>Machine Learning Engineer</h2>
+            <span class="status-pill open">Open</span>
+          </div>
+          <div class="id-meta">
+            <strong>Northwind Labs</strong>
+            <span class="sep">·</span> Austin, TX
+            <span class="sep">·</span> <span class="meta-mode">Remote</span>
+            <span class="sep">·</span> <span class="meta-pay">$160–190k</span>
+            <span class="sep">·</span> <span class="meta-yoe">3–5 YOE</span>
+          </div>
+          <div class="meta-line detail-tags">
+            <span class="tag loc-tag">Austin, TX</span>
+            <span class="tag region">US</span>
+            <span class="tag yoe">3–5 YOE</span>
+            <span class="tag work-mode remote">Remote</span>
+            <span class="tag salary">$160–190k</span>
+            <span class="tag source">Greenhouse</span>
+            <span class="tag apply-direct">Apply direct</span>
+          </div>
+        </header>
+        <section class="path-band">
+          <div class="actions-row">
+            <a class="act primary" href="#apply">Apply directly</a>
+            <button type="button" class="act">In progress</button>
+            <button type="button" class="act">Applied</button>
+          </div>
+        </section>
+        <section class="section">
+          <div class="sec-head"><span class="micro">Skills</span></div>
+          <div id="job-skills" class="meta-line">
+            <span class="tag">Python</span>
+            <span class="tag">PyTorch</span>
+            <span class="tag">SQL</span>
+            <span class="tag">Feature stores</span>
+          </div>
+        </section>
+        <section class="section">
+          <div class="sec-head"><span class="micro">Description</span></div>
+          <div class="evidence jd-body">
+            <p>Northwind Labs is a fictional research shop. This sample posting asks for someone to train ranking models, watch data quality, and explain results to product partners. It is fixture copy only.</p>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+</body>
+</html>

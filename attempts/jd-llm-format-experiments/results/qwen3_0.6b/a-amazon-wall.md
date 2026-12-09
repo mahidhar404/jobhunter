@@ -1,0 +1,11 @@
+- Full-time, based in Seattle, Washington  
+- Build batch and streaming pipelines that land product catalog events into a warehouse  
+- Keep data quality checks green  
+- Partner with scientists who rank search results  
+- A day in the life includes writing SQL transforms, reviewing pipeline failures, documenting datasets, and sitting with product managers to clarify which fields the search ranker can use  
+- Basic qualifications: three or more years of data engineering experience, strong SQL, experience with Python, and experience with a cloud data warehouse  
+- Preferred qualifications: Spark or Flink, dbt, and experience with event streams  
+- The team uses a weekly on-call rotation for pipeline incidents  
+- Apply by submitting a resume  
+- No salary stated  
+- Equal opportunity employer statement is boilerplate and can be dropped from the readable version.

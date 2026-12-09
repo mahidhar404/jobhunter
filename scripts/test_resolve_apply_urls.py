@@ -197,6 +197,12 @@ class TestAtsBoardSearch(unittest.TestCase):
             "https://www.adzuna.com/details/5884853628",
         )
 
+    def test_adzuna_land_url_from_details(self):
+        self.assertEqual(
+            rau.adzuna_land_url("https://www.adzuna.in/details/5994796166"),
+            "https://adzuna.in/land/ad/5994796166",
+        )
+
     def test_resolve_job_board_api_upgrades_mintlify_without_html_search(self):
         job = {
             "id": "mintlify-applied-ai-engineer-2",
@@ -1029,10 +1035,74 @@ class TestApplyResolvePersistence(unittest.TestCase):
             "created_at": "2026-08-20T00:00:00+00:00",
         }
         selected = rau.select_jobs_for_discovery_resolve(
-            [newer, older], since_iso=None, limit=1, include_linkedin=True,
+            [older, newer], since_iso=None, limit=1, include_linkedin=True,
         )
         self.assertEqual(len(selected), 1)
-        self.assertEqual(selected[0]["id"], "old")
+        self.assertEqual(selected[0]["id"], "new")
+
+    def test_select_jobs_for_resolution_orders_newest_first(self):
+        older = {
+            "id": "old",
+            "status": "discovered",
+            "apply_url": LINKEDIN_URL,
+            "created_at": "2026-08-01T00:00:00+00:00",
+        }
+        newer = {
+            "id": "new",
+            "status": "discovered",
+            "apply_url": LINKEDIN_URL,
+            "created_at": "2026-11-27T00:00:00+00:00",
+        }
+        mid = {
+            "id": "mid",
+            "status": "discovered",
+            "apply_url": LINKEDIN_URL,
+            "discovered_at": "2026-10-01T00:00:00+00:00",
+        }
+        selected = rau.select_jobs_for_resolution([older, mid, newer])
+        self.assertEqual([j["id"] for j in selected], ["new", "mid", "old"])
+
+    def test_persist_job_resolution_prunes_closed_posting_and_tombstones(self):
+        from unittest import mock
+
+        job = {
+            "id": "li-closed-1",
+            "status": "discovered",
+            "title": "ML Engineer",
+            "company": "Acme",
+            "apply_url": LINKEDIN_URL,
+            "unresolved_apply_url": True,
+        }
+        blocked_snaps = []
+
+        @contextlib.contextmanager
+        def fake_lock(jid):
+            yield job if jid == "li-closed-1" else None
+
+        with mock.patch.object(rau, "_locked_one_job", side_effect=fake_lock), \
+             mock.patch("blocked_urls.block_deleted_job", side_effect=lambda snap, keep_tombstone=True: blocked_snaps.append((snap, keep_tombstone))):
+            out = rau.persist_job_resolution(
+                "li-closed-1",
+                {
+                    "confidence": "low",
+                    "url": None,
+                    "reason": "closed_posting",
+                    "closed_posting": True,
+                    "closed_posting_label": "closed/linkedin",
+                    "message": "LinkedIn job is no longer accepting applications — pruned.",
+                    "method": "linkedin_http",
+                    "score": 0.0,
+                },
+            )
+        self.assertIsNotNone(out)
+        self.assertEqual(job["status"], "deleted")
+        self.assertEqual(job["deleted_reason"], "closed_posting")
+        self.assertTrue(job["closed_posting"])
+        self.assertEqual(job["closed_posting_label"], "closed/linkedin")
+        self.assertFalse(job["jd_incomplete"])
+        self.assertNotIn("unresolved_apply_url", job)
+        self.assertEqual(len(blocked_snaps), 1)
+        self.assertTrue(blocked_snaps[0][1])
 
     def test_prune_unresolved_failed_and_no_external_and_easy_apply(self):
         failed = _emed_job(
@@ -1135,7 +1205,8 @@ class TestApplyResolvePersistence(unittest.TestCase):
         def _write():
             yield {"jobs": [job]}
 
-        with patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
+        with patch.object(rau, "_sqlite_jobs", return_value=False), \
+             patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
              patch.object(rau, "_tombstone_url_block") as block:
             out = rau.persist_job_resolution("persist-unresolved", scored)
         self.assertIsNotNone(out)
@@ -1165,7 +1236,8 @@ class TestApplyResolvePersistence(unittest.TestCase):
         def _write():
             yield {"jobs": [job]}
 
-        with patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
+        with patch.object(rau, "_sqlite_jobs", return_value=False), \
+             patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
              patch.object(rau, "_tombstone_url_block") as block:
             rau.persist_job_resolution("persist-ok", scored)
         self.assertEqual(job["status"], "discovered")
@@ -1193,7 +1265,8 @@ class TestApplyResolvePersistence(unittest.TestCase):
         def _write():
             yield {"jobs": [job]}
 
-        with patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
+        with patch.object(rau, "_sqlite_jobs", return_value=False), \
+             patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
              patch.object(rau, "_tombstone_url_block") as block:
             rau.persist_job_resolution("persist-jobright", scored)
         self.assertEqual(job["status"], "discovered")
@@ -1226,7 +1299,8 @@ class TestApplyResolvePersistence(unittest.TestCase):
         def _write():
             yield {"jobs": [job]}
 
-        with patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
+        with patch.object(rau, "_sqlite_jobs", return_value=False), \
+             patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
              patch.object(rau, "_tombstone_url_block") as block:
             rau.persist_job_resolution("already-offsite", scored)
         self.assertEqual(job["apply_url"], jobright)
@@ -1319,7 +1393,8 @@ class TestSearchBeforePrune(unittest.TestCase):
         def _write():
             yield {"jobs": [job]}
 
-        with patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
+        with patch.object(rau, "_sqlite_jobs", return_value=False), \
+             patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
              patch.object(rau, "_tombstone_url_block") as block:
             rau.persist_job_resolution("coinbase-gfco", result)
         self.assertEqual(job["status"], "discovered")
@@ -1523,7 +1598,8 @@ class TestSearchBeforePrune(unittest.TestCase):
         def _write():
             yield {"jobs": [job]}
 
-        with patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
+        with patch.object(rau, "_sqlite_jobs", return_value=False), \
+             patch.object(rau, "locked_jobs_for_write", return_value=_write()), \
              patch.object(rau, "_tombstone_url_block") as block:
             rau.persist_job_resolution("coinbase-platform-ae", result)
         self.assertEqual(job["status"], "discovered")

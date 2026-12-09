@@ -34,9 +34,9 @@ const JOBS_PAGE_SIZE = constInt("JOBS_PAGE_SIZE");
 
 assert.ok(JOBS_PAGE_SIZE >= 50 && JOBS_PAGE_SIZE <= 100);
 assert.ok(LIST_VIRTUAL_THRESHOLD <= JOBS_PAGE_SIZE, "virtualize by the first extra page");
-assert.strictEqual(JD_PREFETCH_AHEAD, 8);
-assert.strictEqual(JD_PREFETCH_BEHIND, 2);
-assert.ok(JD_PREFETCH_MAX <= 16, `prefetch cap ${JD_PREFETCH_MAX} too greedy`);
+assert.strictEqual(JD_PREFETCH_AHEAD, 1);
+assert.strictEqual(JD_PREFETCH_BEHIND, 0);
+assert.ok(JD_PREFETCH_MAX <= 2, `prefetch cap ${JD_PREFETCH_MAX} too wide`);
 assert.ok(src.includes("listWindowJobIds("));
 assert.ok(src.includes("paintVirtualListIfNeeded("));
 assert.ok(src.includes("jdNeighborIds("));
@@ -47,6 +47,10 @@ assert.doesNotMatch(
   /html:\s*renderJobRow/,
 );
 assert.match(
+  src.slice(src.indexOf("async function warmJdCacheForVisible"), src.indexOf("function prefetchJdNeighbors")),
+  /Do not prefetch the viewport/,
+);
+assert.doesNotMatch(
   src.slice(src.indexOf("async function warmJdCacheForVisible"), src.indexOf("function prefetchJdNeighbors")),
   /listWindowJobIds\(/,
 );
@@ -129,10 +133,7 @@ function test_window_job_ids_include_lookahead() {
 function test_neighbor_prefetch_policy() {
   const ordered = Array.from({ length: 20 }, (_, i) => `j${i}`);
   const ids = Array.from(ctx.jdNeighborIds("j5", ordered));
-  assert.strictEqual(
-    ids.join(","),
-    "j3,j4,j6,j7,j8,j9,j10,j11,j12,j13",
-  );
+  assert.strictEqual(ids.join(","), "j6");
   assert.strictEqual(ids.length, JD_PREFETCH_BEHIND + JD_PREFETCH_AHEAD);
   assert.strictEqual(Array.from(ctx.jdNeighborIds("missing", ordered)).join(","), "");
 }

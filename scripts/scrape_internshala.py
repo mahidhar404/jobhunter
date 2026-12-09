@@ -82,6 +82,17 @@ def _abs_url(href: str) -> str:
     return f"{BASE}{href}" if href.startswith("/") else f"{BASE}/{href}"
 
 
+def _normalize_india_location(raw: str) -> str:
+    loc = (raw or "").strip()
+    if not loc:
+        return "India"
+    if "india" in loc.lower():
+        return loc
+    if loc.lower() in ("work from home", "wfh", "remote", "hybrid", "anywhere"):
+        return f"{loc}, India"
+    return loc
+
+
 def parse_html(html: str, *, search_term: str = "") -> list[dict]:
     """Parse an Internshala job-search page into shared-shape listings.
 
@@ -123,7 +134,7 @@ def parse_html(html: str, *, search_term: str = "") -> list[dict]:
             "description": "",
             "date_posted": None,
             "job_type": "fulltime",
-            "location": location or "India",
+            "location": _normalize_india_location(location),
             "search_term": f"india:{SITE}:{search_term}" if search_term else f"india:{SITE}",
         })
     return out

@@ -49,6 +49,9 @@ from datetime import date, datetime
 from pathlib import Path
 
 from listings_write import write_listing_text
+import http.client
+from io import BytesIO
+from urllib.parse import quote, unquote, urljoin, urlparse
 from urllib.request import Request, urlopen
 
 from bs4 import BeautifulSoup
@@ -59,6 +62,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ats_slug_patterns import SLUG_PATTERNS  # noqa: E402
 from known_job_urls import load_skip_urls_file, url_is_known  # noqa: E402
 from posting_identity import posting_identity_for_url  # noqa: E402
 
@@ -69,6 +73,127 @@ except ImportError:
     MAX_429_RETRIES = 0
 
 _HTML_BACKOFF = BackoffState() if BackoffState is not None else None
+
+# Per-thread HTTP openers so sequential GETs to the same host reuse TCP.
+_JSON_FETCH_HTTP = threading.local()
+
+
+def _host_fetch_key(url: str) -> tuple[str, str, int]:
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "https").lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return scheme, host, port
+
+
+class _KeepaliveHTTPResponse:
+    """http.client response wrapper with urlopen-compatible context manager."""
+
+    def __init__(self, raw: http.client.HTTPResponse):
+        self._raw = raw
+        self.status = raw.status
+        self.headers = raw.msg
+
+    def read(self, amt: int | None = None) -> bytes:
+        return self._raw.read(amt)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> bool:
+        try:
+            self._raw.read()
+        except Exception:
+            pass
+        return False
+
+
+def _drop_keepalive_conn(key: tuple[str, str, int]) -> None:
+    loc = _JSON_FETCH_HTTP
+    conns: dict[tuple[str, str, int], http.client.HTTPConnection]
+    if not hasattr(loc, "conns"):
+        return
+    conns = loc.conns
+    conn = conns.pop(key, None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _keepalive_urlopen(req: Request, timeout: float = 20):
+    """Reuse one HTTP(S) connection per host within this thread."""
+    url = req.full_url
+    parsed = urlparse(url)
+    scheme, host, port = _host_fetch_key(url)
+    key = (scheme, host, port)
+    loc = _JSON_FETCH_HTTP
+    if not hasattr(loc, "conns"):
+        loc.conns = {}
+    conn = loc.conns.get(key)
+    if conn is None:
+        if scheme == "https":
+            conn = http.client.HTTPSConnection(host, port, timeout=timeout)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        loc.conns[key] = conn
+
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    headers = {k: v for k, v in req.header_items()}
+    try:
+        conn.request(req.get_method(), path, body=req.data, headers=headers)
+        raw = conn.getresponse()
+    except (http.client.HTTPException, OSError, TimeoutError) as exc:
+        _drop_keepalive_conn(key)
+        raise URLError(exc) from exc
+
+    if raw.status in (301, 302, 303, 307, 308) and req.get_method() in ("GET", "HEAD"):
+        location = raw.msg.get("Location") if raw.msg is not None else None
+        raw.read()
+        _drop_keepalive_conn(key)
+        hops = int(getattr(req, "_jh_redirects", 0) or 0)
+        if location and hops < 5:
+            nxt = urljoin(url, location.strip())
+            parsed_next = urlparse(nxt)
+            if parsed_next.scheme in ("http", "https") and parsed_next.hostname:
+                method = "GET" if raw.status in (301, 302, 303) else req.get_method()
+                fwd = {
+                    k: v
+                    for k, v in req.header_items()
+                    if k.lower() not in ("host", "content-length")
+                }
+                nxt_req = Request(nxt, method=method, headers=fwd)
+                nxt_req._jh_redirects = hops + 1  # type: ignore[attr-defined]
+                return _keepalive_urlopen(nxt_req, timeout=timeout)
+        body = b""
+        raise HTTPError(url, raw.status, raw.reason, raw.msg, BytesIO(body))
+
+    if raw.status >= 300:
+        body = raw.read()
+        _drop_keepalive_conn(key)
+        raise HTTPError(
+            url,
+            raw.status,
+            raw.reason,
+            raw.msg,
+            BytesIO(body),
+        )
+
+    return _KeepaliveHTTPResponse(raw)
+
+
+def _reset_keepalive_openers_for_tests() -> None:
+    """Drop cached connections so unit tests start from a clean connection pool."""
+    loc = _JSON_FETCH_HTTP
+    if not hasattr(loc, "conns"):
+        return
+    for key in list(loc.conns):
+        _drop_keepalive_conn(key)
 
 
 def _with_posting_key(row: dict) -> dict:
@@ -133,14 +258,31 @@ def ats_fetch_mode() -> str:
     return "hot" if raw in ("hot", "delta", "allowlist") else "full"
 
 
+_SLUG_FILE_CACHE: dict[str, tuple[tuple[int, int] | None, dict[str, set[str]]]] = {}
+
+
+def _slug_file_token(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (int(st.st_mtime_ns), int(st.st_size))
+
+
 def load_hot_allowlist() -> dict[str, set[str]]:
     path = ROOT / "logs" / "ats_hot_allowlist.json"
+    token = _slug_file_token(path)
+    cached = _SLUG_FILE_CACHE.get("hot")
+    if cached is not None and cached[0] == token:
+        return cached[1]
     out: dict[str, set[str]] = {}
     if not path.exists():
+        _SLUG_FILE_CACHE["hot"] = (token, out)
         return out
     try:
         data = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
+        _SLUG_FILE_CACHE["hot"] = (token, out)
         return out
     slugs = data.get("slugs") if isinstance(data, dict) else None
     if not isinstance(slugs, dict):
@@ -160,6 +302,7 @@ def load_hot_allowlist() -> dict[str, set[str]]:
                 continue
             cleaned.add(norm)
         out.setdefault(ats, set()).update(cleaned)
+    _SLUG_FILE_CACHE["hot"] = (token, out)
     return out
 
 
@@ -208,12 +351,18 @@ def load_cold_tier1() -> dict[str, set[str]]:
         from ats_cold_tier1 import ensure_cold_tier1_file
 
         ensure_cold_tier1_file()
+    token = _slug_file_token(path)
+    cached = _SLUG_FILE_CACHE.get("cold")
+    if cached is not None and cached[0] == token:
+        return cached[1]
     out: dict[str, set[str]] = {}
     if not path.exists():
+        _SLUG_FILE_CACHE["cold"] = (token, out)
         return out
     try:
         data = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
+        _SLUG_FILE_CACHE["cold"] = (token, out)
         return out
     slugs = data.get("slugs") if isinstance(data, dict) else None
     if not isinstance(slugs, dict):
@@ -224,6 +373,7 @@ def load_cold_tier1() -> dict[str, set[str]]:
         out.setdefault(ats, set()).update(
             str(s).strip().lower() for s in rows if s
         )
+    _SLUG_FILE_CACHE["cold"] = (token, out)
     return out
 
 
@@ -389,26 +539,6 @@ RELEVANT_KEYWORDS = [
     "data wrangling",
 ]
 
-SLUG_PATTERNS = {
-    "greenhouse": re.compile(r"(?:boards|job-boards)\.greenhouse\.io/([^/]+)/"),
-    "lever": re.compile(r"jobs\.lever\.co/([^/]+)/"),
-    "ashby": re.compile(r"jobs\.ashbyhq\.com/([^/]+)/"),
-    "recruitee": re.compile(r"([a-z0-9-]+)\.recruitee\.com/"),
-    "personio": re.compile(r"([a-z0-9-]+)\.jobs\.personio\.(?:com|de)/"),
-    # Company boards only — apply.workable.com/j/{shortcode} is a job deep
-    # link with no account slug (negative lookahead skips the bare "j" path).
-    "workable": re.compile(r"apply\.workable\.com/(?!j(?:/|$))([a-z0-9-]+)(?:/|$)"),
-    "smartrecruiters": re.compile(r"jobs\.smartrecruiters\.com/([^/?#]+)/"),
-    "rippling": re.compile(r"ats\.rippling\.com/([^/?#]+)(?:/|$)"),
-    "breezy": re.compile(r"([a-z0-9-]+)\.breezy\.hr(?:/|$)"),
-    "bamboohr": re.compile(r"([a-z0-9-]+)\.bamboohr\.com/"),
-    # Full hostname stored as slug (e.g. spokeo.na.teamtailor.com).
-    "teamtailor": re.compile(r"([a-z0-9-]+(?:\.[a-z0-9-]+)*\.teamtailor\.com)/"),
-    "jazzhr": re.compile(r"([a-z0-9-]+)\.applytojob\.com/"),
-    "pinpoint": re.compile(r"([a-z0-9-]+)\.pinpointhq\.com/"),
-}
-
-
 def ashby_slug_is_pollable(slug: str) -> bool:
     """True when an Ashby board id is safe to put in a listing URL.
 
@@ -420,6 +550,19 @@ def ashby_slug_is_pollable(slug: str) -> bool:
     if not s:
         return False
     return not any(ch.isspace() for ch in s)
+
+
+def ashby_board_url(slug: str) -> str:
+    """Ashby job-board JSON URL with the slug percent-encoded.
+
+    A raw space (``bioscope ai``) makes urllib reject the request. Decode
+    first so ``edison%20scientific`` is not encoded twice. Poll still
+    skips raw whitespace via ``ashby_slug_is_pollable``; description
+    backfill calls this for those slugs.
+    """
+    raw = unquote(str(slug or "").strip().strip("/"))
+    segment = quote(raw, safe="-._~")
+    return f"https://api.ashbyhq.com/posting-api/job-board/{segment}"
 
 
 def _normalize_slug_list(slugs: list) -> list[str]:
@@ -559,6 +702,50 @@ def clean_html_content(raw: str) -> str:
     if not raw:
         return raw
     return BeautifulSoup(html.unescape(raw), "html.parser").get_text(separator="\n", strip=True)
+
+
+def _description_html_pair(raw: str) -> tuple[str, str]:
+    """Sanitized fragment plus plain text derived from it.
+
+    Empty html means the source had no structural tags; callers keep the
+    existing plain extractor.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return "", ""
+    try:
+        from jd_html import description_html_or_blank, plain_from_fragment
+    except ImportError:
+        return "", clean_html_content(raw)
+    fragment = description_html_or_blank(raw)
+    if not fragment:
+        return "", clean_html_content(raw)
+    return fragment, plain_from_fragment(fragment)
+
+
+def _lever_description_html(job: dict) -> str:
+    """Lever intro HTML, list blocks, and additional HTML as one fragment."""
+    if not isinstance(job, dict):
+        return ""
+    chunks: list[str] = []
+    desc = job.get("description") or ""
+    if isinstance(desc, str) and "<" in desc:
+        chunks.append(desc)
+    for item in job.get("lists") or []:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("text") or "").strip()
+        content = item.get("content") or ""
+        if title:
+            chunks.append(f"<h3>{html.escape(title)}</h3>")
+        if isinstance(content, str) and content.strip():
+            chunks.append(content)
+    additional = job.get("additional") or ""
+    if isinstance(additional, str) and "<" in additional:
+        chunks.append(additional)
+    if not chunks:
+        return ""
+    fragment, _plain = _description_html_pair("".join(chunks))
+    return fragment
 
 
 def fetch_html(url: str) -> str | None:
@@ -1090,7 +1277,7 @@ def fetch_json(
     for attempt in range(max(1, int(max_retries))):
         req = Request(url, data=body, method=method, headers=hdrs)
         try:
-            with urlopen(req, timeout=20) as resp:
+            with _keepalive_urlopen(req, timeout=20) as resp:
                 resp_etag = (resp.headers.get("ETag") or "").strip() or None
                 resp_lm = (resp.headers.get("Last-Modified") or "").strip() or None
                 raw = resp.read()
@@ -1152,9 +1339,9 @@ def fetch_json(
                     raise SlugNotFound(url) from exc
                 return None
             last_exc = exc
-            if http_should_retry(exc.code, attempt):
-                from poll_backoff import sleep_http_backoff
+            from poll_backoff import http_should_retry, sleep_http_backoff
 
+            if http_should_retry(exc.code, attempt):
                 sleep_http_backoff(exc.headers, attempt, url=url)
                 continue
             log(f"warn: transient fetch failure for {url}: {exc}", err=True)
@@ -1414,15 +1601,17 @@ def _greenhouse_rows_from_jobs(
         job_url = job.get("absolute_url")
         if _skip_if_known(job_url):
             continue
+        content = job.get("content") if with_content else ""
+        fragment, plain = _description_html_pair(content) if content else ("", "")
+        if content and not plain:
+            plain = clean_html_content(content)
         row = {
             "title": title,
             "company": slug,
             "site": "greenhouse",
             "job_url": job_url,
             "job_url_direct": job_url,
-            "description": (
-                clean_html_content(job.get("content")) if with_content else ""
-            ),
+            "description": plain,
             "date_posted": (
                 (job.get("first_published") or job.get("updated_at") or "")[:10]
                 or None
@@ -1431,16 +1620,47 @@ def _greenhouse_rows_from_jobs(
             "location": (job.get("location") or {}).get("name"),
             "search_term": "ats:greenhouse",
         }
+        if fragment:
+            row["description_html"] = fragment
         out.append(_with_posting_key(row))
     return out
 
 
-def scrape_greenhouse(slug: str) -> list[dict]:
-    """Greenhouse board scrape with light-list first, content only if needed.
+def _greenhouse_fetch_one(slug: str, job_id) -> dict | None:
+    """One Greenhouse job, not the board ``?content=true`` payload."""
+    jid = str(job_id).strip()
+    if not slug or not jid:
+        return None
+    url = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{jid}"
+    try:
+        data = fetch_json(
+            url,
+            url_class="detail",
+            enable_404_circuit=True,
+            max_retries=2,
+        )
+    except Exception as exc:
+        try:
+            log(
+                f"warn: greenhouse job {slug}/{jid} fetch failed; "
+                f"using light list: {exc}",
+                err=True,
+            )
+        except Exception:
+            pass
+        return None
+    if not isinstance(data, dict) or data.get("__not_modified__"):
+        return None
+    return data
 
-    Warm boards (all relevant URLs already known) skip the heavy
-    ``?content=true`` payload. Listing-id fingerprint is recorded so
-    unchanged boards stay cheap on subsequent runs.
+
+def scrape_greenhouse(slug: str) -> list[dict]:
+    """Greenhouse board scrape: light list, then per-job content for new ids.
+
+    Warm boards (all relevant URLs already known) skip detail fetches.
+    New relevant ids use ``/jobs/{id}`` only — never the full-board
+    ``?content=true`` payload. A failed detail fetch keeps the light row.
+    ``JOBHUNTER_FINGERPRINT_GATE`` stays off unless the operator sets it.
     """
     list_url = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs"
     light = _listing_fetch_json(
@@ -1463,7 +1683,7 @@ def scrape_greenhouse(slug: str) -> list[dict]:
         # Id-set unchanged → no new postings; skip content payload.
         return []
 
-    need_content = False
+    pending: list[dict] = []
     for job in light_jobs:
         if not isinstance(job, dict):
             continue
@@ -1473,39 +1693,28 @@ def scrape_greenhouse(slug: str) -> list[dict]:
         job_url = job.get("absolute_url")
         if _skip_if_known(job_url):
             continue
-        need_content = True
-        break
+        pending.append(job)
 
-    if not need_content:
+    if not pending:
         return []
 
-    try:
-        data = fetch_json(
-            f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true",
-            url_class="listing_full",
-            enable_404_circuit=False,
-            max_retries=2,
-        )
-    except Exception as exc:
-        # Megaboards (SpaceX/Anduril) often timeout on ?content=true. Fall back
-        # to light-list metadata so unknown relevant postings are not dropped.
-        try:
-            log(
-                f"warn: greenhouse content fetch failed for {slug}; "
-                f"using light list: {exc}",
-                err=True,
-            )
-        except Exception:
-            pass
-        data = None
-    if not data:
-        return _greenhouse_rows_from_jobs(light_jobs, slug, with_content=False)
-    out = _greenhouse_rows_from_jobs(data.get("jobs") or [], slug, with_content=True)
-    if out:
-        return out
-    # Content payload returned but filtered empty while light list still has
-    # unknowns (partial / truncated body) — keep light rows.
-    return _greenhouse_rows_from_jobs(light_jobs, slug, with_content=False)
+    detailed: list[dict] = []
+    light_only: list[dict] = []
+    for job in pending:
+        jid = job.get("id")
+        one = _greenhouse_fetch_one(slug, jid) if jid is not None else None
+        if isinstance(one, dict) and (
+            one.get("title") or one.get("absolute_url") or one.get("content")
+        ):
+            detailed.append(one)
+        else:
+            light_only.append(job)
+    out: list[dict] = []
+    if detailed:
+        out.extend(_greenhouse_rows_from_jobs(detailed, slug, with_content=True))
+    if light_only:
+        out.extend(_greenhouse_rows_from_jobs(light_only, slug, with_content=False))
+    return out
 
 
 def _lever_date_posted(job: dict) -> str | None:
@@ -1574,7 +1783,7 @@ def scrape_lever(slug: str) -> list[dict]:
         if _skip_if_known(job_url or apply_url):
             continue
         cat = job.get("categories") or {}
-        out.append(_with_posting_key({
+        lever_row = {
             "title": title,
             "company": slug,
             "site": "lever",
@@ -1585,14 +1794,18 @@ def scrape_lever(slug: str) -> list[dict]:
             "job_type": "fulltime",
             "location": cat.get("location"),
             "search_term": "ats:lever",
-        }))
+        }
+        lever_html = _lever_description_html(job)
+        if lever_html:
+            lever_row["description_html"] = lever_html
+        out.append(_with_posting_key(lever_row))
     return out
 
 
 def scrape_ashby(slug: str) -> list[dict]:
     if not ashby_slug_is_pollable(slug):
         raise SlugNotFound(f"ashby invalid slug: {slug!r}")
-    list_url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
+    list_url = ashby_board_url(slug)
     data = _listing_fetch_json(list_url, platform="ashby", unit_id=slug)
     if isinstance(data, dict) and data.get("__not_modified__"):
         raise ListingNotModified()
@@ -1615,18 +1828,27 @@ def scrape_ashby(slug: str) -> list[dict]:
         job_url = job.get("jobUrl") or job.get("applyUrl")
         if _skip_if_known(job_url):
             continue
-        out.append(_with_posting_key({
+        ashby_plain = job.get("descriptionPlain") or ""
+        ashby_html, ashby_from_html = _description_html_pair(
+            job.get("descriptionHtml") or ""
+        )
+        if not ashby_plain and ashby_from_html:
+            ashby_plain = ashby_from_html
+        ashby_row = {
             "title": title,
             "company": slug,
             "site": "ashby",
             "job_url": job_url,
             "job_url_direct": job.get("applyUrl") or job.get("jobUrl"),
-            "description": job.get("descriptionPlain"),
+            "description": ashby_plain,
             "date_posted": (job.get("publishedAt") or "")[:10] or None,
             "job_type": "fulltime",
             "location": job.get("location"),
             "search_term": "ats:ashby",
-        }))
+        }
+        if ashby_html:
+            ashby_row["description_html"] = ashby_html
+        out.append(_with_posting_key(ashby_row))
     return out
 
 
@@ -1755,6 +1977,23 @@ def personio_description_from_html(html_text: str) -> str:
         return "\n\n".join(uniq).strip()
     return description_from_job_html(html_text)
 
+def _released_day_is_stale(raw: str | None) -> bool:
+    """True when a listing date is at least the stale-listing window old.
+
+    Missing or unparseable stamps are not stale — those rows stay eligible
+    so a board is not dropped just because the feed omitted a date.
+    """
+    day = (raw or "")[:10]
+    if not day:
+        return False
+    try:
+        from discovery_filters import is_stale_posted_date
+
+        return bool(is_stale_posted_date(day))
+    except Exception:
+        return False
+
+
 def smartrecruiters_peek_ids(data: dict) -> list:
     """Fingerprint tokens for a page-0 peek: ``totalFound`` plus first-page ids.
 
@@ -1779,10 +2018,13 @@ def scrape_smartrecruiters(slug: str) -> list[dict]:
 
     Coverage poll: page-0 peek for every SR board (not a ≤80 VIP lane).
     Full offset + detail N+1 only when ``(totalFound, page-0 ids)`` changed
-    (or the listing GET was not 304).
+    (or the listing GET was not 304). An unchanged peek still emits fresh
+    page-0 roles that are not already known — a prior ingest miss must not
+    wait for the id set to change. Stale page-0 roles are not re-fetched.
     """
     out = []
     offset = 0
+    peek_unchanged = False
     list_base = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
     for _ in range(30):  # hard cap: 3000 postings
         list_url = f"{list_base}?limit=100&offset={offset}"
@@ -1802,12 +2044,13 @@ def scrape_smartrecruiters(slug: str) -> list[dict]:
                 "smartrecruiters", slug, list_url, ids,
             )
             if fp_unchanged:
+                peek_unchanged = True
                 total = int(data.get("totalFound") or 0)
                 log(
                     f"  smartrecruiters/{slug}: page-0 peek unchanged "
-                    f"(totalFound={total}), skip paginate"
+                    f"(totalFound={total}), skip paginate; "
+                    f"still emit fresh unknown page-0 roles"
                 )
-                return []
         content = data.get("content") or []
         for job in content:
             if job.get("visibility") not in (None, "PUBLIC"):
@@ -1825,6 +2068,8 @@ def scrape_smartrecruiters(slug: str) -> list[dict]:
                 or f"https://jobs.smartrecruiters.com/{slug}/{job_id}"
             )
             if _skip_if_known(job_url):
+                continue
+            if peek_unchanged and _released_day_is_stale(job.get("releasedDate")):
                 continue
             description = ""
             company_name = slug
@@ -1854,6 +2099,8 @@ def scrape_smartrecruiters(slug: str) -> list[dict]:
                 "location": location or None,
                 "search_term": "ats:smartrecruiters",
             }))
+        if peek_unchanged:
+            break
         if len(content) < 100 or offset + 100 >= int(data.get("totalFound") or 0):
             break
         offset += 100
@@ -2232,6 +2479,7 @@ def scrape_teamtailor(slug: str) -> list[dict]:
     if isinstance(data, dict) and data.get("__not_modified__"):
         raise ListingNotModified()
     if not isinstance(data, dict):
+        log(f"  teamtailor/{slug}: jobs.json was not a job feed")
         return []
     items = data.get("items") or []
     ids = [i.get("id") for i in items if isinstance(i, dict)]
@@ -2416,20 +2664,29 @@ def fetch_board_listings(
             if done_n % INCREMENTAL_SAVE_EVERY == 0:
                 write_partial()
 
-    for worker_class in ("json", "lever", "workable", "html", "personio"):
-        group = groups[worker_class]
-        if not group:
-            continue
-        effective = effective_fetch_workers(worker_class, base_workers)
-        log(
-            f"fetch pool {worker_class}: {len(group)} board(s), "
-            f"workers={effective} (base={base_workers})"
-        )
-        with ThreadPoolExecutor(max_workers=effective) as pool:
-            future_to_task = {
-                pool.submit(SCRAPERS[ats], slug): (ats, slug) for ats, slug in group
-            }
-            drain_pool(pool, future_to_task)
+    try:
+        from ats_board_activity import batch_activity
+    except Exception:
+        batch_activity = None
+
+    from contextlib import nullcontext
+    batch_ctx = batch_activity() if batch_activity is not None else nullcontext()
+
+    with batch_ctx:
+        for worker_class in ("json", "lever", "workable", "html", "personio"):
+            group = groups[worker_class]
+            if not group:
+                continue
+            effective = effective_fetch_workers(worker_class, base_workers)
+            log(
+                f"fetch pool {worker_class}: {len(group)} board(s), "
+                f"workers={effective} (base={base_workers})"
+            )
+            with ThreadPoolExecutor(max_workers=effective) as pool:
+                future_to_task = {
+                    pool.submit(SCRAPERS[ats], slug): (ats, slug) for ats, slug in group
+                }
+                drain_pool(pool, future_to_task)
 
     with seen_lock:
         final = list(seen.values())

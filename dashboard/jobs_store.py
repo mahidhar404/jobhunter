@@ -99,6 +99,9 @@ def _drop_jobs_snapshot(*, collect: bool = True) -> None:
             import gc
 
             gc.collect()
+            import ctypes
+
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
         except Exception:
             pass
 
@@ -254,9 +257,8 @@ def fetch_job_description_for_api(job_id: str) -> tuple[str | None, str]:
     """Cheap JD payload for GET /api/jobs/<id>/description.
 
     Prefer ``resumes/<id>/jd_full.txt`` with no jobs.json parse and no ``_lock``.
-    Only fall back to reading jobs.json (under ``_lock``) when the file is
-    missing — that path is rare and was previously paid on every click
-    (~45ms JSON parse of a multi-MB jobs.json).
+    When the file is missing, fall back to one row (``_http_load_job_stamp`` /
+    ``get_job``) — never ``read_jobs()`` of the full store.
 
     Returns ``(text, source)``. ``text is None`` means unknown job id (404).
     Empty string means the job exists but has no JD body.
@@ -272,15 +274,121 @@ def fetch_job_description_for_api(job_id: str) -> tuple[str | None, str]:
             )
         except OSError:
             pass
-    with _lock:
-        data = read_jobs()
-    job = next((j for j in data.get("jobs", []) if j.get("id") == job_id), None)
+    job = _http_load_job_stamp(job_id)
     if not job:
         return None, "none"
     preview = job.get("job_description") or ""
     if isinstance(preview, str) and preview.strip():
         return preview, "jobs.json"
     return "", "none"
+
+
+def fetch_job_description_html(job_id: str) -> str:
+    """Sanitized HTML sidecar (``resumes/<id>/jd_html.txt``), or empty.
+
+    Re-sanitized on read. Missing file is normal for older jobs.
+    """
+    if not job_id or "/" in job_id or "\\" in job_id or ".." in job_id:
+        return ""
+    path = RESUMES_DIR / job_id / "jd_html.txt"
+    if not path.is_file():
+        return ""
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    try:
+        from jd_html import description_html_or_blank
+    except ImportError:
+        return ""
+    return description_html_or_blank(raw)
+
+
+def _jd_search_tokens(tokens: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    for raw in tokens or []:
+        for part in re.split(r"[\s,]+", str(raw or "").lower()):
+            part = part.strip()
+            if part and part not in cleaned:
+                cleaned.append(part)
+            if len(cleaned) >= 16:
+                break
+        if len(cleaned) >= 16:
+            break
+    return cleaned
+
+
+def _search_jobs_jd_tokens_sqlite(
+    tokens: list[str],
+    *,
+    timeout_s: float,
+    limit: int,
+) -> dict[str, list[str]]:
+    """Stream title/company/preview from jobs.db. Never load_all_as_dict.
+
+    Stops at ``timeout_s`` so a 30k-row store cannot pin the web thread
+    on a full hydrate or a BM25 rebuild.
+    """
+    cleaned = _jd_search_tokens(tokens)
+    hits: dict[str, list[str]] = {t: [] for t in cleaned}
+    if not cleaned:
+        return hits
+    try:
+        timeout = float(timeout_s)
+    except (TypeError, ValueError):
+        timeout = 2.5
+    if timeout <= 0:
+        timeout = 2.5
+    timeout = min(timeout, 5.0)
+    try:
+        max_scan = max(1, int(limit))
+    except (TypeError, ValueError):
+        max_scan = 8000
+    try:
+        search_indexed = getattr(_jobs_db_mod, "search_preview_tokens", None)
+        if callable(search_indexed):
+            indexed = search_indexed(cleaned, timeout_s=timeout, limit=max_scan)
+            if isinstance(indexed, dict):
+                return indexed
+    except Exception:
+        pass
+    try:
+        kick = getattr(_jobs_db_mod, "kick_search_index_backfill", None)
+        if callable(kick):
+            kick()
+    except Exception:
+        pass
+    deadline = time.monotonic() + timeout
+    scanned = 0
+    try:
+        conn = _jobs_db_mod.connect_readonly_hot()
+    except Exception:
+        return hits
+    try:
+        cur = conn.execute(
+            "SELECT id, title, company, "
+            "substr(COALESCE(json_extract(payload_json, '$.job_description'), ''), 1, 2500) "
+            "FROM jobs"
+        )
+        for row in cur:
+            if scanned >= max_scan or time.monotonic() >= deadline:
+                break
+            scanned += 1
+            jid = str(row[0] or "").strip()
+            if not jid:
+                continue
+            text = f"{row[1] or ''} {row[2] or ''} {row[3] or ''}".lower()
+            for tok in cleaned:
+                if tok in text:
+                    hits[tok].append(jid)
+    except Exception:
+        return hits
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    return hits
 
 
 def search_jobs_jd_tokens(
@@ -290,11 +398,19 @@ def search_jobs_jd_tokens(
     timeout_s: float = 2.5,
     limit: int = 8000,
 ) -> dict[str, list[str]]:
-    """Grep jd_full (preview fallback) for tokens — one pass, timed.
+    """Grep JD text for tokens — one pass, timed.
+
+    SQLite (jobs is None): stream id/title/company/preview and return by
+    ``timeout_s``. Does not call ``load_all_as_dict`` or rebuild BM25.
+    In-memory ``jobs=`` (tests, JSON store): jd_full with preview fallback.
 
     Returns ``{token: [job_id, ...]}``. Used by GET /api/jobs/search only —
     never called from the slim /api/jobs list path.
     """
+    if jobs is None and _jl_use_jobs_db():
+        return _search_jobs_jd_tokens_sqlite(
+            tokens, timeout_s=timeout_s, limit=limit
+        )
     return _search_jobs_jd_tokens_impl(
         tokens,
         jobs=jobs,
@@ -544,6 +660,137 @@ def _invalidate_jobs_list_cache() -> None:
         _jobs_snapshot["revision"] = None
 
 
+_COUNT_KEYS = ("open", "ready", "stuck", "progress", "applied", "deleted")
+
+
+def _active_list_filters(filters: dict | None) -> dict[str, str]:
+    """Drop blank list-filter values. Empty means the fast unfiltered page."""
+    out: dict[str, str] = {}
+    if not isinstance(filters, dict):
+        return out
+    for key, val in filters.items():
+        if val is None:
+            continue
+        text = str(val).strip()
+        if text:
+            out[str(key)] = text
+    return out
+
+
+def _filtered_stamp_matches(
+    *,
+    queue: str | None,
+    filters: dict[str, str],
+    revision: int,
+) -> list:
+    """All chip rows in this queue that match list filters, in stamp order.
+
+    One scan per (revision, queue, filters). Callers slice a page off it.
+    Unfiltered GETs do not call this — they stay on the limit/offset query.
+    """
+    from jobs_list import filters_cache_key, jobs_matching_list_filters
+
+    key = (int(revision), str(queue or ""), filters_cache_key(filters))
+    if globals().get("_filtered_stamp_memo_lock") is None:
+        globals()["_filtered_stamp_memo_lock"] = threading.Lock()
+    lock = globals()["_filtered_stamp_memo_lock"]
+    with lock:
+        memo = globals().get("_filtered_stamp_memo")
+        if not isinstance(memo, dict):
+            memo = {}
+            globals()["_filtered_stamp_memo"] = memo
+        hit = memo.get(key)
+        if hit is not None:
+            return hit
+        # Stay under the 5s hot-query deadline. 4k chips is ~0.5s on the Pi.
+        batch = 4000
+        off = 0
+        matched: list = []
+        while True:
+            chunk = _jobs_db_mod.list_stamps(
+                queue=queue,
+                limit=batch,
+                offset=off,
+                readonly=True,
+                fast=True,
+                live_first=not queue,
+                chips_only=True,
+            )
+            if not chunk:
+                break
+            matched.extend(jobs_matching_list_filters(chunk, filters))
+            off += len(chunk)
+            if len(chunk) < batch:
+                break
+        rev = int(revision)
+        for old in [k for k in memo if not k or k[0] != rev]:
+            memo.pop(old, None)
+        memo[key] = matched
+        if len(memo) > 4:
+            for old in list(memo)[:-4]:
+                memo.pop(old, None)
+        return matched
+
+
+def stamp_queue_counts_snapshot() -> dict[str, int] | None:
+    """Latest SQL sidebar counts when the memo is warm (stamp / cache inject)."""
+    memo = globals().get("_stamp_queue_counts_memo")
+    if not isinstance(memo, dict) or not memo:
+        return None
+    return {k: int(memo.get(k) or 0) for k in _COUNT_KEYS}
+
+
+def merge_store_counts_into_payload(payload: dict) -> dict:
+    """Patch list JSON so cached pages do not serve stale all-zero tab badges."""
+    snap = stamp_queue_counts_snapshot()
+    if snap:
+        payload["counts"] = dict(snap)
+    return payload
+
+
+def _region_only_filters(filters: dict[str, str]) -> bool:
+    """True when the only list filter is a non-empty region."""
+    return set(filters) == {"region"} and bool(str(filters.get("region") or "").strip())
+
+
+def _jobs_db_busy(exc: BaseException) -> bool:
+    if type(exc).__name__ == "JobsDbBusy":
+        return True
+    try:
+        return bool(_jobs_db_mod.is_sqlite_busy(exc))
+    except Exception:
+        return False
+
+
+def _open_region_match_ids(*, filters: dict[str, str], revision: int) -> list[str]:
+    """Memoized Open ids for one region. Chips are loaded only for the page."""
+    from jobs_list import filter_ids_for_region, filters_cache_key, load_region_keys
+
+    key = (int(revision), "open", filters_cache_key(filters))
+    if globals().get("_region_id_memo_lock") is None:
+        globals()["_region_id_memo_lock"] = threading.Lock()
+    lock = globals()["_region_id_memo_lock"]
+    with lock:
+        memo = globals().get("_region_id_memo")
+        if not isinstance(memo, dict):
+            memo = {}
+            globals()["_region_id_memo"] = memo
+        hit = memo.get(key)
+        if hit is not None:
+            return hit
+        ids = filter_ids_for_region(
+            load_region_keys("open"),
+            str(filters.get("region") or ""),
+        )
+        rev = int(revision)
+        for old in [item for item in list(memo) if not item or item[0] != rev]:
+            memo.pop(old, None)
+        memo[key] = ids
+        while len(memo) > 4:
+            memo.pop(next(iter(memo)))
+        return ids
+
+
 def _stamp_jobs_list_page(
     *,
     limit: int | None,
@@ -556,7 +803,7 @@ def _stamp_jobs_list_page(
         _jobs_db_mod.get_revision(readonly=True, fast=True) or 0
     )
     # GROUP BY on ~19k fat rows can take >10s and starves first paint.
-    # Serve the page first; reuse last counts when we have them.
+    # Store-wide sidebar counts — every tab badge must match SQL, not page length.
     counts = {
         "open": 0,
         "ready": 0,
@@ -566,6 +813,17 @@ def _stamp_jobs_list_page(
         "deleted": 0,
     }
     memo = globals().get("_stamp_queue_counts_memo")
+    if not (isinstance(memo, dict) and memo):
+        try:
+            got = _jobs_db_mod.count_jobs_by_queue(readonly=True, fast=True)
+            if isinstance(got, dict) and got:
+                memo = dict(got)
+                globals()["_stamp_queue_counts_memo"] = memo
+                globals()["_stamp_queue_counts_generation"] = int(
+                    globals().get("_stamp_queue_counts_generation") or 0
+                ) + 1
+        except Exception:
+            memo = None
     if isinstance(memo, dict) and memo:
         counts.update({k: int(memo.get(k) or 0) for k in counts})
     reason_counts = None
@@ -580,9 +838,10 @@ def _stamp_jobs_list_page(
                 )
             except Exception:
                 reason_counts = None
-    # Always page. Filter query-strings (default region=us) used to take the
-    # unpaged list_stamps path and hydrate every Open payload (~6k) under
-    # `_jobs_list_build_lock` — OmniDex stayed on Loading jobs….
+    # Unfiltered GETs page with LIMIT/OFFSET. Region-only Open reads
+    # id/location/region and hydrates the page slice. A full chip scan made
+    # the first region page multi-second. Other filters still scan chips.
+    # The page and `total` stay the matches, not the unfiltered queue.
     try:
         page_limit = int(_JOBS_LIST_QUEUE_PAGE_SIZE)
     except NameError:
@@ -590,22 +849,55 @@ def _stamp_jobs_list_page(
     if limit is not None:
         page_limit = int(limit)
     page_offset = max(0, int(offset or 0))
-    stamps = _jobs_db_mod.list_stamps(
-        queue=queue,
-        limit=page_limit,
-        offset=max(0, int(offset or 0)),
-        readonly=True,
-        fast=True,
-        live_first=not queue,
-    )
-    qkey = str(queue or "open")
-    memo_total = (memo or {}).get(qkey) if isinstance(memo, dict) else None
-    if memo_total is not None:
-        total = int(memo_total)
+    active_filters = _active_list_filters(filters)
+    region_ids = None
+    if (
+        active_filters
+        and str(queue or "") == "open"
+        and _region_only_filters(active_filters)
+    ):
+        try:
+            region_ids = _open_region_match_ids(
+                filters=active_filters,
+                revision=revision,
+            )
+        except Exception as exc:
+            if _jobs_db_busy(exc):
+                raise
+            region_ids = None
+    if region_ids is not None:
+        from jobs_list import load_chips_for_ids
+
+        stamps = load_chips_for_ids(
+            region_ids[page_offset : page_offset + page_limit]
+        )
+        total = len(region_ids)
+    elif active_filters:
+        matched = _filtered_stamp_matches(
+            queue=queue,
+            filters=active_filters,
+            revision=revision,
+        )
+        stamps = matched[page_offset : page_offset + page_limit]
+        total = len(matched)
     else:
-        total = page_offset + len(stamps)
-        if len(stamps) >= page_limit:
-            total += 1
+        stamps = _jobs_db_mod.list_stamps(
+            queue=queue,
+            limit=page_limit,
+            offset=page_offset,
+            readonly=True,
+            fast=True,
+            live_first=not queue,
+            chips_only=True,
+        )
+        qkey = str(queue or "open")
+        memo_total = (memo or {}).get(qkey) if isinstance(memo, dict) else None
+        if memo_total is not None:
+            total = int(memo_total)
+        else:
+            total = page_offset + len(stamps)
+            if len(stamps) >= page_limit:
+                total += 1
     if not globals().get("_stamp_queue_counts_kicked"):
         globals()["_stamp_queue_counts_kicked"] = True
 
@@ -613,6 +905,11 @@ def _stamp_jobs_list_page(
             try:
                 got = _jobs_db_mod.count_jobs_by_queue(readonly=True, fast=True)
                 globals()["_stamp_queue_counts_memo"] = dict(got)
+                globals()["_stamp_queue_counts_generation"] = int(
+                    globals().get("_stamp_queue_counts_generation") or 0
+                ) + 1
+                # The GET that started this thread already cached zeros.
+                _invalidate_jobs_list_cache()
             except Exception:
                 globals()["_stamp_queue_counts_kicked"] = False
 
@@ -650,6 +947,16 @@ def _read_jobs_for_list_page(
     return read_jobs()
 
 
+def _post_stamp_list_build(data: dict) -> None:
+    """Drop any stray full-store snapshot after a stamp-only list build."""
+    if not isinstance(data, dict) or not data.get("page_already_sliced"):
+        return
+    try:
+        _drop_jobs_snapshot(collect=True)
+    except Exception:
+        pass
+
+
 def _cached_jobs_list_response(
     *,
     limit: int | None = None,
@@ -679,6 +986,7 @@ def _cached_jobs_list_response(
         get_revision = lambda: int(
             _jobs_db_mod.get_revision(readonly=True, fast=True) or 0
         )
+    counts_gen = int(globals().get("_stamp_queue_counts_generation") or 0)
     result = _cached_jobs_list_response_impl(
         jobs_file=jobs_cache_stamp_path(),
         read_jobs=lambda: _read_jobs_for_list_page(
@@ -704,6 +1012,7 @@ def _cached_jobs_list_response(
         since_rev=since_rev,
         queue=queue,
         filters=filters,
+        post_build=_post_stamp_list_build,
     )
     try:
         if not globals().get("_jobs_list_boot_release_kicked"):
@@ -723,6 +1032,9 @@ def _cached_jobs_list_response(
             ).start()
     except Exception:
         pass
+    # Count finished while this GET was still storing the zero body.
+    if int(globals().get("_stamp_queue_counts_generation") or 0) != counts_gen:
+        _invalidate_jobs_list_cache()
     return result
 
 
@@ -736,18 +1048,16 @@ def _http_read_job_list_for_search() -> list:
 
 
 def _http_load_job_dict(handler, job_id: str) -> dict | None:
-    """Snapshot one job under ``_lock`` for per-job GET routes.
+    """One-row snapshot for GET /api/jobs/<id>, copy-kit, and resume check.
 
-    Re-checks disk and repairs a stale ``resume_on_disk`` / ``resume_path``
-    stamp so dossier open does not wait for Generate to discover an existing
-    ``resume.pdf``.
+    Uses ``_http_load_job_stamp`` / ``get_job``. Repairs a stale
+    ``resume_on_disk`` / ``resume_path`` via ``locked_job_for_write`` so
+    dossier open does not ``read_jobs()`` the full store.
     """
-    with _lock:
-        data = read_jobs()
-        job = handler._job(data, job_id)
-        if not job:
-            return None
-        snap = dict(job)
+    del handler  # one-row lookup; full-store ``handler._job`` is not used
+    snap = _http_load_job_stamp(job_id)
+    if not snap:
+        return None
 
     stamped = bool(snap.get("resume_on_disk"))
     disk = resolve_job_resume_file(snap)
@@ -756,13 +1066,13 @@ def _http_load_job_dict(handler, job_id: str) -> dict | None:
     if not needs_repair:
         return snap
 
-    with _lock:
-        with locked_jobs_for_write() as data_w:
-            job_w = handler._job(data_w, job_id)
-            if job_w is None:
-                return None
-            sync_job_resume_on_disk(job_w)
-            return dict(job_w)
+    from jobs_lock import locked_job_for_write
+
+    with locked_job_for_write(job_id) as job_w:
+        if job_w is None:
+            return None
+        sync_job_resume_on_disk(job_w)
+        return dict(job_w)
 
 
 def _http_load_job_stamp(job_id: str) -> dict | None:
@@ -1526,25 +1836,61 @@ def _find_duplicate_merge_pair(
     return pick_winner(job, partner)
 
 
+def _easy_apply_keep(job: dict | None) -> bool:
+    """True when the row is Easy Apply and must stay in Open.
+
+    Same predicate as ``apply_urls.is_easy_apply_job``. Does not invent
+    Direct Apply.
+    """
+    if not isinstance(job, dict):
+        return False
+    try:
+        from apply_urls import is_easy_apply_job
+    except Exception:
+        return False
+    return bool(is_easy_apply_job(job))
+
+
+def _ensure_easy_apply_tag(job: dict, now: str) -> None:
+    """Stamp Easy Apply. Leave the row alone when the tag is already set."""
+    if job.get("easy_apply") is True and str(job.get("apply_kind") or "") == "easy_apply":
+        return
+    job["easy_apply"] = True
+    job["apply_kind"] = "easy_apply"
+    job["updated_at"] = now
+
+
 def migrate_triage_holding_pen_once() -> dict:
     """Map legacy Skipped holding pen → Deleted; cancelled → Open (retry).
 
     Choice (documented): skipped_* → deleted with reason preserved in
     deleted_reason / status_detail; cancelled → discovered so Fill can retry
-    (resume_path kept). Idempotent.
+    (resume_path kept). ``skipped_easy_apply`` is kept in Open and tagged
+    Easy Apply — that reason is not a delete. Idempotent.
     """
-    counts = {"skipped_to_deleted": 0, "cancelled_to_open": 0}
+    counts = {"skipped_to_deleted": 0, "cancelled_to_open": 0, "easy_apply_kept": 0}
     reason_map = {
         "skipped_manual": "skipped_manual",
         "skipped_duplicate": "duplicate",
         "skipped_contract": "contract",
-        "skipped_easy_apply": "easy_apply",
     }
     to_block: list[dict] = []
     with _lock:
         with locked_jobs_for_write() as data:
             for job in data.get("jobs") or []:
                 st = job.get("status")
+                if st == "skipped_easy_apply":
+                    job["status"] = "discovered"
+                    job.pop("deleted_reason", None)
+                    job.pop("deleted_at", None)
+                    _ensure_easy_apply_tag(
+                        job, datetime.now(timezone.utc).isoformat()
+                    )
+                    detail = str(job.get("status_detail") or "").strip().lower()
+                    if not detail or detail.startswith("skipped"):
+                        job["status_detail"] = "Easy Apply — kept in Open."
+                    counts["easy_apply_kept"] += 1
+                    continue
                 if st in LEGACY_SKIP_STATUSES:
                     detail = (job.get("status_detail") or "").strip() or (
                         f"Migrated from {st} (Skipped holding pen removed)."
@@ -1896,16 +2242,20 @@ def _auto_delete_sweep_once_unlocked(
 ) -> tuple[int, dict[str, int]]:
     """Single Nest sweep attempt (caller handles RMW retries)."""
     try:
+        from discovery_complete import awaiting_auto_enrich
         from discovery_filters import (
-            auto_delete_reason,
-            is_stale_posted_date,
-            job_stamp_requires_excessive_yoe,
+            PERSONAL_FIT_PRUNE_REASONS,
+            hard_catalog_prune_reason,
+            has_plain_job_description,
             not_relevant_prune_reason,
             stamp_clearance_us_person_tags,
         )
     except Exception as e:
         print(f"warn: auto_delete_reason import failed: {e}")
         return 0, {}
+    enabled_reasons = {
+        str(r) for r in enabled_reasons if str(r) not in PERSONAL_FIT_PRUNE_REASONS
+    }
     should_prune_unresolved = None
     tombstone_unresolved = None
     if "unresolved_apply_url" in enabled_reasons:
@@ -1926,13 +2276,6 @@ def _auto_delete_sweep_once_unlocked(
         with locked_jobs_for_write() as data:
             now_dt = datetime.now(timezone.utc)
             now = now_dt.isoformat()
-            regions = enabled_discovery_regions()
-            jd_reasons = enabled_reasons & {
-                "clearance_or_intel",
-                "excessive_yoe",
-                "citizenship_or_greencard",
-                "not_relevant",
-            }
             for i, job in enumerate(data.get("jobs") or []):
                 # Cooperative abort: Discover Abort mid-prune must not spin
                 # forever on a large store. Nest / manual pass honor_discovery_abort=False
@@ -1947,58 +2290,88 @@ def _auto_delete_sweep_once_unlocked(
                         f"— stopping early (moved={moved})"
                     )
                     break
+                if (
+                    str(job.get("status") or "") == "deleted"
+                    and str(job.get("deleted_reason") or "").strip() == "missing_jd"
+                    and awaiting_auto_enrich(job)
+                ):
+                    # Prune used to run before LinkedIn/Adzuna enrich and
+                    # tombstone the shell. Put it back in Open; enrich still
+                    # owns the JD fetch. Do not re-block the URL.
+                    job["status"] = "discovered"
+                    job.pop("deleted_reason", None)
+                    job.pop("deleted_at", None)
+                    job["updated_at"] = now
+                    job["status_detail"] = (
+                        "Restored: missing JD while auto-enrich is still pending."
+                    )
+                    moved += 1
+                    by_reason["restored_pending_jd"] = (
+                        by_reason.get("restored_pending_jd", 0) + 1
+                    )
+                    continue
                 if job.get("status") != "discovered":
                     continue
-                # Cheap always-on first (title / location / job_type / exact
-                # date_posted). Do not read JD or stamp keeper tags — that used
-                # to mutate every Open row, inflate RMW, and lose to poll.
-                reason = auto_delete_reason(
-                    title=job.get("title"),
-                    location=job.get("location"),
-                    company=job.get("company"),
-                    description="",
-                    url=job.get("apply_url") or job.get("job_url"),
-                    job_type=job.get("job_type"),
-                    regions=regions,
+                # Age and missing URL do not need the JD file. Missing JD and
+                # not_relevant read jd_full only when those reasons are on.
+                # Pending auto-enrich rows stay Open until that stage runs.
+                check_url = "missing_url" in enabled_reasons
+                reason = hard_catalog_prune_reason(
                     date_posted=job.get("date_posted"),
+                    date_posted_fallback=job.get("date_posted_fallback"),
+                    urls=(
+                        job.get("apply_url"),
+                        job.get("job_url"),
+                        job.get("job_url_direct"),
+                        job.get("source_url"),
+                    ),
+                    source=job.get("source"),
+                    source_names=job.get("source_names"),
+                    check_url=check_url,
+                    check_jd=False,
+                    now=now_dt,
                 )
                 desc = ""
-                if not reason and jd_reasons:
-                    desc = _job_desc_for_backfill(job)
-                    reason = auto_delete_reason(
-                        title=job.get("title"),
-                        location=job.get("location"),
-                        company=job.get("company"),
-                        description=desc,
-                        url=job.get("apply_url") or job.get("job_url"),
-                        job_type=job.get("job_type"),
-                        regions=regions,
-                        date_posted=job.get("date_posted"),
-                    )
                 if (
                     not reason
-                    and "excessive_yoe" in enabled_reasons
-                    and job_stamp_requires_excessive_yoe(job)
+                    and "missing_jd" in enabled_reasons
+                    and not awaiting_auto_enrich(job)
+                    and not _easy_apply_keep(job)
                 ):
-                    reason = "excessive_yoe"
+                    desc = _job_desc_for_backfill(job)
+                    if not has_plain_job_description(desc):
+                        reason = "missing_jd"
                 if not reason and "not_relevant" in enabled_reasons:
                     if not desc:
                         desc = _job_desc_for_backfill(job)
-                    reason = not_relevant_prune_reason(
-                        title=job.get("title"),
-                        description=desc,
-                    )
-                # Excluded job types (intern/…) always prune via contract;
-                # staffing/C2C stay Open with chips above.
-                if reason == "contract":
-                    pass
-                elif reason not in enabled_reasons:
+                    if has_plain_job_description(desc):
+                        reason = not_relevant_prune_reason(
+                            title=job.get("title"),
+                            description=desc,
+                        )
+                if reason not in enabled_reasons:
                     reason = None
                 if not reason and "stale_listing" in enabled_reasons:
-                    # Exact date_posted only. Never created_at; ~ fallback never prunes.
-                    if is_stale_posted_date(job.get("date_posted"), now=now_dt):
+                    # Exact date, else ~ fallback. Never created_at.
+                    if hard_catalog_prune_reason(
+                        date_posted=job.get("date_posted"),
+                        date_posted_fallback=job.get("date_posted_fallback"),
+                        urls=(
+                            job.get("apply_url"),
+                            job.get("job_url"),
+                            job.get("job_url_direct"),
+                            job.get("source_url"),
+                        ),
+                        source=job.get("source"),
+                        source_names=job.get("source_names"),
+                        now=now_dt,
+                    ) == "stale_listing":
                         reason = "stale_listing"
-                if (
+                if not reason and _easy_apply_keep(job):
+                    # Easy Apply stays in Open for every source. The unresolved
+                    # checkbox must not tombstone it.
+                    _ensure_easy_apply_tag(job, now)
+                elif (
                     not reason
                     and tombstone_unresolved is not None
                     and should_prune_unresolved is not None
@@ -2190,9 +2563,13 @@ def _run_prune_once(
 
 
 def _run_daily_stale_prune_once() -> dict:
-    """Dedicated stale_listing sweep (daily midnight ET / boot catchup)."""
+    """Daily midnight ET / boot catchup for hard catalog prunes.
+
+    Age (exact and ~ fallback), missing URL, and missing JD. Personal-fit
+    reasons are not included. Status becomes ``deleted``; rows stay in the DB.
+    """
     moved, by_reason = _auto_delete_sweep_once(
-        {STALE_PRUNE_REASON},
+        set(ALWAYS_ON_PRUNE_REASONS),
         honor_discovery_abort=False,
         force_always_on=False,
     )

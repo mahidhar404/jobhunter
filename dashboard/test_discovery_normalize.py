@@ -32,9 +32,11 @@ class DiscoveryNormalizeTests(unittest.TestCase):
     def test_clamp_and_load_legacy_builtin(self):
         self.assertEqual(dn.clamp_source_days(30), 10)
         self.assertEqual(dn.clamp_source_days("x", default=7), 7)
+        self.assertEqual(dn.clamp_builtin_days(30), 30)
+        self.assertEqual(dn.clamp_builtin_days(45), 30)
         raw = {"builtin_days_since_updated": 30}
         out = dn.load_source_days_from_raw(raw)
-        self.assertEqual(out["builtin"], 10)
+        self.assertEqual(out["builtin"], 30)
 
     def test_coerce_bool_and_ats_mode(self):
         self.assertTrue(dn.coerce_bool("yes", False))

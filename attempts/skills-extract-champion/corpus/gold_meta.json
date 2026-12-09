@@ -1,0 +1,24 @@
+{
+  "frozen_at": "2026-12-03T09:06:05.631Z",
+  "extractor": "dashboard/static/skills_extract.js",
+  "extractor_sha256": "087c0ce09cd978004a9bcb2ad856abab9407955047eccab5f83cd4dfb162461d",
+  "extra_lexicon": "attempts/skills-extract-champion/extra_lexicon.js",
+  "rule": "gold = current extractor spans union extra lexicon spans. Extra spans are regex copies of JD text. Test labels are not a fitting set.",
+  "summary": {
+    "train": {
+      "jobs": 172,
+      "mentions": 1482,
+      "extra_only": 449
+    },
+    "dev": {
+      "jobs": 63,
+      "mentions": 507,
+      "extra_only": 140
+    },
+    "test": {
+      "jobs": 65,
+      "mentions": 465,
+      "extra_only": 117
+    }
+  }
+}

@@ -351,6 +351,14 @@ def stop_role(role: str) -> dict[str, Any]:
 
 
 def close_if_idle(role: str, *, now: float | None = None) -> dict[str, Any]:
+    if role == LINKEDIN:
+        try:
+            from jobhunter.desktop_chrome import linkedin_keep_open
+
+            if linkedin_keep_open():
+                return {"ok": True, "role": role, "skipped": "keep_open", "killed": []}
+        except Exception:
+            pass
     if not is_idle(role, now=now):
         return {"ok": True, "role": role, "skipped": "in_use", "killed": []}
     pids = pids_for_role(role, fresh=True)
@@ -507,6 +515,23 @@ def _run_open_ps1(
     return result
 
 
+def _desktop_chrome_skip(role: str) -> dict[str, Any] | None:
+    """Return a no-wait result on the Pi. None when this host may start Chrome."""
+    try:
+        from jobhunter.desktop_chrome import desktop_chrome_enabled
+    except Exception:
+        return None
+    if desktop_chrome_enabled():
+        return None
+    return {
+        "ok": False,
+        "started": False,
+        "skipped": "desktop_only",
+        "reason": "desktop_only",
+        "role": role,
+    }
+
+
 def start_partyrock_noschtask(*, url: str | None = None) -> dict[str, Any]:
     """Start or reuse PartyRock Chrome on the interactive desktop.
 
@@ -514,7 +539,11 @@ def start_partyrock_noschtask(*, url: str | None = None) -> dict[str, Any]:
     relaunch. A Session 0 caller cannot use ``-NoSchTask`` (that Popen is
     invisible) — schtasks ``/IT`` instead. Session 1 + ``:18800`` already
     up: reuse. Never starts LinkedIn. Never ``taskkill`` all ``chrome.exe``.
+    The Pi does not start or wait: the row stays queued for a desktop.
     """
+    skipped = _desktop_chrome_skip(PARTYROCK)
+    if skipped is not None:
+        return skipped
     try:
         from chrome_for_testing import cdp_port_open, open_partyrock_windows_ps1
     except Exception as e:
@@ -636,7 +665,11 @@ def start_linkedin_noschtask(*, url: str | None = None) -> dict[str, Any]:
     Session 1 + ``:18801`` already up: reuse the existing LinkedIn tab
     (no new window, no ``/json/new``, no PS1). Never starts PartyRock.
     Never ``taskkill`` all ``chrome.exe``.
+    The Pi returns immediately — no CDP connect, no 25s wait.
     """
+    skipped = _desktop_chrome_skip(LINKEDIN)
+    if skipped is not None:
+        return skipped
     cdp_up = linkedin_cdp_up()
     session0_only = False
     try:
@@ -686,6 +719,9 @@ def start_linkedin_noschtask(*, url: str | None = None) -> dict[str, Any]:
 
 def ensure_linkedin_headed(*, wait_s: float = 25.0) -> dict[str, Any]:
     """Start headed Resolve Chrome if needed; wait until CDP is up on Session 1."""
+    skipped = _desktop_chrome_skip(LINKEDIN)
+    if skipped is not None:
+        return skipped
     launched = start_linkedin_noschtask()
     if launched.get("via") == "already_running" and not launched.get("session0_only"):
         return launched

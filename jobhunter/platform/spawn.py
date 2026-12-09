@@ -33,10 +33,14 @@ def hidden_child_kwargs(*, start_new_session: bool = True) -> dict[str, Any]:
                 subprocess, "CREATE_NEW_PROCESS_GROUP", _CREATE_NEW_PROCESS_GROUP
             )
         kwargs["creationflags"] = flags
-        si = subprocess.STARTUPINFO()
-        si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", _STARTF_USESHOWWINDOW)
-        si.wShowWindow = _SW_HIDE
-        kwargs["startupinfo"] = si
+        startup_info_cls = getattr(subprocess, "STARTUPINFO", None)
+        if startup_info_cls is not None:
+            si = startup_info_cls()
+            si.dwFlags |= getattr(
+                subprocess, "STARTF_USESHOWWINDOW", _STARTF_USESHOWWINDOW
+            )
+            si.wShowWindow = _SW_HIDE
+            kwargs["startupinfo"] = si
     return kwargs
 
 
@@ -50,6 +54,19 @@ def powershell_hidden_prefix() -> list[str]:
         "-ExecutionPolicy",
         "Bypass",
     ]
+
+
+def release_captured_output_heap() -> None:
+    """Return buffered subprocess stdout/stderr to the OS (glibc high-water RSS)."""
+    try:
+        import gc
+
+        gc.collect()
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        return
 
 
 def run_cmd(

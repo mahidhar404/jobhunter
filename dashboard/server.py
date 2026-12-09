@@ -67,7 +67,7 @@ import approvals_store  # noqa: E402
 import run_guard  # noqa: E402
 import scheduler as scheduler_mod  # noqa: E402
 from stats_aggregate import aggregate_stats  # noqa: E402
-from copy_kit import build_copy_kit  # noqa: E402
+from copy_kit import build_copy_kit, build_dummy_keyword_gap  # noqa: E402
 from discovery_sources import (  # noqa: E402
     ADZUNA_MISSING_KEYS_DETAIL,
     ATS_SOURCE_IDS,
@@ -113,8 +113,12 @@ from http_health import (  # noqa: E402
     handle_get_health as _http_get_health,
     handle_head_probe as _http_head_probe,
 )
+from http_system_health import (  # noqa: E402
+    try_handle_get as _http_system_health_get,
+)
 from http_jobs import (  # noqa: E402
     handle_get_jobs as _http_get_jobs,
+    handle_get_near_duplicates as _http_get_near_duplicates,
     handle_head_jobs as _http_head_jobs,
 )
 from http_jobs_detail import (  # noqa: E402
@@ -153,9 +157,21 @@ from http_jobs_write import (  # noqa: E402
     try_handle_resume_upload as _http_jobs_write_resume_upload,
 )
 from http_static import (  # noqa: E402
+    static_cache_control as _static_cache_control,
     try_handle_get as _http_static_get,
     try_handle_head as _http_static_head,
 )
+from http_portal import (  # noqa: E402
+    get_portal_user as _b_get_portal_user,
+    reject_if_portal_user_on_admin as _b_reject_portal_user_on_admin,
+    try_handle_delete as _b_portal_delete,
+    try_handle_get as _b_portal_get,
+    try_handle_head as _b_portal_head,
+    try_handle_post as _b_portal_post,
+    try_handle_resume_post as _b_portal_resume_post,
+)
+from portal_raw_jd import try_handle_raw_description as _portal_raw_jd_get  # noqa: E402
+from portal_resume import MAX_RESUME_REQUEST_BYTES as _PORTAL_RESUME_MAX_REQUEST  # noqa: E402
 from jobs_list import (  # noqa: E402
     DEFAULT_PAGE_SIZE as _JOBS_LIST_DEFAULT_PAGE_SIZE,
     QUEUE_PAGE_SIZE as _JOBS_LIST_QUEUE_PAGE_SIZE,
@@ -207,9 +223,11 @@ from discovery_complete import (  # noqa: E402
     HIDDEN_FROM_DELETED_UI_REASONS,
     INGEST_TITLE_LOCATION_PRUNE_REASONS,
     KEEP_ON_BULK_EMPTY_DELETED_REASONS,
+    POST_ENRICH_PRUNE_REASONS,
     POST_INGEST_EVENT_PRUNE_REASONS,
     SILENT_PRUNE_REASONS,
     STALE_PRUNE_REASON,
+    STALE_PRUNE_TZ,
     et_today_iso,
     seconds_until_next_midnight_et,
     completion_all_done,
@@ -229,6 +247,7 @@ from discovery_complete import (  # noqa: E402
     with_always_on_prune_reasons,
 )
 import discovery_streaming as _discovery_streaming  # noqa: E402
+from discovery_filters import STALE_LISTING_MAX_AGE_DAYS  # noqa: E402
 
 
 def filter_jobs_for_export(*args, **kwargs):
@@ -341,6 +360,35 @@ def _guest_discovery_status() -> dict:
 
 DASHBOARD_BUILD_ID = _compute_dashboard_build_id()
 
+# One copy of the shell per build. Deploy restarts the process, which drops this.
+_STATIC_BYTE_CACHE: dict[tuple[str, int, int], bytes] = {}
+_STATIC_BYTE_NAMES = {
+    "index.html",
+    "app.js",
+    "job_sort.js",
+    "filters_snapshot.js",
+    "discovery-pipeline.js",
+}
+
+
+def _read_static_bytes(path: Path) -> bytes:
+    """Read a build asset once per mtime. Other files always hit disk."""
+    if path.name not in _STATIC_BYTE_NAMES:
+        return path.read_bytes()
+    try:
+        st = path.stat()
+        key = (str(path), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return path.read_bytes()
+    cached = _STATIC_BYTE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    data = path.read_bytes()
+    if len(_STATIC_BYTE_CACHE) > 8:
+        _STATIC_BYTE_CACHE.clear()
+    _STATIC_BYTE_CACHE[key] = data
+    return data
+
 
 class DashboardHTTPServer(ThreadingHTTPServer):
     """Bind with SO_REUSEADDR *before* listen so Refresh can reclaim :8787."""
@@ -366,7 +414,9 @@ def dashboard_build_info(*, port: int | None = None) -> dict:
         "started_at": DASHBOARD_STARTED_AT,
         "port": port
         or int((os.environ.get("JOBHUNTER_DASHBOARD_PORT") or "8787").strip() or "8787"),
-        "sticky_port": 8787,
+        "sticky_port": port
+        if port is not None
+        else _dashboard_bound_port,
     }
 
 
@@ -413,14 +463,13 @@ DISCOVERY_HUNG_PHASE_S = 20 * 60
 DISCOVERY_STUCK_ABORT_S = 90
 PRUNE_SETTINGS_FILE = ROOT / "logs" / "prune_settings.json"
 PRUNE_REASON_CODES = (
-    "management_track",
+    # Personal fit (clearance, YOE, citizenship, management, non-US) is a
+    # filter, not a prune code. Historical deleted rows may still carry
+    # those strings; the dialog no longer offers them.
     "not_relevant",
-    "non_us_location",
-    "clearance_or_intel",
-    "excessive_yoe",
-    "citizenship_or_greencard",
-    # staffing / C2C are keep+tag (staffing_agency / c2c chips), not prune codes
     "stale_listing",
+    "missing_url",
+    "missing_jd",
     "unresolved_apply_url",
     # ATS apply/listing URL dead (404/410 / known closed page). Concrete
     # deleted_reason stamped per hit: dead/404, closed/lever, …
@@ -441,7 +490,7 @@ CLOSED_POSTING_PRUNE_LIMIT = 40
 CLOSED_POSTING_PRUNE_BATCHES = 5
 CLOSED_POSTING_PRUNE_CONCURRENCY = 6
 CLOSED_POSTING_PRUNE_TIMEOUT_S = 12.0
-STALE_LISTING_MAX_AGE_DAYS = 10
+# STALE_LISTING_MAX_AGE_DAYS is the discovery_filters cap (15), re-exported above.
 PRUNE_INTERVALS_S = (0, 300, 900, 3600, 86400)
 # Heal scans today plus this many prior calendar days for unmerged listings.
 # Day-roll otherwise strands yesterday's Discover files forever (Sep 2 orphans).
@@ -1696,6 +1745,74 @@ _adopt_domain_module(_jobs_store)
 _jobs_list_prewarm_kicked = bool(
     getattr(_jobs_store, "_jobs_list_prewarm_kicked", False)
 )
+
+
+def _try_pi_satellite_get(handler, parts, parsed) -> bool:
+    """Serve Pi satellite pages when those modules are installed.
+
+    The Mac tree does not ship hive/market/applicant routers. ImportError
+    leaves the main dashboard routes unchanged.
+    """
+    modules = (
+        "http_hive",
+        "http_market",
+        "http_market_explore",
+        "http_cover_letter",
+        "http_tools",
+        "http_applicant",
+        "http_applicant_dashboard",
+        "http_applicant_signals",
+        "http_kit",
+    )
+    loaded = []
+    for name in modules:
+        try:
+            loaded.append(__import__(name))
+        except ImportError:
+            continue
+    if not loaded:
+        return False
+    static = STATIC_DIR
+    readers = globals().get("read_jobs")
+    for mod in loaded:
+        fn = getattr(mod, "try_handle_get", None)
+        if fn is None:
+            continue
+        kwargs = {"static_dir": static}
+        code = getattr(fn, "__code__", None)
+        varnames = code.co_varnames if code is not None else ()
+        if "read_jobs" in varnames and readers is not None:
+            kwargs["read_jobs"] = readers
+        if "load_data" in varnames:
+            kwargs["load_data"] = None
+        if fn(handler, parts, parsed, **kwargs):
+            return True
+    return False
+
+
+def _try_pi_satellite_post(handler, parts, payload) -> bool:
+    """POST counterparts for Pi satellite pages. No-op when modules are absent."""
+    for name in (
+        "http_tools",
+        "http_applicant_dashboard",
+        "http_market_explore",
+        "http_kit",
+    ):
+        try:
+            mod = __import__(name)
+        except ImportError:
+            continue
+        fn = getattr(mod, "try_handle_post", None)
+        if fn is None:
+            continue
+        kwargs = {}
+        code = getattr(fn, "__code__", None)
+        varnames = code.co_varnames if code is not None else ()
+        if "load_data" in varnames:
+            kwargs["load_data"] = None
+        if fn(handler, parts, payload, **kwargs):
+            return True
+    return False
 # Adopted fill_engine ensure() LOAD_GLOBALs this name. Windows copies of
 # fill_engine.py must still work if this module omitted the Lock.
 if not isinstance(globals().get("_openclaw_browser_start_lock"), type(threading.Lock())):
@@ -2405,16 +2522,51 @@ from http_jobs import (  # noqa: E402
 _run_submit_followup = _adopt_fn(_jobs__run_submit_followup)
 
 class Handler(BaseHTTPRequestHandler):
+    # HTTP/1.1 keep-alive so portal boot (me + jobs + catalog) reuses one TCP socket.
+    protocol_version = "HTTP/1.1"
     # Do not sit on a dead Tailscale/browser socket past Serve's 502 window.
     timeout = 15
 
+    def handle_one_request(self):
+        # Keep-alive reuses this handler instance; drop request-scoped portal auth memo.
+        try:
+            from http_portal import clear_portal_user_request_cache
+
+            clear_portal_user_request_cache(self)
+        except Exception:
+            for attr in ("_cached_portal_user", "_cached_portal_token"):
+                if hasattr(self, attr):
+                    delattr(self, attr)
+        return super().handle_one_request()
+
     def log_message(self, fmt, *args):
         pass
+
+    def end_headers(self) -> None:
+        """Every response path (JSON, static, portal, HEAD, redirects) lands here."""
+        if not getattr(self, "_jh_security_headers_sent", False):
+            self._jh_security_headers_sent = True
+            for name, value in _dashboard_auth_mod.security_headers():
+                self.send_header(name, value)
+        super().end_headers()
 
     def do_HEAD(self):
         """HEAD must succeed — some embedded browsers / proxies probe before GET."""
         parsed = urlparse(self.path)
         parts = [p for p in parsed.path.split("/") if p]
+        if _b_portal_head(
+            self,
+            parts,
+            parsed,
+            origin_allowed=_origin_allowed,
+        ):
+            return
+        if _b_reject_portal_user_on_admin(
+            self,
+            parts,
+            has_explicit_owner_auth=self._request_has_owner_credentials(),
+        ):
+            return
         # Match GET /api/jobs so probes do not 404 while the list endpoint works.
         if parts == ["api", "jobs"]:
             _http_head_jobs(
@@ -2428,7 +2580,9 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "build"] or parts == ["api", "health"]:
             _http_head_probe(self, parts, dashboard_build_info)
             return
-        if _http_static_head(self, parts, static_dir=STATIC_DIR):
+        if _http_static_head(
+            self, parts, static_dir=STATIC_DIR, build_id=DASHBOARD_BUILD_ID
+        ):
             return
         self.send_response(404)
         self.end_headers()
@@ -2455,7 +2609,25 @@ class Handler(BaseHTTPRequestHandler):
         host = self._request_host_header()
         return host in ("127.0.0.1", "localhost", "::1")
 
+    def _request_has_owner_credentials(self) -> bool:
+        cookies = self._parse_cookies()
+        token = cookies.get(_dashboard_auth_mod.SESSION_COOKIE_NAME)
+        if token and _session_token_valid(token):
+            role = _session_token_role(token) or "owner"
+            if role == "owner":
+                return True
+        bearer = _dashboard_auth_mod.bearer_role(ROOT, self.headers.get("Authorization"))
+        return bearer == "owner"
+
+    def _request_is_portal_user_only(self) -> bool:
+        """True when request carries a valid portal user cookie without owner auth."""
+        if _b_get_portal_user(self) is None:
+            return False
+        return not Handler._request_has_owner_credentials(self)
+
     def _request_is_local_owner_bypass(self) -> bool:
+        if Handler._request_is_portal_user_only(self):
+            return False
         if not _auth_required():
             return False
         return self._request_client_is_loopback() and self._request_host_is_loopback()
@@ -2489,6 +2661,12 @@ class Handler(BaseHTTPRequestHandler):
         return self._request_role() == "guest"
 
     def _reject_if_unauthenticated(self) -> bool:
+        if Handler._request_is_portal_user_only(self):
+            self._send_json(
+                {"error": "forbidden", "role": "user", "action": "access admin dashboard"},
+                403,
+            )
+            return True
         if not _auth_required():
             return False
         if self._request_is_local_owner_bypass():
@@ -2522,16 +2700,14 @@ class Handler(BaseHTTPRequestHandler):
         return (self.headers.get("X-Forwarded-Ssl") or "").lower() == "on"
 
     def _set_session_cookie(self, token: str) -> None:
-        parts = [
-            f"{_dashboard_auth_mod.SESSION_COOKIE_NAME}={token}",
-            "HttpOnly",
-            "Path=/",
-            "SameSite=Lax",
-            f"Max-Age={SESSION_IDLE_TIMEOUT_S}",
-        ]
-        if self._request_is_https():
-            parts.append("Secure")
-        self.send_header("Set-Cookie", "; ".join(parts))
+        self.send_header(
+            "Set-Cookie",
+            _dashboard_auth_mod.format_session_cookie(
+                token,
+                max_age=SESSION_IDLE_TIMEOUT_S,
+                secure=self._request_is_https(),
+            ),
+        )
 
     def _clear_session_cookie(self) -> None:
         """Queue a session-clear cookie for the next ``_send_json`` / response.
@@ -2544,16 +2720,14 @@ class Handler(BaseHTTPRequestHandler):
         self._pending_clear_session_cookie = True
 
     def _emit_clear_session_cookie(self) -> None:
-        parts = [
-            f"{_dashboard_auth_mod.SESSION_COOKIE_NAME}=",
-            "HttpOnly",
-            "Path=/",
-            "SameSite=Lax",
-            "Max-Age=0",
-        ]
-        if self._request_is_https():
-            parts.append("Secure")
-        self.send_header("Set-Cookie", "; ".join(parts))
+        self.send_header(
+            "Set-Cookie",
+            _dashboard_auth_mod.format_session_cookie(
+                "",
+                max_age=0,
+                secure=self._request_is_https(),
+            ),
+        )
 
     def _flush_session_cookie_header(self) -> None:
         token = getattr(self, "_pending_session_token", None)
@@ -2579,6 +2753,12 @@ class Handler(BaseHTTPRequestHandler):
     _handle_fill_worker_report = _adopt_fn(_ops__handle_fill_worker_report)
 
     def _serve_login_or_index(self) -> None:
+        if self._request_is_portal_user_only():
+            self.send_response(302)
+            self.send_header("Location", "/portal")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
         if _auth_required() and not self._request_authenticated():
             if self._request_is_local_owner_bypass():
                 self._send_file(STATIC_DIR / "index.html", "text/html")
@@ -2643,45 +2823,106 @@ class Handler(BaseHTTPRequestHandler):
         if not path.exists():
             self._send_json({"error": "not found"}, 404)
             return
-        body = path.read_bytes()
+        query_v = ""
+        try:
+            query_v = str(
+                (parse_qs(urlparse(getattr(self, "path", "") or "").query).get("v") or [""])[0]
+            ).strip()
+        except Exception:
+            query_v = ""
+        cache_control = _static_cache_control(
+            content_type=content_type,
+            filename=path.name,
+            query_v=query_v,
+            build_id=DASHBOARD_BUILD_ID,
+        )
+        etag = f'"{DASHBOARD_BUILD_ID}"'
+        if content_type == "text/html":
+            # Nonce is process-stable; include it so a restart cannot 304 HTML
+            # whose inline scripts were stamped with the previous nonce.
+            nonce = _dashboard_auth_mod.csp_nonce()
+            etag = (
+                f'"{DASHBOARD_BUILD_ID}.{nonce}"'
+                if DASHBOARD_BUILD_ID
+                else f'"{nonce}"'
+            )
+        if (
+            cache_control == "public, max-age=0, must-revalidate"
+            and DASHBOARD_BUILD_ID
+        ):
+            inm = ""
+            hdrs = getattr(self, "headers", None)
+            if hdrs is not None:
+                try:
+                    inm = str(hdrs.get("If-None-Match") or "")
+                except Exception:
+                    inm = ""
+            if etag and etag in {part.strip() for part in inm.split(",") if part.strip()}:
+                self.send_response(304)
+                self._flush_session_cookie_header()
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", cache_control)
+                self.send_header("X-JH-Build", DASHBOARD_BUILD_ID)
+                self.end_headers()
+                return
+        body = _read_static_bytes(path)
+        if path.name == "portal.html" and content_type == "text/html":
+            from portal_onboarding import inject_onboarding_assets
+
+            body = inject_onboarding_assets(body)
         # Cache-bust ops JS on every server start so hard-refresh isn't folklore.
-        if path.name == "index.html" and content_type == "text/html":
+        if path.name in ("index.html", "portal.html") and content_type == "text/html":
             stamp = DASHBOARD_BUILD_ID.encode("ascii", "ignore")
-            body = body.replace(
-                b'src="/job_sort.js"',
-                b'src="/job_sort.js?v=' + stamp + b'"',
-            )
-            body = body.replace(
-                b'src="/discovery-pipeline.js"',
-                b'src="/discovery-pipeline.js?v=' + stamp + b'"',
-            )
-            body = body.replace(
-                b'src="/filters_snapshot.js"',
-                b'src="/filters_snapshot.js?v=' + stamp + b'"',
-            )
-            body = body.replace(
-                b'src="/app.js"',
-                b'src="/app.js?v=' + stamp + b'"',
-            )
-            meta = (
-                b'<meta name="jh-build" content="'
-                + stamp
-                + b'">\n<meta name="jh-port" content="'
-                + str(_dashboard_bound_port).encode("ascii", "ignore")
-                + b'">\n'
-            )
-            if b'name="jh-build"' not in body:
-                body = body.replace(b"</head>", meta + b"</head>", 1)
+            for asset in (
+                b"/theme.css",
+                b"/theme.js",
+                b"/portal.css",
+                b"/omnidex-shell.css",
+                b"/portal_onboarding.css",
+                b"/portal_onboarding.js",
+                b"/portal.js",
+                b"/job_sort.js",
+                b"/discovery-pipeline.js",
+                b"/filters_snapshot.js",
+                b"/ops_filter_presets.js",
+                b"/fit_filters.js",
+                b"/app.js",
+            ):
+                body = body.replace(
+                    b'src="' + asset + b'"',
+                    b'src="' + asset + b'?v=' + stamp + b'"',
+                )
+                body = body.replace(
+                    b'href="' + asset + b'"',
+                    b'href="' + asset + b'?v=' + stamp + b'"',
+                )
+            if path.name == "index.html":
+                meta = (
+                    b'<meta name="jh-build" content="'
+                    + stamp
+                    + b'">\n<meta name="jh-port" content="'
+                    + str(_dashboard_bound_port).encode("ascii", "ignore")
+                    + b'">\n'
+                )
+                if b'name="jh-build"' not in body:
+                    body = body.replace(b"</head>", meta + b"</head>", 1)
+        if content_type == "text/html":
+            body = _dashboard_auth_mod.stamp_html_script_nonces(body)
         self.send_response(200)
+        # Reload of / or /portal must slide the OmniDex cookie Max-Age the same
+        # way JSON polls do — otherwise a quiet tab expires despite activity.
+        self._flush_session_cookie_header()
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        # HTML/JS carry the ops UI (inline CSS in index.html). Chrome --app=
-        # windows cache aggressively; no-cache keeps app-icon and browser tabs
-        # on the same live stylesheet instead of a stale washed-out shell.
-        if content_type in ("text/html", "application/javascript"):
-            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-            self.send_header("Pragma", "no-cache")
-            self.send_header("Expires", "0")
+        # Versioned ?v=<build> assets are immutable. The unversioned shell
+        # revalidates with an ETag so a reload of this build is a 304.
+        if cache_control:
+            self.send_header("Cache-Control", cache_control)
+            if cache_control == "no-cache, no-store, must-revalidate":
+                self.send_header("Pragma", "no-cache")
+                self.send_header("Expires", "0")
+            elif cache_control == "public, max-age=0, must-revalidate":
+                self.send_header("ETag", etag)
             self.send_header("X-JH-Build", DASHBOARD_BUILD_ID)
         if inline_filename:
             # Without this, some browsers default to downloading a PDF
@@ -2711,6 +2952,39 @@ class Handler(BaseHTTPRequestHandler):
             with locked_jobs_for_write(allow_purge=allow_purge) as data:
                 yield data, self._job(data, job_id)
 
+    @contextmanager
+    def _locked_job_row(self, job_id):
+        """Single-row read-modify-write for status handlers; yields ``job`` or None.
+
+        SQLite: ``get_job`` + one-row ``apply_rmw_diff`` (same optimistic
+        conflict check, revision bump, slim/url-gen deltas as the full-store
+        path, without hydrating every job). ``_lock`` is held only for the
+        list-cache invalidation. Handlers must not need sibling jobs.
+        JSON store: falls back to ``_locked_job``.
+        """
+        if not _jl_use_jobs_db():
+            with self._locked_job(job_id) as (_data, job):
+                yield job
+            return
+        jid = str(job_id or "").strip()
+        jdb = _jobs_db_mod
+        if not jdb.db_file_exists():
+            jdb.init_db()
+        with jdb.write_serial():
+            job = jdb.get_job(jid) if jid else None
+            if job is None:
+                yield None
+                return
+            before = jdb.fingerprint_jobs([job])
+            yield job
+            if str(job.get("id") or "").strip() != jid:
+                job["id"] = jid
+            if jdb.fingerprint_jobs([job]) != before:
+                jdb.apply_rmw_diff(before, [job])
+        _jobs_lock_mod.maybe_export_jobs_json()
+        with _lock:
+            _invalidate_jobs_list_cache()
+
     # POST /api/jobs/<id>/<action> → (handler method name, whether it takes the
     # JSON payload). Data-driven replacement for the hand-unrolled per-action
     # `len(parts)==4 and parts[3]=="…"` index checks. Matching + precedence are
@@ -2725,6 +2999,30 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         parts = [p for p in parsed.path.split("/") if p]
+        if _portal_raw_jd_get(
+            self,
+            parts,
+            fetch_description=fetch_job_description_for_api,
+            origin_allowed=_origin_allowed,
+        ):
+            return
+        if _b_portal_get(
+            self,
+            parts,
+            parsed,
+            static_dir=STATIC_DIR,
+            fetch_description=fetch_job_description_for_api,
+            sanitize_description=sanitize_job_description_for_display,
+            fetch_description_html=fetch_job_description_html,
+            origin_allowed=_origin_allowed,
+        ):
+            return
+        if _b_reject_portal_user_on_admin(
+            self,
+            parts,
+            has_explicit_owner_auth=self._request_has_owner_credentials(),
+        ):
+            return
         if _http_static_get(self, parts, static_dir=STATIC_DIR):
             return
         if _http_ops_get(
@@ -2737,6 +3035,14 @@ class Handler(BaseHTTPRequestHandler):
             owner_status=runtime_status,
             metrics_timeline=_metrics_timeline_payload,
         ):
+            return
+        if parts == ["api", "jobs", "near-duplicates"]:
+            from jobs_list import open_near_duplicates_full_payload
+
+            _http_get_near_duplicates(
+                self,
+                full_payload=open_near_duplicates_full_payload,
+            )
             return
         if parts == ["api", "jobs"]:
             # Stamp-only paged list — never opens resumes/<id>/jd_full.txt.
@@ -2754,6 +3060,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parts == ["api", "health"]:
             _http_get_health(self)
+            return
+        if _http_system_health_get(self, parts, parsed):
             return
         if _http_work_queue_get(self, parts):
             return
@@ -2788,12 +3096,14 @@ class Handler(BaseHTTPRequestHandler):
             read_job_list=_http_read_job_list_for_search,
             fetch_description=fetch_job_description_for_api,
             sanitize_description=sanitize_job_description_for_display,
+            fetch_description_html=fetch_job_description_html,
             load_job=lambda job_id: _http_load_job_dict(self, job_id),
             copy_kit=_copy_kit_for_job,
             parse_test_mode=_parse_test_mode,
             resume_latex=_resume_latex_for_job,
             slim_job=slim_job_for_list,
             job_activity=get_job_activity,
+            keyword_gap=build_dummy_keyword_gap,
         ):
             return
         if _http_profile_get(
@@ -2820,13 +3130,65 @@ class Handler(BaseHTTPRequestHandler):
             resume_filename=conventional_resume_filename,
         ):
             return
+        if _try_pi_satellite_get(self, parts, parsed):
+            return
+        if parts == ["api", "filter-presets"]:
+            if self._reject_if_not_owner("read filter favorites"):
+                return
+            from filter_presets import OMNIDEX_SCOPE, list_store
+
+            self._send_json(list_store(OMNIDEX_SCOPE))
+            return
         self._send_json({"error": "not found"}, 404)
 
     # --------------------------------------------------------------- POST
     def do_POST(self):
         parsed = urlparse(self.path)
         parts = [p for p in parsed.path.split("/") if p]
-        length = int(self.headers.get("Content-Length", 0))
+        # PUT / PATCH delegate here; self.command keeps the real verb.
+        if _b_reject_portal_user_on_admin(
+            self,
+            parts,
+            has_explicit_owner_auth=self._request_has_owner_credentials(),
+            method=str(getattr(self, "command", "") or "POST"),
+        ):
+            return
+        try:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if parts == ["api", "u", "resume"]:
+            if length < 0 or length > _PORTAL_RESUME_MAX_REQUEST:
+                self._send_json({"error": "payload too large"}, 413)
+                return
+            raw_resume = self.rfile.read(length) if length else b""
+            _b_portal_resume_post(
+                self,
+                parts,
+                raw_resume,
+                self.headers.get("Content-Type") or "",
+                origin_allowed=_origin_allowed,
+            )
+            return
+        if parts == ["api", "u", "extras", "files"]:
+            if length < 0 or length > _PORTAL_RESUME_MAX_REQUEST:
+                self._send_json({"error": "payload too large"}, 413)
+                return
+            raw_file = self.rfile.read(length) if length else b""
+            from http_user_extras import try_handle_job_file_post
+
+            try_handle_job_file_post(
+                self,
+                parts,
+                raw_file,
+                self.headers.get("Content-Type") or "",
+                db_path=None,
+                origin_allowed=_origin_allowed,
+            )
+            return
+        if parts[:2] == ["api", "u"] and length > 65536:
+            self._send_json({"error": "payload too large"}, 413)
+            return
         if _http_jobs_write_resume_upload(self, parts, length):
             return
         raw = self.rfile.read(length) if length else b"{}"
@@ -2846,6 +3208,13 @@ class Handler(BaseHTTPRequestHandler):
                     return
         if not isinstance(payload, dict):
             payload = {}
+        if _b_portal_post(
+            self,
+            parts,
+            payload,
+            origin_allowed=_origin_allowed,
+        ):
+            return
         if _http_ops_post(
             self,
             parts,
@@ -2867,18 +3236,51 @@ class Handler(BaseHTTPRequestHandler):
             return
         if _http_poll_post(self, parts, payload):
             return
+        if _try_pi_satellite_post(self, parts, payload):
+            return
+        if parts == ["api", "filter-presets"]:
+            if self._reject_if_not_owner("save filter favorites"):
+                return
+            from filter_presets import OMNIDEX_SCOPE, replace_store
+
+            try:
+                store = replace_store(OMNIDEX_SCOPE, payload or {})
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            self._send_json(store)
+            return
         self._send_json({"error": "not found"}, 404)
 
+    def do_PUT(self):
+        """PUT /api/u/jobs/<id>/status — delegates to POST handler."""
+        self.do_POST()
+
     def do_PATCH(self):
-        """PATCH /api/continuous-poll/sources — same body as POST."""
+        """PATCH /api/continuous-poll/sources or /api/u/jobs/<id>/status."""
         self.do_POST()
 
     # ------------------------------------------------------------- DELETE
     def do_DELETE(self):
-        if self._reject_if_origin_blocked() or self._reject_if_not_owner():
-            return
         parsed = urlparse(self.path)
         parts = [p for p in parsed.path.split("/") if p]
+        if parts[:3] == ["api", "u", "resume"]:
+            if _b_portal_delete(
+                self,
+                parts,
+                parsed,
+                origin_allowed=_origin_allowed,
+            ):
+                return
+        if _b_reject_portal_user_on_admin(
+            self,
+            parts,
+            has_explicit_owner_auth=self._request_has_owner_credentials(),
+            method="DELETE",
+        ):
+            return
+        if self._reject_if_origin_blocked() or self._reject_if_not_owner():
+            return
         if _http_jobs_write_delete(self, parts):
             return
         self._send_json({"error": "not found"}, 404)
@@ -3071,6 +3473,45 @@ def _startup_reconcile_async() -> None:
     # No startup HTTP closed-posting prune — rule-based only in completion pipeline.
 
 
+def _serial_stamp_backfills() -> None:
+    """Run boot stamp backfills one at a time so RSS does not spike ~1GB."""
+    started = time.time()
+    try:
+        _wait_jobs_list_boot()
+    except Exception:
+        pass
+    poll_hb = ROOT / "logs" / "roles" / "poll.json"
+    deadline = started + 90.0
+    while time.time() < deadline:
+        try:
+            if poll_hb.is_file() and poll_hb.stat().st_mtime > started:
+                break
+        except OSError:
+            pass
+        time.sleep(2.0)
+    stamp_steps = (
+        _backfill_company_key_loop,
+        _backfill_multi_opening_loop,
+        _backfill_yoe_work_mode_loop,
+        _backfill_salary_loop,
+        _backfill_clearance_us_person_loop,
+    )
+    for step in stamp_steps:
+        try:
+            step()
+        except Exception as e:
+            print(f"warn: stamp backfill {getattr(step, '__name__', step)} failed: {e}")
+        try:
+            _drop_jobs_snapshot(collect=True)
+        except Exception:
+            pass
+    threading.Thread(
+        target=_backfill_auto_delete_loop,
+        daemon=True,
+        name="nest-auto-prune",
+    ).start()
+
+
 def main():
     global _http_server
     _apply_dashboard_env_defaults()
@@ -3134,9 +3575,9 @@ def main():
         print(f"warn: could not start discovery scheduler: {e}")
     threading.Thread(target=_ui_watchdog_loop, daemon=True, name="ui-lifecycle-watchdog").start()
     threading.Thread(
-        target=_backfill_company_key_loop,
+        target=_serial_stamp_backfills,
         daemon=True,
-        name="company-key-backfill",
+        name="stamp-backfills",
     ).start()
     if (os.environ.get("JOBHUNTER_SEPARATE_WORKER") or "").strip() in (
         "1",
@@ -3150,33 +3591,7 @@ def main():
             daemon=True,
             name="missing-jd-backfill",
         ).start()
-    threading.Thread(
-        target=_backfill_multi_opening_loop,
-        daemon=True,
-        name="multi-opening-backfill",
-    ).start()
-    threading.Thread(
-        target=_backfill_yoe_work_mode_loop,
-        daemon=True,
-        name="yoe-work-mode-backfill",
-    ).start()
-    threading.Thread(
-        target=_backfill_salary_loop,
-        daemon=True,
-        name="salary-backfill",
-    ).start()
-    threading.Thread(
-        target=_backfill_clearance_us_person_loop,
-        daemon=True,
-        name="clearance-us-person-backfill",
-    ).start()
-    # Nest auto-prune: honors logs/prune_settings.json interval_s (>0 → schedule).
-    # Was defined but never started — Open Nest debt piled up for weeks.
-    threading.Thread(
-        target=_backfill_auto_delete_loop,
-        daemon=True,
-        name="nest-auto-prune",
-    ).start()
+    # Nest auto-prune starts at end of _serial_stamp_backfills (not in parallel with stamps).
     # Auto prune on startup/completion pipeline; manual Prune still runs full HTTP sweep.
     # apply-resolve backlog thread removed — resolution runs in completion pipeline.
     # PID file for launch_dashboard.sh wait/cleanup (best-effort).
@@ -3212,6 +3627,27 @@ def main():
         f"job-hunter dashboard: http://{_bind_host}:{_bind_port} "
         f"(build={DASHBOARD_BUILD_ID})"
     )
+    # Warm portal catalog from disk/SQLite off the listen path so first Open
+    # after recycle does not pay a sync ~2s rebuild on the request thread.
+    def _portal_catalog_prewarm_boot() -> None:
+        try:
+            from portal_catalog import prewarm_portal_catalog
+
+            info = prewarm_portal_catalog()
+            print(
+                "portal catalog prewarm: "
+                f"rev={info.get('revision')} count={info.get('count')} "
+                f"hit={info.get('cache_hit')} {info.get('ms')}ms "
+                f"gzip={info.get('gzip_bytes')}"
+            )
+        except Exception as e:
+            print(f"warn: portal catalog prewarm failed: {e}")
+
+    threading.Thread(
+        target=_portal_catalog_prewarm_boot,
+        daemon=True,
+        name="portal-catalog-prewarm",
+    ).start()
     if ui_lifecycle_enabled():
         print(
             "UI lifecycle on: heartbeats track connected tabs; quit only via "

@@ -122,12 +122,16 @@ def resolve_chromium_executable() -> str | None:
             if a == arch:
                 return str(cand)
 
-    # System Chrome (Windows prod) — Playwright channel=chrome also works;
-    # executable_path is useful when channel launch is blocked.
+    # System Chrome / Chromium. Orange Pi prod has /usr/bin/chromium and no
+    # Playwright browser cache; executable_path avoids the missing-browser banner.
     for system in (
         Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
         Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
         Path.home() / "AppData/Local/Google/Chrome/Application/chrome.exe",
+        Path("/usr/bin/chromium"),
+        Path("/usr/bin/chromium-browser"),
+        Path("/usr/bin/google-chrome"),
+        Path("/usr/bin/google-chrome-stable"),
     ):
         if system.is_file():
             return str(system)

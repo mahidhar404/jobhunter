@@ -1,0 +1,16 @@
+{
+  "wall_s": 2.278,
+  "error": null,
+  "total_duration_ns": 2256051500,
+  "load_duration_ns": 4177700,
+  "prompt_eval_count": 247,
+  "prompt_eval_duration_ns": 33524000,
+  "eval_count": 193,
+  "eval_duration_ns": 2202105000,
+  "chars": 919,
+  "done": true,
+  "done_reason": "stop",
+  "model": "phi4-mini",
+  "sample": "c-greenhouse.txt",
+  "size_bytes": 2491876774
+}

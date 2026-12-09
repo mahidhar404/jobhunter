@@ -18,8 +18,8 @@ from pathlib import Path
 
 ADAPTIVE_DAYS_FLOOR = 7
 ADAPTIVE_DAYS_CAP = 10
-# Discover UI + Built In ``daysSinceUpdated``: any integer 1–10.
-BUILTIN_SUPPORTED_DAYS = tuple(range(1, 11))
+# Built In ``daysSinceUpdated``: any integer 1–30 (Past month).
+BUILTIN_SUPPORTED_DAYS = tuple(range(1, 31))
 
 
 def days_since_timestamp(last_success: datetime, *, now: datetime | None = None) -> int:

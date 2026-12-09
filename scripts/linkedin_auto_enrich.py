@@ -155,6 +155,63 @@ def enrich_linkedin_job_once(job_id: str) -> dict[str, Any]:
     return out
 
 
+def _jobs_for_ids(ids: list[str]) -> list[dict]:
+    """Rows for these ids only. Never hydrates the full jobs store."""
+    wanted = [str(x) for x in ids if x]
+    if not wanted:
+        return []
+    try:
+        from jobs_lock import use_jobs_db
+        import jobs_db
+
+        if use_jobs_db():
+            try:
+                return jobs_db.get_jobs_by_ids(wanted, readonly=True, fast=True)
+            except Exception:
+                out: list[dict] = []
+                for jid in wanted:
+                    try:
+                        job = jobs_db.get_job(jid, readonly=True)
+                    except Exception:
+                        job = None
+                    if isinstance(job, dict):
+                        out.append(job)
+                return out
+    except Exception:
+        pass
+    from jobs_lock import locked_jobs_for_read
+
+    want = set(wanted)
+    with locked_jobs_for_read() as data:
+        return [
+            j
+            for j in (data.get("jobs") or [])
+            if isinstance(j, dict) and str(j.get("id") or "") in want
+        ]
+
+
+def _newest_first_key(job: dict) -> tuple:
+    for key in (
+        "created_at",
+        "discovered_at",
+        "first_seen",
+        "first_seen_at",
+        "date_posted",
+        "updated_at",
+    ):
+        raw = str((job or {}).get(key) or "").strip()
+        if not raw:
+            continue
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return (-dt.timestamp(), str((job or {}).get("id") or ""))
+        except ValueError:
+            continue
+    return (float("inf"), str((job or {}).get("id") or ""))
+
+
 def enrich_linkedin_ids(job_ids: list[str]) -> dict[str, Any]:
     """Last-stage enrich for a batch of newly added ids (poll / completion)."""
     ids = [str(x) for x in job_ids if x]
@@ -163,6 +220,7 @@ def enrich_linkedin_ids(job_ids: list[str]) -> dict[str, Any]:
         "attempted": 0,
         "enriched": 0,
         "pruned_easy_apply": 0,
+        "pruned_closed_posting": 0,
         "skipped": 0,
         "errors": [],
     }
@@ -170,17 +228,13 @@ def enrich_linkedin_ids(job_ids: list[str]) -> dict[str, Any]:
         summary["skipped"] = len(ids)
         return summary
 
-    from jobs_lock import locked_jobs_for_read
-
-    want = set(ids)
-    candidates: list[str] = []
-    with locked_jobs_for_read() as data:
-        for job in data.get("jobs") or []:
-            jid = str(job.get("id") or "")
-            if jid not in want:
-                continue
-            if should_auto_enrich_linkedin_job(job):
-                candidates.append(jid)
+    eligible_jobs: list[dict] = []
+    for job in _jobs_for_ids(ids):
+        jid = str(job.get("id") or "")
+        if jid and should_auto_enrich_linkedin_job(job):
+            eligible_jobs.append(job)
+    eligible_jobs.sort(key=_newest_first_key)
+    candidates = [str(job.get("id") or "") for job in eligible_jobs]
 
     summary["skipped"] = len(ids) - len(candidates)
     for jid in candidates:
@@ -193,6 +247,9 @@ def enrich_linkedin_ids(job_ids: list[str]) -> dict[str, Any]:
             continue
         if out.get("skipped"):
             summary["skipped"] += 1
+            continue
+        if out.get("deleted_reason") == "closed_posting" or out.get("reason") == "closed_posting":
+            summary["pruned_closed_posting"] += 1
             continue
         if out.get("pruned") or out.get("deleted_reason") == "easy_apply":
             summary["pruned_easy_apply"] += 1

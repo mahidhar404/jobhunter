@@ -105,6 +105,7 @@ class Conditional304Tests(unittest.TestCase):
 
         with mock.patch.object(hc, "get_entry", return_value={"etag": 'W/"xyz"'}), \
              mock.patch.object(hc, "_log_request"), \
+             mock.patch.object(hc, "update_validators"), \
              mock.patch.object(hc, "urlopen", side_effect=fake_urlopen):
             result = hc.fetch_conditional(url, platform="lever")
         self.assertTrue(result.was_304)
@@ -167,6 +168,90 @@ class GreenhouseForceBodyTests(unittest.TestCase):
         self.assertFalse(result.was_304)
         headers = {k.lower(): v for k, v in captured["headers"].items()}
         self.assertNotIn("if-none-match", headers)
+
+    def test_any_platform_304_streak_forces_body(self):
+        from unittest import mock
+
+        url = "https://cfc.pinpointhq.com/postings.json"
+        captured = {}
+
+        class FakeResp:
+            status = 200
+            headers = {"ETag": 'W/"new"', "Content-Type": "application/json"}
+
+            def read(self):
+                return b'{"data":[]}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=25):
+            captured["headers"] = dict(req.headers)
+            return FakeResp()
+
+        entry = {
+            "etag": 'W/"old"',
+            "etag_useless_streak": 6,
+            "fingerprint": "fp1",
+            "pending_fingerprint": "fp1",
+        }
+        with mock.patch.object(hc, "get_entry", return_value=entry), \
+             mock.patch.object(hc, "update_validators"), \
+             mock.patch.object(hc, "_log_request"), \
+             mock.patch.object(hc, "urlopen", side_effect=fake_urlopen):
+            result = hc.fetch_conditional(url, platform="pinpoint")
+        self.assertFalse(result.was_304)
+        headers = {k.lower(): v for k, v in captured["headers"].items()}
+        self.assertNotIn("if-none-match", headers)
+
+    def test_html_shell_disables_etag(self):
+        from unittest import mock
+
+        url = "https://thrivepass.na.teamtailor.com/jobs.json"
+
+        class FakeResp:
+            status = 200
+            headers = {
+                "ETag": 'W/"html"',
+                "Content-Type": "text/html; charset=utf-8",
+            }
+
+            def read(self):
+                return b"<!DOCTYPE html><html><body>Webflow</body></html>"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with mock.patch.object(hc, "get_entry", return_value={}), \
+             mock.patch.object(hc, "update_validators") as upd, \
+             mock.patch.object(hc, "_log_request"), \
+             mock.patch.object(hc, "urlopen", return_value=FakeResp()):
+            result = hc.fetch_conditional(url, platform="teamtailor")
+        self.assertFalse(result.was_304)
+        self.assertIn(b"Webflow", result.body or b"")
+        self.assertTrue(upd.call_args.kwargs.get("disable_etag"))
+
+    def test_listing_json_html_does_not_refetch(self):
+        from unittest import mock
+
+        url = "https://thrivepass.na.teamtailor.com/jobs.json"
+        fake = hc.FetchResult(
+            status=200,
+            body=b"<!DOCTYPE html><html></html>",
+            was_304=False,
+        )
+        with mock.patch.dict("os.environ", {"JOBHUNTER_LISTING_CONDITIONAL": "1"}), \
+             mock.patch.object(hc, "fetch_conditional", return_value=fake), \
+             mock.patch("scrape_ats.fetch_json") as refetch:
+            data = hc.fetch_listing_json(url, platform="teamtailor", unit_id="thrivepass")
+        self.assertIsNone(data)
+        refetch.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

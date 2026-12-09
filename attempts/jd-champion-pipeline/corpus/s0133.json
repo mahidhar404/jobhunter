@@ -1,0 +1,20 @@
+{
+  "id": "s0133",
+  "key": "454f85db8bd5",
+  "source": "recruitee",
+  "source_family": "other",
+  "company": "Hudson Manpower",
+  "title": "SAP FICO Consultant with AI",
+  "issue_tags": [
+    "plain"
+  ],
+  "has_html": true,
+  "synthetic": false,
+  "orig_len": 1283,
+  "text": "SAP FI: 5–10 years\nLocation:\nSunnyvale, CA / Austin, TX (Onsite)\nDuration:\n12+ Months Contract\nAnalytical Thinking:\n5–10 years SAP FICO functional experience specializing in design and configuration of SAP Finance modules. Experience in 2–3 full implementation of SAP FI modules.\nExperience in gathering business requirements, providing conceptual and detailed designs to meet business needs, performing necessary SAP configurations, writing detail specifications for development of custom programs, testing, co-ordination of transports to production and post go-live support.\nRequires excellent verbal and written communication skills, including presentations creation and delivery.\nMinimum 5 years of SAP FICO / FI-CA experience. Good understanding of accounting concepts.\nBachelors Degrees and Post graduate degree (MBA / CA) is required. Prior experience in high tech or software industries is preferred.\nNice to Have:\nRAR Experience – 1–2 yrs\nSkills\n: SAP ERP Controlling (CO) ~ SAP ERP Financial Accounting (FI)",
+  "html": "<p><strong><u>SAP FI: 5–10 years</u></strong></p><p><strong><u>Location:</u></strong><u> Sunnyvale, CA / Austin, TX (Onsite)<br></u><strong><u>Duration:</u></strong><u> 12+ Months Contract</u></p><ul><li><p><strong>Analytical Thinking:</strong> 5–10 years SAP FICO functional experience specializing in design and configuration of SAP Finance modules. Experience in 2–3 full implementation of SAP FI modules.</p></li><li><p>Experience in gathering business requirements, providing conceptual and detailed designs to meet business needs, performing necessary SAP configurations, writing detail specifications for development of custom programs, testing, co-ordination of transports to production and post go-live support.</p></li><li><p>Requires excellent verbal and written communication skills, including presentations creation and delivery.</p></li><li><p>Minimum 5 years of SAP FICO / FI-CA experience. Good understanding of accounting concepts.</p></li><li><p>Bachelors Degrees and Post graduate degree (MBA / CA) is required. Prior experience in high tech or software industries is preferred.<br></p></li></ul><p><strong><u>Nice to Have: </u></strong>RAR Experience – 1–2 yrs</p><p><strong><u>Skills</u></strong>: SAP ERP Controlling (CO) ~ SAP ERP Financial Accounting (FI)</p>",
+  "gold": "**SAP FI: 5–10 years**\n\n**Location:** Sunnyvale, CA / Austin, TX (Onsite)\n**Duration:** 12+ Months Contract\n\n- **Analytical Thinking:** 5–10 years SAP FICO functional experience specializing in design and configuration of SAP Finance modules. Experience in 2–3 full implementation of SAP FI modules.\n\n- Experience in gathering business requirements, providing conceptual and detailed designs to meet business needs, performing necessary SAP configurations, writing detail specifications for development of custom programs, testing, co-ordination of transports to production and post go-live support.\n\n- Requires excellent verbal and written communication skills, including presentations creation and delivery.\n\n- Minimum 5 years of SAP FICO / FI-CA experience. Good understanding of accounting concepts.\n\n- Bachelors Degrees and Post graduate degree (MBA / CA) is required. Prior experience in high tech or software industries is preferred.\n\n**Nice to Have:**RAR Experience – 1–2 yrs\n\n**Skills**: SAP ERP Controlling (CO) ~ SAP ERP Financial Accounting (FI)",
+  "gold_provenance": "html_sanitize_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

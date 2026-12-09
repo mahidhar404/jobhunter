@@ -1,0 +1,63 @@
+{
+  "set": "pipeline-163",
+  "gate": "metrics.gate_rejects (banned or novel4>0.12 or recall<0.75)",
+  "fallback": "existing P0.jsonl (formatJdHtml then markdown), not P1 HTML sidecar",
+  "n": 163,
+  "pipelines": {
+    "P0": {
+      "n": 163,
+      "structure": 3.699387,
+      "fidelity": 5.0,
+      "messy_rate": 0.122699,
+      "recall": 1.0,
+      "novel4": 0.0,
+      "banned_rate": 0.0,
+      "fallback_n": 0,
+      "fallback_rate": 0.0
+    },
+    "P1": {
+      "n": 163,
+      "structure": 3.588957,
+      "fidelity": 4.613497,
+      "messy_rate": 0.208589,
+      "recall": 0.990886,
+      "novel4": 0.051779,
+      "banned_rate": 0.067485,
+      "fallback_n": 0,
+      "fallback_rate": 0.0
+    },
+    "P2": {
+      "n": 163,
+      "structure": 4.288344,
+      "fidelity": 3.576687,
+      "messy_rate": 0.288344,
+      "recall": 0.866428,
+      "novel4": 0.201944,
+      "banned_rate": 0.018405,
+      "fallback_n": 0,
+      "fallback_rate": 0.0
+    },
+    "P5_P1": {
+      "n": 163,
+      "structure": 3.748466,
+      "fidelity": 4.803681,
+      "messy_rate": 0.337423,
+      "recall": 0.973162,
+      "novel4": 0.040628,
+      "banned_rate": 0.018405,
+      "fallback_n": 77,
+      "fallback_rate": 0.472393
+    },
+    "P2_else_P0": {
+      "n": 163,
+      "structure": 3.766871,
+      "fidelity": 4.920245,
+      "messy_rate": 0.312883,
+      "recall": 0.97368,
+      "novel4": 0.023696,
+      "banned_rate": 0.0,
+      "fallback_n": 77,
+      "fallback_rate": 0.472393
+    }
+  }
+}

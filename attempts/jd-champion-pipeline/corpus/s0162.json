@@ -1,0 +1,21 @@
+{
+  "id": "s0162",
+  "key": "synth11",
+  "source": "linkedin",
+  "source_family": "linkedin",
+  "company": "Fieldnote",
+  "title": "ML Ops",
+  "issue_tags": [
+    "long",
+    "wall"
+  ],
+  "has_html": false,
+  "synthetic": true,
+  "orig_len": 1248,
+  "text": "Fieldnote keeps models in production for a logistics client. You will watch drift dashboards, file a ticket when a feature goes null, and roll back a bad deploy. You will not own the sales forecast. The stack today is Python, a feature store, and a nightly batch. On-call is one week in six and is stated here so it is not a surprise. We do not list equity. You will watch drift dashboards, file a ticket when a feature goes null, and roll back a bad deploy. You will not own the sales forecast. The stack today is Python, a feature store, and a nightly batch. On-call is one week in six and is stated here so it is not a surprise. We do not list equity. You will watch drift dashboards, file a ticket when a feature goes null, and roll back a bad deploy. You will not own the sales forecast. The stack today is Python, a feature store, and a nightly batch. On-call is one week in six and is stated here so it is not a surprise. We do not list equity. You will watch drift dashboards, file a ticket when a feature goes null, and roll back a bad deploy. You will not own the sales forecast. The stack today is Python, a feature store, and a nightly batch. On-call is one week in six and is stated here so it is not a surprise. We do not list equity.",
+  "html": "",
+  "gold": "Fieldnote keeps models in production for a logistics client.\n\nYou will watch drift dashboards, file a ticket when a feature goes null, and roll back a bad deploy.\n\nYou will not own the sales forecast.\n\nThe stack today is Python, a feature store, and a nightly batch.\n\nOn-call is one week in six and is stated here so it is not a surprise.\n\nWe do not list equity.\n\nYou will watch drift dashboards, file a ticket when a feature goes null, and roll back a bad deploy.\n\nYou will not own the sales forecast.\n\nThe stack today is Python, a feature store, and a nightly batch.\n\nOn-call is one week in six and is stated here so it is not a surprise.\n\nWe do not list equity.\n\nYou will watch drift dashboards, file a ticket when a feature goes null, and roll back a bad deploy.\n\nYou will not own the sales forecast.\n\nThe stack today is Python, a feature store, and a nightly batch.\n\nOn-call is one week in six and is stated here so it is not a surprise.\n\nWe do not list equity.\n\nYou will watch drift dashboards, file a ticket when a feature goes null, and roll back a bad deploy.\n\nYou will not own the sales forecast.\n\nThe stack today is Python, a feature store, and a nightly batch.\n\nOn-call is one week in six and is stated here so it is not a surprise.\n\nWe do not list equity.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

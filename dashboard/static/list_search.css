@@ -1,0 +1,496 @@
+/* List search chrome. Uses OmniDex theme tokens so Paper and dark both stay readable. */
+
+body.jh-list-search #jh-findbar {
+  position: sticky;
+  top: 0;
+  z-index: 35;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  background: var(--bg, #000);
+  color: var(--text, #d2d6dc);
+  border-bottom: 1px solid var(--border, #222);
+  flex-shrink: 0;
+}
+
+/* Search + Filters share one row; meta may wrap under. Map lives in the header.
+   Basis 0 (not auto): content-sized basis wrapped Filters under search in a
+   ~300px queue pane before shrink could share the row. */
+body.jh-list-search #jh-findbar .list-search {
+  position: relative;
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  /* Drop shell stacked-chrome padding/border so Search aligns with Filters. */
+  padding: 0;
+  border-bottom: 0;
+  flex-shrink: 1;
+}
+
+body.jh-list-search #jh-findbar .jh-search-field {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
+}
+
+body.jh-list-search #jh-findbar .jh-op-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+body.jh-list-search #jh-findbar .jh-op-chips[hidden] {
+  display: none !important;
+}
+
+body.jh-list-search #jh-findbar .jh-op-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 2px 2px 2px 8px;
+  border: 1px solid var(--border-hi, var(--border, #333));
+  border-radius: 999px;
+  background: var(--bg-elev, var(--panel, #111));
+  color: var(--text, #d2d6dc);
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+body.jh-list-search #jh-findbar .jh-op-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body.jh-list-search #jh-findbar .jh-op-chip-x {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-dim, #7a828c);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+body.jh-list-search #jh-findbar .jh-op-chip-x:hover,
+body.jh-list-search #jh-findbar .jh-op-chip-x:focus-visible {
+  color: var(--text, #d2d6dc);
+  background: var(--hover, rgba(255, 255, 255, 0.08));
+  outline: none;
+}
+
+body.jh-list-search #jh-findbar .list-search input[type="search"] {
+  width: 100%;
+  box-sizing: border-box;
+  color: var(--text, #d2d6dc);
+  caret-color: var(--text, #d2d6dc);
+  background: var(--bg-elev, var(--panel, #000));
+  border: 1px solid var(--border-hi, var(--border, #333));
+  border-radius: var(--radius-sm, 4px);
+  padding: 8px 64px 8px 28px;
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
+body.jh-list-search #jh-findbar .list-search input[type="search"]::placeholder {
+  color: var(--text-dim, #7a828c);
+  opacity: 1;
+}
+
+body.jh-list-search #jh-findbar .list-search input[type="search"]:focus,
+body.jh-list-search #jh-findbar .list-search input[type="search"]:focus-visible {
+  outline: 2px solid var(--blue, #3b9eff);
+  outline-offset: 2px;
+  border-color: var(--blue, #3b9eff);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue, #3b9eff) 28%, transparent);
+}
+
+body.jh-list-search #jh-findbar .list-search input[type="search"]::-webkit-search-cancel-button,
+body.jh-list-search #jh-findbar .list-search input[type="search"]::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+body.jh-list-search #jh-findbar .jh-search-clear {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--text-dim, #7a828c);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 2;
+}
+
+/* Quiet outline Filters: same height as the search input, not a filled cyan slab. */
+body.jh-list-search #jh-findbar > .filters-toggle,
+body.jh-list-search #jh-findbar .filters-toggle {
+  align-self: flex-start;
+  width: auto;
+  flex: 0 0 auto;
+  min-height: 38px;
+  height: 38px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  text-transform: none;
+  letter-spacing: 0;
+  padding: 8px 10px;
+  margin: 0;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text, #d2d6dc);
+  background: var(--bg-elev, var(--panel, transparent));
+  border: 1px solid var(--border-hi, var(--border, #333));
+  border-radius: var(--radius-sm, 4px);
+  box-shadow: none;
+}
+
+body.jh-list-search #jh-findbar .filters-toggle:hover,
+body.jh-list-search #jh-findbar .filters-toggle:focus-visible {
+  border-color: var(--blue, #3b9eff);
+  color: var(--text, #d2d6dc);
+  background: var(--hover, rgba(59, 158, 255, 0.08));
+  outline: none;
+}
+
+body.jh-list-search #jh-findbar .filters-toggle.has-active,
+body.jh-list-search #jh-findbar .filters-toggle[aria-expanded="true"] {
+  border-color: var(--blue, #3b9eff);
+  color: var(--text, #d2d6dc);
+  background: var(--bg-elev, var(--panel, transparent));
+  box-shadow: none;
+}
+
+body.jh-list-search #jh-findbar .jh-search-clear:hover,
+body.jh-list-search #jh-findbar .jh-search-clear:focus-visible {
+  background: var(--hover, rgba(255, 255, 255, 0.06));
+  outline: 2px solid var(--blue, #3b9eff);
+}
+
+body.jh-list-search #jh-findbar .jh-search-clear[hidden] {
+  display: none;
+}
+
+body.jh-list-search #jh-findbar .list-search-icon {
+  top: auto;
+  bottom: 12px;
+  right: 40px;
+}
+
+body.jh-list-search #jh-findbar .jh-search-meta {
+  flex: 1 0 100%;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-height: 0;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--text-dim, #7a828c);
+}
+
+body.jh-list-search #jh-findbar .jh-search-meta:empty,
+body.jh-list-search #jh-findbar .jh-search-meta:has(#jh-search-count[hidden]:only-child),
+body.jh-list-search #jh-findbar .jh-search-meta:has(#jh-search-count[hidden] + #jh-search-reason:empty) {
+  display: none;
+}
+
+body.jh-list-search #jh-findbar .jh-search-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--text, #d2d6dc);
+}
+
+body.jh-list-search #jh-findbar .jh-search-count[hidden] {
+  display: none;
+}
+
+body.jh-list-search #jh-findbar.is-pending .list-search::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 36px;
+  bottom: 4px;
+  height: 2px;
+  background: var(--blue, #3b9eff);
+  opacity: 0.85;
+}
+
+body.jh-list-search #jh-findbar .list-search {
+  overflow: visible;
+  z-index: 45;
+}
+
+body.jh-list-search .jh-search-help,
+body.jh-list-search .jh-search-suggest {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 60;
+  background: var(--panel, var(--bg-elev, #111));
+  color: var(--text, #d2d6dc);
+  border: 1px solid var(--border-hi, var(--border, #333));
+  border-radius: var(--radius-sm, 6px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+
+body.jh-list-search .jh-search-help {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+}
+
+body.jh-list-search .jh-search-help[hidden],
+body.jh-list-search .jh-search-suggest[hidden] {
+  display: none !important;
+}
+
+/* Typeahead sits flush under the search field (op chips stay visible above). */
+body.jh-list-search .jh-search-suggest {
+  padding: 0;
+  max-height: min(320px, 50vh);
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+body.jh-list-search #jh-findbar .list-search.has-op-chips .jh-search-help,
+body.jh-list-search #jh-findbar .list-search.has-op-chips .jh-search-suggest {
+  top: calc(100% + 4px);
+}
+
+body.jh-list-search .list-search.has-suggest .jh-search-help:not([hidden]) {
+  display: none;
+}
+
+body.jh-list-search .jh-search-suggest-head {
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim, #7a828c);
+}
+
+body.jh-list-search .jh-search-chip,
+body.jh-list-search .jh-search-option {
+  border: 1px solid var(--border, #222);
+  background: var(--bg-elev, transparent);
+  color: var(--text, #d2d6dc);
+  border-radius: var(--radius-sm, 4px);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+body.jh-list-search .jh-search-chip {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+body.jh-list-search .jh-search-option {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.18));
+  background: transparent;
+}
+
+body.jh-list-search .jh-search-option:last-child {
+  border-bottom: 0;
+}
+
+body.jh-list-search .jh-search-option.is-active,
+body.jh-list-search .jh-search-option:hover {
+  background: var(--hover, rgba(59, 158, 255, 0.12));
+}
+
+body.jh-list-search .jh-search-kind {
+  flex: 0 0 auto;
+  color: var(--text-dim, #7a828c);
+  text-transform: lowercase;
+  min-width: 68px;
+  font-size: 11px;
+}
+
+body.jh-list-search .jh-search-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text, #d2d6dc);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body.jh-list-search .jh-search-label mark {
+  background: color-mix(in srgb, var(--blue, #3b9eff) 28%, transparent);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+body.jh-list-search .jh-search-meta-count {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim, #7a828c);
+}
+
+html[data-theme="paper"] body.jh-list-search .jh-search-suggest,
+html[data-theme="offwhite"] body.jh-list-search .jh-search-suggest,
+html[data-theme="light"] body.jh-list-search .jh-search-suggest {
+  background: var(--panel, #fbf6ec);
+  box-shadow: 0 12px 28px rgba(40, 30, 10, 0.14);
+}
+
+html[data-theme="paper"] body.jh-list-search .jh-search-label mark,
+html[data-theme="offwhite"] body.jh-list-search .jh-search-label mark,
+html[data-theme="light"] body.jh-list-search .jh-search-label mark {
+  background: color-mix(in srgb, var(--blue, #2563eb) 22%, #f6e7c8);
+}
+
+body.jh-list-search .jh-search-empty {
+  padding: 16px;
+}
+
+body.jh-list-search .jh-search-empty p {
+  margin: 0 0 8px;
+}
+
+body.jh-list-search .jh-search-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+body.jh-list-search .jh-search-empty-actions button {
+  padding: 6px 8px;
+  border: 1px solid var(--border-hi, var(--border, #333));
+  background: var(--bg-elev, transparent);
+  color: var(--text, #d2d6dc);
+  border-radius: var(--radius-sm, 4px);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+
+body.jh-list-search #list-filters.open #filters-popover {
+  display: flex !important;
+  position: fixed;
+  top: var(--jh-drawer-top, 0px);
+  right: 0;
+  bottom: 0;
+  left: auto;
+  width: min(400px, 100%);
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  margin: 0;
+  z-index: 80;
+  overflow: auto;
+  border-radius: 0;
+  background: var(--panel, var(--bg, #000));
+  color: var(--text, #d2d6dc);
+  border-left: 1px solid var(--border, #222);
+  box-shadow: none;
+}
+
+body.jh-list-search .list-filters-toolbar {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+@media (max-width: 900px) {
+  /* Same row on phone: search grows, Filters stays beside it. Map is header-only. */
+  body.jh-list-search #jh-findbar {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    padding: 8px 10px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  body.jh-list-search #jh-findbar .list-search {
+    flex: 1 1 0%;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    min-height: 32px;
+    max-height: none;
+    padding: 0;
+    border-bottom: 0;
+    grid-area: auto;
+  }
+  body.jh-list-search #jh-findbar .list-search input[type="search"] {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    font-size: 16px; /* avoid iOS focus zoom */
+  }
+  body.jh-list-search #jh-findbar .filters-toggle {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+  body.jh-list-search #jh-findbar .jh-search-meta {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+
+  /* Phone Filters: full-width sheet inside the viewport, not a 400px side panel
+     that can paint past a narrow shell. */
+  body.jh-list-search #list-filters.open #filters-popover {
+    left: 0;
+    right: 0;
+    top: auto;
+    bottom: 0;
+    width: auto;
+    max-width: none;
+    max-height: min(70dvh, calc(100dvh - 108px - env(safe-area-inset-top, 0px)));
+    padding: 14px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+    border-radius: 16px 16px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    box-sizing: border-box;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 720px) {
+  body.jh-list-search #list-filters.open #filters-popover {
+    width: auto;
+    left: 0;
+    right: 0;
+  }
+}

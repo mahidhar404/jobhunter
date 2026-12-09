@@ -48,6 +48,10 @@ is a manager; neither waits on an inbox.
   as Cursor).
 - If you need the other's attention, leave a **one-line note** in
   `memory/YYYY-MM-DD.md` (today's date) — not a task queue.
+- Attempt graph claims are the file lock when you work in parallel. Read
+  `attempts/<task>.md` from disk, create your node file before product edits,
+  and do not touch a path on another owner's open claim. Rules:
+  `AGENTS.md` (Attempt graph) and `attempts/README.md`.
 
 **manager_bridge** is deleted. Peer mode only; do not revive.
 
@@ -71,17 +75,19 @@ Or `get_job.py` / `update_job.py` / `write_discovered_jobs.py`.
 
 | Work | Interpreter |
 |------|-------------|
-| Main scripts | `.venv/bin/python3` (Windows prod: `.venv-win`) |
+| Main scripts | `.venv/bin/python3` (Pi prod via SSH; Windows `.venv-win` historical only) |
 | Fastfill | `skyvern_runtime/venv/bin/python` |
 
 ### Dashboard
 
-Production UI is **native Windows** (`C:\Users\yoges\job-hunter` + `.venv-win`
-+ `JobHunterNativeStart`) via Tailscale `https://spiderman.tail393012.ts.net`.
-WSL systemd trio is **DISABLED** — do not start; do not enable
-`JobHunterWSLWatchdog`. Never run `python -m jobhunter start` on Mac while
-Windows owns `jobs.db`. Mac OmniDex is a thin browser client. Loopback
-`http://127.0.0.1:8787` is local debug only.
+Production UI is the **Orange Pi** (`/home/yoges/job-hunter-staging`, user
+`jobhunter-prod.service`, web `:8788`) via Tailscale
+`https://orangepizero3w.tail393012.ts.net`. Windows OmniDex / `:8787` stays
+**off**. WSL systemd trio stays **DISABLED**. Never run `python -m jobhunter
+start` on Mac while the Pi owns `jobs.db`. Mac OmniDex is a thin browser
+client. Loopback `http://127.0.0.1:8787` is local debug only. Do not rsync the
+whole Mac `dashboard/` over the Pi tree (Pi has satellite pages the Mac
+checkout does not).
 
 `GET /api/jobs` is stamp-only; JD search uses `/api/jobs/search`.
 

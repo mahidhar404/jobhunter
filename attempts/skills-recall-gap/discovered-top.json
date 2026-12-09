@@ -1,0 +1,87 @@
+{
+  "jobs": 171,
+  "meanDetected": 2.327,
+  "detectedMax": 5,
+  "top": [
+    [
+      "DevOps",
+      15
+    ],
+    [
+      "MCP",
+      6
+    ],
+    [
+      "Oracle",
+      5
+    ],
+    [
+      "DAX",
+      4
+    ],
+    [
+      "GitOps",
+      4
+    ],
+    [
+      "ERP",
+      4
+    ],
+    [
+      "GPU",
+      4
+    ],
+    [
+      "Microsoft Office",
+      3
+    ],
+    [
+      "Microsoft Foundry",
+      2
+    ],
+    [
+      "Foundry",
+      2
+    ],
+    [
+      "NetSuite",
+      2
+    ],
+    [
+      "Copilot",
+      2
+    ],
+    [
+      "Temporal",
+      2
+    ],
+    [
+      "API",
+      2
+    ],
+    [
+      "Word",
+      2
+    ],
+    [
+      "A2A",
+      2
+    ],
+    [
+      "HIPAA",
+      2
+    ],
+    [
+      "SDLC",
+      2
+    ],
+    [
+      "Office",
+      2
+    ],
+    [
+      "Copilot Studio",
+      2
+    ]
+  ]
+}

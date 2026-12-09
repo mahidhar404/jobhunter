@@ -24,6 +24,11 @@ import sqlite3
 import sys
 import threading
 import time
+
+try:
+    import orjson
+except ImportError:  # stdlib fallback keeps fingerprints correct without the wheel
+    orjson = None
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,6 +43,80 @@ HOT_BUSY_TIMEOUT_MS = 150
 HOT_CONNECT_TIMEOUT_S = 0.15
 # Tailscale Serve 502s around ~10s. Abort stamp SQL before that.
 HOT_QUERY_DEADLINE_S = 5.0
+# Modest page cache; mmap disabled by default (multi-process WAL on SBC/SD
+# storage risks SIGBUS/corruption with mmap_size > 0). Opt out of tuning via
+# JOBHUNTER_SQLITE_TUNING=0; opt into mmap via JOBHUNTER_SQLITE_MMAP_BYTES.
+_SQLITE_CACHE_KIB = 16384  # 16 MiB
+_SQLITE_MMAP_BYTES = 0
+_SQLITE_SYNCHRONOUS_ALLOWED = frozenset({"NORMAL", "FULL", "EXTRA"})
+_SQLITE_SYNCHRONOUS_DEFAULT = "FULL"
+# WAL high-water cap. A transaction may grow past this; the next checkpoint
+# that resets the WAL truncates the file back down. PASSIVE alone does not.
+_WAL_JOURNAL_SIZE_LIMIT_DEFAULT = 32 * 1024 * 1024
+
+
+def sqlite_synchronous_mode() -> str:
+    """SQLite ``PRAGMA synchronous`` mode for write connections.
+
+    Defaults to ``FULL`` for power-loss durability in WAL mode.
+    ``JOBHUNTER_SQLITE_SYNCHRONOUS`` accepts ``NORMAL``, ``FULL``, or ``EXTRA``;
+    ``OFF`` and invalid values fall back to ``FULL``.
+    """
+    raw = (os.environ.get("JOBHUNTER_SQLITE_SYNCHRONOUS") or "").strip().upper()
+    if raw in _SQLITE_SYNCHRONOUS_ALLOWED:
+        return raw
+    return _SQLITE_SYNCHRONOUS_DEFAULT
+
+
+def sqlite_mmap_bytes() -> int:
+    """Bytes for ``PRAGMA mmap_size``. Defaults to 0 (disabled) for WAL safety."""
+    raw = (os.environ.get("JOBHUNTER_SQLITE_MMAP_BYTES") or "").strip()
+    if raw:
+        try:
+            n = int(raw)
+        except ValueError:
+            n = -1
+        if n >= 0:
+            return n
+    return _SQLITE_MMAP_BYTES
+
+
+def wal_journal_size_limit() -> int:
+    """Bytes to leave in the WAL after a resetting checkpoint.
+
+    ``JOBHUNTER_WAL_SIZE_LIMIT`` overrides the 32 MiB default (tests use a
+    small value). ``0`` or a bad value keeps the default.
+    """
+    raw = (os.environ.get("JOBHUNTER_WAL_SIZE_LIMIT") or "").strip()
+    if raw:
+        try:
+            n = int(raw)
+        except ValueError:
+            n = 0
+        if n >= 4096:
+            return n
+    return _WAL_JOURNAL_SIZE_LIMIT_DEFAULT
+
+
+def _apply_io_pragmas(conn: sqlite3.Connection) -> None:
+    """Best-effort cache/mmap and WAL size cap. A rejected pragma must not fail the connect."""
+    if (os.environ.get("JOBHUNTER_SQLITE_TUNING") or "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return
+    for stmt in (
+        f"PRAGMA cache_size=-{_SQLITE_CACHE_KIB}",
+        f"PRAGMA mmap_size={sqlite_mmap_bytes()}",
+        "PRAGMA temp_store=MEMORY",
+        f"PRAGMA journal_size_limit={wal_journal_size_limit()}",
+    ):
+        try:
+            conn.execute(stmt)
+        except sqlite3.Error:
+            pass
 # Open recovered stubs (needs_url) — hot columns + json_extract, no payload walk.
 _OPEN_STUB_SQL = (
     "(COALESCE(json_extract(payload_json, '$.needs_url'), 0) = 1 "
@@ -157,7 +236,25 @@ CREATE INDEX IF NOT EXISTS idx_work_queue_kind_status ON work_queue(kind, status
 CREATE TABLE IF NOT EXISTS url_keys (
     key TEXT PRIMARY KEY NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS url_gen_events (
+    generation INTEGER PRIMARY KEY NOT NULL,
+    added_json TEXT NOT NULL DEFAULT '[]',
+    removed_json TEXT NOT NULL DEFAULT '[]',
+    invalidate INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS slim_rev_events (
+    revision INTEGER PRIMARY KEY NOT NULL,
+    added_json TEXT NOT NULL DEFAULT '[]',
+    replaced_json TEXT NOT NULL DEFAULT '[]',
+    deleted_json TEXT NOT NULL DEFAULT '[]',
+    invalidate INTEGER NOT NULL DEFAULT 0
+);
 """
+
+_URL_GEN_EVENTS_RETAIN = 512
+_SLIM_REV_EVENTS_RETAIN = 512
 
 _UPSERT_SQL = """
 INSERT INTO jobs (
@@ -309,6 +406,7 @@ def connect_readonly(
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA query_only=ON")
     conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+    _apply_io_pragmas(conn)
     return _AutoCloseConnection(conn)
 
 
@@ -349,9 +447,10 @@ def connect(
     )
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute(f"PRAGMA synchronous={sqlite_synchronous_mode()}")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute(f"PRAGMA busy_timeout={int(busy_ms)}")
+    _apply_io_pragmas(conn)
     return _AutoCloseConnection(conn)
 
 def init_db(path: Path | None = None) -> Path:
@@ -423,10 +522,320 @@ def get_revision(
         if conn is not None:
             conn.close()
 
-def bump_revision(conn: sqlite3.Connection) -> int:
+def _ensure_slim_rev_events(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS slim_rev_events ("
+        "revision INTEGER PRIMARY KEY NOT NULL, "
+        "added_json TEXT NOT NULL DEFAULT '[]', "
+        "replaced_json TEXT NOT NULL DEFAULT '[]', "
+        "deleted_json TEXT NOT NULL DEFAULT '[]', "
+        "invalidate INTEGER NOT NULL DEFAULT 0)"
+    )
+
+
+def bump_revision(
+    conn: sqlite3.Connection,
+    *,
+    slim_added: Iterable[dict] | None = None,
+    slim_replaced: Iterable[dict] | None = None,
+    slim_deleted: Iterable[str] | None = None,
+    slim_invalidate: bool = False,
+) -> int:
+    """Bump meta.revision and optionally record cross-process slim merge delta."""
     cur = int(get_meta(conn, "revision", "0") or 0) + 1
     set_meta(conn, "revision", str(cur))
+    has_slim = slim_invalidate or slim_added or slim_replaced or slim_deleted
+    if has_slim:
+        _ensure_slim_rev_events(conn)
+        if slim_invalidate:
+            conn.execute(
+                "INSERT OR REPLACE INTO slim_rev_events "
+                "(revision, added_json, replaced_json, deleted_json, invalidate) "
+                "VALUES (?, '[]', '[]', '[]', 1)",
+                (cur,),
+            )
+        else:
+            add_list = [
+                merge_slim_row_from_job(j)
+                for j in (slim_added or [])
+                if isinstance(j, dict) and j.get("id")
+            ]
+            rep_list = [
+                merge_slim_row_from_job(j)
+                for j in (slim_replaced or [])
+                if isinstance(j, dict) and j.get("id")
+            ]
+            del_list = sorted({str(i) for i in (slim_deleted or []) if i})
+            conn.execute(
+                "INSERT OR REPLACE INTO slim_rev_events "
+                "(revision, added_json, replaced_json, deleted_json, invalidate) "
+                "VALUES (?, ?, ?, ?, 0)",
+                (
+                    cur,
+                    _json_dumps(add_list),
+                    _json_dumps(rep_list),
+                    _json_dumps(del_list),
+                ),
+            )
+        floor = max(0, cur - _SLIM_REV_EVENTS_RETAIN)
+        conn.execute("DELETE FROM slim_rev_events WHERE revision < ?", (floor,))
     return cur
+
+
+def fetch_slim_rev_events(
+    from_rev: int,
+    to_rev: int,
+    *,
+    path: Path | None = None,
+    fast: bool = True,
+) -> list[dict] | None:
+    """Slim merge events for each revision in [from_rev, to_rev], or None if any gap."""
+    if from_rev > to_rev:
+        return []
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return None
+    opener = connect_readonly_hot if fast else connect_readonly
+    with opener(p) as conn:
+        _ensure_slim_rev_events(conn)
+        rows = conn.execute(
+            "SELECT revision, added_json, replaced_json, deleted_json, invalidate "
+            "FROM slim_rev_events WHERE revision >= ? AND revision <= ? "
+            "ORDER BY revision",
+            (int(from_rev), int(to_rev)),
+        ).fetchall()
+    by_rev: dict[int, tuple] = {}
+    for row in rows:
+        by_rev[int(row[0])] = row
+    out: list[dict] = []
+    for r in range(int(from_rev), int(to_rev) + 1):
+        if r not in by_rev:
+            return None
+        row = by_rev[r]
+        if int(row[4] or 0):
+            return None
+        try:
+            added = json.loads(row[1] or "[]")
+            replaced = json.loads(row[2] or "[]")
+            deleted = json.loads(row[3] or "[]")
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(added, list) or not isinstance(replaced, list):
+            return None
+        if not isinstance(deleted, list):
+            return None
+        out.append(
+            {
+                "revision": r,
+                "added": [a for a in added if isinstance(a, dict)],
+                "replaced": [a for a in replaced if isinstance(a, dict)],
+                "deleted": [str(d) for d in deleted if d],
+            }
+        )
+    return out
+
+
+def _slim_rev_delta_for_batch(
+    conn: sqlite3.Connection,
+    job_list: list[dict],
+) -> tuple[list[dict], list[dict]]:
+    added: list[dict] = []
+    replaced: list[dict] = []
+    for job in job_list:
+        jid = str(job.get("id") or "").strip()
+        if not jid:
+            continue
+        row = conn.execute(
+            "SELECT id FROM jobs WHERE id = ?", (jid,)
+        ).fetchone()
+        slim = merge_slim_row_from_job(job)
+        if row is None:
+            added.append(slim)
+        else:
+            replaced.append(slim)
+    return added, replaced
+
+
+def get_url_generation(
+    path: Path | None = None,
+    *,
+    readonly: bool = False,
+    fast: bool = True,
+) -> int | None:
+    """URL-column generation stamp. Missing meta keeps legacy hash reuse in dedup."""
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return None
+    if fast or readonly:
+        opener = connect_readonly_hot if fast else connect_readonly
+    else:
+        opener = connect
+    conn = None
+    try:
+        conn = opener(p)
+        raw = get_meta(conn, "url_generation", "")
+        if raw == "":
+            return None
+        return int(raw or 0)
+    except (TypeError, ValueError):
+        return None
+    except sqlite3.OperationalError as e:
+        if fast and is_sqlite_busy(e):
+            raise JobsDbBusy("url_generation busy") from e
+        raise
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _ensure_url_gen_events(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS url_gen_events ("
+        "generation INTEGER PRIMARY KEY NOT NULL, "
+        "added_json TEXT NOT NULL DEFAULT '[]', "
+        "removed_json TEXT NOT NULL DEFAULT '[]', "
+        "invalidate INTEGER NOT NULL DEFAULT 0)"
+    )
+
+
+def bump_url_generation(
+    conn: sqlite3.Connection,
+    *,
+    added: Iterable[str] | None = None,
+    removed: Iterable[str] | None = None,
+    url_invalidate: bool = False,
+) -> int:
+    """Bump URL-column generation and record cross-process replay delta."""
+    _ensure_url_gen_events(conn)
+    cur = int(get_meta(conn, "url_generation", "0") or 0) + 1
+    set_meta(conn, "url_generation", str(cur))
+    if url_invalidate:
+        conn.execute(
+            "INSERT OR REPLACE INTO url_gen_events "
+            "(generation, added_json, removed_json, invalidate) "
+            "VALUES (?, '[]', '[]', 1)",
+            (cur,),
+        )
+    else:
+        add_list = sorted({str(k) for k in (added or []) if k})
+        rem_list = sorted({str(k) for k in (removed or []) if k})
+        conn.execute(
+            "INSERT OR REPLACE INTO url_gen_events "
+            "(generation, added_json, removed_json, invalidate) "
+            "VALUES (?, ?, ?, 0)",
+            (cur, _json_dumps(add_list), _json_dumps(rem_list)),
+        )
+    floor = max(0, cur - _URL_GEN_EVENTS_RETAIN)
+    conn.execute("DELETE FROM url_gen_events WHERE generation < ?", (floor,))
+    return cur
+
+
+def fetch_url_gen_events(
+    from_gen: int,
+    to_gen: int,
+    *,
+    path: Path | None = None,
+    fast: bool = True,
+) -> list[dict] | None:
+    """Events for each generation in [from_gen, to_gen], or None if any gap."""
+    if from_gen > to_gen:
+        return []
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return None
+    opener = connect_readonly_hot if fast else connect_readonly
+    with opener(p) as conn:
+        _ensure_url_gen_events(conn)
+        rows = conn.execute(
+            "SELECT generation, added_json, removed_json, invalidate "
+            "FROM url_gen_events WHERE generation >= ? AND generation <= ? "
+            "ORDER BY generation",
+            (int(from_gen), int(to_gen)),
+        ).fetchall()
+    by_gen: dict[int, tuple] = {}
+    for row in rows:
+        by_gen[int(row[0])] = row
+    out: list[dict] = []
+    for g in range(int(from_gen), int(to_gen) + 1):
+        if g not in by_gen:
+            return None
+        row = by_gen[g]
+        if int(row[3] or 0):
+            return None
+        try:
+            added = set(json.loads(row[1] or "[]"))
+            removed = set(json.loads(row[2] or "[]"))
+        except json.JSONDecodeError:
+            return None
+        out.append({"generation": g, "added": added, "removed": removed})
+    return out
+
+
+def _url_gen_delta_for_batch(
+    conn: sqlite3.Connection,
+    job_list: list[dict],
+) -> tuple[set[str], set[str], bool]:
+    inserted: list[dict] = []
+    removed_jobs: list[dict] = []
+    updated: list[dict] = []
+    url_bump = False
+    for job in job_list:
+        jid = str(job.get("id") or "").strip()
+        if not jid:
+            continue
+        row = conn.execute(
+            "SELECT payload_json FROM jobs WHERE id = ?", (jid,)
+        ).fetchone()
+        if row is None:
+            url_bump = True
+            inserted.append(job)
+            continue
+        old = _payload_from_row(row)
+        if not isinstance(old, dict):
+            url_bump = True
+            inserted.append(job)
+            continue
+        if _url_column_fingerprint(job) != _url_column_fingerprint(old):
+            url_bump = True
+            removed_jobs.append(old)
+            updated.append(job)
+    if not url_bump:
+        return set(), set(), False
+    try:
+        from dedup_listings import compute_url_gen_delta
+
+        added, removed = compute_url_gen_delta(
+            inserted=inserted,
+            removed_jobs=removed_jobs,
+            updated_url_jobs=updated,
+            deleted_ids=set(),
+        )
+        return added, removed, True
+    except Exception:
+        return set(), set(), True
+
+
+def ensure_url_generation_initialized(*, path: Path | None = None) -> int | None:
+    """Set ``meta.url_generation`` to 0 when absent (legacy DBs)."""
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return None
+    with transaction(p) as conn:
+        if get_meta(conn, "url_generation", "") == "":
+            set_meta(conn, "url_generation", "0")
+        try:
+            return int(get_meta(conn, "url_generation", "0") or 0)
+        except (TypeError, ValueError):
+            return None
+
+
+def _url_column_fingerprint(job: dict) -> str:
+    try:
+        from dedup_listings import url_columns_fingerprint
+
+        return url_columns_fingerprint(job)
+    except Exception:
+        return ""
 
 
 def job_count(path: Path | None = None) -> int:
@@ -548,6 +957,330 @@ def transaction(path: Path | None = None, *, immediate: bool = True) -> Iterator
             conn.close()
 
 
+_SEARCH_PREVIEW_CHARS = 2500
+
+_JOB_SEARCH_DDL = (
+    "CREATE TABLE IF NOT EXISTS job_search ("
+    "id TEXT PRIMARY KEY NOT NULL, "
+    "title TEXT NOT NULL DEFAULT '', "
+    "company TEXT NOT NULL DEFAULT '', "
+    "preview TEXT NOT NULL DEFAULT '')"
+)
+_JOB_SEARCH_FTS_DDL = (
+    "CREATE VIRTUAL TABLE IF NOT EXISTS job_search_fts USING fts5("
+    "id UNINDEXED, title, company, preview, tokenize = 'unicode61')"
+)
+
+
+def _search_preview_text(job: dict) -> str:
+    raw = job.get("job_description") or ""
+    if not isinstance(raw, str):
+        return ""
+    return raw[:_SEARCH_PREVIEW_CHARS]
+
+
+def _rollback_savepoint(conn: sqlite3.Connection, name: str) -> None:
+    try:
+        conn.execute(f"ROLLBACK TO {name}")
+        conn.execute(f"RELEASE {name}")
+    except sqlite3.Error:
+        pass
+
+
+def _job_search_ready(conn: sqlite3.Connection) -> bool:
+    """Create the title/company/preview index if this SQLite has FTS5.
+
+    Failures roll back to a savepoint so a missing FTS build cannot abort
+    the surrounding jobs write.
+    """
+    try:
+        conn.execute("SAVEPOINT job_search_schema")
+        conn.execute(_JOB_SEARCH_DDL)
+        conn.execute(_JOB_SEARCH_FTS_DDL)
+        conn.execute("RELEASE job_search_schema")
+        return True
+    except sqlite3.Error:
+        _rollback_savepoint(conn, "job_search_schema")
+        return False
+
+
+def _upsert_search_rows(conn: sqlite3.Connection, rows: list[tuple]) -> None:
+    for jid, title, company, preview in rows:
+        conn.execute("DELETE FROM job_search WHERE id = ?", (jid,))
+        conn.execute(
+            "INSERT INTO job_search(id, title, company, preview) VALUES (?,?,?,?)",
+            (jid, title, company, preview),
+        )
+        conn.execute("DELETE FROM job_search_fts WHERE id = ?", (jid,))
+        conn.execute(
+            "INSERT INTO job_search_fts(id, title, company, preview) VALUES (?,?,?,?)",
+            (jid, title, company, preview),
+        )
+
+
+def _sync_job_search_conn(conn: sqlite3.Connection, jobs: Iterable[dict]) -> None:
+    """Refresh index rows for jobs just written. No-op if FTS5 is unavailable."""
+    if not _job_search_ready(conn):
+        return
+    rows: list[tuple] = []
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        jid = str(job.get("id") or "").strip()
+        if not jid:
+            continue
+        rows.append(
+            (
+                jid,
+                str(job.get("title") or ""),
+                str(job.get("company") or ""),
+                _search_preview_text(job),
+            )
+        )
+    if not rows:
+        return
+    try:
+        conn.execute("SAVEPOINT job_search_sync")
+        _upsert_search_rows(conn, rows)
+        conn.execute("RELEASE job_search_sync")
+    except sqlite3.Error:
+        _rollback_savepoint(conn, "job_search_sync")
+
+
+def _delete_job_search_ids(conn: sqlite3.Connection, ids: Iterable[str]) -> None:
+    if not _job_search_ready(conn):
+        return
+    chunk = [str(i) for i in ids if i]
+    if not chunk:
+        return
+    try:
+        conn.execute("SAVEPOINT job_search_del")
+        placeholders = ",".join("?" * len(chunk))
+        conn.execute(
+            f"DELETE FROM job_search WHERE id IN ({placeholders})",
+            chunk,
+        )
+        conn.execute(
+            f"DELETE FROM job_search_fts WHERE id IN ({placeholders})",
+            chunk,
+        )
+        conn.execute("RELEASE job_search_del")
+    except sqlite3.Error:
+        _rollback_savepoint(conn, "job_search_del")
+
+
+def _clear_job_search(conn: sqlite3.Connection) -> None:
+    if not _job_search_ready(conn):
+        return
+    try:
+        conn.execute("SAVEPOINT job_search_clear")
+        conn.execute("DELETE FROM job_search")
+        conn.execute("DELETE FROM job_search_fts")
+        conn.execute("RELEASE job_search_clear")
+    except sqlite3.Error:
+        _rollback_savepoint(conn, "job_search_clear")
+
+
+def _fts_match_token(tok: str) -> str | None:
+    if not tok or not tok[0].isalnum():
+        return None
+    if any(c in tok for c in "\"'*():^"):
+        return None
+    return '"' + tok + '"'
+
+
+def search_preview_tokens(
+    tokens: list[str],
+    *,
+    timeout_s: float = 2.5,
+    limit: int = 8000,
+    path: Path | None = None,
+) -> dict[str, list[str]] | None:
+    """Substring search over the side index.
+
+    Returns ``None`` when ``job_search`` is missing or its row count does not
+    match ``jobs`` (caller keeps the payload scan until the index is warm).
+    A finished side-table scan is complete for title/company/preview. If the
+    deadline hits first, FTS5 token hits fill rows the scan did not reach.
+    """
+    cleaned: list[str] = []
+    for raw in tokens or []:
+        tok = str(raw or "").strip().lower()
+        if tok and tok not in cleaned:
+            cleaned.append(tok)
+    hits: dict[str, list[str]] = {t: [] for t in cleaned}
+    if not cleaned:
+        return hits
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return None
+    try:
+        timeout = float(timeout_s)
+    except (TypeError, ValueError):
+        timeout = 2.5
+    if timeout <= 0:
+        timeout = 2.5
+    try:
+        max_scan = max(1, int(limit))
+    except (TypeError, ValueError):
+        max_scan = 8000
+    conn = None
+    try:
+        conn = connect_readonly_hot(p)
+        jobs_n = int(conn.execute("SELECT COUNT(*) AS n FROM jobs").fetchone()["n"])
+        try:
+            idx_n = int(
+                conn.execute("SELECT COUNT(*) AS n FROM job_search").fetchone()["n"]
+            )
+        except sqlite3.OperationalError:
+            return None
+        if jobs_n != idx_n:
+            return None
+        deadline = time.monotonic() + timeout
+        scanned = 0
+        complete = True
+        cur = conn.execute("SELECT id, title, company, preview FROM job_search")
+        for row in cur:
+            if scanned >= max_scan or time.monotonic() >= deadline:
+                complete = False
+                break
+            scanned += 1
+            jid = str(row["id"] or "").strip()
+            if not jid:
+                continue
+            text = (
+                f"{row['title'] or ''} {row['company'] or ''} {row['preview'] or ''}"
+            ).lower()
+            for tok in cleaned:
+                if len(hits[tok]) >= max_scan:
+                    continue
+                if tok in text:
+                    hits[tok].append(jid)
+            if all(len(hits[tok]) >= max_scan for tok in cleaned):
+                break
+        if not complete:
+            for tok in cleaned:
+                if len(hits[tok]) >= max_scan:
+                    continue
+                match = _fts_match_token(tok)
+                if not match:
+                    continue
+                try:
+                    # LIMIT keeps a common token from returning every id.
+                    # The index still holds every row; this is the response cap.
+                    found = conn.execute(
+                        "SELECT id FROM job_search_fts WHERE job_search_fts MATCH ? LIMIT ?",
+                        (match, int(max_scan)),
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    continue
+                have = set(hits[tok])
+                for frow in found:
+                    if len(hits[tok]) >= max_scan:
+                        break
+                    fid = str(frow["id"] or "").strip()
+                    if fid and fid not in have:
+                        hits[tok].append(fid)
+                        have.add(fid)
+        return hits
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+_search_backfill_lock = threading.Lock()
+_search_backfill_running = False
+
+
+def _backfill_job_search_batch(limit: int = 300, *, path: Path | None = None) -> int:
+    """Index jobs missing from job_search. Returns rows written (0 = caught up)."""
+    with transaction(path) as conn:
+        if not _job_search_ready(conn):
+            return 0
+        try:
+            conn.execute("SAVEPOINT job_search_backfill")
+            conn.execute(
+                "DELETE FROM job_search WHERE id NOT IN (SELECT id FROM jobs)"
+            )
+            conn.execute(
+                "DELETE FROM job_search_fts WHERE id NOT IN (SELECT id FROM jobs)"
+            )
+            missing = conn.execute(
+                "SELECT id, COALESCE(title, ''), COALESCE(company, ''), "
+                "substr(COALESCE(json_extract(payload_json, '$.job_description'), ''), 1, ?) "
+                "FROM jobs WHERE id NOT IN (SELECT id FROM job_search) LIMIT ?",
+                (_SEARCH_PREVIEW_CHARS, int(limit)),
+            ).fetchall()
+            _upsert_search_rows(conn, [(r[0], r[1], r[2], r[3] or "") for r in missing])
+            conn.execute("RELEASE job_search_backfill")
+            return len(missing)
+        except sqlite3.Error:
+            _rollback_savepoint(conn, "job_search_backfill")
+            return 0
+
+
+def _job_search_index_lag(path: Path | None = None) -> int:
+    """Rows in ``jobs`` not yet mirrored in ``job_search`` (0 when caught up)."""
+    try:
+        with connect_readonly_hot(path) as conn:
+            jobs_n = int(conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0])
+            try:
+                idx_n = int(
+                    conn.execute("SELECT COUNT(*) FROM job_search").fetchone()[0]
+                )
+            except sqlite3.OperationalError:
+                return jobs_n
+            return max(0, jobs_n - idx_n)
+    except Exception:
+        return 0
+
+
+def _backfill_job_search_loop() -> None:
+    """Background warm until counts match or repeated write lock contention."""
+    global _search_backfill_running
+    try:
+        zero_streak = 0
+        batches = 0
+        max_batches = 500
+        while batches < max_batches:
+            n = _backfill_job_search_batch(300)
+            batches += 1
+            if n > 0:
+                zero_streak = 0
+                time.sleep(0.02)
+                continue
+            zero_streak += 1
+            if _job_search_index_lag() <= 0:
+                break
+            if zero_streak >= 25:
+                break
+            time.sleep(min(1.0, 0.1 * zero_streak))
+    except Exception:
+        pass
+    finally:
+        with _search_backfill_lock:
+            _search_backfill_running = False
+
+
+def kick_search_index_backfill() -> None:
+    """Warm job_search in the background. Search keeps the scan until counts match."""
+    global _search_backfill_running
+    with _search_backfill_lock:
+        if _search_backfill_running:
+            return
+        _search_backfill_running = True
+    threading.Thread(
+        target=_backfill_job_search_loop,
+        name="job-search-index",
+        daemon=True,
+    ).start()
+
+
 def upsert_job(job: dict, *, path: Path | None = None, bump: bool = True) -> None:
     """Insert or replace one job. Opens its own transaction."""
     upsert_jobs_batch([job], path=path, bump=bump)
@@ -606,10 +1339,25 @@ def upsert_jobs_batch(
     if not rows:
         return 0
     with transaction(path) as conn:
+        added: set[str] = set()
+        removed: set[str] = set()
+        url_bump = False
+        slim_added: list[dict] = []
+        slim_replaced: list[dict] = []
+        if bump:
+            added, removed, url_bump = _url_gen_delta_for_batch(conn, job_list)
+            slim_added, slim_replaced = _slim_rev_delta_for_batch(conn, job_list)
         conn.executemany(_UPSERT_SQL, rows)
         _insert_url_keys_for_jobs_conn(conn, job_list)
+        _sync_job_search_conn(conn, job_list)
         if bump:
-            bump_revision(conn)
+            bump_revision(
+                conn,
+                slim_added=slim_added,
+                slim_replaced=slim_replaced,
+            )
+            if url_bump:
+                bump_url_generation(conn, added=added, removed=removed)
     return len(rows)
 
 
@@ -631,6 +1379,8 @@ def update_job_fields(
         if row is None:
             return None
         job = _payload_from_row(row)
+        old_job = dict(job) if isinstance(job, dict) else {}
+        url_fp_before = _url_column_fingerprint(job)
         for key, value in fields.items():
             if value is _UNSET:
                 continue
@@ -639,7 +1389,20 @@ def update_job_fields(
             job["updated_at"] = now_iso()
         conn.execute(_UPSERT_SQL, _row_tuple(job))
         _insert_url_keys_conn(conn, _url_keys_for_job(job))
-        bump_revision(conn)
+        _sync_job_search_conn(conn, [job])
+        bump_revision(conn, slim_replaced=[job])
+        if _url_column_fingerprint(job) != url_fp_before:
+            try:
+                from dedup_listings import compute_url_gen_delta
+
+                added, removed = compute_url_gen_delta(
+                    updated_url_jobs=[job],
+                    removed_jobs=[old_job],
+                    deleted_ids=set(),
+                )
+                bump_url_generation(conn, added=added, removed=removed)
+            except Exception:
+                bump_url_generation(conn, url_invalidate=True)
         return job
 
 
@@ -652,9 +1415,25 @@ def delete_job(job_id: str, *, path: Path | None = None) -> bool:
     if not jid:
         return False
     with transaction(path) as conn:
+        row = conn.execute(
+            "SELECT payload_json FROM jobs WHERE id = ?", (jid,)
+        ).fetchone()
+        old = _payload_from_row(row) if row is not None else None
         cur = conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
         if cur.rowcount:
-            bump_revision(conn)
+            _delete_job_search_ids(conn, [jid])
+            bump_revision(conn, slim_deleted=[jid])
+            try:
+                from dedup_listings import compute_url_gen_delta
+
+                removed_jobs = [old] if isinstance(old, dict) else []
+                added, removed = compute_url_gen_delta(
+                    removed_jobs=removed_jobs,
+                    deleted_ids={jid},
+                )
+                bump_url_generation(conn, added=added, removed=removed)
+            except Exception:
+                bump_url_generation(conn, url_invalidate=True)
             return True
         return False
 
@@ -676,6 +1455,18 @@ def delete_jobs_by_ids(
     if not ids:
         return 0
     with transaction(path) as conn:
+        removed_jobs: list[dict] = []
+        for i in range(0, len(ids), 400):
+            chunk = ids[i : i + 400]
+            placeholders = ",".join("?" * len(chunk))
+            rows = conn.execute(
+                f"SELECT payload_json FROM jobs WHERE id IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                old = _payload_from_row(row)
+                if isinstance(old, dict):
+                    removed_jobs.append(old)
         n = 0
         for i in range(0, len(ids), 400):
             chunk = ids[i : i + 400]
@@ -685,8 +1476,19 @@ def delete_jobs_by_ids(
                 chunk,
             )
             n += int(cur.rowcount or 0)
+            _delete_job_search_ids(conn, chunk)
         if n:
-            bump_revision(conn)
+            bump_revision(conn, slim_deleted=ids)
+            try:
+                from dedup_listings import compute_url_gen_delta
+
+                added, removed = compute_url_gen_delta(
+                    removed_jobs=removed_jobs,
+                    deleted_ids=set(ids),
+                )
+                bump_url_generation(conn, added=added, removed=removed)
+            except Exception:
+                bump_url_generation(conn, url_invalidate=True)
         return n
 
 
@@ -796,6 +1598,7 @@ def delete_jobs_not_in(
         if not keep:
             cur = conn.execute("DELETE FROM jobs")
             n = cur.rowcount
+            _clear_job_search(conn)
         else:
             # Chunk to stay under SQLite variable limits.
             existing = {
@@ -812,8 +1615,10 @@ def delete_jobs_not_in(
                     chunk,
                 )
                 n += cur.rowcount
+                _delete_job_search_ids(conn, chunk)
         if n:
-            bump_revision(conn)
+            bump_revision(conn, slim_invalidate=True)
+            bump_url_generation(conn, url_invalidate=True)
         return n
 
 
@@ -1000,6 +1805,503 @@ def count_jobs_by_queue(
     return counts
 
 
+def _stamp_payload_select(omit_job_description: bool = False) -> str:
+    """Stamp SELECT. Page path drops the JD body before Python parses JSON."""
+    if omit_job_description:
+        return (
+            "SELECT json_remove(payload_json, '$.job_description') "
+            "AS payload_json, status FROM jobs"
+        )
+    return "SELECT payload_json, status FROM jobs"
+
+
+# List/API chips: hot columns + the JSON fields the sidebar, filters, and
+# slim_job_for_list read. Does not json_remove or parse the full payload.
+# Dossier GET keeps ``get_job`` (full payload_json).
+_CHIP_LIST_SELECT = """
+SELECT
+  id, company, title, status, location, source,
+  date_posted, date_posted_fallback, date_posted_source,
+  created_at, updated_at, apply_url, job_url, company_key,
+  salary_min, salary_max, salary_min_fallback, salary_max_fallback,
+  source_names_json,
+  json_extract(payload_json, '$.region') AS region,
+  json_extract(payload_json, '$.work_mode') AS work_mode,
+  json_extract(payload_json, '$.work_mode_fallback') AS work_mode_fallback,
+  json_extract(payload_json, '$.min_yoe') AS min_yoe,
+  json_extract(payload_json, '$.min_yoe_fallback') AS min_yoe_fallback,
+  json_extract(payload_json, '$.source_url') AS source_url,
+  json_extract(payload_json, '$.needs_url') AS needs_url,
+  json_extract(payload_json, '$.unresolved_apply_url') AS unresolved_apply_url,
+  json_extract(payload_json, '$.easy_apply') AS easy_apply,
+  json_extract(payload_json, '$.apply_kind') AS apply_kind,
+  json_extract(payload_json, '$.jd_incomplete') AS jd_incomplete,
+  json_extract(payload_json, '$.has_description') AS has_description,
+  json_extract(payload_json, '$.multi_opening') AS multi_opening,
+  json_extract(payload_json, '$.clearance') AS clearance,
+  json_extract(payload_json, '$.us_person') AS us_person,
+  json_extract(payload_json, '$.staffing_agency') AS staffing_agency,
+  json_extract(payload_json, '$.c2c') AS c2c,
+  json_extract(payload_json, '$.visa_sponsorship') AS visa_sponsorship,
+  json_extract(payload_json, '$.closed_posting') AS closed_posting,
+  json_extract(payload_json, '$.closed_posting_label') AS closed_posting_label,
+  json_extract(payload_json, '$.deleted_reason') AS deleted_reason,
+  json_extract(payload_json, '$.deleted_at') AS deleted_at,
+  json_extract(payload_json, '$.deleted_reasons') AS deleted_reasons,
+  json_extract(payload_json, '$.status_detail') AS status_detail,
+  json_extract(payload_json, '$.resume_on_disk') AS resume_on_disk,
+  json_extract(payload_json, '$.resume_path') AS resume_path,
+  json_extract(payload_json, '$.skill_tags') AS skill_tags,
+  json_extract(payload_json, '$.sources') AS sources,
+  json_extract(payload_json, '$.alternate_urls') AS alternate_urls,
+  json_extract(payload_json, '$.session_key') AS session_key,
+  substr(COALESCE(json_extract(payload_json, '$.job_description'), ''), 1, 2000)
+    AS job_description_head
+FROM jobs
+""".strip()
+
+_CHIP_BOOL_KEYS = (
+    "needs_url",
+    "unresolved_apply_url",
+    "easy_apply",
+    "multi_opening",
+    "clearance",
+    "us_person",
+    "staffing_agency",
+    "c2c",
+    "closed_posting",
+    "jd_incomplete",
+    "has_description",
+    "resume_on_disk",
+)
+_CHIP_TEXT_KEYS = (
+    "region",
+    "work_mode",
+    "work_mode_fallback",
+    "source_url",
+    "apply_kind",
+    "visa_sponsorship",
+    "closed_posting_label",
+    "deleted_reason",
+    "deleted_at",
+    "status_detail",
+    "resume_path",
+    "session_key",
+)
+_CHIP_JSON_KEYS = (
+    "deleted_reasons",
+    "skill_tags",
+    "sources",
+    "alternate_urls",
+)
+_CHIP_NUM_KEYS = (
+    "min_yoe",
+    "min_yoe_fallback",
+)
+
+
+def _chip_flag(value: Any) -> bool | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("1", "true", "yes"):
+            return True
+        if low in ("0", "false", "no"):
+            return False
+        return None
+    return bool(value)
+
+
+def _chip_job_from_row(row: sqlite3.Row) -> dict | None:
+    """List chip dict. No full payload parse. Preview head feeds JD stamps only."""
+    try:
+        jid = row["id"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    if not jid:
+        return None
+    job: dict[str, Any] = {
+        "id": jid,
+        "company": row["company"],
+        "title": row["title"],
+        "status": row["status"],
+        "location": row["location"],
+        "source": row["source"],
+        "date_posted": row["date_posted"],
+        "date_posted_fallback": row["date_posted_fallback"],
+        "date_posted_source": row["date_posted_source"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "apply_url": row["apply_url"],
+        "job_url": row["job_url"],
+        "company_key": row["company_key"],
+        "salary_min": row["salary_min"],
+        "salary_max": row["salary_max"],
+        "salary_min_fallback": row["salary_min_fallback"],
+        "salary_max_fallback": row["salary_max_fallback"],
+    }
+    raw_names = row["source_names_json"]
+    parsed_names = _coerce_json_field(raw_names)
+    if isinstance(parsed_names, list):
+        job["source_names"] = parsed_names
+    for key in _CHIP_TEXT_KEYS:
+        val = row[key]
+        if isinstance(val, str) and val.strip():
+            job[key] = val
+        elif val not in (None, ""):
+            job[key] = val
+    for key in _CHIP_BOOL_KEYS:
+        flag = _chip_flag(row[key])
+        if flag is not None:
+            job[key] = flag
+    for key in _CHIP_NUM_KEYS:
+        val = row[key]
+        if val is None or val == "":
+            continue
+        try:
+            num = float(val)
+        except (TypeError, ValueError):
+            job[key] = val
+            continue
+        job[key] = int(num) if num.is_integer() else num
+    for key in _CHIP_JSON_KEYS:
+        parsed = _coerce_json_field(row[key])
+        if parsed not in (None, "", [], {}):
+            job[key] = parsed
+    head = row["job_description_head"]
+    if isinstance(head, str) and head.strip():
+        job["job_description"] = head
+    return job
+
+
+def _json_include(job: dict, key: str, type_name: Any, value: Any) -> None:
+    """Copy a JSON field onto ``job`` when the key exists in the payload."""
+    if type_name is None:
+        return
+    kind = str(type_name)
+    if kind == "null":
+        job[key] = None
+        return
+    if kind == "true":
+        job[key] = True
+        return
+    if kind == "false":
+        job[key] = False
+        return
+    if kind in ("array", "object"):
+        if isinstance(value, str):
+            try:
+                job[key] = json.loads(value)
+            except json.JSONDecodeError:
+                job[key] = value
+        else:
+            job[key] = value
+        return
+    if kind == "integer":
+        try:
+            job[key] = int(value)
+        except (TypeError, ValueError):
+            job[key] = value
+        return
+    if kind == "real":
+        try:
+            job[key] = float(value)
+        except (TypeError, ValueError):
+            job[key] = value
+        return
+    job[key] = value
+
+
+_FILTER_JSON_FIELDS = (
+    "region",
+    "work_mode",
+    "work_mode_fallback",
+    "min_yoe",
+    "min_yoe_fallback",
+    "source_url",
+    "needs_url",
+    "unresolved_apply_url",
+    "easy_apply",
+    "apply_kind",
+    "jd_incomplete",
+    "has_description",
+    "multi_opening",
+    "clearance",
+    "us_person",
+    "staffing_agency",
+    "c2c",
+    "visa_sponsorship",
+    "closed_posting",
+    "deleted_reason",
+    "status_detail",
+)
+
+
+def _filter_candidate_from_row(row: sqlite3.Row) -> dict:
+    """Stamp fields for list-filter matching. No JD body."""
+    job: dict[str, Any] = {
+        "id": row["id"],
+        "company": row["company"],
+        "title": row["title"],
+        "status": row["status"],
+        "location": row["location"],
+        "source": row["source"],
+        "date_posted": row["date_posted"],
+        "date_posted_fallback": row["date_posted_fallback"],
+        "date_posted_source": row["date_posted_source"],
+        "salary_min": row["salary_min"],
+        "salary_max": row["salary_max"],
+        "salary_min_fallback": row["salary_min_fallback"],
+        "salary_max_fallback": row["salary_max_fallback"],
+        "apply_url": row["apply_url"],
+        "job_url": row["job_url"],
+    }
+    raw_names = row["source_names_json"]
+    if isinstance(raw_names, str) and raw_names.strip():
+        try:
+            parsed = json.loads(raw_names)
+        except json.JSONDecodeError:
+            parsed = None
+        if parsed is not None:
+            job["source_names"] = parsed
+    for key in _FILTER_JSON_FIELDS:
+        _json_include(job, key, row[f"{key}_type"], row[key])
+    _json_include(job, "sources", row["sources_type"], row["sources_json"])
+    _json_include(
+        job,
+        "apply_url_resolution",
+        row["apply_url_resolution_type"],
+        row["apply_url_resolution_json"],
+    )
+    _json_include(
+        job,
+        "deleted_reasons",
+        row["deleted_reasons_type"],
+        row["deleted_reasons_json"],
+    )
+    state = row["job_description_state"]
+    try:
+        state_i = int(state)
+    except (TypeError, ValueError):
+        state_i = 0
+    if state_i == 1:
+        job["job_description"] = " "
+    elif state_i == 2:
+        job["job_description"] = ""
+    return job
+
+
+_FILTER_CANDIDATE_SQL = """
+SELECT
+  id, company, title, status, location, source,
+  date_posted, date_posted_fallback, date_posted_source,
+  salary_min, salary_max, salary_min_fallback, salary_max_fallback,
+  apply_url, job_url, source_names_json,
+  json_type(payload_json, '$.region') AS region_type,
+  json_extract(payload_json, '$.region') AS region,
+  json_type(payload_json, '$.work_mode') AS work_mode_type,
+  json_extract(payload_json, '$.work_mode') AS work_mode,
+  json_type(payload_json, '$.work_mode_fallback') AS work_mode_fallback_type,
+  json_extract(payload_json, '$.work_mode_fallback') AS work_mode_fallback,
+  json_type(payload_json, '$.min_yoe') AS min_yoe_type,
+  json_extract(payload_json, '$.min_yoe') AS min_yoe,
+  json_type(payload_json, '$.min_yoe_fallback') AS min_yoe_fallback_type,
+  json_extract(payload_json, '$.min_yoe_fallback') AS min_yoe_fallback,
+  json_type(payload_json, '$.source_url') AS source_url_type,
+  json_extract(payload_json, '$.source_url') AS source_url,
+  json_type(payload_json, '$.sources') AS sources_type,
+  json_extract(payload_json, '$.sources') AS sources_json,
+  json_type(payload_json, '$.needs_url') AS needs_url_type,
+  json_extract(payload_json, '$.needs_url') AS needs_url,
+  json_type(payload_json, '$.unresolved_apply_url') AS unresolved_apply_url_type,
+  json_extract(payload_json, '$.unresolved_apply_url') AS unresolved_apply_url,
+  json_type(payload_json, '$.easy_apply') AS easy_apply_type,
+  json_extract(payload_json, '$.easy_apply') AS easy_apply,
+  json_type(payload_json, '$.apply_kind') AS apply_kind_type,
+  json_extract(payload_json, '$.apply_kind') AS apply_kind,
+  json_type(payload_json, '$.apply_url_resolution') AS apply_url_resolution_type,
+  json_extract(payload_json, '$.apply_url_resolution') AS apply_url_resolution_json,
+  json_type(payload_json, '$.jd_incomplete') AS jd_incomplete_type,
+  json_extract(payload_json, '$.jd_incomplete') AS jd_incomplete,
+  json_type(payload_json, '$.has_description') AS has_description_type,
+  json_extract(payload_json, '$.has_description') AS has_description,
+  CASE
+    WHEN json_type(payload_json, '$.job_description') IS NULL THEN 0
+    WHEN length(trim(COALESCE(json_extract(payload_json, '$.job_description'), ''))) > 0 THEN 1
+    ELSE 2
+  END AS job_description_state,
+  json_type(payload_json, '$.multi_opening') AS multi_opening_type,
+  json_extract(payload_json, '$.multi_opening') AS multi_opening,
+  json_type(payload_json, '$.clearance') AS clearance_type,
+  json_extract(payload_json, '$.clearance') AS clearance,
+  json_type(payload_json, '$.us_person') AS us_person_type,
+  json_extract(payload_json, '$.us_person') AS us_person,
+  json_type(payload_json, '$.staffing_agency') AS staffing_agency_type,
+  json_extract(payload_json, '$.staffing_agency') AS staffing_agency,
+  json_type(payload_json, '$.c2c') AS c2c_type,
+  json_extract(payload_json, '$.c2c') AS c2c,
+  json_type(payload_json, '$.visa_sponsorship') AS visa_sponsorship_type,
+  json_extract(payload_json, '$.visa_sponsorship') AS visa_sponsorship,
+  json_type(payload_json, '$.closed_posting') AS closed_posting_type,
+  json_extract(payload_json, '$.closed_posting') AS closed_posting,
+  json_type(payload_json, '$.deleted_reason') AS deleted_reason_type,
+  json_extract(payload_json, '$.deleted_reason') AS deleted_reason,
+  json_type(payload_json, '$.deleted_reasons') AS deleted_reasons_type,
+  json_extract(payload_json, '$.deleted_reasons') AS deleted_reasons_json,
+  json_type(payload_json, '$.status_detail') AS status_detail_type,
+  json_extract(payload_json, '$.status_detail') AS status_detail
+FROM jobs
+"""
+
+
+def list_filter_candidates(
+    *,
+    path: Path | None = None,
+    queue: str | None = None,
+    readonly: bool = True,
+    fast: bool = True,
+) -> list[dict]:
+    """Queue rows as stamp dicts for list filters. No ``job_description`` body."""
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return []
+    where, params = _stamp_where(
+        status=None,
+        statuses=None,
+        queue=queue,
+        exclude_open_stubs=False,
+    )
+    sql = _FILTER_CANDIDATE_SQL + where + " ORDER BY created_at DESC, id ASC"
+    opener = connect_readonly_hot if (readonly and fast) else (
+        connect_readonly if readonly else connect
+    )
+    conn = None
+    try:
+        conn = opener(p)
+        if readonly and fast:
+            rows = _hot_fetchall(conn, sql, params)
+        else:
+            rows = conn.execute(sql, params).fetchall()
+    except sqlite3.OperationalError as e:
+        if fast and is_sqlite_busy(e):
+            raise JobsDbBusy("list_filter_candidates busy") from e
+        raise
+    finally:
+        if conn is not None:
+            conn.close()
+    return [_filter_candidate_from_row(row) for row in rows]
+
+
+def list_open_near_dup_keys(
+    *,
+    path: Path | None = None,
+    readonly: bool = True,
+    fast: bool = True,
+) -> list[dict]:
+    """Open-queue identity columns for near-duplicate grouping. No JD body."""
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return []
+    where, params = _stamp_where(
+        status=None,
+        statuses=None,
+        queue="open",
+        exclude_open_stubs=False,
+    )
+    sql = (
+        "SELECT id, company, title, status, company_key, apply_url, job_url, "
+        "source, json_extract(payload_json, '$.needs_url') AS needs_url FROM jobs"
+        + where
+    )
+    opener = connect_readonly_hot if (readonly and fast) else (
+        connect_readonly if readonly else connect
+    )
+    conn = None
+    try:
+        conn = opener(p)
+        if readonly and fast:
+            rows = _hot_fetchall(conn, sql, params)
+        else:
+            rows = conn.execute(sql, params).fetchall()
+    except sqlite3.OperationalError as e:
+        if fast and is_sqlite_busy(e):
+            raise JobsDbBusy("list_open_near_dup_keys busy") from e
+        raise
+    finally:
+        if conn is not None:
+            conn.close()
+    out: list[dict] = []
+    for row in rows:
+        raw = row["needs_url"]
+        if isinstance(raw, str):
+            needs_flag = raw.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            needs_flag = bool(raw) if raw is not None else False
+        out.append(
+            {
+                "id": row["id"],
+                "company": row["company"] or "",
+                "title": row["title"] or "",
+                "status": row["status"] or "",
+                "company_key": row["company_key"] or "",
+                "apply_url": row["apply_url"] or "",
+                "job_url": row["job_url"] or "",
+                "source": row["source"] or "",
+                "needs_url": needs_flag,
+            }
+        )
+    return out
+
+
+def get_jobs_by_ids(
+    ids: Iterable[str],
+    *,
+    path: Path | None = None,
+    readonly: bool = True,
+    fast: bool = True,
+    omit_job_description: bool = False,
+) -> list[dict]:
+    """Hydrate payloads for ``ids``, in the given order."""
+    wanted = [str(i) for i in ids if i]
+    if not wanted:
+        return []
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return []
+    opener = connect_readonly_hot if (readonly and fast) else (
+        connect_readonly if readonly else connect
+    )
+    by_id: dict[str, dict] = {}
+    conn = None
+    try:
+        conn = opener(p)
+        base = _stamp_payload_select(omit_job_description)
+        for start in range(0, len(wanted), 400):
+            chunk = wanted[start : start + 400]
+            placeholders = ",".join("?" * len(chunk))
+            sql = base + f" WHERE id IN ({placeholders})"
+            if readonly and fast:
+                rows = _hot_fetchall(conn, sql, chunk)
+            else:
+                rows = conn.execute(sql, chunk).fetchall()
+            for row in rows:
+                job = _job_from_stamp_row(row)
+                if not isinstance(job, dict):
+                    continue
+                jid = str(job.get("id") or "")
+                if jid:
+                    by_id[jid] = job
+    except sqlite3.OperationalError as e:
+        if fast and is_sqlite_busy(e):
+            raise JobsDbBusy("get_jobs_by_ids busy") from e
+        raise
+    finally:
+        if conn is not None:
+            conn.close()
+    return [by_id[i] for i in wanted if i in by_id]
+
+
 def list_stamps(
     *,
     path: Path | None = None,
@@ -1014,8 +2316,17 @@ def list_stamps(
     fast: bool = True,
     exclude_open_stubs: bool = False,
     live_first: bool = False,
+    omit_job_description: bool = False,
+    chips_only: bool = False,
 ) -> list[dict]:
-    """Return full job payloads (stamp list consumers strip JD themselves).
+    """Return job payloads for stamp lists.
+
+    ``chips_only=True`` (GET /api/jobs page) selects hot columns and chip
+    JSON fields. It does not ``json_remove`` or parse ``payload_json``.
+    Dossier reads stay on ``get_job`` (full blob).
+
+    ``omit_job_description=True`` drops ``job_description`` inside a full
+    payload parse for callers that still need the rest of the blob.
 
     Optional status / statuses / exclude_statuses / queue for queue-scoped lists.
     Open uses ``exclude_statuses`` (unknown statuses map to Open) plus
@@ -1024,6 +2335,10 @@ def list_stamps(
     ``live_first`` puts nest/deleted last (mixed first-page caseload).
     Hot path: ``readonly=True`` + ``fast=True`` → ~150ms busy timeout.
     """
+    parse_row = _chip_job_from_row if chips_only else _job_from_stamp_row
+    select_sql = (
+        _CHIP_LIST_SELECT if chips_only else _stamp_payload_select(omit_job_description)
+    )
     if (
         queue
         and status is None
@@ -1042,7 +2357,7 @@ def list_stamps(
         p = Path(path) if path is not None else _db_path
         if not db_file_exists(p):
             return []
-        sql = "SELECT payload_json, status FROM jobs" + where
+        sql = select_sql + where
         params: list[Any] = list(qparams)
         hide_reasons = [
             str(s).strip().lower()
@@ -1122,7 +2437,7 @@ def list_stamps(
                 conn.close()
         out: list[dict] = []
         for row in rows:
-            job = _job_from_stamp_row(row)
+            job = parse_row(row)
             if job is not None:
                 out.append(job)
         return out
@@ -1130,7 +2445,7 @@ def list_stamps(
     p = Path(path) if path is not None else _db_path
     if not db_file_exists(p):
         return []
-    sql = "SELECT payload_json, status FROM jobs"
+    sql = select_sql
     clauses: list[str] = []
     params: list[Any] = []
     status_list = [str(s) for s in (statuses or ()) if s is not None and str(s) != ""]
@@ -1229,7 +2544,7 @@ def list_stamps(
             conn.close()
     out_rows: list[dict] = []
     for row in rows:
-        job = _job_from_stamp_row(row)
+        job = parse_row(row)
         if job is not None:
             out_rows.append(job)
     return out_rows
@@ -1356,7 +2671,12 @@ def count_open_stubs(
     return int(row["n"] if row else 0)
 
 
-def load_all_as_dict(*, path: Path | None = None, readonly: bool = False) -> dict:
+def load_all_as_dict(
+    *,
+    path: Path | None = None,
+    readonly: bool = False,
+    omit_job_description: bool = False,
+) -> dict:
     """Shape compatible with jobs.json: {\"jobs\": [...], \"revision\": N}.
 
     ``readonly=True`` uses ``connect_readonly`` (no write_serial, no WAL
@@ -1368,13 +2688,307 @@ def load_all_as_dict(*, path: Path | None = None, readonly: bool = False) -> dic
     opener = connect_readonly if readonly else connect
     with opener(p) as conn:
         revision = int(get_meta(conn, "revision", "0") or 0)
+        payload_expr = (
+            "json_remove(payload_json, '$.job_description')"
+            if omit_job_description
+            else "payload_json"
+        )
         rows = conn.execute(
-            "SELECT payload_json FROM jobs ORDER BY created_at DESC, id ASC"
+            f"SELECT {payload_expr} AS payload_json FROM jobs "
+            "ORDER BY created_at DESC, id ASC"
         ).fetchall()
     return {
         "jobs": [_payload_from_row(r) for r in rows],
         "revision": revision,
     }
+
+
+_MERGE_SLIM_SELECT = """
+    id, source, status, company, title, location,
+    apply_url, job_url, date_posted, created_at, company_key,
+    json_extract(payload_json, '$.source_url') AS source_url,
+    json_extract(payload_json, '$.alternate_urls') AS alternate_urls,
+    json_extract(payload_json, '$.posting_key') AS posting_key,
+    json_extract(payload_json, '$.deleted_reason') AS deleted_reason,
+    json_extract(payload_json, '$.related_listing_ids') AS related_listing_ids,
+    json_extract(payload_json, '$.job_url_direct') AS job_url_direct,
+    json_extract(payload_json, '$.discovery_url') AS discovery_url,
+    json_extract(payload_json, '$.application_url') AS application_url,
+    json_extract(payload_json, '$.needs_url') AS needs_url
+"""
+
+
+def _merge_slim_from_sql_row(row: sqlite3.Row | Any) -> dict:
+    """One identity row for discovery merge (no job_description)."""
+    alt = row["alternate_urls"]
+    rel = row["related_listing_ids"]
+    if isinstance(alt, str) and alt.strip():
+        try:
+            alt = json.loads(alt)
+        except json.JSONDecodeError:
+            alt = []
+    if not isinstance(alt, list):
+        alt = []
+    if isinstance(rel, str) and rel.strip():
+        try:
+            rel = json.loads(rel)
+        except json.JSONDecodeError:
+            rel = None
+    if not isinstance(rel, list):
+        rel = None
+    job = {
+        "id": row["id"],
+        "source": row["source"],
+        "status": row["status"],
+        "company": row["company"],
+        "title": row["title"],
+        "location": row["location"],
+        "apply_url": row["apply_url"],
+        "job_url": row["job_url"],
+        "date_posted": row["date_posted"],
+        "created_at": row["created_at"],
+        "company_key": row["company_key"],
+        "source_url": row["source_url"],
+        "alternate_urls": alt,
+        "posting_key": row["posting_key"],
+        "deleted_reason": row["deleted_reason"],
+        "job_url_direct": row["job_url_direct"],
+        "discovery_url": row["discovery_url"],
+        "application_url": row["application_url"],
+        "_merge_slim": True,
+        "_rel_before": list(rel) if rel else None,
+    }
+    if rel:
+        job["related_listing_ids"] = list(rel)
+    needs = row["needs_url"]
+    if needs in (1, "1", "true", "True"):
+        job["needs_url"] = True
+    return job
+
+
+def merge_slim_row_from_job(job: dict) -> dict:
+    """Slim merge identity from a full or slim job dict (for revision deltas)."""
+    alt = job.get("alternate_urls")
+    if isinstance(alt, str) and alt.strip():
+        try:
+            alt = json.loads(alt)
+        except json.JSONDecodeError:
+            alt = []
+    if not isinstance(alt, list):
+        alt = list(alt) if alt else []
+    rel = job.get("related_listing_ids")
+    if rel is None and job.get("_rel_before"):
+        rel = job.get("_rel_before")
+    if isinstance(rel, str) and rel.strip():
+        try:
+            rel = json.loads(rel)
+        except json.JSONDecodeError:
+            rel = None
+    if not isinstance(rel, list):
+        rel = None
+    slim = {
+        "id": job.get("id"),
+        "source": job.get("source"),
+        "status": job.get("status"),
+        "company": job.get("company"),
+        "title": job.get("title"),
+        "location": job.get("location"),
+        "apply_url": job.get("apply_url"),
+        "job_url": job.get("job_url"),
+        "date_posted": job.get("date_posted"),
+        "created_at": job.get("created_at"),
+        "company_key": job.get("company_key"),
+        "source_url": job.get("source_url"),
+        "alternate_urls": list(alt),
+        "posting_key": job.get("posting_key"),
+        "deleted_reason": job.get("deleted_reason"),
+        "job_url_direct": job.get("job_url_direct"),
+        "discovery_url": job.get("discovery_url"),
+        "application_url": job.get("application_url"),
+        "_merge_slim": True,
+        "_rel_before": list(rel) if rel else None,
+    }
+    if rel:
+        slim["related_listing_ids"] = list(rel)
+    if job.get("needs_url") in (1, True, "1", "true", "True"):
+        slim["needs_url"] = True
+    return slim
+
+
+def load_merge_slim_jobs(*, path: Path | None = None) -> list[dict]:
+    """Identity rows for discovery merge. No job_description payloads.
+
+    Order matches ``load_all_as_dict`` (created_at DESC, id ASC) so first-wins
+    identity matches stay the same. Each dict is marked ``_merge_slim``.
+    """
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return []
+    sql = f"SELECT {_MERGE_SLIM_SELECT} FROM jobs ORDER BY created_at DESC, id ASC"
+    with connect_readonly(p) as conn:
+        rows = conn.execute(sql).fetchall()
+    return [_merge_slim_from_sql_row(row) for row in rows]
+
+
+def apply_merge_writes(
+    upserts: list[dict],
+    deletes: list[str],
+    before_fp: dict[str, str] | None = None,
+    *,
+    path: Path | None = None,
+) -> dict:
+    """Upsert touched jobs and delete dropped ids in one transaction.
+
+    ``before_fp`` is the fingerprint from when an existing row was hydrated.
+    A mismatch means another writer changed it and this merge must not clobber.
+    """
+    clean: list[dict] = []
+    for job in upserts:
+        if not isinstance(job, dict):
+            continue
+        payload = {k: v for k, v in job.items() if not str(k).startswith("_")}
+        if payload.get("id"):
+            clean.append(payload)
+    drop = []
+    seen: set[str] = set()
+    for raw in deletes:
+        jid = str(raw or "").strip()
+        if jid and jid not in seen:
+            seen.add(jid)
+            drop.append(jid)
+    fps = before_fp or {}
+    inserted: list[dict] = []
+    url_edited: list[tuple[dict, dict]] = []
+    deleted_jobs: list[dict] = []
+    with transaction(path) as conn:
+        check_ids = [jid for jid in fps if jid]
+        if check_ids:
+            for start in range(0, len(check_ids), 400):
+                chunk = check_ids[start : start + 400]
+                placeholders = ",".join("?" * len(chunk))
+                rows = conn.execute(
+                    f"SELECT id, payload_json FROM jobs WHERE id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                current: dict[str, str] = {}
+                for row in rows:
+                    try:
+                        payload = json.loads(row[1])
+                    except (TypeError, json.JSONDecodeError):
+                        payload = None
+                    if isinstance(payload, dict):
+                        current[str(row[0])] = _fingerprint(payload)
+                for jid in chunk:
+                    if fps.get(jid) != current.get(jid):
+                        raise RuntimeError(
+                            f"jobs merge conflict on id={jid!r}: "
+                            "row changed since hydrate"
+                        )
+        if clean:
+            try:
+                from dedup_listings import url_columns_fingerprint
+            except Exception:
+                url_columns_fingerprint = None  # type: ignore[assignment,misc]
+            if url_columns_fingerprint is not None:
+                for j in clean:
+                    jid = str(j.get("id") or "").strip()
+                    if not jid:
+                        continue
+                    row = conn.execute(
+                        "SELECT payload_json FROM jobs WHERE id = ?",
+                        (jid,),
+                    ).fetchone()
+                    if row is None:
+                        inserted.append(j)
+                        continue
+                    try:
+                        old = json.loads(row[0])
+                    except (TypeError, json.JSONDecodeError):
+                        inserted.append(j)
+                        continue
+                    if not isinstance(old, dict):
+                        inserted.append(j)
+                        continue
+                    if url_columns_fingerprint(j) != url_columns_fingerprint(old):
+                        url_edited.append((old, j))
+                        inserted.clear()
+                        break
+        if drop:
+            for start in range(0, len(drop), 400):
+                chunk = drop[start : start + 400]
+                placeholders = ",".join("?" * len(chunk))
+                rows = conn.execute(
+                    f"SELECT payload_json FROM jobs WHERE id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    try:
+                        payload = json.loads(row[0])
+                    except (TypeError, json.JSONDecodeError):
+                        payload = None
+                    if isinstance(payload, dict):
+                        deleted_jobs.append(payload)
+        if clean:
+            conn.executemany(_UPSERT_SQL, [_row_tuple(j) for j in clean])
+            _insert_url_keys_for_jobs_conn(conn, clean)
+            _sync_job_search_conn(conn, clean)
+        for start in range(0, len(drop), 400):
+            chunk = drop[start : start + 400]
+            placeholders = ",".join("?" * len(chunk))
+            conn.execute(
+                f"DELETE FROM jobs WHERE id IN ({placeholders})",
+                chunk,
+            )
+            _delete_job_search_ids(conn, chunk)
+        if clean or drop:
+            ins_ids = {str(j.get("id") or "").strip() for j in inserted}
+            slim_rep = [j for j in clean if str(j.get("id") or "").strip() not in ins_ids]
+            rev = bump_revision(
+                conn,
+                slim_added=inserted,
+                slim_replaced=slim_rep,
+                slim_deleted=drop,
+            )
+            if drop or url_edited or inserted:
+                try:
+                    from dedup_listings import compute_url_gen_delta
+
+                    removed_merge = list(deleted_jobs)
+                    updated_url: list[dict] = []
+                    for old, new in url_edited:
+                        removed_merge.append(old)
+                        updated_url.append(new)
+                    added, removed = compute_url_gen_delta(
+                        inserted=inserted,
+                        removed_jobs=removed_merge,
+                        updated_url_jobs=updated_url,
+                        deleted_ids=set(drop),
+                    )
+                    bump_url_generation(conn, added=added, removed=removed)
+                except Exception:
+                    bump_url_generation(conn, url_invalidate=True)
+        else:
+            rev = int(get_meta(conn, "revision", "0") or 0)
+    if clean or drop:
+        try:
+            from dedup_listings import punch_existing_url_cache_after_merge
+
+            removed: list[dict] = list(deleted_jobs)
+            updated_url: list[dict] = []
+            for old, new in url_edited:
+                removed.append(old)
+                updated_url.append(new)
+            punch_existing_url_cache_after_merge(
+                rev,
+                inserted,
+                invalidate=False,
+                removed_jobs=removed or None,
+                updated_url_jobs=updated_url or None,
+                deleted_ids=set(drop),
+            )
+        except Exception:
+            pass
+    return {"upserted": len(clean), "deleted": len(drop), "revision": rev}
 
 
 _URL_KEYS_TTL_S = 900.0
@@ -1397,7 +3011,7 @@ _LINKEDIN_URL_SQL = (
 )
 _NOT_TERMINAL_RESOLVE_SQL = (
     "lower(COALESCE(json_extract(payload_json, '$.apply_resolve_status'), '')) "
-    "NOT IN ('ok', 'easy_apply', 'no_external')"
+    "NOT IN ('ok', 'easy_apply', 'no_external', 'closed_posting')"
 )
 _URL_COLUMN_SQL = (
     "SELECT job_url, apply_url, "
@@ -1406,6 +3020,24 @@ _URL_COLUMN_SQL = (
     "COALESCE(json_extract(payload_json, '$.posting_key'), '') AS posting_key "
     "FROM jobs"
 )
+_URL_COLUMN_ID_SQL = (
+    "SELECT id, job_url, apply_url, "
+    "COALESCE(json_extract(payload_json, '$.source_url'), '') AS source_url, "
+    "json_extract(payload_json, '$.alternate_urls') AS alternate_urls, "
+    "COALESCE(json_extract(payload_json, '$.posting_key'), '') AS posting_key "
+    "FROM jobs"
+)
+
+
+def _yield_url_column_row(row) -> dict[str, Any]:
+    alts = _coerce_json_field(row["alternate_urls"])
+    return {
+        "job_url": row["job_url"] or "",
+        "apply_url": row["apply_url"] or "",
+        "source_url": row["source_url"] or "",
+        "alternate_urls": alts if isinstance(alts, list) else [],
+        "posting_key": row["posting_key"] or "",
+    }
 
 
 def ensure_url_keys_schema(*, path: Path | None = None) -> None:
@@ -1431,14 +3063,45 @@ def iter_job_url_columns(
     opener = connect_readonly if readonly else connect
     with opener(p) as conn:
         for row in conn.execute(_URL_COLUMN_SQL):
-            alts = _coerce_json_field(row["alternate_urls"])
-            yield {
-                "job_url": row["job_url"] or "",
-                "apply_url": row["apply_url"] or "",
-                "source_url": row["source_url"] or "",
-                "alternate_urls": alts if isinstance(alts, list) else [],
-                "posting_key": row["posting_key"] or "",
-            }
+            yield _yield_url_column_row(row)
+
+
+def iter_jobs_sharing_raw_urls(
+    urls: list[str],
+    *,
+    exclude_ids: set[str] | frozenset[str] | None = None,
+    path: Path | None = None,
+    readonly: bool = True,
+) -> Iterator[dict[str, Any]]:
+    """URL-column dicts for live rows that may still own keys from ``urls``."""
+    raw = [str(u or "").strip() for u in urls if str(u or "").strip()]
+    if not raw:
+        return
+    excl = {str(i) for i in (exclude_ids or ()) if i}
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return
+    opener = connect_readonly if readonly else connect
+    placeholders = ",".join("?" * len(raw))
+    clauses = [
+        f"job_url IN ({placeholders})",
+        f"apply_url IN ({placeholders})",
+        f"COALESCE(json_extract(payload_json, '$.source_url'), '') IN ({placeholders})",
+    ]
+    sql = (
+        f"SELECT id, job_url, apply_url, "
+        f"COALESCE(json_extract(payload_json, '$.source_url'), '') AS source_url, "
+        f"json_extract(payload_json, '$.alternate_urls') AS alternate_urls, "
+        f"COALESCE(json_extract(payload_json, '$.posting_key'), '') AS posting_key "
+        f"FROM jobs WHERE ({' OR '.join(clauses)})"
+    )
+    params: list[str] = list(raw) * len(clauses)
+    with opener(p) as conn:
+        for row in conn.execute(sql, params):
+            jid = str(row["id"] or "")
+            if jid and jid in excl:
+                continue
+            yield _yield_url_column_row(row)
 
 
 def clear_url_keys(*, path: Path | None = None) -> None:
@@ -1464,14 +3127,81 @@ def insert_url_keys(keys: Iterable[str], *, path: Path | None = None) -> int:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS url_keys (key TEXT PRIMARY KEY NOT NULL)"
         )
-        for i in range(0, len(rows), 400):
-            chunk = rows[i : i + 400]
-            conn.executemany(
-                "INSERT OR IGNORE INTO url_keys(key) VALUES (?)",
-                chunk,
-            )
-            n += len(chunk)
+        # connect() is autocommit: without BEGIN every key is its own fsync'd commit.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for i in range(0, len(rows), 400):
+                chunk = rows[i : i + 400]
+                conn.executemany(
+                    "INSERT OR IGNORE INTO url_keys(key) VALUES (?)",
+                    chunk,
+                )
+                n += len(chunk)
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
     return n
+
+
+def replace_url_keys(keys: Iterable[str], *, path: Path | None = None) -> tuple[int, int]:
+    """Make ``url_keys`` equal ``keys``, writing only the diff in one transaction.
+
+    Keys are staged in a TEMP table (``temp_store=MEMORY``), so readers keep the
+    full old set until COMMIT. Returns ``(added, removed)``.
+    """
+    p = Path(path) if path is not None else _db_path
+    if not db_file_exists(p):
+        return (0, 0)
+    with connect(p) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS url_keys (key TEXT PRIMARY KEY NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TEMP TABLE IF NOT EXISTS url_keys_next "
+            "(key TEXT PRIMARY KEY NOT NULL)"
+        )
+        try:
+            conn.execute("DELETE FROM temp.url_keys_next")
+            conn.execute("BEGIN")
+            try:
+                batch: list[tuple[str]] = []
+                for k in keys:
+                    if not k:
+                        continue
+                    batch.append((str(k),))
+                    if len(batch) >= 2000:
+                        conn.executemany(
+                            "INSERT OR IGNORE INTO temp.url_keys_next(key) VALUES (?)",
+                            batch,
+                        )
+                        batch.clear()
+                if batch:
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO temp.url_keys_next(key) VALUES (?)",
+                        batch,
+                    )
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                removed = conn.execute(
+                    "DELETE FROM url_keys WHERE key NOT IN "
+                    "(SELECT key FROM temp.url_keys_next)"
+                ).rowcount
+                added = conn.execute(
+                    "INSERT OR IGNORE INTO url_keys(key) "
+                    "SELECT key FROM temp.url_keys_next"
+                ).rowcount
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.execute("DROP TABLE IF EXISTS temp.url_keys_next")
+    return (int(added or 0), int(removed or 0))
 
 
 def url_keys_count(*, path: Path | None = None, readonly: bool = True) -> int:
@@ -1690,15 +3420,18 @@ def replace_all_jobs(
             "CREATE TABLE IF NOT EXISTS url_keys (key TEXT PRIMARY KEY NOT NULL)"
         )
         conn.execute("DELETE FROM url_keys")
+        _clear_job_search(conn)
+        kept = [j for j in jobs if isinstance(j, dict) and j.get("id")]
         if rows:
             conn.executemany(_UPSERT_SQL, rows)
-            _insert_url_keys_for_jobs_conn(
-                conn, [j for j in jobs if isinstance(j, dict) and j.get("id")]
-            )
+            _insert_url_keys_for_jobs_conn(conn, kept)
+            _sync_job_search_conn(conn, kept)
         if revision is None:
-            bump_revision(conn)
+            bump_revision(conn, slim_invalidate=True)
         else:
             set_meta(conn, "revision", str(int(revision)))
+        if rows:
+            bump_url_generation(conn, url_invalidate=True)
         set_meta(conn, "imported_at", now_iso())
     return len(rows)
 
@@ -1748,6 +3481,7 @@ def apply_rmw_diff(
     touched.update(to_delete)
 
     with transaction(path) as conn:
+        rows: list = []
         if touched:
             # Optimistic concurrency: refuse if another writer changed a row
             # we are about to upsert/delete since the RMW snapshot.
@@ -1773,11 +3507,59 @@ def apply_rmw_diff(
                         f"jobs RMW conflict on id={jid!r}: "
                         "row changed since snapshot (concurrent writer)"
                     )
+        payload_by_id: dict[str, dict] = {}
+        if touched:
+            for row in rows:
+                payload = _payload_from_row(row)
+                if isinstance(payload, dict):
+                    payload_by_id[str(row[0])] = payload
+        url_bump = bool(to_delete)
+        inserted: list[dict] = []
+        removed_jobs: list[dict] = []
+        updated_url: list[dict] = []
+        if to_delete:
+            for jid in to_delete:
+                old = payload_by_id.get(jid)
+                if isinstance(old, dict):
+                    removed_jobs.append(old)
+        if to_upsert and not url_bump:
+            for job in to_upsert:
+                jid = str(job.get("id") or "").strip()
+                if not jid:
+                    continue
+                if jid not in before_by_id:
+                    url_bump = True
+                    inserted.append(job)
+                    continue
+                old = payload_by_id.get(jid)
+                if not isinstance(old, dict):
+                    url_bump = True
+                    inserted.append(job)
+                    continue
+                if _url_column_fingerprint(job) != _url_column_fingerprint(old):
+                    url_bump = True
+                    removed_jobs.append(old)
+                    updated_url.append(job)
+        elif to_upsert:
+            for job in to_upsert:
+                jid = str(job.get("id") or "").strip()
+                if not jid:
+                    continue
+                if jid not in before_by_id:
+                    inserted.append(job)
+                else:
+                    old = payload_by_id.get(jid)
+                    if isinstance(old, dict) and _url_column_fingerprint(job) != _url_column_fingerprint(
+                        old
+                    ):
+                        removed_jobs.append(old)
+                        updated_url.append(job)
         if to_upsert:
             conn.executemany(_UPSERT_SQL, [_row_tuple(j) for j in to_upsert])
             # Poll merge uses this path — skip-URL must see new listing URLs
             # without a full url_keys rebuild / jobs hydrate.
             _insert_url_keys_for_jobs_conn(conn, to_upsert)
+            _sync_job_search_conn(conn, to_upsert)
         for i in range(0, len(to_delete), 400):
             chunk = to_delete[i : i + 400]
             if not chunk:
@@ -1787,9 +3569,35 @@ def apply_rmw_diff(
                 f"DELETE FROM jobs WHERE id IN ({placeholders})",
                 chunk,
             )
-        rev = bump_revision(conn) if (to_upsert or to_delete) else int(
-            get_meta(conn, "revision", "0") or 0
-        )
+            _delete_job_search_ids(conn, chunk)
+        if to_upsert or to_delete:
+            ins_ids = {str(j.get("id") or "").strip() for j in inserted}
+            slim_rep = [
+                j
+                for j in to_upsert
+                if str(j.get("id") or "").strip() not in ins_ids
+            ]
+            rev = bump_revision(
+                conn,
+                slim_added=inserted,
+                slim_replaced=slim_rep,
+                slim_deleted=to_delete,
+            )
+            if url_bump:
+                try:
+                    from dedup_listings import compute_url_gen_delta
+
+                    added, removed = compute_url_gen_delta(
+                        inserted=inserted,
+                        removed_jobs=removed_jobs,
+                        updated_url_jobs=updated_url,
+                        deleted_ids=set(to_delete),
+                    )
+                    bump_url_generation(conn, added=added, removed=removed)
+                except Exception:
+                    bump_url_generation(conn, url_invalidate=True)
+        else:
+            rev = int(get_meta(conn, "revision", "0") or 0)
     return {
         "upserted": len(to_upsert),
         "deleted": len(to_delete),
@@ -1799,6 +3607,15 @@ def apply_rmw_diff(
 
 
 def _fingerprint(job: dict) -> str:
+    """Canonical JSON for RMW equality. orjson sort-keys matches stdlib dumps."""
+    if orjson is not None:
+        try:
+            return orjson.dumps(
+                job,
+                option=orjson.OPT_SORT_KEYS | orjson.OPT_NON_STR_KEYS,
+            ).decode()
+        except (TypeError, ValueError):
+            pass
     return json.dumps(job, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 

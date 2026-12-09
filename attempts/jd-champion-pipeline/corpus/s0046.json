@@ -1,0 +1,20 @@
+{
+  "id": "s0046",
+  "key": "51d57d60e1d3",
+  "source": "linkedin",
+  "source_family": "linkedin",
+  "company": "Center Identity",
+  "title": "AI Engineer",
+  "issue_tags": [
+    "plain"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 1532,
+  "text": "Company Description\nCenter Identity leverages patented technology to address vulnerabilities in traditional account recovery methods. By utilizing the visual memory of end users, the company ensures secure and efficient account recovery solutions. Our innovative approach redefines digital security, offering a seamless and user-friendly experience. Center Identity is at the forefront of advancing security through groundbreaking technology.\nRole Description\nThis is a full-time, on-site role for an AI Engineer based in Portland, OR. The AI Engineer will work on developing and implementing AI models, focusing on pattern recognition, neural networks, and natural language processing (NLP). Key responsibilities include designing algorithms, building scalable software solutions, collaborating with cross-functional teams, and researching advancements in AI to enhance the company’s patented technology.\nQualifications\nComprehensive knowledge in Pattern Recognition and Neural Networks\nStrong foundation in Computer Science principles and Software Development\nExperience working with Natural Language Processing (NLP)\nAbility to collaborate effectively in an on-site team environment\nAnalytical problem-solving skills and ability to implement innovative solutions\nBachelor’s or Master’s degree in Computer Science, Artificial Intelligence, or a similar field\nProficiency in programming languages such as Python, TensorFlow, or PyTorch is an advantage\nFamiliarity with working on patented technologies is a plus\nShow more\nShow less",
+  "html": "",
+  "gold": "#### Company Description\n\nCenter Identity leverages patented technology to address vulnerabilities in traditional account recovery methods.\n\nBy utilizing the visual memory of end users, the company ensures secure and efficient account recovery solutions.\n\nOur innovative approach redefines digital security, offering a seamless and user-friendly experience.\n\nCenter Identity is at the forefront of advancing security through groundbreaking technology.\n\n#### Role Description\n\nThis is a full-time, on-site role for an AI Engineer based in Portland, OR. The AI Engineer will work on developing and implementing AI models, focusing on pattern recognition, neural networks, and natural language processing (NLP).\n\nKey responsibilities include designing algorithms, building scalable software solutions, collaborating with cross-functional teams, and researching advancements in AI to enhance the company’s patented technology.\n\n#### Qualifications\n\nComprehensive knowledge in Pattern Recognition and Neural Networks\n\nStrong foundation in Computer Science principles and Software Development\n\nExperience working with Natural Language Processing (NLP)\n\nAbility to collaborate effectively in an on-site team environment\n\nAnalytical problem-solving skills and ability to implement innovative solutions\n\nBachelor’s or Master’s degree in Computer Science, Artificial Intelligence, or a similar field\n\nProficiency in programming languages such as Python, TensorFlow, or PyTorch is an advantage\n\nFamiliarity with working on patented technologies is a plus\n\nShow more\n\nShow less",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

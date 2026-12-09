@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en" data-theme="classic">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=390, initial-scale=1, viewport-fit=cover">
+<title>narrow-width measure 390</title>
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/theme.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/omnidex-shell.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/portal.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/portal_extras.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/list_search.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/filter_drawer.css">
+<link rel="stylesheet" href="file:///Users/job/Projects/job-hunter/dashboard/static/jobs_map.css">
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #000; color: #d2d6dc;
+    width: 390px !important; max-width: 390px !important;
+    overflow: hidden;
+    /* Phone shell as fixed containing block (real devices: viewport == shell). */
+    transform: translateZ(0);
+  }
+  #portal-app.ops-shell {
+    position: fixed; top: 0; left: 0; width: 390px !important; max-width: 390px !important;
+    height: 844px; display: flex; flex-direction: column;
+    min-height: 480px; background: #000; color: #d2d6dc;
+    overflow: hidden;
+  }
+  .tag { display: inline-flex; align-items: center; font-size: 10px; line-height: 1.2; padding: 2px 6px; border: 1px solid #333; border-radius: 4px; }
+  .skill-cat { display: grid; grid-template-columns: 14em minmax(0, 1fr); column-gap: 6px; margin: 5px 0; font-size: 10px; }
+  .skill-cat-label { white-space: nowrap; color: #8b919a; }
+  .skill-cat .meta-line { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+  .jobs-map-stage { background: #102030; min-height: 180px; }
+  #measure-out { position: fixed; left: 0; right: 0; bottom: 0; z-index: 9999; max-height: 40%; overflow: auto; background: #111c; color: #9f9; font: 11px/1.35 ui-monospace, monospace; padding: 8px; white-space: pre-wrap; }
+</style>
+</head>
+<body class="jh-list-search jh-fd mobile-list-open">
+<div id="portal-app" class="ops-shell" style="position:fixed;inset:0;min-height:480px;display:flex;flex-direction:column">
+  <header class="ops-header">
+    <div class="header-start">
+      <button type="button" class="mobile-chrome-btn" id="mobile-list-toggle" aria-expanded="true">☰</button>
+      <div class="brand"><span class="mark">OmniDex</span></div>
+    </div>
+    <div class="header-actions">
+      <button type="button" class="profile-symbol" aria-label="Account">YC</button>
+    </div>
+    <div class="mission-center">
+      <div class="mission-stats">
+        <button type="button" class="mstat active"><span class="n">128</span><span class="l">OPEN</span></button>
+        <button type="button" class="mstat"><span class="n">3</span><span class="l">IN PROG</span></button>
+      </div>
+    </div>
+  </header>
+  <div class="ops-body" id="ops-body">
+    <button type="button" class="mobile-list-backdrop" id="mobile-list-backdrop" aria-label="Close job list"></button>
+    <aside class="pane" id="queue-pane" aria-label="Job list">
+      <!-- Post list_search boot: findbar first, leftover empty toolbar + orphaned filters shell -->
+      <div id="jh-findbar" class="jh-findbar">
+        <div class="list-search">
+          <input id="search" type="search" placeholder="Search titles, companies, skills, or cities" value="">
+          <span class="list-search-icon" aria-hidden="true">⌕</span>
+          <button type="button" class="jh-search-clear" hidden>×</button>
+        </div>
+        <button type="button" class="filters-toggle" id="filters-toggle" aria-expanded="false">
+          <span class="filters-toggle-label"><span class="filters-toggle-word">Filters</span></span>
+        </button>
+        <button type="button" class="map-toggle" id="map-toggle" aria-pressed="false" aria-label="Map">◉</button>
+        <div class="jh-search-meta">
+          <span id="jh-search-count" class="jh-search-count">128 matches</span>
+          <span id="jh-search-reason" class="jh-search-reason">ranked</span>
+        </div>
+      </div>
+      <div class="list-filters-toolbar">
+        <div class="list-filters" id="list-filters">
+          <button type="button" class="filters-mobile-backdrop" id="filters-mobile-backdrop" aria-label="Dismiss filters" tabindex="-1"></button>
+          <div class="filters-popover" id="filters-popover" role="dialog" aria-label="List filters">
+            <div id="jh-filter-drawer">
+              <div class="jh-fd-head">
+                <h2>Filters</h2>
+                <span id="jh-filter-count">3 on</span>
+                <button type="button" class="jh-fd-close">Close</button>
+              </div>
+              <section class="jh-fd-sec">
+                <span class="jh-fd-label">Years</span>
+                <div class="jh-fd-read">0 – 8</div>
+                <div class="jh-fd-dual">
+                  <input type="range" min="0" max="20" value="0">
+                  <input type="range" min="0" max="20" value="8">
+                </div>
+                <div class="jh-fd-nums">
+                  <input type="number" value="0"><span>–</span><input type="number" value="8">
+                </div>
+              </section>
+              <section class="jh-fd-sec">
+                <span class="jh-fd-label">Regions</span>
+                <div class="jh-fd-list">
+                  <button type="button" class="jh-fd-chip is-on">US</button>
+                  <button type="button" class="jh-fd-chip">India</button>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="job-list" id="job-list">
+        <div class="job-row" data-id="1">
+          <div class="status-rail open"></div>
+          <div>
+            <div class="co">PricewaterhouseCoopers</div>
+            <div class="ttl">Senior Associate, GenAI Platform Engineering</div>
+            <div class="meta-line">
+              <span class="tag">8+</span>
+              <span class="tag">adzuna</span>
+              <span class="tag">Direct apply</span>
+            </div>
+          </div>
+          <div class="row-trailing"><span class="job-age-rel">2m</span><button type="button" class="ux-hide" aria-label="Hide">⋯</button></div>
+        </div>
+        <div class="job-row" data-id="2">
+          <div class="status-rail open"></div>
+          <div>
+            <div class="co">VDart Software Services</div>
+            <div class="ttl">AI Engineer</div>
+            <div class="meta-line">
+              <span class="tag">15+</span>
+              <span class="tag">adzuna</span>
+              <span class="tag">Staffing agency</span>
+            </div>
+          </div>
+          <div class="row-trailing"><span class="job-age-rel">2m</span><button type="button" class="ux-hide" aria-label="Hide">⋯</button></div>
+        </div>
+      </div>
+      <div class="jobs-map-panel" id="jobs-map-panel" hidden>
+        <div class="jobs-map-bar">
+          <p class="jobs-map-stats">42 pins</p>
+          <p class="jobs-map-note">OpenStreetMap · city centroids</p>
+          <button type="button" class="jobs-map-close">Close map</button>
+        </div>
+        <div class="jobs-map-frame">
+          <div class="jobs-map-stage"><div class="jobs-map-canvas"></div></div>
+          <aside class="jobs-map-drawer">
+            <div class="jobs-map-drawer-bar"><strong>Austin, TX</strong><button type="button" class="jobs-map-drawer-close">×</button></div>
+            <div class="jobs-map-drawer-list">
+              <button type="button" class="jobs-map-job"><span class="jobs-map-job-title">ML Engineer</span><span class="jobs-map-job-meta">Acme · 2d</span></button>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </aside>
+    <main class="pane dossier" id="dossier-pane" aria-label="Job details">
+      <div class="dossier-scroll" id="dossier">
+        <div class="id-band">
+          <div class="status-now">Open</div>
+          <h1 style="font-size:18px;margin:0 0 6px">Senior Associate, GenAI Platform Engineering</h1>
+          <div class="meta-line detail-tags">
+            <span class="tag">Remote</span>
+            <span class="tag">8+ YOE</span>
+            <span class="tag">$160k–$210k</span>
+          </div>
+          <div class="source-chips">
+            <a class="source-chip" href="#">Greenhouse</a>
+            <a class="source-chip" href="#">LinkedIn</a>
+          </div>
+        </div>
+        <div class="actions-row" style="display:flex;flex-wrap:wrap;gap:6px;margin:10px 0">
+          <button type="button" class="act primary">Apply directly</button>
+          <div class="status-seg">
+            <button type="button" class="status-btn">In progress</button>
+            <button type="button" class="status-btn">Applied</button>
+            <button type="button" class="status-btn">Open</button>
+          </div>
+          <button type="button" class="act">Files</button>
+        </div>
+        <div class="skill-cat"><span class="skill-cat-label">Languages</span><div class="meta-line"><span class="tag">Python</span><span class="tag">TypeScript</span><span class="tag">SQL</span></div></div>
+        <div class="skill-cat"><span class="skill-cat-label">Cloud &amp; platforms</span><div class="meta-line"><span class="tag">AWS</span><span class="tag">Kubernetes</span></div></div>
+        <p style="margin:12px 0;line-height:1.45">Job description prose for layout check. Should not horizontally overflow the dossier at phone width.</p>
+      </div>
+    </main>
+  </div>
+</div>
+<pre id="measure-out">measuring…</pre>
+<script>
+(function () {
+  const W = 390, H = 844;
+  function box(el) {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { id: el.id || el.className, x: r.x, y: r.y, w: r.width, h: r.height, r: r.right, b: r.bottom };
+  }
+  function overlaps(a, b) {
+    if (!a || !b) return false;
+    return !(a.r <= b.x || b.r <= a.x || a.b <= b.y || b.b <= a.y);
+  }
+  function overflows(b, label) {
+    if (!b) return { label, ok: false, reason: "missing" };
+    const ox = b.x < -1 || b.r > W + 1;
+    const oy = b.y < -1 || b.b > H + 1;
+    const zero = b.w < 2 || b.h < 2;
+    return { label, ok: !(ox || oy || zero), ox, oy, zero, box: b };
+  }
+
+  const modes = [];
+
+  function scoreList() {
+    document.body.classList.add("mobile-list-open");
+    document.body.classList.remove("jobs-map-open");
+    document.getElementById("list-filters").classList.remove("open");
+    document.getElementById("filters-toggle").setAttribute("aria-expanded", "false");
+    document.getElementById("jobs-map-panel").hidden = true;
+    const findbar = box(document.getElementById("jh-findbar"));
+    const toolbar = box(document.querySelector(".list-filters-toolbar"));
+    const list = box(document.getElementById("job-list"));
+    const row = box(document.querySelector(".job-row"));
+    const search = box(document.querySelector("#jh-findbar .list-search"));
+    const filtBtn = box(document.getElementById("filters-toggle"));
+    const mapBtn = box(document.getElementById("map-toggle"));
+    const defects = [];
+    const f = overflows(findbar, "findbar");
+    if (!f.ok) defects.push(f);
+    if (search && (search.w < 80 || search.r > W + 1)) defects.push({ label: "search", ok: false, box: search });
+    if (filtBtn && filtBtn.r > W + 1) defects.push({ label: "filters-btn", ok: false, box: filtBtn });
+    if (mapBtn && mapBtn.r > W + 1) defects.push({ label: "map-btn", ok: false, box: mapBtn });
+    if (toolbar && findbar && overlaps(toolbar, findbar) && toolbar.h > 8 && findbar.h > 8) {
+      defects.push({ label: "toolbar∩findbar", ok: false, toolbar, findbar });
+    }
+    if (list && findbar && overlaps(list, findbar)) defects.push({ label: "list∩findbar", ok: false });
+    if (row && row.r > W + 1) defects.push({ label: "job-row-overflow", ok: false, box: row });
+    // empty toolbar still claims filt grid area beside missing search → wasted / collide
+    if (toolbar && toolbar.w > 0 && (!document.getElementById("filters-toggle").closest(".list-filters-toolbar"))) {
+      if (findbar && Math.abs(toolbar.y - findbar.y) < 60 && (toolbar.w >= 8 || findbar.x >= 8)) {
+        defects.push({ label: "leftover-toolbar-row", ok: false, toolbar, findbar });
+      }
+    }
+    if (findbar && filtBtn && mapBtn && search) {
+      const row1 = Math.max(filtBtn.b, mapBtn.b, search.b) - Math.min(filtBtn.y, mapBtn.y, search.y);
+      if (filtBtn.r > W + 1 || mapBtn.r > W + 1 || search.r > W + 1) {
+        defects.push({ label: "findbar-controls-overflow", ok: false });
+      }
+      if (row1 > 56 && search.w < 120) defects.push({ label: "findbar-crushed-search", ok: false, searchW: search.w });
+    }
+    return { mode: "list", defects, findbar, toolbar, list, search, filtBtn, mapBtn, row };
+  }
+
+  function scoreDrawer() {
+    document.body.classList.add("mobile-list-open");
+    document.body.classList.remove("jobs-map-open");
+    document.getElementById("list-filters").classList.add("open");
+    document.getElementById("filters-toggle").setAttribute("aria-expanded", "true");
+    document.getElementById("jobs-map-panel").hidden = true;
+    // mimic list_search drawer top offset
+    document.documentElement.style.setProperty("--jh-drawer-top", "0px");
+    const pop = box(document.getElementById("filters-popover"));
+    const dual = box(document.querySelector(".jh-fd-dual"));
+    const nums = box(document.querySelector(".jh-fd-nums"));
+    const app = box(document.getElementById("portal-app"));
+    const limitR = app ? app.r : W;
+    const limitW = app ? app.w : W;
+    const defects = [];
+    if (!pop || pop.w < 100) defects.push({ label: "drawer-missing", ok: false, box: pop });
+    else {
+      if (pop.x < -2 || pop.r > limitR + 2) defects.push({ label: "drawer-x", ok: false, box: pop, limitR });
+      if (pop.w > limitW + 2) defects.push({ label: "drawer-wider-than-app", ok: false, box: pop, limitW });
+    }
+    if (nums && nums.r > limitR + 2) defects.push({ label: "drawer-nums-overflow", ok: false, box: nums });
+    if (dual && dual.r > limitR + 2) defects.push({ label: "drawer-slider-overflow", ok: false, box: dual });
+    return { mode: "drawer", defects, pop, dual, nums };
+  }
+
+  function scoreMap() {
+    document.body.classList.add("mobile-list-open", "jobs-map-open");
+    document.getElementById("list-filters").classList.remove("open");
+    document.getElementById("jobs-map-panel").hidden = false;
+    const panel = box(document.querySelector(".jobs-map-panel"));
+    const bar = box(document.querySelector(".jobs-map-bar"));
+    const frame = box(document.querySelector(".jobs-map-frame"));
+    const drawer = box(document.querySelector(".jobs-map-drawer"));
+    const stage = box(document.querySelector(".jobs-map-stage"));
+    const findbar = box(document.getElementById("jh-findbar"));
+    const defects = [];
+    if (!panel || panel.h < 80) defects.push({ label: "map-panel-short", ok: false, box: panel });
+    if (bar && bar.r > W + 2) defects.push({ label: "map-bar-overflow", ok: false, box: bar });
+    if (frame && frame.r > W + 2) defects.push({ label: "map-frame-overflow", ok: false, box: frame });
+    if (stage && stage.w < 80) defects.push({ label: "map-stage-narrow", ok: false, box: stage });
+    if (findbar && panel && overlaps(findbar, panel) && findbar.h > 10 && panel.h > 10) {
+      // findbar may sit above panel; overlap of rects that share y band is bad
+      const yBand = Math.min(findbar.b, panel.b) - Math.max(findbar.y, panel.y);
+      if (yBand > 8) defects.push({ label: "findbar∩map", ok: false, yBand });
+    }
+    return { mode: "map", defects, panel, bar, frame, drawer, stage, findbar };
+  }
+
+  function scoreDetail() {
+    document.body.classList.remove("mobile-list-open", "jobs-map-open");
+    document.getElementById("list-filters").classList.remove("open");
+    document.getElementById("jobs-map-panel").hidden = true;
+    const dossier = box(document.getElementById("dossier-pane"));
+    const actions = box(document.querySelector(".actions-row"));
+    const skill = box(document.querySelector(".skill-cat"));
+    const label = box(document.querySelector(".skill-cat-label"));
+    const defects = [];
+    if (dossier && dossier.r > W + 2) defects.push({ label: "dossier-overflow", ok: false, box: dossier });
+    if (actions && actions.r > W + 2) defects.push({ label: "actions-overflow", ok: false, box: actions });
+    if (skill && skill.r > W + 2) defects.push({ label: "skills-overflow", ok: false, box: skill });
+    if (label && skill && label.w > skill.w * 0.55 && skill.w < 360) {
+      // 14em label eats most of 390px → chips wrap into overflow or crushed column
+      defects.push({ label: "skills-label-wide", ok: false, labelW: label.w, skillW: skill.w });
+    }
+    return { mode: "detail", defects, dossier, actions, skill, label };
+  }
+
+  const results = [scoreList(), scoreDrawer(), scoreMap(), scoreDetail()];
+  const allDefects = results.flatMap((r) => r.defects.map((d) => r.mode + ":" + d.label));
+  const summary = {
+    viewport: { W, H },
+    defectCount: allDefects.length,
+    defects: allDefects,
+    modes: results.map((r) => ({ mode: r.mode, n: r.defects.length, defects: r.defects.map((d) => d.label) })),
+  };
+  document.getElementById("measure-out").textContent = "MEASURE_JSON\n" + JSON.stringify(summary, null, 2);
+  document.title = "defects=" + summary.defectCount;
+})();
+</script>
+</body>
+</html>

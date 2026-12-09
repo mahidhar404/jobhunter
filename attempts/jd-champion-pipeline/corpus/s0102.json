@@ -1,0 +1,20 @@
+{
+  "id": "s0102",
+  "key": "0609db5ca358",
+  "source": "himalayas",
+  "source_family": "other",
+  "company": "Bitful",
+  "title": "Data Engineer",
+  "issue_tags": [
+    "plain"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 1593,
+  "text": "Work in an Azure data warehouse environment, which includes developing database designs and architecture, data modeling and metadata repository creation\nWork with Architects, Technical Leads and Business Teams and contributes to the development of technical designs\nSecure data migrations & transformations to/from clients, customers, and vendors\nProvides technical database consultation on application development, global infrastructure, and other database administration efforts related to specific DBMS\nConduct data profiling, cataloging, and mapping for technical design and construction of technical data flows\nMigrate current ETL and SSIS packages to Synapse\nRequirements\n2-3+ Years of proven experience performing large data migration and transformation efforts\nStrong hands-on experience with Microsoft Azure Data & Analytics including Azure Synapse, Azure Data Factory, & Azure Data Lake Storage\nExperience in writing complex SQL queries and creating data models\nExperience or exposure to TSQL, SQL server, PL/SQL\nExperience or exposure to Informatica PowerCenter, Star Schema, Snowflake Schema\nDatabase performance tuning\nData warehouse and data mart experience\nStrong knowledge of various data structures and the ability to extract data from various data sources (such as Cognos, Informatica, Hyperion, etc.)\nBenefits\nEducation Assistance/Student Loan Repayment - up to $2400 annually\nRemote work allowance\nInternet reimbursement\nBench pay\nProfit share\nHealthcare reimbursement\n401k - 4% match\nShort-Term disability\nLong-Term disability\nLife Insurance\nOriginally posted on\nHimalayas",
+  "html": "",
+  "gold": "Work in an Azure data warehouse environment, which includes developing database designs and architecture, data modeling and metadata repository creation\n\nWork with Architects, Technical Leads and Business Teams and contributes to the development of technical designs\n\nSecure data migrations & transformations to/from clients, customers, and vendors\n\nProvides technical database consultation on application development, global infrastructure, and other database administration efforts related to specific DBMS\n\nConduct data profiling, cataloging, and mapping for technical design and construction of technical data flows\n\nMigrate current ETL and SSIS packages to Synapse\n\n#### Requirements\n\n2-3+ Years of proven experience performing large data migration and transformation efforts\n\nStrong hands-on experience with Microsoft Azure Data & Analytics including Azure Synapse, Azure Data Factory, & Azure Data Lake Storage\n\nExperience in writing complex SQL queries and creating data models\n\nExperience or exposure to TSQL, SQL server, PL/SQL\n\nExperience or exposure to Informatica PowerCenter, Star Schema, Snowflake Schema\n\nDatabase performance tuning\n\nData warehouse and data mart experience\n\nStrong knowledge of various data structures and the ability to extract data from various data sources (such as Cognos, Informatica, Hyperion, etc.)\n\n#### Benefits\n\nEducation Assistance/Student Loan Repayment - up to $2400 annually\n\nRemote work allowance\n\nInternet reimbursement\n\nBench pay\n\nProfit share\n\nHealthcare reimbursement\n\n401k - 4% match\n\nShort-Term disability\n\nLong-Term disability\n\n#### Life Insurance\n\nOriginally posted on\n\nHimalayas",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

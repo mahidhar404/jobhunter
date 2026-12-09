@@ -1,0 +1,20 @@
+{
+  "id": "s0148",
+  "key": "0665919219c7",
+  "source": "remoteok",
+  "source_family": "other",
+  "company": "RedMimicry",
+  "title": "Software Developer Security Analytics",
+  "issue_tags": [
+    "markdown"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 551,
+  "text": "Remote - Location: Mostly remote (within Germany), with monthly in-person collaboration at our Berlin officeHours: Full-time, 40 hours per weekContract: Fixed-termSalary: EUR 69,000 â 77,000We are building a new capability that turns fragmented, noisy security logs...\nPlease mention the word **CONTINUITY** and tag RNzEuMjA0LjI0LjE2 when applying to show you read the job post completely (#RNzEuMjA0LjI0LjE2). This is a beta feature to avoid spam applicants. Companies can search these words to find applicants that read this and see they're human.",
+  "html": "",
+  "gold": "Remote - Location: Mostly remote (within Germany), with monthly in-person collaboration at our Berlin officeHours: Full-time, 40 hours per weekContract: Fixed-termSalary: EUR 69,000 â 77,000We are building a new capability that turns fragmented, noisy security logs...\nPlease mention the word **CONTINUITY** and tag RNzEuMjA0LjI0LjE2 when applying to show you read the job post completely (#RNzEuMjA0LjI0LjE2). This is a beta feature to avoid spam applicants. Companies can search these words to find applicants that read this and see they're human.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

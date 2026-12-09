@@ -1,0 +1,13 @@
+[Unit]
+Description=Jobright sign-in desktop (Xvfb + Chromium + x11vnc on Tailscale)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/home/yoges/.jobright/jobright-vnc.sh
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

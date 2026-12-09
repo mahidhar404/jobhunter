@@ -61,6 +61,7 @@ import os
 import re
 import unicodedata
 from datetime import date, datetime, timezone
+from urllib.parse import urlparse
 
 # People-manager / exec titles plus above-senior IC ladder (staff /
 # principal / lead / architect / mts / fellow / distinguished). Word
@@ -116,9 +117,65 @@ SENIORITY_EXCLUDE_HINTS = [
 ]
 
 # Exact date_posted this many local calendar days old (or older) is
-# stale_listing (always-on permanent). Inclusive: posted today-10 prunes.
-# date_posted_fallback / ~ never prunes. Keep in sync with server.py / app.js.
-STALE_LISTING_MAX_AGE_DAYS = 10
+# stale_listing (always-on permanent). Inclusive: posted today-15 prunes.
+# This is the canonical Open age cap for non-Built-In sources. server.py
+# re-exports it; jobs_export and dashboard/static/app.js must use the same
+# number for those sources. Built In uses BUILTIN_STALE_MAX_AGE_DAYS so a
+# Past-month search (daysSinceUpdated=30), including a 21-day repost, can land.
+# Exact date_posted and date_posted_fallback (~) both prune at this age.
+# created_at never prunes.
+STALE_LISTING_MAX_AGE_DAYS = 15
+# daysSinceUpdated=30 includes a posting dated today-30. Age >= 31 prunes,
+# so day 30 still lands. Feeds and scouts stay on the 15-day cap.
+BUILTIN_STALE_MAX_AGE_DAYS = 31
+# Employer ATS boards list only jobs that are still open. date_posted is
+# when the role went up, not a closed signal. Age-pruning those rows at
+# harvest drops live US roles (Rippling ~40d, Breezy ~50d, Pinpoint ~90d).
+# Closed-posting checks remove them after the board drops the role.
+LIVE_ATS_BOARD_SOURCES = frozenset({
+    "greenhouse",
+    "lever",
+    "ashby",
+    "recruitee",
+    "personio",
+    "smartrecruiters",
+    "workable",
+    "rippling",
+    "breezy",
+    "bamboohr",
+    "teamtailor",
+    "jazzhr",
+    "pinpoint",
+})
+_LIVE_ATS_HOST_MARKS = (
+    "greenhouse.io",
+    "lever.co",
+    "ashbyhq.com",
+    "smartrecruiters.com",
+    "workable.com",
+    "bamboohr.com",
+    "recruitee.com",
+    "personio.de",
+    "personio.com",
+    "rippling.com",
+    "teamtailor.com",
+    "pinpointhq.com",
+    "breezy.hr",
+    "applytojob.com",
+)
+_EMPTY_POSTED = frozenset({"", "nan", "nat", "none", "null"})
+_USABLE_HTTP_RE = re.compile(r"^https?://", re.I)
+# Former personal-fit deletes. Filters only — ingest and sweeps must ignore them.
+PERSONAL_FIT_PRUNE_REASONS = frozenset(
+    {
+        "management_track",
+        "non_us_location",
+        "clearance_or_intel",
+        "excessive_yoe",
+        "citizenship_or_greencard",
+        "contract",
+    }
+)
 
 # Clear non-US geography. Ambiguous bare US-namesake towns that are rare in
 # tech postings (London, Paris, Melbourne, Berlin) are treated as non-US —
@@ -214,7 +271,7 @@ US_LOCATION_STRONG_RE = re.compile(
     r"united\s+states|u\.s\.a\.?|u\.s(?!\w)|\busa\b|\bus\b|"
     r"remote[,\s/-]*us|us[,\s/-]*remote|us[-\s]?based|us[-\s]?only|"
     r"alabama|alaska|arizona|arkansas|california|colorado|connecticut|"
-    r"delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|"
+    r"delaware|florida|georgia|hawaii|idaho|illinois|indianapolis|indiana|iowa|"
     r"kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|"
     r"minnesota|mississippi|missouri|montana|nebraska|nevada|"
     r"new\s+hampshire|new\s+jersey|new\s+mexico|new\s+york|"
@@ -294,6 +351,50 @@ NON_US_ISO2_CODES = {
 
 _ISO2_TOKEN_RE = re.compile(r"^[A-Za-z]{2}$")
 
+# ISO 3166-2:IN admin codes plus the ATS aliases that show up as
+# "KA, IN" / "TS, IN" / "CT, IN" (Telangana, Chhattisgarh, Odisha).
+# Every comma segment before a trailing IN is one of these → India.
+# "Indianapolis, IN" and "Carmel, IN" are city names and stay Indiana.
+INDIA_ADMIN_CODES = frozenset({
+    "AN", "AP", "AR", "AS", "BR", "CG", "CH", "CT", "DD", "DH", "DL", "DN",
+    "GA", "GJ", "HP", "HR", "JH", "JK", "KA", "KL", "LA", "LD", "MH", "ML",
+    "MN", "MP", "MZ", "NL", "OD", "OR", "PB", "PY", "RJ", "SK", "TG", "TN",
+    "TR", "TS", "UK", "UP", "WB",
+})
+
+# "Remote, IN" is not a city. IN may be India or Indiana, so it is not a
+# US state signal; the feed URL / JD decides.
+_WORKMODE_IN_HEAD_RE = re.compile(
+    r"^(?:remote(?:\s+job)?|hybrid|on[\s\-]?site|onsite|"
+    r"in[\s\-]?person|in[\s\-]?office|wfh|work\s+from\s+home)$",
+    re.I,
+)
+
+
+def _india_admin_code_location(loc: str | None) -> bool:
+    """True for 'KA, IN' / 'TN, IN' / 'UL, IN'.
+
+    Every segment before the country IN is a 2-letter code. That is the
+    Indeed India shape, not 'City, IN' (Indianapolis, Carmel, Fort Wayne).
+    """
+    parts = [p.strip() for p in str(loc or "").split(",") if p.strip()]
+    if len(parts) < 2 or not _ISO2_TOKEN_RE.match(parts[-1]):
+        return False
+    if parts[-1].upper() != "IN":
+        return False
+    heads = parts[:-1]
+    return all(_ISO2_TOKEN_RE.match(h) for h in heads)
+
+
+def _workmode_in_tail(loc: str | None) -> bool:
+    """True for 'Remote, IN' — a work mode plus a colliding IN token."""
+    parts = [p.strip() for p in str(loc or "").split(",") if p.strip()]
+    if len(parts) != 2 or not _ISO2_TOKEN_RE.match(parts[-1]):
+        return False
+    if parts[-1].upper() != "IN":
+        return False
+    return bool(_WORKMODE_IN_HEAD_RE.match(parts[0]))
+
 # ---------------------------------------------------------------------------
 # Region model (multi-region discovery: US default, India opt-in)
 #
@@ -329,13 +430,20 @@ INDIA_STATE_TOKENS = (
     r"uttarakhand", r"goa",
 )
 INDIA_CITY_TOKENS = (
-    r"bangalore", r"bengaluru", r"mumbai", r"bombay", r"delhi", r"new\s+delhi",
-    r"hyderabad", r"pune", r"chennai", r"madras", r"kolkata", r"calcutta",
-    r"gurgaon", r"gurugram", r"noida", r"ghaziabad", r"ahmedabad", r"jaipur",
+    r"bangalore", r"bengaluru", r"mumbai", r"navi\s+mumbai", r"bombay", r"delhi", r"new\s+delhi",
+    r"hyderabad", r"secunderabad", r"pune", r"pimpri", r"chinchwad", r"chennai", r"madras",
+    r"kolkata", r"calcutta", r"gurgaon", r"gurugram", r"noida", r"greater\s+noida",
+    r"ghaziabad", r"faridabad", r"ahmedabad", r"gandhinagar", r"jaipur",
     r"coimbatore", r"kochi", r"cochin", r"thiruvananthapuram", r"trivandrum",
     r"indore", r"bhubaneswar", r"vadodara", r"nagpur", r"mysuru", r"mysore",
-    r"visakhapatnam", r"vizag", r"lucknow", r"chandigarh", r"surat", r"nashik",
-    r"thane",
+    r"visakhapatnam", r"vizag", r"lucknow", r"chandigarh", r"mohali", r"panchkula",
+    r"surat", r"nashik", r"thane", r"hosur", r"mangalore", r"mangaluru",
+    r"dehradun", r"kozhikode", r"thrissur", r"madurai", r"trichy", r"tiruchirappalli",
+    r"vijayawada", r"raipur", r"ranchi", r"guwahati", r"patna", r"bhopal",
+    r"jodhpur", r"udaipur", r"rajkot", r"ludhiana", r"amritsar", r"jalandhar",
+    r"kanpur", r"varanasi", r"prayagraj", r"allahabad", r"meerut", r"agra",
+    r"hubli", r"belgaum", r"manipal", r"udupi", r"warangal", r"tirupati",
+    r"jamshedpur", r"cuttack", r"pondicherry", r"puducherry",
 )
 # "\bncr\b" (Delhi NCR) keeps its own word boundaries inside the group.
 INDIA_LOCATION_RE = re.compile(
@@ -362,32 +470,46 @@ INDIA_REMOTE_RE = re.compile(
 GEORGIA_COUNTRY_CITY_RE = re.compile(r"\b(?:tbilisi|batumi)\b", re.I)
 
 
+# "Indiana" / "Indianapolis" contain the letters "india" but are US places.
+# Strip them before any India-word check so a substring match cannot fire.
+_INDIA_FALSE_FRIEND_RE = re.compile(r"\b(?:indianapolis|indiana)\b", re.I)
+
+
+def _strip_india_false_friends(text: str | None) -> str:
+    return _INDIA_FALSE_FRIEND_RE.sub(" ", str(text or ""))
+
+
 def is_india_location(location: str | None) -> bool:
     """True when the location clearly indicates India or remote-India.
 
     'Bengaluru' / 'Mumbai, India' / 'Karnataka' → True.
     'Bengaluru, KA, in' → True via the ISO-2 country tail.
-    'Remote - India' / 'WFH, India' / 'Anywhere in India' → True.
-    Bare 'Remote' / 'WFH' / 'Indianapolis, IN' → False (not clearly India).
+    'KA, IN' / 'TN, IN' → True (India admin code, then country IN).
+    'Remote - India' / 'WFH, India' / 'Work from home India' → True.
+    Bare 'Remote' / 'WFH' / 'Indiana' / 'Indianapolis, IN' / 'Remote, IN' → False.
     """
     loc = _fold_accents(str(location or "")).strip()
     if not loc:
         return False
+    if _india_admin_code_location(loc):
+        return True
     tail, head_parts = _location_tail_country(loc)
     if tail and tail.lower() == "in":
         head = ", ".join(head_parts)
         # ", IN" (uppercase) reads as Indiana; only the lowercase ATS spelling
         # with corroboration (extra segment or India/non-US token) is decisive.
+        screened_head = _strip_india_false_friends(head)
         decisive = tail.islower() and (
             len(head_parts) >= 2
-            or NON_US_LOCATION_RE.search(head)
-            or INDIA_LOCATION_RE.search(head)
+            or NON_US_LOCATION_RE.search(screened_head)
+            or INDIA_LOCATION_RE.search(screened_head)
         )
         if decisive and not US_LOCATION_STRONG_RE.search(head):
             return True
-    if INDIA_REMOTE_RE.search(loc):
+    screened = _strip_india_false_friends(loc)
+    if INDIA_REMOTE_RE.search(screened):
         return True
-    if INDIA_LOCATION_RE.search(loc):
+    if INDIA_LOCATION_RE.search(screened):
         return True
     return False
 
@@ -436,6 +558,172 @@ def location_matches_regions(location: str | None, regions=None) -> bool:
     return False
 
 
+_CATALOG_COUNTRY_NAMES: tuple[tuple[str, str], ...] = (
+    ("united states of america", "us"),
+    ("united states", "us"),
+    ("united kingdom", "gb"),
+    ("united arab emirates", "ae"),
+    ("czech republic", "cz"),
+    ("costa rica", "cr"),
+    ("south korea", "kr"),
+    ("south africa", "za"),
+    ("new zealand", "nz"),
+    ("hong kong", "hk"),
+    ("sri lanka", "lk"),
+    ("dominican republic", "do"),
+    ("saudi arabia", "sa"),
+    ("indonesia", "id"),
+    ("czechia", "cz"),
+    ("germany", "de"),
+    ("france", "fr"),
+    ("brazil", "br"),
+    ("bulgaria", "bg"),
+    ("canada", "ca"),
+    ("poland", "pl"),
+    ("spain", "es"),
+    ("belgium", "be"),
+    ("singapore", "sg"),
+    ("japan", "jp"),
+    ("china", "cn"),
+    ("israel", "il"),
+    ("hungary", "hu"),
+    ("romania", "ro"),
+    ("morocco", "ma"),
+    ("maroc", "ma"),
+    ("australia", "au"),
+    ("netherlands", "nl"),
+    ("ireland", "ie"),
+    ("italy", "it"),
+    ("sweden", "se"),
+    ("switzerland", "ch"),
+    ("austria", "at"),
+    ("portugal", "pt"),
+    ("mexico", "mx"),
+    ("vietnam", "vn"),
+    ("philippines", "ph"),
+    ("taiwan", "tw"),
+    ("thailand", "th"),
+    ("turkey", "tr"),
+    ("ukraine", "ua"),
+    ("england", "gb"),
+    ("scotland", "gb"),
+    ("india", "india"),
+    ("bharat", "india"),
+    ("czech", "cz"),
+)
+
+_CATALOG_REGION_LABELS = {
+    "us": "US",
+    "india": "India",
+    "gb": "UK",
+    "uk": "UK",
+    "id": "Indonesia",
+    "cz": "Czechia",
+    "fr": "France",
+    "de": "Germany",
+    "br": "Brazil",
+    "bg": "Bulgaria",
+    "ca": "Canada",
+    "pl": "Poland",
+    "es": "Spain",
+    "be": "Belgium",
+    "sg": "Singapore",
+    "jp": "Japan",
+    "cn": "China",
+    "il": "Israel",
+    "hu": "Hungary",
+    "ro": "Romania",
+    "cr": "Costa Rica",
+    "ma": "Morocco",
+    "au": "Australia",
+    "nl": "Netherlands",
+    "ie": "Ireland",
+    "kr": "South Korea",
+    "in": "India",
+}
+
+
+def _catalog_canon(slug: str | None) -> str:
+    s = str(slug or "").strip().lower()
+    if s in ("usa", "united states"):
+        return "us"
+    if s in ("uk", "gb"):
+        return "gb"
+    if s == "in":
+        return "india"
+    return s
+
+
+def _catalog_name_region(loc: str) -> str:
+    screened = _strip_india_false_friends(loc)
+    for name, slug in _CATALOG_COUNTRY_NAMES:
+        if re.search(rf"(?:^|[^a-z]){re.escape(name)}(?:[^a-z]|$)", screened, re.I):
+            return slug
+    return ""
+
+
+def _catalog_iso_region(loc: str) -> str:
+    tail, head_parts = _location_tail_country(loc)
+    if not tail:
+        return ""
+    code = tail.lower()
+    if code in ("us", "pr", "vi", "gu"):
+        return "us"
+    # Uppercase IN is Indiana only when it is not an India admin code
+    # ("KA, IN") and not a bare work mode ("Remote, IN").
+    if (
+        tail.upper() in US_STATE_ABBREVS
+        and not tail.islower()
+        and not _india_admin_code_location(loc)
+        and not _workmode_in_tail(loc)
+    ):
+        return "us"
+    if code not in NON_US_ISO2_CODES:
+        return ""
+    head = ", ".join(head_parts)
+    collides = tail.upper() in US_STATE_ABBREVS
+    decisive = (not collides) or (
+        tail.islower() and (len(head_parts) >= 2 or bool(NON_US_LOCATION_RE.search(head)))
+    )
+    if not decisive and code == "ca" and re.search(r"\bcanada\b", head, re.I):
+        decisive = True
+    if decisive and not US_LOCATION_STRONG_RE.search(head):
+        return _catalog_canon(code)
+    return ""
+
+
+def catalog_region(location: str | None = None, stamped: str | None = None) -> str:
+    """Display/filter region. ``unknown`` stays empty-worthy as ``unknown``.
+
+    Location country wins over a US/India stamp when the location names a
+    country. Does not change discovery keep/drop.
+    """
+    loc = _fold_accents(str(location or "")).strip()
+    if loc:
+        named = _catalog_name_region(loc)
+        if named:
+            return named
+        iso = _catalog_iso_region(loc)
+        if iso:
+            return iso
+        if is_india_location(loc) and not US_LOCATION_STRONG_RE.search(loc):
+            return "india"
+        if (
+            US_LOCATION_RE.search(loc)
+            and not _workmode_in_tail(loc)
+            and not NON_US_LOCATION_RE.search(_strip_india_false_friends(loc))
+        ):
+            return "us"
+    st = _catalog_canon(stamped)
+    if st in ("", "unknown"):
+        base = region_for_location(loc) if loc else "unknown"
+        return base if base in ("us", "india") else "unknown"
+    if st in ("us", "india") or st in _CATALOG_REGION_LABELS or st in NON_US_ISO2_CODES:
+        return st
+    base = region_for_location(loc) if loc else "unknown"
+    return base if base in ("us", "india") else "unknown"
+
+
 def region_for_location(location: str | None, regions=None) -> str:
     """Best-effort region tag for UI/filtering: 'india' | 'us' | 'unknown'.
 
@@ -446,6 +734,10 @@ def region_for_location(location: str | None, regions=None) -> str:
         return "india"
     loc = str(location or "").strip()
     if not loc:
+        return "unknown"
+    # "Remote, IN" is not Indiana. Leave it unknown so the feed URL can say
+    # India (in.indeed.com) or the US (indeed.com).
+    if _workmode_in_tail(loc):
         return "unknown"
     if not is_clearly_non_us_location(location):
         # Undetermined or explicit US signal — treat US-side as 'us' only when
@@ -491,18 +783,129 @@ _JD_US_ONLY_RE = re.compile(
 )
 
 
+_INDIA_ONLY_SOURCE_NAMES = frozenset({
+    "internshala",
+    "expresskaam_in",
+    "naukri",
+    "hirist",
+    "cutshort",
+    "foundit",
+    "instahyre",
+})
+
+# Country sites, not a guess from the publisher name. adzuna.com is the US
+# site (adzuna.in / adzuna.co.uk / adzuna.com.au are other countries).
+# indeed.com is the US site; indeed.co.in and in.indeed.com are India.
+_US_FEED_HOSTS = frozenset({"adzuna.com", "indeed.com"})
+_INDIA_FEED_HOSTS = frozenset({
+    "adzuna.in",
+    "indeed.co.in",
+    "in.indeed.com",
+    "internshala.com",
+})
+_SEARCH_US_RE = re.compile(
+    r"(?:^us:|\b(?:united\s+states|u\.s\.a\.?|u\.s(?!\w)|usa)\b)",
+    re.I,
+)
+_SEARCH_INDIA_RE = re.compile(r"(?:^india:|\b(?:india|bharat)\b)", re.I)
+_URL_US_RE = re.compile(
+    r"(?:(?:^|[?&#/])(?:country|geo|location)=(?:us|usa)\b|/united[-_]states(?:/|$|\?))",
+    re.I,
+)
+_URL_INDIA_RE = re.compile(
+    r"(?:(?:^|[?&#/])(?:country|geo|location)=india\b|/india(?:/|$|\?))",
+    re.I,
+)
+
+
+def _url_host(url: str | None) -> str:
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = "//" + raw
+    try:
+        host = (urlparse(raw).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+def _feed_region(
+    *,
+    source: str | None = None,
+    url: str | None = None,
+    search_term: str | None = None,
+) -> str | None:
+    """US or India when source, URL, or search term already says so.
+
+    Returns None when those fields are silent or they disagree.
+    """
+    hints: set[str] = set()
+    st_raw = (search_term or "").strip()
+    st = _strip_india_false_friends(st_raw)
+    if _SEARCH_INDIA_RE.search(st):
+        hints.add("india")
+    if _SEARCH_US_RE.search(st_raw):
+        hints.add("us")
+    src = (source or "").strip().lower()
+    if src in _INDIA_ONLY_SOURCE_NAMES:
+        hints.add("india")
+    host = _url_host(url)
+    if host in _US_FEED_HOSTS:
+        hints.add("us")
+    if host in _INDIA_FEED_HOSTS:
+        hints.add("india")
+    u_raw = url or ""
+    u = _strip_india_false_friends(u_raw)
+    if _URL_US_RE.search(u_raw):
+        hints.add("us")
+    if (
+        _URL_INDIA_RE.search(u)
+        or "adzuna.in/" in u.lower()
+        or "internshala.com/" in u.lower()
+    ):
+        hints.add("india")
+    if hints == {"us"}:
+        return "us"
+    if hints == {"india"}:
+        return "india"
+    return None
+
+
+def _feed_hint_blocked(location: str | None) -> bool:
+    """True when location already names some country other than US or India."""
+    loc = str(location or "").strip()
+    if not loc or is_india_location(loc):
+        return False
+    return is_clearly_non_us_location(loc)
+
+
 def region_for_job(
     *,
     title: str | None = None,
     location: str | None = None,
     description: str | None = None,
+    source: str | None = None,
+    url: str | None = None,
+    search_term: str | None = None,
 ) -> str:
-    """Region stamp from location first, then conservative JD-only geo cues."""
+    """Region from location, then source/URL/search term, then explicit JD geo.
+
+    A bare city that is not itself a US or India token stays unknown.
+    Indiana and Indianapolis are US, never India.
+    """
     loc_region = region_for_location(location)
     if loc_region in ("india", "us"):
         return loc_region
-    blob = str(description or "").strip()
-    if not blob:
+    if not _feed_hint_blocked(location):
+        feed = _feed_region(source=source, url=url, search_term=search_term)
+        if feed in ("us", "india"):
+            return feed
+    blob = _strip_india_false_friends(str(description or "").strip())
+    if not blob.strip():
         return loc_region
     if _JD_INDIA_ONLY_RE.search(blob):
         return "india"
@@ -1230,21 +1633,179 @@ def is_excluded_title(title: str | None) -> bool:
     return bool(SENIORITY_EXCLUDE_RE.search(cleaned))
 
 
+def _posted_stamp_text(value) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip().lstrip("~").strip()
+    if text.lower() in _EMPTY_POSTED:
+        return ""
+    return text
+
+
+def usable_http_url(*values) -> str:
+    """First http(s) URL among apply / listing / direct values, else ``""``."""
+    for value in values:
+        text = str(value or "").strip()
+        if _USABLE_HTTP_RE.match(text):
+            return text
+    return ""
+
+
+def has_plain_job_description(*values) -> bool:
+    """True when any value is non-empty JD text (including a jd_full pointer)."""
+    for value in values:
+        if value is None:
+            continue
+        text = str(value).strip()
+        if not text or text.lower() in _EMPTY_POSTED:
+            continue
+        return True
+    return False
+
+
+def is_non_fulltime_job_type(job_type: str | None) -> bool:
+    """True for part-time / temp / intern / freelance labels. Filter, not a delete."""
+    return is_excluded_job_type(job_type)
+
+
+def listing_is_builtin(
+    *,
+    source=None,
+    site=None,
+    job_url=None,
+    url=None,
+    source_names=None,
+    urls=(),
+) -> bool:
+    """True for a Built In listing (source tag or a builtin.com URL)."""
+    for value in (source, site):
+        if str(value or "").strip().lower() == "builtin":
+            return True
+    if isinstance(source_names, (list, tuple)):
+        if any(str(name or "").strip().lower() == "builtin" for name in source_names):
+            return True
+    for value in (job_url, url, *(urls or ())):
+        if "builtin.com" in str(value or "").lower():
+            return True
+    return False
+
+
+def listing_is_live_ats_board(
+    *,
+    source=None,
+    site=None,
+    job_url=None,
+    url=None,
+    source_names=None,
+    urls=(),
+) -> bool:
+    """True when this row came from an employer board that only lists open jobs."""
+    for value in (source, site):
+        if str(value or "").strip().lower() in LIVE_ATS_BOARD_SOURCES:
+            return True
+    if isinstance(source_names, (list, tuple)):
+        for name in source_names:
+            if str(name or "").strip().lower() in LIVE_ATS_BOARD_SOURCES:
+                return True
+    for value in (job_url, url, *(urls or ())):
+        text = str(value or "").lower()
+        if any(mark in text for mark in _LIVE_ATS_HOST_MARKS):
+            return True
+    return False
+
+
+def stale_max_age_days_for(
+    *,
+    source=None,
+    site=None,
+    job_url=None,
+    url=None,
+    source_names=None,
+    urls=(),
+) -> int | None:
+    """Age cap in days, or None when the board itself proves the job is open.
+
+    Live ATS boards are not age-pruned. Built In keeps the past month (31).
+    Feeds and scouts stay at 15.
+    """
+    if listing_is_live_ats_board(
+        source=source,
+        site=site,
+        job_url=job_url,
+        url=url,
+        source_names=source_names,
+        urls=urls,
+    ):
+        return None
+    if listing_is_builtin(
+        source=source,
+        site=site,
+        job_url=job_url,
+        url=url,
+        source_names=source_names,
+        urls=urls,
+    ):
+        return BUILTIN_STALE_MAX_AGE_DAYS
+    return STALE_LISTING_MAX_AGE_DAYS
+
+
+def stale_tombstone_blocks(
+    tomb_reason,
+    date_posted=None,
+    date_posted_fallback=None,
+    **identity,
+) -> bool:
+    """A stale tombstone blocks rediscovery only while the new row is still stale.
+
+    Other deleted reasons still block. A Built In listing inside the past-month
+    window is not stale, so a same-title stale tombstone must not swallow it.
+    """
+    if str(tomb_reason or "").strip() != "stale_listing":
+        return True
+    max_age = stale_max_age_days_for(**identity)
+    if max_age is None:
+        # Board still lists the role. An older age tombstone must not swallow it.
+        return False
+    return is_stale_listing_dates(
+        date_posted, date_posted_fallback, max_age_days=max_age
+    )
+
+
+def is_stale_listing_dates(
+    date_posted=None,
+    date_posted_fallback=None,
+    *,
+    now: datetime | None = None,
+    max_age_days: int = STALE_LISTING_MAX_AGE_DAYS,
+) -> bool:
+    """True when the resolved posted day is ``max_age_days`` calendar days old or older.
+
+    An exact ``date_posted`` wins. When it is missing, ``date_posted_fallback``
+    (the ``~`` day) is the age. ``created_at`` is not consulted. Unparseable
+    stamps stay.
+    """
+    exact = _posted_stamp_text(date_posted)
+    if exact:
+        return is_stale_posted_date(exact, now=now, max_age_days=max_age_days)
+    fallback = _posted_stamp_text(date_posted_fallback)
+    if not fallback:
+        return False
+    return is_stale_posted_date(fallback, now=now, max_age_days=max_age_days)
+
+
 def is_stale_posted_date(
     date_posted,
     *,
     now: datetime | None = None,
     max_age_days: int = STALE_LISTING_MAX_AGE_DAYS,
 ) -> bool:
-    """True when an exact ``date_posted`` is ``max_age_days`` calendar days old or older.
+    """True when a posted stamp is ``max_age_days`` local calendar days old or older.
 
-    Uses local calendar days (same as dashboard ``postedAgeDays``), inclusive
-    so a date-only stamp from today-10 prunes all day. Fallback / ``~``
-    stamps are never passed here. Unparseable values stay.
+    Inclusive: a date-only stamp from today-15 prunes all day. A leading ``~``
+    is stripped. Unparseable values stay. Callers that must prefer an exact
+    date over a fallback use ``is_stale_listing_dates``.
     """
-    if date_posted is None:
-        return False
-    s = str(date_posted).strip()
+    s = _posted_stamp_text(date_posted)
     if not s:
         return False
     try:
@@ -2556,12 +3117,10 @@ def should_keep_listing(
     url: str | None = None,
     job_type: str | None = None,
     regions=None,
+    date_posted=None,
+    date_posted_fallback=None,
 ) -> bool:
-    """Discovery keep/drop: False = skip (seniority, region, clearance, YOE, citizen/GC).
-
-    ``regions`` selects which geographies to keep (defaults to the discovery
-    env / US-only). See ``location_matches_regions``.
-    """
+    """Discovery keep/drop for hard catalog rules only (age). Personal fit stays."""
     return auto_delete_reason(
         title=title,
         location=location,
@@ -2570,6 +3129,8 @@ def should_keep_listing(
         url=url,
         job_type=job_type,
         regions=regions,
+        date_posted=date_posted,
+        date_posted_fallback=date_posted_fallback,
     ) is None
 
 
@@ -2583,48 +3144,78 @@ def auto_delete_reason(
     job_type: str | None = None,
     regions=None,
     date_posted=None,
+    date_posted_fallback=None,
+    job_url=None,
+    site=None,
+    source=None,
+    source_names=None,
 ) -> str | None:
-    """Return prune reason code, or None if the listing should stay active.
+    """Hard age prune only. Personal-fit reasons are filters, not deletes.
 
-    ``regions`` = enabled discovery regions (``None`` → env / US-only). A
-    listing outside every enabled region is dropped with reason
-    ``"non_us_location"`` (kept as the stable code for "outside enabled
-    regions" so existing prune tooling/labels don't need a schema change).
-
-    ``management_track``, ``non_us_location``, ``stale_listing``, and
-    ``excessive_yoe`` are always-on permanent prune reasons (tombstone
-    row + blocked_urls).
+    Returns ``stale_listing`` when the exact posted day, or the ``~`` fallback
+    when no exact day exists, is at least the source age cap old (15 days,
+    or 31 for Built In). A live ATS board listing is not age-pruned: the
+    board only returns roles that are still open. Clearance, YOE, citizenship,
+    management titles,
+    non-US location, and part-time/temp/intern do not delete. Missing URL and
+    missing JD are applied by ``hard_catalog_prune_reason`` after a resolve
+    or JD backfill. ``title`` / ``location`` / ``company`` / ``description`` /
+    ``job_type`` / ``regions`` are accepted so older callers keep working.
     """
-    if is_excluded_title(title):
-        return "management_track"
-    if is_excluded_job_type(job_type):
-        return "contract"
-    if not location_matches_regions(location, regions):
-        return "non_us_location"
-    # Location "Remote"/empty is kept for US. A JD that requires India
-    # (region_for_job) must still drop when India discovery is off.
-    # A positive US/India location stamp wins inside region_for_job, so
-    # this does not drop a US city that merely mentions India.
-    enabled = normalize_regions(regions)
-    jd_region = region_for_job(title=title, location=location, description=description)
-    if jd_region == "india" and "india" not in enabled:
-        return "non_us_location"
-    if jd_region == "us" and enabled and "us" not in enabled:
-        return "non_us_location"
-    if requires_security_clearance(
-        title=title,
-        company=company,
-        location=location,
-        description=description,
+    del title, location, company, description, job_type, regions
+    max_age = stale_max_age_days_for(
+        source=source,
+        site=site,
+        job_url=job_url,
         url=url,
+        source_names=source_names,
+    )
+    if max_age is None:
+        return None
+    if is_stale_listing_dates(
+        date_posted, date_posted_fallback, max_age_days=max_age
     ):
-        return "clearance_or_intel"
-    if requires_excessive_experience(title=title, description=description):
-        return "excessive_yoe"
-    if requires_us_citizen_or_greencard(title=title, description=description):
-        return "citizenship_or_greencard"
-    if is_stale_posted_date(date_posted):
         return "stale_listing"
+    return None
+
+
+def hard_catalog_prune_reason(
+    *,
+    date_posted=None,
+    date_posted_fallback=None,
+    urls=(),
+    description=None,
+    check_url: bool = False,
+    check_jd: bool = False,
+    now: datetime | None = None,
+    source=None,
+    site=None,
+    job_url=None,
+    source_names=None,
+) -> str | None:
+    """Age, then missing http(s) URL, then missing JD. None means keep.
+
+    ``check_url`` / ``check_jd`` stay false until the caller has already tried
+    the existing URL projection or JD backfill. An empty description passed
+    before that attempt must not wipe the catalog. Built In URLs use the
+    past-month age cap. Live ATS boards are not age-pruned. Feeds and scouts
+    stay at 15 days.
+    """
+    max_age = stale_max_age_days_for(
+        source=source,
+        site=site,
+        job_url=job_url,
+        source_names=source_names,
+        urls=urls,
+    )
+    if max_age is not None and is_stale_listing_dates(
+        date_posted, date_posted_fallback, now=now, max_age_days=max_age
+    ):
+        return "stale_listing"
+    if check_url and not usable_http_url(*tuple(urls or ())):
+        return "missing_url"
+    if check_jd and not has_plain_job_description(description):
+        return "missing_jd"
     return None
 
 
@@ -2715,6 +3306,7 @@ def write_filters_snapshot(path=None) -> Path:
         f"const US_LOCATION_RE = {js_re(us_location_re)};",
         f"const US_STATE_ABBREVS = {js_set(sorted(US_STATE_ABBREVS))};",
         f"const NON_US_ISO2_CODES = {js_set(sorted(NON_US_ISO2_CODES))};",
+        f"const INDIA_ADMIN_CODES = {js_set(sorted(INDIA_ADMIN_CODES))};",
         f"var DISCOVERY_SOURCE_CATALOG = {json.dumps(catalog, indent=2)};",
         "",
     ]

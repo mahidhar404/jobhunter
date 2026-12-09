@@ -2,7 +2,24 @@
 
 Skills define _how_ tools work. This file is for _your_ specifics — the stuff that's unique to your setup: camera names and locations, SSH hosts and aliases, preferred TTS voices, speaker/room names, device nicknames, anything environment-specific.
 
-## Production run (native Windows — the ONLY prod)
+## Production run (Orange Pi — the only prod)
+
+**As of Nov 23, 2026.** Windows OmniDex stays off. Do not start `JobHunterNativeStart`, Windows `:8787`, or `https://spiderman.tail393012.ts.net`.
+
+| Role | Device | What runs |
+|------|--------|-----------|
+| **Server (source of truth)** | Orange Pi `orangepizero3w` · `/home/yoges/job-hunter-staging` · Tailscale `100.126.51.72` | user systemd `jobhunter-prod.service` (web **:8788** + poll + worker), `data/jobs.db` |
+| **UI thin client** | Mac Desktop **OmniDex** · phone | Opens `https://orangepizero3w.tail393012.ts.net` — does **not** start a Mac-local dashboard |
+| **Mac edit tree** | `/Users/job/Projects/job-hunter` | Code only. Never `python -m jobhunter start` while the Pi owns `jobs.db`. |
+| **PartyRock / LinkedIn** | Desktop Chrome, human login | Not on the Pi. CDP `:18800` / `:18801` are not listening there. Never wipe the Chrome profile. |
+
+SSH: `ssh -i ~/.ssh/jobhunter_pi yoges@100.126.51.72` or Host `orangepi`.
+
+Verify: `curl -sf https://orangepizero3w.tail393012.ts.net/api/build`.
+
+The Windows notes below are historical. Do not turn that stack back on.
+
+## Historical Windows run (do not start)
 
 | Role | Device | What runs |
 |------|--------|-----------|
@@ -37,7 +54,7 @@ Pref Off → 0 pairs. Pref On → 1 pair. Do not flip `JOBHUNTER_CONTINUOUS_POLL
 
 **Canonical repo:** `/Users/job/Projects/job-hunter` (Mac edit tree). Runtime is Windows `C:\Users\yoges\job-hunter` — not WSL `/home/yoges/job-hunter`.
 
-**Clients:** `https://spiderman.tail393012.ts.net` (Tailscale Serve → Windows `:8787`). Verify: `curl -sf https://spiderman.tail393012.ts.net/api/build`.
+**Clients:** `https://orangepizero3w.tail393012.ts.net` (Tailscale Serve → Pi `:8788`). Verify: `curl -sf https://orangepizero3w.tail393012.ts.net/api/build`. Windows `spiderman` Serve stays off.
 
 **Chrome (Windows):** `JobHunterLinkedInLogin` → ChromeLinkedInResolve **`:18801`** (still Windows Chrome). PartyRock = `ChromePartyRock` on demand. Regular Chrome is unrelated.
 Fill worker URL on Windows: `JOBHUNTER_FILL_WORKER_URL=http://100.88.62.64:8791` (loaded by `windows_jobhunter_start.ps1` from `logs\fill-worker.env` / `logs\dashboard.env`; token from `logs\fill_worker_token` — never commit).
@@ -59,7 +76,7 @@ Device map: `ARCHITECTURE.md`. Debt: `TECH_DEBT.md`.
 
 ## Dashboard desktop app
 
-Desktop **OmniDex** (`~/Desktop/Omnidex.app`) is a **thin-client** AppleScript applet: it opens **`https://spiderman.tail393012.ts.net`** in the default browser (Windows hosts `:8787`; Mac local dashboard stays OFF). Override with `JOB_HUNTER_DASHBOARD_URL`. Custom icon source: `dashboard/JobHunterDashboard.png` / `.icns`. Rebuild after AppleScript edits:
+Desktop **OmniDex** (`~/Desktop/Omnidex.app`) is a **thin-client** AppleScript applet: it opens **`https://orangepizero3w.tail393012.ts.net`** in the default browser (Pi hosts `:8788`; Mac local dashboard stays OFF; Windows stays off). Override with `JOB_HUNTER_DASHBOARD_URL`. Custom icon source: `dashboard/JobHunterDashboard.png` / `.icns`. Rebuild after AppleScript edits:
 
 (Legacy local-launcher docs below still describe `launch_dashboard.sh` / CfT `--app=:8787` for debugging on Mac — do not use that path for the Desktop icon in the Windows-server architecture.)
 
@@ -122,7 +139,7 @@ Same quiet-quit flags + `BREAKPAD_DUMP_LOCATION` apply to PartyRock CfT (`script
 
 **Quit dialogs:** clean quit (shell exit 0) and Dock Cmd+Q (shell killed by signal) are silent. Only real non-zero launcher failures show an alert — the applet must not pop “exited with status 0”. Launcher is single-instance (`logs/dashboard_launcher.lockdir`); double-click / `--restart` while already running exits 0 without tearing down Chrome — it **focuses** the existing UI via System Events (PID). Dock click while the applet is running hits AppleScript `on reopen` → `launch_dashboard.sh --focus-ui`. Never use `tell application "Google Chrome for Testing" to activate` for focus (Launch Services blank windows); see `docs/archive/ats_notes/DASHBOARD_DOCK_ICON.md`.
 
-**Quit / Cmd+Q / header X / last window close:** Desktop OmniDex defaults to `JOB_HUNTER_UI_LIFECYCLE=1` — `/api/shutdown` stops the **Mac-local** debug server (if you started one) and the launcher tears down JH browsers. Production phone/Tailscale is the **Windows native** dashboard (`JOB_HUNTER_UI_LIFECYCLE=0`); quitting OmniDex must not stop Windows `JobHunterNativeStart`.
+**Quit / Cmd+Q / header X / last window close:** Desktop OmniDex defaults to `JOB_HUNTER_UI_LIFECYCLE=1` — `/api/shutdown` stops the **Mac-local** debug server (if you started one) and the launcher tears down JH browsers. Production phone/Tailscale is the **Pi** dashboard at `https://orangepizero3w.tail393012.ts.net` — quitting OmniDex does not stop `jobhunter-prod.service` on the Pi.
 
 **Auth readiness:** with password auth ON, unauthenticated `GET /` is `login.html` (no `ops-shell`). The launcher treats login **or** ops-shell as “server up” so it does not kill a healthy `:8787` and hang with a Dock icon and no window.
 
@@ -394,7 +411,7 @@ Dashboard: `GET /api/partyrock?test_mode=1|0`; **Start** sends `test_mode` and d
 
 Both modes: **never auto-submit**, never CAPTCHA. Reports include `"test_mode": true/false` and `"dummy": true/false`.
 
-1. Open the production dashboard (`https://spiderman.tail393012.ts.net` via OmniDex / Tailscale). Do not start a Mac-local `launch_dashboard.sh` or `python -m jobhunter start` alongside it.
+1. Open the production dashboard (`https://orangepizero3w.tail393012.ts.net` via OmniDex / Tailscale). Do not start a Mac-local `launch_dashboard.sh` or `python -m jobhunter start` on Mac while the Pi owns `jobs.db`.
 2. Open a job that has an `apply_url` (Greenhouse is the best Playwright smoke target).
 3. Set **Test Mode** in the header, then click **Fast fill** on the job detail pane.
 4. Watch `status_detail` — prefixed `[DUMMY/TEST]` or `[REAL]`. Poll ~every 3s.
@@ -833,7 +850,7 @@ never-submit; does not touch fastfill.
 | Analyze | `scripts/poll_analyze/*.py` (recommend only; run after 24h) |
 | Plan | `skyvern_runtime/exp_plan_validation_20260901/FINAL_PLAN.md` |
 
-**Enable (production = `JobHunterNativeStart` — see Production run):**
+**Enable (production = Pi `jobhunter-prod.service` — see Production run; Windows `JobHunterNativeStart` is historical):**
 
 ```bash
 .venv/bin/python3 scripts/continuous_poll.py --status
@@ -991,9 +1008,10 @@ chmod 600 logs/dashboard_guest_password
 
 Machine clients: `Authorization: Bearer <owner-or-guest-password>` (no idle
 cookie). Session cookie carries role `owner` | `guest`, `SameSite=Lax`,
-`Path=/`, `Secure` only on HTTPS. **Idle timeout:** 30 minutes without an
+`Path=/`, `Secure` only on HTTPS. **Idle timeout:** 14 days without an
 authenticated page/API hit → next request gets login again (sliding window;
-polls/clicks refresh). Localhost bypass is unchanged (no login, no idle).
+HTML reloads and polls refresh Max-Age). Localhost bypass is unchanged
+(no login, no idle). Portal `jh_portal_session` is also 14d (DB + cookie).
 
 **Bind options (pick one):**
 

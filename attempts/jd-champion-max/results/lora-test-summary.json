@@ -1,0 +1,92 @@
+{
+  "kind": "test",
+  "n_jobs": 83,
+  "n_scored": 83,
+  "missing": [],
+  "overall": {
+    "n": 83,
+    "gate_pass_rate": 0.3253,
+    "gate_pass_n": 27,
+    "mean_fidelity": 0.797,
+    "mean_gram5": 0.7699,
+    "mean_invented": 4.18,
+    "structure_rate": 0.0,
+    "structure_n": 68,
+    "mean_length_ratio": 0.7034,
+    "name": "overall",
+    "gate_pass_rate_full": 0.3253012048192771,
+    "mean_fidelity_full": 0.7970265060240964,
+    "mean_invented_full": 4.180722891566265,
+    "fail_reasons": {
+      "gram5": 51,
+      "list": 19,
+      "entity": 33,
+      "heading": 6,
+      "invented": 3
+    }
+  },
+  "by_stratum": {
+    "html_sidecar": {
+      "n": 18,
+      "gate_pass_rate": 0.2778,
+      "gate_pass_n": 5,
+      "mean_fidelity": 0.7225,
+      "mean_gram5": 0.7759,
+      "mean_invented": 1.22,
+      "structure_rate": 0.0,
+      "structure_n": 17,
+      "mean_length_ratio": 0.7018,
+      "name": "html_sidecar",
+      "gate_pass_rate_full": 0.2777777777777778,
+      "mean_fidelity_full": 0.7224833333333334,
+      "mean_invented_full": 1.2222222222222223,
+      "fail_reasons": {
+        "gram5": 10,
+        "entity": 10,
+        "list": 12,
+        "heading": 6
+      }
+    },
+    "plain_structured": {
+      "n": 51,
+      "gate_pass_rate": 0.2745,
+      "gate_pass_n": 14,
+      "mean_fidelity": 0.8014,
+      "mean_gram5": 0.748,
+      "mean_invented": 3.22,
+      "structure_rate": 0.0,
+      "structure_n": 51,
+      "mean_length_ratio": 0.6292,
+      "name": "plain_structured",
+      "gate_pass_rate_full": 0.27450980392156865,
+      "mean_fidelity_full": 0.8014039215686275,
+      "mean_invented_full": 3.215686274509804,
+      "fail_reasons": {
+        "gram5": 35,
+        "list": 7,
+        "entity": 20,
+        "invented": 1
+      }
+    },
+    "plain_unstructured": {
+      "n": 14,
+      "gate_pass_rate": 0.5714,
+      "gate_pass_n": 8,
+      "mean_fidelity": 0.8769,
+      "mean_gram5": 0.8421,
+      "mean_invented": 11.5,
+      "structure_rate": null,
+      "structure_n": 0,
+      "mean_length_ratio": 0.9754,
+      "name": "plain_unstructured",
+      "gate_pass_rate_full": 0.5714285714285714,
+      "mean_fidelity_full": 0.8769214285714285,
+      "mean_invented_full": 11.5,
+      "fail_reasons": {
+        "gram5": 6,
+        "entity": 3,
+        "invented": 2
+      }
+    }
+  }
+}

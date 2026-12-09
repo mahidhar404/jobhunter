@@ -1,0 +1,16 @@
+{
+  "wall_s": 1.066,
+  "error": null,
+  "total_duration_ns": 967289700,
+  "load_duration_ns": 3736900,
+  "prompt_eval_count": 207,
+  "prompt_eval_duration_ns": 24110000,
+  "eval_count": 195,
+  "eval_duration_ns": 930061000,
+  "chars": 902,
+  "done": true,
+  "done_reason": "stop",
+  "model": "gemma3:1b",
+  "sample": "b-markdown-ish.txt",
+  "size_bytes": 806067407
+}

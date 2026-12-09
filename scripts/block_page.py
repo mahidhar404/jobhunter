@@ -63,6 +63,12 @@ _FALSE_POSITIVE_RE = re.compile(
     re.I,
 )
 
+# Section language a real posting has. Wall pages are short and lack this.
+_JD_BODY_RE = re.compile(
+    r"(responsibilit\w*|qualifications?|requirements?)",
+    re.I,
+)
+
 # Signals that HTML/text is a usable jobs/careers page (not a wall).
 _JOB_SIGNAL_RE = re.compile(
     r"(jobposting|job[_-]?listing|job[_-]?post"
@@ -141,6 +147,19 @@ def classify_page_content(html_or_text: str | None) -> BlockKind:
 
     head = _cleaned_head(raw)
     has_job = looks_like_job_content(raw)
+    # Security and infra JDs say "access denied" / "rate limit" in the body.
+    # A long posting with section language is not a wall. Interstitials are short.
+    if len(raw) >= 2500 and _JD_BODY_RE.search(raw):
+        return "ok"
+    # Same postings often say "rate limit" or "suspicious activity" without
+    # the three headings above (Greenhouse plain text). A real interstitial
+    # is short. Challenge pages still match _CHALLENGE_RE and are not exempt.
+    if (
+        len(raw) >= 4000
+        and len(raw.split()) >= 400
+        and not _CHALLENGE_RE.search(head)
+    ):
+        return "ok"
     # Substantial job board with a widget → keep.
     if len(raw) >= 12000 and has_job:
         # Still flag hard walls that dominate the head with no job signal there.

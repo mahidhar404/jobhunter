@@ -32,6 +32,9 @@ AGGREGATOR_HOST_HINTS = (
     "remoteok.com",
     "remotive.com",
     "jobicy.com",
+    "startup.jobs",
+    "4dayweek.io",
+    "news.ycombinator.com",
     "adzuna.com",
     "adzuna.in",
     "adzuna.co.uk",
@@ -264,6 +267,100 @@ def prefer_apply_url(*urls) -> str | None:
 def merge_apply_url(existing, new) -> str | None:
     """Upgrade-only merge: never replace ATS/company with aggregator."""
     return prefer_apply_url(existing, new)
+
+
+_STATIC_ASSET_RE = re.compile(
+    r"\.(?:png|jpe?g|gif|webp|svg|css|js|mjs|woff2?|ttf|eot|ico)(?:\?|$)",
+    re.IGNORECASE,
+)
+
+
+def _iter_job_listing_urls(job: dict):
+    """Apply, listing, source, alternate, and resolved-candidate URLs."""
+    if not isinstance(job, dict):
+        return
+    for key in (
+        "apply_url",
+        "job_url",
+        "job_url_direct",
+        "application_url",
+        "source_url",
+        "url",
+    ):
+        yield _clean_url(job.get(key))
+    alts = job.get("alternate_urls")
+    if isinstance(alts, list):
+        for item in alts:
+            if isinstance(item, str):
+                yield _clean_url(item)
+            elif isinstance(item, dict):
+                yield _clean_url(item.get("url") or item.get("href"))
+    resolution = job.get("apply_url_resolution")
+    if isinstance(resolution, dict):
+        yield _clean_url(resolution.get("url"))
+
+
+def _is_concrete_listing_url(url: str) -> bool:
+    """Non-aggregator http(s) apply/listing URL. Static assets do not count."""
+    if not is_ats_or_company_apply(url):
+        return False
+    try:
+        path = urlparse(url).path or ""
+    except ValueError:
+        return False
+    return _STATIC_ASSET_RE.search(path) is None
+
+
+def job_has_concrete_listing_url(job: dict) -> bool:
+    """True when Unresolved URL must stay hidden.
+
+    Show Unresolved URL only when every apply/listing URL is missing or is
+    still an aggregator / intermediate board (LinkedIn, Indeed, Dice,
+    BuiltIn, Adzuna, Jobright, Appcast, and the other hosts in
+    ``AGGREGATOR_HOST_HINTS`` / ``INTERMEDIATE_BOARD_HOST_HINTS``), and the
+    row is stamped ``unresolved_apply_url`` or the UI's aggregator rule
+    still applies.
+
+    Do not show it when any stored URL is already a direct destination:
+    Greenhouse (``greenhouse.io`` and the ``grnh.se`` short link), Lever,
+    Ashby, Workday, the other ``ATS_HOST_HINTS`` hosts, or any other
+    non-aggregator http(s) company career/apply page. A stale
+    ``unresolved_apply_url`` flag does not override that URL. Description
+    text counts only for known ATS hosts and ``grnh.se`` links already in
+    the text the caller has loaded — this does not fetch a JD.
+    """
+    if not isinstance(job, dict):
+        return False
+    for url in _iter_job_listing_urls(job):
+        if url and _is_concrete_listing_url(url):
+            return True
+    text = job.get("job_description") or job.get("description") or ""
+    if not text:
+        return False
+    blob = str(text)
+    for url in extract_ats_urls_from_text(blob):
+        if _is_concrete_listing_url(url):
+            return True
+    if "grnh.se" not in blob.lower():
+        return False
+    for match in _HTTP_URL_RE.finditer(blob):
+        raw = match.group(0).rstrip(".,;:!?)")
+        if "grnh.se" in raw.lower() and _is_concrete_listing_url(raw):
+            return True
+    return False
+
+
+def display_unresolved_apply_url(job: dict) -> bool:
+    """API/UI value for the Unresolved URL chip.
+
+    False when ``job_has_concrete_listing_url`` is true. Otherwise the
+    stored stamp. Does not invent a chip for an unstamped aggregator.
+    """
+    if not isinstance(job, dict):
+        return False
+    if job_has_concrete_listing_url(job):
+        return False
+    return bool(job.get("unresolved_apply_url"))
 
 
 def extract_ats_urls_from_text(text: str) -> list[str]:
@@ -544,11 +641,60 @@ def merge_listing_pair(a: dict, b: dict) -> dict:
     return out
 
 
+def stamp_apply_type(record: dict, kind: str | None) -> dict:
+    """Set the apply-type tag. ``easy_apply``, ``direct``, or blank.
+
+    Blank does not invent a tag. Direct is only for a known external apply.
+    """
+    if not isinstance(record, dict):
+        return record
+    k = str(kind or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if k in ("easy", "easyapply"):
+        k = "easy_apply"
+    if k in ("direct_apply", "directapply"):
+        k = "direct"
+    if k == "easy_apply":
+        record["easy_apply"] = True
+        record["apply_kind"] = "easy_apply"
+    elif k == "direct":
+        record["easy_apply"] = False
+        record["apply_kind"] = "direct"
+    return record
+
+
+def apply_type_for_listing(item: dict | None) -> str | None:
+    """``easy_apply``, ``direct``, or None when the listing does not say.
+
+    A board URL (LinkedIn, Built In, Adzuna, …) is not Direct Apply.
+    """
+    if not isinstance(item, dict):
+        return None
+    if item.get("easy_apply") is True or item.get("isEasyApply") is True:
+        return "easy_apply"
+    kind = str(item.get("apply_kind") or item.get("apply_type") or "")
+    kind = kind.strip().lower().replace("-", "_").replace(" ", "_")
+    if kind in ("easy", "easyapply", "easy_apply"):
+        return "easy_apply"
+    if str(item.get("apply_resolve_status") or "").strip().lower() == "easy_apply":
+        return "easy_apply"
+    if item.get("unresolved_apply_url"):
+        return None
+    if kind in ("direct", "direct_apply"):
+        return "direct"
+    if job_has_concrete_listing_url(item):
+        return "direct"
+    return None
+
+
 def is_easy_apply_job(job: dict) -> bool:
-    """True when the row is LinkedIn Easy Apply (prune, never fill)."""
+    """True when the row is Easy Apply (tag, not a delete)."""
     if not isinstance(job, dict):
         return False
     if job.get("easy_apply") is True:
+        return True
+    if str(job.get("apply_resolve_status") or "").strip().lower() == "easy_apply":
+        return True
+    if str(job.get("apply_resolve_reason") or "").strip().lower() == "easy_apply":
         return True
     if str(job.get("deleted_reason") or "").strip().lower() == "easy_apply":
         return True

@@ -1,0 +1,9 @@
+{
+  "model": "Qwen/Qwen2.5-1.5B-Instruct",
+  "train_rows": 118,
+  "skipped_len": 2,
+  "holdout": 43,
+  "max_len": 1536,
+  "loss": 0.14660969177881877,
+  "method": "LoRA fp16 r=16 on q/k/v/o, 1 epoch, lr 2e-4"
+}

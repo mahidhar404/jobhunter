@@ -1,0 +1,16 @@
+{
+  "wall_s": 10.277,
+  "error": null,
+  "total_duration_ns": 10244260200,
+  "load_duration_ns": 2687634500,
+  "prompt_eval_count": 273,
+  "prompt_eval_duration_ns": 4471966000,
+  "eval_count": 269,
+  "eval_duration_ns": 3081094000,
+  "chars": 1409,
+  "done": true,
+  "done_reason": "stop",
+  "model": "phi4-mini",
+  "sample": "a-amazon-wall.txt",
+  "size_bytes": 2491876774
+}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import socket
@@ -220,8 +221,26 @@ class SpawnAdapterTests(unittest.TestCase):
 
     def test_hidden_child_kwargs_hides_windows_console(self) -> None:
         from jobhunter.platform import spawn as spawn_mod
+        import subprocess
 
-        with mock.patch.object(spawn_mod.os, "name", "nt"):
+        class _FakeStartupInfo:
+            def __init__(self) -> None:
+                self.dwFlags = 0
+                self.wShowWindow = 0
+
+        patches = [mock.patch.object(spawn_mod.os, "name", "nt")]
+        if not hasattr(subprocess, "STARTUPINFO"):
+            patches.append(
+                mock.patch.object(
+                    subprocess,
+                    "STARTUPINFO",
+                    _FakeStartupInfo,
+                    create=True,
+                )
+            )
+        with contextlib.ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
             kw = spawn_mod.hidden_child_kwargs()
         self.assertTrue(kw.get("start_new_session"))
         self.assertTrue(int(kw.get("creationflags") or 0) & 0x08000000)
@@ -866,9 +885,9 @@ class EnrichWorkerTests(unittest.TestCase):
         }
         pruned = {
             **snap,
-            "status": "deleted",
-            "deleted_reason": "easy_apply",
+            "status": "discovered",
             "easy_apply": True,
+            "apply_kind": "easy_apply",
             "apply_resolve_status": "easy_apply",
         }
         with mock.patch.object(tasks, "_read_job", return_value=dict(snap)):
@@ -892,10 +911,10 @@ class EnrichWorkerTests(unittest.TestCase):
         persist.assert_not_called()
         resolve.assert_not_called()
         fetch.assert_not_called()
-        self.assertTrue(body.get("pruned"))
-        self.assertEqual(body.get("deleted_reason"), "easy_apply")
+        self.assertFalse(body.get("pruned"))
+        self.assertTrue(body.get("easy_apply"))
         self.assertEqual(body.get("reason"), "easy_apply")
-        self.assertEqual((body.get("job") or {}).get("status"), "deleted")
+        self.assertEqual((body.get("job") or {}).get("status"), "discovered")
         self.assertFalse(body.get("jd_filled"))
 
 

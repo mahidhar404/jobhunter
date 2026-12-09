@@ -1884,6 +1884,86 @@ class TestListingExtractNoAtsHop(unittest.TestCase):
         self.assertIsNone(out.get("apply_url"))
         self.assertIn("causal inference", out.get("jd_text") or "")
 
+    def test_http_closed_job_no_longer_accepting_applications_detected(self):
+        html = (
+            "<html><head><title>ML Engineer | LinkedIn</title></head><body>"
+            "<figcaption class='closed-job__flavor--closed'>"
+            "No longer accepting applications"
+            "</figcaption>"
+            "<script>{\"companyApplyUrl\":\"https://boards.greenhouse.io/acme/jobs/99\"}</script>"
+            "</body></html>"
+        )
+        dec = lra.decide_from_http_html(job_url=LINKEDIN_JOB, html=html)
+        self.assertEqual(dec["reason"], "closed_posting")
+        self.assertTrue(dec.get("closed_posting"))
+        self.assertEqual(dec.get("closed_posting_label"), "closed/linkedin")
+        self.assertIsNone(dec["url"])
+
+    def test_http_closed_job_json_flag_and_unavailable_text(self):
+        html_json = '<html><body><div>ML Role</div><script>{"applyClosed":true}</script></body></html>'
+        dec_json = lra.decide_from_http_html(job_url=LINKEDIN_JOB, html=html_json)
+        self.assertEqual(dec_json["reason"], "closed_posting")
+
+        html_unavail = (
+            "<html><body><h1>This job is no longer available</h1>"
+            "<p>Check out other roles.</p></body></html>"
+        )
+        dec_unavail = lra.decide_from_http_html(job_url=LINKEDIN_JOB, html=html_unavail)
+        self.assertEqual(dec_unavail["reason"], "closed_posting")
+
+    def test_live_posting_body_mention_does_not_false_positive_closed(self):
+        html = (
+            "<html><body>"
+            "<h1>Senior ML Engineer</h1>"
+            "<a href='https://boards.greenhouse.io/acme/jobs/123'>Apply on company website</a>"
+            "<h2>About the job</h2>"
+            "<p>Note: our older intern posting is no longer accepting applications, "
+            "but this full-time role is open.</p>"
+            "</body></html>"
+        )
+        dec = lra.decide_from_http_html(job_url=LINKEDIN_JOB, html=html)
+        self.assertEqual(dec["confidence"], "high")
+        self.assertEqual(dec["url"], "https://boards.greenhouse.io/acme/jobs/123")
+        self.assertNotEqual(dec["reason"], "closed_posting")
+
+    def test_cdp_extract_listing_prunes_closed_posting(self):
+        def session_fn(job_url, profile_dir, *, click_label=None):
+            return {
+                "current_url": LINKEDIN_JOB,
+                "page_text": "Senior ML Engineer at Acme\nNo longer accepting applications\nAbout the job\n...",
+                "apply_labels": [],
+                "apply_href_candidates": [],
+                "page_html": "<div class='jobs-details-top-card__apply-error'>No longer accepting applications</div>",
+            }
+
+        out = lra.extract_linkedin_listing(
+            LINKEDIN_JOB,
+            allow_cdp=True,
+            follow_ats=False,
+            session_fn=session_fn,
+            profile_ready=True,
+            prefer_http=False,
+        )
+        self.assertEqual(out.get("reason"), "closed_posting")
+        self.assertTrue(out.get("closed_posting"))
+        self.assertEqual(out.get("closed_posting_label"), "closed/linkedin")
+        self.assertIsNone(out.get("apply_url"))
+
+    def test_sort_linkedin_jobs_newest_first(self):
+        jobs = [
+            {"id": "oldest", "created_at": "2026-08-01T00:00:00+00:00"},
+            {"id": "newest", "created_at": "2026-11-27T00:00:00+00:00"},
+            {"id": "mid-b", "discovered_at": "2026-10-15T00:00:00+00:00"},
+            {"id": "mid-a", "first_seen_at": "2026-10-15T00:00:00+00:00"},
+            {"id": "date-only", "date_posted": "2026-09-01"},
+            {"id": "no-ts"},
+        ]
+        ordered = lra.sort_linkedin_jobs_newest_first(jobs)
+        self.assertEqual(
+            [j["id"] for j in ordered],
+            ["newest", "mid-a", "mid-b", "date-only", "oldest", "no-ts"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

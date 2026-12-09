@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import sys
 import json
+import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -31,7 +33,7 @@ def _page_from_url(url: str) -> int:
 
 class CollectJobUrlsEarlyStopTests(unittest.TestCase):
     def test_days_since_updated_window(self):
-        self.assertEqual(sb.DEFAULT_DAYS_SINCE_UPDATED, 7)
+        self.assertEqual(sb.DEFAULT_DAYS_SINCE_UPDATED, 30)
         self.assertIn(sb.DAYS_SINCE_UPDATED, sb.SUPPORTED_DAYS_SINCE_UPDATED)
         self.assertEqual(len(sb.SEARCH_TERMS), 12)
         self.assertEqual(sb.CONSECUTIVE_EMPTY_PAGES_STOP, 2)
@@ -303,6 +305,25 @@ class ParseJobPageDateTests(unittest.TestCase):
         self.assertEqual(job.get("apply_resolve_reason"), "builtin_apply_unresolved")
         self.assertEqual(job["job_url"], "https://builtin.com/job/x/1")
         self.assertNotIn("ApplyRedirect", job.get("job_url_direct") or "")
+        self.assertNotIn("apply_kind", job)
+
+    def test_easy_apply_is_kept_and_tagged(self):
+        html = self._page(date_posted_snippet="").replace(
+            '"isEasyApply":false', '"isEasyApply":true'
+        )
+        with mock.patch.object(sb, "fetch_html", return_value=html):
+            job = sb.parse_job_page("https://builtin.com/job/x/1", "data engineer")
+        self.assertIsNotNone(job)
+        self.assertTrue(job.get("easy_apply"))
+        self.assertEqual(job.get("apply_kind"), "easy_apply")
+        self.assertEqual(job["job_url"], "https://builtin.com/job/x/1")
+
+    def test_external_apply_is_tagged_direct(self):
+        html = self._page(date_posted_snippet="")
+        with mock.patch.object(sb, "fetch_html", return_value=html):
+            job = sb.parse_job_page("https://builtin.com/job/x/1", "data engineer")
+        self.assertEqual(job.get("apply_kind"), "direct")
+        self.assertFalse(job.get("easy_apply"))
 
 
 class ResolveExternalApplyTests(unittest.TestCase):
@@ -593,6 +614,131 @@ class BuiltinBlockerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 sb.parse_job_page("https://builtin.com/job/x/1", "data engineer")
         self.assertIn("builtin_blocker:login_wall", str(ctx.exception))
+
+
+class DetailRetryTests(unittest.TestCase):
+    def setUp(self):
+        sb._exhausted_429_hits = 0
+        sb._abort_on_429 = False
+
+    def tearDown(self):
+        sb._exhausted_429_hits = 0
+        sb._abort_on_429 = False
+
+    def test_due_urls_respect_backoff_and_cap(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "retry.json"
+            urls = [f"https://builtin.com/job/a/{i}" for i in range(3)]
+            with mock.patch.object(sb, "detail_retry_path", return_value=path):
+                sb.save_detail_retry(urls, now=1_000.0)
+                self.assertEqual(
+                    sb.due_detail_retry_urls(now=1_000.0 + sb.DETAIL_RETRY_BACKOFF_S - 1),
+                    [],
+                )
+                got = sb.due_detail_retry_urls(
+                    now=1_000.0 + sb.DETAIL_RETRY_BACKOFF_S,
+                    limit=2,
+                )
+            self.assertEqual(got, urls[:2])
+
+    def test_429_abort_keeps_parsed_listings_and_queues_the_rest(self):
+        import tempfile
+
+        urls = {
+            f"{sb.BASE}/job/a/{i}": "ai engineer" for i in range(3)
+        }
+
+        def parse(url, _term):
+            if url.endswith("/0"):
+                return {
+                    "title": "Data Analyst",
+                    "company": "Acme",
+                    "site": "builtin",
+                    "job_url": url,
+                    "job_url_direct": "https://example.com/apply/0",
+                    "description": "Role text",
+                }
+            sb._exhausted_429_hits = sb.MAX_EXHAUSTED_429_PER_RUN
+            sb._abort_on_429 = True
+            return None
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "builtin.json"
+            retry = Path(td) / "builtin_detail_retry.json"
+            fp_out = Path(td) / "fp.json"
+            argv = [
+                "scrape_builtin.py",
+                "--out", str(out),
+                "--terms", "ai engineer",
+                "--search-fp-out", str(fp_out),
+            ]
+            with (
+                mock.patch.object(sb, "collect_job_urls", return_value=urls),
+                mock.patch.object(sb, "parse_job_page", side_effect=parse),
+                mock.patch.object(sb, "load_persisted_pacing"),
+                mock.patch.object(sb, "save_persisted_pacing"),
+                mock.patch.object(sb, "detail_retry_path", return_value=retry),
+                mock.patch.object(sys, "argv", argv),
+                mock.patch("poll_log.emit_metrics"),
+            ):
+                sb.main()
+            rows = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual([r["job_url"] for r in rows], [f"{sb.BASE}/job/a/0"])
+            queued = json.loads(retry.read_text(encoding="utf-8"))
+            self.assertEqual(
+                queued["urls"],
+                [f"{sb.BASE}/job/a/1", f"{sb.BASE}/job/a/2"],
+            )
+            self.assertEqual(queued["reason"], "http_429")
+            self.assertGreater(queued["not_before"], time.time())
+
+    def test_hash_skip_still_drains_due_429_retries(self):
+        import tempfile
+
+        kept = f"{sb.BASE}/job/a/1"
+        retry_url = f"{sb.BASE}/job/retry/9"
+        urls = {kept: "machine learning engineer"}
+        fp = sb.search_url_fingerprint(urls)
+        seen = []
+
+        def parse(url, _term):
+            seen.append(url)
+            return {
+                "title": "Machine Learning Engineer",
+                "company": "Comcast",
+                "site": "builtin",
+                "job_url": url,
+                "job_url_direct": "https://jobs.comcast.com/job/ml",
+                "description": "Role text",
+            }
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "builtin.json"
+            out.write_text(json.dumps([{"job_url": kept, "title": "kept"}]), encoding="utf-8")
+            retry = Path(td) / "builtin_detail_retry.json"
+            fp_out = Path(td) / "fp.json"
+            argv = [
+                "scrape_builtin.py",
+                "--out", str(out),
+                "--terms", "machine learning engineer",
+                "--prev-fingerprint", fp,
+                "--search-fp-out", str(fp_out),
+            ]
+            with (
+                mock.patch.object(sb, "collect_job_urls", return_value=urls),
+                mock.patch.object(sb, "parse_job_page", side_effect=parse),
+                mock.patch.object(sb, "load_persisted_pacing"),
+                mock.patch.object(sb, "save_persisted_pacing"),
+                mock.patch.object(sb, "detail_retry_path", return_value=retry),
+                mock.patch.object(sys, "argv", argv),
+                mock.patch("poll_log.emit_metrics"),
+            ):
+                sb.save_detail_retry([retry_url], now=0.0)
+                sb.main()
+            self.assertEqual(seen, [retry_url])
+            rows = json.loads(out.read_text(encoding="utf-8"))
+            self.assertIn(retry_url, [r["job_url"] for r in rows])
+            self.assertFalse(retry.exists())
 
 
 if __name__ == "__main__":

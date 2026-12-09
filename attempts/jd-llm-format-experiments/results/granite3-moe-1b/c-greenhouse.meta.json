@@ -1,0 +1,13 @@
+{
+  "model": "granite3-moe:1b",
+  "sample": "c-greenhouse.txt",
+  "wall_s": 0.782,
+  "error": null,
+  "total_duration_ns": 780842300,
+  "load_duration_ns": 2085000,
+  "prompt_eval_count": 312,
+  "prompt_eval_duration_ns": 22195000,
+  "eval_count": 279,
+  "eval_duration_ns": 743372000,
+  "chars": 1121
+}

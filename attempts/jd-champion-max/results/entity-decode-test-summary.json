@@ -1,0 +1,52 @@
+{
+  "n": 83,
+  "gate_pass_rate": 0.9759,
+  "gate_pass_n": 81,
+  "mean_fidelity": 0.986,
+  "mean_gram5": 0.983,
+  "mean_invented": 0.0,
+  "structure_rate": 0.9853,
+  "structure_n": 68,
+  "mean_length_ratio": 0.9861,
+  "pipeline": "entity-decode",
+  "split": "test",
+  "jobs_decoded": 2,
+  "by_stratum": {
+    "html_sidecar": {
+      "n": 18,
+      "gate_pass_rate": 0.9444,
+      "gate_pass_n": 17,
+      "mean_fidelity": 0.9697,
+      "mean_gram5": 0.9969,
+      "mean_invented": 0.0,
+      "structure_rate": 0.9412,
+      "structure_n": 17,
+      "mean_length_ratio": 0.9991,
+      "stratum": "html_sidecar"
+    },
+    "plain_structured": {
+      "n": 51,
+      "gate_pass_rate": 1.0,
+      "gate_pass_n": 51,
+      "mean_fidelity": 0.9978,
+      "mean_gram5": 0.9931,
+      "mean_invented": 0.0,
+      "structure_rate": 1.0,
+      "structure_n": 51,
+      "mean_length_ratio": 0.9973,
+      "stratum": "plain_structured"
+    },
+    "plain_unstructured": {
+      "n": 14,
+      "gate_pass_rate": 0.9286,
+      "gate_pass_n": 13,
+      "mean_fidelity": 0.9642,
+      "mean_gram5": 0.9283,
+      "mean_invented": 0.0,
+      "structure_rate": null,
+      "structure_n": 0,
+      "mean_length_ratio": 0.9286,
+      "stratum": "plain_unstructured"
+    }
+  }
+}

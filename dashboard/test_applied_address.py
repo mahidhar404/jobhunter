@@ -248,7 +248,10 @@ def test_applied_edit_handler_persists_and_returns_updated_job():
     def _fake_locked(*, allow_purge=False):
         yield data
 
-    with mock.patch.object(srv, "locked_jobs_for_write", _fake_locked):
+    with (
+        mock.patch.object(srv, "locked_jobs_for_write", _fake_locked),
+        mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+    ):
         handler._handle_edit_applied(
             "example-role",
             {
@@ -291,6 +294,7 @@ def test_mark_submitted_resolves_missing_applied_address():
 
     with (
         mock.patch.object(srv, "locked_jobs_for_write", _fake_locked),
+        mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
         mock.patch.object(
             srv,
             "resolve_applied_address_for_job",
@@ -337,6 +341,7 @@ def test_mark_submitted_keeps_existing_applied_address():
 
     with (
         mock.patch.object(srv, "locked_jobs_for_write", _fake_locked),
+        mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
         mock.patch.object(
             srv,
             "resolve_applied_address_for_job",
@@ -458,6 +463,7 @@ def test_mark_submitted_stamps_applied_email_from_resume():
 
     with (
         mock.patch.object(srv, "locked_jobs_for_write", _fake_locked),
+        mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
         mock.patch.object(srv, "resolve_applied_address_for_job", return_value=None),
         mock.patch.object(
             srv,
@@ -499,7 +505,10 @@ def test_applied_notes_edit_persists():
     def _fake_locked(*, allow_purge=False):
         yield data
 
-    with mock.patch.object(srv, "locked_jobs_for_write", _fake_locked):
+    with (
+        mock.patch.object(srv, "locked_jobs_for_write", _fake_locked),
+        mock.patch.object(srv, "_jl_use_jobs_db", return_value=False),
+    ):
         handler._handle_edit_applied(
             "notes-role",
             {"applied_notes": "  Phone screen Tuesday  "},

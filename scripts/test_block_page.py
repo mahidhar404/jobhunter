@@ -66,7 +66,34 @@ class ClassifyPageTests(unittest.TestCase):
 
     def test_real_jd_is_ok(self):
         self.assertEqual(bp.classify_page_content(REAL_JD), "ok")
+        security_jd = (
+            "Requirements\n"
+            + "Investigate access denied events and rate limit alerts. " * 50
+            + "\nResponsibilities\nOwn detection content for the data platform.\n"
+        )
+        self.assertGreaterEqual(len(security_jd), 2500)
+        self.assertEqual(bp.classify_page_content(security_jd), "ok")
+        self.assertFalse(jq.looks_like_block_or_challenge_text(security_jd))
         self.assertTrue(bp.is_usable_jd_text("Requirements\n" + ("SQL experience. " * 20)))
+
+    def test_long_rate_limit_prose_is_not_a_wall(self):
+        """Greenhouse plain text can say rate limit without Requirements."""
+        text = (
+            "About the role\n"
+            "Design partner APIs and document rate limit behavior for clients. "
+            * 80
+        )
+        self.assertGreaterEqual(len(text), 4000)
+        self.assertGreaterEqual(len(text.split()), 400)
+        self.assertNotIn("requirements", text.lower())
+        self.assertEqual(bp.classify_page_content(text), "ok")
+        self.assertEqual(jq.classify_jd_text(text), "ok")
+        self.assertFalse(bp.looks_like_block_or_challenge_text(text))
+
+    def test_long_challenge_page_stays_challenge(self):
+        padded = CF_CHALLENGE + (" checking your browser " * 500)
+        self.assertGreaterEqual(len(padded), 4000)
+        self.assertEqual(bp.classify_page_content(padded), "challenge")
 
     def test_grecaptcha_badge_not_challenge(self):
         # Cosmetic badge on a substantial board must not trip the wall detector.
@@ -149,6 +176,25 @@ class BackfillBlockTests(unittest.TestCase):
                         )
         self.assertEqual(text, "")
         self.assertIn(method, ("skip:challenge", "skip:blocked", "skip:captcha"))
+
+    def test_fetch_keeps_long_rate_limit_body(self):
+        body = (
+            "About the role\n"
+            "Document rate limit defaults for the data platform. " * 90
+        )
+        job = {
+            "id": "rate-1",
+            "source": "greenhouse",
+            "job_description": "",
+            "apply_url": "https://boards.greenhouse.io/acme/jobs/77",
+        }
+        with mock.patch.object(bf, "fetch_via_source_api", return_value=body):
+            with mock.patch.object(bf, "extract_posting") as extract:
+                text, method = bf.fetch_description_for_job(job, retry_on_block=False)
+        self.assertEqual(method, "api")
+        self.assertGreaterEqual(len(text), 4000)
+        self.assertEqual(jq.classify_jd_text(text), "ok")
+        extract.assert_not_called()
 
     def test_stamp_jd_fetch_blocked(self):
         job = {"id": "x", "status": "discovered", "jd_incomplete": True}

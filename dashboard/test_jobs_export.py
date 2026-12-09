@@ -208,13 +208,13 @@ def test_filter_jobs_for_export_date_uses_calendar_days():
     assert exp.posted_age_days(jobs[0]) == 2
     assert exp.posted_age_days(jobs[1]) == 3
     assert exp.is_stale_listing(
-        {"date_posted": (today - timedelta(days=11)).isoformat()},
+        {"date_posted": (today - timedelta(days=16)).isoformat()},
     )
     assert exp.is_stale_listing(
-        {"date_posted": (today - timedelta(days=10)).isoformat()},
+        {"date_posted": (today - timedelta(days=15)).isoformat()},
     )
     assert not exp.is_stale_listing(
-        {"date_posted": (today - timedelta(days=9)).isoformat()},
+        {"date_posted": (today - timedelta(days=14)).isoformat()},
     )
 
 
@@ -368,7 +368,9 @@ def test_api_jobs_export_pdf_route():
     handler.wfile = mock.Mock(write=_write)
 
     sample = _sample_jobs()
-    with mock.patch.object(srv, "read_jobs", return_value={"jobs": sample}), mock.patch.object(
+    with mock.patch.object(srv.Handler, "_reject_if_not_owner", return_value=False), mock.patch.object(
+        srv.Handler, "_reject_if_origin_blocked", return_value=False
+    ), mock.patch.object(srv, "read_jobs", return_value={"jobs": sample}), mock.patch.object(
         srv,
         "enabled_discovery_regions",
         return_value=["us"],
@@ -441,7 +443,9 @@ def test_api_jobs_export_xlsx_route():
     handler.wfile = mock.Mock(write=_write)
 
     sample = _sample_jobs()
-    with mock.patch.object(srv, "read_jobs", return_value={"jobs": sample}), mock.patch.object(
+    with mock.patch.object(srv.Handler, "_reject_if_not_owner", return_value=False), mock.patch.object(
+        srv.Handler, "_reject_if_origin_blocked", return_value=False
+    ), mock.patch.object(srv, "read_jobs", return_value={"jobs": sample}), mock.patch.object(
         srv,
         "enabled_discovery_regions",
         return_value=["us"],

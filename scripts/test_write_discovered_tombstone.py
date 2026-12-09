@@ -14,6 +14,8 @@ import write_discovered_jobs as wdj  # noqa: E402
 
 
 def _listing(**overrides):
+    from datetime import datetime, timezone
+
     item = {
         "company": "Acme",
         "title": "Data Scientist",
@@ -22,7 +24,7 @@ def _listing(**overrides):
         "job_url": "https://boards.greenhouse.io/acme/jobs/1",
         "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
         "description": "Build models. 3+ years of experience required.",
-        "date_posted": "2026-09-08",
+        "date_posted": datetime.now(timezone.utc).date().isoformat(),
     }
     item.update(overrides)
     return item
@@ -51,11 +53,10 @@ class TombstoneOnWriteTests(unittest.TestCase):
             to_block=[],
         )
         self.assertEqual(stats["added"], 1)
-        self.assertEqual(stats["skipped_filtered"].get("citizenship_or_greencard"), 1)
+        self.assertEqual(stats["skipped_filtered"].get("citizenship_or_greencard"), None)
         job = data["jobs"][0]
-        self.assertEqual(job["status"], "deleted")
-        self.assertEqual(job["deleted_reason"], "citizenship_or_greencard")
-        self.assertTrue(job.get("deleted_at"))
+        self.assertEqual(job["status"], "discovered")
+        self.assertNotIn("deleted_reason", job)
         self.assertIn("US citizens only", job.get("job_description") or "")
 
     def test_does_not_mint_second_deleted_copy_for_same_url(self):
@@ -82,7 +83,9 @@ class TombstoneOnWriteTests(unittest.TestCase):
         self.assertEqual(first["added"], 1)
         self.assertEqual(second["skipped_existing"], 1)
         self.assertEqual(len(data["jobs"]), 1)
-        self.assertEqual(data["jobs"][0]["deleted_reason"], "clearance_or_intel")
+        self.assertEqual(data["jobs"][0]["status"], "discovered")
+        self.assertNotIn("deleted_reason", data["jobs"][0])
+        self.assertTrue(data["jobs"][0].get("clearance"))
 
     def test_anduril_us_person_ts_written_deleted_with_tags(self):
         data = {"jobs": []}
@@ -106,11 +109,8 @@ class TombstoneOnWriteTests(unittest.TestCase):
         )
         self.assertEqual(stats["added"], 1)
         job = data["jobs"][0]
-        self.assertEqual(job["status"], "deleted")
-        self.assertIn(
-            job["deleted_reason"],
-            ("clearance_or_intel", "citizenship_or_greencard"),
-        )
+        self.assertEqual(job["status"], "discovered")
+        self.assertNotIn("deleted_reason", job)
         self.assertTrue(job.get("clearance"))
         self.assertTrue(job.get("us_person"))
 
@@ -133,7 +133,7 @@ class TombstoneOnWriteTests(unittest.TestCase):
         data = {"jobs": []}
         to_block: list = []
         listing = _listing(title="Engineering Manager")
-        wdj.ingest_qualified_listings(
+        stats = wdj.ingest_qualified_listings(
             [listing],
             data,
             skip_companies=set(),
@@ -141,9 +141,11 @@ class TombstoneOnWriteTests(unittest.TestCase):
             blocked_ids=set(),
             to_block=to_block,
         )
-        self.assertEqual(data["jobs"][0]["deleted_reason"], "management_track")
-        self.assertEqual(len(to_block), 1)
-        self.assertEqual(to_block[0]["id"], data["jobs"][0]["id"])
+        # Management is a filter. The row stays Open and the URL is not blocked.
+        self.assertEqual(stats["added"], 1)
+        self.assertEqual(data["jobs"][0]["status"], "discovered")
+        self.assertNotIn("management_track", stats["skipped_filtered"])
+        self.assertEqual(to_block, [])
 
     def test_dead_ats_apply_url_not_pruned_at_ingest(self):
         """Dead ATS links are manual-only — Prune button / link_liveness sweep."""
@@ -179,39 +181,15 @@ class TombstoneOnWriteTests(unittest.TestCase):
 
     def test_stale_listing_is_written_deleted(self):
         from datetime import datetime, timedelta, timezone
-        too_old = (datetime.now(timezone.utc) - timedelta(days=11)).date().isoformat()
+        too_old = (datetime.now(timezone.utc) - timedelta(days=16)).date().isoformat()
         data = {"jobs": []}
         to_block: list = []
-        listing = _listing(date_posted=too_old)
-        wdj.ingest_qualified_listings(
-            [listing],
-            data,
-            skip_companies=set(),
-            blocked_urls=set(),
-            blocked_ids=set(),
-            to_block=to_block,
+        listing = _listing(
+            site="indeed",
+            job_url="https://www.indeed.com/viewjob?jk=stale15",
+            apply_url="https://www.indeed.com/viewjob?jk=stale15",
+            date_posted=too_old,
         )
-        self.assertEqual(data["jobs"][0]["deleted_reason"], "stale_listing")
-        self.assertEqual(data["jobs"][0]["status"], "deleted")
-        self.assertEqual(len(to_block), 1)
-
-    def test_stale_rediscovery_tombstones_existing_open(self):
-        """Always-on stale must not skip an existing Open twin (fold-only leak)."""
-        from datetime import datetime, timedelta, timezone
-        too_old = (datetime.now(timezone.utc) - timedelta(days=11)).date().isoformat()
-        open_job = {
-            "id": "acme-data-scientist",
-            "company": "Acme",
-            "title": "Data Scientist",
-            "location": "Remote, US",
-            "status": "discovered",
-            "apply_url": "https://boards.greenhouse.io/acme/jobs/1",
-            "job_url": "https://boards.greenhouse.io/acme/jobs/1",
-            "date_posted": too_old,
-        }
-        data = {"jobs": [open_job]}
-        to_block: list = []
-        listing = _listing(date_posted=too_old)
         stats = wdj.ingest_qualified_listings(
             [listing],
             data,
@@ -220,14 +198,82 @@ class TombstoneOnWriteTests(unittest.TestCase):
             blocked_ids=set(),
             to_block=to_block,
         )
-        self.assertEqual(len(data["jobs"]), 1)
-        self.assertEqual(data["jobs"][0]["status"], "deleted")
-        self.assertEqual(data["jobs"][0]["deleted_reason"], "stale_listing")
+        # stale_listing is in SILENT_PRUNE_REASONS: drop row, block URL/identity.
+        self.assertEqual(data["jobs"], [])
+        self.assertEqual(stats["skipped_filtered"].get("stale_listing"), 1)
         self.assertEqual(len(to_block), 1)
+        self.assertEqual(to_block[0]["apply_url"], listing["apply_url"])
+
+    def test_stale_rediscovery_tombstones_existing_open(self):
+        """Always-on stale must not skip an existing Open twin (fold-only leak)."""
+        from datetime import datetime, timedelta, timezone
+        too_old = (datetime.now(timezone.utc) - timedelta(days=16)).date().isoformat()
+        open_job = {
+            "id": "acme-data-scientist",
+            "company": "Acme",
+            "title": "Data Scientist",
+            "location": "Remote, US",
+            "status": "discovered",
+            "source": "indeed",
+            "apply_url": "https://www.indeed.com/viewjob?jk=stale15",
+            "job_url": "https://www.indeed.com/viewjob?jk=stale15",
+            "date_posted": too_old,
+        }
+        data = {"jobs": [open_job]}
+        to_block: list = []
+        listing = _listing(
+            site="indeed",
+            job_url="https://www.indeed.com/viewjob?jk=stale15",
+            apply_url="https://www.indeed.com/viewjob?jk=stale15",
+            date_posted=too_old,
+        )
+        stats = wdj.ingest_qualified_listings(
+            [listing],
+            data,
+            skip_companies=set(),
+            blocked_urls=set(),
+            blocked_ids=set(),
+            to_block=to_block,
+        )
+        # stale_listing is in SILENT_PRUNE_REASONS: drop existing Open row + block.
+        self.assertEqual(data["jobs"], [])
+        self.assertEqual(len(to_block), 1)
+        self.assertEqual(to_block[0]["id"], "acme-data-scientist")
         self.assertGreaterEqual(stats["skipped_filtered"].get("stale_listing", 0), 1)
 
-    def test_permanent_tombstone_matches_new_linkedin_id(self):
-        """New LinkedIn id for the same manager role stays on the tombstone."""
+    def test_live_ats_board_past_age_cap_stays_discovered(self):
+        """Harvest of a still-open board must not tombstone on posted age."""
+        from datetime import datetime, timedelta, timezone
+
+        too_old = (datetime.now(timezone.utc) - timedelta(days=90)).date().isoformat()
+        data = {"jobs": []}
+        to_block: list = []
+        listing = _listing(
+            site="rippling",
+            company="Resulting",
+            title="Forward Deployed Engineer",
+            location="Boston, MA",
+            job_url="https://ats.rippling.com/resulting-careers/jobs/fde",
+            apply_url="https://ats.rippling.com/resulting-careers/jobs/fde",
+            date_posted=too_old,
+        )
+        stats = wdj.ingest_qualified_listings(
+            [listing],
+            data,
+            skip_companies=set(),
+            blocked_urls=set(),
+            blocked_ids=set(),
+            to_block=to_block,
+            drop_prune=True,
+        )
+        self.assertEqual(stats["added"], 1)
+        self.assertEqual(stats["skipped_filtered"].get("stale_listing"), None)
+        self.assertEqual(data["jobs"][0]["status"], "discovered")
+        self.assertNotIn("deleted_reason", data["jobs"][0])
+        self.assertEqual(to_block, [])
+
+    def test_management_tombstone_does_not_swallow_new_linkedin_id(self):
+        """A management-title tombstone is personal fit and does not hide a new URL."""
         tomb = {
             "id": "acme-engineering-manager",
             "company": "Acme",
@@ -253,19 +299,16 @@ class TombstoneOnWriteTests(unittest.TestCase):
             blocked_ids=set(),
             to_block=to_block,
         )
-        self.assertEqual(len(data["jobs"]), 1)
+        self.assertEqual(stats["added"], 1)
+        self.assertEqual(len(data["jobs"]), 2)
+        minted = [j for j in data["jobs"] if j.get("id") != "acme-engineering-manager"][0]
+        self.assertEqual(minted["status"], "discovered")
+        self.assertNotEqual(minted.get("deleted_reason"), "management_track")
         self.assertEqual(data["jobs"][0]["status"], "deleted")
         self.assertEqual(data["jobs"][0]["deleted_reason"], "management_track")
-        self.assertGreaterEqual(stats["skipped_existing"], 1)
-        self.assertEqual(len(to_block), 1)
-        folded = " ".join(
-            str(data["jobs"][0].get(k) or "")
-            for k in ("apply_url", "job_url", "source_url")
-        ) + " " + " ".join(data["jobs"][0].get("alternate_urls") or [])
-        self.assertIn("9999999999", folded)
 
-    def test_excessive_yoe_tombstone_matches_new_linkedin_id(self):
-        """New URL for the same 6+ YOE role stays on the tombstone."""
+    def test_excessive_yoe_tombstone_does_not_swallow_new_linkedin_id(self):
+        """A YOE tombstone is a filter, not a hard prune of a new URL."""
         tomb = {
             "id": "acme-data-scientist",
             "company": "Acme",
@@ -292,16 +335,53 @@ class TombstoneOnWriteTests(unittest.TestCase):
             blocked_ids=set(),
             to_block=to_block,
         )
-        self.assertEqual(len(data["jobs"]), 1)
-        self.assertEqual(data["jobs"][0]["status"], "deleted")
-        self.assertEqual(data["jobs"][0]["deleted_reason"], "excessive_yoe")
-        self.assertGreaterEqual(stats["skipped_existing"], 1)
-        self.assertEqual(len(to_block), 1)
-        folded = " ".join(
-            str(data["jobs"][0].get(k) or "")
-            for k in ("apply_url", "job_url", "source_url")
-        ) + " " + " ".join(data["jobs"][0].get("alternate_urls") or [])
-        self.assertIn("9999999999", folded)
+        self.assertEqual(stats["added"], 1)
+        self.assertEqual(len(data["jobs"]), 2)
+        minted = [j for j in data["jobs"] if j.get("id") != "acme-data-scientist"][0]
+        self.assertEqual(minted["status"], "discovered")
+        self.assertNotEqual(minted.get("deleted_reason"), "excessive_yoe")
+        self.assertEqual(
+            next(j for j in data["jobs"] if j.get("id") == "acme-data-scientist")[
+                "deleted_reason"
+            ],
+            "excessive_yoe",
+        )
+
+    def test_jobicy_new_id_not_swallowed_by_stale_same_title(self):
+        from blocked_urls import listing_identity_key
+
+        deleted = {
+            "id": "acme-data-scientist",
+            "company": "Acme",
+            "title": "Data Scientist",
+            "status": "deleted",
+            "deleted_reason": "stale_listing",
+            "apply_url": "https://jobicy.com/jobs/1000-data-scientist",
+            "job_url": "https://jobicy.com/jobs/1000-data-scientist",
+        }
+        listing = _listing(
+            site="jobicy",
+            company="Acme",
+            title="Data Scientist",
+            job_url="https://jobicy.com/jobs/2000-data-scientist",
+            apply_url="https://jobicy.com/jobs/2000-data-scientist",
+            job_url_direct="https://jobicy.com/jobs/2000-data-scientist",
+        )
+        ident = listing_identity_key(listing)
+        self.assertIsNotNone(ident)
+        base = wdj.job_id_base("Acme", "Data Scientist")
+        stats = wdj.ingest_qualified_listings(
+            [listing],
+            {"jobs": [deleted]},
+            skip_companies=set(),
+            blocked_urls=set(),
+            blocked_ids={base},
+            blocked_identities={ident},
+            to_block=[],
+        )
+        self.assertEqual(stats["added"], 1)
+        self.assertEqual(stats.get("skipped_blocked"), 0)
+        self.assertEqual(stats.get("skipped_existing"), 0)
 
     def test_repost_deleted_does_not_org_title_swallow(self):
         """False-repost / generic deleted_reason=repost is not a permanent tombstone."""
@@ -336,6 +416,14 @@ class TombstoneOnWriteTests(unittest.TestCase):
 
 
 class StaffingAgencyTagTests(unittest.TestCase):
+    def setUp(self):
+        self._jd_patch = mock.patch.object(wdj, "write_full_description")
+        self._jd_patch.start()
+        self.addCleanup(self._jd_patch.stop)
+        self._extract_patch = mock.patch.object(wdj, "extract_posting", return_value={})
+        self._extract_patch.start()
+        self.addCleanup(self._extract_patch.stop)
+
     def test_staffing_company_kept_with_tag(self):
         data = {"jobs": []}
         listing = _listing(company="Insight Global")
@@ -377,6 +465,14 @@ class StaffingAgencyTagTests(unittest.TestCase):
 
 
 class C2cTagTests(unittest.TestCase):
+    def setUp(self):
+        self._jd_patch = mock.patch.object(wdj, "write_full_description")
+        self._jd_patch.start()
+        self.addCleanup(self._jd_patch.stop)
+        self._extract_patch = mock.patch.object(wdj, "extract_posting", return_value={})
+        self._extract_patch.start()
+        self.addCleanup(self._extract_patch.stop)
+
     def test_c2c_job_type_kept_with_tag(self):
         data = {"jobs": []}
         listing = _listing()

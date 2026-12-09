@@ -124,11 +124,11 @@ fan out more than that.
      site's own server-rendered search pages and a JSON init blob each
      job page embeds (`Builtin.jobPostInit(...)`) for company/title/real
      apply URL, into `listings/<date>-builtin.json`. Unconditionally
-     skips any posting where Built In's own `isEasyApply` flag is true -
-     never use Built In's hosted apply form, only a real external ATS
-     link (same policy as LinkedIn's Easy Apply below). Search requests
-     apply Built In's own recency filter (`daysSinceUpdated`, default **7**,
-     never 1 — that window hid jobs) and
+     keeps any posting where Built In's own `isEasyApply` flag is true and
+     tags it Easy Apply (it is not dropped). A real external ATS link is
+     tagged Direct Apply. Search requests
+     apply Built In's own recency filter (`daysSinceUpdated`, default **30**
+     Past month — a 1–10 day window hid 21-day reposts) and
      experience-level filters (entry-level/junior/mid-level/senior,
      excluding internship and Expert/Leader 9+ years) server-side -
      Built In's relevance-only search ranking has no date sort, so a
@@ -140,8 +140,10 @@ fan out more than that.
      **Adaptive recency:** if the last *successful* Discover finished N days
      ago, lookback is **N+1** days (safety), floored at 7 and capped at **10**.
      Per-source 1–10 day pins in Discover override adaptive for that source.
+     Built In is the exception: unpinned lookback is 30 days, and a pin may be 1–30.
      Scout JobSpy gets `hours_old = days*24`; Adzuna gets `max_days` when
-     keys exist; Built In gets `daysSinceUpdated` 1–10. RemoteOK / Remotive /
+     keys exist; Built In gets `daysSinceUpdated` 1–30 (harvest default 30).
+     RemoteOK / Remotive /
      Jobicy / RSS have no recency query
      param — they return the current public feed (do not client-drop older
      unseen rows). ATS boards are full-board fetches (no date filter);
@@ -385,7 +387,7 @@ fan out more than that.
   iCIMS): `docs/archive/ats_notes/<platform>.md` — append new lessons here, not to a
   job-specific note (fill paths that still inject platform notes read these
   files directly; the old dashboard `ats_notes_for_url` helper was removed)
-- Command-center dashboard: production is Windows `JobHunterNativeStart` + Tailscale `https://spiderman.tail393012.ts.net` (not `python3 dashboard/server.py`). **Ops `/` only**; Classic is frozen and `/classic` redirects here.
+- Command-center dashboard: production is Orange Pi `jobhunter-prod` + Tailscale `https://orangepizero3w.tail393012.ts.net` (not `python3 dashboard/server.py`, not Windows `:8787`). **Ops `/` only**; Classic is frozen and `/classic` redirects here.
 - **Dummy autofill (never submit):** `PRODUCTION.md` + `./scripts/fastfill/run_fill_visible.sh`
   for headed fills; `scripts/fastfill/fast_fill.py` for batch/CI. Real applications use
   dashboard **Start** (agent + `profile.json`), not fastfill.

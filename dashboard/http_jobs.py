@@ -144,6 +144,8 @@ def handle_head_jobs(
     handler.send_header("Content-Type", "application/json")
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("ETag", etag)
+    handler.send_header("Cache-Control", "private, max-age=0, must-revalidate")
+    handler.send_header("Vary", "Accept-Encoding, Cookie")
     handler.end_headers()
 
 
@@ -172,11 +174,39 @@ def handle_get_jobs(
     if got is None:
         return
     body, etag = got
-    headers = {"ETag": etag}
+    headers = {
+        "ETag": etag,
+        "Cache-Control": "private, max-age=0, must-revalidate",
+        "Vary": "Accept-Encoding, Cookie",
+    }
     if handler.headers.get("If-None-Match") == etag:
         handler._send_json(status=304, headers=headers, body_bytes=b"")
     else:
         handler._send_json(headers=headers, body_bytes=body)
+
+
+def handle_get_near_duplicates(
+    handler: Any,
+    *,
+    full_payload: Callable[[], dict[str, Any]],
+) -> None:
+    """GET /api/jobs/near-duplicates — Dupes tab payload. Not on the stamp list."""
+    if _request_client_gone(handler):
+        return
+    if handler._reject_if_unauthenticated():
+        return
+    try:
+        payload = full_payload()
+    except Exception as exc:
+        if not _is_jobs_list_busy(exc):
+            raise
+        handler._send_json(
+            {"error": "busy", "retry": True},
+            503,
+            headers={"Retry-After": "1", "Cache-Control": "no-store"},
+        )
+        return
+    handler._send_json(payload, headers={"Cache-Control": "no-store"})
 
 
 def try_handle_detail_get(
@@ -194,6 +224,8 @@ def try_handle_detail_get(
     resume_latex: Callable[[dict], dict],
     slim_job: Callable[[dict], dict],
     job_activity: Callable[..., list],
+    keyword_gap: Callable[..., dict] | None = None,
+    fetch_description_html: Callable[[str], str] | None = None,
 ) -> bool:
     """GET /api/jobs/search and per-job GET. True when handled."""
     if parts == ["api", "jobs", "search"]:
@@ -206,16 +238,22 @@ def try_handle_detail_get(
             timeout_s = float((qs.get("timeout") or ["2.5"])[0])
         except (TypeError, ValueError):
             timeout_s = 2.5
+        # UI search passes limit=400. Omitted limit stays on that cap so a
+        # default query cannot materialize thousands of ids. Explicit
+        # limit= up to 8000 still walks the full index result for that cap.
+        # The job_search index itself is not trimmed.
         try:
-            limit = int((qs.get("limit") or ["8000"])[0])
+            limit = int((qs.get("limit") or ["400"])[0])
         except (TypeError, ValueError):
+            limit = 400
+        if limit < 1:
+            limit = 400
+        if limit > 8000:
             limit = 8000
-        try:
-            job_list = read_job_list()
-        except Exception:
-            job_list = []
+        # Do not hydrate the full store here. SQLite search streams rows and
+        # stops at timeout_s; passing jobs= would call read_jobs()/load_all.
         t0 = time.monotonic()
-        hits = search_jobs(tokens, jobs=job_list, timeout_s=timeout_s, limit=limit)
+        hits = search_jobs(tokens, timeout_s=timeout_s, limit=limit)
         handler._send_json(
             {
                 "q": raw_q,
@@ -224,20 +262,64 @@ def try_handle_detail_get(
             }
         )
         return True
+    # One job, on request. Untouched jd_full/preview text. Not the sanitized
+    # description route and not a catalog pass.
+    if (
+        len(parts) == 5
+        and parts[0:2] == ["api", "jobs"]
+        and parts[3] == "description"
+        and parts[4] == "raw"
+    ):
+        reject = getattr(handler, "_reject_if_unauthenticated", None)
+        if callable(reject) and reject():
+            return True
+        job_id = unquote(parts[2] or "")
+        if (
+            not job_id
+            or "/" in job_id
+            or "\\" in job_id
+            or ".." in job_id
+            or "\x00" in job_id
+        ):
+            handler._send_json({"error": "bad job id"}, 400)
+            return True
+        raw, source = fetch_description(job_id)
+        if raw is None:
+            handler._send_json({"error": "not found"}, 404)
+            return True
+        text = raw if isinstance(raw, str) else str(raw)
+        handler._send_json(
+            {
+                "ok": True,
+                "id": job_id,
+                "raw": text,
+                "source": source,
+                "chars": len(text),
+            },
+            200,
+            headers={"Cache-Control": "private, no-store"},
+        )
+        return True
     if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "description":
         raw, source = fetch_description(parts[2])
         if raw is None:
             handler._send_json({"error": "not found"}, 404)
             return True
         cleaned = sanitize_description(raw)
-        handler._send_json(
-            {
-                "id": parts[2],
-                "job_description": cleaned,
-                "source": source,
-                "chars": len(cleaned),
-            }
-        )
+        payload = {
+            "id": parts[2],
+            "job_description": cleaned,
+            "source": source,
+            "chars": len(cleaned),
+        }
+        if fetch_description_html is not None:
+            try:
+                html_side = fetch_description_html(parts[2]) or ""
+            except Exception:
+                html_side = ""
+            if html_side:
+                payload["description_html"] = html_side
+        handler._send_json(payload)
         return True
     if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "copy-kit":
         qs = parse_qs(getattr(parsed, "query", None) or "")
@@ -262,6 +344,28 @@ def try_handle_detail_get(
             handler._send_json({"error": "not found"}, 404)
             return True
         handler._send_json(copy_kit(job, test_mode=test_mode))
+        return True
+    if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "keyword-gap":
+        if handler._reject_if_unauthenticated():
+            return True
+        job = load_job(parts[2])
+        if not job:
+            handler._send_json({"error": "not found"}, 404)
+            return True
+        qs = parse_qs(getattr(parsed, "query", None) or "")
+        try:
+            top_n = int((qs.get("top_n") or ["20"])[0])
+        except (TypeError, ValueError):
+            top_n = 20
+        top_n = max(1, min(top_n, 100))
+        if keyword_gap is None:
+            handler._send_json({"error": "keyword gap unavailable"}, 501)
+            return True
+        payload = keyword_gap(job, top_n=top_n)
+        if isinstance(payload, dict) and not payload.get("id"):
+            payload = dict(payload)
+            payload["id"] = job.get("id")
+        handler._send_json(payload)
         return True
     if len(parts) == 4 and parts[0:2] == ["api", "jobs"] and parts[3] == "resume-latex":
         job = load_job(parts[2])
@@ -301,6 +405,7 @@ JOB_ACTION_POST: dict[str, tuple[str, bool]] = {
     "apply-url": ("_handle_apply_url_edit", True),
     "jd": ("_handle_jd_edit", True),
     "submitted": ("_handle_mark_submitted", False),
+    "cart": ("_handle_cart", False),
     "claim-ready-announcement": ("_handle_claim_ready_announcement", False),
     "resume-latex": ("_handle_resume_latex_save", True),
     "start": ("_handle_start", True),
@@ -834,7 +939,7 @@ def _handle_skip(self, job_id, payload=None):
 
 def _handle_restore(self, job_id):
     """Move a deleted (or legacy skipped/cancelled) job back to discovered."""
-    with self._locked_job(job_id) as (data, job):
+    with self._locked_job_row(job_id) as job:
         if job is None:
             self._send_json({"error": "not found"}, 404)
             return
@@ -880,11 +985,58 @@ def _handle_restore(self, job_id):
             print(f"warn: unblock_job on restore for {job_id}: {e}")
     self._send_json({"ok": True, "status": "discovered"})
 
+def _handle_cart(self, job_id):
+    """Park an Open job in In Progress (``resume_ready``) without starting fill."""
+    try:
+        from stats_aggregate import queue_bucket
+    except Exception:
+        queue_bucket = None  # type: ignore
+    busy = {
+        "tailoring",
+        "navigating",
+        "filling",
+        "resuming",
+        "ready_for_review",
+        "blocked_captcha",
+        "stuck",
+    }
+    blocked_buckets = frozenset({"applied", "deleted", "progress", "ready", "stuck"})
+    with self._locked_job_row(job_id) as job:
+        if job is None:
+            self._send_json({"error": "not found"}, 404)
+            return
+        cur = str(job.get("status") or "")
+        bucket = queue_bucket(cur) if callable(queue_bucket) else ""
+        if bucket in blocked_buckets or cur in busy:
+            self._send_json(
+                {
+                    "error": "only Open jobs can move to In Progress",
+                    "status": cur,
+                },
+                409,
+            )
+            return
+        now = now_iso()
+        job["status"] = "resume_ready"
+        job["status_detail"] = "Saved to In Progress — fill or tailor when ready."
+        job["updated_at"] = now
+        _bump_job_fill_gen_locked(job)
+        _append_timeline_locked(
+            job,
+            _timeline_entry(
+                event="carted",
+                detail=job["status_detail"],
+                at=now,
+            ),
+        )
+    self._send_json({"ok": True, "status": "resume_ready"})
+
+
 def _handle_mark_submitted(self, job_id):
     """The agent never clicks Submit - it can't know when a real
     submission happens on the actual external site, so this is purely
     a manual action the user takes after they've actually done it."""
-    with self._locked_job(job_id) as (data, job):
+    with self._locked_job_row(job_id) as job:
         if job is None:
             self._send_json({"error": "not found"}, 404)
             return
@@ -1027,9 +1179,7 @@ def _handle_fetch_jd(self, job_id, payload=None):
     except ImportError as e:
         self._send_json({"error": f"fetch unavailable: {e}"}, 500)
         return
-    with _lock:
-        data = read_jobs()
-        job = Handler._job(self, data, job_id)
+    with self._locked_job(job_id) as (_data, job):
         if job is None:
             self._send_json({"error": "not found"}, 404)
             return
@@ -1115,9 +1265,7 @@ def _handle_enrich(self, job_id, payload=None):
         "jd_method": None,
         "error": None,
     }
-    with _lock:
-        data = read_jobs()
-        job = Handler._job(self, data, job_id)
+    with self._locked_job(job_id) as (_data, job):
         if job is None:
             self._send_json({"error": "not found"}, 404)
             return
@@ -1148,9 +1296,7 @@ def _handle_enrich(self, job_id, payload=None):
             result["error"] = (
                 resolve_out.get("message") or resolve_out.get("reason")
             )
-        with _lock:
-            data = read_jobs()
-            job = Handler._job(self, data, job_id)
+        with self._locked_job(job_id) as (_data, job):
             if job is None:
                 self._send_json({"error": "not found"}, 404)
                 return
@@ -1326,7 +1472,7 @@ def _handle_edit_applied(self, job_id, payload):
     if not fields:
         self._send_json({"error": "no editable fields"}, 400)
         return
-    with self._locked_job(job_id) as (data, job):
+    with self._locked_job_row(job_id) as job:
         if job is None:
             self._send_json({"error": "not found"}, 404)
             return

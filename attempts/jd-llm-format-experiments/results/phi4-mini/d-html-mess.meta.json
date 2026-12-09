@@ -1,0 +1,16 @@
+{
+  "wall_s": 1.456,
+  "error": null,
+  "total_duration_ns": 1415630100,
+  "load_duration_ns": 4695600,
+  "prompt_eval_count": 259,
+  "prompt_eval_duration_ns": 34391000,
+  "eval_count": 119,
+  "eval_duration_ns": 1356084000,
+  "chars": 521,
+  "done": true,
+  "done_reason": "stop",
+  "model": "phi4-mini",
+  "sample": "d-html-mess.txt",
+  "size_bytes": 2491876774
+}

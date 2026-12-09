@@ -14,7 +14,7 @@ _KIND_TIMEOUT = {
     "enrich": 150.0,
     "fetch-jd": 90.0,
     "resolve-apply": 90.0,
-    "backfill": 600.0,
+    "backfill": 200.0,
     "prune": 180.0,
     "tag": 180.0,
 }

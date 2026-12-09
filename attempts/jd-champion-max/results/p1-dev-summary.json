@@ -1,0 +1,18 @@
+{
+  "n": 83,
+  "gate_pass_rate": 0.9398,
+  "gate_pass_n": 78,
+  "mean_fidelity": 0.9728,
+  "mean_gram5": 0.9631,
+  "mean_invented": 9.63,
+  "structure_rate": 1.0,
+  "structure_n": 70,
+  "mean_length_ratio": 0.9856,
+  "fail_reasons": {
+    "gram5": 4,
+    "invented": 4,
+    "entity": 5
+  },
+  "split": "dev",
+  "pipeline": "p1"
+}

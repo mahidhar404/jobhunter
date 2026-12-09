@@ -1,0 +1,387 @@
+{
+  "root": "/home/yoges/job-hunter-staging",
+  "db": "/home/yoges/job-hunter-staging/data/jobs.db",
+  "status_counts": {
+    "deleted": 39487,
+    "discovered": 8384,
+    "applied": 57,
+    "active": 1
+  },
+  "open_total": 8442,
+  "deleted_reasons": {
+    "stale_listing": 36475,
+    "repost": 1525,
+    "missing_jd": 601,
+    "easy_apply": 576,
+    "duplicate": 209,
+    "not_relevant": 41,
+    "excessive_yoe": 25,
+    "clearance_or_intel": 21,
+    "closed_posting": 11,
+    "citizenship_or_greencard": 3
+  },
+  "personal_fit_deleted": 49,
+  "dup_apply_url_groups": 62,
+  "dup_apply_url_extra_rows": 108,
+  "dup_apply_url_top": [
+    {
+      "count": 14,
+      "url": "https://job-boards.greenhouse.io/solutions/jobs/4680769006"
+    },
+    {
+      "count": 10,
+      "url": "https://jsv3.recruitics.com/redirect?rx_cid=3239"
+    },
+    {
+      "count": 5,
+      "url": "https://jobs.lever.co/capital/5c9f106a-0c12-4071-9a70-5c792f592fac"
+    },
+    {
+      "count": 5,
+      "url": "https://jobgether.com/how-jobgether-works"
+    },
+    {
+      "count": 5,
+      "url": "https://job-boards.greenhouse.io/raft/jobs/6261747004"
+    },
+    {
+      "count": 4,
+      "url": "https://www.jnj.com/contact-us/careers"
+    },
+    {
+      "count": 4,
+      "url": "https://usource.ripplehire.com/candidate?token=8yxwjpwdhdl62dfyuicq"
+    },
+    {
+      "count": 4,
+      "url": "https://jobs.smartrecruiters.com/deloittenz/ref643m"
+    },
+    {
+      "count": 4,
+      "url": "https://job-boards.greenhouse.io/system/jobs/6262754004"
+    },
+    {
+      "count": 4,
+      "url": "https://careers.expediagroup.com/jobs/"
+    },
+    {
+      "count": 3,
+      "url": "https://www.google.com/about/careers/applications/benefits/"
+    },
+    {
+      "count": 3,
+      "url": "https://jobs.smartrecruiters.com/sbtglobalinc/ref1222v"
+    },
+    {
+      "count": 3,
+      "url": "https://jobs.smartrecruiters.com/deloittenz/ref865e"
+    },
+    {
+      "count": 3,
+      "url": "https://jobs.smartrecruiters.com/deloittenetherlands/ref4592d"
+    },
+    {
+      "count": 3,
+      "url": "https://jobs.lever.co/blue/8719e3fb-d67d-4f0d-8dfe-63afd84ed96c"
+    },
+    {
+      "count": 3,
+      "url": "https://jobs.ashbyhq.com/clera/a0aaad7e-8282-49fd-b580-2ea0abda78df"
+    },
+    {
+      "count": 3,
+      "url": "https://careers.withwaymo.com/jobs?gh_jid=8407414"
+    },
+    {
+      "count": 2,
+      "url": "https://www2.deloitte.com/us/en/pages/careers/articles/join-deloitte-assistance-for-disabled-applicants.html"
+    },
+    {
+      "count": 2,
+      "url": "https://www.v2soft.com/careers"
+    },
+    {
+      "count": 2,
+      "url": "https://www.redventures.com/careers/positions/open?gh_jid=8438656"
+    }
+  ],
+  "dup_company_title_apply_groups": 9,
+  "dup_company_title_apply_extra": 10,
+  "dup_company_title_apply_top": [
+    {
+      "n": 3,
+      "company": "waymo",
+      "title": "senior research scientist, foundation models recipes",
+      "url": "https://careers.withwaymo.com/jobs?gh_jid=8407414"
+    },
+    {
+      "n": 2,
+      "company": "15five",
+      "title": "senior data scientist",
+      "url": "https://jobs.lever.co/15five/efe2feb2-4d8d-4ad5-bc01-5a0c3ab526be/apply"
+    },
+    {
+      "n": 2,
+      "company": "american express",
+      "title": "senior manager-data analytics",
+      "url": "https://careers.americanexpress.com/en/sites/cx\\_1/jobs"
+    },
+    {
+      "n": 2,
+      "company": "coupang",
+      "title": "senior enterprise data governance operations engineer",
+      "url": "https://www.coupang.jobs/en/jobs/?gh_jid=8416347"
+    },
+    {
+      "n": 2,
+      "company": "fonzi ai",
+      "title": "ai engineer",
+      "url": "https://talent.fonzi.ai"
+    },
+    {
+      "n": 2,
+      "company": "mongodb",
+      "title": "solutions architect",
+      "url": "https://www.mongodb.com/careers/job/?gh_jid=8023912"
+    },
+    {
+      "n": 2,
+      "company": "reed smith llp",
+      "title": "senior data product engineer (open to various locations)",
+      "url": "https://careers.reedsmith.com/jobs/vacancy/senior-data-product-engineer-open-to-various-locations-0472-pittsburgh-pa/490"
+    },
+    {
+      "n": 2,
+      "company": "waymo",
+      "title": "2027 summer intern, phd, research, multimodal llm",
+      "url": "https://careers.withwaymo.com/jobs?gh_jid=8418200"
+    },
+    {
+      "n": 2,
+      "company": "waymo",
+      "title": "machine learning engineer, drv, scenes",
+      "url": "https://careers.withwaymo.com/jobs?gh_jid=8435392"
+    }
+  ],
+  "flagged_unresolved_apply": 1225,
+  "agg_open_apply": 2346,
+  "unflagged_agg": 1171,
+  "unflagged_agg_examples": [
+    {
+      "id": "viventium-senior-data-engineer",
+      "url": "https://www.linkedin.com/jobs/view/4459576731"
+    },
+    {
+      "id": "thesis-analytics-engineer",
+      "url": "https://www.linkedin.com/jobs/view/4463118362"
+    },
+    {
+      "id": "cluepoints-senior-data-engineer-databricks",
+      "url": "https://builtin.com/job/senior-data-engineer-databricks/11277947"
+    },
+    {
+      "id": "syncro-sr-data-engineer",
+      "url": "https://builtin.com/job/sr-data-engineer/11272564"
+    },
+    {
+      "id": "corvel-corporation-data-analyst-ii",
+      "url": "https://builtin.com/job/data-analyst-ii/11280115"
+    }
+  ],
+  "flagged_but_employer_host": 50,
+  "flagged_employer_examples": [
+    {
+      "id": "scotiabank-ai-enablement-engineer",
+      "host": "jobs.scotiabank.com",
+      "url": "https://jobs.scotiabank.com/job/Dallas-AI-Enablement-Engineer-TX-75219/608300517/"
+    },
+    {
+      "id": "merck-genai-specilist-software-engineering-2",
+      "host": "jobs.merck.com",
+      "url": "https://jobs.merck.com/us/en/job/R427080"
+    },
+    {
+      "id": "university-of-pittsburgh-data-scientist-ii",
+      "host": "cfopitt.taleo.net",
+      "url": "https://cfopitt.taleo.net/careersection/pitt_staff_external/jobdetail.ftl?job=26007287&tz=GMT-06%3A00&tzname=America%2FChicago"
+    },
+    {
+      "id": "keysight-technologies-machine-learning-engineer-rl-optimization-2",
+      "host": "jobs.keysight.com",
+      "url": "https://jobs.keysight.com/jobs/56742/job?utm_source=indeed_integration&iis=Job%20Board&iisn=Indeed&indeed-apply-token=73a2d2b2a8d6d5c0a62696"
+    },
+    {
+      "id": "medical-college-of-wisconsin-research-scientist-i-biophysics-2",
+      "host": "mcw.wd503.myworkdayjobs.com",
+      "url": "https://mcw.wd503.myworkdayjobs.com/ExternalCareers/job/Milwaukee-WI/Research-Scientist-I---Biophysics_JR104329"
+    },
+    {
+      "id": "walmart-usa-senior-analyst-procurement-packaging-engineer",
+      "host": "click.appcast.io",
+      "url": "https://click.appcast.io/t/Mq9JxFf8EUTYK-9NnuJDojrm2OfDkpqpIZkp_acDseg="
+    },
+    {
+      "id": "walmart-senior-data-analyst-last-mile-delivery-trust-safety-operations",
+      "host": "click.appcast.io",
+      "url": "https://click.appcast.io/t/sFyGKTWwCH_ZR66RL_I3U8Wlx9qVG65vgV0ojgkd0hg="
+    },
+    {
+      "id": "jpmorganchase-gen-ai-data-scientist-wholesale-credit-risk-senior-associate",
+      "host": "jpmorganchase.contacthr.com",
+      "url": "https://JPMorganChase.contacthr.com/154332371"
+    },
+    {
+      "id": "eide-bailly-ai-engineer",
+      "host": "careers.eidebailly.com",
+      "url": "https://careers.eidebailly.com/jobs/10092/job?utm_source=indeed_integration&iis=Job%20Board&iisn=Indeed&indeed-apply-token=73a2d2b2a8d6d5c0a"
+    },
+    {
+      "id": "university-of-miami-research-analyst-gender-research-data-and-policy-2",
+      "host": "umiami.wd1.myworkdayjobs.com",
+      "url": "https://umiami.wd1.myworkdayjobs.com/en-US/UMCareerStaff/job/Miami-FL/Research-Analyst--Gender--Research-Data-and-Policy_R100102112"
+    },
+    {
+      "id": "alpine-physician-partners-data-analyst-iii-hybrid-in-denver-only",
+      "host": "alpinephysicians.wd1.myworkdayjobs.com",
+      "url": "https://alpinephysicians.wd1.myworkdayjobs.com/external"
+    },
+    {
+      "id": "manulife-associate-data-scientist",
+      "host": "careers.manulife.com",
+      "url": "https://careers.manulife.com/global/en/job/JR26110981/Associate-Data-Scientist"
+    }
+  ],
+  "top_hosts": [
+    [
+      "linkedin.com",
+      730
+    ],
+    [
+      "jobs.smartrecruiters.com",
+      680
+    ],
+    [
+      "adzuna.in",
+      575
+    ],
+    [
+      "job-boards.greenhouse.io",
+      511
+    ],
+    [
+      "builtin.com",
+      441
+    ],
+    [
+      "jobs.ashbyhq.com",
+      358
+    ],
+    [
+      "in.indeed.com",
+      253
+    ],
+    [
+      "himalayas.app",
+      211
+    ],
+    [
+      "jobs.lever.co",
+      152
+    ],
+    [
+      "grnh.se",
+      149
+    ],
+    [
+      "internshala.com",
+      131
+    ],
+    [
+      "adzuna.com",
+      120
+    ],
+    [
+      "amazon.jobs",
+      116
+    ],
+    [
+      "de.jobsyn.org",
+      102
+    ],
+    [
+      "boards.greenhouse.io",
+      90
+    ],
+    [
+      "ziprecruiter.com",
+      84
+    ],
+    [
+      "air-api.jobiqo.com",
+      81
+    ],
+    [
+      "indeed.com",
+      74
+    ],
+    [
+      "dice.com",
+      62
+    ],
+    [
+      "jsv3.recruitics.com",
+      57
+    ],
+    [
+      "ars2.equest.com",
+      56
+    ],
+    [
+      "brightvisiontechnologies.applytojob.com",
+      51
+    ],
+    [
+      "careers.google.com",
+      42
+    ],
+    [
+      "apply.workable.com",
+      37
+    ],
+    [
+      "torentify.com",
+      36
+    ]
+  ],
+  "snaps": [
+    {
+      "meta": "r44144-all.meta.json",
+      "count": 8439,
+      "built_ms": 321.71,
+      "revision": 44144,
+      "gz_bytes": 1113772,
+      "regions": {
+        "india": 1156,
+        "us": 6243,
+        "unknown": 1040
+      },
+      "payload_jobs": 8439
+    },
+    {
+      "meta": "r44145-all.meta.json",
+      "count": 8439,
+      "built_ms": 309.1,
+      "revision": 44145,
+      "gz_bytes": 1113775,
+      "regions": {
+        "india": 1156,
+        "us": 6243,
+        "unknown": 1040
+      },
+      "payload_jobs": 8439
+    }
+  ],
+  "empty_snaps": [],
+  "latest_snap_count": 8439,
+  "snap_vs_open_delta": -3
+}

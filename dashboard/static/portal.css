@@ -1,0 +1,1537 @@
+/* Portal-only layer. Signed-in chrome comes from omnidex-shell.css
+ * (verbatim OmniDex <style>). This file is auth plus the timeline subtraction.
+ */
+
+* { box-sizing: border-box; }
+
+.hidden { display: none !important; }
+
+.portal-auth-wrap {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  position: relative;
+  background: var(--bg, #000);
+  color: var(--text, #d2d6dc);
+  font-family: var(--sans);
+  font-size: 12px;
+}
+
+.auth-theme-corner { position: absolute; top: 10px; right: 10px; }
+
+.auth-card {
+  width: 100%;
+  max-width: 380px;
+  background: var(--panel, #000);
+  border: 1px solid var(--border, #222);
+  border-radius: var(--radius-md, 8px);
+  padding: 18px 16px 16px;
+}
+
+.auth-brand { margin-bottom: 8px; }
+.auth-brand .mark {
+  margin: 0;
+  font-family: "Orbitron", "Avenir Next Condensed", "DIN Alternate", "Futura", var(--mono), sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  line-height: 1.1;
+  color: var(--cyan);
+  text-shadow: 0 0 16px var(--blue-mid);
+  white-space: nowrap;
+  text-transform: none;
+  font-variant-ligatures: none;
+}
+
+.auth-sub {
+  margin: 0 0 14px;
+  font-size: 11px;
+  color: var(--text-dim);
+  line-height: 1.45;
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.auth-tab {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  border-radius: var(--radius-sm, 4px);
+}
+
+.auth-tab.active {
+  color: var(--cyan, var(--blue));
+  border-color: var(--blue-edge);
+  background: var(--blue-dim);
+}
+
+.field { margin-bottom: 10px; }
+.field label {
+  display: block;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-mute);
+  margin-bottom: 3px;
+}
+.field input {
+  width: 100%;
+  padding: 6px 8px;
+  min-height: 28px;
+  font-family: var(--mono);
+  font-size: 11px;
+  border-radius: var(--radius-sm, 4px);
+  outline: none;
+}
+.field input:focus {
+  border-color: var(--cyan, var(--blue));
+  box-shadow: 0 0 0 1px var(--cyan, var(--blue));
+}
+/* Password reveal: the toggle sits inside the input's right end, and the input keeps
+   room for it so text never runs under the icon. Red crossed eye = hidden, green eye = shown. */
+.pw-wrap {
+  position: relative;
+}
+.pw-wrap > input {
+  display: block;
+  padding-right: 34px;
+}
+/* Full input height keeps the hit target >= 28px; only the glyph is small. Dimmed at
+   rest (>= 3:1 on the field in every theme), full colour on hover and keyboard focus. */
+.pw-wrap > .pw-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0 var(--radius-sm, 4px) var(--radius-sm, 4px) 0;
+  background: transparent;
+  color: var(--red, #e05555);
+  opacity: 0.75;
+  cursor: pointer;
+  outline: none;
+  box-shadow: none;
+  transition: color 120ms ease, opacity 120ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.pw-wrap > .pw-toggle[aria-pressed="true"] {
+  color: var(--green, #3dbf8a);
+}
+.pw-wrap > .pw-toggle:hover,
+.pw-wrap > .pw-toggle:focus-visible {
+  opacity: 1;
+}
+.pw-toggle svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.pw-toggle [data-pw-icon="shown"],
+.pw-toggle[aria-pressed="true"] [data-pw-icon="hidden"] {
+  display: none;
+}
+.pw-toggle[aria-pressed="true"] [data-pw-icon="shown"] {
+  display: block;
+}
+.pw-toggle:focus,
+.pw-toggle:active {
+  outline: none;
+}
+.pw-wrap > .pw-toggle:focus-visible {
+  outline: 1px solid var(--cyan, var(--blue));
+  outline-offset: -2px;
+}
+
+.btn-primary {
+  width: 100%;
+  min-height: 30px;
+  padding: 6px 10px;
+  background: var(--blue-dim);
+  border: 1px solid var(--blue-edge);
+  color: var(--cyan, var(--blue));
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  border-radius: var(--radius-sm, 4px);
+}
+.btn-primary:hover:not(:disabled) { background: var(--blue-mid); }
+
+.auth-msg {
+  margin: 10px 0 0;
+  padding: 7px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  border-radius: var(--radius-sm, 4px);
+}
+.auth-msg.error {
+  background: var(--red-dim);
+  border: 1px solid var(--red-edge);
+  color: var(--red);
+}
+.auth-msg.info {
+  background: var(--green-dim);
+  border: 1px solid var(--green-edge);
+  color: var(--green);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.auth-theme-corner .auth-theme-label { display: block; }
+.auth-theme-corner select {
+  height: 30px;
+  min-height: 30px;
+  max-width: 148px;
+  padding: 0 8px;
+  border: 1px solid var(--border, #222);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-elev, #000);
+  color: var(--text, #d2d6dc);
+  font-family: var(--sans);
+  font-size: 11px;
+  text-transform: none;
+}
+
+/* Timeline rail is not mounted. Collapse the third ops-body column.
+   --portal-list-w is the list column width; the Filters drawer docks against it. */
+#portal-app {
+  --portal-list-w: 340px;
+}
+#portal-app .ops-body {
+  grid-template-columns: var(--portal-list-w) 1fr;
+}
+@media (max-width: 1100px) {
+  #portal-app {
+    --portal-list-w: 290px;
+  }
+}
+
+/* Filters drawer opens beside the list column, over the detail pane
+   (filter_drawer.js critical CSS pins it to the viewport's right edge). */
+body.jh-fd #portal-app #list-filters.open #filters-popover {
+  left: var(--portal-list-w) !important;
+  right: auto !important;
+  width: min(440px, calc(100vw - var(--portal-list-w))) !important;
+}
+body.jh-fd #portal-app #list-filters.open::before {
+  left: var(--portal-list-w);
+  right: auto;
+  width: min(440px, calc(100vw - var(--portal-list-w)));
+}
+@media (max-width: 900px) {
+  /* Full-width sheet above .filters-mobile-backdrop (105); the funnel stays on top (112). */
+  body.jh-fd #portal-app #list-filters.open #filters-popover,
+  body.jh-fd #portal-app #list-filters.open::before {
+    left: 0 !important;
+    right: 0 !important;
+    width: auto !important;
+    z-index: 110 !important;
+  }
+}
+
+/* "N new since last visit" (extras) or the live "N new jobs · Show" chip: one pill
+   floating over the top of the list. The slot takes no layout space, so the pill
+   appearing, changing or going away never moves a row. z-index stays under the
+   sticky findbar (35), which owns the search suggestions and the Filters drawer;
+   20px tall so it covers only the first row's company line, never its title. */
+#portal-app .ux-banner-slot {
+  position: relative;
+  z-index: 30;
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  height: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+@media (max-width: 900px) {
+  #portal-app .ux-banner-slot {
+    grid-area: msg;
+  }
+}
+#portal-app .ux-banner-slot.has-live > #ux-banner {
+  display: none;
+}
+#portal-app .ux-banner-slot > #ux-banner,
+#portal-app .ux-banner-slot > .live-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(100% - 16px);
+  height: 20px;
+  margin-top: 1px;
+  box-sizing: border-box;
+  padding: 0 4px 0 9px;
+  border: 1px solid var(--border-hi, var(--border, #333));
+  border-radius: 999px;
+  background: var(--bg-elev, #111);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  font-size: 11px;
+  pointer-events: auto;
+}
+html[data-theme="light"] #portal-app .ux-banner-slot > #ux-banner,
+html[data-theme="light"] #portal-app .ux-banner-slot > .live-chip,
+html[data-theme="offwhite"] #portal-app .ux-banner-slot > #ux-banner,
+html[data-theme="offwhite"] #portal-app .ux-banner-slot > .live-chip {
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.14);
+}
+#portal-app .live-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+}
+#portal-app .live-chip[hidden] {
+  display: none;
+}
+#portal-app .live-chip-n {
+  color: var(--green, #3ecf8e);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+#portal-app .live-chip.is-refresh .live-chip-n,
+#portal-app .live-chip.is-quiet .live-chip-n {
+  color: var(--text, #d2d6dc);
+  font-weight: 500;
+}
+#portal-app .live-chip-btn {
+  flex: 0 0 auto;
+  height: 16px;
+  padding: 0 8px;
+  border: 1px solid var(--border, #222);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text, #d2d6dc);
+  font: inherit;
+  font-size: 11px;
+  line-height: 14px;
+  cursor: pointer;
+}
+/* Nothing is painted outside the Show button in any state (it would poke past the
+   pill's edge); keyboard focus is an inset ring. */
+#portal-app .live-chip-btn,
+#portal-app .live-chip-btn:focus,
+#portal-app .live-chip-btn:active {
+  outline: none;
+  box-shadow: none;
+  -webkit-tap-highlight-color: transparent;
+}
+#portal-app .live-chip-btn:hover {
+  background: var(--hover, rgba(255, 255, 255, 0.06));
+}
+/* Show text takes the "N new" green on hover and keyboard focus, like the notice Show. */
+#portal-app .live-chip-btn[data-live="show"] {
+  transition: color 120ms ease;
+}
+#portal-app .live-chip-btn[data-live="show"]:hover,
+#portal-app .live-chip-btn[data-live="show"]:focus-visible {
+  color: var(--green, #3ecf8e);
+}
+#portal-app .live-chip-btn:focus-visible {
+  outline: none;
+  border-color: var(--blue, #3b9eff);
+  box-shadow: inset 0 0 0 1px var(--blue, #3b9eff);
+}
+/* Same plain grey × as the "new since last visit" pill: red on hover/focus, no ring or fill. */
+#portal-app .live-chip-x {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 16px;
+  margin-left: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-mute, #6a727c);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  outline: none;
+  box-shadow: none;
+  transition: color 120ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+#portal-app .live-chip-x:hover,
+#portal-app .live-chip-x:focus-visible,
+#portal-app .live-chip-x:active {
+  background: transparent;
+  outline: none;
+  box-shadow: none;
+}
+#portal-app .live-chip-x:hover,
+#portal-app .live-chip-x:focus-visible {
+  color: var(--red, #e5484d);
+  font-weight: 700;
+}
+
+/* Findbar Filters: icon-only funnel. JS still paints the hidden label; title/aria carry the count. */
+#portal-app #jh-findbar .filters-toggle {
+  position: relative;
+  align-self: flex-end;
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
+  margin-bottom: 1px;
+  padding: 0;
+}
+#portal-app #jh-findbar .filters-toggle-icon {
+  display: block;
+  flex: 0 0 auto;
+}
+#portal-app #jh-findbar .filters-toggle-label {
+  display: none;
+}
+#portal-app #jh-findbar .filters-toggle:focus-visible {
+  outline: 2px solid var(--blue, #3b9eff);
+  outline-offset: 2px;
+}
+#portal-app #jh-findbar .filters-toggle.has-active::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--blue, #3b9eff);
+  box-shadow: 0 0 0 2px var(--bg-elev, #000);
+}
+@media (max-width: 900px) {
+  #portal-app .ops-body {
+    grid-template-columns: 1fr;
+  }
+  #portal-app #dossier-pane {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
+
+#portal-app .ops-header,
+#portal-app .header-actions {
+  overflow: visible;
+}
+#portal-app .header-actions {
+  position: relative;
+  z-index: 40;
+}
+
+#portal-app .profile-menu {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+#portal-app .profile-menu::after {
+  content: "";
+  display: none;
+  position: absolute;
+  top: 100%;
+  right: 0;
+  width: 240px;
+  height: 8px;
+  z-index: 59;
+}
+#portal-app .profile-menu:hover::after,
+#portal-app .profile-menu:focus-within::after,
+#portal-app .profile-menu.open::after {
+  display: block;
+}
+
+#portal-app .profile-symbol {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid var(--border-hi, #333);
+  border-radius: 50%;
+  background: var(--bg, #000);
+  color: var(--cyan, #7dd3fc);
+  font-family: var(--sans);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  text-transform: none;
+}
+#portal-app .profile-symbol:hover,
+#portal-app .profile-menu.open .profile-symbol,
+#portal-app .profile-menu:focus-within .profile-symbol {
+  border-color: var(--cyan, #7dd3fc);
+  background: var(--hover, #111);
+  color: var(--text, #d2d6dc);
+}
+
+#portal-app .profile-popover {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 60;
+  width: 240px;
+  max-width: calc(100vw - 16px);
+  padding: 6px;
+  border: 1px solid var(--border, #222);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-elev, #000);
+  box-shadow: 0 12px 32px #000a;
+  color: var(--text, #d2d6dc);
+  font-family: var(--sans);
+  font-size: 11px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+#portal-app .profile-menu:hover .profile-popover,
+#portal-app .profile-menu:focus-within .profile-popover,
+#portal-app .profile-menu.open .profile-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+@media (max-width: 900px) {
+  #portal-app .profile-menu:hover .profile-popover {
+    display: none;
+  }
+  #portal-app .profile-menu:hover::after {
+    display: none;
+  }
+  #portal-app .profile-menu.open .profile-popover,
+  #portal-app .profile-menu:focus-within .profile-popover {
+    display: flex;
+  }
+  #portal-app .profile-menu.open::after,
+  #portal-app .profile-menu:focus-within::after {
+    display: block;
+  }
+}
+
+#portal-app .profile-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 8px;
+  min-width: 0;
+}
+#portal-app .profile-avatar,
+#portal-app .profile-initials {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--border, #222);
+  background: var(--bg, #000);
+  color: var(--cyan, #7dd3fc);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+#portal-app .profile-symbol .profile-initials {
+  width: auto;
+  height: auto;
+  border: 0;
+  background: transparent;
+}
+#portal-app .profile-id {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+#portal-app .profile-name {
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.2;
+  color: var(--text, #d2d6dc);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#portal-app .profile-email,
+#portal-user-email {
+  max-width: 168px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--text-dim, #8b919a);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+#portal-app .profile-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border, #222);
+}
+#portal-app .profile-label {
+  padding: 4px 8px 2px;
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-mute, #6b7280);
+}
+#portal-app .profile-popover .profile-item,
+#portal-app .header-actions .profile-popover button.profile-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: auto;
+  min-height: 28px;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--text-dim, #8b919a);
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+#portal-app .profile-popover .profile-item:hover,
+#portal-app .header-actions .profile-popover button.profile-item:hover {
+  background: var(--hover, #111);
+  border-color: var(--border-hi, #333);
+  color: var(--text, #d2d6dc);
+}
+#portal-app .profile-popover .profile-item:focus-visible {
+  outline: none;
+  border-color: var(--cyan, #7dd3fc);
+  box-shadow: 0 0 0 1px var(--cyan, #7dd3fc);
+  color: var(--text, #d2d6dc);
+}
+#portal-app .profile-item-value {
+  color: var(--text-mute, #6b7280);
+  font-variant-numeric: tabular-nums;
+}
+#portal-app .profile-queue select,
+#portal-app .profile-theme select {
+  margin-left: auto;
+  max-width: 118px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border, #222);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg, #000);
+  color: var(--text, #d2d6dc);
+  font-family: var(--sans);
+  font-size: 11px;
+  text-transform: none;
+}
+#portal-app .profile-signout:hover {
+  border-color: var(--red, #e05555);
+  background: var(--red-dim, #3a1010);
+  color: var(--red, #e05555);
+}
+#portal-app .profile-resume {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0 4px;
+}
+#portal-app .profile-resume-meta {
+  padding: 2px 8px 4px;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--text-mute, #6b7280);
+}
+#portal-app .profile-resume-name,
+#portal-app .profile-resume-when {
+  display: block;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#portal-app .profile-resume-name {
+  color: var(--text-dim, #8b919a);
+}
+#portal-app .profile-resume-actions {
+  display: flex;
+  gap: 2px;
+}
+#portal-app .profile-resume-actions .profile-item {
+  flex: 1;
+  justify-content: center;
+}
+#portal-app .profile-resume-upload {
+  position: relative;
+}
+#portal-app .profile-resume-file {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+#portal-app .portal-sheet {
+  width: min(360px, calc(100vw - 24px));
+  padding: 0;
+  border: 1px solid var(--border, #222);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-elev, #000);
+  color: var(--text, #d2d6dc);
+  box-shadow: 0 12px 32px #000a;
+}
+#portal-app .portal-sheet::backdrop,
+.portal-sheet::backdrop {
+  background: #000a;
+}
+.portal-sheet form { margin: 0; }
+.portal-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 8px 8px 12px;
+  border-bottom: 1px solid var(--border, #222);
+}
+.portal-sheet-head h2 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.portal-sheet-close {
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--text-dim, #8b919a);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.portal-sheet p {
+  margin: 0;
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-dim, #8b919a);
+}
+
+/* Dense Open list: company|age grid already, tighter chrome, one meta line. */
+#portal-app .portal-list-spacer {
+  pointer-events: none;
+  flex-shrink: 0;
+}
+#portal-app .job-row {
+  padding-top: 5px;
+  padding-bottom: 5px;
+  gap: 0 8px;
+}
+#portal-app .job-row .ttl {
+  -webkit-line-clamp: 1;
+  margin-top: 0;
+}
+/* +1px each so names read at chip weight; 1.3 line-height keeps the row height. */
+#portal-app .job-row .co {
+  font-size: 13px;
+  line-height: 1.3;
+}
+#portal-app .job-row .ttl,
+#portal-app .job-row .ttl-line .ttl {
+  font-size: 12px;
+  line-height: 1.3;
+}
+#portal-app .job-row .ttl-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+#portal-app .job-row .ttl-line .ttl {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Full text of a cropped list title (portal.js); fixed, so showing it moves nothing. */
+.jh-ttl-tip {
+  position: fixed;
+  z-index: 10000;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  max-width: min(420px, calc(100vw - 16px));
+  padding: 5px 8px;
+  border: 1px solid var(--border-hi, #333);
+  border-radius: 6px;
+  background: var(--bg-elev, #000);
+  color: var(--text, #d2d6dc);
+  box-shadow: var(--shadow-pop, 0 12px 32px rgba(0, 0, 0, 0.65));
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.jh-ttl-tip[hidden] {
+  display: none;
+}
+/* List rows may clamp location to 2 lines. Detail .id-meta stays inline. */
+#portal-app .job-row .loc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+  max-height: 2.7em;
+}
+#dossier .id-band .id-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+#dossier .id-band .id-meta .id-loc,
+#dossier .id-band .id-meta .meta-host,
+#dossier .id-band .id-meta .job-age-rel,
+#dossier .id-band .id-meta strong {
+  display: inline;
+  white-space: nowrap;
+}
+/* Same box as portal_extras.css so rows keep their height when extras load (max 2 chip rows). */
+#portal-app .job-row .meta-line {
+  gap: 7px;
+  margin-top: 5px;
+  flex-wrap: wrap;
+  max-height: 49px;
+  overflow: hidden;
+}
+#portal-app .job-row .meta-line .tag {
+  flex: 0 1 auto;
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: 10px;
+  line-height: 1.3;
+  padding: 3px 6px;
+  min-height: 21px;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+/* The row's only location chip, outline only (colour below).
+   Long or multi-location text ellipsizes (full text in title). */
+#portal-app .job-row .meta-line .tag.loc-tag {
+  flex: 0 1 auto;
+  max-width: min(16em, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+/* Tag colours: one fixed colour per tag type, per theme (--tag-* in theme.css).
+   List rows and the detail pane (tags, SOURCES chips, skills) share these rules, so a
+   type looks the same in both panes. The #portal-app scope outranks the shared shell
+   and light-theme rules, including the <=900px grey override. Unknown tags use "other". */
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag:not(.meta-more) { color: var(--tag-other-fg); border-color: var(--tag-other-bd); background: var(--tag-other-bg); }
+#portal-app #dossier #job-skills .tag { color: var(--tag-skill-fg); border-color: var(--tag-skill-bd); background: var(--tag-skill-bg); }
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag.loc-tag { color: var(--tag-loc-fg); border-color: var(--tag-loc-bd); background: var(--tag-loc-bg); }
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag.region { color: var(--tag-region-fg); border-color: var(--tag-region-bd); background: var(--tag-region-bg); }
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag.yoe { color: var(--tag-yoe-fg); border-color: var(--tag-yoe-bd); background: var(--tag-yoe-bg); }
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag.work-mode { color: var(--tag-onsite-fg); border-color: var(--tag-onsite-bd); background: var(--tag-onsite-bg); }
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag.work-mode.remote { color: var(--tag-remote-fg); border-color: var(--tag-remote-bd); background: var(--tag-remote-bg); }
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag.work-mode.hybrid { color: var(--tag-hybrid-fg); border-color: var(--tag-hybrid-bd); background: var(--tag-hybrid-bg); }
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag.salary { color: var(--tag-pay-fg); border-color: var(--tag-pay-bd); background: var(--tag-pay-bg); }
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag.source { color: var(--tag-source-fg); border-color: var(--tag-source-bd); background: var(--tag-source-bg); }
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag.apply-direct { color: var(--tag-direct-fg); border-color: var(--tag-direct-bd); background: var(--tag-direct-bg); }
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag.easy-apply { color: var(--tag-easy-fg); border-color: var(--tag-easy-bd); background: var(--tag-easy-bg); }
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag.unresolved-url { color: var(--tag-warn-fg); border-color: var(--tag-warn-bd); background: var(--tag-warn-bg); }
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag.incomplete-jd,
+#portal-app :is(.job-row .meta-line, #dossier .detail-tags) .tag.closed-posting { color: var(--tag-alert-fg); border-color: var(--tag-alert-bd); background: var(--tag-alert-bg); }
+#portal-app #dossier .source-chips .source-chip,
+#portal-app #dossier .source-chips .source-chip:hover,
+#portal-app #dossier .source-chips .source-chip.dead { color: var(--tag-source-fg); border-color: var(--tag-source-bd); background: var(--tag-source-bg); opacity: 1; }
+#portal-app .job-row .meta-line .tag.loc-multi {
+  display: inline-flex;
+  align-items: center;
+}
+#portal-app .job-row .meta-line .tag.loc-multi .loc-place {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#portal-app .job-row .meta-line .tag.loc-multi .loc-more {
+  flex: none;
+  white-space: pre;
+}
+#portal-app .job-row .row-trailing {
+  position: relative;
+  gap: 0;
+  min-width: 2.25em;
+}
+/* Opened job: green eye under the age. Absolute, so the age and row height never move. */
+#portal-app .job-row .row-trailing .row-seen {
+  position: absolute;
+  top: 34px;
+  right: 4.5px;
+  width: 13px;
+  height: 13px;
+  line-height: 0;
+  color: var(--green);
+}
+#portal-app .job-row .row-seen svg,
+#dossier .id-band .id-meta .id-seen svg {
+  display: block;
+  width: 13px;
+  height: 13px;
+}
+#dossier .id-band .id-meta .id-seen {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  margin-left: 6px;
+  vertical-align: -2px;
+  line-height: 0;
+  color: var(--green);
+}
+#portal-app .job-row.selected {
+  border-color: var(--blue, #3b9eff);
+}
+html[data-theme="umber"] #portal-app .job-row.selected {
+  border-color: #5eb0ff; /* umber maps --blue to amber */
+}
+#portal-app .job-row .status-rail {
+  margin-top: 3px;
+}
+#dossier .id-band .detail-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 10px;
+}
+#dossier .id-band .source-chips {
+  width: 100%;
+  margin-top: 16px;
+}
+#dossier .actions-row .status-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#dossier .status-seg .status-btn {
+  gap: 4px;
+}
+#dossier .status-seg .status-ico {
+  font-size: 11px;
+  line-height: 1;
+}
+#portal-app.density-compact .job-row {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+#dossier .id-band .meta-line {
+  margin-top: 8px;
+}
+#dossier .portal-roles {
+  margin-top: 0;
+}
+/* "N other roles at company": last item of .actions-row (after In progress /
+   Applied, so they never move), with its own neutral pill look, not .act. */
+#dossier .portal-roles-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  height: 24px; /* = the In progress / Applied buttons (36px at <=900px, below) */
+  padding: 0 10px 0 2px;
+  border: 1px solid var(--border, #333);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg, #000);
+  color: var(--text, #d2d6dc);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+#dossier .portal-roles-toggle:hover {
+  border-color: var(--blue-edge, #1d4e89);
+  background: var(--blue-dim, #102030);
+}
+#dossier .portal-roles-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--blue-edge, #1d4e89);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--blue-dim, #102030);
+  color: var(--cyan, #7dd3fc);
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+#dossier .portal-roles-label {
+  min-width: 0;
+  max-width: 40ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#dossier .portal-roles-chevron {
+  flex: 0 0 auto;
+  color: var(--text-mute, #666);
+  transition: transform 0.15s ease;
+}
+#dossier .portal-roles-toggle[aria-expanded="true"] .portal-roles-chevron {
+  transform: rotate(180deg);
+}
+#dossier .portal-roles-box {
+  margin-top: 8px;
+  border: 1px solid var(--border, #222);
+  border-radius: 12px;
+  background: var(--bg, #000);
+  overflow: hidden;
+}
+#dossier .portal-roles-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border, #222);
+  background: var(--bg, #000);
+}
+#dossier .portal-roles-pager button {
+  border: 1px solid var(--border, #333);
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--text-dim, #8b919a);
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+#dossier .portal-roles-pager button[aria-current="page"] {
+  color: var(--cyan, #7dd3fc);
+  border-color: var(--blue-edge, #1d4e89);
+  background: var(--blue-dim, #102030);
+}
+#dossier .portal-roles-pager button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+#dossier .portal-roles-pager button:not(:disabled):hover {
+  color: var(--text, #d2d6dc);
+  border-color: var(--blue-edge, #1d4e89);
+}
+#dossier .portal-roles-pagelabel {
+  margin-left: auto;
+  color: var(--text-mute, #666);
+  font-size: 11px;
+}
+#dossier .portal-roles-gap {
+  color: var(--text-mute, #666);
+}
+#dossier .portal-roles-scroll {
+  max-height: calc(28px + 14 * 32px);
+  overflow: auto;
+}
+#dossier .portal-roles-table {
+  width: 100%;
+  table-layout: auto;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+#dossier .portal-roles-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 7px 10px;
+  background: var(--panel-2, #0a0a0a);
+  color: var(--text-mute, #666);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-align: left;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--border, #222);
+  white-space: nowrap;
+  width: 1%;
+}
+#dossier .portal-roles-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border, #1a1a1a);
+  vertical-align: middle;
+  color: var(--text-dim, #8b919a);
+  white-space: nowrap;
+  width: 1%;
+}
+#dossier .portal-roles-table th:first-child {
+  width: auto;
+  white-space: normal;
+}
+#dossier .portal-roles-table tbody tr:nth-child(even) td {
+  background: var(--nested-dim, #ffffff0c);
+}
+#dossier .portal-roles-table tbody tr:hover td {
+  background: var(--blue-dim, #102030);
+  color: var(--text, #d2d6dc);
+}
+#dossier .portal-roles-row {
+  cursor: pointer;
+}
+#dossier .portal-roles-table td.portal-roles-title {
+  color: var(--blue, #3b9eff);
+  font-weight: 550;
+  white-space: normal;
+  width: auto;
+  min-width: 8rem;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+#dossier .portal-roles-table tbody tr:hover td.portal-roles-title {
+  color: var(--blue, #3b9eff);
+}
+#dossier .portal-roles-empty {
+  color: var(--text-mute, #666);
+}
+#dossier .portal-roles-table .tag {
+  white-space: nowrap;
+}
+
+#portal-app .portal-settings {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg, #000);
+  color: var(--text, #d2d6dc);
+}
+#portal-app .portal-settings[hidden] { display: none !important; }
+#portal-app .ops-body[hidden] { display: none !important; }
+#portal-app .portal-settings-scroll {
+  width: min(640px, 100%);
+  margin: 0 auto;
+  padding: 16px 16px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#portal-app .portal-settings-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#portal-app .portal-settings-head h1 {
+  margin: 0;
+  font-family: "Orbitron", var(--mono), sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--cyan, #7dd3fc);
+}
+#portal-app .portal-settings-back,
+#portal-app .portal-settings-link {
+  border: 1px solid var(--border, #222);
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--text-dim, #8b919a);
+  font-family: var(--sans);
+  font-size: 11px;
+  padding: 6px 8px;
+  cursor: pointer;
+  text-decoration: none;
+}
+#portal-app .portal-settings-back:hover,
+#portal-app .portal-settings-link:hover {
+  border-color: var(--border-hi, #333);
+  color: var(--text, #d2d6dc);
+  background: var(--hover, #111);
+}
+#portal-app .portal-settings-link.danger:hover {
+  border-color: var(--red, #e05555);
+  background: var(--red-dim, #3a1010);
+  color: var(--red, #e05555);
+}
+#portal-app .portal-settings-card {
+  border: 1px solid var(--border, #222);
+  border-radius: var(--radius-md, 8px);
+  background: var(--panel, #000);
+  padding: 12px;
+}
+#portal-app .portal-settings-card h2 {
+  margin: 0 0 10px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim, #8b919a);
+}
+#portal-app .portal-settings-card p {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-dim, #8b919a);
+}
+#portal-app .portal-settings-card .field select {
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--border, #222);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg, #000);
+  color: var(--text, #d2d6dc);
+  font-family: var(--sans);
+  font-size: 12px;
+}
+#portal-app .portal-settings-card .btn-primary { width: auto; margin-top: 4px; }
+#portal-app .portal-theme-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+#portal-app .portal-theme-picker button {
+  border: 1px solid var(--border, #222);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg, #000);
+  color: var(--text-dim, #8b919a);
+  font-family: var(--sans);
+  font-size: 11px;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+#portal-app .portal-theme-picker button.active,
+#portal-app .portal-theme-picker button[aria-pressed="true"] {
+  border-color: var(--cyan, #7dd3fc);
+  color: var(--text, #d2d6dc);
+  background: var(--cyan-dim, #0b1c24);
+}
+#portal-app .portal-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+#portal-app .portal-settings-file { position: relative; display: inline-flex; align-items: center; }
+#portal-app .portal-settings-file input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}
+#portal-app #portal-settings-email { opacity: 0.8; }
+#portal-app .portal-settings-card form + form {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border, #222);
+}
+
+html[data-theme="light"] #portal-app .filters-toggle,
+html[data-theme="offwhite"] #portal-app .filters-toggle {
+  background: var(--blue-dim);
+  border-color: var(--blue-edge);
+  color: var(--blue);
+}
+html[data-theme="light"] #dossier .act,
+html[data-theme="offwhite"] #dossier .act {
+  background: transparent;
+  border-color: var(--blue-edge);
+  color: var(--blue);
+}
+html[data-theme="light"] #dossier .act.primary,
+html[data-theme="offwhite"] #dossier .act.primary,
+html[data-theme="light"] .btn-primary,
+html[data-theme="offwhite"] .btn-primary {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+html[data-theme="light"] #dossier .act.primary:hover:not(:disabled),
+html[data-theme="offwhite"] #dossier .act.primary:hover:not(:disabled),
+html[data-theme="light"] .btn-primary:hover:not(:disabled),
+html[data-theme="offwhite"] .btn-primary:hover:not(:disabled) {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+  filter: brightness(1.08);
+}
+
+@media (max-width: 900px) {
+  #portal-app .profile-symbol {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+  }
+  #dossier .portal-roles-scroll {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Findbar owns the toolbar row. Collapse the empty filt/search grid that
+     list_search left behind so Filters/Map/search no longer sit in a ghost column. */
+  body.jh-list-search #portal-app #queue-pane {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "find"
+      "msg"
+      "list";
+  }
+  body.jh-list-search #portal-app #jh-findbar {
+    grid-area: find;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  body.jh-list-search #portal-app .list-filters-toolbar {
+    grid-area: find;
+    width: 0;
+    height: 0;
+    min-height: 0;
+    max-height: 0;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    overflow: visible;
+    pointer-events: none;
+  }
+  body.jh-list-search #portal-app .list-filters-toolbar .list-filters,
+  body.jh-list-search #portal-app .list-filters-toolbar .filters-popover,
+  body.jh-list-search #portal-app .list-filters-toolbar .filters-mobile-backdrop {
+    pointer-events: auto;
+  }
+  body.jh-list-search #portal-app .list-filters-toolbar .list-filters {
+    width: 0;
+    height: 0;
+    min-width: 0;
+    overflow: visible;
+  }
+
+  /* Detail: keep action chips and skill columns inside ~390px. */
+  #dossier .id-band .id-meta {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+  }
+  #dossier .id-band .id-meta .id-loc,
+  #dossier .id-band .id-meta .meta-host,
+  #dossier .id-band .id-meta .job-age-rel,
+  #dossier .id-band .id-meta strong {
+    white-space: normal;
+  }
+  #dossier .actions-row {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  #dossier .portal-roles-toggle {
+    height: 36px;
+    padding: 0 10px 0 4px;
+  }
+  #dossier .portal-roles-count {
+    min-width: 22px;
+    height: 26px;
+    padding: 0 6px;
+  }
+  #dossier .actions-row .status-seg {
+    flex: 0 1 auto;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  #portal-app .skill-cat,
+  #dossier .skill-cat {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 4px;
+  }
+  #portal-app .skill-cat-label,
+  #dossier .skill-cat-label {
+    white-space: normal;
+  }
+  #dossier .id-band .detail-tags,
+  #dossier .id-band .source-chips {
+    max-width: 100%;
+  }
+  #dossier .id-band .source-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  /* Dense list rows stay one meta line; allow the row itself to clip, not grow. */
+  #portal-app .job-row {
+    max-width: 100%;
+    min-width: 0;
+  }
+  #portal-app .job-row .ttl {
+    overflow-wrap: anywhere;
+  }
+}
+
+.fit-hide-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 10px;
+  width: 100%;
+  margin: 8px 0;
+  font-size: 11px;
+}
+.fit-hide-title { grid-column: 1 / -1; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-mute); }
+.fit-hide-grid label { display: flex; gap: 6px; align-items: center; }
+.filters-preset-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.filters-preset-note { margin: 4px 0 0; font-size: 10px; color: var(--text-mute); }
+
+/* Globe beside Open. Sized here because jobs_map.css loads only after the click.
+   Without this, the viewBox-only SVG is a tall empty box until Map opens.
+   header-compact-4: +20% over compact-3 (29→35); square globe 35×35, radius 8. */
+#map-toggle {
+  flex: 0 0 35px;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 35px;
+  min-width: 35px;
+  max-width: 35px;
+  min-height: 35px;
+  height: 35px;
+  max-height: 35px;
+  padding: 0;
+  margin: 0;
+  box-sizing: border-box;
+  line-height: 0;
+  color: var(--cyan, #3b9eff);
+  background: var(--cyan-dim, rgba(59, 158, 255, 0.18));
+  border: 1px solid var(--blue-edge, #1a3550);
+  border-radius: 8px;
+  cursor: pointer;
+}
+#map-toggle svg {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  display: block;
+  flex: none;
+  overflow: visible;
+  stroke: currentColor;
+}
+
+/* Status strip tabs track the compact globe. */
+#portal-app .mission-center {
+  padding: 3px 0;
+}
+#portal-app .mission-stats {
+  gap: 5px;
+  height: 35px;
+  max-height: 35px;
+  align-items: center;
+  line-height: 0;
+}
+#portal-app .mstat {
+  padding: 0 7px;
+  gap: 0;
+  min-height: 35px;
+  height: 35px;
+  max-height: 35px;
+  box-sizing: border-box;
+}
+#portal-app .mstat .n {
+  font-size: 12px;
+  line-height: 1;
+}
+#portal-app .mstat .l {
+  font-size: 8px;
+  line-height: 1;
+  letter-spacing: 0.05em;
+  padding-top: 0;
+}
+#map-toggle:hover,
+#map-toggle[aria-pressed="true"] {
+  color: var(--cyan, #3b9eff);
+  border-color: var(--cyan, #3b9eff);
+}
+/* Map open: map button takes the Open tab's .mstat.active look; !important beats the inline style. */
+body.jobs-map-open #map-toggle {
+  border-color: var(--orange-edge, #5a3818) !important;
+  background: var(--orange-dim, rgba(232, 145, 58, 0.16)) !important;
+}
+body.jobs-map-open #portal-app .mstat.queue-tab.active {
+  border-color: var(--border, #222);
+  background: transparent;
+  box-shadow: none;
+}

@@ -18,6 +18,7 @@ from discovery_filters import (  # noqa: E402
     INDIA_CITY_TOKENS,
     INDIA_COUNTRY_TOKENS,
     INDIA_STATE_TOKENS,
+    INDIA_ADMIN_CODES,
     NON_US_ISO2_CODES,
     US_STATE_ABBREVS,
     auto_delete_reason,
@@ -63,7 +64,7 @@ def test_sibling_yoe_independent():
         title="Data Scientist",
         location="Remote, US",
         description="Requires 8+ years of experience.",
-    ) == "excessive_yoe"
+    ) is None
 
 
 def _extract_js_re(src: str, name: str) -> re.Pattern:
@@ -125,6 +126,7 @@ def main() -> int:
     for name, py_set in (
         ("US_STATE_ABBREVS", US_STATE_ABBREVS),
         ("NON_US_ISO2_CODES", NON_US_ISO2_CODES),
+        ("INDIA_ADMIN_CODES", INDIA_ADMIN_CODES),
     ):
         a = _extract_js_set(snap, name)
         assert a == py_set, f"{name} filters_snapshot.js != discovery_filters.py"

@@ -1,0 +1,20 @@
+{
+  "id": "s0073",
+  "key": "e153da691566",
+  "source": "indeed",
+  "source_family": "indeed",
+  "company": "Synnect Group L.L.C-FZ",
+  "title": "Opening for Data Engineer - Banaglore",
+  "issue_tags": [
+    "short"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 405,
+  "text": "Experience\n\n 3–5 years of relevant experience in:\n\no Data engineering\n\no Business intelligence / reporting\n\no Analytics within BFSI / NBFC / Fintech domains\n\nHands\\-on experience working with enterprise data platforms, data lakes, and reporting ecosystems\n\nPrior experience in lending or financial services is strongly preferred\n\nPay: ₹2,000,000\\.00 \\- ₹2,400,000\\.00 per year\n\nWork Location: In person",
+  "html": "",
+  "gold": "Experience\n\n 3–5 years of relevant experience in:\n\no Data engineering\n\no Business intelligence / reporting\n\no Analytics within BFSI / NBFC / Fintech domains\n\nHands\\-on experience working with enterprise data platforms, data lakes, and reporting ecosystems\n\nPrior experience in lending or financial services is strongly preferred\n\nPay: ₹2,000,000\\.00 \\- ₹2,400,000\\.00 per year\n\nWork Location: In person",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

@@ -46,7 +46,7 @@ JOBS_FILE = ROOT / "jobs.json"
 RESUMES_DIR = ROOT / "resumes"
 
 sys.path.insert(0, str(Path(__file__).parent))
-from jobs_lock import locked_jobs_for_write
+from jobs_lock import locked_jobs_for_write, use_jobs_db
 from apply_urls import collect_all_urls, enrich_listing_urls, normalize_url  # noqa: E402
 from extract_job_posting import extract as extract_posting, jd_fetch_urls  # noqa: E402
 from text_normalize import (  # noqa: E402
@@ -55,28 +55,36 @@ from text_normalize import (  # noqa: E402
     stamp_company_key,
 )
 from blocked_urls import (  # noqa: E402
+    _blocked_urls_mtime,
     block_deleted_job,
     block_keys_for_url,
-    identity_keys_from_tombstones,
     listing_identity_key,
     load_blocked_id_set,
-    load_blocked_tombstones,
+    load_blocked_identity_keys,
     load_blocked_url_set,
 )
 from dedup_jobs import (  # noqa: E402
     fold_urls_into_winner,
     soft_link_exact_title_peers,
 )
-from posting_identity import ats_org_key, company_org_key, posting_key  # noqa: E402
+from posting_identity import (  # noqa: E402
+    ats_org_key,
+    company_org_key,
+    fresh_board_posting_key,
+    posting_key,
+)
 from discovery_complete import (  # noqa: E402
     ALWAYS_ON_PRUNE_REASONS,
+    ORG_TITLE_TOMBSTONE_REASONS,
     SILENT_PRUNE_REASONS,
 )
 from multi_opening import detect_multi_opening  # noqa: E402
 from discovery_filters import (  # noqa: E402
     auto_delete_reason,
-    is_stale_posted_date,
+    is_stale_listing_dates,
     region_for_job,
+    stale_max_age_days_for,
+    stale_tombstone_blocks,
     detect_work_mode,
     detect_work_mode_fallback,
     detect_extra_precision_tags,
@@ -193,6 +201,38 @@ def write_full_description(job_id: str, full_text: str) -> None:
         log(f"warn: jd_full write failed for {job_id[:96]}: {e}")
 
 
+def write_description_html(job_id: str, html: str) -> None:
+    """Sidecar for sanitized JD HTML. Does not touch other job fields."""
+    if not job_id or "/" in str(job_id) or "\\" in str(job_id):
+        return
+    try:
+        from jd_html import description_html_or_blank
+    except ImportError:
+        return
+    clean = description_html_or_blank(html or "")
+    if not clean:
+        return
+    job_dir = RESUMES_DIR / str(job_id)
+    try:
+        job_dir.mkdir(parents=True, exist_ok=True)
+        (job_dir / "jd_html.txt").write_text(clean, encoding="utf-8")
+    except OSError as e:
+        log(f"warn: jd_html write failed for {str(job_id)[:96]}: {e}")
+
+
+def _listing_description_html(item: dict, plain: str) -> str:
+    """Keep HTML only when it belongs to the plain text we are storing."""
+    if not isinstance(item, dict):
+        return ""
+    html = str(item.get("description_html") or "").strip()
+    if not html or not (plain or "").strip():
+        return ""
+    source_plain = str(item.get("description") or item.get("job_description") or "").strip()
+    if source_plain and source_plain != (plain or "").strip():
+        return ""
+    return html
+
+
 def slugify(text) -> str:
     text = re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")
     return text or "job"
@@ -215,7 +255,10 @@ def generated_job_id(
 ) -> str | None:
     """Choose a new id without bypassing a user-delete tombstone."""
     base_id = job_id_base(item.get("company"), item.get("title"))
-    if base_id in blocked_ids:
+    # Same company+title on Jobicy/RemoteOK/Internshala/RSS is a new posting
+    # when the board id changed. Suffix past a blocked base id. LinkedIn and
+    # Indeed keep the hard stop so a deleted role is not renamed to "-2".
+    if base_id in blocked_ids and not fresh_board_posting_key(posting_key(item)):
         return None
     job_id = base_id
     n = 1
@@ -299,7 +342,7 @@ class _JobIdentityIndex:
                 if url not in self._inactive_by_url:
                     self._inactive_by_url[url] = job
             reason = str(job.get("deleted_reason") or "").strip()
-            if reason in ALWAYS_ON_PRUNE_REASONS:
+            if reason in ORG_TITLE_TOMBSTONE_REASONS:
                 org = ats_org_key(job) or company_org_key(job)
                 title = normalize_title(job.get("title"))
                 if org and title:
@@ -358,6 +401,11 @@ class _JobIdentityIndex:
             if org and title
             else None
         )
+        # A new Jobicy/Internshala/RSS id is not the stale row that shared
+        # the title. Same posting key still matches above via posting/URL.
+        if org_title is not None and fresh_board_posting_key(item_key):
+            if posting_key(org_title) != item_key:
+                org_title = None
         return self._earliest(
             self._inactive_by_posting_key.get(item_key) if item_key else None,
             *url_jobs,
@@ -377,10 +425,9 @@ def find_existing_match(item: dict, jobs: list[dict]) -> dict | None:
 def find_inactive_identity_match(item: dict, jobs: list[dict]) -> dict | None:
     """Match deleted tombstones by posting key, URL, or permanent-prune identity.
 
-    Permanent prune (management_track / non_us_location / stale_listing /
-    excessive_yoe) also
-    matches company-org + exact title so a new apply_url / LinkedIn id for
-    the same role stays deleted — never a fresh Open row.
+    Age tombstones (``stale_listing``) also match company-org + exact title
+    so a new apply_url / LinkedIn id for the same aged role stays deleted.
+    Personal-fit reasons do not.
     """
     return _JobIdentityIndex(jobs).find_inactive_identity_match(item)
 
@@ -593,6 +640,9 @@ def fold_discovered_urls(
         job_id = existing.get("id")
         if job_id:
             write_full_description(str(job_id), incoming)
+            html_side = _listing_description_html(item, incoming)
+            if html_side:
+                write_description_html(str(job_id), html_side)
     # Keep list stamps honest after fold (preview ≠ complete JD).
     best_text = incoming if should_write and incoming else _existing_full_jd(existing)
     apply_jd_quality_stamp(existing, best_text or "")
@@ -631,8 +681,9 @@ def _item_blocked_by_sets(
     Company+title ``job_id_base`` collisions are ignored when the listing has a
     distinct ATS ``posting_key`` (Lever UUID, etc.). Aggregator boards such as
     ``jobs.lever.co/jobgether/`` reuse titles across different postings; a prior
-    base-id block must not swallow a new Lever id. URL / posting block keys and
-    inactive org+title tombs still apply.
+    base-id block must not swallow a new Lever id. URL block keys still apply.
+    Org+title identity still blocks LinkedIn/Indeed. Jobicy, RemoteOK,
+    Internshala, Remotive, and RSS use the board posting id instead.
     """
     company = item.get("company") or ""
     base_id = job_id_base(company, item.get("title"))
@@ -645,7 +696,9 @@ def _item_blocked_by_sets(
             blocked_keys.update(block_keys_for_url(u))
     if blocked_keys & blocked_urls:
         return True
-    if blocked_identities:
+    # Fresh board ids are different postings. Org+title identity still blocks
+    # LinkedIn/Indeed, where a new numeric id is the same role.
+    if blocked_identities and not fresh_board_posting_key(pk):
         ident = listing_identity_key(item)
         if ident and ident in blocked_identities:
             return True
@@ -681,8 +734,8 @@ def _prep_listing_for_ingest(
     if apply_url:
         item["apply_url"] = apply_url
 
-    if norm in skip_companies:
-        return {"skip": "tracked", "item": item}
+    # Tracker companies are a per-user filter, not an ingest drop.
+    del skip_companies
     if _item_blocked_by_sets(
         item,
         blocked_urls=blocked_urls,
@@ -708,7 +761,21 @@ def _prep_listing_for_ingest(
         url=apply_url or direct_url or url,
         job_type=item.get("job_type"),
         date_posted=date_posted,
+        date_posted_fallback=date_posted_fallback,
+        job_url=item.get("job_url") or url,
+        site=item.get("site"),
+        source=item.get("site"),
+        source_names=item.get("source_names"),
     )
+    try:
+        from discovery_filters import usable_http_url
+
+        if not prune_reason and not usable_http_url(
+            apply_url, direct_url, url, item.get("source_url")
+        ):
+            prune_reason = "missing_url"
+    except Exception:
+        pass
     # Path 1: prune from signals already on the listing (Easy Apply, dead
     # link, existing filters). Path 2: no reason yet → stay Open; the drip
     # resolves/fetches and prunes only after that new information arrives.
@@ -768,6 +835,7 @@ def _prep_listing_for_ingest(
         "tags": tags,
         "extra_tags": extra_tags,
         "skill_tags": skill_tags,
+        "description_html": _listing_description_html(item, full_description),
         "date_posted": date_posted,
         "date_posted_fallback": date_posted_fallback,
         "enriched": enriched,
@@ -863,6 +931,244 @@ def _silent_block_snap(
     }
 
 
+def _materialize_merge_job(job: dict, fingerprints: dict[str, str]) -> dict:
+    """Replace a slim identity row with the full payload before mutation.
+
+    The dict object stays the same so the identity index still points at it.
+    """
+    if not job.get("_merge_slim"):
+        return job
+    jid = str(job.get("id") or "").strip()
+    from jobs_db import fingerprint_jobs, get_job
+
+    full = get_job(jid) if jid else None
+    if full:
+        fingerprints[jid] = fingerprint_jobs([full]).get(jid, "")
+        job.clear()
+        job.update(full)
+    else:
+        job.pop("_merge_slim", None)
+        job.pop("_rel_before", None)
+    return job
+
+
+_merge_resident_lock = threading.Lock()
+_merge_resident: dict | None = None
+_blocked_identities_resident: tuple[float, set[tuple[str, str]]] | None = None
+
+
+def clear_merge_resident() -> None:
+    """Drop in-process slim merge cache (tests and revision-mismatch safety)."""
+    global _merge_resident, _blocked_identities_resident
+    with _merge_resident_lock:
+        _merge_resident = None
+    _blocked_identities_resident = None
+
+
+def _blocked_identities_for_ingest() -> set[tuple[str, str]]:
+    """Tombstone identity keys — cached until blocked_urls.json mtime changes."""
+    global _blocked_identities_resident
+    mtime = _blocked_urls_mtime()
+    cached = _blocked_identities_resident
+    if cached is not None and cached[0] == mtime:
+        return cached[1]
+    built = load_blocked_identity_keys()
+    _blocked_identities_resident = (mtime, built)
+    return built
+
+
+def _slim_sort_key(job: dict) -> tuple[str, str]:
+    """``load_merge_slim_jobs`` order: created_at DESC, id ASC."""
+    return (str(job.get("created_at") or ""), str(job.get("id") or ""))
+
+
+def _slim_row_before(a: dict, b: dict) -> bool:
+    ca, ia = _slim_sort_key(a)
+    cb, ib = _slim_sort_key(b)
+    if ca != cb:
+        return ca > cb
+    return ia < ib
+
+
+def _insert_slim_sorted(jobs: list[dict], row: dict) -> int:
+    for i, job in enumerate(jobs):
+        if _slim_row_before(row, job):
+            jobs.insert(i, row)
+            return i
+    jobs.append(row)
+    return len(jobs) - 1
+
+
+def _replay_slim_rev_events(
+    jobs_db,
+    cached: dict,
+    rev_now: int,
+) -> _JobIdentityIndex | None:
+    """Apply cross-process revision deltas onto resident slim list; None → full load."""
+    cached_rev = int(cached.get("revision") or 0)
+    if cached_rev < 0 or rev_now <= cached_rev:
+        return None
+    try:
+        events = jobs_db.fetch_slim_rev_events(cached_rev + 1, rev_now)
+    except Exception:
+        return None
+    if events is None:
+        return None
+    started = time.perf_counter()
+    jobs = cached["jobs"]
+    identity_index = cached["identity_index"]
+    rebuild = False
+    for ev in events:
+        for jid in ev.get("deleted") or []:
+            jid_s = str(jid).strip()
+            if not jid_s:
+                continue
+            before_len = len(jobs)
+            jobs[:] = [j for j in jobs if str(j.get("id") or "") != jid_s]
+            if len(jobs) != before_len:
+                rebuild = True
+        for row in ev.get("replaced") or []:
+            if not isinstance(row, dict) or not row.get("id"):
+                continue
+            jid = str(row["id"])
+            found = False
+            for i, job in enumerate(jobs):
+                if str(job.get("id") or "") != jid:
+                    continue
+                found = True
+                if _slim_sort_key(job) == _slim_sort_key(row):
+                    job.clear()
+                    job.update(row)
+                    if rebuild:
+                        pass
+                    elif identity_index is not None:
+                        identity_index.refresh_job_keys(job)
+                else:
+                    jobs.pop(i)
+                    _insert_slim_sorted(jobs, row)
+                    rebuild = True
+                break
+            if not found:
+                _insert_slim_sorted(jobs, dict(row))
+                rebuild = True
+        for row in ev.get("added") or []:
+            if not isinstance(row, dict) or not row.get("id"):
+                continue
+            if any(str(j.get("id") or "") == str(row["id"]) for j in jobs):
+                continue
+            _insert_slim_sorted(jobs, dict(row))
+            rebuild = True
+    if rebuild or identity_index is None:
+        identity_index = _JobIdentityIndex(jobs)
+    cached["revision"] = rev_now
+    cached["identity_index"] = identity_index
+    log(
+        f"slim-rev replay rev={cached_rev + 1}..{rev_now} n={len(jobs)} "
+        f"{time.perf_counter() - started:.2f}s"
+    )
+    return identity_index
+
+
+def _acquire_slim_merge_store(jobs_db) -> tuple[dict, set[str]]:
+    """Load or reuse slim job rows for SQLite merge ingest."""
+    rev = int(jobs_db.get_revision() or 0)
+    with _merge_resident_lock:
+        cached = _merge_resident
+        if (
+            cached
+            and cached.get("revision") == rev
+            and cached.get("jobs")
+            and cached.get("identity_index") is not None
+        ):
+            jobs = cached["jobs"]
+            before_ids = {
+                str(j.get("id") or "") for j in jobs if isinstance(j, dict) and j.get("id")
+            }
+            data = {
+                "jobs": jobs,
+                "_merge_slim": True,
+                "_merge_fp": {},
+                "_resident_identity_index": cached["identity_index"],
+            }
+            return data, before_ids
+        if (
+            cached
+            and cached.get("jobs")
+            and cached.get("identity_index") is not None
+            and int(cached.get("revision") or 0) != rev
+        ):
+            replayed = _replay_slim_rev_events(jobs_db, cached, rev)
+            if replayed is not None:
+                jobs = cached["jobs"]
+                before_ids = {
+                    str(j.get("id") or "")
+                    for j in jobs
+                    if isinstance(j, dict) and j.get("id")
+                }
+                data = {
+                    "jobs": jobs,
+                    "_merge_slim": True,
+                    "_merge_fp": {},
+                    "_resident_identity_index": replayed,
+                }
+                return data, before_ids
+
+    slim = jobs_db.load_merge_slim_jobs()
+    before_ids = {
+        str(j.get("id") or "") for j in slim if isinstance(j, dict) and j.get("id")
+    }
+    data = {"jobs": slim, "_merge_slim": True, "_merge_fp": {}}
+    return data, before_ids
+
+
+def _commit_slim_merge_resident(
+    jobs_db, data: dict, identity_index: _JobIdentityIndex
+) -> None:
+    """Remember slim list + identity index through the next ingest in this process."""
+    rev = int(jobs_db.get_revision() or 0)
+    global _merge_resident
+    with _merge_resident_lock:
+        _merge_resident = {
+            "revision": rev,
+            "jobs": data["jobs"],
+            "identity_index": identity_index,
+        }
+
+
+def _flush_slim_merge(data: dict, before_ids: set[str]) -> None:
+    """Write only jobs this merge actually changed. Leave the rest on disk."""
+    from jobs_db import apply_merge_writes, fingerprint_jobs, get_job
+
+    fingerprints: dict[str, str] = dict(data.get("_merge_fp") or {})
+    upserts: list[dict] = []
+    after_ids: set[str] = set()
+    for job in data.get("jobs") or []:
+        if not isinstance(job, dict):
+            continue
+        jid = str(job.get("id") or "").strip()
+        if not jid:
+            continue
+        after_ids.add(jid)
+        if job.get("_merge_slim"):
+            rel = job.get("related_listing_ids")
+            before_rel = job.get("_rel_before")
+            if rel == before_rel or (not rel and not before_rel):
+                continue
+            full = get_job(jid)
+            if not full:
+                continue
+            fingerprints[jid] = fingerprint_jobs([full]).get(jid, "")
+            if rel:
+                full["related_listing_ids"] = list(rel)
+            else:
+                full.pop("related_listing_ids", None)
+            upserts.append(full)
+            continue
+        upserts.append(job)
+    deletes = sorted(before_ids - after_ids)
+    apply_merge_writes(upserts, deletes, fingerprints)
+
+
 def _ingest_prepared(
     preps: list[dict],
     data: dict,
@@ -890,9 +1196,12 @@ def _ingest_prepared(
     existing_ids = {
         j["id"] for j in data["jobs"] if isinstance(j, dict) and j.get("id")
     }
-    identity_index = _JobIdentityIndex(data["jobs"])
+    identity_index = data.pop("_resident_identity_index", None)
+    if identity_index is None:
+        identity_index = _JobIdentityIndex(data["jobs"])
     ident_keys: set[tuple[str, str]] = set(blocked_identities or ())
     drop_ids: set[str] = set()
+    run_soft_link = False
     promote_items: list[dict] = []
     total = len(preps)
 
@@ -945,6 +1254,7 @@ def _ingest_prepared(
             existing_match and is_recovered_stub(existing_match)
         )
         if existing_match and not upgrading_recovered:
+            _materialize_merge_job(existing_match, data.setdefault("_merge_fp", {}))
             fold_discovered_urls(
                 existing_match,
                 item,
@@ -955,12 +1265,20 @@ def _ingest_prepared(
             always_reason = (
                 prune_reason if prune_reason in ALWAYS_ON_PRUNE_REASONS else None
             )
-            if (
-                not always_reason
-                and existing_match.get("status") == "discovered"
-                and is_stale_posted_date(existing_match.get("date_posted"))
-            ):
-                always_reason = "stale_listing"
+            if not always_reason and existing_match.get("status") == "discovered":
+                age_cap = stale_max_age_days_for(
+                    source=existing_match.get("source"),
+                    site=existing_match.get("site") or existing_match.get("source"),
+                    job_url=existing_match.get("job_url"),
+                    url=existing_match.get("apply_url"),
+                    source_names=existing_match.get("source_names"),
+                )
+                if age_cap is not None and is_stale_listing_dates(
+                    existing_match.get("date_posted"),
+                    existing_match.get("date_posted_fallback"),
+                    max_age_days=age_cap,
+                ):
+                    always_reason = "stale_listing"
             if (
                 always_reason
                 and existing_match.get("status") == "discovered"
@@ -986,8 +1304,10 @@ def _ingest_prepared(
                     jid = existing_match.get("id")
                     if jid:
                         drop_ids.add(str(jid))
+                        run_soft_link = True
                 else:
                     now = now_iso()
+                    run_soft_link = True
                     existing_match["status"] = "deleted"
                     existing_match["deleted_reason"] = always_reason
                     existing_match["deleted_at"] = now
@@ -1008,9 +1328,18 @@ def _ingest_prepared(
             if existing_match
             else identity_index.find_inactive_identity_match(item)
         )
-        if tomb is not None:
+        if tomb is not None and stale_tombstone_blocks(
+            tomb.get("deleted_reason"),
+            prep.get("date_posted"),
+            prep.get("date_posted_fallback"),
+            site=item.get("site"),
+            source=item.get("site"),
+            job_url=item.get("job_url") or url,
+            source_names=item.get("source_names"),
+        ):
             # Keep the deleted tombstone row. Fold the new URL / posting_key
             # onto it and re-block so a new LinkedIn id cannot remint Open.
+            _materialize_merge_job(tomb, data.setdefault("_merge_fp", {}))
             fold_discovered_urls(
                 tomb,
                 item,
@@ -1072,6 +1401,9 @@ def _ingest_prepared(
 
         if full_description:
             write_full_description(job_id, full_description)
+        html_side = (prep.get("description_html") or "").strip()
+        if html_side:
+            write_description_html(job_id, html_side)
 
         now = now_iso()
         # When the source has no posting date, use discovery day as approximate
@@ -1105,6 +1437,9 @@ def _ingest_prepared(
                 title=title,
                 location=location,
                 description=full_description,
+                source=item.get("site"),
+                url=url or apply_url,
+                search_term=item.get("search_term"),
             ),
             "salary_min": (sal or {}).get("min"),
             "salary_max": (sal or {}).get("max"),
@@ -1144,6 +1479,12 @@ def _ingest_prepared(
             "qa_log": [],
         }
         apply_jd_quality_stamp(entry, full_description or "")
+        try:
+            from apply_urls import apply_type_for_listing, stamp_apply_type
+
+            stamp_apply_type(entry, apply_type_for_listing(item))
+        except Exception:
+            pass
         apply_discovered_posted_fallback(entry)
         posted_for_detail = (
             entry.get("date_posted")
@@ -1172,6 +1513,9 @@ def _ingest_prepared(
                 f"New listing from {', '.join(entry['source_names'])}, "
                 f"posted {posted_for_detail}."
             )
+        if prune_reason == "easy_apply":
+            # Keep Easy Apply in Open. The tag is already on the entry.
+            prune_reason = None
         if prune_reason:
             entry["status"] = "deleted"
             entry["deleted_reason"] = prune_reason
@@ -1221,6 +1565,7 @@ def _ingest_prepared(
                     if item.get(key):
                         entry[key] = item[key]
         if upgrading_recovered and existing_match is not None:
+            _materialize_merge_job(existing_match, data.setdefault("_merge_fp", {}))
             preserved = {
                 "created_at": existing_match.get("created_at"),
                 "resume_path": existing_match.get("resume_path"),
@@ -1237,6 +1582,10 @@ def _ingest_prepared(
                     "applied_via": existing_match.get("applied_via"),
                     "applied_notes": existing_match.get("applied_notes"),
                 })
+            for field in ("company", "title", "status"):
+                if entry.get(field) != existing_match.get(field):
+                    run_soft_link = True
+                    break
             existing_match.update(entry)
             for field, value in preserved.items():
                 if value not in (None, [], ""):
@@ -1244,12 +1593,14 @@ def _ingest_prepared(
             existing_match["needs_url"] = False
             identity_index.refresh_job_keys(existing_match)
             upgraded += 1
+            run_soft_link = True
             log(f"added_id: {job_id}")
         else:
             data["jobs"].append(entry)
             identity_index.register_new(entry, len(data["jobs"]) - 1)
             # Tombstones are new rows in the store — count as added (UI/log).
             added += 1
+            run_soft_link = True
             log(f"added_id: {job_id}")
             if entry.get("status") != "deleted":
                 promote_items.append(item)
@@ -1259,7 +1610,9 @@ def _ingest_prepared(
             j for j in (data.get("jobs") or []) if str(j.get("id") or "") not in drop_ids
         ]
     _batch_promote_listings(promote_items)
-    soft_link_exact_title_peers(data["jobs"])
+    if run_soft_link or added or upgraded or drop_ids:
+        soft_link_exact_title_peers(data["jobs"])
+    data["_resident_identity_index"] = identity_index
     return {
         "added": added,
         "upgraded": upgraded,
@@ -1316,6 +1669,94 @@ def load_qualified_listings(paths: list[Path]) -> list:
     return listings
 
 
+def run_ingest_qualified(
+    paths: list[Path],
+    *,
+    drop_prune: bool = False,
+    skip_companies_path: Path | None = None,
+) -> tuple[dict, list[dict]]:
+    """In-process ingest — same semantics as ``main()`` for poll merge.
+
+    Returns ``(stats, to_block)``. Raises on missing qualified files.
+    """
+    for path in paths:
+        if not path.exists():
+            raise FileNotFoundError(str(path))
+    listings = load_qualified_listings(paths)
+
+    skip_companies: set[str] = set()
+    if skip_companies_path and skip_companies_path.exists():
+        raw = json.loads(skip_companies_path.read_text())
+        skip_companies = {normalize_company(c) for c in raw}
+
+    blocked_urls = load_blocked_url_set()
+    blocked_ids = load_blocked_id_set()
+    blocked_identities = _blocked_identities_for_ingest()
+    to_block: list[dict] = []
+    preps = _prepare_listings_phase(
+        listings,
+        skip_companies=skip_companies,
+        blocked_urls=blocked_urls,
+        blocked_ids=blocked_ids,
+        blocked_identities=blocked_identities,
+    )
+
+    def _ingest_under_lock(data: dict) -> dict:
+        # URLs/ids can change during slow prep; tombstones are unchanged over
+        # the in-process poll chunk window so skip a second full scan here.
+        fresh_urls = load_blocked_url_set()
+        fresh_ids = load_blocked_id_set()
+        return _ingest_prepared(
+            preps,
+            data,
+            blocked_ids=fresh_ids,
+            blocked_urls=fresh_urls,
+            to_block=to_block,
+            drop_prune=bool(drop_prune),
+            blocked_identities=blocked_identities,
+        )
+
+    if use_jobs_db():
+        import jobs_db
+
+        with jobs_db.write_serial():
+            data, before_ids = _acquire_slim_merge_store(jobs_db)
+            stats = _ingest_under_lock(data)
+            _flush_slim_merge(data, before_ids)
+            idx = data.get("_resident_identity_index")
+            if isinstance(idx, _JobIdentityIndex):
+                _commit_slim_merge_resident(jobs_db, data, idx)
+    else:
+        with locked_jobs_for_write() as data:
+            stats = _ingest_under_lock(data)
+    for snap in to_block:
+        try:
+            block_deleted_job(snap, keep_tombstone=True)
+        except TypeError:
+            try:
+                block_deleted_job(snap)
+            except Exception as e:
+                log(f"warn: block on prune tombstone {snap.get('id')}: {e}")
+        except Exception as e:
+            log(f"warn: block on prune tombstone {snap.get('id')}: {e}")
+    return stats, to_block
+
+
+def _log_ingest_stats(stats: dict, run_start: float) -> None:
+    log(f"added: {stats['added']}")
+    if stats.get("upgraded"):
+        log(f"upgraded recovered stubs: {stats['upgraded']}")
+    if stats.get("skipped_tracked"):
+        log(f"skipped (already tracked): {stats['skipped_tracked']}")
+    if stats.get("skipped_existing"):
+        log(f"skipped (already in jobs.json): {stats['skipped_existing']}")
+    if stats.get("skipped_blocked"):
+        log(f"skipped (user-deleted / blocked URL): {stats['skipped_blocked']}")
+    for reason in sorted(stats.get("skipped_filtered") or {}):
+        log(f"tombstoned ({reason}): {stats['skipped_filtered'][reason]}")
+    log(f"done (total {time.monotonic() - run_start:.2f}s)")
+
+
 def main() -> None:
     run_start = time.monotonic()
     parser = argparse.ArgumentParser()
@@ -1334,73 +1775,17 @@ def main() -> None:
     args = parser.parse_args()
 
     paths = [Path(p) for p in args.qualified_files]
-    for path in paths:
-        if not path.exists():
-            raise SystemExit(f"qualified file not found: {path}")
-    listings = load_qualified_listings(paths)
     if len(paths) > 1:
+        listings = load_qualified_listings(paths)
         log(f"loaded: {len(listings)} listings from {len(paths)} qualified file(s)")
 
-    skip_companies = set()
-    if args.skip_companies and Path(args.skip_companies).exists():
-        raw = json.loads(Path(args.skip_companies).read_text())
-        skip_companies = {normalize_company(c) for c in raw}
-
-    blocked_urls = load_blocked_url_set()
-    blocked_ids = load_blocked_id_set()
-    blocked_identities = identity_keys_from_tombstones(load_blocked_tombstones())
-    to_block: list[dict] = []
-    # Phase 1 (no jobs.json lock): JD fetches incl. Playwright can take
-    # minutes; holding the write lock through them froze every other
-    # reader/writer for that whole window.
-    preps = _prepare_listings_phase(
-        listings,
-        skip_companies=skip_companies,
-        blocked_urls=blocked_urls,
-        blocked_ids=blocked_ids,
-        blocked_identities=blocked_identities,
+    skip_path = Path(args.skip_companies) if args.skip_companies else None
+    stats, _to_block = run_ingest_qualified(
+        paths,
+        drop_prune=bool(args.drop_prune),
+        skip_companies_path=skip_path,
     )
-    # Phase 2 (lock held): in-memory ingest only - no network, fast.
-    # When data/jobs.db is populated (or JOBS_STORE=sqlite), locked_jobs_for_write
-    # uses SQLite WAL transactions + row upserts instead of rewriting jobs.json.
-    with locked_jobs_for_write() as data:
-        # Reload blocklist under the write lock so hard-deletes during prep
-        # (minutes of JD fetches) are not re-minted.
-        blocked_urls = load_blocked_url_set()
-        blocked_ids = load_blocked_id_set()
-        blocked_identities = identity_keys_from_tombstones(load_blocked_tombstones())
-        stats = _ingest_prepared(
-            preps,
-            data,
-            blocked_ids=blocked_ids,
-            blocked_urls=blocked_urls,
-            to_block=to_block,
-            drop_prune=bool(args.drop_prune),
-            blocked_identities=blocked_identities,
-        )
-    for snap in to_block:
-        try:
-            block_deleted_job(snap, keep_tombstone=True)
-        except TypeError:
-            try:
-                block_deleted_job(snap)
-            except Exception as e:
-                log(f"warn: block on prune tombstone {snap.get('id')}: {e}")
-        except Exception as e:
-            log(f"warn: block on prune tombstone {snap.get('id')}: {e}")
-
-    log(f"added: {stats['added']}")
-    if stats["upgraded"]:
-        log(f"upgraded recovered stubs: {stats['upgraded']}")
-    if stats["skipped_tracked"]:
-        log(f"skipped (already tracked): {stats['skipped_tracked']}")
-    if stats["skipped_existing"]:
-        log(f"skipped (already in jobs.json): {stats['skipped_existing']}")
-    if stats["skipped_blocked"]:
-        log(f"skipped (user-deleted / blocked URL): {stats['skipped_blocked']}")
-    for reason in sorted(stats["skipped_filtered"]):
-        log(f"tombstoned ({reason}): {stats['skipped_filtered'][reason]}")
-    log(f"done (total {time.monotonic() - run_start:.2f}s)")
+    _log_ingest_stats(stats, run_start)
 
 
 if __name__ == "__main__":

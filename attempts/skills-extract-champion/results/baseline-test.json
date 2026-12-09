@@ -1,0 +1,20 @@
+{
+  "jobs": 65,
+  "gold_missing_ids": 0,
+  "gold_mentions": 465,
+  "pred_mentions": 349,
+  "tp": 348,
+  "recall_micro": 0.7483870967741936,
+  "precision_micro": 0.997134670487106,
+  "recall_macro": 0.7921632211449033,
+  "precision_macro": 0.9812646370023419,
+  "category_coverage": 0.8984771573604061,
+  "category_pairs": 197,
+  "empty_when_gold": 1,
+  "gold_nonempty": 61,
+  "empty_rate": 0.01639344262295082,
+  "ungrounded": 0,
+  "ungrounded_rate": 0,
+  "ungrounded_examples": [],
+  "guard_fails": []
+}

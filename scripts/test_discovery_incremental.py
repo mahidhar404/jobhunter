@@ -487,39 +487,51 @@ class GreenhouseLightFirstTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertNotIn("content=true", calls[0])
 
-    def test_fetches_content_for_unknown_relevant(self):
+    def test_fetches_per_job_content_not_full_board(self):
         sa._SKIP_URL_KEYS = set()
         sa._SKIPPED_KNOWN = 0
         light = {
-            "jobs": [{
-                "id": 9,
-                "title": "Machine Learning Engineer",
-                "absolute_url": "https://boards.greenhouse.io/acme/jobs/9",
-                "location": {"name": "Remote"},
-            }]
+            "jobs": [
+                {
+                    "id": 9,
+                    "title": "Machine Learning Engineer",
+                    "absolute_url": "https://boards.greenhouse.io/acme/jobs/9",
+                    "location": {"name": "Remote"},
+                },
+                {
+                    "id": 10,
+                    "title": "Office Manager",
+                    "absolute_url": "https://boards.greenhouse.io/acme/jobs/10",
+                    "location": {"name": "Remote"},
+                },
+            ]
         }
-        full = {
-            "jobs": [{
-                "id": 9,
-                "title": "Machine Learning Engineer",
-                "absolute_url": "https://boards.greenhouse.io/acme/jobs/9",
-                "location": {"name": "Remote"},
-                "content": "<p>PyTorch</p>",
-                "first_published": "2026-08-01T00:00:00Z",
-            }]
+        one = {
+            "id": 9,
+            "title": "Machine Learning Engineer",
+            "absolute_url": "https://boards.greenhouse.io/acme/jobs/9",
+            "location": {"name": "Remote"},
+            "content": "<p>PyTorch</p>",
+            "first_published": "2026-08-01T00:00:00Z",
         }
         calls: list[str] = []
 
         def fake_fetch(url: str, **kwargs):
             calls.append(url)
-            return full if "content=true" in url else light
+            if "jobs?content=true" in url or "content=true" in url:
+                self.fail(f"must not fetch full board content: {url}")
+            if url.rstrip("/").endswith("/jobs/9"):
+                return one
+            return light
 
         with mock.patch.object(sa, "fetch_json", side_effect=fake_fetch), \
              mock.patch("ats_board_activity.record_listings_fingerprint", return_value={}):
             out = sa.scrape_greenhouse("acme")
         self.assertEqual(len(out), 1)
-        self.assertEqual(len(calls), 2)
-        self.assertTrue(any("content=true" in u for u in calls))
+        self.assertTrue(any(u.rstrip("/").endswith("/jobs/9") for u in calls))
+        self.assertFalse(any(u.rstrip("/").endswith("/jobs/10") for u in calls))
+        self.assertFalse(any("content=true" in u for u in calls))
+        self.assertIn("PyTorch", out[0].get("description") or "")
 
 
 class DiscoverSeedAndGzipTests(unittest.TestCase):
@@ -558,7 +570,7 @@ class DiscoverSeedAndGzipTests(unittest.TestCase):
             captured["ae"] = req.get_header("Accept-encoding")
             return FakeResp()
 
-        with mock.patch.object(sa, "urlopen", side_effect=fake_urlopen):
+        with mock.patch.object(sa, "_keepalive_urlopen", side_effect=fake_urlopen):
             data = sa.fetch_json("https://example.com/jobs")
         self.assertEqual(data, {"jobs": []})
         self.assertIn("gzip", (captured.get("ae") or "").lower())

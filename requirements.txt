@@ -27,6 +27,7 @@ pypdf==6.14.2              # scripts/fit_resume_pages.py, scripts/fastfill/resum
 python-jobspy==1.1.82      # jobspy — scripts/scout.py (pulls pandas, numpy, requests, tls-client, markdownify transitively)
 trafilatura==2.1.0         # scripts/extract_job_posting.py (JD text extraction)
 bm25s==0.2.6               # dashboard/jd_index.py — BM25 JD search ranking
+orjson==3.13.0             # scripts/jobs_db.py — canonical RMW fingerprints
 
 # --- Optional / feature-gated (NOT installed in the current .venv) ---
 # Uncomment only if you use the specific feature. The code degrades gracefully

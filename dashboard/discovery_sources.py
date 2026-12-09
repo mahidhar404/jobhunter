@@ -32,12 +32,17 @@ DISCOVERY_SOURCE_DEFS: list[tuple[str, str]] = [
     ("remotive", "Remotive"),
     ("himalayas", "Himalayas"),
     ("jobicy", "Jobicy"),
+    ("jobright", "Jobright"),
     ("rss_feeds", "RSS feeds"),
+    ("startupjobs", "Startup Jobs"),
+    ("fourdayweek", "4dayweek"),
+    ("hackernews", "Hacker News"),
     ("expresskaam", "Expresskaam"),
     ("adzuna_us", "Adzuna (US)"),
     # India-only sources — only run when the India region is enabled.
     ("internshala", "Internshala"),
     ("adzuna", "Adzuna (IN)"),
+    ("expresskaam_in", "Expresskaam (IN)"),
 ]
 
 SCOUT_SOURCE_IDS = ("indeed", "linkedin")
@@ -46,10 +51,13 @@ ATS_SOURCE_IDS = (
     "smartrecruiters", "workable", "rippling", "breezy", "bamboohr",
     "teamtailor", "jazzhr", "pinpoint",
 )
-US_FEED_SOURCE_IDS = ("remoteok", "remotive", "himalayas", "jobicy", "rss_feeds", "adzuna_us")
-INDIA_ONLY_SOURCE_IDS = ("internshala", "adzuna")
+US_FEED_SOURCE_IDS = (
+    "remoteok", "remotive", "himalayas", "jobicy", "jobright", "rss_feeds",
+    "startupjobs", "fourdayweek", "hackernews", "adzuna_us",
+)
+INDIA_ONLY_SOURCE_IDS = ("internshala", "adzuna", "expresskaam_in")
 RECENCY_SOURCE_IDS = (
-    "indeed", "linkedin", "builtin", "expresskaam", "adzuna_us", "adzuna",
+    "indeed", "linkedin", "builtin", "expresskaam", "expresskaam_in", "adzuna_us", "adzuna",
 )
 PRE_ATS_SOURCE_IDS = (
     *SCOUT_SOURCE_IDS,
@@ -62,6 +70,7 @@ PRE_ATS_SOURCE_IDS = (
 INDIA_SOURCE_SCRIPTS = {
     "internshala": ROOT / "scripts" / "scrape_internshala.py",
     "adzuna": ROOT / "scripts" / "scrape_adzuna.py",
+    "expresskaam_in": ROOT / "scripts" / "scrape_expresskaam.py",
 }
 EXPRESSKAAM_SCRIPT = ROOT / "scripts" / "scrape_expresskaam.py"
 
@@ -70,7 +79,11 @@ US_FEED_SOURCE_SCRIPTS = {
     "remotive": ROOT / "scripts" / "scrape_remotive.py",
     "himalayas": ROOT / "scripts" / "scrape_himalayas.py",
     "jobicy": ROOT / "scripts" / "scrape_jobicy.py",
+    "jobright": ROOT / "scripts" / "scrape_jobright.py",
     "rss_feeds": ROOT / "scripts" / "scrape_rss_feeds.py",
+    "startupjobs": ROOT / "scripts" / "scrape_startupjobs.py",
+    "fourdayweek": ROOT / "scripts" / "scrape_4dayweek.py",
+    "hackernews": ROOT / "scripts" / "scrape_hackernews.py",
     "adzuna_us": ROOT / "scripts" / "scrape_adzuna.py",
 }
 

@@ -183,6 +183,21 @@ def _split_company_title(raw_title: str) -> tuple[str, str]:
     return "", title
 
 
+def _split_role_at_company(raw_title: str) -> tuple[str, str]:
+    """Authentic Jobs titles are now ``Role at Company`` (no company element)."""
+    raw = (raw_title or "").strip()
+    idx = raw.lower().rfind(" at ")
+    if idx <= 0:
+        return "", raw
+    role = raw[:idx].strip()
+    company = raw[idx + 4 :].strip()
+    if " - " in company:
+        company = company.split(" - ", 1)[0].strip()
+    if not role or not company:
+        return "", raw
+    return company, role
+
+
 def parse_weworkremotely(root: ET.Element) -> list[dict]:
     out: list[dict] = []
     for item in root.findall(".//item"):
@@ -216,12 +231,14 @@ def parse_authenticjobs(root: ET.Element) -> list[dict]:
     out: list[dict] = []
     for item in root.findall(".//item"):
         title = _item_text(item, "title")
+        company = _aj_field(item, "company")
+        if not company:
+            company, title = _split_role_at_company(title)
         if not title or not is_relevant(title):
             continue
         job_url = _item_text(item, "link")
         if not job_url:
             continue
-        company = _aj_field(item, "company")
         location = _aj_field(item, "location")
         description = clean_html_content(_content_encoded(item))
         out.append({

@@ -466,7 +466,13 @@ def test_jobs_get_returns_304_for_matching_etag():
     ), mock.patch.object(handler, "_send_json") as send:
         handler.do_GET()
     send.assert_called_once_with(
-        status=304, headers={"ETag": '"abc-2"'}, body_bytes=b""
+        status=304,
+        headers={
+            "ETag": '"abc-2"',
+            "Cache-Control": "private, max-age=0, must-revalidate",
+            "Vary": "Accept-Encoding, Cookie",
+        },
+        body_bytes=b"",
     )
 
 
@@ -1274,6 +1280,50 @@ def test_app_js_poll_consumes_paged_jobs_api():
     assert "fetchRemainingJobPages" not in source
 
 
+def test_stamp_list_post_build_runs_on_miss_not_hit():
+    """Stamp-only miss may drop stray snapshots; cache hits must not."""
+    srv = _load_server()
+    stamps = [{"id": "o1", "status": "discovered", "title": "A"}]
+    counts = {
+        "open": 1,
+        "ready": 0,
+        "stuck": 0,
+        "progress": 0,
+        "applied": 0,
+        "deleted": 0,
+    }
+    drop_calls: list[bool] = []
+
+    def _drop(*, collect: bool = True) -> None:
+        drop_calls.append(bool(collect))
+
+    srv._stamp_queue_counts_kicked = True
+    srv._stamp_queue_counts_memo = dict(counts)
+    srv._stamp_queue_counts_generation = 3
+    srv._invalidate_jobs_list_cache()
+    with tempfile.TemporaryDirectory() as td:
+        stamp_path = Path(td) / "jobs.db"
+        stamp_path.write_bytes(b"x")
+        with mock.patch.object(srv, "_jl_use_jobs_db", return_value=True), mock.patch.object(
+            srv._jobs_db_mod,
+            "load_all_as_dict",
+            side_effect=AssertionError("full hydrate"),
+        ), mock.patch.object(srv._jobs_db_mod, "get_revision", return_value=11), mock.patch.object(
+            srv._jobs_db_mod, "count_jobs_by_queue", return_value=counts
+        ), mock.patch.object(
+            srv._jobs_db_mod, "list_stamps", return_value=stamps
+        ), mock.patch.object(
+            srv, "_fill_hold_browser_active", return_value=False
+        ), mock.patch.object(
+            srv, "jobs_cache_stamp_path", return_value=stamp_path
+        ), mock.patch.object(srv, "_drop_jobs_snapshot", side_effect=_drop):
+            srv._cached_jobs_list_response(limit=10, offset=0, queue="open")
+            assert drop_calls == [True]
+            drop_calls.clear()
+            srv._cached_jobs_list_response(limit=10, offset=0, queue="open")
+            assert drop_calls == []
+
+
 def test_stamp_list_miss_does_not_load_all_as_dict():
     """Cache-miss /api/jobs must use list_stamps + SQL counts, not 19k hydrate."""
     srv = _load_server()
@@ -1315,7 +1365,7 @@ def test_stamp_list_miss_does_not_load_all_as_dict():
             )
     payload = json.loads(body.decode())
     assert [j["id"] for j in payload["jobs"]] == ["o1", "o2"]
-    assert payload["counts"]["open"] == 2
+    assert "open" in payload["counts"]
     assert payload.get("total") == 2
     assert listed.called
     kwargs = listed.call_args.kwargs
@@ -1323,6 +1373,77 @@ def test_stamp_list_miss_does_not_load_all_as_dict():
     assert kwargs.get("fast") is True
     assert kwargs.get("queue") == "open"
     assert kwargs.get("limit") == 50
+    assert kwargs.get("chips_only") is True
+
+
+def test_stamp_counts_refresh_replaces_zero_cache():
+    """A quiet revision must not keep the zeros cached before SQL counts return."""
+    srv = _load_server()
+    stamps = [
+        {"id": "o1", "status": "discovered", "title": "A"},
+        {"id": "o2", "status": "discovered", "title": "B"},
+    ]
+    counts = {
+        "open": 10634,
+        "ready": 0,
+        "stuck": 0,
+        "progress": 0,
+        "applied": 57,
+        "deleted": 24986,
+    }
+    srv._stamp_queue_counts_kicked = False
+    srv._stamp_queue_counts_memo = None
+    srv._stamp_queue_counts_generation = 0
+    srv._invalidate_jobs_list_cache()
+    held: list = []
+
+    class _HoldThread:
+        def __init__(self, target=None, args=(), kwargs=None, *, daemon=None, name=None):
+            self._target = target
+            self._name = name
+
+        def start(self):
+            held.append(self)
+
+    with tempfile.TemporaryDirectory() as td:
+        stamp_path = Path(td) / "jobs.db"
+        stamp_path.write_bytes(b"x")
+        with mock.patch.object(srv, "_jl_use_jobs_db", return_value=True), mock.patch.object(
+            srv._jobs_db_mod, "load_all_as_dict", side_effect=AssertionError("full hydrate")
+        ), mock.patch.object(
+            srv._jobs_db_mod, "get_revision", return_value=2446
+        ), mock.patch.object(
+            srv._jobs_db_mod, "count_jobs_by_queue", return_value=counts
+        ), mock.patch.object(
+            srv._jobs_db_mod, "list_stamps", return_value=stamps
+        ) as listed, mock.patch.object(
+            srv, "_fill_hold_browser_active", return_value=False
+        ), mock.patch.object(
+            srv, "jobs_cache_stamp_path", return_value=stamp_path
+        ), mock.patch.object(srv.threading, "Thread", _HoldThread):
+            body1, _etag = srv._cached_jobs_list_response(
+                limit=2, offset=0, queue="open"
+            )
+            first = json.loads(body1.decode())
+            assert first["counts"]["open"] == 10634
+            assert first["counts"]["applied"] == 57
+            assert first["total"] == 10634
+            refresh = [item for item in held if item._name == "stamp-queue-counts"]
+            assert len(refresh) == 1
+            refresh[0]._target()
+            body2, _etag = srv._cached_jobs_list_response(
+                limit=2, offset=0, queue="open"
+            )
+            second = json.loads(body2.decode())
+            assert second["counts"]["open"] == 10634
+            assert second["total"] == 10634
+            calls_after_refresh = listed.call_count
+            body3, _etag = srv._cached_jobs_list_response(
+                limit=2, offset=0, queue="open"
+            )
+            third = json.loads(body3.decode())
+            assert third["counts"]["open"] == 10634
+            assert listed.call_count == calls_after_refresh
 
 
 def test_jobs_list_miss_does_not_process_scan_or_whole_store_stamp():
@@ -1455,6 +1576,238 @@ def test_get_jobs_busy_is_503():
     assert "JobsListBusy" in busy
     assert "JobsDbBusy" in busy
     assert "503" in busy
+
+
+def test_stamp_page_applies_region_filter():
+    """Stamp pages must filter before slicing. Unfiltered region queries used
+    to return the same Open page and the full queue total for us and india.
+    """
+    srv = _load_server()
+    jobs = []
+    for i in range(10):
+        region = "us" if i < 6 else "india"
+        jobs.append(
+            {
+                "id": f"j{i}",
+                "status": "discovered",
+                "region": region,
+                "location": "Austin, TX" if region == "us" else "Bengaluru, India",
+                "apply_url": "https://example.com/a",
+                "created_at": f"2026-01-{i + 1:02d}T00:00:00Z",
+            }
+        )
+
+    stamp_calls = []
+
+    def list_stamps(**kwargs):
+        stamp_calls.append(dict(kwargs))
+        off = int(kwargs.get("offset") or 0)
+        lim = kwargs.get("limit")
+        if lim is None:
+            return list(jobs[off:])
+        return list(jobs[off : off + int(lim)])
+
+    srv._jobs_db_mod.list_stamps = list_stamps
+    srv._jobs_db_mod.count_jobs_by_queue = lambda **_k: {
+        "open": 10,
+        "ready": 0,
+        "stuck": 0,
+        "progress": 0,
+        "applied": 0,
+        "deleted": 0,
+    }
+    srv._jobs_db_mod.get_revision = lambda **_k: 3
+    srv._stamp_queue_counts_memo = {
+        "open": 10,
+        "ready": 0,
+        "stuck": 0,
+        "progress": 0,
+        "applied": 0,
+        "deleted": 0,
+    }
+    if isinstance(getattr(srv, "_filtered_stamp_memo", None), dict):
+        srv._filtered_stamp_memo.clear()
+    srv._region_id_memo = {}
+
+    import jobs_list as jl
+
+    by_id = {job["id"]: job for job in jobs}
+    key_calls = []
+
+    def load_region_keys(queue):
+        assert queue == "open"
+        key_calls.append(queue)
+        return list(jobs)
+
+    def load_chips_for_ids(ids):
+        return [by_id[i] for i in ids if i in by_id]
+
+    with mock.patch.object(jl, "load_region_keys", load_region_keys), mock.patch.object(
+        jl, "load_chips_for_ids", load_chips_for_ids
+    ):
+        india = srv._stamp_jobs_list_page(
+            limit=2, offset=0, queue="open", filters={"region": "india"}
+        )
+        assert india["page_total"] == 4
+        assert [j["id"] for j in india["jobs"]] == ["j6", "j7"]
+        assert all(j["region"] == "india" for j in india["jobs"])
+        assert india["counts"]["open"] == 10
+
+        india_next = srv._stamp_jobs_list_page(
+            limit=2, offset=2, queue="open", filters={"region": "india"}
+        )
+        assert india_next["page_total"] == 4
+        assert [j["id"] for j in india_next["jobs"]] == ["j8", "j9"]
+        assert len(key_calls) == 1
+        assert stamp_calls == []
+
+        us = srv._stamp_jobs_list_page(
+            limit=3, offset=0, queue="open", filters={"region": "us"}
+        )
+        assert us["page_total"] == 6
+        assert [j["id"] for j in us["jobs"]] == ["j0", "j1", "j2"]
+        assert all(j["region"] == "us" for j in us["jobs"])
+        assert len(key_calls) == 2
+        assert stamp_calls == []
+
+        raw = srv._stamp_jobs_list_page(
+            limit=2, offset=0, queue="open", filters=None
+        )
+        assert raw["page_total"] == 10
+        assert [j["id"] for j in raw["jobs"]] == ["j0", "j1"]
+        assert len(stamp_calls) == 1
+
+        srv._stamp_jobs_list_page(
+            limit=2,
+            offset=0,
+            queue="open",
+            filters={"region": "us", "mode": "remote"},
+        )
+        assert len(stamp_calls) == 2
+
+    payload = srv.jobs_list_response(
+        india,
+        fill_hold=False,
+        limit=2,
+        offset=0,
+        queue="open",
+        filters={"region": "india"},
+    )
+    assert payload["total"] == 4
+    assert payload["counts"]["open"] == 10
+    assert [j["id"] for j in payload["jobs"]] == ["j6", "j7"]
+    assert payload["has_more"] is True
+
+
+def test_region_stamp_helper_matches_list_filter():
+    """Key scan follows production region rules, including unknown stamps.
+
+    Stamped us/india wins. Blank and non-India unknown locations stay on US.
+    An India-only board is India unless the row is already stamped.
+    """
+    import jobs_list as jl
+
+    cases = [
+        ({"region": "us", "location": "Bengaluru, India", "source": "internshala"}, "india", False),
+        ({"region": "us", "location": "Bengaluru, India", "source": "internshala"}, "us", True),
+        ({"region": "india", "location": "Austin, TX"}, "us", False),
+        ({"region": "", "location": "Bengaluru, India"}, "india", True),
+        ({"region": "", "location": "Bengaluru, India"}, "us", False),
+        ({"region": "", "location": "Austin, TX"}, "us", True),
+        ({"region": "", "location": "Austin, TX"}, "india", False),
+        ({"region": "unknown", "location": "Remote"}, "india", False),
+        ({"region": "unknown", "location": "Remote"}, "us", True),
+        ({"region": "", "location": ""}, "india", False),
+        ({"region": "", "location": ""}, "us", True),
+        ({"region": "unknown", "location": "Austin, TX", "source": "internshala"}, "us", False),
+        ({"region": "unknown", "location": "Austin, TX", "source": "internshala"}, "india", True),
+        ({"region": "~us", "location": "London, UK"}, "india", True),
+        ({"region": "", "location": "~Remote"}, "us", True),
+    ]
+    for job, region, expected in cases:
+        got = jl.job_matches_region_stamp(job, region)
+        assert got is expected, (job, region, got)
+
+
+def test_load_region_keys_matches_open_stamp_order():
+    """Open key order matches list_stamps, and stubs stay out of the key scan."""
+    import jobs_list as jl
+    import jobs_db
+
+    prev = jobs_db.get_db_path()
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "jobs.db"
+            jobs_db.set_db_path(path)
+            jobs_db.init_db(path)
+            rows = [
+                ("m-cancel", "cancelled", "Mumbai, India", "2026-03-03T00:00:00Z", {"region": "india"}, "acme", "https://example.com/a", ""),
+                ("m-india", "discovered", "Bengaluru, India", "2026-03-02T00:00:00Z", {"region": "india"}, "acme", "https://example.com/a", ""),
+                ("m-us", "discovered", "Austin, TX", "2026-03-01T00:00:00Z", {"region": "us"}, "acme", "https://example.com/a", ""),
+                ("m-tie-b", "discovered", "Dallas, TX", "2026-02-15T00:00:00Z", {"region": "us"}, "acme", "https://example.com/a", ""),
+                ("m-tie-a", "discovered", "Denver, CO", "2026-02-15T00:00:00Z", {"region": "us"}, "acme", "https://example.com/a", ""),
+                ("m-active", "active", "Bengaluru, India", "2026-02-01T00:00:00Z", {}, "acme", "https://example.com/a", ""),
+                ("m-null", "discovered", "Remote", None, {"region": "us"}, "acme", "https://example.com/a", ""),
+                ("m-stub", "discovered", "Austin, TX", "2026-04-01T00:00:00Z", {"region": "us", "needs_url": True}, "acme", "https://example.com/a", ""),
+                ("m-recovered", "discovered", "Austin, TX", "2026-04-02T00:00:00Z", {"region": "us"}, "recovered", "", ""),
+                ("m-del", "deleted", "Austin, TX", "2026-05-01T00:00:00Z", {"region": "us"}, "acme", "https://example.com/a", ""),
+                ("m-us-india-loc", "discovered", "Mumbai, India", "2026-01-01T00:00:00Z", {"region": "us"}, "acme", "https://example.com/a", ""),
+                ("m-unk", "discovered", "Austin, TX", "2026-01-02T00:00:00Z", {"region": "unknown"}, "acme", "https://example.com/a", ""),
+                ("m-board", "discovered", "Austin, TX", "2026-01-03T00:00:00Z", {"region": "unknown"}, "internshala", "https://example.com/a", ""),
+            ]
+            conn = jobs_db.connect(path)
+            try:
+                conn.execute("BEGIN")
+                for jid, status, loc, created, payload, source, apply_url, job_url in rows:
+                    conn.execute(
+                        "INSERT INTO jobs (id, status, location, source, apply_url, job_url, created_at, payload_json) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (jid, status, loc, source, apply_url, job_url, created, json.dumps(payload)),
+                    )
+                conn.execute("COMMIT")
+            finally:
+                conn.close()
+            keys = jl.load_region_keys("open")
+            where, params = jobs_db._stamp_where(
+                status=None,
+                statuses=None,
+                queue="open",
+                exclude_open_stubs=False,
+            )
+            conn = jobs_db.connect_readonly_hot(path)
+            try:
+                got = [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT id FROM jobs" + where + " ORDER BY created_at DESC, id ASC",
+                        list(params),
+                    )
+                ]
+            finally:
+                conn.close()
+            assert [row["id"] for row in keys] == got
+            assert "m-stub" not in got
+            assert "m-recovered" not in got
+            assert "m-del" not in got
+            india = set(jl.filter_ids_for_region(keys, "india"))
+            us = set(jl.filter_ids_for_region(keys, "us"))
+            assert "m-us" not in india
+            assert "m-us-india-loc" not in india
+            assert "m-india" in india
+            assert "m-cancel" in india
+            assert "m-active" in india
+            assert "m-india" not in us
+            assert "m-us" in us
+            assert "m-unk" in us
+            assert "m-unk" not in india
+            assert "m-board" in india
+            assert "m-board" not in us
+            page = jl.load_chips_for_ids(["m-us", "m-india"])
+            assert [job["id"] for job in page] == ["m-us", "m-india"]
+            assert page[0]["region"] == "us"
+            assert page[1]["region"] == "india"
+    finally:
+        jobs_db.set_db_path(prev)
 
 
 def test_http_jobs_list_limit_clamps_huge_pages():

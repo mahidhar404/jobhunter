@@ -20,7 +20,42 @@ QUOTA_FILE = LOGS / "poll_quota.jsonl"
 
 SCHEMA_VERSION = 1
 MAX_BYTES = 10 * 1024 * 1024  # 10 MB
-KEEP_ROTATED = 20
+KEEP_ROTATED = 4
+
+
+def prune_excess_rotated_metrics(
+    logs_dir: Path | None = None,
+    *,
+    keep: int | None = None,
+) -> dict[str, Any]:
+    """Unlink ``poll_metrics.jsonl.N`` when N > keep (default ``KEEP_ROTATED``).
+
+    One idle retention pass — does not touch the active file or shards ≤ keep.
+    """
+    cap = KEEP_ROTATED if keep is None else max(1, int(keep))
+    base = logs_dir or LOGS
+    deleted = 0
+    bytes_freed = 0
+    for path in sorted(base.glob("poll_metrics.jsonl.*")):
+        name = path.name
+        if not name.startswith("poll_metrics.jsonl."):
+            continue
+        suffix = name[len("poll_metrics.jsonl.") :]
+        if not suffix.isdigit():
+            continue
+        if int(suffix) <= cap:
+            continue
+        try:
+            sz = int(path.stat().st_size)
+        except OSError:
+            sz = 0
+        try:
+            path.unlink()
+            deleted += 1
+            bytes_freed += sz
+        except OSError:
+            continue
+    return {"deleted": deleted, "bytes": bytes_freed, "keep": cap}
 DAILY_SUMMARY_JSONL = LOGS / "poll_daily_summary.jsonl"
 DAILY_ROLLUP_STATE = LOGS / "poll_daily_rollup_state.json"
 PROBE_OUTCOMES = frozenset({

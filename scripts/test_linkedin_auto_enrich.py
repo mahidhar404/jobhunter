@@ -175,6 +175,42 @@ class PollOrderTests(unittest.TestCase):
         self.assertEqual(order, ["prune", "linkedin_enrich", "adzuna_enrich"])
         self.assertLess(order.index("prune"), order.index("linkedin_enrich"))
 
+    def test_enrich_linkedin_ids_newest_first_and_counts_closed_posting(self) -> None:
+        jobs = [
+            {
+                "id": "old-li",
+                "status": "discovered",
+                "site": "linkedin",
+                "apply_url": "https://www.linkedin.com/jobs/view/111111/",
+                "created_at": "2026-08-01T00:00:00+00:00",
+                lae.PENDING_KEY: True,
+            },
+            {
+                "id": "new-li",
+                "status": "discovered",
+                "site": "linkedin",
+                "apply_url": "https://www.linkedin.com/jobs/view/222222/",
+                "created_at": "2026-11-27T00:00:00+00:00",
+                lae.PENDING_KEY: True,
+            },
+        ]
+        seen: list[str] = []
+
+        def fake_once(jid: str) -> dict:
+            seen.append(jid)
+            if jid == "new-li":
+                return {"ok": True, "pruned": True, "deleted_reason": "closed_posting"}
+            return {"ok": True}
+
+        with mock.patch.object(lae, "_jobs_for_ids", return_value=jobs), \
+             mock.patch.object(lae, "enrich_linkedin_job_once", side_effect=fake_once), \
+             mock.patch.object(lae, "linkedin_auto_enrich_enabled", return_value=True):
+            summary = lae.enrich_linkedin_ids(["old-li", "new-li"])
+
+        self.assertEqual(seen, ["new-li", "old-li"])
+        self.assertEqual(summary["pruned_closed_posting"], 1)
+        self.assertEqual(summary["enriched"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

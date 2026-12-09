@@ -7,6 +7,9 @@
 <meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>OmniDex · Login</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
 <style>
   :root {
     color-scheme: dark;
@@ -15,8 +18,10 @@
     --text-dim: #7a828c;
     --border: #222222;
     --blue: #3b9eff;
+    --blue-dim: #3b9eff1a;
     --red: #e05555;
     --sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --mono: "IBM Plex Mono", "Cascadia Mono", Consolas, monospace;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -34,6 +39,47 @@
       max(1.5rem, env(safe-area-inset-bottom)) max(1.5rem, env(safe-area-inset-left));
     min-height: 100vh;
     min-height: 100dvh;
+  }
+  .login-brand {
+    position: fixed;
+    top: max(12px, env(safe-area-inset-top));
+    left: max(12px, env(safe-area-inset-left));
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 7px;
+    z-index: 10;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  .login-brand .mark {
+    font-family: "Orbitron", "Avenir Next Condensed", "DIN Alternate", "Futura", var(--mono), sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    line-height: 1.1;
+    color: #3b9eff;
+    text-shadow: 0 0 16px #3b9eff55;
+  }
+  .beta-badge {
+    display: none !important;
+  }
+  .beta-badge.is-on {
+    display: inline-flex !important;
+    align-items: center;
+  }
+  .beta-badge {
+    font-family: var(--sans);
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.06em;
+    text-transform: lowercase;
+    color: var(--blue);
+    border: 1px solid var(--blue);
+    background: var(--blue-dim);
+    border-radius: 3px;
+    padding: 1px 4px;
   }
   .card {
     width: 100%;
@@ -108,9 +154,13 @@
 </style>
 </head>
 <body>
+  <div class="login-brand" aria-hidden="true">
+    <span class="mark">OmniDex</span>
+    <span class="beta-badge" data-jh-beta hidden>beta</span>
+  </div>
   <div class="card">
     <h1>OmniDex</h1>
-    <p class="hint">Owner or guest password (Tailscale / remote). Stays signed in for 30 minutes of activity; localhost skips login.</p>
+    <p class="hint">Owner or guest password (Tailscale / remote). Stays signed in for 14 days of activity; localhost skips login.</p>
     <form id="login-form" autocomplete="current-password">
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autofocus required
@@ -118,7 +168,9 @@
       <button type="submit" id="login-btn">Sign in</button>
       <p id="login-error">Invalid password</p>
     </form>
+    <p class="hint" style="margin-top:1rem;">Have a user account? <a href="/portal" style="color:var(--blue);">Open User Portal →</a></p>
   </div>
+  <script src="/omnidex-beta.js?v=beta2"></script>
   <script>
     (function () {
       var form = document.getElementById("login-form");

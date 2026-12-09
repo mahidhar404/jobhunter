@@ -1,0 +1,21 @@
+{
+  "id": "s0145",
+  "key": "1e3eb79df8cb",
+  "source": "recovered",
+  "source_family": "other",
+  "company": "Quest Global",
+  "title": "Ai Ml Engineer",
+  "issue_tags": [
+    "markdown",
+    "short"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 495,
+  "text": "**Job Requirements**\n Quest Global delivers world\\-class end\\-to\\-end engineering solutions by leveraging our deep industry knowledge and digital expertise. By bringing together technologies and industries, alongside the contributions of diverse individuals and their areas of expertise, we are able to solve problems better, faster. This multi\\-dimensional approach enables us to solve the most critical and large\\-scale challenges across the aerospace \\& defense, automotive, energy, hi\\-tech,",
+  "html": "",
+  "gold": "#### **Job Requirements**\n\nQuest Global delivers world\\-class end\\-to\\-end engineering solutions by leveraging our deep industry knowledge and digital expertise. By bringing together technologies and industries, alongside the contributions of diverse individuals and their areas of expertise, we are able to solve problems better, faster. This multi\\-dimensional approach enables us to solve the most critical and large\\-scale challenges across the aerospace \\& defense, automotive, energy, hi\\-tech,",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

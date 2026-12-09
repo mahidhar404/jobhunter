@@ -12,7 +12,9 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-SESSION_IDLE_TIMEOUT_S = 30 * 60
+# Match portal durability: Tailscale / phone reloads must not force login every
+# half hour. Sliding refresh still re-issues the cookie on authenticated traffic.
+SESSION_IDLE_TIMEOUT_S = 14 * 24 * 3600
 SESSION_COOKIE_NAME = "jh_session"
 # Soft guidance for *new* passwords written via helpers — does not reject the
 # existing short owner password (user-chosen). Login still accepts any configured
@@ -300,9 +302,93 @@ def session_token_idle_exp(token: str) -> int | None:
         return None
 
 
+# Stable for the process so a 304 of nonced HTML still matches Content-Security-Policy.
+_CSP_NONCE = secrets.token_urlsafe(16)
+
+# Inline <script> blocks (theme boot, login, service-worker register) get this nonce.
+# script-src-attr 'unsafe-inline' is required: OmniDex renders onclick handlers, and a
+# nonce on script-src makes CSP3 ignore script-src 'unsafe-inline'.
+# style-src keeps 'unsafe-inline' for <style> blocks and style="" attributes.
+_SCRIPT_OPEN = re.compile(br"<script\b([^>]*)>", re.IGNORECASE)
+
+
+def csp_nonce() -> str:
+    return _CSP_NONCE
+
+
+def content_security_policy(nonce: str | None = None) -> str:
+    token = nonce or _CSP_NONCE
+    return "; ".join(
+        (
+            "default-src 'self'",
+            f"script-src 'self' 'nonce-{token}' https://cdn.jsdelivr.net",
+            "script-src-attr 'unsafe-inline'",
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+            "font-src 'self' https://fonts.gstatic.com data:",
+            "img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org",
+            "connect-src 'self' https://cdn.jsdelivr.net https://fonts.googleapis.com https://fonts.gstatic.com",
+            "worker-src 'self' blob: https://cdn.jsdelivr.net",
+            "frame-ancestors 'none'",
+            "base-uri 'self'",
+            "object-src 'none'",
+            "form-action 'self'",
+        )
+    )
+
+
+def security_headers(nonce: str | None = None) -> list[tuple[str, str]]:
+    """Headers applied to every dashboard response."""
+    return [
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "strict-origin-when-cross-origin"),
+        ("X-Frame-Options", "DENY"),
+        ("Content-Security-Policy", content_security_policy(nonce)),
+    ]
+
+
+def stamp_html_script_nonces(body: bytes, nonce: str | None = None) -> bytes:
+    """Add the CSP nonce to inline scripts. External src scripts stay unchanged."""
+    token = (nonce or _CSP_NONCE).encode("ascii")
+
+    def repl(match: re.Match[bytes]) -> bytes:
+        attrs = match.group(1)
+        if re.search(br"\b(?:src|nonce)\s*=", attrs, re.IGNORECASE):
+            return match.group(0)
+        return b'<script nonce="' + token + b'"' + attrs + b">"
+
+    return _SCRIPT_OPEN.sub(repl, body)
+
+
+def format_session_cookie(token: str, *, max_age: int, secure: bool) -> str:
+    """HttpOnly SameSite=Lax session cookie. Secure only for HTTPS (Tailscale)."""
+    parts = [
+        f"{SESSION_COOKIE_NAME}={token}",
+        "HttpOnly",
+        "Path=/",
+        "SameSite=Lax",
+        f"Max-Age={int(max_age)}",
+    ]
+    if secure:
+        parts.append("Secure")
+    return "; ".join(parts)
+
+
 def static_files_digest(static_dir: Path) -> str:
     parts: list[str] = []
-    for name in ("index.html", "app.js", "job_sort.js", "discovery-pipeline.js", "filters_snapshot.js"):
+    for name in (
+        "index.html",
+        "app.js",
+        "job_sort.js",
+        "discovery-pipeline.js",
+        "filters_snapshot.js",
+        "ops_filter_presets.js",
+        "theme.css",
+        "theme.js",
+        "portal.html",
+        "portal.css",
+        "omnidex-shell.css",
+        "portal.js",
+    ):
         path = static_dir / name
         if path.is_file():
             parts.append(hashlib.sha256(path.read_bytes()).hexdigest()[:8])

@@ -173,9 +173,11 @@ class ApplyResolveDripTests(unittest.TestCase):
         self.assertGreaterEqual(until - now, 900.0 - 0.1)
 
         enqueued: list[str] = []
+        payloads: dict[str, dict] = {}
 
-        def _enqueue(_kind, job_id, _payload):
+        def _enqueue(_kind, job_id, payload):
             enqueued.append(job_id)
+            payloads[job_id] = dict(payload or {})
             return len(enqueued)
 
         summary = drain.drain_once(
@@ -201,7 +203,10 @@ class ApplyResolveDripTests(unittest.TestCase):
         )
         self.assertNotEqual(summary.get("skipped"), "backoff")
         self.assertIn("other", enqueued)
-        self.assertNotIn("walled", enqueued)
+        # Adzuna stays in the drip while its host is backed off. The enqueue
+        # skips the tracker fetch instead of freezing every Adzuna row.
+        self.assertIn("walled", enqueued)
+        self.assertTrue(payloads["walled"].get("skip_tracker"))
         self.assertGreater(drain.host_backoff_until("adzuna.com"), now + 30)
 
     def test_enqueue_stamp_cools_even_when_resolve_at_stale(self) -> None:
@@ -407,6 +412,81 @@ class ApplyResolveDripTests(unittest.TestCase):
                 else:
                     os.environ["JOBS_STORE"] = prev_store
 
+    def test_store_drip_includes_omitted_aggregator_hosts(self) -> None:
+        """Himalayas is newer than Adzuna, but the store SQL never returns it.
+
+        Session down: Himalayas wins. Session ready: a newer LinkedIn row
+        still wins. An already-ok Himalayas row stays out. Interval stays 90s.
+        """
+        import jobs_db
+        import jobs_lock
+
+        self.assertEqual(drain._DEFAULT_INTERVAL_S, 90.0)
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "jobs.db"
+            prev_path = jobs_db.get_db_path()
+            prev_store = os.environ.get("JOBS_STORE")
+            prev_jobs = jobs_lock.JOBS_FILE
+            try:
+                jobs_db.set_db_path(db)
+                os.environ["JOBS_STORE"] = "sqlite"
+                jobs_lock.JOBS_FILE = Path(td) / "jobs.json"
+                jobs_db.init_db(db)
+                rows = [
+                    _job(
+                        "adzuna-old",
+                        created_at="2026-09-20T00:00:00+00:00",
+                        apply_url="https://www.adzuna.com/details/3",
+                        source="adzuna",
+                    ),
+                    _job(
+                        "hima",
+                        created_at="2026-09-25T00:00:00+00:00",
+                        apply_url="https://himalayas.app/companies/acme/jobs/ml-engineer",
+                        job_url="https://himalayas.app/companies/acme/jobs/ml-engineer",
+                        source="himalayas",
+                    ),
+                    _job(
+                        "hima-ok",
+                        created_at="2026-09-27T00:00:00+00:00",
+                        apply_url="https://himalayas.app/companies/acme/jobs/done",
+                        source="himalayas",
+                        apply_resolve_status="ok",
+                    ),
+                    _job(
+                        "li-new",
+                        created_at="2026-09-26T00:00:00+00:00",
+                        apply_url="https://www.linkedin.com/jobs/view/99",
+                        job_url="https://www.linkedin.com/jobs/view/99",
+                        source="linkedin",
+                    ),
+                ]
+                for row in rows:
+                    jobs_db.upsert_job(row, path=db)
+                with mock.patch.object(
+                    jobs_db, "load_all_as_dict", side_effect=AssertionError("full hydrate")
+                ):
+                    down = drain.select_unresolved_drain_candidates_from_store(
+                        limit=2,
+                        cooldown_s=0,
+                        session_ready=False,
+                    )
+                    ready = drain.select_unresolved_drain_candidates_from_store(
+                        limit=2,
+                        cooldown_s=0,
+                        session_ready=True,
+                    )
+                self.assertEqual([j["id"] for j in down], ["hima", "adzuna-old"])
+                self.assertEqual([j["id"] for j in ready], ["li-new", "hima"])
+                self.assertEqual(drain._DEFAULT_INTERVAL_S, 90.0)
+            finally:
+                jobs_db.set_db_path(prev_path)
+                jobs_lock.JOBS_FILE = prev_jobs
+                if prev_store is None:
+                    os.environ.pop("JOBS_STORE", None)
+                else:
+                    os.environ["JOBS_STORE"] = prev_store
+
     def test_drain_once_from_store_without_full_hydrate(self) -> None:
         import tempfile
         import jobs_db
@@ -600,6 +680,100 @@ class ApplyResolveDripTests(unittest.TestCase):
         self.assertEqual(summary.get("linkedin_chrome", {}).get("reason"), "already_session1")
         self.assertIn("li", enqueued)
 
+    def test_pi_does_not_wait_for_linkedin_chrome(self) -> None:
+        enqueued: list[str] = []
+
+        def _enqueue(_kind, job_id, _payload):
+            enqueued.append(job_id)
+            return len(enqueued)
+
+        def _boom():
+            raise AssertionError("Pi must not probe or start Chrome")
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "JOBHUNTER_INSTANCE": "orangepi",
+                "JOBHUNTER_DESKTOP_CHROME": "",
+                "JOBHUNTER_DOCTOR_SKIP_CDP": "",
+            },
+            clear=False,
+        ):
+            summary = drain.drain_once(
+                load_jobs_fn=lambda: [
+                    _job(
+                        "li",
+                        source="linkedin",
+                        apply_url="https://www.linkedin.com/jobs/view/42/",
+                    ),
+                    _job(
+                        "az",
+                        source="adzuna",
+                        apply_url="https://www.adzuna.com/details/1",
+                    ),
+                ],
+                enqueue_fn=_enqueue,
+                active_ids_fn=lambda: set(),
+                session_ready_fn=_boom,
+                start_linkedin_fn=_boom,
+                linkedin_cdp_up_fn=_boom,
+                linkedin_session0_fn=_boom,
+                chrome_wait_s=25,
+                sleep_fn=_boom,
+                cooldown_s=0,
+                pause_s=0,
+                write_state=False,
+            )
+        self.assertFalse(summary.get("desktop_chrome"))
+        self.assertEqual(summary.get("linkedin_chrome", {}).get("reason"), "desktop_only")
+        self.assertFalse(summary.get("linkedin_chrome", {}).get("requested"))
+        self.assertNotIn("li", enqueued)
+        self.assertIn("az", enqueued)
+
+    def test_pi_desktop_on_but_linkedin_drip_off_keeps_linkedin_rows_open(self) -> None:
+        enqueued: list[str] = []
+
+        def _enqueue(kind: str, job_id: str, payload: dict) -> int:
+            enqueued.append(job_id)
+            return 1
+
+        def _boom(*_a, **_k):
+            raise AssertionError("must not touch LinkedIn browser when drip is off")
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "JOBHUNTER_INSTANCE": "orangepi",
+                "JOBHUNTER_DESKTOP_CHROME": "1",
+                "JOBHUNTER_LINKEDIN_DRIP": "",
+            },
+            clear=False,
+        ):
+            summary = drain.drain_once(
+                load_jobs_fn=lambda: [
+                    _job("li", source="linkedin",
+                         apply_url="https://www.linkedin.com/jobs/view/42/"),
+                    _job("az", source="adzuna",
+                         apply_url="https://www.adzuna.com/details/1"),
+                ],
+                enqueue_fn=_enqueue,
+                active_ids_fn=lambda: set(),
+                session_ready_fn=_boom,
+                start_linkedin_fn=_boom,
+                linkedin_cdp_up_fn=_boom,
+                linkedin_session0_fn=_boom,
+                chrome_wait_s=25,
+                sleep_fn=_boom,
+                cooldown_s=0,
+                pause_s=0,
+                write_state=False,
+            )
+        self.assertTrue(summary.get("desktop_chrome"))
+        self.assertFalse(summary.get("linkedin_drip"))
+        self.assertEqual(summary.get("linkedin_chrome", {}).get("reason"), "linkedin_drip_off")
+        self.assertNotIn("li", enqueued)
+        self.assertIn("az", enqueued)
+
     def test_drain_once_preserves_host_backoff_in_state(self) -> None:
         import tempfile
         import time
@@ -639,13 +813,16 @@ def _iso_near(ts: float) -> str:
 
 
 class IngestPrunePathTests(unittest.TestCase):
-    def test_listing_easy_apply_prunes_without_waiting(self) -> None:
+    def test_listing_easy_apply_is_tagged_not_pruned(self) -> None:
+        item = {"title": "ML Engineer", "easy_apply": True, "apply_url": "https://www.linkedin.com/jobs/view/1"}
         reason = drain.finalize_ingest_prune_reason(
-            {"title": "ML Engineer", "easy_apply": True, "apply_url": "https://www.linkedin.com/jobs/view/1"},
+            item,
             filter_reason=None,
             description="",
         )
-        self.assertEqual(reason, "easy_apply")
+        self.assertIsNone(reason)
+        self.assertTrue(item.get("easy_apply"))
+        self.assertEqual(item.get("apply_kind"), "easy_apply")
 
     def test_linkedin_url_alone_is_not_easy_apply(self) -> None:
         reason = drain.finalize_ingest_prune_reason(
@@ -689,7 +866,7 @@ class IngestPrunePathTests(unittest.TestCase):
             job,
             {"resolved": False, "reason": "easy_apply", "message": "Easy Apply only"},
         )
-        self.assertEqual(reason, "easy_apply")
+        self.assertIsNone(reason)
 
     def test_drip_dead_link_prunes_after_fetch(self) -> None:
         job = _job("gone", apply_url="https://boards.greenhouse.io/acme/jobs/1")
@@ -725,7 +902,61 @@ class IngestPrunePathTests(unittest.TestCase):
                 "job_description": desc,
             },
         )
-        self.assertEqual(reason, "excessive_yoe")
+        self.assertIsNone(reason)
+
+    def test_closed_posting_not_kept_open_and_not_redripped(self) -> None:
+        job = _job("li-closed", apply_url="https://www.linkedin.com/jobs/view/123456/")
+        drain.keep_open_after_resolve_miss(job, {"reason": "closed_posting"})
+        self.assertFalse(job.get("unresolved_apply_url"))
+
+        job["apply_resolve_status"] = "closed_posting"
+        job["closed_posting"] = True
+        self.assertFalse(drain.job_needs_unresolved_drip(job, session_ready=True))
+
+    def test_run_enrich_prunes_linkedin_closed_posting(self) -> None:
+        from contextlib import contextmanager
+        from jobhunter import tasks
+
+        job = _job(
+            "li-closed-enrich",
+            apply_url="https://www.linkedin.com/jobs/view/987654321/",
+            unresolved_apply_url=True,
+        )
+        blocked: list[dict] = []
+
+        @contextmanager
+        def fake_locked(jid):
+            yield job if jid == job["id"] else None
+
+        with mock.patch.object(tasks, "_read_job", return_value=dict(job)), \
+             mock.patch.object(tasks, "_locked_one", side_effect=fake_locked), \
+             mock.patch(
+                 "linkedin_resolve_apply.extract_linkedin_listing",
+                 return_value={
+                     "ok": False,
+                     "jd_text": "",
+                     "apply_url": None,
+                     "confidence": "low",
+                     "reason": "closed_posting",
+                     "closed_posting": True,
+                     "closed_posting_label": "closed/linkedin",
+                     "message": "LinkedIn job is no longer accepting applications — pruned.",
+                 },
+             ), \
+             mock.patch(
+                 "blocked_urls.block_deleted_job",
+                 side_effect=lambda snap, keep_tombstone=True: blocked.append(snap),
+             ):
+            code, body = tasks.run_enrich(job["id"], {"allow_browser": False})
+
+        self.assertEqual(code, 200)
+        self.assertTrue(body.get("pruned"))
+        self.assertEqual(body.get("deleted_reason"), "closed_posting")
+        self.assertEqual(job["status"], "deleted")
+        self.assertEqual(job["deleted_reason"], "closed_posting")
+        self.assertTrue(job["closed_posting"])
+        self.assertEqual(job["closed_posting_label"], "closed/linkedin")
+        self.assertEqual(len(blocked), 1)
 
 
 if __name__ == "__main__":

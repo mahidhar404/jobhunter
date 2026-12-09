@@ -1,0 +1,196 @@
+{
+  "jobs": 172,
+  "gold_missing_ids": 0,
+  "gold_mentions": 1482,
+  "pred_mentions": 1040,
+  "tp": 1033,
+  "recall_micro": 0.6970310391363023,
+  "precision_micro": 0.9932692307692308,
+  "recall_macro": 0.6988871841155014,
+  "precision_macro": 0.92749219443689,
+  "category_coverage": 0.8648648648648649,
+  "category_pairs": 555,
+  "empty_when_gold": 11,
+  "gold_nonempty": 161,
+  "empty_rate": 0.06832298136645963,
+  "ungrounded": 0,
+  "ungrounded_rate": 0,
+  "ungrounded_examples": [],
+  "guard_fails": [],
+  "top_fn": [
+    {
+      "name": "RAG",
+      "n": 31
+    },
+    {
+      "name": "CI/CD",
+      "n": 28
+    },
+    {
+      "name": "Generative AI",
+      "n": 22
+    },
+    {
+      "name": "Statistics",
+      "n": 20
+    },
+    {
+      "name": "REST",
+      "n": 20
+    },
+    {
+      "name": "Machine Learning",
+      "n": 14
+    },
+    {
+      "name": "Prompt Engineering",
+      "n": 14
+    },
+    {
+      "name": "OpenAI",
+      "n": 12
+    },
+    {
+      "name": "MLOps",
+      "n": 10
+    },
+    {
+      "name": "GPT",
+      "n": 10
+    },
+    {
+      "name": "JSON",
+      "n": 8
+    },
+    {
+      "name": "Anthropic",
+      "n": 8
+    },
+    {
+      "name": "GraphQL",
+      "n": 7
+    },
+    {
+      "name": "ServiceNow",
+      "n": 7
+    },
+    {
+      "name": "Microsoft Fabric",
+      "n": 7
+    },
+    {
+      "name": "SQL Server",
+      "n": 7
+    },
+    {
+      "name": "Salesforce",
+      "n": 7
+    },
+    {
+      "name": "Computer Vision",
+      "n": 6
+    },
+    {
+      "name": "JAX",
+      "n": 6
+    },
+    {
+      "name": "Time Series",
+      "n": 6
+    },
+    {
+      "name": "NoSQL",
+      "n": 6
+    },
+    {
+      "name": "Bedrock",
+      "n": 6
+    },
+    {
+      "name": "Microservices",
+      "n": 5
+    },
+    {
+      "name": "CDK",
+      "n": 5
+    },
+    {
+      "name": "Vertex AI",
+      "n": 5
+    },
+    {
+      "name": "Feature Engineering",
+      "n": 5
+    },
+    {
+      "name": "Outlook",
+      "n": 5
+    },
+    {
+      "name": "Slack",
+      "n": 5
+    },
+    {
+      "name": "Azure DevOps",
+      "n": 5
+    },
+    {
+      "name": "PowerPoint",
+      "n": 5
+    },
+    {
+      "name": "Neural Networks",
+      "n": 4
+    },
+    {
+      "name": "SAP",
+      "n": 4
+    },
+    {
+      "name": "CloudFormation",
+      "n": 4
+    },
+    {
+      "name": "SharePoint",
+      "n": 4
+    },
+    {
+      "name": "LangGraph",
+      "n": 4
+    },
+    {
+      "name": "Matplotlib",
+      "n": 4
+    },
+    {
+      "name": "Lambda",
+      "n": 4
+    },
+    {
+      "name": "Spring",
+      "n": 3
+    },
+    {
+      "name": "Fivetran",
+      "n": 3
+    },
+    {
+      "name": "LlamaIndex",
+      "n": 3
+    }
+  ],
+  "top_fp": [
+    {
+      "name": "Excel",
+      "n": 5
+    },
+    {
+      "name": "Go",
+      "n": 1
+    },
+    {
+      "name": "R",
+      "n": 1
+    }
+  ]
+}

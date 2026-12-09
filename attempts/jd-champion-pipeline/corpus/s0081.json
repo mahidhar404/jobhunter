@@ -1,0 +1,20 @@
+{
+  "id": "s0081",
+  "key": "a9bff30d31c7",
+  "source": "indeed",
+  "source_family": "indeed",
+  "company": "Zensar Technologies",
+  "title": "DE&A - Data Engineer",
+  "issue_tags": [
+    "markdown"
+  ],
+  "has_html": false,
+  "synthetic": false,
+  "orig_len": 970,
+  "text": "* Strong understanding of ETL and ELT patterns, data integration, data modeling, and distributed data processing.\n* Hands\\-on development experience with Apache Spark using Scala and/or Python/PySpark.\n* Experience working with RDBMS technologies and modern lakehouse/table formats, preferably Apache Iceberg.\n* Experience with distributed SQL/query technologies such as Starburst and Trino.\n* Experience designing real\\-time and streaming data solutions using technologies such as Apache Kafka and Spark Streaming.\n* Understanding of integration patterns across NiFi, Kafka, Spark, RDBMS, and lakehouse platforms for batch and real\\-time data processing.\n* Strong knowledge of software engineering practices including CI/CD, automated testing, source control, infrastructure/platform automation, observability, and production support.\n* Experience with data governance, metadata management, data lineage, data quality, and secure data access in enterprise environments.",
+  "html": "",
+  "gold": "- Strong understanding of ETL and ELT patterns, data integration, data modeling, and distributed data processing.\n\n- Hands\\-on development experience with Apache Spark using Scala and/or Python/PySpark.\n\n- Experience working with RDBMS technologies and modern lakehouse/table formats, preferably Apache Iceberg.\n\n- Experience with distributed SQL/query technologies such as Starburst and Trino.\n\n- Experience designing real\\-time and streaming data solutions using technologies such as Apache Kafka and Spark Streaming.\n\n- Understanding of integration patterns across NiFi, Kafka, Spark, RDBMS, and lakehouse platforms for batch and real\\-time data processing.\n\n- Strong knowledge of software engineering practices including CI/CD, automated testing, source control, infrastructure/platform automation, observability, and production support.\n\n- Experience with data governance, metadata management, data lineage, data quality, and secure data access in enterprise environments.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

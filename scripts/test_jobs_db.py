@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -252,6 +253,26 @@ class JobsDbTests(unittest.TestCase):
         got = jobs_db.get_job("q-2", path=self.db_path, readonly=True, fast=True)
         assert got is not None
         self.assertEqual(got["status"], "applied")
+
+    def test_fingerprint_matches_stdlib_canonical(self) -> None:
+        job = {
+            "id": "fp-1",
+            "title": "B",
+            "company": "A",
+            "ok": True,
+            "n": 2,
+            "f": 1.5,
+            "note": "café",
+            "tags": ["b", "a"],
+            "meta": {"z": 1, "a": None},
+            "alts": [],
+        }
+        canon = json.dumps(
+            job, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+        self.assertEqual(jobs_db._fingerprint(job), canon)
+        job["tags"].append("c")
+        self.assertNotEqual(jobs_db._fingerprint(job), canon)
 
     def test_apply_rmw_diff_rejects_stale_snapshot(self) -> None:
         """Concurrent writer changing a touched row must not be silently clobbered."""
@@ -551,6 +572,168 @@ class JobsDbTests(unittest.TestCase):
         self.assertGreaterEqual(
             jobs_db.count_open_unresolved_estimate(path=self.db_path), 1
         )
+
+    def test_insert_url_keys_commits_once_per_call(self) -> None:
+        # Per-key autocommit fsynced the WAL once per key (Pi SD wear).
+        jobs_db.init_db(self.db_path)
+        jobs_db.ensure_url_keys_schema(path=self.db_path)
+        keys = [f"https://boards.greenhouse.io/acme/jobs/{i}" for i in range(600)]
+        holder = sqlite3.connect(str(self.db_path))
+        try:
+            holder.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self.assertEqual(jobs_db.insert_url_keys(keys, path=self.db_path), 600)
+            _busy, wal_frames, _done = holder.execute(
+                "PRAGMA wal_checkpoint(PASSIVE)"
+            ).fetchone()
+        finally:
+            holder.close()
+        self.assertLess(wal_frames, 50)
+        self.assertEqual(jobs_db.url_keys_count(path=self.db_path), 600)
+        self.assertEqual(jobs_db.sqlite_synchronous_mode(), "FULL")
+
+    def test_list_chips_skip_full_blob_parse(self) -> None:
+        jobs_db.init_db(self.db_path)
+        blob = "x" * 8000
+        jobs_db.upsert_job(
+            {
+                "id": "chip-1",
+                "company": "Acme",
+                "title": "ML Engineer",
+                "status": "discovered",
+                "location": "Remote, US",
+                "work_mode": "remote",
+                "min_yoe": 3,
+                "clearance": False,
+                "jd_incomplete": False,
+                "job_description": "Build models. " + blob,
+                "qa_log": [{"q": blob}],
+                "created_at": "2026-08-01T00:00:00+00:00",
+                "updated_at": "2026-08-01T00:00:00+00:00",
+            },
+            path=self.db_path,
+        )
+        chips = jobs_db.list_stamps(
+            path=self.db_path, chips_only=True, readonly=True, fast=True
+        )
+        self.assertEqual(len(chips), 1)
+        row = chips[0]
+        self.assertEqual(row["title"], "ML Engineer")
+        self.assertEqual(row["work_mode"], "remote")
+        self.assertEqual(row["min_yoe"], 3)
+        self.assertNotIn("qa_log", row)
+        self.assertLess(len(row.get("job_description") or ""), 2500)
+        full = jobs_db.get_job("chip-1", path=self.db_path)
+        assert full is not None
+        self.assertEqual(len(full["qa_log"]), 1)
+        self.assertGreater(len(full["job_description"]), 8000)
+
+    def test_search_index_updates_on_write_and_scans_when_cold(self) -> None:
+        jobs_db.init_db(self.db_path)
+        jobs_db.upsert_job(
+            {
+                "id": "search-1",
+                "company": "Acme",
+                "title": "Staff Analyst",
+                "status": "discovered",
+                "job_description": "Needs a unique-zephyr-token in the preview",
+                "created_at": "2026-08-01T00:00:00+00:00",
+            },
+            path=self.db_path,
+        )
+        warm = jobs_db.search_preview_tokens(
+            ["zephyr"], timeout_s=2.5, limit=100, path=self.db_path
+        )
+        assert warm is not None
+        self.assertEqual(warm["zephyr"], ["search-1"])
+        with jobs_db.connect(self.db_path) as conn:
+            conn.execute("DELETE FROM job_search")
+            conn.execute("DELETE FROM job_search_fts")
+        cold = jobs_db.search_preview_tokens(
+            ["zephyr"], timeout_s=2.5, limit=100, path=self.db_path
+        )
+        self.assertIsNone(cold)
+
+    def test_search_preview_caps_ids_per_token(self) -> None:
+        jobs_db.init_db(self.db_path)
+        for i in range(6):
+            jobs_db.upsert_job(
+                {
+                    "id": f"cap-{i}",
+                    "company": "Acme",
+                    "title": "unique-cap-token role",
+                    "status": "discovered",
+                    "job_description": "unique-cap-token in the preview",
+                    "created_at": "2026-08-01T00:00:00+00:00",
+                },
+                path=self.db_path,
+            )
+        hits = jobs_db.search_preview_tokens(
+            ["unique-cap-token"], timeout_s=2.5, limit=2, path=self.db_path
+        )
+        assert hits is not None
+        self.assertEqual(len(hits["unique-cap-token"]), 2)
+
+    def test_default_safety_pragmas_full_sync_and_no_mmap(self) -> None:
+        jobs_db.init_db(self.db_path)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("JOBHUNTER_SQLITE_SYNCHRONOUS", None)
+            os.environ.pop("JOBHUNTER_SQLITE_MMAP_BYTES", None)
+            with jobs_db.connect(self.db_path) as conn:
+                jm = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+                sync = int(conn.execute("PRAGMA synchronous").fetchone()[0])
+                mmap = int(conn.execute("PRAGMA mmap_size").fetchone()[0])
+                fk = int(conn.execute("PRAGMA foreign_keys").fetchone()[0])
+            with jobs_db.connect_readonly(self.db_path) as ro_conn:
+                ro_mmap = int(ro_conn.execute("PRAGMA mmap_size").fetchone()[0])
+                ro_qonly = int(ro_conn.execute("PRAGMA query_only").fetchone()[0])
+        self.assertEqual(jm, "wal")
+        self.assertEqual(sync, 2)  # FULL
+        self.assertEqual(mmap, 0)
+        self.assertEqual(fk, 1)
+        self.assertEqual(ro_mmap, 0)
+        self.assertEqual(ro_qonly, 1)
+
+    def test_synchronous_env_override_rejects_off(self) -> None:
+        jobs_db.init_db(self.db_path)
+        for bad in ("OFF", "off", "0", "bogus", ""):
+            with mock.patch.dict(
+                os.environ, {"JOBHUNTER_SQLITE_SYNCHRONOUS": bad}, clear=False
+            ):
+                self.assertEqual(jobs_db.sqlite_synchronous_mode(), "FULL")
+                with jobs_db.connect(self.db_path) as conn:
+                    self.assertEqual(
+                        int(conn.execute("PRAGMA synchronous").fetchone()[0]), 2
+                    )
+        with mock.patch.dict(
+            os.environ, {"JOBHUNTER_SQLITE_SYNCHRONOUS": "normal"}, clear=False
+        ):
+            self.assertEqual(jobs_db.sqlite_synchronous_mode(), "NORMAL")
+            with jobs_db.connect(self.db_path) as conn:
+                self.assertEqual(
+                    int(conn.execute("PRAGMA synchronous").fetchone()[0]), 1
+                )
+        with mock.patch.dict(
+            os.environ, {"JOBHUNTER_SQLITE_SYNCHRONOUS": "EXTRA"}, clear=False
+        ):
+            self.assertEqual(jobs_db.sqlite_synchronous_mode(), "EXTRA")
+            with jobs_db.connect(self.db_path) as conn:
+                self.assertEqual(
+                    int(conn.execute("PRAGMA synchronous").fetchone()[0]), 3
+                )
+
+    def test_mmap_env_override(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("JOBHUNTER_SQLITE_MMAP_BYTES", None)
+            self.assertEqual(jobs_db.sqlite_mmap_bytes(), 0)
+        for bad in ("-1", "abc", ""):
+            with mock.patch.dict(
+                os.environ, {"JOBHUNTER_SQLITE_MMAP_BYTES": bad}, clear=False
+            ):
+                self.assertEqual(jobs_db.sqlite_mmap_bytes(), 0)
+        with mock.patch.dict(
+            os.environ, {"JOBHUNTER_SQLITE_MMAP_BYTES": "16777216"}, clear=False
+        ):
+            self.assertEqual(jobs_db.sqlite_mmap_bytes(), 16777216)
 
 
 if __name__ == "__main__":

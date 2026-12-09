@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import sys
+from collections import Counter, defaultdict
 from datetime import date
 from pathlib import Path
 
@@ -35,6 +36,18 @@ from field_map import (  # noqa: E402
     build_value_map,
 )
 from resume_publish import conventional_resume_filename  # noqa: E402
+
+_KEYWORD_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9+#./-]*")
+_KEYWORD_STOP = frozenset(
+    """
+    and or the a an of for to in on with by from into via per at as is are this that
+    role roles job jobs position positions requirement requirements required preferred plus
+    year years experience skill skills tooling stack engineer engineering developer
+    development scientist science analyst analytics data machine learning model models
+    senior sr jr lead staff principal manager intern internship
+    texttt textsf textsl MakeUppercase
+    """.split()
+)
 
 DUMMY_TEX_FIXTURE = (
     Path(__file__).resolve().parent.parent
@@ -685,6 +698,74 @@ def _default_dummy_tex() -> str:
     if DUMMY_TEX_FIXTURE.is_file():
         return DUMMY_TEX_FIXTURE.read_text(encoding="utf-8", errors="replace")
     return ""
+
+
+def _keyword_tokens(text: str) -> list[str]:
+    out: list[str] = []
+    for raw in _KEYWORD_TOKEN_RE.findall(str(text or "").lower()):
+        token = raw.strip(".-/")
+        if not token or len(token) < 2 or token in _KEYWORD_STOP:
+            continue
+        out.append(token)
+    return out
+
+
+def build_dummy_keyword_gap(
+    job: dict | None,
+    *,
+    top_n: int = 20,
+    dummy_tex: str | None = None,
+) -> dict:
+    """LLM-free title+skills token gap vs the dummy resume fixture only."""
+    snap = job if isinstance(job, dict) else {}
+    title = str(snap.get("title") or "")
+    counts: Counter[str] = Counter()
+    sources: dict[str, set[str]] = defaultdict(set)
+    for token in _keyword_tokens(title):
+        counts[token] += 1
+        sources[token].add("title")
+    skill_blob = snap.get("skills")
+    if isinstance(skill_blob, str) and skill_blob.strip():
+        for token in _keyword_tokens(skill_blob):
+            counts[token] += 1
+            sources[token].add("skills")
+    elif isinstance(skill_blob, list):
+        for skill in skill_blob:
+            for token in _keyword_tokens(str(skill or "")):
+                counts[token] += 1
+                sources[token].add("skills")
+    fixture_plain = latex_to_plain(
+        dummy_tex if dummy_tex is not None else _default_dummy_tex()
+    )
+    resume_tokens = set(_keyword_tokens(fixture_plain))
+    missing = [
+        {
+            "token": token,
+            "count": int(count),
+            "sources": sorted(sources.get(token) or ()),
+        }
+        for token, count in counts.items()
+        if token not in resume_tokens
+    ]
+    missing.sort(key=lambda row: (-int(row["count"]), str(row["token"])))
+    high_freq = [row for row in missing if int(row["count"]) >= 2]
+    applied_min = 2 if high_freq else 1
+    if not high_freq:
+        high_freq = list(missing)
+    top_limit = max(1, min(int(top_n or 20), 100))
+    return {
+        "id": str(snap.get("id") or ""),
+        "basis": (
+            "title tokens plus stored skill stamps; "
+            "compared only against dummy resume fixture text"
+        ),
+        "dummy_resume_source": "scripts/fastfill/fixtures/dummy_resume_de.tex",
+        "skills_detected": [],
+        "high_freq_min_count": applied_min,
+        "missing_high_freq_tokens": high_freq[:top_limit],
+        "candidate_token_count": int(sum(counts.values())),
+        "resume_token_count": int(len(resume_tokens)),
+    }
 
 
 def _resolve_roles(

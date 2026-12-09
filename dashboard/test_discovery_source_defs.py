@@ -15,7 +15,9 @@ def test_new_discovery_sources_in_catalog() -> None:
     ids = set(srv.DISCOVERY_SOURCE_IDS)
     for sid in (
         "teamtailor", "jazzhr", "pinpoint",
-        "remoteok", "remotive", "himalayas", "jobicy", "rss_feeds", "expresskaam", "adzuna_us",
+        "remoteok", "remotive", "himalayas", "jobicy", "rss_feeds",
+        "startupjobs", "fourdayweek", "hackernews",
+        "expresskaam", "adzuna_us",
     ):
         assert sid in ids, f"missing {sid} in DISCOVERY_SOURCE_DEFS"
 
@@ -38,6 +40,10 @@ def test_listing_paths_for_new_sources() -> None:
     assert srv._source_listing_path(today, "himalayas").name == f"{today}-himalayas.json"
     assert srv._source_listing_path(today, "jobicy").name == f"{today}-jobicy.json"
     assert srv._source_listing_path(today, "rss_feeds").name == f"{today}-rss_feeds.json"
+    assert srv._source_listing_path(today, "startupjobs").name == f"{today}-startupjobs.json"
+    assert srv._source_listing_path(today, "fourdayweek").name == f"{today}-fourdayweek.json"
+    assert srv._source_listing_path(today, "hackernews").name == f"{today}-hackernews.json"
+    assert srv._source_listing_path(today, "jobright").name == f"{today}-jobright.json"
     assert srv._source_listing_path(today, "expresskaam").name == f"{today}-expresskaam.json"
     assert srv._source_listing_path(today, "teamtailor").name == f"{today}-ats-teamtailor.json"
     assert srv._source_listing_path(today, "jazzhr").name == f"{today}-ats-jazzhr.json"
@@ -47,7 +53,11 @@ def test_listing_paths_for_new_sources() -> None:
 def test_pre_ats_includes_feeds_not_ats() -> None:
     pre = set(srv.PRE_ATS_SOURCE_IDS)
     ats = set(srv.ATS_SOURCE_IDS)
-    for sid in ("remoteok", "remotive", "himalayas", "jobicy", "rss_feeds", "expresskaam", "adzuna_us"):
+    for sid in (
+        "remoteok", "remotive", "himalayas", "jobicy", "rss_feeds",
+        "startupjobs", "fourdayweek", "hackernews",
+        "expresskaam", "adzuna_us",
+    ):
         assert sid in pre and sid not in ats
     assert "expresskaam" in pre
     assert "greenhouse" not in pre and "greenhouse" in ats
@@ -129,6 +139,9 @@ def test_us_feed_log_lines_map_to_source_ids() -> None:
         "remotive": "  got 3 relevant results from remotive/api",
         "jobicy": "  got 2 relevant results from jobicy/api",
         "rss_feeds": "  got 7 relevant results from rss-feeds/all",
+        "startupjobs": "  got 6 relevant results from startupjobs/api",
+        "fourdayweek": "  got 4 relevant results from fourdayweek/api",
+        "hackernews": "  got 2 relevant results from hackernews/api",
         "adzuna_us": "  got 5 results from adzuna-us/data engineer p1",
     }
     srv._discovery_state["sources"] = srv._empty_discovery_sources(set(samples))

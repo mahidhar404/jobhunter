@@ -1,0 +1,16 @@
+{
+  "wall_s": 1.205,
+  "error": null,
+  "total_duration_ns": 1185435700,
+  "load_duration_ns": 3106900,
+  "prompt_eval_count": 223,
+  "prompt_eval_duration_ns": 18850000,
+  "eval_count": 133,
+  "eval_duration_ns": 1126678000,
+  "chars": 550,
+  "done": true,
+  "done_reason": "stop",
+  "model": "smollm2:1.7b",
+  "sample": "b-markdown-ish.txt",
+  "size_bytes": 1820428533
+}

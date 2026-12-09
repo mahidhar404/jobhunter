@@ -10,6 +10,7 @@ duplicate listing rows for postings we already have.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -238,18 +239,15 @@ def rebuild_store_url_keys(
     if not force and jobs_db.url_keys_fresh(path=path):
         return jobs_db.url_keys_count(path=path, readonly=True)
     jobs_db.ensure_url_keys_schema(path=path)
-    jobs_db.clear_url_keys(path=path)
-    batch: list[str] = []
-    written = 0
-    for row in jobs_db.iter_job_url_columns(path=path, readonly=True):
-        batch.extend(_keys_from_url_row(row))
-        if len(batch) >= 400:
-            written += jobs_db.insert_url_keys(batch, path=path)
-            batch.clear()
-    if include_blocked:
-        batch.extend(load_blocked_url_set())
-    if batch:
-        written += jobs_db.insert_url_keys(batch, path=path)
+
+    def _desired_keys():
+        for row in jobs_db.iter_job_url_columns(path=path, readonly=True):
+            yield from _keys_from_url_row(row)
+        if include_blocked:
+            yield from load_blocked_url_set()
+
+    # Diff-only swap: a clear + full reinsert rewrote ~10x the table on SD.
+    jobs_db.replace_url_keys(_desired_keys(), path=path)
     jobs_db.mark_url_keys_built(path=path)
     return jobs_db.url_keys_count(path=path, readonly=True)
 
@@ -312,6 +310,56 @@ def store_listing_is_known(
     return False
 
 
+def skip_build_stamp_path(path: Path) -> Path:
+    return path.with_name(path.name + ".stamp")
+
+
+def _read_db_url_keys_stamp(*, readonly: bool = True, path=None) -> tuple[int, str] | None:
+    """Current url_keys row count and build revision stamp from jobs.db."""
+    try:
+        import jobs_db
+    except ImportError:
+        return None
+    p = Path(path) if path is not None else jobs_db.get_db_path()
+    count = jobs_db.url_keys_count(path=p, readonly=readonly)
+    if count <= 0:
+        return None
+    opener = jobs_db.connect_readonly if readonly else jobs_db.connect
+    try:
+        with opener(p) as conn:
+            rev = jobs_db.get_meta(conn, "url_keys_rev", "")
+            if not rev:
+                rev = jobs_db.get_meta(conn, "revision", "0")
+    except Exception:
+        return None
+    return (count, str(rev))
+
+
+def _read_skip_build_stamp(path: Path) -> tuple[int, str] | None:
+    stamp_path = skip_build_stamp_path(path)
+    if not stamp_path.is_file():
+        return None
+    try:
+        raw = json.loads(stamp_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return (int(raw["count"]), str(raw["rev"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _write_skip_build_stamp(path: Path, stamp: tuple[int, str]) -> None:
+    stamp_path = skip_build_stamp_path(path)
+    stamp_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = stamp_path.with_suffix(stamp_path.suffix + ".tmp")
+    payload = {"count": int(stamp[0]), "rev": str(stamp[1])}
+    tmp.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    os.replace(tmp, stamp_path)
+
+
 def refresh_skip_url_cache(
     dest,
     *,
@@ -328,10 +376,20 @@ def refresh_skip_url_cache(
     if not use_jobs_db():
         return
     dest = Path(dest)
+    if dest.is_file():
+        db_stamp = _read_db_url_keys_stamp(readonly=True)
+        file_stamp = _read_skip_build_stamp(dest)
+        if db_stamp and file_stamp and db_stamp == file_stamp:
+            return
     if allow_write and not readonly:
         rebuild_store_url_keys(include_blocked=include_blocked, force=False)
     elif jobs_db.url_keys_count(readonly=True) <= 0:
         return
+    if dest.is_file():
+        db_stamp = _read_db_url_keys_stamp(readonly=True)
+        file_stamp = _read_skip_build_stamp(dest)
+        if db_stamp and file_stamp and db_stamp == file_stamp:
+            return
     # Stream keys to the optional cache file without a full job hydrate.
     keys: list[str] = []
     p = jobs_db.get_db_path()
@@ -397,26 +455,181 @@ def filter_out_known_listings(
     return kept, skipped
 
 
+# Append-only sibling of the skip JSON. A full rewrite of the base file
+# happens only when this delta would pass the cap (or a caller replaces the set).
+SKIP_DELTA_COMPACT_BYTES = 256 * 1024
+
+
+def skip_delta_path(path: Path) -> Path:
+    return path.with_name(path.name + ".delta")
+
+
 def write_skip_urls_file(path: Path, keys: set[str] | list[str]) -> Path:
+    """Atomically replace the base skip file and drop any delta.
+
+    ``os.replace`` publishes a complete JSON document. A reader never sees a
+    truncated array (that used to parse as empty and re-fetch known URLs).
+    """
+    clear_skip_urls_file_cache()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = sorted({k for k in keys if k})
-    path.write_text(json.dumps(payload) + "\n")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    delta = skip_delta_path(path)
+    try:
+        delta.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+    db_stamp = _read_db_url_keys_stamp(readonly=True)
+    if db_stamp is not None:
+        _write_skip_build_stamp(path, db_stamp)
     return path
 
 
-def load_skip_urls_file(path: Path | None) -> set[str]:
-    if not path or not path.exists():
+def _read_skip_delta(path: Path) -> set[str]:
+    delta = skip_delta_path(path)
+    if not delta.is_file():
         return set()
     try:
-        raw = json.loads(path.read_text())
+        text = delta.read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return {line.strip() for line in text.splitlines() if line.strip()}
+
+
+_SKIP_FILE_CACHE: tuple[str, float, float, set[str]] | None = None
+
+
+def _skip_file_stamp(path: Path) -> tuple[float, float]:
+    try:
+        base_mtime = path.stat().st_mtime
+    except OSError:
+        return (-1.0, -1.0)
+    delta = skip_delta_path(path)
+    try:
+        delta_mtime = delta.stat().st_mtime if delta.is_file() else 0.0
+    except OSError:
+        delta_mtime = 0.0
+    return (base_mtime, delta_mtime)
+
+
+def clear_skip_urls_file_cache() -> None:
+    global _SKIP_FILE_CACHE
+    _SKIP_FILE_CACHE = None
+
+
+def load_skip_urls_file(path: Path | None) -> set[str]:
+    global _SKIP_FILE_CACHE
+    if not path or not path.exists():
+        return set()
+    stamp = _skip_file_stamp(path)
+    cache_key = str(path.resolve())
+    if (
+        _SKIP_FILE_CACHE is not None
+        and _SKIP_FILE_CACHE[0] == cache_key
+        and _SKIP_FILE_CACHE[1] == stamp[0]
+        and _SKIP_FILE_CACHE[2] == stamp[1]
+    ):
+        return _SKIP_FILE_CACHE[3]
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return set()
     if isinstance(raw, list):
-        return {str(x) for x in raw if x}
-    if isinstance(raw, dict):
+        keys = {str(x) for x in raw if x}
+    elif isinstance(raw, dict):
         urls = raw.get("urls") or []
-        return {str(x) for x in urls if x}
-    return set()
+        keys = {str(x) for x in urls if x}
+    else:
+        keys = set()
+    keys |= _read_skip_delta(path)
+    _SKIP_FILE_CACHE = (cache_key, stamp[0], stamp[1], keys)
+    return keys
+
+
+def append_skip_urls_from_job_ids(
+    path: Path,
+    job_ids: list[str],
+    *,
+    skip_if_locked: bool = True,
+    compact_at_bytes: int | None = None,
+) -> int:
+    """Merge skip keys for freshly inserted jobs into an existing cache file.
+
+    Only appends keys (never removes). Returns the number of keys newly added,
+    ``0`` when the file already contained every key, or ``-1`` when the sidecar
+    lock is held (another process is rebuilding) or hydration failed.
+    """
+    ids = [str(x) for x in (job_ids or []) if x]
+    if not ids:
+        return 0
+    path = Path(path)
+    if not path.is_file():
+        return -1
+    try:
+        import jobs_db
+    except ImportError:
+        return -1
+    try:
+        jobs = jobs_db.get_jobs_by_ids(
+            ids,
+            readonly=True,
+            fast=True,
+            omit_job_description=True,
+        )
+    except jobs_db.JobsDbBusy:
+        return -1
+    except Exception:
+        return -1
+    new_keys = _keys_from_jobs(jobs)
+    if not new_keys:
+        return 0
+    lock = path.with_suffix(path.suffix + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.touch(exist_ok=True)
+    try:
+        from jobhunter.platform.lock import LOCK_EX, LOCK_UN, flock, try_flock
+    except ImportError:
+        return -1
+    try:
+        with open(lock, "r+") as lockfile:
+            if skip_if_locked and not try_flock(lockfile, exclusive=True):
+                return -1
+            if not skip_if_locked:
+                flock(lockfile, LOCK_EX)
+            try:
+                known = load_skip_urls_file(path)
+                added_keys = new_keys - known
+                if not added_keys:
+                    return 0
+                delta = skip_delta_path(path)
+                try:
+                    delta_bytes = delta.stat().st_size
+                except OSError:
+                    delta_bytes = 0
+                incoming = sum(len(key) + 1 for key in added_keys)
+                limit = (
+                    SKIP_DELTA_COMPACT_BYTES
+                    if compact_at_bytes is None
+                    else max(0, int(compact_at_bytes))
+                )
+                if delta_bytes + incoming > limit:
+                    write_skip_urls_file(path, known | added_keys)
+                else:
+                    delta.parent.mkdir(parents=True, exist_ok=True)
+                    with delta.open("a", encoding="utf-8") as fh:
+                        for key in sorted(added_keys):
+                            fh.write(key + "\n")
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                return len(added_keys)
+            finally:
+                flock(lockfile, LOCK_UN)
+    except OSError:
+        return -1
 
 
 if __name__ == "__main__":

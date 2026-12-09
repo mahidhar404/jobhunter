@@ -1,0 +1,89 @@
+# What we prune or hide today
+
+Read of the working tree on 2026-12-03. This pass did not change prune rules.
+
+**Age is in flux, and the 15-day edit is on the Mac working tree.** `STALE_LISTING_MAX_AGE_DAYS = 15` in `scripts/discovery_filters.py`. `dashboard/server.py` re-exports that constant. `dashboard/jobs_export.py` imports it. `dashboard/static/app.js` sets the same `15`. The change node is still **open**: `attempts/job-age-cap-15d.md` node `cap-15d-2026-12-03-cursor-grok47` (`cursor:grok47`), evidence pending, not closed. Pi staging still read **10** at SSH time (`/home/yoges/job-hunter-staging/scripts/discovery_filters.py` line 122). Not deployed. The opt-in “stale” list chip is still hardcoded at 10 days in `dashboard/portal_catalog.py` and `dashboard/static/portal.js`; that chip does not delete rows.
+
+Pi: user `yoges` has no crontab, root crontab is not readable without sudo (sudo refused), and there is no systemd timer whose name is a job prune. Stale purge runs inside the dashboard nest loop (midnight America/New_York plus a boot catchup), not cron. `systemctl` on this SSH session reported `jobhunter-prod.service` inactive with an empty fragment path, so the timer list is not proof the prod unit is down under another user.
+
+Ingest calls `auto_delete_reason` directly. Unchecking a Prune-dialog box does **not** stop that ingest path. The dialog only changes the later Nest / manual sweep. Always-on reasons cannot be unchecked at all.
+
+Mechanism words:
+
+- **hard-drop** — not inserted, or the row is removed. `management_track`, `non_us_location`, and `stale_listing` also write `blocked_urls` and do not appear in the Deleted queue (`SILENT_PRUNE_REASONS`).
+- **status archive** — `status=deleted` row kept in `jobs.db` (tombstone). Rediscovery of the same identity stays deleted.
+- **poller skip** — the scraper or board loop never fetches it.
+- **UI/API filter** — the row can still be Open in the DB; a list hides it.
+
+---
+
+## Clearance and YOE (explicit)
+
+- **Security clearance: present.** Reason `clearance_or_intel`. Hard requirement language and US intel agencies. Preferred-only Secret, and “clearance required: no”, stay. Not a salary-style chip-only tag.
+- **Years of experience: present.** Reason `excessive_yoe`. Display minimum **≥ 6** years prunes; **5 stays**. Preferred-only wording, “6 months”, and company-tenure phrases do not prune.
+- **Visa sponsorship: absent as a prune.** It is a chip (`visa_sponsorship` yes/no). “Unable to sponsor” does not delete the job.
+- **Salary: absent as a prune.** Extracted for display only.
+- **Remote / hybrid / onsite: absent as a prune.** Work mode is a chip. Bare “Remote” with no country is kept under the US region rule.
+
+---
+
+## Personal to Yogesh (fit)
+
+These are the ones that encode one person’s clearance, experience, seniority, work auth, or market. They currently run for every portal user because they run before the shared catalog is built.
+
+| Factor | What it does | Where | Mechanism | Threshold |
+| --- | --- | --- | --- | --- |
+| Security clearance / intel agency | Drops cleared and IC-agency roles | `scripts/discovery_filters.py` `requires_security_clearance`, `is_intel_agency_employer`; called from `auto_delete_reason`. Ingest: `scripts/write_discovered_jobs.py` `_prep_listing_for_ingest` and `jobhunter/apply_resolve_drain.py` `finalize_ingest_prune_reason` / `prune_reason_after_drip`. Checkbox list: `scripts/discovery_complete.py` `AUTO_PRUNE_REASONS`, `dashboard/server.py` `PRUNE_REASON_CODES` | status archive (`deleted`, reason `clearance_or_intel`). Also OmniDex UI hide if a `discovered` row is still sitting there (`dashboard/static/app.js` `isHiddenUntouchedListing`) | TS/SCI, Top Secret, polygraph, Secret/Q/L clearance, “clearance required”, Public Trust, “eligible to obtain” Secret or TS. Employers/hosts: NSA, CIA, DIA, NGA, NRO, ODNI, DCSA, intelligencecareers.gov. Preferred-only Secret stays. Civilian “Security Engineer” with no clearance sentence stays. Default Prune checkbox on; **not** in the locked always-on set, but ingest still applies it |
+| Years of experience | Drops roles whose required minimum is 6+ years | `discovery_filters.py` `EXCESSIVE_YOE_MIN`, `requires_excessive_experience`, `yoe_is_excessive`. Same ingest path as clearance. Locked in `discovery_complete.py` `ALWAYS_ON_PRUNE_REASONS` | status archive (`deleted`, reason `excessive_yoe`). Tombstone stays visible in Deleted (unlike the three silent reasons). OmniDex also hides a leftover `discovered` row | **≥ 6** years minimum (5 stays). Counts the floor of a range (“5–7” stays; “6–8” drops). Fallback `~N+` can prune. Preferred-only, months, and “~” soft phrasing in the JD do not |
+| Built In experience band | Never requests internship or Expert/Leader roles from Built In | `scripts/scrape_builtin.py` `EXPERIENCE_LEVEL_ALIASES` | poller skip | Requests only `entry-level`, `junior`, `mid-level`, `senior`. Excludes internship and `expert-leader` (Built In’s 9+ years band) |
+| US citizen / green card / US Person / ITAR | Drops citizen-only, GC-only, US-Person-required, and ITAR / export-controlled roles | `discovery_filters.py` `requires_us_citizen_or_greencard`, `requires_us_person` | status archive (`citizenship_or_greencard`). OmniDex UI hide on leftover `discovered` rows | “US citizens only”, “green card required”, “must be a US person”, USC/GC slang, ITAR, access to export-controlled data, Stack AV-style “contingent on verifying US person”. **“No visa sponsorship” does not match this rule** |
+| Management and above-senior titles | Drops people-manager and staff/principal/lead ladder titles | `discovery_filters.py` `is_excluded_title` / `SENIORITY_EXCLUDE_RE` | hard-drop + blocklist (`management_track`, silent). No Deleted-queue row | Word-boundary: principal, staff, lead, mts, fellow, distinguished, manager, director, vp/svp/evp, vice president, head of, chief, founder, supervisor, architect, cto/ceo/cpo/cfo/coo/cio. Plain “Senior” and II/III stay. “Office of the CTO”, “staffing”, “principal component”, and “lead gen” stay |
+| Location outside the enabled market | Drops jobs that are clearly not in an enabled region. Default market is US only | `discovery_filters.py` `location_matches_regions`, `is_clearly_non_us_location`, `region_for_job`. Default `DEFAULT_REGIONS = ("us",)`. India toggle: `scripts/continuous_poll.py` `load_discover_india` and Discover settings `discover_india` | hard-drop + blocklist (`non_us_location`, silent) | Clearly non-US geography (India, Canada, UK, EU, EMEA, APAC, “worldwide”, “global”, Canadian province abbreviations, ISO country tail such as `, in`). Empty location and bare “Remote” stay. A JD that says India-only drops when India discovery is off; a JD that says US-only drops when US is off. Ingest does **not** pass source/URL into this check. The region stamp on the saved row does (`write_discovered_jobs.py` passes site, URL, search term into `region_for_job`) |
+| Non-full-time employment | Drops part-time, temp, intern, freelance, volunteer, seasonal when `job_type` says so | `discovery_filters.py` `is_excluded_job_type`. Indeed/LinkedIn query: `scripts/scout.py` `scrape_one` passes JobSpy `job_type="fulltime"` | status archive (`contract`) when a board still emits that `job_type`. Scout never asks JobSpy for other types (poller skip). C2C is **not** this rule | `parttime`, `temporary`, `temp`, `intern`, `internship`, `freelance`, `volunteer`, `seasonal`. Unknown / fulltime stays. Corp-to-corp is tagged `c2c` and kept |
+| Companies already in Yogesh’s tracker | Skips a company he already has in the Excel application tracker | `dashboard/discovery_engine.py` runs `scripts/tracker.py list-companies`. `write_discovered_jobs.py` `_prep_listing_for_ingest` (`skip == "tracked"`) | hard-drop for that ingest (no new row). Not a blocklist of the URL | Normalized company name is in the tracker company list. Personal to his applications |
+
+Portal and OmniDex also **default the region chip to US** when India discovery is off (`dashboard/static/portal.js` initial `region: "us"`; `dashboard/static/app.js` `defaultOpenRegionFilter`). That is a UI filter on top of the ingest drop. Changing the chip to All shows other regions that actually made it into the DB. The portal “Today” button (US + YOE ≤ 5 + posted within 2 days) is a preset, not the page default. Default YOE chip is empty, so anything that survived the ≥6 prune still shows.
+
+---
+
+## Global quality / ops
+
+| Factor | What it does | Where | Mechanism | Threshold |
+| --- | --- | --- | --- | --- |
+| Posted-date age | Removes an exact posted date that is too old | `discovery_filters.py` `is_stale_posted_date`. Daily sweep: `dashboard/jobs_store.py` `_run_daily_stale_prune_once`, scheduled by `dashboard/discovery_engine.py` nest loop via `seconds_until_next_midnight_et` (`America/New_York`). Also at ingest | hard-drop + blocklist (`stale_listing`, silent) | **≥ 15 local calendar days** on the Mac working tree (was 10). Inclusive (day 15 drops; day 14 stays). Exact `date_posted` only. `date_posted_fallback` / `~` never prunes. `created_at` is not the clock. Open change node, not closed, not on the Pi (Pi still 10 at the SSH read). See the age note at the top |
+| Fetch recency window | Scout and Discover do not ask for older posts. This is separate from the 10-day prune | Lean poll: `scripts/poll_units.py` `SCOUT_LEAN_HOURS_OLD = 24`, catch-up cap `SCOUT_CATCHUP_HOURS_OLD_CAP = 72`, wired in `scripts/continuous_poll.py`. Discover: `PLAYBOOK.md` adaptive lookback, floor 7 days, cap 10; `scripts/scrape_builtin.py` `DEFAULT_DAYS_SINCE_UPDATED = 7` (`SUPPORTED` 1–10). ATS boards are full-board fetches (no date query) | poller skip (never fetched). A row already in the DB is not deleted by this window | LinkedIn/Indeed healthy tick: last 24 hours (`hours_old`). After a gap, up to 72 hours. Discover lookback 7–10 days. RemoteOK / Remotive / Jobicy / RSS have no recency parameter |
+| AI / ML / data role family | Drops titles that are not in the data/AI circle | Keywords: `scripts/listing_relevance.py` `is_relevant_listing` (`RELEVANT_KEYWORDS`, `data/onet/ai_ml_keywords.json`, first 500 chars of the JD). ATS boards: `scripts/scrape_ats.py` `is_relevant` (title only) before a listing is emitted. Dedup: `scripts/dedup_listings.py` `evaluate_listing`. Later JD sweep: `not_relevant_prune_reason` when the `not_relevant` checkbox is on (it is in `DEFAULT_PRUNE_REASONS`). Search terms that limit what is requested: `scripts/scout.py` `SEARCH_TERMS`, `scripts/scrape_builtin.py` `SEARCH_TERMS`, `scripts/scrape_adzuna.py` `US_SEARCH_TERMS`, `scripts/india_scrape_common.py` `SEARCH_TERMS` | ATS: poller skip. Dedup: hard-drop with **no** blocklist (`not_relevant` / the listing is discarded). After a JD arrives: status archive if the sweep reason is enabled | Must match an AI/ML/DS/DE keyword or a data-role title pattern. Always-fail titles include driver, cashier, nurse, sales, recruiter, help desk, clinical data abstractor. Generic SWE / DevOps / frontend fail unless the **title** itself carries an ML/data signal. Default Nest interval is off (`AUTO_DELETE_SWEEP_INTERVAL_S = 0`), so the post-JD `not_relevant` sweep does not run on a timer unless someone sets an interval or presses Prune |
+| Irrelevant-title substring list | Extra hard block for known non-role titles | `scripts/dedup_listings.py` `IRRELEVANT_TITLE_HINTS` inside `evaluate_listing` | hard-drop, no blocklist (`irrelevant_title`) | Substring on the normalized title: drafter, CAD operator, business development manager, customer service, delivery driver, UX/UI designer, help desk, talent acquisition, and the rest of that list |
+| Easy Apply | Drops one-click / hosted apply with no external ATS | Built In: `scripts/scrape_builtin.py` `parse_job_page` returns nothing when `isEasyApply`. Scout keeps the row and sets `easy_apply` (`scripts/scout.py`). Ingest: `apply_resolve_drain.py` `finalize_ingest_prune_reason`; predicate `scripts/apply_urls.py` `is_easy_apply_job` | Built In: poller skip. Others: status archive (`easy_apply`) | Built In `isEasyApply`, or JobSpy / resolve flag `easy_apply`. Scout does **not** send LinkedIn’s Easy Apply search filter (`f_AL` / `f_EA` are not set) |
+| Closed or dead apply URL | Drops a posting the ATS says is gone | `apply_resolve_drain.py` `prune_reason_after_drip` and `listing_clearly_dead_reason`. Manual / Nest HTTP check: `dashboard/jobs_store.py` when reason `closed_posting` is enabled. Batch caps in `dashboard/server.py` (`CLOSED_POSTING_PRUNE_LIMIT = 40`) | status archive. Concrete `deleted_reason` values such as `dead/404`, `closed/greenhouse`, `closed/lever`, `closed/ashby`. Grouped in the UI as `closed_posting` | HTTP 404/410 or a known closed-page body. Soft 403 / 429 / timeout do not prune. Ingest prunes when the listing is already marked dead. The repeating HTTP sweep is off unless the Prune interval is set (code default `interval_s` 0). The checkbox itself defaults **on** for a manual Prune |
+| Duplicates | Collapses the same posting and soft-deletes the loser | Qualify: `scripts/dedup_listings.py` `deduplicate_candidates` (URL, ATS posting key, JD fingerprint, exact title inside one ATS org when one side is strictly fresher). Store: `scripts/dedup_jobs.py` | status archive (`duplicate` or `repost`). Fresher copy wins | Same normalized URL, same posting key, same JD fingerprint for the same company or ATS org, or same org + exact title with a newer posted date. Different titles that share a JD template are not collapsed |
+| Already in the DB or on the blocklist | Does not mint a second Open row | `dedup_listings.py` `evaluate_listing` (`existing_url`, `blocked_url`). `scripts/known_job_urls.py` skip before detail fetches. `write_discovered_jobs.py` identity match | poller skip of the detail fetch, or hard-drop of the new copy. A new URL that matches a silent tombstone’s company+title is blocked again | URL / posting key already stored, or present in `blocked_urls`, or company-org + exact title for an always-on prune |
+| Test rows and blank company | Drops fixtures and rows with no employer | `dedup_listings.py` `TEST_HINTS`, missing company | hard-drop (`test`, `no_company`) | Title/company contains “smart apply test”, “internal test job”, or “test company”. Company empty or `nan` |
+| Empty recovered stubs | Keeps URL-less stubs out of Open | Portal: `dashboard/portal_catalog.py` `_is_eligible_shared_job` and `EXCLUDED_SHARED_STATUSES`. OmniDex: `dashboard/static/app.js` `isNeedsUrlListing` (Open queue only) | UI/API filter. Portal SQL also excludes `deleted`, `skipped_*`, and `cancelled` from the shared catalog (`_RO_CATALOG_SQL`) | `needs_url` with no apply URL and no job URL. Portal catalog otherwise shows jobs Yogesh has moved to applied / in progress; it does **not** re-apply clearance or YOE |
+| Dead-board and bad-slug skips | A board that keeps returning nothing is not fetched every tick. This does not delete jobs already stored | `scripts/poll_units.py` `should_skip_zero_yield_unit`, `should_skip_ashby_unit`; `scripts/ats_board_activity.py` `should_skip_cold`; `scripts/scrape_ats.py` `filter_cold_tasks` | poller skip of that board for the tick | Warm: 10 consecutive zero-hit fetches (`ZERO_YIELD_SKIP_WARM`). Cold: 5 (`ZERO_YIELD_SKIP_COLD`). Active tier and VIP ATS platforms are not skipped this way. Ashby slugs with whitespace are skipped. Circuit-open boards wait out `circuit_open_until` |
+| Sources we never scrape | Those boards never enter discovery | Documented in `PLAYBOOK.md` pipeline step 1. Scout sites: `scripts/scout.py` `SITES = ["indeed", "linkedin"]` | poller skip (not implemented) | Workday and iCIMS (CAPTCHA; never bypass). Jobvite, Gem, Dover, Comeet, Taleo, SuccessFactors, Avature. ZipRecruiter and Glassdoor dropped from scout |
+
+---
+
+## Checked in the Prune dialog, but not a discovery delete
+
+| Factor | Behavior |
+| --- | --- |
+| Unresolved apply URL | **Not an automatic prune.** Stays Open for manual Resolve ATS. Reason `unresolved_apply_url` is in `PRUNE_REASON_CODES` and **absent** from `DEFAULT_PRUNE_REASONS` and from `AUTO_PRUNE_REASONS`. Opt-in on the Prune button only |
+| Staffing agency | Tag `staffing_agency` only (`looks_like_staffing`). Not deleted. The old `staffing` prune code is legacy |
+| C2C / contract employment | Tag `c2c` only (`looks_like_c2c`). Not deleted. Part-time and intern still use the non-full-time row above |
+| Visa yes/no | Chip only (`detect_visa_sponsorship`) |
+| Salary | Chip only (`extract_salary`). Portal/OmniDex salary chips (`ge100`, `ge150`, `le120`, …) hide rows only when that chip is selected |
+| Work mode | Chip only (`detect_work_mode`) |
+| PhD, relocation, travel, internship-in-the-title | Chips from `detect_extra_precision_tags`. Not prune reasons. An intern still drops when `job_type` is intern |
+| YOE / salary / posted-date / flags chips | `dashboard/portal_catalog.py` `portal_job_matches_filters` and `dashboard/static/app.js` `jobMatchesListFilters`. Empty value matches everything. They do not change `jobs.db` |
+
+---
+
+## OmniDex-only safety net
+
+`dashboard/static/app.js` `isHiddenUntouchedListing` and `dashboard/jobs_export.py` `is_hidden_untouched_listing` hide a row that is still `status=discovered` when the title, stale date, region, clearance, YOE, or citizen/GC rule matches. Started, stuck, or applied rows stay visible. The portal does not run this second pass; it only omits `deleted` / skipped / cancelled / empty stubs, then applies the user’s chips (default region US).
+
+A comment in `scripts/dedup_jobs.py` still says Open hides `date_posted` older than 30 days. The code path it names uses `STALE_LISTING_MAX_AGE_DAYS`, which is **15** on this working tree.
+
+Listing-file cleanup (`scripts/listing_retention.py`, about 2 days of poll JSON) and log rotation do not delete `jobs.db` rows.

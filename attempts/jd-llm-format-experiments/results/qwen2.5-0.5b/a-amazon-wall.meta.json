@@ -1,0 +1,13 @@
+{
+  "model": "qwen2.5:0.5b",
+  "sample": "a-amazon-wall.txt",
+  "wall_s": 45.695,
+  "error": null,
+  "total_duration_ns": 45668485400,
+  "load_duration_ns": 20372096300,
+  "prompt_eval_count": 301,
+  "prompt_eval_duration_ns": 23416986000,
+  "eval_count": 186,
+  "eval_duration_ns": 1875645000,
+  "chars": 977
+}

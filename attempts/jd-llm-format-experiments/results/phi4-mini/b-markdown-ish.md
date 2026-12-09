@@ -1,0 +1,22 @@
+# Machine Learning Engineer - Lumen Labs
+
+## Location
+Austin, TX (hybrid, 2 days onsite)
+
+## Team
+Recommendations
+
+## Responsibilities
+- Train ranking models for the home feed
+- Monitor offline metrics: NDCG and calibration
+- Ship features with the platform group
+
+## Requirements
+- Python and PyTorch
+- Experience taking a model from notebook to a scheduled job
+- Clear writing
+
+## Nice to Have
+- Feature stores
+
+*Note: Visa sponsorship is not mentioned in this posting.*

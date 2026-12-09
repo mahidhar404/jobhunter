@@ -1,0 +1,13 @@
+{
+  "model": "qwen2.5:0.5b",
+  "sample": "d-html-mess.txt",
+  "wall_s": 0.508,
+  "error": null,
+  "total_duration_ns": 495651700,
+  "load_duration_ns": 1694000,
+  "prompt_eval_count": 289,
+  "prompt_eval_duration_ns": 10610000,
+  "eval_count": 180,
+  "eval_duration_ns": 478225000,
+  "chars": 708
+}

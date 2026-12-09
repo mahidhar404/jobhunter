@@ -1,0 +1,2081 @@
+[
+  {
+    "id": "s0001",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3196
+  },
+  {
+    "id": "s0002",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3190
+  },
+  {
+    "id": "s0003",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "amazon_style",
+      "long",
+      "wall"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3193
+  },
+  {
+    "id": "s0004",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0005",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "amazon_style",
+      "long",
+      "wall"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3196
+  },
+  {
+    "id": "s0006",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long",
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3194
+  },
+  {
+    "id": "s0007",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0008",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3197
+  },
+  {
+    "id": "s0009",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3195
+  },
+  {
+    "id": "s0010",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3197
+  },
+  {
+    "id": "s0011",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3188
+  },
+  {
+    "id": "s0012",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3198
+  },
+  {
+    "id": "s0013",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3192
+  },
+  {
+    "id": "s0014",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3191
+  },
+  {
+    "id": "s0015",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3197
+  },
+  {
+    "id": "s0016",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0017",
+    "source_family": "lever",
+    "source": "lever",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3195
+  },
+  {
+    "id": "s0018",
+    "source_family": "lever",
+    "source": "lever",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3196
+  },
+  {
+    "id": "s0019",
+    "source_family": "lever",
+    "source": "lever",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3189
+  },
+  {
+    "id": "s0020",
+    "source_family": "lever",
+    "source": "lever",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3192
+  },
+  {
+    "id": "s0021",
+    "source_family": "lever",
+    "source": "lever",
+    "issue_tags": [
+      "boilerplate",
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3185
+  },
+  {
+    "id": "s0022",
+    "source_family": "lever",
+    "source": "lever",
+    "issue_tags": [
+      "long",
+      "non_english"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 2587
+  },
+  {
+    "id": "s0023",
+    "source_family": "lever",
+    "source": "lever",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3190
+  },
+  {
+    "id": "s0024",
+    "source_family": "lever",
+    "source": "lever",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2090
+  },
+  {
+    "id": "s0025",
+    "source_family": "lever",
+    "source": "lever",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3189
+  },
+  {
+    "id": "s0026",
+    "source_family": "lever",
+    "source": "lever",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3191
+  },
+  {
+    "id": "s0027",
+    "source_family": "lever",
+    "source": "lever",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0028",
+    "source_family": "lever",
+    "source": "lever",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3197
+  },
+  {
+    "id": "s0029",
+    "source_family": "ashby",
+    "source": "ashby",
+    "issue_tags": [
+      "glued_lists",
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1569
+  },
+  {
+    "id": "s0030",
+    "source_family": "ashby",
+    "source": "ashby",
+    "issue_tags": [
+      "glued_lists",
+      "long",
+      "markdown"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3197
+  },
+  {
+    "id": "s0031",
+    "source_family": "ashby",
+    "source": "ashby",
+    "issue_tags": [
+      "glued_lists",
+      "long",
+      "markdown",
+      "wall"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0032",
+    "source_family": "ashby",
+    "source": "ashby",
+    "issue_tags": [
+      "glued_lists",
+      "long",
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3194
+  },
+  {
+    "id": "s0033",
+    "source_family": "ashby",
+    "source": "ashby",
+    "issue_tags": [
+      "glued_lists",
+      "long",
+      "markdown",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3198
+  },
+  {
+    "id": "s0034",
+    "source_family": "ashby",
+    "source": "ashby",
+    "issue_tags": [
+      "glued_lists",
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1534
+  },
+  {
+    "id": "s0035",
+    "source_family": "ashby",
+    "source": "ashby",
+    "issue_tags": [
+      "glued_lists",
+      "long",
+      "markdown",
+      "wall"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3197
+  },
+  {
+    "id": "s0036",
+    "source_family": "ashby",
+    "source": "ashby",
+    "issue_tags": [
+      "glued_lists",
+      "long",
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3190
+  },
+  {
+    "id": "s0037",
+    "source_family": "ashby",
+    "source": "ashby",
+    "issue_tags": [
+      "glued_lists",
+      "markdown",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2266
+  },
+  {
+    "id": "s0038",
+    "source_family": "ashby",
+    "source": "ashby",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1099
+  },
+  {
+    "id": "s0039",
+    "source_family": "ashby",
+    "source": "ashby",
+    "issue_tags": [
+      "glued_lists",
+      "long",
+      "markdown",
+      "wall"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3195
+  },
+  {
+    "id": "s0040",
+    "source_family": "ashby",
+    "source": "ashby",
+    "issue_tags": [
+      "glued_lists",
+      "long",
+      "markdown",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3197
+  },
+  {
+    "id": "s0041",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "glued_lists",
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1393
+  },
+  {
+    "id": "s0042",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3188
+  },
+  {
+    "id": "s0043",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1913
+  },
+  {
+    "id": "s0044",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3194
+  },
+  {
+    "id": "s0045",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 2987
+  },
+  {
+    "id": "s0046",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1532
+  },
+  {
+    "id": "s0047",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3197
+  },
+  {
+    "id": "s0048",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3178
+  },
+  {
+    "id": "s0049",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3197
+  },
+  {
+    "id": "s0050",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1279
+  },
+  {
+    "id": "s0051",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3192
+  },
+  {
+    "id": "s0052",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "boilerplate",
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2825
+  },
+  {
+    "id": "s0053",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3179
+  },
+  {
+    "id": "s0054",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1142
+  },
+  {
+    "id": "s0055",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3186
+  },
+  {
+    "id": "s0056",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "glued_lists",
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3196
+  },
+  {
+    "id": "s0057",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 500
+  },
+  {
+    "id": "s0058",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3185
+  },
+  {
+    "id": "s0059",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3197
+  },
+  {
+    "id": "s0060",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2848
+  },
+  {
+    "id": "s0061",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2328
+  },
+  {
+    "id": "s0062",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "short"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 292
+  },
+  {
+    "id": "s0063",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1703
+  },
+  {
+    "id": "s0064",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 500
+  },
+  {
+    "id": "s0065",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "glued_lists",
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3195
+  },
+  {
+    "id": "s0066",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "amazon_style",
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0067",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3193
+  },
+  {
+    "id": "s0068",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2191
+  },
+  {
+    "id": "s0069",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1567
+  },
+  {
+    "id": "s0070",
+    "source_family": "adzuna",
+    "source": "adzuna",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 500
+  },
+  {
+    "id": "s0071",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1338
+  },
+  {
+    "id": "s0072",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "long",
+      "markdown",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3197
+  },
+  {
+    "id": "s0073",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "short"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 405
+  },
+  {
+    "id": "s0074",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "long",
+      "markdown",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3192
+  },
+  {
+    "id": "s0075",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "markdown",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1537
+  },
+  {
+    "id": "s0076",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "long",
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0077",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "long",
+      "markdown",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0078",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1132
+  },
+  {
+    "id": "s0079",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "long",
+      "markdown",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3124
+  },
+  {
+    "id": "s0080",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "long",
+      "markdown",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3191
+  },
+  {
+    "id": "s0081",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 970
+  },
+  {
+    "id": "s0082",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "long",
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3190
+  },
+  {
+    "id": "s0083",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "long",
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0084",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1580
+  },
+  {
+    "id": "s0085",
+    "source_family": "other",
+    "source": "builtin",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2562
+  },
+  {
+    "id": "s0086",
+    "source_family": "other",
+    "source": "builtin",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0087",
+    "source_family": "other",
+    "source": "builtin",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3198
+  },
+  {
+    "id": "s0088",
+    "source_family": "other",
+    "source": "builtin",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3191
+  },
+  {
+    "id": "s0089",
+    "source_family": "other",
+    "source": "builtin",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3190
+  },
+  {
+    "id": "s0090",
+    "source_family": "other",
+    "source": "builtin",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2003
+  },
+  {
+    "id": "s0091",
+    "source_family": "other",
+    "source": "builtin",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0092",
+    "source_family": "other",
+    "source": "builtin",
+    "issue_tags": [
+      "boilerplate",
+      "long",
+      "markdown",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2905
+  },
+  {
+    "id": "s0093",
+    "source_family": "other",
+    "source": "smartrecruiters",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3190
+  },
+  {
+    "id": "s0094",
+    "source_family": "other",
+    "source": "smartrecruiters",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3189
+  },
+  {
+    "id": "s0095",
+    "source_family": "other",
+    "source": "smartrecruiters",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2579
+  },
+  {
+    "id": "s0096",
+    "source_family": "other",
+    "source": "smartrecruiters",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3192
+  },
+  {
+    "id": "s0097",
+    "source_family": "other",
+    "source": "smartrecruiters",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0098",
+    "source_family": "other",
+    "source": "smartrecruiters",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3195
+  },
+  {
+    "id": "s0099",
+    "source_family": "other",
+    "source": "himalayas",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3190
+  },
+  {
+    "id": "s0100",
+    "source_family": "other",
+    "source": "himalayas",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3192
+  },
+  {
+    "id": "s0101",
+    "source_family": "other",
+    "source": "himalayas",
+    "issue_tags": [
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2376
+  },
+  {
+    "id": "s0102",
+    "source_family": "other",
+    "source": "himalayas",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1593
+  },
+  {
+    "id": "s0103",
+    "source_family": "other",
+    "source": "himalayas",
+    "issue_tags": [
+      "glued_lists",
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3187
+  },
+  {
+    "id": "s0104",
+    "source_family": "other",
+    "source": "himalayas",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1807
+  },
+  {
+    "id": "s0105",
+    "source_family": "other",
+    "source": "jazzhr",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3198
+  },
+  {
+    "id": "s0106",
+    "source_family": "other",
+    "source": "jazzhr",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 677
+  },
+  {
+    "id": "s0107",
+    "source_family": "other",
+    "source": "jazzhr",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2125
+  },
+  {
+    "id": "s0108",
+    "source_family": "other",
+    "source": "jazzhr",
+    "issue_tags": [
+      "short"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 274
+  },
+  {
+    "id": "s0109",
+    "source_family": "other",
+    "source": "jazzhr",
+    "issue_tags": [
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2313
+  },
+  {
+    "id": "s0110",
+    "source_family": "other",
+    "source": "bamboohr",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3196
+  },
+  {
+    "id": "s0111",
+    "source_family": "other",
+    "source": "bamboohr",
+    "issue_tags": [
+      "boilerplate",
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3029
+  },
+  {
+    "id": "s0112",
+    "source_family": "other",
+    "source": "bamboohr",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3193
+  },
+  {
+    "id": "s0113",
+    "source_family": "other",
+    "source": "bamboohr",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3116
+  },
+  {
+    "id": "s0114",
+    "source_family": "other",
+    "source": "workable",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0115",
+    "source_family": "other",
+    "source": "workable",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0116",
+    "source_family": "other",
+    "source": "workable",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3172
+  },
+  {
+    "id": "s0117",
+    "source_family": "other",
+    "source": "workable",
+    "issue_tags": [
+      "boilerplate",
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2882
+  },
+  {
+    "id": "s0118",
+    "source_family": "other",
+    "source": "breezy",
+    "issue_tags": [
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1674
+  },
+  {
+    "id": "s0119",
+    "source_family": "other",
+    "source": "breezy",
+    "issue_tags": [
+      "long",
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3197
+  },
+  {
+    "id": "s0120",
+    "source_family": "other",
+    "source": "breezy",
+    "issue_tags": [
+      "short"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 481
+  },
+  {
+    "id": "s0121",
+    "source_family": "other",
+    "source": "rippling",
+    "issue_tags": [
+      "boilerplate",
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2799
+  },
+  {
+    "id": "s0122",
+    "source_family": "other",
+    "source": "rippling",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3186
+  },
+  {
+    "id": "s0123",
+    "source_family": "other",
+    "source": "rippling",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2796
+  },
+  {
+    "id": "s0124",
+    "source_family": "other",
+    "source": "pinpoint",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3199
+  },
+  {
+    "id": "s0125",
+    "source_family": "other",
+    "source": "pinpoint",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3194
+  },
+  {
+    "id": "s0126",
+    "source_family": "other",
+    "source": "pinpoint",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1649
+  },
+  {
+    "id": "s0127",
+    "source_family": "other",
+    "source": "teamtailor",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1751
+  },
+  {
+    "id": "s0128",
+    "source_family": "other",
+    "source": "teamtailor",
+    "issue_tags": [
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2323
+  },
+  {
+    "id": "s0129",
+    "source_family": "other",
+    "source": "teamtailor",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3182
+  },
+  {
+    "id": "s0130",
+    "source_family": "other",
+    "source": "personio",
+    "issue_tags": [
+      "long",
+      "markdown",
+      "non_english"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2574
+  },
+  {
+    "id": "s0131",
+    "source_family": "other",
+    "source": "personio",
+    "issue_tags": [
+      "glued_lists",
+      "html_nested"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 1457
+  },
+  {
+    "id": "s0132",
+    "source_family": "other",
+    "source": "recruitee",
+    "issue_tags": [
+      "wall"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 1839
+  },
+  {
+    "id": "s0133",
+    "source_family": "other",
+    "source": "recruitee",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 1017
+  },
+  {
+    "id": "s0134",
+    "source_family": "other",
+    "source": "internshala",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3187
+  },
+  {
+    "id": "s0135",
+    "source_family": "other",
+    "source": "internshala",
+    "issue_tags": [
+      "plain"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1636
+  },
+  {
+    "id": "s0136",
+    "source_family": "other",
+    "source": "internshala",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3198
+  },
+  {
+    "id": "s0137",
+    "source_family": "other",
+    "source": "internshala",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3193
+  },
+  {
+    "id": "s0138",
+    "source_family": "other",
+    "source": "expresskaam",
+    "issue_tags": [
+      "glued_lists"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1332
+  },
+  {
+    "id": "s0139",
+    "source_family": "other",
+    "source": "expresskaam",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3192
+  },
+  {
+    "id": "s0140",
+    "source_family": "other",
+    "source": "expresskaam",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3194
+  },
+  {
+    "id": "s0141",
+    "source_family": "other",
+    "source": "jobicy",
+    "issue_tags": [
+      "long",
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 2597
+  },
+  {
+    "id": "s0142",
+    "source_family": "other",
+    "source": "jobicy",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3194
+  },
+  {
+    "id": "s0143",
+    "source_family": "other",
+    "source": "jobicy",
+    "issue_tags": [
+      "long"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3196
+  },
+  {
+    "id": "s0144",
+    "source_family": "other",
+    "source": "recovered",
+    "issue_tags": [
+      "markdown",
+      "short"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 489
+  },
+  {
+    "id": "s0145",
+    "source_family": "other",
+    "source": "recovered",
+    "issue_tags": [
+      "markdown",
+      "short"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 495
+  },
+  {
+    "id": "s0146",
+    "source_family": "other",
+    "source": "recovered",
+    "issue_tags": [
+      "markdown",
+      "short"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 484
+  },
+  {
+    "id": "s0147",
+    "source_family": "other",
+    "source": "recovered",
+    "issue_tags": [
+      "short"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 494
+  },
+  {
+    "id": "s0148",
+    "source_family": "other",
+    "source": "remoteok",
+    "issue_tags": [
+      "markdown"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 551
+  },
+  {
+    "id": "s0149",
+    "source_family": "other",
+    "source": "remoteok",
+    "issue_tags": [
+      "long",
+      "markdown",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3157
+  },
+  {
+    "id": "s0150",
+    "source_family": "other",
+    "source": "rss_feeds",
+    "issue_tags": [
+      "long",
+      "markdown"
+    ],
+    "has_html": true,
+    "synthetic": false,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 3197
+  },
+  {
+    "id": "s0151",
+    "source_family": "other",
+    "source": "rss_feeds",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": false,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 3196
+  },
+  {
+    "id": "s0152",
+    "source_family": "other",
+    "source": "other",
+    "issue_tags": [
+      "amazon_style",
+      "boilerplate",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": true,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 508
+  },
+  {
+    "id": "s0153",
+    "source_family": "other",
+    "source": "other",
+    "issue_tags": [
+      "glued_lists",
+      "short",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": true,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 268
+  },
+  {
+    "id": "s0154",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "boilerplate",
+      "html_nested",
+      "short"
+    ],
+    "has_html": true,
+    "synthetic": true,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 257
+  },
+  {
+    "id": "s0155",
+    "source_family": "other",
+    "source": "other",
+    "issue_tags": [
+      "markdown",
+      "short"
+    ],
+    "has_html": false,
+    "synthetic": true,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 101
+  },
+  {
+    "id": "s0156",
+    "source_family": "other",
+    "source": "other",
+    "issue_tags": [
+      "html_nested",
+      "short",
+      "tableish"
+    ],
+    "has_html": true,
+    "synthetic": true,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 109
+  },
+  {
+    "id": "s0157",
+    "source_family": "other",
+    "source": "other",
+    "issue_tags": [
+      "non_english",
+      "short"
+    ],
+    "has_html": false,
+    "synthetic": true,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 161
+  },
+  {
+    "id": "s0158",
+    "source_family": "lever",
+    "source": "lever",
+    "issue_tags": [
+      "glued_lists",
+      "short"
+    ],
+    "has_html": false,
+    "synthetic": true,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 252
+  },
+  {
+    "id": "s0159",
+    "source_family": "ashby",
+    "source": "ashby",
+    "issue_tags": [
+      "html_nested",
+      "short"
+    ],
+    "has_html": true,
+    "synthetic": true,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 190
+  },
+  {
+    "id": "s0160",
+    "source_family": "indeed",
+    "source": "indeed",
+    "issue_tags": [
+      "boilerplate",
+      "short",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": true,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 410
+  },
+  {
+    "id": "s0161",
+    "source_family": "other",
+    "source": "other",
+    "issue_tags": [
+      "short"
+    ],
+    "has_html": false,
+    "synthetic": true,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 88
+  },
+  {
+    "id": "s0162",
+    "source_family": "linkedin",
+    "source": "linkedin",
+    "issue_tags": [
+      "long",
+      "wall"
+    ],
+    "has_html": false,
+    "synthetic": true,
+    "gold_provenance": "formatJdHtml_md",
+    "chars": 1248
+  },
+  {
+    "id": "s0163",
+    "source_family": "greenhouse",
+    "source": "greenhouse",
+    "issue_tags": [
+      "markdown",
+      "short"
+    ],
+    "has_html": true,
+    "synthetic": true,
+    "gold_provenance": "html_sanitize_md",
+    "chars": 223
+  }
+]

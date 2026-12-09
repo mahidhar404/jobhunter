@@ -1,0 +1,21 @@
+{
+  "id": "s0158",
+  "key": "synth07",
+  "source": "lever",
+  "source_family": "lever",
+  "company": "Brightline",
+  "title": "Product Analyst",
+  "issue_tags": [
+    "glued_lists",
+    "short"
+  ],
+  "has_html": false,
+  "synthetic": true,
+  "orig_len": 252,
+  "text": "Brightline looks for a Product Analyst. Responsibilities • define the weekly funnel • reconcile ad spend • write a one-page readout • sit with support on Mondays. Qualifications • SQL • a shipped dashboard • clear writing. Benefits are not listed here.",
+  "html": "",
+  "gold": "Brightline looks for a Product Analyst.\n\n#### Responsibilities\n\n- define the weekly funnel\n\n- reconcile ad spend\n\n- write a one-page readout\n\n- sit with support on Mondays.\n\n#### Qualifications\n\n- SQL\n\n- a shipped dashboard\n\n- clear writing.\n\nBenefits are not listed here.",
+  "gold_provenance": "formatJdHtml_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

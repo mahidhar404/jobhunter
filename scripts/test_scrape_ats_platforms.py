@@ -12,10 +12,14 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
 from pathlib import Path
 from unittest import mock
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -180,7 +184,7 @@ class FixtureScrapeTests(unittest.TestCase):
                 "name": "Senior Machine Learning Engineer",
                 "visibility": "PUBLIC",
                 "location": {"city": "Chicago", "region": "IL", "country": "United States"},
-                "releasedDate": "2026-07-01T00:00:00.000Z",
+                "releasedDate": "2026-12-07T00:00:00.000Z",
             }],
         }
         detail = {
@@ -216,6 +220,50 @@ class FixtureScrapeTests(unittest.TestCase):
         self.assertIn("smartrecruiters.com/AbbVie/123456", jobs[0]["job_url"])
         self.assertIn("Build ML models", jobs[0]["description"])
         self.assertIn("5+ years", jobs[0]["description"])
+
+    def test_smartrecruiters_unchanged_peek_emits_fresh_skips_stale_and_pages(self):
+        listing = {
+            "offset": 0,
+            "limit": 100,
+            "totalFound": 250,
+            "content": [
+                {
+                    "id": "111",
+                    "name": "Data Scientist",
+                    "visibility": "PUBLIC",
+                    "releasedDate": "2020-01-01T00:00:00.000Z",
+                },
+                {
+                    "id": "222",
+                    "name": "Machine Learning Engineer",
+                    "visibility": "PUBLIC",
+                    "releasedDate": "2026-12-07T00:00:00.000Z",
+                },
+            ],
+        }
+        fetched: list[str] = []
+
+        def fake_fetch(url, *args, **kwargs):
+            fetched.append(url)
+            if str(url).endswith("/postings/222"):
+                return {
+                    "company": {"name": "Acme"},
+                    "postingUrl": "https://jobs.smartrecruiters.com/acme/222",
+                    "jobAd": {"sections": {}},
+                }
+            return None
+
+        with mock.patch.object(sa, "_listing_fetch_json", return_value=listing), \
+             mock.patch.object(
+                 sa, "_record_board_listing_fingerprint", return_value=("fp", True),
+             ), \
+             mock.patch.object(sa, "_skip_if_known", return_value=False), \
+             mock.patch.object(sa, "fetch_json", side_effect=fake_fetch):
+            jobs = sa.scrape_smartrecruiters("acme")
+        self.assertEqual([j["title"] for j in jobs], ["Machine Learning Engineer"])
+        self.assertTrue(any(u.endswith("/postings/222") for u in fetched))
+        self.assertFalse(any("offset=100" in u for u in fetched))
+        self.assertFalse(any(u.endswith("/postings/111") for u in fetched))
 
     def test_workable_fixture(self):
         widget = {
@@ -845,6 +893,174 @@ class OrchestrationTests(unittest.TestCase):
         finally:
             if tmp.exists():
                 tmp.unlink()
+
+
+class FetchJsonKeepaliveTests(unittest.TestCase):
+    """30 sequential GETs to one host should reuse one TCP connection."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._accept_count = 0
+        cls._accept_lock = threading.Lock()
+        cls._etag_body = b'{"n":0}'
+        cls._etag_seen = False
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, _format, *_args):
+                pass
+
+            def handle(self):
+                self.close_connection = False
+                try:
+                    while not self.close_connection:
+                        self.handle_one_request()
+                except (ConnectionResetError, BrokenPipeError, OSError):
+                    pass
+
+            def do_GET(self):
+                if self.path == "/etag":
+                    inm = self.headers.get("If-None-Match", "").strip()
+                    if inm == '"fixture-etag"':
+                        self.send_response(304)
+                        self.send_header("ETag", '"fixture-etag"')
+                        self.end_headers()
+                        return
+                    body = FetchJsonKeepaliveTests._etag_body
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("ETag", '"fixture-etag"')
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path == "/go":
+                    self.send_response(301)
+                    self.send_header("Location", "/job/7")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if self.path.startswith("/job/"):
+                    n = self.path.rsplit("/", 1)[-1]
+                    body = json.dumps({"id": int(n)}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_error(404)
+
+        class CountingHTTPServer(ThreadingMixIn, HTTPServer):
+            daemon_threads = True
+
+            def get_request(self):
+                conn, addr = super().get_request()
+                with FetchJsonKeepaliveTests._accept_lock:
+                    FetchJsonKeepaliveTests._accept_count += 1
+                return conn, addr
+
+        cls._server = CountingHTTPServer(("127.0.0.1", 0), Handler)
+        cls._port = cls._server.server_address[1]
+        cls._thread = threading.Thread(target=cls._server.serve_forever, daemon=True)
+        cls._thread.start()
+        cls._base = f"http://127.0.0.1:{cls._port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._server.shutdown()
+        cls._thread.join(timeout=5)
+
+    def _reset_accepts(self):
+        with self._accept_lock:
+            self._accept_count = 0
+
+    def _plain_urlopen_get(self, url: str, headers: dict | None = None) -> tuple[int, bytes]:
+        hdrs = {"Accept": "application/json"}
+        if headers:
+            hdrs.update(headers)
+        req = Request(url, headers=hdrs)
+        try:
+            with urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except Exception as exc:
+            if hasattr(exc, "code"):
+                return int(exc.code), b""
+            raise
+
+    def _keepalive_get(self, url: str, headers: dict | None = None) -> tuple[int, bytes]:
+        hdrs = {"Accept": "application/json"}
+        if headers:
+            hdrs.update(headers)
+        req = Request(url, headers=hdrs)
+        try:
+            with sa._keepalive_urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except Exception as exc:
+            if hasattr(exc, "code"):
+                return int(exc.code), b""
+            raise
+
+    def test_keepalive_follows_listing_redirect(self):
+        sa._reset_keepalive_openers_for_tests()
+        status, body = self._keepalive_get(f"{self._base}/go")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["id"], 7)
+
+    def test_thirty_gets_one_tcp_accept_matches_plain_urlopen(self):
+        keep_statuses: list[int] = []
+        keep_bodies: list[bytes] = []
+        sa._reset_keepalive_openers_for_tests()
+        with self._accept_lock:
+            accepts_before = self._accept_count
+        for i in range(30):
+            st, body = self._keepalive_get(f"{self._base}/job/{i}")
+            keep_statuses.append(st)
+            keep_bodies.append(body)
+        with self._accept_lock:
+            new_accepts = self._accept_count - accepts_before
+        self.assertEqual(new_accepts, 1)
+
+        plain_statuses: list[int] = []
+        plain_bodies: list[bytes] = []
+        for i in range(30):
+            st, body = self._plain_urlopen_get(f"{self._base}/job/{i}")
+            plain_statuses.append(st)
+            plain_bodies.append(body)
+        self.assertEqual(keep_statuses, plain_statuses)
+        self.assertEqual(keep_bodies, plain_bodies)
+
+    def test_304_with_validators_matches_plain_urlopen(self):
+        url = f"{self._base}/etag"
+        st0, body0 = self._plain_urlopen_get(url)
+        st1, body1 = self._plain_urlopen_get(
+            url, headers={"If-None-Match": '"fixture-etag"'}
+        )
+        sa._reset_keepalive_openers_for_tests()
+        k0, kb0 = self._keepalive_get(url)
+        k1, kb1 = self._keepalive_get(
+            url, headers={"If-None-Match": '"fixture-etag"'}
+        )
+        self.assertEqual((st0, body0), (k0, kb0))
+        self.assertEqual((st1, body1), (k1, kb1))
+        self.assertEqual(st1, 304)
+        self.assertEqual(k1, 304)
+
+    def test_fetch_json_uses_keepalive_path(self):
+        sa._reset_keepalive_openers_for_tests()
+        with self._accept_lock:
+            accepts_before = self._accept_count
+        seen = []
+        for i in range(30):
+            data = sa.fetch_json(f"{self._base}/job/{i}")
+            seen.append(data)
+        with self._accept_lock:
+            new_accepts = self._accept_count - accepts_before
+        self.assertEqual(new_accepts, 1)
+        self.assertEqual(len(seen), 30)
+        self.assertEqual(seen[0], {"id": 0})
+        self.assertEqual(seen[-1], {"id": 29})
 
 
 if __name__ == "__main__":

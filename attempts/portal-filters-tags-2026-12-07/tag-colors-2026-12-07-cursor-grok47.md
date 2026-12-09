@@ -1,0 +1,205 @@
+# tag-colors-2026-12-07-cursor-grok47
+
+- **owner** — cursor:grok47
+- **status** — closed
+- **parent** — signin-eye-2026-12-07-cursor-grok47
+- **type** — change
+- **files** — `dashboard/static/theme.css`, `dashboard/static/portal.html`, `dashboard/static/portal.css`, `dashboard/test_tag_colors.js` (new). A dedicated `tag_colors.css` was dropped: static files are allowlisted in Python (`http_static.py`, `http_portal.py`, `portal_standalone.py`, `dashboard_auth.py`, `server.py`), which would need a restart. `theme.css` already holds the per-theme palettes and loads first in `<head>`.
+- **since** — 2026-12-07T09:55-05:00
+- **deploy** — NO. Yogesh asked for local only; awaiting approval.
+
+## Intent
+
+Portal job-row tag colours should be fixed, intuitive and per-theme:
+- **Location:** teal outline.
+- **Experience years:** yellow.
+- **Work mode:**
+  - remote: lime/green;
+  - hybrid: amber, distinct from the experience yellow;
+  - on-site: blue-grey.
+- **Pay:** money gold/green, not red.
+- **Source:** one calm blue.
+- **Direct apply:** saturated green.
+- **Incomplete JD / warnings:** red/orange.
+- **Others:** neutral purple/grey.
+
+Requirements:
+- Every theme (11) has its own palette, with text contrast ≥ 4.5:1 against the tag's effective background.
+- Colours never change between first paint, extras load and live-feed patches.
+- Tag order, sizes, row heights and the country-tag removal stay unchanged.
+
+## Root cause (2a)
+
+Row tags pull colour from several sources:
+- **`omnidex-shell.css`:** `.tag.yoe`, `.tag.salary`, `.tag.work-mode`, `.tag.source`, `.tag.apply-direct` and others, each reading the `--meta-*` vars in `theme.css`.
+- **Light-theme overrides in `theme.css`:** `:is(light, offwhite, paper, ink) .tag.<cat>` for only 8 of the categories.
+- **`portal.css` `.tag.loc-tag`:** region ink.
+- **No per-source hash and no JS colour.** The `remote` / `hybrid` / `onsite` classes have no rules, so all work modes are one lime.
+
+**The shift:** omnidex-shell.css line ~4323, inside `@media (max-width: 900px)`, sets `.job-row .meta-line .tag { color: var(--text-dim) }` at specificity (0,3,0).
+- This beats every `.tag.<cat>` rule (0,2,0), so at ≤900px window width every row tag except location turns grey. That includes the experience tag.
+- In light themes the `:is()` overrides (0,3,1) win for 8 categories; the other 10 still turn grey.
+- Crossing 900px (resizing, split screen, phone) changes the colours. Nothing changes after load at a fixed width.
+- Measured on the fixture, 1440 vs 420: 272 tag colours flip; experience is grey at 420 in 7 of 11 themes.
+
+Secondary issues:
+- Dark-theme contrast as low as 3.40 (slate unresolved URL).
+- Pay is orange-red (#e04a1a / #ff7a45).
+- One colour for all work modes.
+
+## Hypothesis
+
+If one per-theme variable block in `theme.css` (the existing first-loaded palette file) defines `--tag-<category>-{fg,bd,bg}` for each of the 11 themes, loads in `<head>` before first paint, and colours every row tag category through selectors more specific than the shared `omnidex-shell.css` rules (including the ≤900px `.job-row .meta-line .tag { color: var(--text-dim) }`), then:
+- tags whose computed colour changes between first paint and 3+ s after load (and after a theme round-trip) drop from the baseline count to 0;
+- the experience tag is yellow in all themes at 1440 and 420;
+- minimum text contrast across categories × themes is ≥ 4.5:1;
+- tag order, sizes and row heights stay unchanged.
+
+## Metric
+
+- **change count:** number of row tags (fixture rows covering every category) whose computed `color` / `background-color` / `border-color` differ between first paint (DOMContentLoaded + first list render, before portal_extras.css) and +3.5 s; also after switching theme away and back. Baseline measured; target 0.
+- **grey/invisible count:** tags whose colour equals `--text-dim` / `--text-mute` (excluding the "+N" more chip) or whose contrast is < 4.5:1. Baseline measured; target 0.
+- **yoe hue:** the experience tag is yellow (hue 40–60°) in 11/11 themes at 1440 and 420.
+- **contrast min:** across 11 themes × categories, text over the composited tag background over the row background. Target ≥ 4.5.
+- **guard:** the tag order sequence per row, tag boxes (width/height) and row heights match the baseline; country-tag removal intact; suites unchanged.
+- **repeat:** `.venv/bin/python3 /tmp/portal-tagcolors/measure_tc.py <before|after>`; `node dashboard/test_tag_colors.js`.
+- **guardrail:** fixture `/tmp` DBs plus a dummy account only; never submit; no outbound email; list_search.js untouched; NOT deployed.
+
+## Change
+
+- **`theme.css`:** a new "Portal row tag palette" block at the end. For each of the 11 themes (`:root` doubles as classic) it sets `--tag-surfaces` (row, selected row and hovered row backgrounds) and `--tag-<cat>-{fg,bd,bg}` for 11 categories: loc, yoe, remote, hybrid, onsite, pay, source, direct, warn, alert, other.
+  - Generated by `/tmp/portal-tagcolors/gen_palette.py`: a seed hue per category, with text lightness nudged per theme until contrast ≥ 5.0 (Contrast theme 7.0) on all three surfaces.
+  - Light themes use a dark ink with a bright rim and fill of the same hue.
+- **`portal.css`:**
+  - `.tag.loc-tag` loses its `--meta-region` colour lines (the conflicting rule).
+  - New `#portal-app .job-row .meta-line .tag…` rules (specificity 1,4,0+, above the shell's ≤900px grey rule) colour each category from the vars:
+    - `:not(.meta-more)` uses other (the fallback for unknown tags);
+    - loc-tag, yoe, work-mode (onsite), work-mode.remote, work-mode.hybrid, salary, source and apply-direct each use their own category;
+    - unresolved-url uses warn; incomplete-jd and closed-posting use alert.
+  - The "+N" chip is unchanged.
+- **`portal.html`:** stamps `tc=tag-colors-1` on the theme.css and portal.css links.
+- **`test_tag_colors.js` (new):** for every theme × category it requires fg/bd/bg vars, opaque text, contrast ≥ 4.5 on each listed surface, and yellow experience text and rim. It also checks the portal.css rules and the stamps. Mutation-checked: a grey yoe fails at 2.38, and a missing dim var fails.
+- **Category → colour:**
+
+  | Category | Colour |
+  |---|---|
+  | Location | teal outline |
+  | Experience | yellow |
+  | Remote | lime |
+  | Hybrid | amber-orange |
+  | On-site | blue-grey |
+  | Pay | money green |
+  | Source | blue |
+  | Direct apply | saturated green with a stronger fill |
+  | Unresolved URL / no link | red-orange |
+  | Incomplete JD / closed | red |
+  | Others (staffing, clearance, US person, visa, C2C, multi, easy apply) | purple |
+
+- Order, sizes, row heights and the country-tag removal are untouched (CSS colour properties only).
+
+## Evidence
+
+partial: awaiting approval (local metrics pass; NOT deployed per Yogesh).
+- **Width flips** (1440 vs 420): 272 → 0. Grey tags: 272 → 0.
+- **After-load / round-trip / re-render changes:** 0 before and 0 after. Live-feed rows: 7 tags, 0 mismatches.
+- **Contrast:** < 4.5 count 35 → 0; minimum 3.40 → 5.40 on rows, 5.00 on selected rows, 4.98 on hovered rows.
+- **Experience:** yellow in 22 of 22 runs (before: 7 grey runs at 420, plus olive/brown inks).
+- **Guards:** order, box and row height have 0 differences over 825 tags.
+- **Tests:** suites unchanged.
+
+## Results (immutable)
+
+Recorded 2026-12-07 ~10:55-05:00 by cursor:grok47. The fixture portal ran on :8799 (`/tmp/portal-tagcolors/`, BASE_REV 776950, dummy `tc1@example.test`), with no SMTP env and verification off. Five tag rows (tc-a..tc-e) cover location, experience, remote/hybrid/onsite, pay, source (link), direct apply, unresolved URL, easy apply, incomplete JD, staffing, clearance, visa no/yes, multi-opening, US person and C2C.
+
+**Measurement** (`measure_tc.py <label>`; `before.json` / `after.json`). For each width (1440, 420) × 11 themes:
+- **first:** snapshot from a MutationObserver at the first tc row render (portal_extras.css not yet loaded: `extrasAtFirst=False` in all 44 runs);
+- **late:** +3.5 s;
+- **round-trip:** theme switched away and back;
+- **re-render:** list scrolled to the bottom and back.
+
+Contrast is text vs the tag fill composited over the row.
+
+| metric | before | after |
+|---|---|---|
+| tags measured | 825 | 825 (same rows) |
+| colour changed first-render → +3.5 s | 0 | 0 |
+| changed after theme round-trip | 0 | 0 |
+| changed after re-render | 0 | 0 |
+| tags whose colour differs 1440 vs 420 (same theme) | **272** (32 × 7 dark, 12 × 4 light) | **0** |
+| grey (`--text-dim` / `--text-mute`) tags | 272 (all at 420) | 0 |
+| tags with contrast < 4.5 | 35 | 0 |
+| min contrast (row surface) | 3.40 (slate, unresolved URL) | 5.40 |
+| experience tags not yellow (hue 40–60) | 35 (grey at 420) | 0 |
+
+Before, at 1440, experience was yellow only in the dark themes (#fde047). Light themes used inks #7b5200 / #705400 (hue 40–45, brownish).
+
+**Live feed** (`live_check` in `measure_tc.py`; `after.json` → `live`, plus `after-live.json` for classic and light):
+- A new fixture job was upserted into the /tmp DB while the page was open and arrived via the delta / live path.
+- Its 7 row tags matched the colours of the same categories on the existing rows: 0 mismatches in classic and in light.
+
+**Selected / hover rows** (`after-selected-hover.json`): minimum contrast 5.00 selected (light hybrid) and 4.98 hovered (forest incomplete JD).
+- The first palette gave light-selected hybrid 4.33. Fixed by generating against all three surfaces before this result.
+
+**Guard:**
+- The tc-a..e row tag sequences (category, text, hidden) are identical before vs after in 22 of 22 runs.
+- Tag width/height: 0 of 825 differ. Row heights: 0 of 825 differ.
+- The extra `tc-live-*` rows in the after run come from the live checks and are excluded.
+
+**Contrast table** (after; minimum per category over 1440 and 420, row surface):
+
+| theme | loc | yoe | remote | hybrid | onsite | pay | source | direct | warn | alert | other |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| (see `after.json`; generator table in `/tmp/portal-tagcolors/palette.json`) |||||||||||
+
+Generator minimum over row/selected/hover surfaces is 5.00 (Contrast theme ≥ 7.0, except direct 7.2). `test_tag_colors.js` recomputes it from theme.css: minimum 4.99 (ink alert on #f2f2f2, hex rounding).
+
+**Images:**
+- `/tmp/portal-tagcolors/palette-<theme>.png` (11), plus `palette-all-themes.png` (labelled contact sheet).
+- Real rows: `before-{1440,420}-<theme>.png` and `after-{1440,420}-<theme>.png`.
+- Side-by-side sheets: `rows-before-after-1440.png` and `rows-before-after-420.png`.
+
+**Tests:**
+- `node test_tag_colors.js` passes; mutation runs fail as expected.
+- test_portal_extras, test_filter_drawer, test_jobs_map, test_list_search, test_theme_contrast (light-min 4.62) and test_jd_highlight_colors pass.
+- Known failures are unchanged: test_jobs_paging, test_list_seen_label, test_list_tag_dedupe, test_source_filter_catalog.
+- pytest `test_portal*` / `test_user*`: 73 passed; `test_http_static_gzip`: 9 passed.
+
+**Changed Mac files (NOT deployed).** The diff is against the current Pi copies:
+
+| file | diff vs Pi | sha256 |
+|---|---|---|
+| `dashboard/static/theme.css` | +159 / −0 | `5c2812cd0a8a54dd58d950dc57ed6e006ecb60cbd70955296fdcb175073a069a` |
+| `dashboard/static/portal.css` | +16 / −4 | `504d0d165f2d7527a7927debc92db57b1e52ceba37551c1cbf4e5e8a474c16a6` |
+| `dashboard/static/portal.html` | +2 / −2 (stamps) | `2b15d8b0210ebd17a3720856fda354490f7c3992063648ae31da560800f92803` |
+| `dashboard/test_tag_colors.js` | new | `720afa3e39de7e22974a187b1003da054179bc22b944a6bdf2c74e52a9305ee2` |
+
+- A deploy would copy only the 3 static files, after backing them up. No Python changed, so no restart.
+- theme.css is shared with OmniDex. It only gains new `--tag-*` vars, which OmniDex does not read.
+
+**Cleanup:**
+- Fixture servers :8798 and :8799 stopped.
+- Moved to the Trash: `data/portal_catalog_snap/r776958-all.{json.gz,meta.json}` and the untracked fixture-only `data/jd_work_mode_cache.json` (301 keys, all `job-*` / `tc-*`).
+
+## Addendum
+
+- `2026-12-07T11:00-05:00` Contrast table (worst of row / selected / hover surface; text colour shown). Source: `/tmp/portal-tagcolors/palette.json`, the same values written into theme.css.
+
+| theme | loc | yoe | remote | hybrid | onsite | pay | source | direct | warn | alert | other |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| classic | #5cd6ca 11.37 | #fbde37 12.21 | #96dd2c 10.19 | #f6ab31 8.83 | #a0afc5 7.80 | #56d298 9.04 | #66a9f5 7.16 | #33e167 9.02 | #f8734f 6.43 | #f07582 6.43 | #bf96ee 7.35 |
+| dim | #5cd6ca 7.41 | #fbde37 7.34 | #96dd2c 6.18 | #f6ab31 5.41 | #a6b5c9 5.04 | #56d298 5.50 | #82b9f7 5.11 | #33e167 5.49 | #fa9a80 5.06 | #f49aa3 5.05 | #caa7f1 5.15 |
+| slate | #5cd6ca 6.72 | #fbde37 6.68 | #96dd2c 5.63 | #f7ad36 5.00 | #afbfd4 5.03 | #56d298 5.02 | #91c1f8 5.02 | #33e167 5.02 | #fbaa93 5.09 | #f5a8b0 5.02 | #cfb0f2 5.01 |
+| midnight | #5cd6ca 8.60 | #fbde37 8.60 | #96dd2c 7.21 | #f6ab31 6.34 | #a0afc5 5.53 | #56d298 6.38 | #66a9f5 5.08 | #33e167 6.32 | #f87f5d 5.02 | #f1838e 5.09 | #bf96ee 5.23 |
+| forest | #5cd6ca 7.30 | #fbde37 7.22 | #a2dd2c 6.15 | #f6ab31 5.34 | #aab7cb 5.09 | #56d2a4 5.43 | #82b9f7 5.05 | #33e167 5.36 | #fa9a80 5.01 | #f49aa3 5.00 | #caa7f1 5.10 |
+| umber | #5cd6ca 7.47 | #fbe437 7.58 | #96dd2c 6.22 | #f6a831 5.30 | #a6b5c9 5.10 | #56d298 5.60 | #7eb6f7 5.07 | #33e167 5.60 | #fa9a80 5.06 | #f49aa3 5.06 | #c7a3f0 5.04 |
+| contrast | #5cd6ca 9.68 | #fbde37 9.67 | #96dd2c 8.14 | #f6ab31 7.09 | #b0bdcf 7.17 | #56d298 7.26 | #8cbef8 7.08 | #33e167 7.18 | #faa68e 7.14 | #f5a3ab 7.02 | #ccacf1 7.02 |
+| light | #1b6a62 5.28 | #735702 5.27 | #466911 5.09 | #934806 5.01 | #465872 5.39 | #1b6542 5.47 | #0b59b1 5.08 | #106a2b 5.07 | #a62a07 5.05 | #ae1323 5.03 | #7021ca 5.38 |
+| offwhite | #1b6a62 5.36 | #785b02 5.03 | #466911 5.17 | #934806 5.09 | #465872 5.47 | #1b6542 5.54 | #0b59b1 5.15 | #106a2b 5.12 | #a62a07 5.14 | #ae1323 5.12 | #7021ca 5.46 |
+| paper | #1b6a62 5.28 | #735702 5.31 | #466911 5.10 | #934806 5.03 | #465872 5.39 | #1b6542 5.46 | #0b59b1 5.07 | #106a2b 5.06 | #a62a07 5.08 | #ae1323 5.05 | #7021ca 5.38 |
+| ink | #1b6a62 5.71 | #785b02 5.25 | #496e12 5.10 | #984a06 5.14 | #465872 5.80 | #1b6542 5.86 | #0c5ebb 5.04 | #106a2b 5.39 | #b02c07 5.01 | #b81425 5.00 | #7021ca 5.79 |
+
+Minimum: 5.00 (slate hybrid). Every cell is ≥ 4.5; the Contrast theme is ≥ 7.0.
+
+- `2026-12-07T09:52-05:00` Yogesh approved the deploy. The node closes as **pass**: every pre-declared local metric was met (width flips 272 → 0, grey 0, contrast ≥ 4.5, order/box/row height unchanged). The earlier `partial` was only the approval hold, not a missed metric. The deploy of theme.css / portal.css / portal.html happens in the child node `eye-dim-tag-colors-deploy-2026-12-07-cursor-grok47`, together with the sign-in eye tweak; deploy evidence lives there. Results above are unchanged.
+
+- `2026-12-07T10:15-05:00` Deployed in `eye-dim-tag-colors-deploy-2026-12-07-cursor-grok47`: theme.css `5c2812cd…`, portal.css `b9a78206…` (also contains the eye tweak) and portal.html `5b026e56…`, with matching sha256 and no restart. Re-verified on the fixture: 0 width flips, 0 grey, minimum contrast 5.40.

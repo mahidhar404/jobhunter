@@ -23,6 +23,7 @@ Fingerprint-delta short-circuit for ATS boards is phased (state field ready).
 from __future__ import annotations
 
 import argparse
+import atexit
 import contextlib
 import hashlib
 import itertools
@@ -30,6 +31,7 @@ import json
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -38,6 +40,27 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
+
+
+def release_child_output_heap() -> None:
+    """Return captured scrape output to the OS.
+
+    ``capture_output=True`` holds the full child stream. Callers keep a short
+    tail. glibc otherwise leaves that high-water mark in the poll RSS.
+    """
+    try:
+        import gc
+
+        # Young generation only. The child stdout string was just dropped, so
+        # generation 0 frees it. A full collection walks the resident URL set
+        # and was the poll GIL hot frame (15/45) without changing fetches.
+        gc.collect(0)
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        return
+
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -48,10 +71,19 @@ SCRIPTS = ROOT / "scripts"
 LOGS = ROOT / "logs"
 LISTINGS = ROOT / "listings"
 LISTINGS_POLL = LISTINGS / "poll"
+# After a successful merge, idle ticks delete listing files older than two
+# days in batches and run a passive WAL checkpoint. The flag survives until
+# a batch actually starts so a busy retention thread is not forgotten.
+_retention_due = False
+_retention_running = False
+_retention_lock = threading.Lock()
+_retention_last_mono = 0.0
+_RETENTION_INTERVAL_S = 10.0
 STATE_FILE = LOGS / "continuous_poll_state.json"
 SKIP_URLS_FILE = LOGS / "continuous_poll_skip_urls.json"
 SLUG_BATCH_FILE = LOGS / "continuous_poll_slug_batch.json"
 ADZUNA_FETCH_GATE_FILE = LOGS / "adzuna_us_fetch_gate.json"
+ADZUNA_IN_FETCH_GATE_FILE = LOGS / "adzuna_in_fetch_gate.json"
 BUILTIN_SEARCH_FP_FILE = LOGS / "builtin_search_fp.json"
 POLL_SOURCES_FILE = LOGS / "continuous_poll_sources.json"
 DISCOVERY_SETTINGS_FILE = LOGS / "discovery_settings.json"
@@ -86,10 +118,12 @@ from poll_units import (  # noqa: E402
     INTERVAL_DRIP_HIMALAYAS_S,
     INTERVAL_DRIP_RSS_S,
     INTERVAL_REMOTEOK_S,
+    INTERVAL_PUBLIC_BOARD_S,
     INTERVAL_REMOTIVE_S,
     INTERVAL_SCOUT_INDEED_S,
     INTERVAL_SCOUT_LINKEDIN_S,
     INTERVAL_SHALLOW_FEED_S,
+    INTERVAL_JOBRIGHT_S,
 )
 
 POLL_SOURCE_LABELS = {sid: label for sid, label in DISCOVERY_SOURCE_DEFS}
@@ -119,7 +153,7 @@ FAMILY_WAKE_S: dict[str, float] = {
     "feeds": 30.0,
     "scouts": 60.0,
 }
-FEEDS_FAMILY_IDS = frozenset(US_FEED_SOURCE_IDS) | frozenset({"expresskaam", "internshala"})
+FEEDS_FAMILY_IDS = frozenset(US_FEED_SOURCE_IDS) | frozenset({"expresskaam", "expresskaam_in", "internshala", "adzuna"})
 _STATE_MU = threading.Lock()
 _MERGE_SENTINEL = object()
 _merge_seq = itertools.count()
@@ -151,7 +185,11 @@ DEFAULT_INTERVALS_S: dict[str, int] = {
     "remoteok": INTERVAL_REMOTEOK_S,
     "remotive": INTERVAL_REMOTIVE_S,
     "jobicy": INTERVAL_SHALLOW_FEED_S,
+    "jobright": INTERVAL_JOBRIGHT_S,
     "rss_feeds": INTERVAL_DRIP_RSS_S,
+    "startupjobs": INTERVAL_PUBLIC_BOARD_S,
+    "fourdayweek": INTERVAL_PUBLIC_BOARD_S,
+    "hackernews": INTERVAL_PUBLIC_BOARD_S,
     # Bucket D — VIP 20m (night-exempt), other ATS 1h (was 2h; night ×3 + adaptive)
     **{sid: 20 * 60 for sid in ATS_VIP_IDS},
     **{
@@ -161,6 +199,7 @@ DEFAULT_INTERVALS_S: dict[str, int] = {
     },
     # India-only (only when India region on)
     "internshala": 60 * 60,
+    "expresskaam_in": 60 * 60,
 }
 
 SOURCE_BUCKET: dict[str, str] = {
@@ -170,12 +209,17 @@ SOURCE_BUCKET: dict[str, str] = {
     "linkedin": BUCKET_B,
     "builtin": BUCKET_B,
     "expresskaam": BUCKET_B,
+    "expresskaam_in": BUCKET_B,
     "himalayas": BUCKET_C,
     **{sid: BUCKET_D for sid in ATS_SOURCE_IDS},
     "remoteok": BUCKET_E,
     "remotive": BUCKET_E,
     "jobicy": BUCKET_E,
+    "jobright": BUCKET_E,
     "rss_feeds": BUCKET_E,
+    "startupjobs": BUCKET_E,
+    "fourdayweek": BUCKET_E,
+    "hackernews": BUCKET_E,
     "internshala": BUCKET_E,
 }
 
@@ -189,8 +233,13 @@ SOURCE_INTERVAL_HEAL_IDS = frozenset({
     "remoteok",
     "remotive",
     "jobicy",
+    "jobright",
     "rss_feeds",
+    "startupjobs",
+    "fourdayweek",
+    "hackernews",
     "expresskaam",
+    "expresskaam_in",
     "himalayas",
     "adzuna_us",
     "adzuna",
@@ -211,15 +260,16 @@ DEFAULT_TICK_S = 60
 DEFAULT_STAGGER_S = 15  # pause between source runs when catching up
 POLL_LOOKBACK_DAYS_FLOOR = 1
 POLL_LOOKBACK_DAYS_CAP = 3  # continuous is tighter than Discover's 7–10
-# Built In lean poll: daysSinceUpdated (UI: Past 24h=1, Past 3d=3, …).
-# Depth+date exp 2026-09-17 (ai engineer): days=1 exhausts by p4 (~82 URLs,
-# subset of days=3); days=3 still yields through p9 (+24 URLs / +22 novel on
-# p9 alone). Align healthy ticks with Scout's 24h filter (floor=1); catch-up
-# lookback_days (cap 3) still widens the window. Cap pages at 9 (not Discover's
-# 15) so widened days=3 ticks keep p9; early-stop on empty / 2× no-new protects
-# sparse terms + days=1. Forcing empty pages toward 15 burned a 429.
-BUILTIN_POLL_MAX_PAGES = 9
-BUILTIN_POLL_DAYS_FLOOR = 1  # Built In UI "Past 24 hours"; lookback may raise
+# Built In harvest window is Past month (daysSinceUpdated=30). A 1–10 day
+# window omitted live reposts such as Comcast Machine Learning Engineer 2
+# (datePosted 21 days, "Reposted 22 Days Ago"), which is on page 3 of the
+# 30-day "machine learning engineer" search and absent from the 10-day set.
+# Page cap 25 covers that page and the ~20-day cluster seen around page 15
+# of a 30-day data-engineer search. Early-stop and the 429 circuit still
+# bound a tick. Pages past 25 of a ~40-page month are the residual.
+BUILTIN_POLL_MAX_PAGES = 25
+BUILTIN_POLL_DAYS = 30
+BUILTIN_POLL_DAYS_FLOOR = BUILTIN_POLL_DAYS  # tests and callers read the floor
 
 
 def _is_lock_contention(exc: BaseException) -> bool:
@@ -354,11 +404,20 @@ def _atomic_json_write(path: Path, payload: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def claim_adzuna_fetch_gate(now: datetime | None = None, *, min_gap_s: int | None = None) -> bool:
+def _adzuna_gate_path(source_id: str = "adzuna_us") -> Path:
+    return ADZUNA_IN_FETCH_GATE_FILE if source_id == "adzuna" else ADZUNA_FETCH_GATE_FILE
+
+
+def claim_adzuna_fetch_gate(
+    now: datetime | None = None,
+    *,
+    min_gap_s: int | None = None,
+    source_id: str = "adzuna_us",
+) -> bool:
     """Write-at-start 45m sidecar so Off/Recover cannot 1/min-burst Adzuna."""
     now = now or _now_utc()
     gap = int(min_gap_s if min_gap_s is not None else INTERVAL_ADZUNA_TERM_S)
-    path = ADZUNA_FETCH_GATE_FILE
+    path = _adzuna_gate_path(source_id)
     last = None
     try:
         if path.is_file():
@@ -412,6 +471,7 @@ def open_adzuna_fetch_circuit(
     *,
     open_s: int = 3600,
     reason: str | None = None,
+    source_id: str = "adzuna_us",
 ) -> None:
     now = now or _now_utc()
     until = now + timedelta(seconds=max(2700, int(open_s)))
@@ -423,7 +483,7 @@ def open_adzuna_fetch_circuit(
         "min_gap_s": INTERVAL_ADZUNA_TERM_S,
     }
     try:
-        _atomic_json_write(ADZUNA_FETCH_GATE_FILE, payload)
+        _atomic_json_write(_adzuna_gate_path(source_id), payload)
     except OSError:
         pass
 
@@ -456,6 +516,22 @@ def write_builtin_search_fp(fingerprint: str | None) -> None:
         pass
 
 
+def _builtin_blocker_reason(blob: str, err: str | None) -> str:
+    """Short circuit reason that still counts as a Built In blocker."""
+    low = (blob or "").lower()
+    if "http 429 exhausted" in low or "error 429" in low:
+        return "http 429 exhausted"
+    if "captcha" in low:
+        return "builtin_blocker:captcha"
+    if "login_wall" in low or "login wall" in low:
+        return "builtin_blocker:login_wall"
+    marker = "builtin_blocker:"
+    idx = low.find(marker)
+    if idx >= 0:
+        return blob[idx:idx + 180]
+    return (err or blob)[:300]
+
+
 def _maybe_open_builtin_blocker_circuit(
     state: dict[str, Any],
     now: datetime,
@@ -479,7 +555,10 @@ def _maybe_open_builtin_blocker_circuit(
         if not builtin_error_is_blocker(blob):
             return
         rec = source_record(state, "builtin")
-        open_builtin_circuit(rec, now, reason=(err or blob)[:300])
+        # The stored reason has to itself match builtin_error_is_blocker.
+        # A 300-char head of a long crawl log does not, and a partial merge
+        # then clears the circuit and the next tick re-hammers.
+        open_builtin_circuit(rec, now, reason=_builtin_blocker_reason(blob, err))
         print(
             f"continuous_poll: builtin circuit OPEN (blocker) until "
             f"{rec.get('circuit_open_until')}",
@@ -569,6 +648,11 @@ def continuous_poll_merge_enabled() -> bool:
     return env_truthy("JOBHUNTER_CONTINUOUS_POLL_MERGE", "1")
 
 
+def poll_merge_inproc_enabled() -> bool:
+    """Call dedup/write_discovered in-process (no per-chunk Python spawn)."""
+    return env_truthy("JOBHUNTER_POLL_MERGE_INPROC", "0")
+
+
 def python_bin() -> str:
     from jobhunter.platform.paths import python_bin as _jh_python_bin
 
@@ -646,16 +730,46 @@ def source_interval_is_poisoned(source_id: str, rec: dict[str, Any]) -> bool:
         if failed > 0:
             return False
         return bool(stretched)
-    # Coverage ATS source rows: snap leftover >1h means; keep fail backoff.
+    # Coverage ATS source rows: snap leftover >4h parks only; COLD unit cadence
+    # legitimately parks the platform row at COVERAGE_TMAX_S.
     if source_id in ATS_SOURCE_IDS and source_id not in ATS_VIP_IDS:
+        from poll_units import COVERAGE_TMAX_S
+
         if encoding or hit_cap:
             return True
         if failed > 0:
+            return False
+        if stored is not None and int(stored) <= int(COVERAGE_TMAX_S):
             return False
         return bool(stretched)
     if source_id not in SOURCE_INTERVAL_HEAL_IDS:
         return False
     return bool(hit_cap or stretched or failed > 0 or encoding)
+
+
+def sync_coverage_platform_source_intervals(
+    state: dict[str, Any],
+    now: datetime | None = None,
+) -> list[str]:
+    """Raise coverage ATS ``sources.*.interval_s`` to match unit COLD parks."""
+    from poll_units import ATS_VIP_PLATFORMS, coverage_platform_source_interval_s
+
+    now = now or _now_utc()
+    sources = state.get("sources")
+    if not isinstance(sources, dict):
+        return []
+    synced: list[str] = []
+    for sid, rec in sources.items():
+        if not isinstance(sid, str) or not isinstance(rec, dict):
+            continue
+        if sid not in ATS_SOURCE_IDS or sid in ATS_VIP_PLATFORMS:
+            continue
+        rollup = coverage_platform_source_interval_s(state, sid, now)
+        prev = int(rec.get("interval_s") or 0)
+        if int(rollup) > prev:
+            rec["interval_s"] = int(rollup)
+            synced.append(sid)
+    return synced
 
 
 def heal_poisoned_source_intervals(state: dict[str, Any]) -> list[str]:
@@ -838,17 +952,90 @@ def _migrate_state(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# Parsed state keyed by path. Identity is (mtime_ns, size). The cached object
+# is never mutated; every load returns a detached copy run through migrate.
+_STATE_PARSE_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+
+# Authoritative in-memory state buffer keyed by str(path) to coalesce frequent
+# family_tick and merge-yield rewrites of the ~1.9 MB state JSON.
+DEFAULT_STATE_FLUSH_INTERVAL_S = 60.0
+_STATE_BUFFER_MU = threading.RLock()
+_STATE_BUFFERS: dict[str, dict[str, Any]] = {}
+
+
+def state_flush_interval_s() -> float:
+    raw = os.environ.get("JOBHUNTER_STATE_FLUSH_INTERVAL_S")
+    if raw is None or not str(raw).strip():
+        return DEFAULT_STATE_FLUSH_INTERVAL_S
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return DEFAULT_STATE_FLUSH_INTERVAL_S
+
+
+def _reset_state_buffers() -> None:
+    """Clear in-memory state buffers (for tests)."""
+    with _STATE_BUFFER_MU:
+        _STATE_BUFFERS.clear()
+
+
+def _state_file_ident(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _detach_parsed_state(raw: dict[str, Any]) -> dict[str, Any]:
+    """One-level copy so a caller can mutate units without poisoning the cache."""
+    out: dict[str, Any] = {}
+    for key, val in raw.items():
+        if key in ("units", "sources", "_ats_probe_meta") and isinstance(val, dict):
+            out[key] = {
+                k: (dict(v) if isinstance(v, dict) else v) for k, v in val.items()
+            }
+        elif key == "network_throttle" and isinstance(val, dict):
+            nt = dict(val)
+            window = nt.get("latency_window")
+            if isinstance(window, list):
+                nt["latency_window"] = list(window)
+            out[key] = nt
+        elif isinstance(val, dict):
+            out[key] = dict(val)
+        elif isinstance(val, list):
+            out[key] = list(val)
+        else:
+            out[key] = val
+    return out
+
+
+def _remember_state_parse(path: Path, raw: dict[str, Any]) -> None:
+    ident = _state_file_ident(path)
+    if ident is None or not isinstance(raw, dict):
+        _STATE_PARSE_CACHE.pop(str(path), None)
+        return
+    _STATE_PARSE_CACHE[str(path)] = (ident, raw)
+
+
 def load_state(path: Path | None = None) -> dict[str, Any]:
     path = path or STATE_FILE
     if not path.is_file():
+        _STATE_PARSE_CACHE.pop(str(path), None)
         return default_state()
+    ident = _state_file_ident(path)
+    cached = _STATE_PARSE_CACHE.get(str(path))
+    if ident is not None and cached is not None and cached[0] == ident:
+        return _migrate_state(_detach_parsed_state(cached[1]))
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return default_state()
     if not isinstance(raw, dict):
         return default_state()
-    return _migrate_state(raw)
+    if ident is not None:
+        _STATE_PARSE_CACHE[str(path)] = (ident, raw)
+    return _migrate_state(_detach_parsed_state(raw))
 
 
 def save_state(
@@ -868,8 +1055,16 @@ def save_state(
     tmp = path.with_suffix(path.suffix + ".tmp")
 
     def _write() -> None:
-        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        # Compact JSON: same object, ~25% fewer bytes on the multi-MB unit map.
+        tmp.write_text(
+            json.dumps(payload, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
         os.replace(tmp, path)
+        try:
+            _remember_state_parse(path, _detach_parsed_state(payload))
+        except Exception:
+            _STATE_PARSE_CACHE.pop(str(path), None)
 
     if _lock_held:
         try:
@@ -886,6 +1081,8 @@ def save_state(
         flock(lockfile, LOCK_EX)
         try:
             _write()
+            with _STATE_BUFFER_MU:
+                _STATE_BUFFERS.pop(str(path), None)
         finally:
             if tmp.exists():
                 try:
@@ -896,18 +1093,8 @@ def save_state(
 
 
 @contextlib.contextmanager
-def state_lock(
-    path: Path | None = None,
-    *,
-    save: bool = True,
-) -> Iterator[dict[str, Any]]:
-    """Hold flock across load->mutate->[save].
-
-    ``save=False`` is a short read snapshot so ATS persist cannot starve
-    Built In / feeds for a full JSON rewrite. Polls with LOCK_NB instead of
-    Windows msvcrt's ~10s blocking wait.
-    """
-    path = path or STATE_FILE
+def _state_flock(path: Path) -> Iterator[None]:
+    """Acquire non-blocking polled flock on ``<path>.lock``."""
     lock = path.with_suffix(path.suffix + ".lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
     lock.touch(exist_ok=True)
@@ -924,12 +1111,166 @@ def state_lock(
         if not acquired:
             raise OSError(36, "Resource deadlock avoided")
         try:
-            state = load_state(path)
-            yield state
-            if save:
-                save_state(state, path, _lock_held=True)
+            yield
         finally:
             flock(lockfile, LOCK_UN)
+
+
+def _load_or_refresh_buffer_locked(path: Path) -> dict[str, Any]:
+    """Return authoritative in-memory buffer entry for ``path``.
+
+    Caller MUST hold ``_STATE_BUFFER_MU``. Detects external disk writes via
+    ``(mtime_ns, size)`` and merges any pending in-memory dirty records on top.
+    """
+    key = str(path)
+    buf = _STATE_BUFFERS.get(key)
+    cur_ident = _state_file_ident(path)
+    if buf is not None and buf.get("disk_ident") == cur_ident:
+        return buf
+    with _state_flock(path):
+        disk_state = load_state(path)
+        new_ident = _state_file_ident(path)
+    if buf is not None and buf.get("dirty"):
+        _apply_scratch_state(disk_state, buf["state"])
+        buf["state"] = disk_state
+        buf["disk_ident"] = new_ident
+        return buf
+    entry = {
+        "path": path,
+        "state": disk_state,
+        "dirty": False,
+        "last_flush_mono": time.monotonic() if new_ident is not None else 0.0,
+        "disk_ident": new_ident,
+    }
+    _STATE_BUFFERS[key] = entry
+    return entry
+
+
+def flush_state(
+    path: Path | None = None,
+    *,
+    force: bool = True,
+) -> bool:
+    """Flush buffered dirty state for ``path`` to disk atomically.
+
+    Returns True if a disk write was performed, False if clean or not yet due.
+    """
+    target = path or STATE_FILE
+    key = str(target)
+    with _STATE_BUFFER_MU:
+        buf = _STATE_BUFFERS.get(key)
+        if buf is None or not buf.get("dirty"):
+            return False
+        if not force:
+            interval = state_flush_interval_s()
+            if interval > 0.0 and (time.monotonic() - float(buf.get("last_flush_mono") or 0.0)) < interval:
+                return False
+        with _state_flock(target):
+            cur_ident = _state_file_ident(target)
+            if cur_ident != buf.get("disk_ident") and target.is_file():
+                disk_state = load_state(target)
+                _apply_scratch_state(disk_state, buf["state"])
+                buf["state"] = disk_state
+            save_state(buf["state"], target, _lock_held=True)
+            buf["dirty"] = False
+            buf["last_flush_mono"] = time.monotonic()
+            buf["disk_ident"] = _state_file_ident(target)
+        return True
+
+
+def flush_all_states(*, force: bool = True) -> int:
+    """Flush all buffered dirty state files. Returns count flushed."""
+    flushed = 0
+    with _STATE_BUFFER_MU:
+        paths = [buf["path"] for buf in list(_STATE_BUFFERS.values())]
+    for p in paths:
+        try:
+            if flush_state(p, force=force):
+                flushed += 1
+        except Exception:
+            pass
+    return flushed
+
+
+def _atexit_flush_states() -> None:
+    try:
+        flush_all_states(force=True)
+    except Exception:
+        pass
+
+
+atexit.register(_atexit_flush_states)
+
+
+@contextlib.contextmanager
+def state_lock(
+    path: Path | None = None,
+    *,
+    save: bool = True,
+    defer_save: bool = False,
+) -> Iterator[dict[str, Any]]:
+    """Hold lock across load->mutate->[save].
+
+    ``save=False`` returns a detached snapshot from the authoritative in-memory
+    buffer (or disk) without rewriting JSON.
+    ``save=True, defer_save=True`` mutates the authoritative in-memory buffer,
+    marks it dirty, and flushes atomically to disk at most once per
+    ``state_flush_interval_s()`` (default 60 s). Call ``flush_state`` on clean
+    shutdown/SIGTERM so no buffered state is lost.
+    ``save=True, defer_save=False`` writes atomically immediately under flock.
+    """
+    path = path or STATE_FILE
+    if not save:
+        with _STATE_BUFFER_MU:
+            buf = _load_or_refresh_buffer_locked(path)
+            snapshot = _migrate_state(_detach_parsed_state(buf["state"]))
+        yield snapshot
+        return
+
+    if defer_save:
+        with _STATE_BUFFER_MU:
+            buf = _load_or_refresh_buffer_locked(path)
+            state = buf["state"]
+            yield state
+            state["version"] = STATE_VERSION
+            state["updated_at"] = _iso()
+            buf["dirty"] = True
+            interval = state_flush_interval_s()
+            now_mono = time.monotonic()
+            if interval <= 0.0 or (now_mono - float(buf.get("last_flush_mono") or 0.0)) >= interval:
+                with _state_flock(path):
+                    cur_ident = _state_file_ident(path)
+                    if cur_ident != buf.get("disk_ident") and path.is_file():
+                        disk_state = load_state(path)
+                        _apply_scratch_state(disk_state, state)
+                        buf["state"] = disk_state
+                        state = disk_state
+                    save_state(state, path, _lock_held=True)
+                    buf["dirty"] = False
+                    buf["last_flush_mono"] = time.monotonic()
+                    buf["disk_ident"] = _state_file_ident(path)
+        return
+
+    with _STATE_BUFFER_MU:
+        with _state_flock(path):
+            key = str(path)
+            buf = _STATE_BUFFERS.get(key)
+            cur_ident = _state_file_ident(path)
+            if buf is not None and buf.get("dirty") and buf.get("disk_ident") == cur_ident:
+                state = _migrate_state(_detach_parsed_state(buf["state"]))
+            else:
+                state = load_state(path)
+                if buf is not None and buf.get("dirty"):
+                    _apply_scratch_state(state, buf["state"])
+            yield state
+            save_state(state, path, _lock_held=True)
+            _STATE_BUFFERS[key] = {
+                "path": path,
+                "state": _detach_parsed_state(state),
+                "dirty": False,
+                "last_flush_mono": time.monotonic(),
+                "disk_ident": _state_file_ident(path),
+            }
 
 
 def _with_state_lock(
@@ -937,6 +1278,7 @@ def _with_state_lock(
     *,
     save: bool,
     fn: Callable[[dict[str, Any]], Any],
+    defer_save: bool = False,
     attempts: int = STATE_LOCK_RETRY_ATTEMPTS,
     delay_s: float = STATE_LOCK_RETRY_DELAY_S,
 ) -> Any:
@@ -944,7 +1286,7 @@ def _with_state_lock(
     last: OSError | None = None
     for i in range(max(1, int(attempts))):
         try:
-            with state_lock(path, save=save) as state:
+            with state_lock(path, save=save, defer_save=defer_save) as state:
                 return fn(state)
         except OSError as exc:
             if not _is_lock_contention(exc):
@@ -1119,6 +1461,18 @@ def load_discover_india() -> bool:
     return bool(raw.get("discover_india"))
 
 
+def _discovery_regions_for_poll() -> str:
+    """Comma-separated enabled regions for poll merge/scout (respects discover_india)."""
+    regs = ["us"]
+    if load_discover_india():
+        regs.append("india")
+    else:
+        raw_env = (os.environ.get("JOBHUNTER_DISCOVERY_REGIONS") or "").strip().lower()
+        if "india" in [x.strip() for x in raw_env.split(",") if x.strip()]:
+            regs.append("india")
+    return ",".join(regs)
+
+
 def load_enabled_discover_sources() -> dict[str, bool] | None:
     """Return discover_sources map from settings, or None if unavailable."""
     try:
@@ -1171,7 +1525,7 @@ def load_poll_sources_map(path: Path | None = None) -> dict[str, bool]:
     """
     path = path or POLL_SOURCES_FILE
     if not path.is_file():
-        return default_poll_sources_map()
+        return default_poll_sources_map(india=load_discover_india())
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -1443,66 +1797,46 @@ def _chunk_qualified_listing(path: Path, chunk_s: int = MERGE_CHUNK_ROWS) -> lis
     return out
 
 
-def merge_listing(listing: Path) -> tuple[bool, str, int]:
-    """dedup_listings -> write_discovered_jobs for one poll listing.
+def _maintenance_merge_helpers():
+    try:
+        from maintenance_priority import maintenance_slot, nice_prefix
+        return maintenance_slot, nice_prefix
+    except ImportError:
+        @contextlib.contextmanager
+        def maintenance_slot(_name: str = ""):
+            yield
 
-    On success with new ``added_id`` lines, runs the per-N pipeline for those jobs.
-    Apply-URL resolve does not run on the tick (drip handles it). JD backfill
-    (+ tag/prune) is deferred off the tick by default. Set
-    ``JOBHUNTER_POLL_DEFER_JD=0`` for synchronous JD on the tick.
+        def nice_prefix(argv: list[str]) -> list[str]:
+            return list(argv)
 
-    Returns ``(ok, detail, relevant_new)`` where ``relevant_new`` is the count
-    of newly added job ids (0 when none / skipped / failed before write).
-    """
-    if not _listing_nonempty(listing):
-        return True, "empty listing — skip merge", 0
-    day = date.today().isoformat()
-    qualified = LISTINGS_POLL / f"{day}-qualified-poll-{listing.stem}.json"
-    py = python_bin()
-    dedup = subprocess.run(
-        [py, "-u", str(SCRIPTS / "dedup_listings.py"), str(listing), "--out", str(qualified), "--drop-prune"],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        **hidden_child_kwargs(),
-    )
-    if dedup.returncode != 0:
-        return False, f"dedup_listings exit={dedup.returncode}: {(dedup.stderr or dedup.stdout)[-400:]}", 0
-    if not _listing_nonempty(qualified):
-        return True, "no qualified rows after dedup", 0
-    chunks = _chunk_qualified_listing(qualified)
-    out_parts: list[str] = []
-    write = None
-    for chunk in chunks:
-        write = subprocess.run(
-            [py, "-u", str(SCRIPTS / "write_discovered_jobs.py"), str(chunk), "--drop-prune"],
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            **hidden_child_kwargs(),
-        )
-        if write.returncode != 0:
-            return False, f"write_discovered exit={write.returncode}: {(write.stderr or write.stdout)[-400:]}", 0
-        if write.stdout:
-            out_parts.append(write.stdout)
-        if write.stderr:
-            # added_id / added: lines also land on stderr when log() is redirected.
-            out_parts.append(write.stderr)
-    out_text = "\n".join(out_parts)
+        return maintenance_slot, nice_prefix
+
+
+def _merge_listing_finalize(out_text: str) -> tuple[bool, str, int]:
+    """Shared post-write path: batch pipeline, skip-urls, metrics."""
     last = out_text.strip().splitlines()[-1] if out_text.strip() else "merged"
     relevant_new = _parse_merge_relevant_new(out_text)
     try:
         from poll_batch_pipeline import parse_added_job_ids, run_poll_batch_pipeline
+
         added_ids = parse_added_job_ids(out_text)
         if relevant_new <= 0 and added_ids:
             relevant_new = len(added_ids)
         if added_ids:
             try:
-                from dedup_jobs import merge_reposts_for_ids
-                repost_summary = merge_reposts_for_ids(added_ids)
-                last = (
-                    f"{last}; repost_merged={repost_summary.get('merged', 0)}"
+                skip_added = refresh_poll_skip_urls_after_merge(added_ids)
+                if skip_added > 0:
+                    last = f"{last}; skip_urls+={skip_added}"
+            except Exception as e:
+                print(
+                    f"continuous_poll: skip-urls after merge warn: {e}",
+                    flush=True,
                 )
+            try:
+                from dedup_jobs import merge_reposts_for_ids
+
+                repost_summary = merge_reposts_for_ids(added_ids)
+                last = f"{last}; repost_merged={repost_summary.get('merged', 0)}"
             except Exception as e:
                 print(f"continuous_poll: incremental repost warn: {e}", flush=True)
             pipe = run_poll_batch_pipeline(added_ids)
@@ -1520,6 +1854,133 @@ def merge_listing(listing: Path) -> tuple[bool, str, int]:
     except Exception as e:
         print(f"continuous_poll: batch pipeline warn: {e}", flush=True)
     return True, last, relevant_new
+
+
+def _merge_listing_inproc(listing: Path, qualified: Path) -> tuple[bool, str, int]:
+    """In-process dedup + write (no interpreter spawn per chunk)."""
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+
+    from dedup_listings import qualify_listing_files
+    from write_discovered_jobs import _log_ingest_stats, run_ingest_qualified
+
+    maintenance_slot, _nice = _maintenance_merge_helpers()
+    out_parts: list[str] = []
+    prev_regions = os.environ.get("JOBHUNTER_DISCOVERY_REGIONS")
+    os.environ["JOBHUNTER_DISCOVERY_REGIONS"] = _discovery_regions_for_poll()
+    try:
+        with maintenance_slot("poll-merge"):
+            try:
+                n_qual, _merged = qualify_listing_files(
+                    [listing], qualified, drop_prune=True,
+                )
+            except Exception as exc:
+                return False, f"dedup_listings inproc: {exc}", 0
+            if n_qual <= 0 or not _listing_nonempty(qualified):
+                return True, "no qualified rows after dedup", 0
+            chunks = _chunk_qualified_listing(qualified)
+            for chunk in chunks:
+                buf = io.StringIO()
+                t0 = time.monotonic()
+                try:
+                    with redirect_stdout(buf), redirect_stderr(buf):
+                        stats, _tb = run_ingest_qualified([chunk], drop_prune=True)
+                        _log_ingest_stats(stats, t0)
+                except Exception as exc:
+                    return False, f"write_discovered inproc: {exc}", 0
+                captured = buf.getvalue()
+                if captured:
+                    out_parts.append(captured[-8000:])
+                buf.close()
+        out_text = "\n".join(out_parts)
+        out_parts.clear()
+        return _merge_listing_finalize(out_text)
+    finally:
+        if prev_regions is None:
+            os.environ.pop("JOBHUNTER_DISCOVERY_REGIONS", None)
+        else:
+            os.environ["JOBHUNTER_DISCOVERY_REGIONS"] = prev_regions
+        release_child_output_heap()
+
+
+def _merge_listing_subprocess(listing: Path, qualified: Path) -> tuple[bool, str, int]:
+    """Legacy path: separate Python children for dedup and each write chunk."""
+    py = python_bin()
+    maintenance_slot, nice_prefix = _maintenance_merge_helpers()
+    dedup_argv = nice_prefix(
+        [py, "-u", str(SCRIPTS / "dedup_listings.py"), str(listing), "--out", str(qualified), "--drop-prune"],
+    )
+    merge_env = os.environ.copy()
+    merge_env["JOBHUNTER_DISCOVERY_REGIONS"] = _discovery_regions_for_poll()
+    out_parts: list[str] = []
+    write = None
+    try:
+        with maintenance_slot("poll-merge"):
+            dedup = subprocess.run(
+                dedup_argv,
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                env=merge_env,
+                **hidden_child_kwargs(),
+            )
+            dedup_code = dedup.returncode
+            dedup_tail = (dedup.stderr or dedup.stdout or "")[-400:]
+            dedup = None
+            if dedup_code != 0:
+                return False, f"dedup_listings exit={dedup_code}: {dedup_tail}", 0
+            if not _listing_nonempty(qualified):
+                return True, "no qualified rows after dedup", 0
+            chunks = _chunk_qualified_listing(qualified)
+            for chunk in chunks:
+                write = subprocess.run(
+                    nice_prefix(
+                        [py, "-u", str(SCRIPTS / "write_discovered_jobs.py"), str(chunk), "--drop-prune"],
+                    ),
+                    cwd=str(ROOT),
+                    capture_output=True,
+                    text=True,
+                    env=merge_env,
+                    **hidden_child_kwargs(),
+                )
+                if write.returncode != 0:
+                    return (
+                        False,
+                        f"write_discovered exit={write.returncode}: {(write.stderr or write.stdout)[-400:]}",
+                        0,
+                    )
+                if write.stdout:
+                    out_parts.append(write.stdout[-4000:])
+                if write.stderr:
+                    out_parts.append(write.stderr[-8000:])
+                write = None
+        out_text = "\n".join(out_parts)
+        out_parts.clear()
+        return _merge_listing_finalize(out_text)
+    finally:
+        release_child_output_heap()
+
+
+def merge_listing(listing: Path) -> tuple[bool, str, int]:
+    """dedup_listings -> write_discovered_jobs for one poll listing.
+
+    On success with new ``added_id`` lines, runs the per-N pipeline for those jobs.
+    Apply-URL resolve does not run on the tick (drip handles it). JD backfill
+    (+ tag/prune) is deferred off the tick by default. Set
+    ``JOBHUNTER_POLL_DEFER_JD=0`` for synchronous JD on the tick.
+
+    Set ``JOBHUNTER_POLL_MERGE_INPROC=1`` to run dedup/write in-process.
+
+    Returns ``(ok, detail, relevant_new)`` where ``relevant_new`` is the count
+    of newly added job ids (0 when none / skipped / failed before write).
+    """
+    if not _listing_nonempty(listing):
+        return True, "empty listing — skip merge", 0
+    day = date.today().isoformat()
+    qualified = LISTINGS_POLL / f"{day}-qualified-poll-{listing.stem}.json"
+    if poll_merge_inproc_enabled():
+        return _merge_listing_inproc(listing, qualified)
+    return _merge_listing_subprocess(listing, qualified)
 
 
 _ADDED_COUNT_RE = re.compile(r"\badded:\s*(\d+)\b", re.IGNORECASE)
@@ -1655,7 +2116,11 @@ def catalog_source_ids(*, india: bool = False, scout: bool = False) -> list[str]
         "remoteok",
         "remotive",
         "jobicy",
+        "jobright",
         "rss_feeds",
+        "startupjobs",
+        "fourdayweek",
+        "hackernews",
         "expresskaam",
         "builtin",
         *ATS_VIP_IDS,
@@ -1668,7 +2133,7 @@ def catalog_source_ids(*, india: bool = False, scout: bool = False) -> list[str]
             if sid not in ids:
                 ids.insert(0, sid)  # still gated by intervals
     if india:
-        for sid in ("adzuna", "internshala"):
+        for sid in ("adzuna", "internshala", "expresskaam_in"):
             if sid not in ALWAYS_SKIP_IDS and sid not in ids:
                 ids.append(sid)
     return ids
@@ -1732,8 +2197,10 @@ def source_due_info(
     }
     try:
         from poll_units import (
+            ATS_VIP_PLATFORMS,
             SCOUT_SOURCE_ID_SET,
             clamp_interval_to_tmax,
+            coverage_platform_source_interval_s,
             effective_interval_s,
             in_night_quiet_hours,
             is_circuit_open,
@@ -1753,6 +2220,11 @@ def source_due_info(
         interval = max(interval, source_floor_interval_s(source_id), base)
         interval = clamp_interval_to_tmax(interval, tmax, floor_s=source_floor_interval_s(source_id) or 1)
         interval = effective_interval_s(interval, now, source_id=source_id)
+        if (
+            source_id in ATS_SOURCE_IDS
+            and source_id not in ATS_VIP_PLATFORMS
+        ):
+            interval = max(interval, coverage_platform_source_interval_s(state, source_id, now))
         info.update(
             interval_s=interval,
             mean_s=mean,
@@ -1931,6 +2403,43 @@ def prepare_skip_urls(
         return path if path.is_file() else None
 
 
+def refresh_poll_skip_urls_after_merge(job_ids: list[str]) -> int:
+    """Append URL keys for new inserts so the next scout/fetch sees them.
+
+    Merge writer owns jobs.db; uses a non-blocking skip-url sidecar lock so
+    health/rebuild jobs are not fought. Falls back to full rebuild when the
+    cache file is missing.
+    """
+    global _skip_urls_cache
+    ids = [str(x) for x in (job_ids or []) if x]
+    if not ids:
+        return 0
+    path = SKIP_URLS_FILE
+    try:
+        from known_job_urls import append_skip_urls_from_job_ids
+    except ImportError:
+        return -1
+    if not path.is_file():
+        refreshed = prepare_skip_urls(path, force=True, allow_db=True)
+        return 0 if refreshed else -1
+    added = append_skip_urls_from_job_ids(path, ids, skip_if_locked=True)
+    if added >= 0:
+        now = time.time()
+        _skip_urls_cache = {"path": path, "built_at": now, "jobs_mtime": 0.0}
+        if added > 0:
+            print(
+                f"continuous_poll: skip-urls +{added} after merge "
+                f"({len(ids)} job(s))",
+                flush=True,
+            )
+    elif added == -1:
+        print(
+            "continuous_poll: skip-urls incremental skipped (lock busy or db busy)",
+            flush=True,
+        )
+    return added
+
+
 def poll_scrape_env(source_id: str, env: dict[str, str] | None = None) -> dict[str, str]:
     """Env for a poll scrape subprocess. Built In stays HTTP-only (no Scrapling/PW)."""
     out = dict(os.environ if env is None else env)
@@ -1982,12 +2491,17 @@ def build_scrape_cmd(
         terms = list(scout_terms) if scout_terms else None
         if not terms:
             terms = list(SCOUT_CONTINUOUS_TERMS[: scout_terms_per_run()])
+        scout_regions = (
+            "us,india"
+            if source_id == "indeed" and load_discover_india()
+            else "us"
+        )
         cmd = [
             py, "-u", str(SCRIPTS / "scout.py"),
             "--sites", source_id,
             "--out", str(listing),
             "--hours-old", str(max(1, scout_hours)),
-            "--regions", "us",
+            "--regions", scout_regions,
             "--results-per-term", str(scout_results_per_term()),
             "--terms", *terms,
         ]
@@ -2017,13 +2531,9 @@ def build_scrape_cmd(
     if source_id == "builtin":
         from poll_units import BUILTIN_CONTINUOUS_TERMS
         terms = list(builtin_terms) if builtin_terms else list(BUILTIN_CONTINUOUS_TERMS[:1])
-        # Healthy ticks: Past 24h (floor=1), matching Scout hours_old=24.
-        # After a gap, lookback_days (2–3) widens daysSinceUpdated so day-2/3
-        # inventory is not skipped; term drip (~4h full K=7) fits inside 24h.
-        days = max(
-            BUILTIN_POLL_DAYS_FLOOR,
-            min(10, int(lookback_days or BUILTIN_POLL_DAYS_FLOOR)),
-        )
+        # Past month every tick. lookback_days stays 1–3 for other sources;
+        # using it here dropped 21-day Built In reposts.
+        days = BUILTIN_POLL_DAYS
         cmd = [
             py, "-u", str(SCRIPTS / "scrape_builtin.py"),
             "--out", str(listing),
@@ -2039,11 +2549,12 @@ def build_scrape_cmd(
             cmd.extend(["--search-fp-out", str(search_fp_out)])
         return cmd
 
-    if source_id == "expresskaam":
+    if source_id in ("expresskaam", "expresskaam_in"):
+        ek_country = "India" if source_id == "expresskaam_in" else "United States"
         cmd = [
             py, "-u", str(EXPRESSKAAM_SCRIPT),
             "--out", str(listing),
-            "--country", "United States",
+            "--country", ek_country,
             "--job-category", "Technology",
             # Scraper floors a healthy 2 up to 3 (see POLL_DAYS_FLOOR).
             "--days", str(max(2, min(3, int(lookback_days or 2)))),
@@ -2183,7 +2694,7 @@ def run_one_source(
     }
 
     if source_id in ("adzuna_us", "adzuna") and not dry_run:
-        if not claim_adzuna_fetch_gate(now):
+        if not claim_adzuna_fetch_gate(now, source_id=source_id):
             mark_checked(
                 state, source_id, ok=True, outcome="unchanged", now=now,
                 listings_path=str(listing),
@@ -2196,10 +2707,10 @@ def run_one_source(
         # Advance term only after the fetch gate is claimed so gate skips and
         # cross-family clobbers cannot burn K=12 coverage.
         if not adzuna_term:
-            adzuna_term = _next_adzuna_term(state)
+            adzuna_term = _next_adzuna_term(state, source_id=source_id)
         result["adzuna_term"] = adzuna_term
     elif source_id in ("adzuna_us", "adzuna") and dry_run and not adzuna_term:
-        adzuna_term = _next_adzuna_term(state)
+        adzuna_term = _next_adzuna_term(state, source_id=source_id)
         result["adzuna_term"] = adzuna_term
 
     due_info = source_due_info(source_id, state, now=now)
@@ -2291,7 +2802,7 @@ def run_one_source(
         result["stderr"] = err
         print(f"continuous_poll: {source_id} scrape failed: {err}", flush=True)
         if source_id in ("adzuna_us", "adzuna"):
-            open_adzuna_fetch_circuit(now, open_s=3600, reason=err)
+            open_adzuna_fetch_circuit(now, open_s=3600, reason=err, source_id=source_id)
             try:
                 from poll_units import open_scout_circuit
                 open_scout_circuit(
@@ -2462,10 +2973,27 @@ def run_one_source(
             outcome=log_outcome,
             relevant_new=relevant_new,
         )
+    if source_id in SCOUT_SOURCE_IDS:
+        try:
+            from scout_yield import emit_scout_yield_metrics
+
+            emit_scout_yield_metrics(
+                source_id=source_id,
+                listing=listing,
+                scout_terms=result.get("scout_terms"),
+                merge_relevant_new=relevant_new,
+                outcome=log_outcome,
+                latency_ms=latency_ms if ok else None,
+            )
+        except Exception:
+            pass
     result["ok"] = ok
     result["outcome"] = log_outcome
     if merge_msg:
         print(f"continuous_poll: {source_id} {merge_msg}", flush=True)
+    # capture_output=True high-water; same pattern as ATS batch path below.
+    proc = None
+    release_child_output_heap()
     return result
 
 
@@ -2745,13 +3273,15 @@ def _rollup_platform_outcome(plat_outcomes: list[str]) -> str:
     return "failed"
 
 
-def _next_adzuna_term(state: dict[str, Any]) -> str:
+def _next_adzuna_term(state: dict[str, Any], *, source_id: str = "adzuna_us") -> str:
     from poll_units import ADZUNA_CONTINUOUS_TERMS
 
-    idx = int(state.get("adzuna_term_idx") or 0)
+    idx_key = "adzuna_in_term_idx" if source_id == "adzuna" else "adzuna_term_idx"
+    dirty_key = "_adzuna_in_term_idx_dirty" if source_id == "adzuna" else "_adzuna_term_idx_dirty"
+    idx = int(state.get(idx_key) or 0)
     term = ADZUNA_CONTINUOUS_TERMS[idx % len(ADZUNA_CONTINUOUS_TERMS)]
-    state["adzuna_term_idx"] = (idx + 1) % len(ADZUNA_CONTINUOUS_TERMS)
-    state["_adzuna_term_idx_dirty"] = True
+    state[idx_key] = (idx + 1) % len(ADZUNA_CONTINUOUS_TERMS)
+    state[dirty_key] = True
     return term
 
 
@@ -2927,6 +3457,8 @@ def run_ats_batch(
                 pass
     # Stamp ATS platform board rows so --status last= reflects unit batches
     # (units update state.units; without this, sources stay last=never).
+    from poll_units import ATS_VIP_PLATFORMS, coverage_platform_source_interval_s
+
     for plat in sorted({p for p, _ in tasks}):
         if plat not in ATS_SOURCE_IDS:
             continue
@@ -2947,6 +3479,13 @@ def run_ats_batch(
             relevant_new=int(plat_relevant.get(plat) or 0),
             now=now,
         )
+        if plat not in ATS_VIP_PLATFORMS:
+            try:
+                rollup = coverage_platform_source_interval_s(state, plat, now)
+                srec = source_record(state, plat)
+                srec["interval_s"] = max(int(srec.get("interval_s") or 0), int(rollup))
+            except Exception:
+                pass
     # If merge added jobs but no board was marked changed, emit a batch rollup.
     if batch_new and assigned_new < batch_new:
         _emit_relevant_metrics(
@@ -2961,6 +3500,8 @@ def run_ats_batch(
     result["relevant_new"] = int(batch_relevant_new or 0)
     result["board_outcomes"] = board_outcomes
     err_blob = (proc.stderr or proc.stdout or "")[-800:]
+    proc = None
+    release_child_output_heap()
     if err_blob:
         result["stderr"] = err_blob
         if not ok:
@@ -3104,7 +3645,7 @@ def record_merge_writer_yield(
         return
     now = now or _now_utc()
     try:
-        with state_lock(state_path) as state:
+        with state_lock(state_path, save=True, defer_save=True) as state:
             apply_merge_yield_to_state(state, item, n, now=now)
             capture_due_memory(_scratch_from_state(state))
     except OSError as exc:
@@ -3223,6 +3764,98 @@ def apply_merge_yield_to_state(
             pass
 
 
+def _listing_retention_enabled() -> bool:
+    """On for the poll process only.
+
+    Unit tests call ``consume_merge_queue`` against the imported module.
+    Retention stays off until poll main (or an explicit env) turns it on,
+    so a test merge cannot unlink the checkout's ``listings/poll``.
+    """
+    raw = (os.environ.get("JOBHUNTER_LISTING_RETENTION") or "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return raw in ("1", "true", "yes", "on")
+
+
+def _kick_listing_retention(merge_q: queue.Queue | None = None) -> bool:
+    """Start one prune batch. Checkpoint only when the merge queue is idle.
+
+    False means the caller must keep ``_retention_due`` set (retention off,
+    interval not elapsed, or a batch is already running).
+    """
+    global _retention_running, _retention_last_mono, _retention_due
+    if not _listing_retention_enabled():
+        return False
+    now = time.monotonic()
+    with _retention_lock:
+        if _retention_running:
+            return False
+        if now - _retention_last_mono < _RETENTION_INTERVAL_S:
+            return False
+        _retention_running = True
+        _retention_last_mono = now
+        _retention_due = False
+
+    def _run() -> None:
+        global _retention_running, _retention_due
+        capped = False
+        try:
+            from listing_retention import (
+                passive_checkpoint_jobs_db,
+                prune_old_poll_listings,
+            )
+
+            stats = prune_old_poll_listings(LISTINGS_POLL)
+            # Qualified dumps land beside poll/, not inside it. The poll
+            # walk never saw them, so multi-month files kept filling the disk.
+            root_stats = prune_old_poll_listings(LISTINGS, descend=False)
+            from poll_log import prune_excess_rotated_metrics
+
+            metric_stats = prune_excess_rotated_metrics(LOGS)
+            deleted = int(stats.get("deleted") or 0) + int(root_stats.get("deleted") or 0)
+            freed = int(stats.get("bytes") or 0) + int(root_stats.get("bytes") or 0)
+            metric_del = int(metric_stats.get("deleted") or 0)
+            metric_bytes = int(metric_stats.get("bytes") or 0)
+            if deleted or metric_del:
+                mb = (freed + metric_bytes) / 1_000_000
+                more = bool(stats.get("capped") or root_stats.get("capped"))
+                parts = []
+                if deleted:
+                    parts.append(f"{deleted} listing files")
+                if metric_del:
+                    parts.append(f"{metric_del} poll_metrics shards")
+                print(
+                    f"continuous_poll: pruned {'; '.join(parts)} "
+                    f"({mb:.0f}MB)"
+                    f"{' more remain' if more else ''}",
+                    flush=True,
+                )
+            capped = bool(stats.get("capped") or root_stats.get("capped"))
+            idle = merge_q is None or merge_q.empty()
+            if idle:
+                ck = passive_checkpoint_jobs_db()
+                if ck.get("ok") and (
+                    int(ck.get("checkpointed") or 0) > 0
+                    or int(ck.get("wal_before") or 0) > int(ck.get("wal_after") or 0)
+                ):
+                    print(
+                        f"continuous_poll: wal passive checkpoint "
+                        f"frames={ck.get('checkpointed')}/{ck.get('log')} "
+                        f"wal={ck.get('wal_before')}->{ck.get('wal_after')}",
+                        flush=True,
+                    )
+        except Exception as exc:
+            print(f"continuous_poll: listing retention warn: {exc}", flush=True)
+        finally:
+            with _retention_lock:
+                _retention_running = False
+                if capped:
+                    _retention_due = True
+
+    threading.Thread(target=_run, name="listing-retention", daemon=True).start()
+    return True
+
+
 def consume_merge_queue(
     merge_q: queue.Queue,
     *,
@@ -3236,6 +3869,7 @@ def consume_merge_queue(
     (tests / one-shot drain that must not hang), re-queue the item and return
     so the caller still holds it. Shutdown re-queues the in-flight item.
     """
+    global _retention_due
     merged = 0
     while True:
         if stop is not None and stop.is_set() and merge_q.empty():
@@ -3243,6 +3877,8 @@ def consume_merge_queue(
         try:
             first = merge_q.get(timeout=0.2)
         except queue.Empty:
+            if _retention_due and merge_q.empty():
+                _kick_listing_retention()
             if stop is None:
                 break
             continue
@@ -3302,6 +3938,10 @@ def consume_merge_queue(
             )
             if ok:
                 merged += 1
+                _retention_due = True
+                # Do not wait for a fully idle queue. The batch runs beside
+                # the next merge; the checkpoint inside it waits until idle.
+                _kick_listing_retention(merge_q)
             try:
                 record_merge_writer_yield(
                     item,
@@ -3351,6 +3991,11 @@ def _apply_scratch_state(dst: dict[str, Any], scratch: dict[str, Any]) -> None:
             dst["adzuna_term_idx"] = int(scratch.get("adzuna_term_idx") or 0)
         except (TypeError, ValueError):
             dst["adzuna_term_idx"] = 0
+    if scratch.get("_adzuna_in_term_idx_dirty"):
+        try:
+            dst["adzuna_in_term_idx"] = int(scratch.get("adzuna_in_term_idx") or 0)
+        except (TypeError, ValueError):
+            dst["adzuna_in_term_idx"] = 0
     # Same clobber as Adzuna: every family snapshots builtin_term_idx, and a
     # late ATS/feeds persist rewound the cursor onto one pair (live: stuck on
     # "ai engineer" / "research scientist", so data engineer never rotated in).
@@ -3375,12 +4020,24 @@ def _apply_scratch_state(dst: dict[str, Any], scratch: dict[str, Any]) -> None:
         dst["coverage_adaptation"] = ca
 
 
-def _scratch_from_state(state: dict[str, Any]) -> dict[str, Any]:
+def _scratch_from_state(
+    state: dict[str, Any],
+    *,
+    share_units: bool = False,
+) -> dict[str, Any]:
+    raw_units = state.get("units") or {}
+    if not isinstance(raw_units, dict):
+        raw_units = {}
+    if share_units:
+        units = raw_units
+    else:
+        units = {k: dict(v) for k, v in raw_units.items() if isinstance(v, dict)}
     return {
-        "units": {k: dict(v) for k, v in (state.get("units") or {}).items() if isinstance(v, dict)},
+        "units": units,
         "sources": {k: dict(v) for k, v in (state.get("sources") or {}).items() if isinstance(v, dict)},
         "_ats_probe_meta": dict(state.get("_ats_probe_meta") or {}),
         "adzuna_term_idx": state.get("adzuna_term_idx") or 0,
+        "adzuna_in_term_idx": state.get("adzuna_in_term_idx") or 0,
         "builtin_term_idx": int(state.get("builtin_term_idx") or 0),
         "scout_term_idx": dict(state.get("scout_term_idx") or {}),
         "network_throttle": state.get("network_throttle"),
@@ -3555,7 +4212,9 @@ def family_tick(
 
     def _load_snapshot(state: dict[str, Any]) -> dict[str, Any]:
         apply_due_memory(state)
-        return _scratch_from_state(state)
+        # load_state already detached this object, and this lock does not save
+        # it. Reuse the unit map instead of copying all 4012 dicts again.
+        return _scratch_from_state(state, share_units=True)
 
     try:
         scratch = _with_state_lock(state_path, save=False, fn=_load_snapshot)
@@ -3575,6 +4234,7 @@ def family_tick(
     if family == "ats":
         _ensure_units(scratch, now)
         heal_vip_304_parked_intervals(scratch)
+        sync_coverage_platform_source_intervals(scratch, now)
     capture_due_memory(scratch)
     enabled = enabled_poll_sources()
     unit_limit = ramp_limit(scratch, now) if not dry_run else units_per_tick()
@@ -3648,7 +4308,7 @@ def family_tick(
         _apply_scratch_state(state, scratch)
 
     try:
-        _with_state_lock(state_path, save=True, fn=_persist)
+        _with_state_lock(state_path, save=True, defer_save=True, fn=_persist)
     except OSError as exc:
         if _is_lock_contention(exc):
             print(
@@ -3736,6 +4396,7 @@ class PollWorkerBundle:
         self.stop = threading.Event()
         self.merge_q: queue.Queue = queue.Queue()
         self.threads: list[threading.Thread] = []
+        self._state_path: Path | None = None
 
     def start(
         self,
@@ -3745,6 +4406,7 @@ class PollWorkerBundle:
         force_enabled: bool = False,
         families: tuple[str, ...] | None = None,
     ) -> None:
+        self._state_path = state_path
         writer = threading.Thread(
             target=merge_writer_loop,
             args=(self.merge_q, self.stop),
@@ -3777,6 +4439,11 @@ class PollWorkerBundle:
         for th in self.threads:
             remain = max(0.1, deadline - time.monotonic())
             th.join(timeout=remain)
+        try:
+            flush_state(self._state_path, force=True)
+            flush_all_states(force=True)
+        except Exception as exc:
+            print(f"continuous_poll: shutdown state flush failed: {exc}", flush=True)
 
 
 def poll_once(
@@ -4001,6 +4668,9 @@ def _run_loop_body(
             "or pass --force (opt-in; keeps OmniDex quit behavior clear)"
         )
     os.environ.setdefault("PYTHONUTF8", "1")
+    if not dry_run:
+        # Real poll only. Tests that import consume_merge_queue must not prune.
+        os.environ["JOBHUNTER_LISTING_RETENTION"] = "1"
     parallel = poll_parallel_enabled() and not once and not dry_run
     from poll_units import SCOUT_LEAN_HOURS_OLD, scout_results_per_term
     print(
@@ -4021,6 +4691,13 @@ def _run_loop_body(
                 print(
                     "continuous_poll: healed source intervals "
                     + ",".join(healed),
+                    flush=True,
+                )
+            synced = sync_coverage_platform_source_intervals(state)
+            if synced:
+                print(
+                    "continuous_poll: synced coverage source intervals "
+                    + ",".join(synced),
                     flush=True,
                 )
     if once or dry_run or not parallel:
@@ -4047,6 +4724,15 @@ def _run_loop_body(
         return
 
     bundle = PollWorkerBundle()
+    prev_sigterm = None
+    if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
+        def _on_sigterm(_signum: int, _frame: Any) -> None:
+            bundle.stop.set()
+
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+        except Exception:
+            prev_sigterm = None
     bundle.start(state_path=state_path, dry_run=False, force_enabled=force)
     # Seed heartbeat immediately so dashboard start/status see a live poll PID
     # without waiting a full tick (parallel mode waits tick_s before the loop body).
@@ -4060,6 +4746,10 @@ def _run_loop_body(
     try:
         while not bundle.stop.wait(max(5.0, float(tick_s))):
             try:
+                flush_state(state_path, force=False)
+            except Exception as exc:
+                print(f"continuous_poll: periodic state flush failed: {exc}", flush=True)
+            try:
                 from jobhunter import roles as _jh_roles
 
                 os.environ.setdefault("JOBHUNTER_ROLE", "poll")
@@ -4070,6 +4760,11 @@ def _run_loop_body(
         pass
     finally:
         bundle.shutdown()
+        if prev_sigterm is not None and threading.current_thread() is threading.main_thread():
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except Exception:
+                pass
 
 
 def main(argv: list[str] | None = None) -> int:

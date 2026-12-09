@@ -1,0 +1,21 @@
+{
+  "id": "s0159",
+  "key": "synth08",
+  "source": "ashby",
+  "source_family": "ashby",
+  "company": "Kite Health",
+  "title": "Senior Data Scientist",
+  "issue_tags": [
+    "html_nested",
+    "short"
+  ],
+  "has_html": true,
+  "synthetic": true,
+  "orig_len": 190,
+  "text": "The role\nKite Health forecasts clinic volume.\nWhat you will do\nBuild the weekly forecast. Review outliers with ops. Leave a short note in the repo.\nWhat you bring\nPython\ntime-series practice",
+  "html": "<div><h2>The role</h2><p>Kite Health forecasts clinic volume.</p><h3>What you will do</h3><p>Build the weekly forecast. Review outliers with ops. Leave a short note in the repo.</p><h3>What you bring</h3><ul><li>Python</li><li>time-series practice</li></ul></div>",
+  "gold": "## The role\n\nKite Health forecasts clinic volume.\n\n### What you will do\n\nBuild the weekly forecast. Review outliers with ops. Leave a short note in the repo.\n\n### What you bring\n\n- Python\n\n- time-series practice",
+  "gold_provenance": "html_sanitize_md",
+  "silver": null,
+  "silver_note": "phi4-mini outputs are scored as P2, not stored as gold"
+}

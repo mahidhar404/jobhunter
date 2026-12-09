@@ -8,6 +8,23 @@ from __future__ import annotations
 # Evaluated at def-time for _run_subprocess_step default; same value as server.
 DISCOVERY_SESSION_KEY = "agent:job-hunter:discovery"
 
+
+def _maintenance_priority_helpers():
+    try:
+        from maintenance_priority import maintenance_slot, nice_prefix
+        return maintenance_slot, nice_prefix
+    except ImportError:
+        from contextlib import contextmanager
+
+        @contextmanager
+        def maintenance_slot(_name: str = ""):
+            yield
+
+        def nice_prefix(argv: list[str]) -> list[str]:
+            return list(argv)
+
+        return maintenance_slot, nice_prefix
+
 def _discovery_backfill_jd_enabled() -> bool:
     """Server wrapper — default on; opt out via JOBHUNTER_DISCOVERY_BACKFILL_JD=0."""
     return discovery_backfill_jd_enabled()
@@ -1971,6 +1988,13 @@ def resolve_discovery_recency(*, now: datetime | None = None) -> dict:
             chosen = int(blanket)
         else:
             chosen = int(days)
+        # Unpinned Built In stays on Past month, including catch-up (the
+        # catch-up blanket is the 1–10 adaptive cap and would drop a 21-day
+        # repost). A user pin or a user blanket is kept. The hourly poll
+        # always searches 30 days.
+        user_blanket = blanket is not None and _catchup_lookback_override_days is None
+        if sid == "builtin" and sid not in pinned and not user_blanket:
+            chosen = max(int(chosen), 30)
         source_days[sid] = chosen
         source_hours[sid] = chosen * 24
     builtin = snap_builtin_days(source_days["builtin"])
@@ -2676,6 +2700,8 @@ def _source_listing_path(today: str, source_id: str) -> Path:
         return LISTINGS_DIR / f"{today}-rss_feeds.json"
     if source_id == "expresskaam":
         return LISTINGS_DIR / f"{today}-expresskaam.json"
+    if source_id in US_FEED_SOURCE_IDS:
+        return LISTINGS_DIR / f"{today}-{source_id}.json"
     if source_id in INDIA_ONLY_SOURCE_IDS:
         return LISTINGS_DIR / f"{today}-{source_id}.json"
     raise ValueError(f"unknown discovery source: {source_id}")
@@ -2816,6 +2842,7 @@ def _expresskaam_scrape_cmd(
     *,
     skip_urls_file: Path | None,
     days: int = 7,
+    country: str = "United States",
 ) -> list[str]:
     days = normalize_source_days(days)
     cmd = [
@@ -2825,7 +2852,7 @@ def _expresskaam_scrape_cmd(
         "--out",
         str(listing),
         "--country",
-        "United States",
+        country,
         "--job-category",
         "Technology",
         "--days",
@@ -3027,16 +3054,21 @@ def _dedup_listing_to_qualified(
         _refresh_discovery_scrape_phase()
     else:
         _set_discovery_phase("dedup")
-    dedup_exit, dedup_log = _run_subprocess_step(
+    maintenance_slot, nice_prefix = _maintenance_priority_helpers()
+    dedup_cmd = nice_prefix(
         [PYTHON_BIN, "-u", str(ROOT / "scripts" / "dedup_listings.py"),
          str(listing_path), "--out", str(qualified_file)],
-        f"dedup_listings_{source_tag}.log",
-        DEDUP_LISTINGS_TIMEOUT_S,
-        track_key=f"{DISCOVERY_SESSION_KEY}:dedup:{source_tag}",
-        allow_abort=True,
-        protect_from_abort=True,
-        log_parse_mode="dedup",
     )
+    with maintenance_slot("discover-dedup"):
+        dedup_exit, dedup_log = _run_subprocess_step(
+            dedup_cmd,
+            f"dedup_listings_{source_tag}.log",
+            DEDUP_LISTINGS_TIMEOUT_S,
+            track_key=f"{DISCOVERY_SESSION_KEY}:dedup:{source_tag}",
+            allow_abort=True,
+            protect_from_abort=True,
+            log_parse_mode="dedup",
+        )
     if dedup_exit != 0 or not qualified_file.exists():
         print(f"warn: dedup failed for {source_tag}: exit={dedup_exit} ({dedup_log})")
         return None
@@ -3073,20 +3105,22 @@ def _write_discovered_qualified_files(
     )
     if timeout_s is None:
         timeout_s = min(5400, max(300, 180 * len(nonempty)))
-    cmd = [
+    maintenance_slot, nice_prefix = _maintenance_priority_helpers()
+    cmd = nice_prefix([
         PYTHON_BIN, "-u", str(ROOT / "scripts" / "write_discovered_jobs.py"),
         *[str(p) for p in nonempty],
         "--skip-companies", str(skip_file),
-    ]
-    write_exit, write_log = _run_subprocess_step(
-        cmd,
-        f"write_discovered_jobs_{write_tag}.log",
-        timeout_s,
-        track_key=f"{DISCOVERY_SESSION_KEY}:write:{write_tag}",
-        allow_abort=True,
-        protect_from_abort=True,
-        log_parse_mode="write",
-    )
+    ])
+    with maintenance_slot("discover-write"):
+        write_exit, write_log = _run_subprocess_step(
+            cmd,
+            f"write_discovered_jobs_{write_tag}.log",
+            timeout_s,
+            track_key=f"{DISCOVERY_SESSION_KEY}:write:{write_tag}",
+            allow_abort=True,
+            protect_from_abort=True,
+            log_parse_mode="write",
+        )
     if write_exit != 0:
         print(f"warn: write_discovered failed for {write_tag}: exit={write_exit} ({write_log})")
         return False, write_log
@@ -3719,16 +3753,21 @@ def _run_completion_backfill_jd(*, limit: int | None = None) -> bool:
         if _discovery_abort_requested():
             return False
         _set_discovery_phase("backfill_jd")
-        exit_code, _log = _run_subprocess_step(
+        maintenance_slot, nice_prefix = _maintenance_priority_helpers()
+        backfill_cmd = nice_prefix(
             [
                 PYTHON_BIN, "-u", str(script),
                 "--force", "--limit", str(batch_limit),
             ],
-            f"backfill_missing_jds_completion_{batch}.log",
-            60 * 10,
-            allow_abort=True,
-            protect_from_abort=True,
         )
+        with maintenance_slot("discover-backfill"):
+            exit_code, _log = _run_subprocess_step(
+                backfill_cmd,
+                f"backfill_missing_jds_completion_{batch}.log",
+                60 * 10,
+                allow_abort=True,
+                protect_from_abort=True,
+            )
         if exit_code < 0:
             # Killed / timed out — leave phase incomplete for resume.
             print(f"warn: completion backfill_jd batch {batch} exit={exit_code}")
@@ -4008,7 +4047,7 @@ def _run_completion_prune() -> bool:
         return False
     _set_discovery_phase("prune")
     moved, by_reason = _auto_delete_sweep_once(
-        set(POST_INGEST_EVENT_PRUNE_REASONS),
+        set(POST_ENRICH_PRUNE_REASONS),
         force_always_on=False,
     )
     if moved:
@@ -4841,6 +4880,13 @@ def run_scout_scrape_then_dedup() -> None:
                         listing, country="in",
                         max_days=recency["source_days"]["adzuna"],
                         skip_urls_file=skip_urls_file,
+                    )
+                elif sid == "expresskaam_in":
+                    cmd = _expresskaam_scrape_cmd(
+                        listing,
+                        skip_urls_file=skip_urls_file,
+                        days=recency["source_days"].get("expresskaam_in", 7),
+                        country="India",
                     )
                 else:
                     cmd = _feed_scrape_cmd(
@@ -5925,22 +5971,187 @@ def _heal_stranded_discovery_checkpoint(*, reason: str = "poll_off") -> dict:
     }
 
 
+def _release_stamp_heap() -> None:
+    """Return a full-store hydrate to the OS after a stamp pass."""
+    try:
+        import gc
+
+        gc.collect()
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        return
+
+
+def _drop_stamp_snapshot() -> None:
+    fn = globals().get("_drop_jobs_snapshot")
+    if not callable(fn):
+        try:
+            from jobs_store import _drop_jobs_snapshot as fn
+        except Exception:
+            return
+    try:
+        fn(collect=True)
+    except Exception:
+        pass
+    _release_stamp_heap()
+
+
+def _stamp_use_jobs_db() -> bool:
+    try:
+        import jobs_lock
+
+        return bool(jobs_lock.use_jobs_db())
+    except Exception:
+        return False
+
+
+def _stamp_sql_probe_row_exists(sql: str) -> bool:
+    """True when readonly SQL finds a row (work may be needed). Errors → assume work."""
+    if not _stamp_use_jobs_db():
+        return True
+    try:
+        import jobs_db
+
+        with jobs_db.connect_readonly() as conn:
+            return conn.execute(sql).fetchone() is not None
+    except Exception:
+        return True
+
+
+def _stamp_probe_company_key_needs_work() -> bool:
+    """False only when no job has a display company (stale keys need full Python pass)."""
+    if not _stamp_use_jobs_db():
+        return True
+    try:
+        import jobs_db
+
+        with jobs_db.connect_readonly() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM jobs WHERE "
+                "length(trim(coalesce(json_extract(payload_json, '$.company'), ''))) > 0 "
+                "LIMIT 1"
+            ).fetchone()
+            return row is not None
+    except Exception:
+        return True
+
+
+def _stamp_probe_multi_opening_needs_work() -> bool:
+    return _stamp_sql_probe_row_exists(
+        "SELECT 1 FROM jobs WHERE "
+        "json_type(payload_json, '$.multi_opening') IS NULL "
+        "OR json_type(payload_json, '$.multi_opening') NOT IN ('true', 'false') "
+        "LIMIT 1"
+    )
+
+
+def _stamp_probe_clearance_us_person_needs_work(*, force: bool) -> bool:
+    if force:
+        return True
+    return _stamp_sql_probe_row_exists(
+        "SELECT 1 FROM jobs WHERE "
+        "json_type(payload_json, '$.clearance') IS NULL "
+        "OR json_type(payload_json, '$.us_person') IS NULL "
+        "LIMIT 1"
+    )
+
+
+def _stamp_probe_yoe_needs_work(
+    *, force_undetermined: bool, force_fallback: bool
+) -> bool:
+    """False when every row already has YOE / work-mode stamps.
+
+    A forced marker pass still walks the store. The steady case (markers
+    present, keys populated) must not hydrate every payload.
+    """
+    if force_undetermined or force_fallback:
+        return True
+    return _stamp_sql_probe_row_exists(
+        "SELECT 1 FROM jobs WHERE "
+        "json_type(payload_json, '$.min_yoe') IS NULL "
+        "OR json_type(payload_json, '$.work_mode') IS NULL "
+        "OR json_type(payload_json, '$.min_yoe_fallback') IS NULL "
+        "OR json_type(payload_json, '$.work_mode_fallback') IS NULL "
+        "LIMIT 1"
+    )
+
+
+def _stamp_probe_salary_needs_work(*, force: bool) -> bool:
+    if force:
+        return True
+    return _stamp_sql_probe_row_exists(
+        "SELECT 1 FROM jobs WHERE "
+        "json_type(payload_json, '$.salary_min') IS NULL "
+        "OR json_type(payload_json, '$.salary_max') IS NULL "
+        "OR json_type(payload_json, '$.salary_min_fallback') IS NULL "
+        "OR json_type(payload_json, '$.salary_max_fallback') IS NULL "
+        "LIMIT 1"
+    )
+
+
+def _backfill_company_key_sqlite() -> int:
+    """Stamp company_key from the company column. Does not load payloads."""
+    import jobs_db
+    from text_normalize import normalize_company
+
+    with jobs_db.connect_readonly() as conn:
+        rows = conn.execute(
+            "SELECT id, company, company_key FROM jobs "
+            "WHERE length(trim(coalesce(company, ''))) > 0"
+        ).fetchall()
+    pending: list[str] = []
+    desired_by_id: dict[str, str] = {}
+    for row in rows:
+        jid = str(row[0] or "").strip()
+        desired = normalize_company(row[1])
+        if not jid or not desired or row[2] == desired:
+            continue
+        pending.append(jid)
+        desired_by_id[jid] = desired
+    changed = 0
+    for start in range(0, len(pending), 40):
+        chunk = jobs_db.get_jobs_by_ids(
+            pending[start : start + 40], readonly=False, fast=False
+        )
+        dirty = []
+        for job in chunk:
+            jid = str(job.get("id") or "")
+            desired = desired_by_id.get(jid)
+            if not desired or job.get("company_key") == desired:
+                continue
+            job["company_key"] = desired
+            dirty.append(job)
+            changed += 1
+        if dirty:
+            jobs_db.upsert_jobs_batch(dirty)
+    return changed
+
+
 def _backfill_company_key_loop() -> None:
     """One-shot: stamp missing/stale company_key from display company.
 
-    Does not rewrite the raw company string. Uses a single jobs.json write
-    lock (no nested locked_jobs_for_write).
+    Does not rewrite the raw company string. SQLite updates only rows whose
+    key actually changes — no full-store hydrate.
     """
     _wait_jobs_list_boot()
     try:
-        changed = 0
-        with _lock:
-            with locked_jobs_for_write() as data:
-                changed = backfill_company_keys(data)
+        if _stamp_use_jobs_db():
+            changed = _backfill_company_key_sqlite()
+        else:
+            if not _stamp_probe_company_key_needs_work():
+                return
+            changed = 0
+            with _lock:
+                with locked_jobs_for_write() as data:
+                    changed = backfill_company_keys(data)
         if changed:
             print(f"company_key backfill: changed={changed}")
     except Exception as e:
         print(f"warn: company_key backfill failed: {e}")
+    finally:
+        _drop_stamp_snapshot()
 
 
 def _backfill_missing_jds_loop() -> None:
@@ -5966,20 +6177,29 @@ def _backfill_missing_jds_loop() -> None:
     def _run(cmd: list[str], *, timeout_s: int) -> None:
         import subprocess
 
-        proc = subprocess.run(
-            cmd,
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-        )
-        if proc.stdout:
-            print(proc.stdout[-2000:])
-        if proc.returncode != 0:
-            print(
-                f"warn: missing JD backfill exited {proc.returncode}: "
-                f"{(proc.stderr or '')[-500:]}"
-            )
+        from jobhunter.platform.spawn import release_captured_output_heap
+
+        proc = None
+        try:
+            maintenance_slot, nice_prefix = _maintenance_priority_helpers()
+            with maintenance_slot("web-backfill"):
+                proc = subprocess.run(
+                    nice_prefix(cmd),
+                    cwd=str(ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s,
+                )
+            if proc.stdout:
+                print(proc.stdout[-2000:])
+            if proc.returncode != 0:
+                print(
+                    f"warn: missing JD backfill exited {proc.returncode}: "
+                    f"{(proc.stderr or '')[-500:]}"
+                )
+        finally:
+            proc = None
+            release_captured_output_heap()
 
     # One-shot full pass when never completed.
     if not marker.exists():
@@ -6030,6 +6250,8 @@ def _backfill_multi_opening_loop() -> None:
         print(f"warn: multi_opening import failed: {e}")
         return
     try:
+        if not _stamp_probe_multi_opening_needs_work():
+            return
         changed = 0
         true_count = 0
         with _lock:
@@ -6050,6 +6272,8 @@ def _backfill_multi_opening_loop() -> None:
             )
     except Exception as e:
         print(f"warn: multi_opening backfill failed: {e}")
+    finally:
+        _drop_stamp_snapshot()
 
 
 def _job_desc_for_backfill(job: dict) -> str:
@@ -6087,6 +6311,8 @@ def _backfill_clearance_us_person_loop() -> None:
         return
     try:
         force = not _CLEARANCE_US_PERSON_BACKFILL_MARKER.exists()
+        if not _stamp_probe_clearance_us_person_needs_work(force=force):
+            return
         changed = 0
         with _lock:
             with locked_jobs_for_write() as data:
@@ -6141,6 +6367,8 @@ def _backfill_clearance_us_person_loop() -> None:
             print(f"clearance/us_person backfill: fields_set={changed}")
     except Exception as e:
         print(f"warn: clearance/us_person backfill failed: {e}")
+    finally:
+        _drop_stamp_snapshot()
 
 
 def _backfill_salary_loop() -> None:
@@ -6153,6 +6381,8 @@ def _backfill_salary_loop() -> None:
         return
     try:
         force = not _SALARY_BACKFILL_MARKER.exists()
+        if not _stamp_probe_salary_needs_work(force=force):
+            return
         changed = 0
         strict_fixed = 0
         fb_fixed = 0
@@ -6225,6 +6455,8 @@ def _backfill_salary_loop() -> None:
             )
     except Exception as e:
         print(f"warn: salary backfill failed: {e}")
+    finally:
+        _drop_stamp_snapshot()
 
 
 def _backfill_yoe_work_mode_loop() -> None:
@@ -6256,6 +6488,11 @@ def _backfill_yoe_work_mode_loop() -> None:
         fb_yoe_fixed = 0
         fb_mode_fixed = 0
         fb_changed = 0
+        if _stamp_use_jobs_db() and not _stamp_probe_yoe_needs_work(
+            force_undetermined=force_undetermined,
+            force_fallback=force_fallback,
+        ):
+            return
         with _lock:
             with locked_jobs_for_write() as data:
                 jobs = data.get("jobs") or []
@@ -6422,6 +6659,8 @@ def _backfill_yoe_work_mode_loop() -> None:
             )
     except Exception as e:
         print(f"warn: min_yoe/work_mode backfill failed: {e}")
+    finally:
+        _drop_stamp_snapshot()
 
 
 def _backfill_auto_delete_loop() -> None:

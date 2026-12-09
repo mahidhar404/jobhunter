@@ -1,0 +1,320 @@
+/* User-centric portal chrome. Scoped so theme files stay untouched.
+   Stale rows stay readable. New rows get a quiet inset mark, not a toast. */
+
+.ux-filter-tools {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, #222);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.ux-filter-tools .ux-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ux-filter-tools .ux-btn,
+.ux-banner .ux-btn,
+.ux-detail button {
+  border: 1px solid var(--border, #333);
+  background: transparent;
+  color: var(--text, #d2d6dc);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+/* Override list-density-1 nowrap crop: wrap up to ~2 chip rows, never clip horizontally. */
+#portal-app .job-row > :nth-child(2) {
+  min-width: 0;
+}
+#portal-app .job-row .meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-top: 5px;
+  max-height: 49px;
+  overflow: hidden;
+  max-width: 100%;
+}
+#portal-app .job-row .meta-line .tag {
+  flex: 0 1 auto;
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: 10px;
+  line-height: 1.3;
+  padding: 3px 6px;
+  min-height: 21px;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+#portal-app .job-row .meta-line .tag.meta-more {
+  flex: 0 0 auto;
+  color: var(--text-mute, #6a727c);
+  border-color: var(--border, #333);
+  background: transparent;
+  cursor: default;
+}
+#portal-app .job-row .meta-line .tag[hidden] {
+  display: none !important;
+}
+#ux-banner,
+.ux-banner {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border, #222);
+}
+/* Inside the floating pill (#ux-banner-slot, portal.css): controls fit its 20px height. */
+#ux-banner-slot > #ux-banner .ux-btn {
+  height: 16px;
+  padding: 0 8px;
+  border-radius: 999px;
+  line-height: 14px;
+}
+/* Nothing is painted outside the button in any state, so nothing pokes past the pill's
+   edge; keyboard focus is an inset ring. */
+#ux-banner-slot > #ux-banner .ux-btn,
+#ux-banner-slot > #ux-banner .ux-btn:focus,
+#ux-banner-slot > #ux-banner .ux-btn:active {
+  outline: none;
+  box-shadow: none;
+  -webkit-tap-highlight-color: transparent;
+}
+#ux-banner-slot > #ux-banner .ux-btn:focus-visible {
+  outline: none;
+  border-color: var(--blue, #3b9eff);
+  box-shadow: inset 0 0 0 1px var(--blue, #3b9eff);
+}
+#ux-banner-slot > #ux-banner .ux-banner-x {
+  width: 18px;
+  height: 16px;
+  margin-left: 0;
+  border-radius: 0;
+  font-size: 14px;
+}
+.ux-banner .ux-banner-fresh {
+  color: var(--green, #3ecf8e);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+.ux-banner .ux-banner-rest {
+  color: var(--text, #d2d6dc);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ux-banner .ux-btn {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  font-size: 11px;
+  line-height: 1.25;
+}
+/* The narrowed count never truncates; "since last visit" gives way first. */
+.ux-banner .ux-banner-note {
+  color: var(--text-mute, #6a727c);
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+/* Show all (new-only filter on): same box as Show, filled so the state is obvious. */
+.ux-banner .ux-banner-show[aria-pressed="true"] {
+  color: var(--green, #3ecf8e);
+  border-color: var(--green, #3ecf8e);
+  background: var(--green-dim, rgba(62, 207, 142, 0.14));
+}
+/* Show text takes the "N new" green on hover and keyboard focus; colour only, so nothing moves. */
+.ux-banner .ux-banner-show {
+  transition: color 120ms ease;
+}
+.ux-banner .ux-banner-show:hover,
+.ux-banner .ux-banner-show:focus-visible {
+  color: var(--green, #3ecf8e);
+}
+.ux-banner .ux-banner-x {
+  flex: 0 0 auto;
+  margin-left: auto;
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-mute, #6a727c);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  outline: none;
+  box-shadow: none;
+  transition: color 120ms ease;
+}
+/* Plain cross: hover and keyboard focus only turn it red (and a touch bolder). No ring,
+   no background, nothing outside the pill. The red is the focus indicator. */
+.ux-banner .ux-banner-x:hover,
+.ux-banner .ux-banner-x:focus-visible,
+.ux-banner .ux-banner-x:active {
+  background: transparent;
+  outline: none;
+  box-shadow: none;
+}
+.ux-banner .ux-banner-x:hover,
+.ux-banner .ux-banner-x:focus-visible {
+  color: var(--red, #e5484d);
+  font-weight: 700;
+}
+.ux-quiet {
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-dim, #8b919a);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.ux-shortcuts {
+  margin-top: 8px;
+  color: var(--text-dim, #8b919a);
+  font-size: 11px;
+}
+.ux-shortcuts summary {
+  cursor: pointer;
+}
+.ux-shortcuts ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+.ux-shortcuts kbd {
+  font-family: inherit;
+}
+#ux-status,
+.ux-muted {
+  margin: 4px 0 0;
+  color: var(--text-dim, #8b919a);
+  font-size: 11px;
+}
+.ux-drawer {
+  margin-top: 6px;
+}
+.ux-reasons {
+  display: block;
+  margin-top: 2px;
+  max-width: 100%;
+  font-size: 10px;
+  line-height: 1.25;
+  color: var(--text-mute, #6a727c);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ux-chip,
+.ux-why {
+  display: inline;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+}
+.ux-detail .ux-chip,
+.ux-detail-chips .ux-chip,
+.ux-detail-chips .ux-why {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 0 6px;
+  background: color-mix(in srgb, var(--text, #d2d6dc) 8%, transparent);
+}
+#portal-app .job-row.is-stale {
+  opacity: 0.72;
+}
+#portal-app .job-row.is-stale.selected,
+#portal-app .job-row.is-stale:focus {
+  opacity: 1;
+}
+#portal-app .job-row.is-new {
+  box-shadow: inset 3px 0 0 transparent;
+}
+.ux-empty p {
+  margin: 0 0 6px;
+}
+.ux-detail {
+  margin: 12px 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, #222);
+}
+.ux-detail .ux-h {
+  margin: 10px 0 4px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim, #8b919a);
+}
+.ux-detail textarea,
+.ux-detail input[type="text"],
+.ux-detail input[type="date"] {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 4px 0;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--border, #333);
+  border-radius: 4px;
+  padding: 6px;
+}
+.ux-similar {
+  margin: 0;
+  padding-left: 18px;
+}
+.ux-similar button {
+  background: none;
+  border: 0;
+  color: var(--blue, #8eb6ff);
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+}
+.ux-checks {
+  margin: 0;
+  padding-left: 18px;
+}
+.ux-files {
+  margin: 10px 0 14px;
+  padding: 8px 0 2px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+.ux-files:focus {
+  outline: 2px solid var(--blue-edge, #2a4a6a);
+  outline-offset: 2px;
+}
+.ux-file {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 4px 0;
+}
+.ux-file-label {
+  min-width: 7.5rem;
+}
+.ux-detail-actions,
+.ux-check-add,
+.ux-detail-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
