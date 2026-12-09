@@ -1,0 +1,26 @@
+[Unit]
+Description=Job Hunter production on Orange Pi (web+poll+worker, port 8788, beta)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/yoges/job-hunter-staging
+Environment=JOBHUNTER_ROOT=/home/yoges/job-hunter-staging
+Environment=TEST_MODE=1
+Environment=JOBS_STORE=sqlite
+Environment=JOBHUNTER_INSTANCE=orangepi
+Environment=JOBHUNTER_UI_BETA=1
+Environment=JOBHUNTER_DASHBOARD_PORT=8788
+Environment=JOBHUNTER_DASHBOARD_HOST=0.0.0.0
+Environment=JOBHUNTER_DOCTOR_SKIP_CDP=1
+Environment=JOBHUNTER_CONTINUOUS_POLL=1
+Environment=JOBHUNTER_NIGHT_QUIET=0
+Environment=PYTHONUTF8=1
+Environment=PYTHONIOENCODING=utf-8
+ExecStart=/home/yoges/job-hunter-staging/.venv/bin/python -m jobhunter start --roles web,poll,worker
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

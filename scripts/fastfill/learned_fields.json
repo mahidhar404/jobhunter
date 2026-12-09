@@ -1,4 +1,100 @@
 {
+ "are you authorized to work in the country without requiring any visa sponsorship": {
+  "label_example": "Are you authorized to work in the country without requiring any visa sponsorship",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 1,
+  "value": "Yes"
+ },
+ "are you currently based in or planning to relocate to the ny": {
+  "label_example": "Are you currently based in or planning to relocate to the NY",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 2,
+  "value": "Yes, willing to relocate"
+ },
+ "are you currently legally authorized to work in the us?": {
+  "label_example": "Are you currently legally authorized to work in the US?",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 1,
+  "value": "Yes"
+ },
+ "are you currently located in sf/nyc or open to relocation, i": {
+  "label_example": "Are you currently located in SF/NYC or open to relocation, i",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 1,
+  "value": "Yes, willing to relocate"
+ },
+ "are you legally authorized for employment in canada?": {
+  "label_example": "Are you legally authorized for employment in Canada?\u2731",
+  "platforms": [
+   "lever"
+  ],
+  "seen": 1,
+  "value": "Yes"
+ },
+ "are you legally authorized for employment in the united stat": {
+  "label_example": "Are you legally authorized for employment in the United Stat",
+  "platforms": [
+   "lever"
+  ],
+  "seen": 2,
+  "value": "Yes"
+ },
+ "are you legally authorized to work in india for yipitdata?": {
+  "label_example": "Are you legally authorized to work in India for YipitData?*",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 1,
+  "value": "Yes"
+ },
+ "are you legally authorized to work in the country for this p": {
+  "label_example": "Are you legally authorized to work in the country for this p",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 2,
+  "value": "Yes"
+ },
+ "are you legally authorized to work in the country that this role is based?": {
+  "label_example": "Are you legally authorized to work in the country that this role is based?*",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 2,
+  "value": "Yes"
+ },
+ "are you legally authorized to work in the country where the job is located?": {
+  "label_example": "Are you legally authorized to work in the country where the job is located? *",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 10,
+  "value": "Yes"
+ },
+ "are you legally authorized to work in the hiring country?": {
+  "label_example": "Are you legally authorized to work in the hiring country?*",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 1,
+  "value": "Yes"
+ },
+ "are you legally authorized to work in the location where this role is based?": {
+  "label_example": "Are you legally authorized to work in the location where this role is based?",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 2,
+  "value": "Yes"
+ },
  "are you legally authorized to work in the united states for": {
   "label_example": "Are you legally authorized to work in the United States for ",
   "platforms": [
@@ -7,12 +103,38 @@
   "seen": 8,
   "value": "Yes"
  },
+ "are you legally authorized to work in the united states for our company?": {
+  "label_example": "Are you legally authorized to work in the United States for our Company?*",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 1,
+  "value": "Yes"
+ },
+ "are you legally authorized to work in the united states for torc robotics?": {
+  "label_example": "Are you legally authorized to work in the United States for TORC Robotics?*",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 2,
+  "value": "Yes"
+ },
+ "are you legally authorized to work in the united states of america?": {
+  "label_example": "Are you legally authorized to work in the United States of America? *",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 3,
+  "value": "Yes"
+ },
  "are you legally authorized to work in the united states?": {
   "label_example": "Are you legally authorized to work in the United States?",
   "platforms": [
-   "ashby"
+   "ashby",
+   "greenhouse",
+   "lever"
   ],
-  "seen": 1,
+  "seen": 30,
   "value": "Yes"
  },
  "are you legally authorized to work in the us and can you provide proof if offere": {
@@ -20,8 +142,104 @@
   "platforms": [
    "greenhouse"
   ],
-  "seen": 6,
+  "seen": 12,
   "value": "Yes"
+ },
+ "are you legally authorized to work in the us on a w2 basis?": {
+  "label_example": "Are you legally authorized to work in the US on a W2 basis?\u2009",
+  "platforms": [
+   "bamboohr"
+  ],
+  "seen": 2,
+  "value": "Yes"
+ },
+ "are you legally authorized to work in the us?": {
+  "label_example": "Are you legally authorized to work in the US?*",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 1,
+  "value": "Yes"
+ },
+ "are you local to or willing to relocate?": {
+  "label_example": "Are you local to or willing to relocate?\u2731",
+  "platforms": [
+   "lever"
+  ],
+  "seen": 4,
+  "value": "Yes"
+ },
+ "are you open to relocation for this role?": {
+  "label_example": "Are you open to relocation for this role? *",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 5,
+  "value": "Yes, willing to relocate"
+ },
+ "are you willing to relocate to cape town at your own cost?": {
+  "label_example": "Are you willing to relocate to Cape Town at your own cost?*",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 2,
+  "value": "Chicago"
+ },
+ "do you have work authorization for the location the role is posted in?": {
+  "label_example": "Do you have work authorization for the location the role is posted in?",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 2,
+  "value": "Yes"
+ },
+ "do you have work authorization to work in that country?": {
+  "label_example": "Do you have work authorization to work in that country?",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 3,
+  "value": "Yes"
+ },
+ "do you need visa sponsorship?": {
+  "label_example": "Do you need visa sponsorship?",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 1,
+  "value": "No"
+ },
+ "do you need work visa sponsorship now or in the future? (e.g": {
+  "label_example": "Do you need work visa sponsorship now or in the future? (e.g",
+  "platforms": [
+   "lever"
+  ],
+  "seen": 1,
+  "value": "No"
+ },
+ "do you now or in the future require sponsorship to be employ": {
+  "label_example": "Do you now or in the future require sponsorship to be employ",
+  "platforms": [
+   "lever"
+  ],
+  "seen": 2,
+  "value": "No"
+ },
+ "do you now or in the future require sponsorship to be legall": {
+  "label_example": "Do you now or in the future require sponsorship to be legall",
+  "platforms": [
+   "lever"
+  ],
+  "seen": 1,
+  "value": "No"
+ },
+ "do you now or will you at any time in the future require sponsorship?": {
+  "label_example": "Do you now or will you at any time in the future require sponsorship?",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 1,
+  "value": "No"
  },
  "do you now or will you in the future, require sponsorship fo": {
   "label_example": "Do you now or will you in the future, require sponsorship fo",
@@ -30,6 +248,30 @@
   ],
   "seen": 1,
   "value": "No visa required"
+ },
+ "do you now, or will you at any point in the future, require sponsorship?": {
+  "label_example": "Do you now, or will you at any point in the future, require sponsorship?",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 6,
+  "value": "No"
+ },
+ "do you now, or will you in the future, require immigration sponsorship or suppor": {
+  "label_example": "Do you now, or will you in the future, require immigration sponsorship or suppor",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 4,
+  "value": "No"
+ },
+ "do you require visa sponsorship and relocation support?": {
+  "label_example": "Do you require visa sponsorship and relocation support?",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 1,
+  "value": "No"
  },
  "gender select one": {
   "label_example": "Gender Select One",
@@ -47,6 +289,30 @@
   "seen": 1,
   "value": "Internet job board"
  },
+ "if yes, will you now or in the future require sponsorship to": {
+  "label_example": "If yes, will you now or in the future require sponsorship to",
+  "platforms": [
+   "lever"
+  ],
+  "seen": 1,
+  "value": "No, will not require any sponsorship now or in the future"
+ },
+ "if you are not local, are you willing to relocate on your ow": {
+  "label_example": "If you are not local, are you willing to relocate on your ow",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 1,
+  "value": "Yes, willing to relocate"
+ },
+ "notice period": {
+  "label_example": "Notice Period *",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 2,
+  "value": "Immediately available"
+ },
  "phone device type select one required": {
   "label_example": "Phone Device Type Select One Required",
   "platforms": [
@@ -56,6 +322,14 @@
   ],
   "seen": 3,
   "value": "Mobile"
+ },
+ "please identify your u.s. veteran status": {
+  "label_example": "Please identify your U.S. veteran status*",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 6,
+  "value": "I am not a protected veteran"
  },
  "please provide your current veteran status. select one required": {
   "label_example": "Please provide your current Veteran status. Select One Required",
@@ -97,12 +371,29 @@
   "seen": 1,
   "value": "Decline to self-identify"
  },
- "veteran status": {
-  "label_example": "Veteran Status",
+ "sponsorship": {
+  "label_example": "Sponsorship",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 2,
+  "value": "No"
+ },
+ "u.s. work authorization": {
+  "label_example": "U.S. WORK AUTHORIZATION*",
   "platforms": [
    "greenhouse"
   ],
-  "seen": 17,
+  "seen": 2,
+  "value": "Yes"
+ },
+ "veteran status": {
+  "label_example": "Veteran Status",
+  "platforms": [
+   "greenhouse",
+   "ashby"
+  ],
+  "seen": 97,
   "value": "I am not a protected veteran"
  },
  "veteran status select one": {
@@ -121,6 +412,22 @@
   "seen": 1,
   "value": "I am not a veteran"
  },
+ "what is your contractual notice period?": {
+  "label_example": "What is your contractual notice period?*",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 4,
+  "value": "Immediately available"
+ },
+ "what is your notice period or earliest joining date?": {
+  "label_example": "What is your notice period or earliest joining date?*",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 2,
+  "value": "Immediately available"
+ },
  "what is your notice period/when is the earliest you could start?": {
   "label_example": "What is your notice period/when is the earliest you could start?",
   "platforms": [
@@ -128,6 +435,30 @@
   ],
   "seen": 1,
   "value": "Immediately available"
+ },
+ "what is your notice period?": {
+  "label_example": "What is your notice period?",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 3,
+  "value": "Immediately available"
+ },
+ "what is your veteran status?": {
+  "label_example": "What is your veteran status?",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 1,
+  "value": "I am not a protected veteran"
+ },
+ "what office(s) would you be willing to relocate to? (select": {
+  "label_example": "What office(s) would you be willing to relocate to? (Select ",
+  "platforms": [
+   "lever"
+  ],
+  "seen": 4,
+  "value": "Dallas, Texas"
  },
  "what's your earliest start date?": {
   "label_example": "What's your earliest start date?",
@@ -137,13 +468,55 @@
   "seen": 1,
   "value": "Immediately available"
  },
+ "when can you start a new role?": {
+  "label_example": "When can you start a new role?",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 12,
+  "value": "Immediately available"
+ },
+ "when is the earliest you can start this position? if you do": {
+  "label_example": "When is the earliest you can start this position? If you do ",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 1,
+  "value": "Example Corp"
+ },
+ "will you now or in the future require company sponsorship to": {
+  "label_example": "Will you now or in the future require company sponsorship to",
+  "platforms": [
+   "greenhouse"
+  ],
+  "seen": 9,
+  "value": "Yes"
+ },
+ "will you now or in the future require employment visa sponsorship to work in the": {
+  "label_example": "Will you now or in the future require employment visa sponsorship to work in the",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 1,
+  "value": "No"
+ },
+ "will you now or in the future require immigration sponsorship to work for crusoe": {
+  "label_example": "Will you now or in the future require immigration sponsorship to work for Crusoe",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 2,
+  "value": "No"
+ },
  "will you now or in the future require sponsorship for employ": {
   "label_example": "Will you now or in the future require sponsorship for employ",
   "platforms": [
-   "lever"
+   "lever",
+   "ashby",
+   "greenhouse"
   ],
-  "seen": 4,
-  "value": "No"
+  "seen": 9,
+  "value": "No visa required"
  },
  "will you now or in the future require sponsorship for employment visa status (e.": {
   "label_example": "Will you now or in the future require sponsorship for employment visa status (e.",
@@ -158,7 +531,7 @@
   "platforms": [
    "greenhouse"
   ],
-  "seen": 14,
+  "seen": 15,
   "value": "No"
  },
  "will you now or in the future require sponsorship?": {
@@ -169,12 +542,76 @@
   "seen": 1,
   "value": "No"
  },
+ "will you now or in the future require visa sponsorship (h1b, etc) for employment": {
+  "label_example": "Will you now or in the future require visa sponsorship (H1B, etc) for employment",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 1,
+  "value": "No"
+ },
+ "will you now or in the future require visa sponsorship (h1b, etc.) to work in th": {
+  "label_example": "Will you now or in the future require visa sponsorship (H1B, etc.) to work in th",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 1,
+  "value": "No"
+ },
  "will you now or in the future require visa sponsorship to work in the united sta": {
   "label_example": "Will you now or in the future require visa sponsorship to work in the United Sta",
   "platforms": [
    "ashby"
   ],
+  "seen": 2,
+  "value": "No"
+ },
+ "will you now or in the future require visa sponsorship?": {
+  "label_example": "Will you now or in the future require visa sponsorship?",
+  "platforms": [
+   "ashby"
+  ],
   "seen": 1,
+  "value": "No"
+ },
+ "will you now or in the future, require sponsorship?": {
+  "label_example": "Will you now or in the future, require sponsorship?",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 2,
+  "value": "No"
+ },
+ "will you now, or in the future, require sponsorship for empl": {
+  "label_example": "Will you now, or in the future, require sponsorship for empl",
+  "platforms": [
+   "lever"
+  ],
+  "seen": 1,
+  "value": "No"
+ },
+ "will you now, or in the future, require sponsorship for employment visa status (": {
+  "label_example": "Will you now, or in the future, require sponsorship for employment visa status (",
+  "platforms": [
+   "lever"
+  ],
+  "seen": 1,
+  "value": "No"
+ },
+ "will you require relocation for this position?": {
+  "label_example": "Will you require relocation for this position?\u2731",
+  "platforms": [
+   "lever"
+  ],
+  "seen": 2,
+  "value": "Yes, willing to relocate"
+ },
+ "will you require sponsorship for employment now or in the fu": {
+  "label_example": "Will you require sponsorship for employment now or in the fu",
+  "platforms": [
+   "lever"
+  ],
+  "seen": 4,
   "value": "No"
  },
  "will you require sponsorship now or in the future for employment in the us?": {
@@ -182,15 +619,31 @@
   "platforms": [
    "ashby"
   ],
-  "seen": 4,
+  "seen": 7,
   "value": "No"
+ },
+ "willing to relocate": {
+  "label_example": "Willing to relocate",
+  "platforms": [
+   "workday"
+  ],
+  "seen": 6,
+  "value": "Willing to relocate"
+ },
+ "work authorization: are you currently legally authorized to work in the country": {
+  "label_example": "Work Authorization: Are you currently legally authorized to work in the country ",
+  "platforms": [
+   "ashby"
+  ],
+  "seen": 1,
+  "value": "Yes"
  },
  "would you require relocation to irvine, ca?": {
   "label_example": "Would you require relocation to Irvine, CA? *",
   "platforms": [
    "greenhouse"
   ],
-  "seen": 6,
+  "seen": 8,
   "value": "Yes, willing to relocate"
  }
 }

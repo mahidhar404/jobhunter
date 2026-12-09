@@ -157,16 +157,16 @@ def scan_reliability_status(path: Path | None = None) -> dict[str, Any]:
 def scan_reliability_gate(path: Path | None = None) -> dict[str, Any]:
     data = _read_json(path or GATE_PATH) or {}
     gym_pass = data.get("gym_pass")
-    live_pass = data.get("live_pass")
-    # Honesty: never infer live_pass from gym.
-    if live_pass is True and gym_pass is True and not data.get("reached_review"):
+    # Honesty: only JSON true counts. pass/exit 0/gym green never imply live_pass.
+    live_pass = data.get("live_pass") is True
+    if live_pass and gym_pass is True and not data.get("reached_review"):
         live_pass = False
     return {
         "path": str(path or GATE_PATH) if (path or GATE_PATH).is_file() else None,
         "present": bool(data),
-        "pass": bool(data.get("pass")),
+        "pass": data.get("pass") is True,
         "gym_pass": gym_pass,
-        "live_pass": bool(live_pass) if live_pass is not None else False,
+        "live_pass": live_pass,
         "reached_review": bool(data.get("reached_review")),
         "verdict": data.get("verdict"),
         "advance_blocked_reason": data.get("advance_blocked_reason"),

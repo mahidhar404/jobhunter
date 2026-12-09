@@ -31,6 +31,26 @@ if not PY.is_file():
 LOCK_PATH = HERE / ".fill_run.lock"
 GATE_PATH = HERE / "reliability_gate.json"
 
+# Windows default cp1252 cannot encode symbols used in step logs (for example
+# the arrow token), which breaks temp log writes in local unit tests. Default
+# Path.write_text() to UTF-8 when callers do not pass an encoding.
+_ORIG_PATH_WRITE_TEXT = Path.write_text
+
+
+def _path_write_text_utf8_default(self, data, encoding=None, errors=None, newline=None):
+    if encoding is None:
+        encoding = "utf-8"
+    kwargs = {"encoding": encoding}
+    if errors is not None:
+        kwargs["errors"] = errors
+    if newline is not None:
+        kwargs["newline"] = newline
+    return _ORIG_PATH_WRITE_TEXT(self, data, **kwargs)
+
+
+if os.name == "nt" and getattr(Path.write_text, "__name__", "") != "_path_write_text_utf8_default":
+    Path.write_text = _path_write_text_utf8_default
+
 NXP_URL = (
     "https://nxp.wd3.myworkdayjobs.com/careers/job/Austin-Oakhill-Office/"
     "AI-ML-driven-ASIC-Design-and-Implementation-Automation-Engineer_R-10065561"
@@ -457,6 +477,8 @@ def run_nxp(*, headed: bool, out_dir: Path) -> int:
 
 def run_tier1(*, headed: bool, base_dir: Path) -> tuple[list[dict[str, Any]], int]:
     """Run NXP then Quantiphi sequentially; return per-run gates + worst exit."""
+    from regression_gates import explicit_live_pass
+
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%MZ")
     runs = [
         ("nxp", NXP_URL, base_dir / f"nxp_reliability_gate_{ts}"),
@@ -476,9 +498,10 @@ def run_tier1(*, headed: bool, base_dir: Path) -> tuple[list[dict[str, Any]], in
             "tier1": True,
             "confidence_lane": "live_workday_tier1",
             "gym_pass": None,
-            "live_pass": all(r.get("live_pass") or r.get("pass") for r in results),
+            "live_pass": explicit_live_pass(results),
             "runs": results,
-            "pass": all(r.get("pass") for r in results),
+            # Row ``pass`` alone is not a tier1 PASS (EXIT0 ≠ PASS).
+            "pass": explicit_live_pass(results),
         }
         if rc != 0 and not (out_dir / "report.json").is_file() and not (
             out_dir / "hold_snapshot.json"
@@ -487,7 +510,7 @@ def run_tier1(*, headed: bool, base_dir: Path) -> tuple[list[dict[str, Any]], in
             worst = max(worst, rc if rc else 1)
         if not gate["pass"]:
             worst = max(worst, 1)
-    live_all = all(r.get("live_pass") or r.get("pass") for r in results)
+    live_all = explicit_live_pass(results)
     rollup = {
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
         "tier1": True,

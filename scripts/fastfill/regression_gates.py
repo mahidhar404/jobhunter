@@ -107,19 +107,15 @@ def gate_tier1() -> tuple[int, str]:
             gym_codes.append(c)
         elif label == "reliability_gate --skip-run":
             live_code = c
-            # Prefer explicit live_pass from gate JSON when present
+            # EXIT0 ≠ PASS — never infer live_pass from process exit.
             gate_path = HERE / "reliability_gate.json"
+            g = None
             if gate_path.is_file():
                 try:
                     g = json.loads(gate_path.read_text(encoding="utf-8"))
-                    if "live_pass" in g:
-                        live_pass = bool(g.get("live_pass"))
-                    else:
-                        live_pass = bool(g.get("pass"))
                 except Exception:
-                    live_pass = c == 0
-            else:
-                live_pass = c == 0
+                    g = None
+            live_pass = live_pass_from_gate(g, exit_code=c)
         if c != 0:
             worst = max(worst, c if c else 1)
 
@@ -147,12 +143,38 @@ def gate_tier1() -> tuple[int, str]:
     return worst, "\n".join(parts)
 
 
+def explicit_live_pass(results: list | None) -> bool:
+    """True only when every run sets ``live_pass is True``.
+
+    A row ``pass`` flag and a process exit of 0 are not a live PASS.
+    An empty run list is not a PASS (``all([])`` would be vacuously true).
+    """
+    if not results:
+        return False
+    return all(isinstance(row, dict) and row.get("live_pass") is True for row in results)
+
+
+def live_pass_from_gate(gate: dict | None, exit_code: int | None = None) -> bool:
+    """Explicit live_pass only. Process exit — including 0 — is never a fill PASS."""
+    del exit_code  # honesty: unused
+    if not isinstance(gate, dict):
+        return False
+    if "live_pass" in gate:
+        # Strict True. bool("false") and bool(1) must not count as a live PASS.
+        return gate.get("live_pass") is True
+    # Older live scorer artifacts: accept ``pass`` only on the live lane.
+    if gate.get("confidence_lane") == "live_workday_artifact" and gate.get("pass") is True:
+        return True
+    return False
+
+
 def gate_unit_honesty() -> tuple[int, str]:
     """L0: honest metrics + vision + attribution self-tests."""
     parts: list[str] = []
     code = 0
     for script, args in (
         ("test_honest_metrics.py", []),
+        ("test_honesty_snugness.py", []),
         ("vision_judge.py", ["--self-test"]),
         ("fill_attribution.py", ["--self-test"]),
     ):
@@ -204,7 +226,12 @@ def gate_eval_summary_safety(summary_path: Path | None = None) -> tuple[int, str
     return code, msg
 
 
-def check_agent2_vision(judge: dict, *, shot_exists: bool) -> list[str]:
+def check_agent2_vision(
+    judge: dict,
+    *,
+    shot_exists: bool,
+    leftovers: list | None = None,
+) -> list[str]:
     """Agent2 merge-block rules for SUCCESS-shaped COMPLETE claims."""
     fails: list[str] = []
     if judge.get("never_submit") is False:
@@ -219,6 +246,26 @@ def check_agent2_vision(judge: dict, *, shot_exists: bool) -> list[str]:
         fails.append("agent2_heuristic_complete_with_png")
     if verdict == "COMPLETE" and (empties or (source == "heuristic_report" and shot_exists)):
         fails.append("agent2_verdict_complete_dishonest")
+    rows = leftovers if leftovers is not None else judge.get("leftovers")
+    hard = []
+    if isinstance(rows, list):
+        try:
+            from page_progress import is_essay_leftover
+
+            hard = [
+                u
+                for u in rows
+                if isinstance(u, dict)
+                and not is_essay_leftover(u)
+                and str(u.get("reason") or "")
+                not in ("already_correct_skip", "already_correct_keep")
+            ]
+        except Exception:
+            hard = [u for u in rows if isinstance(u, dict)]
+    if complete and hard:
+        fails.append("agent2_complete_with_leftovers")
+    if verdict == "COMPLETE" and hard:
+        fails.append("agent2_verdict_complete_with_leftovers")
     return fails
 
 
@@ -293,7 +340,11 @@ def gate_cycle_dir(
     if vision_path.is_file():
         try:
             judge = json.loads(vision_path.read_text())
-            a2 = check_agent2_vision(judge, shot_exists=shot.is_file())
+            a2 = check_agent2_vision(
+                judge,
+                shot_exists=shot.is_file(),
+                leftovers=report.get("leftovers"),
+            )
             fails.extend(a2)
             if judge.get("complete") is True:
                 claim_success = True
@@ -383,13 +434,34 @@ def self_test() -> dict[str, Any]:
     )
     assert "agent2_heuristic_complete_with_png" in a2
 
+    a2_left = check_agent2_vision(
+        {
+            "complete": True,
+            "empty_fields": [],
+            "source": "dom",
+            "verdict": "COMPLETE",
+            "never_submit": True,
+        },
+        shot_exists=False,
+        leftovers=[{"label": "email", "reason": "live_required_empty"}],
+    )
+    assert "agent2_complete_with_leftovers" in a2_left
+
+    assert live_pass_from_gate(None, exit_code=0) is False
+    assert live_pass_from_gate({"pass": True}, exit_code=0) is False
+    assert live_pass_from_gate({"live_pass": False, "pass": True}, exit_code=0) is False
+    assert live_pass_from_gate({"live_pass": True}, exit_code=1) is True
+
     a3 = check_agent3_attribution(
         {"false_success": [{"type": "LINKEDIN"}], "blank_bugs": []},
         claim_success=True,
     )
     assert any(x.startswith("agent3_false_success") for x in a3)
 
-    return {"ok": True, "checks": ["gate_exit_code", "flash_off", "agent2", "agent3"]}
+    return {
+        "ok": True,
+        "checks": ["gate_exit_code", "flash_off", "agent2", "agent3", "exit0_ne_pass"],
+    }
 
 
 def main() -> int:

@@ -321,8 +321,8 @@
       "label_pattern": "preferred first name",
       "platform": "greenhouse",
       "reason": "UNFILLABLE_AFTER_2: live_empty_after_claimed_verified",
-      "seen": 6,
-      "updated_at": "2026-08-26T19:04:37Z"
+      "seen": 25,
+      "updated_at": "2026-10-30T07:39:10Z"
     },
     {
       "avoid_strategy": "refill",
@@ -330,8 +330,8 @@
       "label_pattern": "preferred first name",
       "platform": "gh",
       "reason": "UNFILLABLE_AFTER_2: live_empty_after_claimed_verified",
-      "seen": 13,
-      "updated_at": "2026-08-26T19:04:39Z"
+      "seen": 21,
+      "updated_at": "2026-10-30T00:17:18Z"
     },
     {
       "avoid_strategy": "retry_same_selector",
@@ -339,8 +339,8 @@
       "label_pattern": "school*",
       "platform": "gh",
       "reason": "UNFILLABLE_AFTER_2: gh_select_failed",
-      "seen": 13,
-      "updated_at": "2026-08-26T19:04:39Z"
+      "seen": 21,
+      "updated_at": "2026-10-30T00:17:18Z"
     },
     {
       "avoid_strategy": "refill_pass_1",
@@ -1808,6 +1808,24 @@
       "reason": "UNFILLABLE_AFTER_2: no_value",
       "seen": 1,
       "updated_at": "2026-08-19T13:23:57Z"
+    },
+    {
+      "avoid_strategy": "low_success_selector",
+      "field_type": "MARKETING_CONSENT",
+      "label_pattern": "yes - i consent to receiving text messages",
+      "platform": "ashby",
+      "reason": "unverified_readback",
+      "seen": 6,
+      "updated_at": "2026-10-28T16:41:55Z"
+    },
+    {
+      "avoid_strategy": "low_success_selector",
+      "field_type": "MARKETING_CONSENT",
+      "label_pattern": "check yes or no to indicate your agreement to receive text m",
+      "platform": "ashby",
+      "reason": "unverified_readback",
+      "seen": 8,
+      "updated_at": "2026-10-29T04:18:09Z"
     }
   ],
   "version": 1

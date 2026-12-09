@@ -74,9 +74,15 @@ async def verify_before_touch(
                 lock_ok = True
                 try:
                     from field_done import field_is_done_from_readback
+                    from verified_select import fos_readback_rejected_by_cs_policy
 
-                    lock_v = field_is_done_from_readback(rb, meta, want or None)
-                    lock_ok = bool(lock_v.ok)
+                    if ft in ("FIELD_OF_STUDY", "DISCIPLINE", "MAJOR") and (
+                        fos_readback_rejected_by_cs_policy(report, rb)
+                    ):
+                        lock_ok = False
+                    else:
+                        lock_v = field_is_done_from_readback(rb, meta, want or None)
+                        lock_ok = bool(lock_v.ok)
                 except Exception:
                     lock_ok = False
                 if not lock_ok:
@@ -157,6 +163,35 @@ async def verify_before_touch(
         verdict = await field_is_done(page, meta, want or None)
     except Exception as e:
         return TouchDecision("touch", f"field_done_probe_error:{e}")
+
+    rb_live = str(verdict.readback or "")[:120]
+    if verdict.ok and ft in ("FIELD_OF_STUDY", "DISCIPLINE", "MAJOR"):
+        try:
+            from verified_select import fos_readback_rejected_by_cs_policy
+
+            if fos_readback_rejected_by_cs_policy(report, rb_live):
+                verdict_reason = "fos_chip_no_intent"
+                if report is not None:
+                    try:
+                        from flight_recorder import note_flight
+
+                        note_flight(
+                            report,
+                            "gate",
+                            action="touch",
+                            layer="fill_contract",
+                            field_meta=meta,
+                            intent=want,
+                            gate_kind="verify_before_touch",
+                            gate_result="touch",
+                            gate_reason=verdict_reason,
+                            readback=rb_live or None,
+                        )
+                    except Exception:
+                        pass
+                return TouchDecision("touch", verdict_reason)
+        except Exception:
+            pass
 
     if not verdict.ok:
         # Touch path — log why we are about to rewrite/fill (live visibility).
@@ -296,6 +331,21 @@ async def commit_fill(
     ft = str(meta.get("type") or "").upper()
     if ft in ("FIELD_OF_STUDY", "DISCIPLINE", "MAJOR"):
         meta.setdefault("dom_chip", True)
+        # ACE 5653: working intent echoed the chip (African-American Studies)
+        # while fill_values stayed Computer Science. Matching the echo is not
+        # a FoS commit.
+        if isinstance(report, dict):
+            try:
+                from verified_select import (
+                    fos_chip_fails_intent,
+                    fos_cs_data_policy_intent,
+                )
+
+                policy = fos_cs_data_policy_intent(report)
+                if policy and (not want or fos_chip_fails_intent(policy, want)):
+                    want = policy
+            except Exception:
+                pass
 
     b = (before or "").strip()
     if not b and locator is not None:
@@ -521,6 +571,170 @@ async def commit_fill(
     )
 
 
+_DISHONEST_METRIC_KEYS = (
+    "dishonest_row_label",
+    "dishonest_row_reason",
+    "dishonest_row_count",
+)
+_DISHONEST_HIST_CAP = 20
+
+
+def _flight_dishonest(report: dict, detail: dict, *, via: str) -> None:
+    """Put the offender in flight.jsonl / flight.log (run.log) — never raises."""
+    try:
+        from flight_recorder import note_flight
+
+        note_flight(
+            report,
+            "dishonest_row",
+            action="filled_rows_not_honest",
+            layer="fill_contract",
+            label=str(detail.get("label") or "") or None,
+            field_type=str(detail.get("type") or "") or None,
+            selector=str(detail.get("selector") or "") or None,
+            gate_kind="filled_rows_not_honest",
+            gate_result="blocked",
+            gate_reason=(
+                f"{detail.get('label')}: {detail.get('reason')} "
+                f"(value={detail.get('value')!r} readback={detail.get('readback')!r})"
+            ),
+            readback=str(detail.get("readback") or "") or None,
+            extra={"via": via, "index": detail.get("index")},
+        )
+    except Exception:
+        pass
+
+
+def _parent_report(report: dict) -> dict | None:
+    """Outer fast_fill report when ``report`` is the inner Workday report."""
+    parent = report.get("_step_report")
+    return parent if isinstance(parent, dict) and parent is not report else None
+
+
+def merge_dishonest_state(dst: dict | None, src: dict | None, *, flight: bool = False) -> bool:
+    """Fold dishonest-row diagnostics from ``src`` into ``dst`` (idempotent).
+
+    Used when the inner Workday report is merged into the outer fast_fill report
+    (``_merge_workday_into_report`` copies a fixed key list and used to drop
+    these), and by the final ``metrics`` rebuild. Never clears existing data.
+    Returns True when ``dst`` now carries a detail.
+    """
+    if not isinstance(dst, dict) or not isinstance(src, dict):
+        return isinstance(dst, dict) and isinstance(dst.get("advance_blocked_detail"), dict)
+    src_metrics = src.get("metrics") if isinstance(src.get("metrics"), dict) else {}
+    src_detail = src.get("advance_blocked_detail")
+    src_rows = src.get("advance_blocked_rows")
+    had_detail = isinstance(dst.get("advance_blocked_detail"), dict)
+
+    if isinstance(src_rows, list) and src_rows:
+        hist = dst.get("advance_blocked_rows")
+        if not isinstance(hist, list):
+            hist = dst["advance_blocked_rows"] = []
+        for row in src_rows:
+            if isinstance(row, dict) and row not in hist:
+                hist.append(row)
+        del hist[:-_DISHONEST_HIST_CAP]
+    if isinstance(src_detail, dict):
+        # Latest wins when src has one; otherwise keep whatever dst already has.
+        dst["advance_blocked_detail"] = dict(src_detail)
+    elif not had_detail and isinstance(dst.get("advance_blocked_rows"), list) and dst["advance_blocked_rows"]:
+        dst["advance_blocked_detail"] = dict(dst["advance_blocked_rows"][-1])
+
+    reassert_dishonest_metrics(dst, extra_metrics=src_metrics)
+    if (
+        flight
+        and not had_detail
+        and isinstance(dst.get("advance_blocked_detail"), dict)
+    ):
+        _flight_dishonest(dst, dst["advance_blocked_detail"], via="merge")
+    return isinstance(dst.get("advance_blocked_detail"), dict)
+
+
+def reassert_dishonest_metrics(
+    report: dict | None, *, extra_metrics: dict | None = None
+) -> None:
+    """Re-stamp ``metrics.dishonest_row_*`` from detail/history (survives rebuild).
+
+    ``report["metrics"]`` is rebuilt wholesale by the Workday finalizer; call
+    this after any such replace. Existing larger counts are never lowered.
+    """
+    if not isinstance(report, dict):
+        return
+    detail = report.get("advance_blocked_detail")
+    rows = report.get("advance_blocked_rows")
+    if not isinstance(detail, dict) and isinstance(rows, list) and rows:
+        last = rows[-1]
+        if isinstance(last, dict):
+            detail = report["advance_blocked_detail"] = dict(last)
+    metrics = report.get("metrics")
+    if not isinstance(metrics, dict):
+        metrics = {}
+    prior = extra_metrics if isinstance(extra_metrics, dict) else {}
+    count = max(
+        int(metrics.get("dishonest_row_count") or 0),
+        int(prior.get("dishonest_row_count") or 0),
+        len(rows) if isinstance(rows, list) else 0,
+    )
+    label = reason = None
+    if isinstance(detail, dict):
+        label, reason = detail.get("label"), detail.get("reason")
+    label = label if label is not None else (
+        metrics.get("dishonest_row_label") or prior.get("dishonest_row_label")
+    )
+    reason = reason if reason is not None else (
+        metrics.get("dishonest_row_reason") or prior.get("dishonest_row_reason")
+    )
+    if not (count or label or reason):
+        return
+    metrics["dishonest_row_label"] = label
+    metrics["dishonest_row_reason"] = reason
+    metrics["dishonest_row_count"] = count
+    report["metrics"] = metrics
+
+
+def record_dishonest_row(report: dict, offender: dict) -> None:
+    """Persist the row that tripped ``filled_rows_not_honest``.
+
+    Transient rows can vanish before the final report, so keep a history.
+    Written to ``advance_blocked_detail`` (latest), ``advance_blocked_rows``
+    (capped history) and ``metrics``. Not appended to ``leftovers`` — those
+    feed Flash/coverage counts and this row is diagnostic only.
+
+    Also mirrored onto the outer fast_fill report (``_step_report``) and the
+    flight recorder / run.log, because the Workday inner report is a separate
+    dict whose fields are only copied into report.json by an allow-list merge.
+    """
+    if not isinstance(report, dict) or not isinstance(offender, dict):
+        return
+    detail = dict(offender)
+    detail["gate"] = "filled_rows_not_honest"
+    report["advance_blocked_detail"] = detail
+    hist = report.setdefault("advance_blocked_rows", [])
+    if isinstance(hist, list):
+        hist.append(detail)
+        del hist[:-_DISHONEST_HIST_CAP]
+    metrics = report.get("metrics")
+    if not isinstance(metrics, dict):
+        metrics = report["metrics"] = {}
+    metrics["dishonest_row_label"] = detail.get("label")
+    metrics["dishonest_row_reason"] = detail.get("reason")
+    metrics["dishonest_row_count"] = int(metrics.get("dishonest_row_count") or 0) + 1
+    parent = _parent_report(report)
+    if parent is not None:
+        parent["advance_blocked_detail"] = dict(detail)
+        phist = parent.setdefault("advance_blocked_rows", [])
+        if isinstance(phist, list):
+            phist.append(dict(detail))
+            del phist[:-_DISHONEST_HIST_CAP]
+        pm = parent.get("metrics")
+        if not isinstance(pm, dict):
+            pm = parent["metrics"] = {}
+        pm["dishonest_row_label"] = detail.get("label")
+        pm["dishonest_row_reason"] = detail.get("reason")
+        pm["dishonest_row_count"] = int(pm.get("dishonest_row_count") or 0) + 1
+    _flight_dishonest(parent if parent is not None else report, detail, via="advance")
+
+
 async def advance_page_if_ready(page, report: dict | None) -> AdvanceDecision:
     """Advance only when filled rows are honest and page has no blockers."""
     if report is None:
@@ -643,11 +857,13 @@ async def advance_page_if_ready(page, report: dict | None) -> AdvanceDecision:
 
     try:
         from field_done import (
-            filled_rows_honest,
             filter_required_empty_false_incomplete,
+            first_dishonest_row,
         )
 
-        if not filled_rows_honest(report):
+        offender = first_dishonest_row(report)
+        if offender is not None:
+            record_dishonest_row(report, offender)
             return _flight_adv(AdvanceDecision(False, "filled_rows_not_honest"))
 
         try:
@@ -720,6 +936,14 @@ async def finalize_widget_rows(
             out.append(row)
             continue
         captured = dict(row)
+        # Upside: location/zip absent N/A rows must not WRONG:still_empty audit.
+        reason = str(captured.get("reason") or "")
+        if captured.get("not_applicable") or reason in (
+            "location_field_absent_on_form",
+            "zip_field_absent_on_form",
+        ):
+            out.append(captured)
+            continue
 
         async def _noop(r: dict = captured) -> dict:
             return r
@@ -732,6 +956,10 @@ async def finalize_widget_rows(
                     "selector": captured.get("selector") or "",
                     "automation_id": captured.get("automation_id") or "",
                     "mode": captured.get("mode") or "",
+                    "label": captured.get("label") or "",
+                    "picked": captured.get("picked") or "",
+                    "value": captured.get("value") or "",
+                    "readback": captured.get("readback") or captured.get("shown") or "",
                 },
                 str(captured.get("value") or captured.get("picked") or ""),
                 _noop,

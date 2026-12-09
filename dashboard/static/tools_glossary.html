@@ -1,0 +1,104 @@
+﻿<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Applicant glossary — OmniDex</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/satellite.css">
+<style>
+  main { max-width: 920px; display: grid; gap: 14px; }
+  section { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px 14px; }
+  section h2 { font-size: 11px; margin: 0 0 8px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; }
+  dl { margin: 0; }
+  dt { font-weight: 600; margin-top: 10px; }
+  dd { margin: 4px 0 0; color: var(--text-dim); font-size: 13px; }
+  .search-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  input[type=search] { flex: 1 1 220px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 10px; color: var(--text); }
+  input[type=search]:focus-visible { outline: none; border-color: var(--focus-ring); box-shadow: 0 0 0 1px var(--focus-ring); }
+</style>
+</head>
+<body>
+<a class="satellite-skip-link" href="#satellite-main">Skip to main content</a>
+<header class="satellite-header">
+  <a class="satellite-brand" href="/" title="OmniDex dashboard"><span class="mark">OmniDex</span></a>
+  <h1 class="satellite-title">Applicant glossary</h1>
+  <span class="sp"></span>
+  <nav class="satellite-nav" aria-label="OmniDex satellite navigation">
+    <a href="/">Dashboard</a>
+    <a href="/market">Intel</a>
+    <a href="/market/explore">Explorer</a>
+    <a href="/hive">Hive</a>
+    <a href="/cover-letter">Cover letter</a>
+    <a href="/applicant/funnel">Funnel</a>
+    <a href="/applicant/checklist">Checklist</a>
+    <a href="/applicant/prep">Prep</a>
+    <a href="/applicant/gap">Gap</a>
+    <a href="/applicant/signals">Signals</a>
+    <a href="/applicant/dashboard">Hub</a>
+    <a href="/tools/glossary" aria-current="page">Glossary</a>
+  </nav>
+</header>
+<main id="satellite-main" tabindex="-1" aria-live="polite" aria-busy="true">
+  <section>
+    <div class="search-row">
+      <label class="mute" for="q">Filter</label>
+      <input id="q" type="search" placeholder="term or definition" autocomplete="off">
+    </div>
+  </section>
+  <div id="groups"></div>
+</main>
+<script src="/satellite_nav.js"></script>
+<script>
+const esc = (v) => String(v ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const emptyState = (msg) => (window.SatelliteNav ? SatelliteNav.emptyStateHTML(msg) : `<p class="mute">${esc(msg)}</p>`);
+let ALL = [];
+
+function renderGroups(filter) {
+  const el = document.getElementById('groups');
+  const q = (filter || '').trim().toLowerCase();
+  const byGroup = {};
+  ALL.forEach((e) => {
+    if (q && !(e.term.toLowerCase().includes(q) || e.definition.toLowerCase().includes(q))) return;
+    (byGroup[e.group] ||= []).push(e);
+  });
+  const names = Object.keys(byGroup).sort();
+  if (!names.length) { el.innerHTML = emptyState('No glossary entries match your filter.'); return; }
+  const slug = (g) => g.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  el.innerHTML = names.map(g => `<section id="${esc(slug(g))}"><h2>${esc(g)}</h2><dl>` +
+    byGroup[g].map(e => `<dt>${esc(e.term)}</dt><dd>${esc(e.definition)}</dd>`).join('') +
+    '</dl></section>').join('');
+}
+
+async function load() {
+  const main = document.getElementById('satellite-main');
+  main.setAttribute('aria-busy', 'true');
+  document.getElementById('groups').innerHTML = window.SatelliteNav ? SatelliteNav.cardsSkeletonHTML(3) : '<p class="mute">Loading…</p>';
+  const r = await fetch('/api/tools/glossary', { credentials: 'same-origin' });
+  if (r.status === 401) { location.href = '/login'; return; }
+  const d = await r.json();
+  if (!d.ok) {
+    document.getElementById('groups').innerHTML = emptyState('Glossary unavailable.');
+    main.setAttribute('aria-busy', 'false');
+    return;
+  }
+  ALL = d.entries || [];
+  renderGroups('');
+  document.getElementById('q').oninput = (e) => renderGroups(e.target.value);
+  main.setAttribute('aria-busy', 'false');
+  scrollHash();
+}
+
+function scrollHash() {
+  const id = (location.hash || '').replace(/^#/, '');
+  if (id) document.getElementById(id)?.scrollIntoView({ block: 'start' });
+}
+
+load();
+</script>
+</body>
+</html>

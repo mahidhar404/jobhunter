@@ -57,6 +57,72 @@ def _fill_run_stale(job_id: str, *, fill_gen: int | None = None) -> bool:
     return live != ctx[1]
 
 
+def _refresh_tectonic_job_log(
+    job_id: str,
+    resume_tex: Path,
+    *,
+    ok: bool,
+    compile_exit: int = 0,
+    note: str = "",
+    captured_output: str = "",
+) -> Path:
+    """Overwrite ``logs/tectonic_{job_id}.log`` after a successful PDF handoff.
+
+    First-pass failures (e.g. Missing $ inserted) stay in the log when a later
+    sanitize/recompile fixes ``resume.tex`` without re-running ``_run_subprocess_step``,
+    which makes log-vs-PDF checks false-alarm. On OK we stamp a machine-readable
+    status line and optionally refresh output from a quick tectonic run.
+    """
+    log_path = ROOT / "logs" / f"tectonic_{job_id}.log"  # noqa: F821
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    header = [
+        f"job-hunter-tectonic-status: {'OK' if ok else 'FAILED'}",
+        f"exit_code: {compile_exit}",
+        f"updated_at: {now_iso()}",  # noqa: F821
+    ]
+    if note:
+        header.append(f"note: {note}")
+    tex = Path(resume_tex)
+    body = (captured_output or "").strip()
+    if ok and tex.is_file():
+        try:
+            run_kw: dict = {
+                "capture_output": True,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "timeout": 120,
+                "cwd": str(tex.parent),
+            }
+            try:
+                from jobhunter.platform.spawn import hidden_child_kwargs
+
+                run_kw.update(hidden_child_kwargs())
+            except Exception:
+                pass
+            proc = subprocess.run(  # noqa: F821
+                [TECTONIC_BIN, "-o", str(tex.parent), str(tex)],  # noqa: F821
+                **run_kw,
+            )
+            fresh = ((proc.stdout or "") + (proc.stderr or "")).strip()
+            if fresh:
+                body = fresh
+            pdf_path = tex.with_suffix(".pdf")
+            if proc.returncode != 0:
+                if pdf_path.is_file() and ok:
+                    header.append(f"refresh_exit: {proc.returncode}")
+                else:
+                    header[0] = "job-hunter-tectonic-status: FAILED"
+                    header[1] = f"exit_code: {proc.returncode}"
+        except Exception as exc:
+            body = (body + f"\nwarn: tectonic log refresh skipped: {exc}").strip()
+    parts = header + ["--- tectonic output ---"]
+    if body:
+        parts.append(body[-12000:])
+    log_path.write_text("\n".join(parts).rstrip() + "\n", encoding="utf-8")
+    return log_path
+
+
 def _persist_compiled_resume_after_tectonic(
     job_id: str,
     *,
@@ -80,6 +146,20 @@ def _persist_compiled_resume_after_tectonic(
     if _job_fill_aborted(job_id):
         return
     if compile_ok and resume_pdf.exists():
+        resume_tex = resume_pdf.with_suffix(".tex")
+        note = ""
+        if compile_exit != 0:
+            note = "PDF on disk after fix; log refreshed"
+        try:
+            _refresh_tectonic_job_log(
+                job_id,
+                resume_tex,
+                ok=True,
+                compile_exit=0,
+                note=note,
+            )
+        except Exception as exc:
+            print(f"warn: tectonic log refresh for {job_id}: {exc}")
         try:
             rel = str(resume_pdf.relative_to(ROOT))
         except ValueError:
@@ -1344,7 +1424,22 @@ def _expand_resume_fs_path(raw: str) -> list[Path]:
 
 
 def _by_company_search_dirs() -> list[Path]:
-    """Live by_company plus pre-desktop backups when the live dir is a dangling symlink."""
+    """Live by_company plus pre-desktop backups when the live dir is a dangling symlink.
+
+    ``resumes/`` has one folder per job. Globbing it on every list row made
+    Applied ``GET /api/jobs`` spend tens of seconds in directory walks while
+    Open stayed cached. Memoize per resumes root.
+    """
+    root_key = str(RESUMES_DIR)
+    now = time.monotonic()
+    memo = getattr(_by_company_search_dirs, "_memo", None)
+    if (
+        isinstance(memo, tuple)
+        and len(memo) == 3
+        and memo[0] == root_key
+        and (now - float(memo[1])) < 60.0
+    ):
+        return list(memo[2])
     dirs: list[Path] = [RESUMES_DIR / "by_company"]
     try:
         dirs.extend(
@@ -1356,7 +1451,26 @@ def _by_company_search_dirs() -> list[Path]:
         )
     except OSError:
         pass
+    try:
+        _by_company_search_dirs._memo = (root_key, now, tuple(dirs))
+    except Exception:
+        pass
     return dirs
+
+
+def _first_existing_resume(candidates: list[Path]) -> Path | None:
+    seen: set[str] = set()
+    for cand in candidates:
+        key = str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if cand.is_file() and cand.suffix.lower() in (".pdf", ".doc", ".docx"):
+                return cand
+        except OSError:
+            continue
+    return None
 
 
 def _writable_by_company_dir() -> Path:
@@ -1387,35 +1501,37 @@ def resolve_job_resume_file(job: dict | None) -> Path | None:
     """
     if not isinstance(job, dict):
         return None
-    candidates: list[Path] = []
+    # Stat cheap explicit paths before scanning resumes/. Applied rows almost
+    # always have resume_path; the old code globbed by_company first anyway,
+    # so each of 50 rows listed the whole resumes tree (~250ms) and the tab
+    # hung until the client gave up. Progress then 503'd (list build slots full).
     rp = (job.get("resume_path") or "").strip()
     if rp:
-        candidates.extend(_expand_resume_fs_path(rp))
+        hit = _first_existing_resume(_expand_resume_fs_path(rp))
+        if hit is not None:
+            return hit
     rbc = (job.get("resume_by_company_path") or "").strip()
     if rbc:
-        candidates.extend(_expand_resume_fs_path(rbc))
+        hit = _first_existing_resume(_expand_resume_fs_path(rbc))
+        if hit is not None:
+            return hit
     published_name = conventional_resume_filename(job)
     if published_name:
-        for folder in _by_company_search_dirs():
-            candidates.append(folder / published_name)
+        hit = _first_existing_resume(
+            [folder / published_name for folder in _by_company_search_dirs()]
+        )
+        if hit is not None:
+            return hit
     jid = str(job.get("id") or "").strip()
-    if jid:
-        candidates.append(RESUMES_DIR / jid / "resume.pdf")
-        candidates.append(RESUMES_DIR / jid / "uploaded_resume.pdf")
-        if published_name:
-            candidates.append(RESUMES_DIR / jid / published_name)
-    seen: set[str] = set()
-    for cand in candidates:
-        key = str(cand)
-        if key in seen:
-            continue
-        seen.add(key)
-        try:
-            if cand.is_file() and cand.suffix.lower() in (".pdf", ".doc", ".docx"):
-                return cand
-        except OSError:
-            continue
-    return None
+    if not jid:
+        return None
+    tail = [
+        RESUMES_DIR / jid / "resume.pdf",
+        RESUMES_DIR / jid / "uploaded_resume.pdf",
+    ]
+    if published_name:
+        tail.append(RESUMES_DIR / jid / published_name)
+    return _first_existing_resume(tail)
 
 
 def resolve_job_resume_upload_file(job: dict | None) -> Path | None:
@@ -1953,6 +2069,17 @@ def _compile_resume_latex(job_dir: Path, latex_source: str) -> dict:
         os.replace(temp_tex, job_dir / "resume.tex")
         os.replace(temp_pdf, job_dir / "resume.pdf")
         _copy_tex_beside_pdf(job_dir / "resume.pdf", tex_path=job_dir / "resume.tex")
+        try:
+            _refresh_tectonic_job_log(
+                job_dir.name,
+                job_dir / "resume.tex",
+                ok=True,
+                compile_exit=0,
+                captured_output=compile_output,
+                note="LaTeX editor compile",
+            )
+        except Exception as exc:
+            print(f"warn: tectonic log refresh for {job_dir.name}: {exc}")
         out = {
             "ok": True,
             "compile_log": compile_output[-2000:],
@@ -2617,12 +2744,16 @@ def _dummy_fill_result_detail(
                 except Exception:
                     report = None
 
-    # Both engines must declare never_submit; hybrid fallback is the same
-    # dummy contract as Playwright (prepare_dummy_run + never FINAL).
-    if report is not None and report.get("never_submit") is not True:
+    # Both engines must declare never_submit and must not have clicked
+    # Submit. A True click with never_submit still true is a lie if the
+    # status line says "Never submitted".
+    if report is not None and (
+        report.get("never_submit") is not True or report.get("submit_clicked") is True
+    ):
         return (
-            f"{prefix} SAFETY: Fast fill report via {engine} missing "
-            f"never_submit=True (got {report.get('never_submit')!r}). "
+            f"{prefix} SAFETY: Fast fill report via {engine} violated never_submit "
+            f"(never_submit={report.get('never_submit')!r}, "
+            f"submit_clicked={report.get('submit_clicked')!r}). "
             f"Treat as failed. Log: {log_path.name}"
         )
 
@@ -2645,7 +2776,7 @@ def _dummy_fill_result_detail(
             f"{unresolved} leftovers, "
             f"{report.get('elapsed_seconds', '?')}s, "
             f"coverage={report.get('coverage', '?')}. "
-            f"Never submitted. {mode_note} email={report.get('identity_email', '?')} "
+            f"Never submitted. {mode_note} "
             f"(test_mode={report.get('test_mode', test_mode)}).{spam_note}"
         )
     if report and not use_playwright:
@@ -2659,11 +2790,10 @@ def _dummy_fill_result_detail(
             extra += " SUBMIT_ALARM (run cancelled; never_submit held)."
         if report.get("error"):
             extra += f" error={report.get('error')!s}"[:120]
-        email = report.get("identity_email") or report.get("email") or "?"
         return (
             f"{prefix} Fast fill finished via {engine}: status={status}, "
-            f"elapsed={elapsed_s}.{extra} Never submitted. "
-            f"email={email} (test_mode={report.get('test_mode', test_mode)})."
+            f"elapsed={elapsed_s}.{extra} Never submitted "
+            f"(test_mode={report.get('test_mode', test_mode)})."
         )
     if exit_code == 0:
         return (
@@ -2701,13 +2831,13 @@ def run_tailor_then_fill(
     transient hiccup) - a single automation hiccup shouldn't strand the
     job, and the agent still knows the manual steps (see PLAYBOOK.md).
 
-    test_mode=True (dashboard Test Mode ON) → PartyRock Testing app URL,
+    test_mode=True (dashboard Test Mode ON) → same Best-Resume-v1 PartyRock URL,
     then Playwright fast_fill with dummy (same as Fast fill button) —
     never the agent fill path (avoids openclaw/node PATH failures after
     PartyRock and keeps Test Mode never-submit + dummy-only).
     test_mode=True + skip_partyrock=True → no PartyRock / tailor_resume;
     go straight to headed fast_fill with dummy resume + DUMMY_PROFILE.
-    test_mode=False → PartyRock Real app URL, then Playwright fast_fill
+    test_mode=False → same Best-Resume-v1 URL, then Playwright fast_fill
     with real profile + tailored resume (prepare_real_run). Never agent
     browser fill — that path hung on Ashby/Bumble analyzing the form and
     left status=navigating after SIGTERM. Subprocess timeout fails honestly.

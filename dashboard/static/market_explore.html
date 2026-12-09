@@ -1,0 +1,772 @@
+<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Market Explorer - map, skills, news, stats</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/satellite.css">
+<link rel="stylesheet" href="/market/vendor/leaflet/leaflet.css">
+<style>
+  main { display:grid; gap:14px; max-width:1350px; }
+  label.scope { color:var(--mute); font-size:13px; display:inline-flex; align-items:center; gap:6px; }
+  label.scope select { color:var(--text); background:var(--bg-elev); border:1px solid var(--border); border-radius:var(--radius-sm); padding:5px 10px; font:inherit; }
+  .tabs button { color:var(--blue); background:var(--card); border:1px solid var(--line); border-radius:var(--radius-sm); padding:5px 10px; cursor:pointer; font:inherit; }
+  button.on { background:var(--blue-dim); border-color:var(--blue); }
+  .tabs { display:flex; gap:8px; flex-wrap:wrap; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+  .card, section { background:var(--card); border:1px solid var(--line); border-radius:var(--radius-md); padding:11px 13px; }
+  .card .k { color:var(--mute); font-size:12px; } .card .v { font-size:22px; font-weight:650; } .card .s { color:var(--mute); font-size:11px; }
+  section h2 { font-size:12px; margin:0 0 8px; color:var(--mute); text-transform:uppercase; letter-spacing:.05em; }
+  .grid2 { display:grid; grid-template-columns:2fr 1fr; gap:14px; } .grid3 { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:14px; }
+  @media (max-width:900px){ .grid2 { grid-template-columns:1fr; } }
+  #map { height:560px; border-radius:var(--radius-md); background:var(--surface-map); border:1px solid var(--line); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:3px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--mute); font-weight:500; } td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; }
+  tr.click { cursor:pointer; } tr.click:hover { background:var(--hover); }
+  .bar { display:grid; grid-template-columns:150px 1fr 70px; gap:8px; align-items:center; margin:3px 0; font-size:13px; }
+  .bar .track { background:var(--surface-map); border-radius:var(--radius-sm); height:14px; overflow:hidden; } .bar .fill { height:100%; background:var(--blue); }
+  .chip { display:inline-block; font-size:11px; padding:3px 8px; border-radius:var(--radius-sm); background:var(--surface-tag); color:var(--blue); margin:0; border:1px solid var(--border); cursor:default; font-variant-numeric:tabular-nums; }
+  .chip b { color:var(--text); margin-left:4px; font-weight:600; }
+  .chip.btn { cursor:pointer; } .chip.btn:hover { border-color:var(--blue-mid); }
+  .chip.on { background:var(--blue-dim); border-color:var(--blue); color:var(--text); }
+  .chip.zero { opacity:0.42; }
+  .filters { display:grid; gap:10px; }
+  .filter-row { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:flex-start; }
+  .filter-label { flex:0 0 auto; min-width:4.5rem; font-size:11px; color:var(--mute); text-transform:uppercase; letter-spacing:.04em; padding-top:4px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; flex:1 1 200px; }
+  #clear-filters { justify-self:start; font-size:12px; padding:4px 10px; }
+  .item { padding:6px 0; border-bottom:1px solid var(--line); } .item:last-child { border-bottom:0; }
+  .item a { background:none; border:0; padding:0; color:var(--fg); } .item a:hover { color:var(--blue); }
+  .note { color:var(--mute); font-size:12px; margin-top:6px; }
+  .banner { padding:8px 12px; border-left:3px solid var(--warn); background:var(--surface-tag); border-radius:var(--radius-sm); font-size:12px; color:var(--text); }
+  .hidden { display:none !important; }
+  .leaflet-container { font:12px/1.4 system-ui,sans-serif; }
+  .leaflet-popup-content { color:#111; }
+  svg text { fill:var(--mute); font-size:10px; }
+  .mm-bar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:6px; font-size:11px; }
+  .mm-ctl button, .mm-bar select, #mapmode { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:var(--radius-sm); padding:2px 8px; font:inherit; cursor:pointer; }
+  .mm-legend { display:flex; gap:10px; flex-wrap:wrap; color:var(--mute); } .mm-legend span { display:inline-flex; gap:4px; align-items:center; } .mm-legend i { display:inline-block; width:9px; height:9px; border-radius:50%; }
+  .mm-host { position:relative; border:1px solid var(--line); border-radius:var(--radius-md); background:#000; padding:8px; } .mm-svg { display:block; user-select:none; }
+  .mm-tip { position:absolute; pointer-events:none; background:var(--tip-bg,#0a0a0a); border:1px solid var(--border-hi); border-radius:6px; padding:6px 9px; font-size:12px; max-width:240px; z-index:5; }
+  .mm-modebar { margin-bottom:6px; } .mm-svg text { fill:var(--mute); }
+  .mv-donut { display:flex; gap:14px; align-items:center; flex-wrap:wrap; } .mv-legs { display:grid; gap:2px; font-size:12px; }
+  .mv-leg { display:flex; gap:6px; align-items:center; cursor:pointer; } .mv-leg i, .mv-legend i { display:inline-block; width:9px; height:9px; border-radius:2px; }
+  .mv-legend { display:flex; gap:12px; font-size:11px; color:var(--mute); margin-bottom:6px; } .mv-legend span { display:inline-flex; gap:4px; align-items:center; }
+  .mv-stack { display:flex; height:10px; border-radius:3px; overflow:hidden; background:var(--surface-inset); }
+  .mv-stack i { display:block; height:100%; } .mv-wide { grid-column:1 / -1; }
+  .mv-bar:hover .fill { filter:brightness(1.25); } tr.click:hover { background:var(--hover); }
+</style>
+</head>
+<body>
+<a class="satellite-skip-link" href="#satellite-main">Skip to main content</a>
+<header class="satellite-header">
+  <a class="satellite-brand" href="/" title="OmniDex dashboard"><span class="mark">OmniDex</span></a>
+  <h1 class="satellite-title">Market Explorer</h1>
+  <span class="mute" id="gen"></span>
+  <span class="sp"></span>
+  <label class="scope">scope
+    <select id="scope"><option value="active">active (non-deleted)</option><option value="open">open only</option><option value="all">all rows</option></select>
+  </label>
+
+  <nav class="satellite-nav" aria-label="OmniDex satellite navigation">
+    <a href="/">Dashboard</a>
+    <a href="/market">Intel</a>
+    <a href="/market/explore" aria-current="page">Explorer</a>
+    <a href="/hive">Hive</a>
+    <a href="/cover-letter">Cover letter</a>
+    <a href="/applicant/funnel">Funnel</a>
+    <a href="/applicant/checklist">Checklist</a>
+    <a href="/applicant/prep">Prep</a>
+    <a href="/applicant/gap">Gap</a>
+    <a href="/applicant/signals">Signals</a>
+    <a href="/applicant/dashboard">Hub</a>
+    <a href="/tools/glossary">Glossary</a>
+  </nav>
+  <button id="export-csv" type="button" class="satellite-btn" title="Download LLM-free snapshot CSV (local jobs store only)">Export snapshot</button>
+  <button id="export-jobs-csv" type="button" class="satellite-btn" title="Download filtered job rows CSV (owner only; metadata only)">Export jobs</button>
+  <button id="refresh" type="button" title="Recompute from jobs.db (owner only)">Refresh</button>
+</header>
+<main id="satellite-main" tabindex="-1" aria-live="polite" aria-busy="true">
+  <div class="cards satellite-skeleton-cards" id="cards"></div>
+  <section id="market-filters" class="filters" aria-label="LLM-free map filters">
+    <div class="filter-row"><span class="filter-label">Remote</span><div id="facet-mode" class="chips"></div></div>
+    <div class="filter-row"><span class="filter-label">ATS</span><div id="facet-ats" class="chips"></div></div>
+    <div class="filter-row"><span class="filter-label">Metro</span><div id="facet-metro" class="chips"></div></div>
+    <div id="mv-filters" class="filters"></div>
+    <button type="button" id="clear-filters" class="satellite-btn" hidden>Clear filters</button>
+<section id="preset-bar" class="filters" aria-label="Saved filter presets">
+  <div class="filter-row">
+    <span class="filter-label">Presets</span>
+    <div class="chips" style="align-items:center">
+      <select id="preset-select" aria-label="Saved preset" style="background:var(--bg-elev);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);padding:4px 8px;font:inherit;min-width:180px"></select>
+      <button type="button" id="preset-apply" class="satellite-btn">Apply</button>
+      <button type="button" id="preset-save" class="satellite-btn">Save current</button>
+      <button type="button" id="preset-restore" class="satellite-btn" hidden>Restore</button>
+      <button type="button" id="preset-delete" class="satellite-btn">Delete</button>
+    </div>
+  </div>
+  <div class="note" id="preset-note">Save Remote / ATS / Metro chip combos; alerts stay stub-only.</div>
+</section>
+    <div class="note">Counts are LLM-free rollups from jobs.db metadata; chip totals ignore that facet&rsquo;s own selection.</div>
+  </section>
+  <div id="banner"></div>
+  <div id="open-employer-alert" class="hidden"></div>
+  <div class="tabs" id="tabs" role="tablist" aria-label="Market explorer views">
+    <button type="button" data-tab="map" class="on" role="tab" aria-selected="true" aria-controls="tab-map">Map</button>
+    <button type="button" data-tab="skills" role="tab" aria-selected="false" aria-controls="tab-skills">Skills &amp; news</button>
+    <button type="button" data-tab="stats" role="tab" aria-selected="false" aria-controls="tab-stats">Hyper-stats</button>
+    <button type="button" data-tab="mix" role="tab" aria-selected="false" aria-controls="tab-mix">Market mix</button>
+    <button type="button" data-tab="panels" role="tab" aria-selected="false" aria-controls="tab-panels">LLM-free panels</button>
+  </div>
+
+  <div id="tab-map">
+    <div class="grid2">
+      <section>
+        <h2>Job density - city bubbles (offline gazetteer, no geocoding API)</h2>
+        <div class="mm-modebar"><label class="mute">map <select id="mapmode"><option value="svg">offline SVG (no network)</option><option value="osm">street map (OSM tiles, outbound)</option></select></label> <span class="mute" id="mapoff"></span></div>
+        <div id="svgmap" class="mm-host"></div>
+        <div id="map" hidden></div>
+        <div class="note">
+          <label class="osm-only"><input type="checkbox" id="tiles"> OSM base map tiles (outbound; off by default)</label>
+          &nbsp; <label class="osm-only"><input type="checkbox" id="statelayer" checked> state-only bubbles (dashed, at state centroid)</label>
+        </div>
+        <div class="note" id="mapnote"></div>
+      </section>
+      <section><h2>Top cities (click to zoom)</h2><div id="cities"></div>
+        <h2 style="margin-top:14px">Top states</h2><div id="states"></div></section>
+    </div>
+  </div>
+
+  <div id="tab-skills" class="hidden">
+    <div class="grid2">
+      <section>
+        <h2>Skills in demand - share of jobs mentioning</h2>
+        <p class="panel-export-row"><a id="skills-export" class="panel-export satellite-export-link" href="#" download>Download CSV</a> <span class="mute">(JD preview lexicon; local jobs store only)</span></p>
+        <div id="skillcats"></div>
+        <div id="skillbars"></div>
+        <div class="note" id="skillnote"></div>
+      </section>
+      <section>
+        <h2>Local trend (new ingest, 7d vs prior 28d)</h2><div id="trend"></div>
+        <h2 style="margin-top:14px">Skills that travel together</h2><div id="pairs"></div>
+        <h2 style="margin-top:14px">By role family</h2>
+        <select id="famsel"></select><div id="fam"></div>
+      </section>
+    </div>
+    <section style="margin-top:14px">
+      <h2>News &amp; market signals (free public RSS; optional, fails soft)</h2>
+      <div id="newsmeta" class="note" role="status" aria-live="polite"></div>
+      <div id="signals"></div>
+      <div id="news"></div>
+    </section>
+  </div>
+
+  <div id="tab-stats" class="hidden">
+    <div class="grid3" id="statgrid"></div>
+  </div>
+
+  <div id="tab-mix" class="hidden">
+    <div class="grid3" id="mixgrid"></div>
+  </div>
+
+  <div id="tab-panels" class="hidden panels-tab">
+    <p class="note panels-tab-lede">Deterministic rollups over jobs.db — no LLM. Use <strong>Download CSV</strong> on each card for Excel-friendly exports.</p>
+    <div class="panels-grid" id="panelsgrid"></div>
+  </div>
+</main>
+<script src="/market/vendor/leaflet/leaflet.js"></script>
+<script src="/market/assets/market_viz.js"></script>
+<script src="/market/assets/market_map.js"></script>
+<script src="/market/assets/market_explore_presets.js"></script>
+<script src="/satellite_nav.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const skel = () => (window.SatelliteNav ? SatelliteNav.cardsSkeletonHTML(6) : '');
+const emptyState = (msg, detail) => (window.SatelliteNav ? SatelliteNav.emptyStateHTML(msg, detail) : `<span class="mute">${msg}</span>`);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = (n) => n == null ? '-' : Number(n).toLocaleString();
+const money = (n) => n == null ? '-' : '$' + Math.round(n / 1000) + 'k';
+const pc = (n) => n == null ? '-' : n + '%';
+function panelCsvExport(path, scope, hint) {
+  const u = path + '?scope=' + encodeURIComponent(scope || 'active');
+  const hintHtml = hint ? ` <span class="mute">${hint}</span>` : '';
+  return `<p class="panel-export-row"><a class="panel-export satellite-export-link" href="${esc(u)}" download>Download CSV</a>${hintHtml}</p>`;
+}
+let SNAP = null, NEWS = null, MAP = null, TILES = null, LAYER = null, STATE_LAYER = null, CAT = null;
+const FILT = { mode: [], ats: [], city: '', family: [], seniority: [], sal: [], skill: [], company: [], fresh: '', q: '', skill_mode: 'all' };
+const MULTI_DIMS = ['mode', 'ats', 'family', 'seniority', 'sal', 'skill', 'company'];
+
+function filtersActive() {
+  return MULTI_DIMS.some((d) => FILT[d].length) || FILT.city || FILT.fresh || FILT.q;
+}
+function exploreQuery(extra) {
+  const p = new URLSearchParams();
+  p.set('scope', $('scope').value);
+  MULTI_DIMS.forEach((d) => FILT[d].forEach((v) => p.append(d, v)));
+  if (FILT.city) p.set('city', FILT.city);
+  if (FILT.fresh) p.set('fresh', FILT.fresh);
+  if (FILT.q) p.set('q', FILT.q);
+  if (FILT.skill_mode === 'any') p.set('skill_mode', 'any');
+  if (extra) for (const [k, v] of Object.entries(extra)) p.set(k, v);
+  return p.toString();
+}
+function toggleFacet(dim, value, set) {
+  if (dim === 'city') {
+    FILT.city = FILT.city === value ? '' : value;
+  } else if (dim === 'fresh') {
+    if (value === 'older') return;
+    FILT.fresh = FILT.fresh === value ? '' : value;
+  } else if (dim === 'q' || dim === 'skill_mode') {
+    FILT[dim] = set ? value : (FILT[dim] === value ? '' : value);
+  } else {
+    const arr = FILT[dim];
+    const i = arr.indexOf(value);
+    if (i >= 0) arr.splice(i, 1);
+    else arr.push(value);
+  }
+  load(false);
+}
+function clearFilters() {
+  MULTI_DIMS.forEach((d) => { FILT[d].length = 0; });
+  FILT.city = ''; FILT.fresh = ''; FILT.q = ''; FILT.skill_mode = 'all';
+  load(false);
+}
+function facetChip(label, count, on, dim, value, zero) {
+  return `<button type="button" class="chip btn ${on ? 'on' : ''} ${zero ? 'zero' : ''}" data-dim="${esc(dim)}" data-val="${esc(value)}" aria-pressed="${on ? 'true' : 'false'}">${esc(label)}<b>${fmt(count)}</b></button>`;
+}
+function renderFilterBar(d) {
+  const facets = d.facets || {};
+  const modeRows = (facets.mode || []).filter((r) => r.value !== 'unknown');
+  $('facet-mode').innerHTML = modeRows.map((r) => facetChip(r.value, r.count, FILT.mode.includes(r.value), 'mode', r.value, !r.count)).join('') ||
+    '<span class="mute">none</span>';
+  const atsRows = (facets.ats || []).slice(0, 10);
+  $('facet-ats').innerHTML = atsRows.map((r) => facetChip(r.value, r.count, FILT.ats.includes(r.value), 'ats', r.value, !r.count)).join('') ||
+    '<span class="mute">none</span>';
+  const metros = (d.geo && d.geo.bubbles) ? d.geo.bubbles.slice(0, 12) : [];
+  $('facet-metro').innerHTML = metros.map((b) => facetChip(b.label, b.count, FILT.city === b.label, 'city', b.label, !b.count)).join('') ||
+    '<span class="mute">no city bubbles</span>';
+  const onChip = (el) => toggleFacet(el.dataset.dim, el.dataset.val);
+  if (window.SatelliteNav) SatelliteNav.wirePressables($('market-filters'), '.chip.btn', onChip);
+  else document.querySelectorAll('#market-filters .chip.btn').forEach((el) => { el.onclick = () => onChip(el); });
+  $('clear-filters').hidden = !filtersActive();
+}
+
+async function jget(url) {
+  const r = await fetch(url, { credentials: 'same-origin' });
+  if (r.status === 401) { location.href = '/login'; throw new Error('auth'); }
+  return r.json();
+}
+function table(cols, rows, rowAttr) {
+  return '<table><tr>' + cols.map((c) => `<th class="${c.n ? 'n' : ''}">${esc(c.h)}</th>`).join('') + '</tr>' +
+    rows.map((r, i) => `<tr ${rowAttr ? rowAttr(r, i) : ''}>` + cols.map((c) => `<td class="${c.n ? 'n' : ''}">${c.f(r)}</td>`).join('') + '</tr>').join('') + '</table>';
+}
+function bars(rows, label, value, pctf, color) {
+  const mx = Math.max(1, ...rows.map(value));
+  return rows.map((r) => `<div class="bar"><span title="${esc(label(r))}">${esc(label(r))}</span><div class="track"><div class="fill" style="width:${(100 * value(r) / mx).toFixed(1)}%;${color ? 'background:' + color(r) : ''}"></div></div><span class="mute">${fmt(value(r))}${pctf ? ' ' + pctf(r) : ''}</span></div>`).join('');
+}
+const cssVar = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+const CATCOL = { Language:'#3b9eff', Cloud:'#3dbf8a', 'Data Eng':'#e8913a', Database:'#bc8cff', ML:'#f778ba', Stats:'#56d4dd', GenAI:'#e05555', MLOps:'#3dbf8a', BI:'#e3b341', Eng:'#8b949e' };
+
+function renderCards(d) {
+  const g = d.geo, s = d.stats, f = s.funnel, k = d.kpis || {};
+  const matchLine = k.n_total != null
+    ? `${pc(k.match_pct)} of ${fmt(k.n_total)} in scope`
+    : `${fmt(f.all_rows)} rows total | ${pc(f.deleted_pct)} deleted`;
+  const cards = [
+    ['Jobs matching', fmt(k.n_match ?? d.rows_in_scope), matchLine],
+    ['Placed on map', pc(g.city_coverage_pct), `${fmt(g.jobs_plotted_city)} jobs at city level`],
+    ['Remote (known mode)', pc(k.remote_share_of_known_pct ?? (s.work_mode && s.work_mode.find((r) => r.name === 'remote')?.pct)), 'share of jobs with a known work mode'],
+    ['Ingested today (ET)', fmt(s.ingest && s.ingest.today), s.ingest ? `${fmt(s.ingest.last_7d)} last 7d (${s.ingest.wow_change_pct == null ? 'n/a' : (s.ingest.wow_change_pct > 0 ? '+' : '') + s.ingest.wow_change_pct + '% WoW'})` : ''],
+    ['Median pay', money(k.median_salary ?? s.salary.median), `${pc(s.salary.coverage_pct)} disclose (n=${fmt(k.salary_n ?? s.salary.n_with_salary)})`],
+    ['Distinct employers', fmt(k.distinct_companies ?? s.companies.distinct), `top-10 hold ${pc(k.top10_company_pct ?? s.companies.top10_share_pct)}`],
+  ];
+  $('cards').innerHTML = cards.map((x) => `<div class="card"><div class="k">${esc(x[0])}</div><div class="v">${esc(x[1])}</div><div class="s">${esc(x[2])}</div></div>`).join('');
+  const u = g.unplotted;
+  const filtNote = filtersActive() ? ` Filters: ${esc((d.active_filters || []).join(', ') || 'custom')}.` : '';
+  $('banner').innerHTML = `<div class="banner">Map honesty: ${pc(g.city_coverage_pct)} of matching jobs resolve to a city. Not plotted - state-only ${fmt(u.state_only)}, remote ${fmt(u.remote + u.remote_state)}, US-wide ${fmt(u.country_only)}, non-US ${fmt(u.non_us)}, unknown/blank ${fmt(u.unknown)}.${filtNote}${d.stale ? ' (showing cached snapshot, refreshing)' : ''}</div>`;
+}
+
+function radius(count, max) { return 4 + 26 * Math.sqrt(count / max); }
+let SVGMAP = null;
+function mapMode() { return $('mapmode').value; }
+function applyMapMode() {
+  const svg = mapMode() === 'svg';
+  $('svgmap').hidden = !svg; $('map').hidden = svg;
+  document.querySelectorAll('.osm-only').forEach((el) => { el.hidden = svg; });
+  if (!svg && MAP) setTimeout(() => MAP.invalidateSize(), 50);
+}
+function drawMap(g) {
+  if (mapMode() === 'svg' && window.MarketMap) {
+    if (!SVGMAP) SVGMAP = MarketMap.create($('svgmap'), { onPick: (label) => toggleFacet('city', label), onDraw: (s) => { $('mapoff').textContent = s.offMap ? s.offMap + ' bubble(s) outside the drawn US area' : ''; } });
+    SVGMAP.update(g, FILT.city);
+    $('mapnote').textContent = 'Bubble area ~ job count; click a bubble to filter by that city; wheel/drag to zoom. ' + g.note;
+    return;
+  }
+  if (typeof L === 'undefined') { $('map').innerHTML = '<div class="mute" style="padding:20px">Leaflet failed to load; see the city table.</div>'; return; }
+  if (!MAP) {
+    MAP = L.map('map', { zoomSnap: 0.5 }).setView([39.0, -97.0], 4);
+    TILES = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 10, attribution: '&copy; OpenStreetMap contributors' });
+    if ($('tiles').checked) TILES.addTo(MAP);
+    LAYER = L.layerGroup().addTo(MAP); STATE_LAYER = L.layerGroup().addTo(MAP);
+  }
+  LAYER.clearLayers(); STATE_LAYER.clearLayers();
+  const max = Math.max(1, ...g.bubbles.map((b) => b.count));
+  g.bubbles.slice().reverse().forEach((b) => {
+    const col = b.approx_count > b.count / 2 ? cssVar('--warn', '#e8913a') : cssVar('--blue', '#3b9eff');
+    const m = L.circleMarker([b.lat, b.lon], { radius: radius(b.count, max), color: col, weight: 1.5, fillColor: col, fillOpacity: 0.4 });
+    m.bindPopup(`<b>${esc(b.label)}</b><br>${fmt(b.count)} jobs (${fmt(b.open)} open)${b.approx_count ? `<br><i>${b.approx_count} placed approximately (ambiguous city name / county-only)</i>` : ''}` +
+      `<br>roles: ${esc(Object.entries(b.roles).map(([k, v]) => k + ' ' + v).join(', '))}<br>employers: ${esc(b.companies.join(', '))}<br>e.g. ${esc(b.titles.join(' | '))}`);
+    m.bindTooltip(`${esc(b.label)}: ${b.count}`);
+    m.addTo(LAYER);
+  });
+  const smax = Math.max(1, ...g.states.map((s) => s.state_level_only));
+  g.states.filter((s) => s.state_level_only > 0).forEach((s) => {
+    L.circleMarker([s.lat, s.lon], { radius: radius(s.state_level_only, Math.max(max, smax)), color: cssVar('--text-mute', '#525860'), weight: 1, dashArray: '4 3', fillOpacity: 0.12 })
+      .bindTooltip(`${esc(s.name)} (state-level only): ${s.state_level_only}`).addTo(STATE_LAYER);
+  });
+  $('statelayer').checked ? STATE_LAYER.addTo(MAP) : MAP.removeLayer(STATE_LAYER);
+  $('mapnote').textContent = 'Bubble area ~ job count. Amber = mostly approximate placement. ' + g.note;
+}
+function renderCities(g) {
+  $('cities').innerHTML = table([
+    { h: 'City', f: (r) => esc(r.label) }, { h: 'Jobs', n: 1, f: (r) => fmt(r.count) }, { h: 'Open', n: 1, f: (r) => fmt(r.open) }, { h: '%', n: 1, f: (r) => pc(r.pct) },
+  ], g.bubbles.slice(0, 25), (r, i) => `class="click" data-i="${i}"`);
+  document.querySelectorAll('#cities tr.click').forEach((tr) => tr.onclick = () => {
+    const b = g.bubbles[+tr.dataset.i];
+    if (b && mapMode() === 'svg' && SVGMAP) SVGMAP.focus(b.label);
+    else if (MAP && b) MAP.flyTo([b.lat, b.lon], 8);
+  });
+  $('states').innerHTML = table([
+    { h: 'State', f: (r) => esc(r.name) }, { h: 'Jobs', n: 1, f: (r) => fmt(r.count) },
+  ], g.states.slice(0, 12));
+}
+
+function renderSkills(sk) {
+  const scope = (SNAP && SNAP.scope) || $('scope').value || 'active';
+  const skExport = $('skills-export');
+  if (skExport) skExport.href = '/api/market/skills/export?scope=' + encodeURIComponent(scope);
+  const cats = ['All', ...new Set(sk.top.map((s) => s.category))];
+  CAT = CAT || 'All';
+  $('skillcats').innerHTML = cats.map((c) => `<span class="chip btn ${c === CAT ? 'on' : ''}" data-c="${esc(c)}">${esc(c)}</span>`).join('');
+  document.querySelectorAll('#skillcats .chip').forEach((el) => el.onclick = () => { CAT = el.dataset.c; renderSkills(sk); });
+  const rows = sk.top.filter((s) => CAT === 'All' || s.category === CAT);
+  $('skillbars').innerHTML = bars(rows, (r) => r.skill, (r) => r.count, (r) => pc(r.pct), (r) => CATCOL[r.category] || cssVar('--blue', '#3b9eff'));
+  $('skillnote').textContent = `${fmt(sk.docs)} jobs scanned, ${pc(sk.jd_preview_coverage_pct)} with JD preview (avg ${fmt(sk.avg_jd_preview_chars)} chars). Basis: ${sk.basis}. ${sk.caveat}`;
+  const t = sk.trend;
+  $('trend').innerHTML = t.sufficient
+    ? '<div class="mute">Rising</div>' + t.rising.slice(0, 8).map((m) => `<div class="item"><b class="up">${esc(m.skill)}</b> +${m.delta_pp}pp <span class="mute">(${m.baseline_pct}% -> ${m.recent_pct}%, n=${m.recent_count}/${m.baseline_count})</span></div>`).join('') +
+      '<div class="mute" style="margin-top:8px">Falling</div>' + t.falling.slice(0, 6).map((m) => `<div class="item"><b class="down">${esc(m.skill)}</b> ${m.delta_pp}pp <span class="mute">(${m.baseline_pct}% -> ${m.recent_pct}%)</span></div>`).join('') +
+      `<div class="note">${esc(t.note)}</div>`
+    : `<div class="mute">Not enough data for a trend yet (need >=${t.min_recent_docs} jobs in each window; have ${t.recent_docs}/${t.baseline_docs}).</div>`;
+  $('pairs').innerHTML = sk.pairs.slice(0, 10).map((p) => `<span class="chip">${esc(p.a)} + ${esc(p.b)} <b>${fmt(p.count)}</b></span>`).join('');
+  const fams = Object.keys(sk.by_family);
+  const cur = $('famsel').value || fams[0];
+  $('famsel').innerHTML = fams.map((f) => `<option ${f === cur ? 'selected' : ''}>${esc(f)}</option>`).join('');
+  const showFam = () => { const f = sk.by_family[$('famsel').value]; $('fam').innerHTML = f ? `<div class="note">${fmt(f.docs)} jobs</div>` + bars(f.top, (r) => r.skill, (r) => r.count, (r) => pc(r.pct)) : ''; };
+  $('famsel').onchange = showFam; showFam();
+}
+
+function renderNews(n) {
+  if (!n || n.enabled === false) { $('newsmeta').textContent = (n && n.note) || 'News disabled.'; $('signals').innerHTML = ''; $('news').innerHTML = ''; return; }
+  $('newsmeta').textContent = `Fetched ${n.fetched_at || ''} | feeds ok ${n.feeds_ok ?? 0}/${(n.feeds || []).length}${n.stale ? ' | STALE (all feeds failed on refresh)' : ''}${n.degraded ? ' | degraded' : ''}. ${n.note || ''}`;
+  const sg = n.signals || { themes: [], skills_mentioned: [] };
+  $('signals').innerHTML = sg.themes.map((t) => `<span class="chip">${esc(t.theme)} <b>${t.headlines}</b></span>`).join('') +
+    sg.skills_mentioned.map((t) => `<span class="chip" style="color:var(--violet)">${esc(t.skill)} <b>${t.headlines}</b></span>`).join('');
+  $('news').innerHTML = (n.items || []).length ? n.items.map((it) => `<div class="item"><a href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">${esc(it.title)}</a>
+      <div class="mute" style="font-size:11px">${esc(it.publisher || it.feed_label)} | ${esc((it.published || '').slice(0, 10))} | ${esc(it.category)}</div></div>`).join('')
+    : '<div class="mute">No headlines available (offline, blocked, or disabled). Local data above is unaffected.</div>';
+}
+
+function renderPanels(panels, scope) {
+  if (!panels) { $('panelsgrid').innerHTML = '<section><div class="mute">No panel data.</div></section>'; return; }
+  const ng = panels.title_ngrams || {};
+  const sy = panels.source_yield || {};
+  const ae = panels.apply_ease || {};
+  const mr = panels.metro_rankings || {};
+  const blocks = [];
+  const B = (title, html, note) => blocks.push(`<section><h2>${esc(title)}</h2>${html}${note ? `<div class="note">${esc(note)}</div>` : ''}</section>`);
+  const chips = (rows, key) => (rows || []).map((r) => `<span class="chip">${esc(r[key])} <b>${fmt(r.count)}</b>${r.pct != null ? ' ' + pc(r.pct) : ''}</span>`).join('') || '<span class="mute">none above threshold</span>';
+  const tkd = panels.title_keyword_density || {};
+  B('Title keyword density (unigrams)',
+    panelCsvExport('/api/market/title-density/export', scope, 'document frequency; titles only') +
+    table([
+      { h: 'Token', f: (r) => esc(r.token) },
+      { h: 'Titles', n: 1, f: (r) => fmt(r.doc_count) },
+      { h: 'Density', n: 1, f: (r) => pc(r.density_pct) },
+    ], (tkd.keywords || []).slice(0, 24)),
+    `${tkd.note || ''} (n=${fmt(tkd.titles_in_scope)} titles, min_count=${fmt(tkd.min_count)})`);
+  const ssRoll = panels.sponsorship_stance || {};
+  B('Sponsorship stance (JD preview)',
+    panelCsvExport('/api/market/sponsorship-stance/export', scope, 'title + stored JD preview only') +
+    `<div class="note">${esc(ssRoll.basis || '')}</div>` +
+    bars((ssRoll.stances || []), (r) => r.stance, (r) => r.count, (r) => pc(r.pct),
+      (r) => ({ sponsors: 'var(--ok)', no_sponsorship: 'var(--bad)', restriction: 'var(--warn)', mixed: 'var(--violet)', unspecified: 'var(--text-mute)' }[r.stance] || 'var(--blue)')) +
+    table([{ h: 'Stance', f: (r) => esc(r.stance) }, { h: 'Postings', n: 1, f: (r) => fmt(r.count) }, { h: 'Share', n: 1, f: (r) => pc(r.pct) }], ssRoll.stances || []),
+    `${ssRoll.note || ''} (${fmt(ssRoll.with_jd_preview)} with preview, ${pc(ssRoll.preview_coverage_pct)} of evaluated)`);
+  const ngExport = panelCsvExport('/api/market/title-ngrams/export', scope, 'bigrams + trigrams; titles only');
+  B('Title bigrams', ngExport + chips(ng.bigrams, 'ngram'), ng.note);
+  B('Title trigrams', chips(ng.trigrams, 'ngram'), `n=${fmt(ng.docs)} titles | ${ng.basis || ''}`);
+  const tv = panels.title_verbs || {};
+  B('Title action verbs', panelCsvExport('/api/market/title-verbs/export', scope, 'title lexicon hits only') +
+    ((tv.verbs || []).map((r) => `<span class="chip">${esc(r.verb)} <b>${fmt(r.count)}</b>${r.pct != null ? ' ' + pc(r.pct) : ''}</span>`).join('') || '<span class="mute">none above threshold</span>'),
+    `${tv.note || ''} (${fmt(tv.titles_with_any_verb)} of ${fmt(tv.total_titles)} titles, ${pc(tv.coverage_pct)})`);
+  const wh = panels.posting_weekday_heat || {};
+  const wdRamp = (v, mx) => { const t = Math.max(0, Math.min(1, v / mx)); const r = Math.round(30 + 70 * t); return `rgb(${Math.round(40 + 50 * t)},${Math.round(90 + 80 * t)},${r + 40})`; };
+  const wdMaxP = Math.max(1, ...(wh.posted || []));
+  const wdMaxI = Math.max(1, ...(wh.ingested || []));
+  const wdChips = (counts, max, label) => (wh.weekdays || []).map((d, i) => `<span class="chip" style="background:${wdRamp((counts || [])[i] || 0, max)};color:#fff">${esc(d)} ${fmt((counts || [])[i] || 0)}</span>`).join('') || '<span class="mute">—</span>';
+  B('Posting weekday heat (ET)',
+    panelCsvExport('/api/market/weekday-heat/export', scope, 'posted + ingest counts by ET weekday') +
+    `<div class="note">Posted dates (${pc(wh.posted_coverage_pct)} coverage) — busiest <b>${esc(wh.busiest_posted_weekday || '—')}</b></div><div style="margin:6px 0">${wdChips(wh.posted, wdMaxP)}</div>` +
+    `<div class="note">Ingest timestamps (${pc(wh.ingest_coverage_pct)} coverage) — busiest <b>${esc(wh.busiest_ingest_weekday || '—')}</b></div><div style="margin:6px 0">${wdChips(wh.ingested, wdMaxI)}</div>`,
+    wh.note || wh.basis || '');
+  const ec = panels.employer_concentration || {};
+  B('Employer concentration (HHI)',
+    panelCsvExport('/api/market/employer-concentration/export', scope, 'HHI + top-N employer shares') +
+    `<div>top-1 <b>${pc(ec.top1_pct)}</b> | top-5 <b>${pc(ec.top5_pct)}</b> | top-10 <b>${pc(ec.top10_pct)}</b> | HHI <b>${fmt(ec.hhi)}</b> <span class="chip" style="margin-left:6px">${esc(ec.label || 'n/a')}</span></div>` +
+    `<div class="note">${fmt(ec.distinct)} distinct employers; ${fmt(ec.single_job_companies)} with one job; staffing-agency flag ${pc(ec.staffing_agency_pct)}</div>` +
+    table([{ h: 'Employer', f: (r) => esc(r.name) }, { h: 'Jobs', n: 1, f: (r) => fmt(r.count) }, { h: 'Share', n: 1, f: (r) => pc(r.pct) }, { h: 'Cum', n: 1, f: (r) => pc(r.cum_pct) }], (ec.top || []).slice(0, 12)),
+    ec.note || '');
+  const hh = panels.posting_hour_heat || {};
+  const hrMax = Math.max(1, ...(hh.ingested || []));
+  B('Ingest hour heat (ET)',
+    panelCsvExport('/api/market/hour-heat/export', scope, 'ingest timestamps by ET clock hour') +
+    `<div class="note">Busiest hour <b>${esc(hh.busiest_ingest_hour || '—')}</b> · coverage ${pc(hh.coverage_pct)}</div>` +
+    `<div style="margin:6px 0;display:flex;flex-wrap:wrap;gap:4px">${(hh.hours || []).map((h, i) => `<span class="chip" style="background:${wdRamp((hh.ingested || [])[i] || 0, hrMax)};color:#fff">${esc(h)} ${fmt((hh.ingested || [])[i] || 0)}</span>`).join('') || '<span class="mute">—</span>'}</div>`,
+    hh.note || hh.basis || '');
+  const we = panels.weekend_share || {};
+  B('Weekend vs weekday (ET)',
+    panelCsvExport('/api/market/weekend-share/export', scope, 'Sat+Sun vs Mon–Fri posted and ingest') +
+    `<div>Posted weekend <b>${pc(we.posted_weekend_pct)}</b> (${fmt(we.posted_weekend)} / ${fmt(we.n_with_posted_date)}) · Ingest weekend <b>${pc(we.ingested_weekend_pct)}</b> (${fmt(we.ingested_weekend)} / ${fmt(we.n_with_ingest_timestamp)})</div>`,
+    we.note || '');
+  const concBlock = (title, path, hint, block) => B(title,
+    panelCsvExport(path, scope, hint) +
+    `<div>top-1 <b>${pc(block.top1_pct)}</b> | top-5 <b>${pc(block.top5_pct)}</b> | top-10 <b>${pc(block.top10_pct)}</b> | HHI <b>${fmt(block.hhi)}</b> <span class="chip" style="margin-left:6px">${esc(block.label || 'n/a')}</span></div>` +
+    `<div class="note">${fmt(block.distinct)} distinct; ${fmt(block.single_count)} with one listing</div>` +
+    table([{ h: 'Name', f: (r) => esc(r.name) }, { h: 'Jobs', n: 1, f: (r) => fmt(r.count) }, { h: 'Share', n: 1, f: (r) => pc(r.pct) }, { h: 'Cum', n: 1, f: (r) => pc(r.cum_pct) }], (block.top || []).slice(0, 10)),
+    block.note || block.basis || '');
+  concBlock('Source concentration (HHI)', '/api/market/source-concentration/export', 'HHI on ingest source', panels.source_concentration || {});
+  concBlock('ATS concentration (HHI)', '/api/market/ats-concentration/export', 'HHI on apply-URL ATS host', panels.ats_concentration || {});
+  const ehf = panels.employer_hhi_by_family || {};
+  B('Employer HHI by role family',
+    panelCsvExport('/api/market/employer-hhi-by-family/export', scope, 'per-family employer concentration') +
+    table([
+      { h: 'Family', f: (r) => esc(r.family) },
+      { h: 'Jobs', n: 1, f: (r) => fmt(r.n) },
+      { h: 'Distinct', n: 1, f: (r) => fmt(r.distinct) },
+      { h: 'HHI', n: 1, f: (r) => fmt(r.hhi) },
+      { h: 'Top-1', n: 1, f: (r) => pc(r.top1_pct) },
+      { h: 'Label', f: (r) => esc(r.label || '—') },
+    ], ehf.families || []),
+    ehf.note || '');
+  const pbs = panels.pay_by_seniority || {};
+  const pbsOv = pbs.overall || {};
+  B('Pay by seniority (disclosed only)',
+    panelCsvExport('/api/market/pay-by-seniority/export', scope, 'primary salary_min/max; no fallbacks') +
+    `<div>overall p25 ${money(pbsOv.p25)} | median <b>${money(pbsOv.median)}</b> | p75 ${money(pbsOv.p75)} · n=${fmt(pbs.n_disclosed_usable)} (${pc(pbs.coverage_pct)})</div>` +
+    table([
+      { h: 'Level', f: (r) => esc(r.level) },
+      { h: 'Jobs', n: 1, f: (r) => fmt(r.jobs) },
+      { h: 'Disclosed', n: 1, f: (r) => `${fmt(r.n_disclosed)} (${pc(r.disclosure_pct)})` },
+      { h: 'p25 / median / p75', f: (r) => `${money(r.p25)} / ${money(r.median)} / ${money(r.p75)}` },
+    ], pbs.levels || []),
+    pbs.note || '');
+  const rsw = panels.remote_share_wow || {};
+  const rswWin = (w) => w ? `${fmt(w.remote)} remote / ${fmt(w.n_known_mode)} known (${pc(w.remote_share_of_known_pct)}) of ${fmt(w.n)} ingested` : '—';
+  B('Remote share week-over-week',
+    panelCsvExport('/api/market/remote-share-wow/export', scope, 'last 7d vs previous 7d ingest windows') +
+    `<div>Recent 7d: ${rswWin(rsw.recent_7d)} · Previous 7d: ${rswWin(rsw.previous_7d)}</div>` +
+    `<div class="note">${rsw.sufficient ? `Δ ${rsw.delta_pp ?? 0}pp (${esc(rsw.direction || 'flat')}) — directional` : 'Not enough data for a trend yet (need ≥30 jobs and ≥10 known-mode in each window).'}</div>`,
+    rsw.note || '');
+  const tn = panels.title_nouns || {};
+  B('Title role nouns',
+    panelCsvExport('/api/market/title-nouns/export', scope, 'title role-noun lexicon') +
+    ((tn.nouns || []).map((r) => `<span class="chip">${esc(r.noun)} <b>${fmt(r.count)}</b>${r.pct != null ? ' ' + pc(r.pct) : ''}</span>`).join('') || '<span class="mute">none above threshold</span>'),
+    `${tn.note || ''} (${fmt(tn.titles_with_any_noun)} of ${fmt(tn.total_titles)} titles, ${pc(tn.coverage_pct)})`);
+  const tvf = panels.title_verbs_by_family || {};
+  B('Title verbs by role family',
+    panelCsvExport('/api/market/title-verbs-by-family/export', scope, 'action verbs × classify_role') +
+    table([
+      { h: 'Family', f: (r) => esc(r.family) },
+      { h: 'Jobs', n: 1, f: (r) => fmt(r.n) },
+      { h: 'Coverage', n: 1, f: (r) => pc(r.coverage_pct) },
+      { h: 'Top verbs', f: (r) => (r.verbs || []).slice(0, 5).map((v) => `${esc(v.verb)} ${fmt(v.count)}`).join(' · ') || '—' },
+    ], (tvf.families || []).slice(0, 12)),
+    tvf.note || '');
+  B('Source yield (open / ingested in scope)', panelCsvExport('/api/market/source-yield/export', scope, 'open yield by ingest source') + table([
+    { h: 'Source', f: (r) => esc(r.source) }, { h: 'In scope', n: 1, f: (r) => fmt(r.total) },
+    { h: 'Open', n: 1, f: (r) => fmt(r.open) }, { h: 'Open yield', n: 1, f: (r) => pc(r.open_yield_pct) },
+    { h: 'Share', n: 1, f: (r) => pc(r.share_pct) },
+  ], sy.rows || []), sy.note);
+  B('Apply-ease proxy (ATS host tiers)', panelCsvExport('/api/market/apply-ease/export', scope, 'static ATS host tier proxy') +
+    `<div class="note">median ease ${ae.median_ease ?? '-'} / mean ${ae.mean_ease ?? '-'} (${pc(ae.coverage_pct)} scored)</div>` +
+    bars((ae.by_tier || []), (r) => r.tier, (r) => r.count, (r) => pc(r.pct), (r) => ({ easy: 'var(--ok)', moderate: 'var(--blue)', heavy: 'var(--bad)', aggregator: 'var(--warn)', portal: 'var(--violet)', unknown: 'var(--text-mute)' }[r.tier] || 'var(--blue)')) +
+    table([{ h: 'ATS / board', f: (r) => esc(r.ats) }, { h: 'Jobs', n: 1, f: (r) => fmt(r.count) }, { h: 'Tier', f: (r) => esc(r.tier) }, { h: 'Score', n: 1, f: (r) => r.ease_score ?? '-' }], (ae.by_ats || []).slice(0, 12)),
+    ae.basis + ' ' + (ae.note || ''));
+  B('Metro rankings', panelCsvExport('/api/market/metros/export', scope, `(city-level ranks; ${pc(mr.city_coverage_pct)} on map)`) +
+    table([{ h: '#', n: 1, f: (r) => r.rank }, { h: 'City', f: (r) => esc(r.label) }, { h: 'Jobs', n: 1, f: (r) => fmt(r.jobs) },
+      { h: 'Open', n: 1, f: (r) => fmt(r.open) }, { h: '%', n: 1, f: (r) => pc(r.pct) }], (mr.cities || []).slice(0, 20)), mr.note);
+
+  const sm = panels.seniority_mix || {};
+  const smBars = bars((sm.levels || []), (r) => r.level, (r) => r.count, (r) => pc(r.pct));
+  const smTable = table([
+    { h: 'Level', f: (r) => esc(r.level) },
+    { h: 'Jobs', n: 1, f: (r) => fmt(r.count) },
+    { h: 'Share', n: 1, f: (r) => pc(r.pct) },
+  ], sm.levels || []);
+  B('Seniority mix (title heuristics)', panelCsvExport('/api/market/seniority/export', scope, 'title heuristics only') + smBars + smTable, `${sm.note || ''} (coverage ${pc(sm.coverage_pct)}, n=${fmt(sm.total)})`);
+
+  const vk = panels.visa_title_keywords || {};
+  const vkChips = (vk.keywords || []).filter((r) => r.count > 0).map((r) => `<span class="chip">${esc(r.keyword)} <b>${fmt(r.count)}</b>${r.pct != null ? ' ' + pc(r.pct) : ''} <span class="mute">(${esc(r.category)})</span></span>`).join('') || '<span class="mute">No visa keywords detected in titles</span>';
+  const vkTable = table([
+    { h: 'Visa keyword / term', f: (r) => esc(r.keyword) },
+    { h: 'Category', f: (r) => esc(r.category) },
+    { h: 'Titles', n: 1, f: (r) => fmt(r.count) },
+    { h: 'Share', n: 1, f: (r) => pc(r.pct) },
+  ], vk.keywords || []);
+  B('Visa keywords (titles only)', panelCsvExport('/api/market/visa-keywords/export', scope, 'titles only; never JD text') + `<div class="note">${esc(vk.basis || '')}</div><div style="margin:8px 0">${vkChips}</div>` + vkTable,
+    `${vk.note || ''} (${fmt(vk.titles_with_any_keyword)} of ${fmt(vk.total_titles)} titles matched, ${pc(vk.coverage_pct)})`);
+
+  const rm = panels.remote_by_metro || {};
+  const rmTable = table([
+    { h: 'Metro', f: (r) => esc(r.metro) },
+    { h: 'Total', n: 1, f: (r) => fmt(r.total) },
+    { h: 'Remote', n: 1, f: (r) => `${fmt(r.remote)} (${pc(r.remote_pct)})` },
+    { h: 'Hybrid', n: 1, f: (r) => `${fmt(r.hybrid)} (${pc(r.hybrid_pct)})` },
+    { h: 'Onsite', n: 1, f: (r) => `${fmt(r.onsite)} (${pc(r.onsite_pct)})` },
+  ], (rm.metros || []).slice(0, 15));
+  B('Remote mix by metro', panelCsvExport('/api/market/remote-by-metro/export', scope, 'gazetteer cities only') + rmTable,
+    `${rm.note || ''} (total metro jobs: ${fmt(rm.total_metro_jobs)}, overall remote: ${pc(rm.overall_remote_pct)})`);
+
+  const fd = panels.freshness_digest || {};
+  const fdCols = [
+    { h: 'Open', n: 1, f: (r) => fmt(r.open) },
+    { h: 'Posted ≤24h', n: 1, f: (r) => `${fmt(r.posted_24h)} (${pc(r.posted_24h_pct)})` },
+    { h: 'Posted ≤7d', n: 1, f: (r) => `${fmt(r.posted_7d)} (${pc(r.posted_7d_pct)})` },
+    { h: 'Ingested ≤24h', n: 1, f: (r) => `${fmt(r.ingested_24h)} (${pc(r.ingested_24h_pct)})` },
+    { h: 'Ingested ≤7d', n: 1, f: (r) => `${fmt(r.ingested_7d)} (${pc(r.ingested_7d_pct)})` },
+  ];
+  B('Daily freshness digest (open queue)',
+    panelCsvExport('/api/market/freshness-digest/export', scope, `(ET day ${esc(fd.digest_day_et || '-')}; posted coverage ${pc(fd.posted_coverage_pct)})`) +
+    `<div><b>${fmt(fd.open_total)}</b> open in scope — posted ≤24h: <b>${fmt(fd.posted_24h)}</b> (${pc(fd.posted_24h_pct)}), ≤7d: <b>${fmt(fd.posted_7d)}</b> (${pc(fd.posted_7d_pct)}); ingested ≤24h: <b>${fmt(fd.ingested_24h)}</b>, ≤7d: <b>${fmt(fd.ingested_7d)}</b></div>` +
+    `<div class="note" style="margin-top:8px">By role family</div>` +
+    table([{ h: 'Family', f: (r) => esc(r.family) }, ...fdCols], fd.by_family || []) +
+    `<div class="note" style="margin-top:8px">By city metro</div>` +
+    table([{ h: 'Metro', f: (r) => esc(r.metro) }, ...fdCols], (fd.by_metro || []).slice(0, 15)),
+    fd.note || '');
+
+  const sj = panels.stale_jobs || {};
+  const sjStatusTable = table([
+    { h: 'Status / queue', f: (r) => esc(r.status) },
+    { h: 'Jobs >90d', n: 1, f: (r) => fmt(r.count) },
+    { h: 'Share', n: 1, f: (r) => pc(r.pct) },
+  ], sj.by_status || []);
+  const sjOldestTable = table([
+    { h: 'Company', f: (r) => esc(r.company) },
+    { h: 'Title', f: (r) => esc(r.title) },
+    { h: 'Age', n: 1, f: (r) => `${r.age_days}d` },
+    { h: 'Status', f: (r) => esc(r.status) },
+  ], (sj.oldest_sample || []).slice(0, 8));
+  B('Stale jobs (>90d)',
+    panelCsvExport('/api/market/stale-jobs/export', scope, 'posting + ingest age; queue breakdowns') +
+    `<div><b>${fmt(sj.stale_count)}</b> stale jobs older than 90 days (${pc(sj.stale_pct)} of scope, n=${fmt(sj.total_evaluated)})</div>` +
+    (sj.by_status && sj.by_status.length ? `<div class="note" style="margin-top:6px">By queue bucket:</div>` + sjStatusTable : '') +
+    (sj.oldest_sample && sj.oldest_sample.length ? `<div class="note" style="margin-top:8px">Oldest listings:</div>` + sjOldestTable : ''),
+    sj.note || '');
+
+  const gj = panels.ghost_jobs || {};
+  const gjSignals = gj.signals_breakdown || {};
+  const gjSampleTable = table([
+    { h: 'Company', f: (r) => esc(r.company) },
+    { h: 'Title', f: (r) => esc(r.title) },
+    { h: 'Age', n: 1, f: (r) => `${r.age_days ?? '-'}d` },
+    { h: 'Confidence', f: (r) => `<span class="chip" style="font-size:11px;padding:1px 6px;color:${r.confidence === 'high' ? 'var(--orange)' : 'var(--text-mute)'}">${esc(r.confidence || '-')}</span>` },
+    { h: 'Signals / reasons', f: (r) => (r.reasons || []).map(esc).join(' · ') },
+    { h: 'Status', f: (r) => esc(r.status) },
+  ], (gj.sample_flagged || []).slice(0, 10));
+
+  const gjSignalsList =
+    `<div style="display:flex;gap:12px;flex-wrap:wrap;margin:6px 0 10px 0;font-size:12px">` +
+    `<span>Long-open (&ge;60d): <b>${fmt(gjSignals.long_open_count)}</b> (${pc(gjSignals.long_open_pct)})</span>` +
+    `<span>Low freshness (&gt;30d): <b>${fmt(gjSignals.low_freshness_count)}</b> (${pc(gjSignals.low_freshness_pct)})</span>` +
+    `<span>Repost signals: <b>${fmt(gjSignals.repost_signal_count)}</b> (${pc(gjSignals.repost_signal_pct)})</span>` +
+    `<span>All 3 signals: <b>${fmt(gjSignals.all_three_signals_count)}</b> (${pc(gjSignals.all_three_signals_pct)})</span>` +
+    `</div>`;
+
+  B('Ghost jobs (heuristic flags)',
+    panelCsvExport('/api/market/ghost-jobs/export', scope, 'rule-based heuristic flags') +
+    `<div><b>${fmt(gj.ghost_count)}</b> potential ghost jobs flagged (${pc(gj.ghost_pct)} of scope, n=${fmt(gj.total_evaluated)}) — ` +
+    `<b>${fmt(gj.high_confidence_count)}</b> high confidence, <b>${fmt(gj.medium_confidence_count)}</b> medium confidence</div>` +
+    gjSignalsList +
+    (gj.sample_flagged && gj.sample_flagged.length ? `<div class="note" style="margin-top:8px">Sample flagged listings:</div>` + gjSampleTable : '') +
+    `<div class="note" style="margin-top:10px;padding:8px 10px;background:var(--surface-tag);border-radius:4px;border-left:3px solid var(--warn);">` +
+    `<b>LLM-free disclaimer:</b> ${esc(gj.disclaimer || 'Deterministic rule-based heuristic over local dates and metadata only (long-open duration, low freshness, and local repost/bump gaps). No LLM or AI inference used. Listings may still be active.')}` +
+    `</div>`,
+    gj.note || '');
+
+  const si = panels.salary_insights || {};
+  const ov = si.overall || {};
+  const payPct = (r) => `${money(r.p25)} / ${money(r.median)} / ${money(r.p75)}`;
+  B('Salary insights (disclosed pay only)',
+    panelCsvExport('/api/market/salary-insights/export', scope, 'primary salary_min/max only; no fallback stamps') +
+    `<div class="note">${esc(si.basis || '')}</div>` +
+    `<div>p25 ${money(ov.p25)} | median <b>${money(ov.median)}</b> | p75 ${money(ov.p75)}</div>` +
+    `<div class="note">n=${fmt(si.n_disclosed_usable)} disclosed (${pc(si.coverage_pct)} of scope); excluded implausible: ${fmt(si.excluded_implausible)}</div>` +
+    (si.by_role_family && si.by_role_family.length ? `<div class="note" style="margin-top:8px">By role family (p25 / median / p75):</div>` +
+      table([
+        { h: 'Family', f: (r) => esc(r.role_family) },
+        { h: 'Disclosed', n: 1, f: (r) => `${fmt(r.n_disclosed)} (${pc(r.disclosure_pct)})` },
+        { h: 'Pay', f: (r) => payPct(r) },
+      ], si.by_role_family.slice(0, 12)) : '') +
+    (si.by_metro && si.by_metro.length ? `<div class="note" style="margin-top:8px">By metro (p25 / median / p75):</div>` +
+      table([
+        { h: 'Metro', f: (r) => esc(r.metro) },
+        { h: 'Disclosed', n: 1, f: (r) => `${fmt(r.n_disclosed)} / ${fmt(r.jobs)} (${pc(r.disclosure_pct)})` },
+        { h: 'Pay', f: (r) => payPct(r) },
+      ], si.by_metro.slice(0, 15)) : ''),
+    `${si.note || ''} (min n=${fmt(si.min_group_n)} per group)`);
+  $('panelsgrid').innerHTML = blocks.join('');
+}
+
+function renderStats(d) {
+  const s = d.stats, f = s.funnel, q = s.quality;
+  const named = (rows, h) => table([{ h, f: (r) => esc(r.name) }, { h: 'Jobs', n: 1, f: (r) => fmt(r.count) }, { h: '%', n: 1, f: (r) => pc(r.pct) }], rows);
+  const blocks = [];
+  const B = (title, html, note) => blocks.push(`<section><h2>${esc(title)}</h2>${html}${note ? `<div class="note">${esc(note)}</div>` : ''}</section>`);
+  B('Status funnel (all rows)', table([{ h: 'Bucket', f: (r) => esc(r[0]) }, { h: 'Rows', n: 1, f: (r) => fmt(r[1]) }], Object.entries(f.buckets)) +
+    `<div class="note">touched (progress+stuck+ready+applied): ${pc(f.touched_pct_of_live)} of live | ready/applied: ${pc(f.ready_or_applied_pct_of_live)}</div>`, f.note);
+  if (s.ingest) {
+    const mx = Math.max(1, ...s.ingest.series.map((x) => x.count)), w = 400 / s.ingest.series.length;
+    B('Ingest per day (30d, ET)', `<svg viewBox="0 0 400 90" width="100%">${s.ingest.series.map((x, i) => `<rect x="${(i * w + 1).toFixed(1)}" y="${(80 - 75 * x.count / mx).toFixed(1)}" width="${(w - 2).toFixed(1)}" height="${(75 * x.count / mx).toFixed(1)}" fill="${cssVar('--blue', '#3b9eff')}"><title>${esc(x.date)}: ${x.count}</title></rect>`).join('')}<text x="0" y="89">${esc(s.ingest.series[0].date)}</text><text x="340" y="89">${esc(s.ingest.series[s.ingest.series.length - 1].date)}</text></svg>` +
+      `<div class="note">avg ${s.ingest.avg_per_day_7d}/day (7d) | prev 7d ${fmt(s.ingest.prev_7d)} | n=${fmt(s.ingest.n)}</div>`, s.ingest.note);
+  }
+  B('Sources (where jobs came from)', named(s.sources.slice(0, 12), 'Source'));
+  B('Apply-URL ATS / board mix', named(s.ats.slice(0, 14), 'ATS'), 'Classified from the apply-URL host; "Other" = unrecognised host.');
+  B('Top employers', named(s.companies.top.slice(0, 12), 'Company'), `${fmt(s.companies.distinct)} distinct; ${fmt(s.companies.single_job_companies)} have exactly one job.`);
+  B('Role families (title heuristic)', named(s.roles, 'Family'), 'First-match regex on title; "Other" is not a judgement of fit.');
+  B('Seniority (title heuristic)', named(s.seniority, 'Level'));
+  B('Work mode', named(s.work_mode, 'Mode'));
+  B('Locations (top cities)', s.locations ? named(s.locations.top_cities.slice(0, 12), 'City') : '');
+  B('Skills (top)', s.top_skills ? named(s.top_skills.slice(0, 12), 'Skill') : '', 'JD-preview basis; see Skills tab.');
+  B('Salary (annual USD midpoint)', `<div>p25 ${money(s.salary.p25)} | median <b>${money(s.salary.median)}</b> | p75 ${money(s.salary.p75)}</div><div class="note">n=${fmt(s.salary.n_with_salary)} (${pc(s.salary.coverage_pct)}); excluded implausible: ${fmt(s.salary.excluded_implausible)}</div>` +
+    (s.salary.by_role.length ? table([{ h: 'Role', f: (r) => esc(r.role) }, { h: 'n', n: 1, f: (r) => r.n }, { h: 'Median', n: 1, f: (r) => money(r.median) }], s.salary.by_role) : ''), s.salary.note);
+  B('Experience required (min YoE)', table([{ h: 'YoE', f: (r) => esc(r.bucket) }, { h: 'Jobs', n: 1, f: (r) => fmt(r.count) }], s.yoe.buckets) + `<div class="note">n=${fmt(s.yoe.n_with_yoe)} (${pc(s.yoe.coverage_pct)}); median ${s.yoe.median ?? '-'}</div>`);
+  B('Posting age', table([{ h: 'Age', f: (r) => esc(r.bucket) }, { h: 'Jobs', n: 1, f: (r) => fmt(r.count) }], s.posted_age.buckets) + `<div class="note">n=${fmt(s.posted_age.n_with_date)} (${pc(s.posted_age.coverage_pct)}); median ${s.posted_age.median_days ?? '-'}d</div>` +
+    `<div class="note" style="margin-top:8px">Calendar-day buckets above. Applicant follow-up checkpoints use <a href="/tools/glossary#follow-ups">business days</a> (weekends + <a href="/api/applicant/holidays?year=2026">US federal holidays</a> skipped).</div>`);
+  B('Listing quality flags', table([{ h: 'Flag', f: (r) => esc(r[0]) }, { h: 'Jobs', n: 1, f: (r) => fmt(r[1].count) }, { h: '%', n: 1, f: (r) => pc(r[1].pct) }],
+    Object.entries(q).filter(([k]) => k !== 'visa_sponsorship')) + `<div class="note">visa sponsorship field: ${esc(JSON.stringify(q.visa_sponsorship))}</div>`);
+  blocks.push('<section id="hivebox" aria-live="polite"><h2>Hive (autofill fill quality)</h2></section>');
+  $('statgrid').innerHTML = blocks.join('');
+  loadHive();
+}
+function hivePanelSkeleton() {
+  return window.SatelliteNav ? SatelliteNav.listSkeletonHTML(2) : '';
+}
+async function loadHive() {
+  const hb = $('hivebox');
+  if (!hb) return;
+  hb.innerHTML = `<h2>Hive (autofill fill quality)</h2>${hivePanelSkeleton()}`;
+  try {
+    const h = await jget('/api/hive/stats');
+    if (!h || h.ok === false || !h.headline) {
+      hb.innerHTML = `<h2>Hive (autofill fill quality)</h2>${emptyState('Hive stats unavailable.', h && h.error ? esc(h.error) : 'Owner session or hub data required.')}`;
+      return;
+    }
+    const hd = h.headline || {};
+    hb.innerHTML = `<h2>Hive (autofill fill quality)</h2><div>strict PASS <b>${fmt(hd.strict_pass_urls)}</b> / ${fmt(hd.scored_urls)} scored URLs (${pc(hd.strict_rate_pct)})</div>
+      <div class="note">substantial-not-ready ${fmt(hd.substantial_not_ready_urls)} | claimed vs proven gap ${hd.claim_minus_proven ?? '-'} | <a href="/hive">full hive page</a></div>`;
+  } catch (e) {
+    hb.innerHTML = `<h2>Hive (autofill fill quality)</h2>${emptyState('Hive stats unavailable.', esc(e.message))}`;
+  }
+}
+
+function showTab(name) {
+  for (const t of ['map', 'skills', 'stats', 'mix', 'panels']) $('tab-' + t).classList.toggle('hidden', t !== name);
+  document.querySelectorAll('#tabs button').forEach((b) => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  if (name === 'map' && MAP) setTimeout(() => MAP.invalidateSize(), 50);
+  if (name === 'skills' && !NEWS) loadNews(false);
+  history.replaceState(null, '', '#' + name);
+}
+async function loadNews(force) {
+  $('newsmeta').textContent = 'Loading headlines…';
+  $('signals').innerHTML = window.SatelliteNav ? SatelliteNav.listSkeletonHTML(2) : '';
+  $('news').innerHTML = window.SatelliteNav ? SatelliteNav.listSkeletonHTML(4) : '';
+  try { NEWS = await jget('/api/market/news' + (force ? '?refresh=1' : '')); } catch (e) { NEWS = { enabled: false, items: [], note: 'news unavailable: ' + e.message }; }
+  renderNews(NEWS);
+}
+async function load(force) {
+  try {
+    $('satellite-main').setAttribute('aria-busy', 'true');
+    $('cards').className = 'cards satellite-skeleton-cards';
+    $('cards').innerHTML = skel();
+    const d = await jget('/api/market/explore?' + exploreQuery(force ? { refresh: '1' } : {}));
+    if (d.ok === false) {
+      $('cards').className = 'cards';
+      $('cards').innerHTML = emptyState('Could not load market data.', esc(d.error));
+      $('satellite-main').setAttribute('aria-busy', 'false');
+      return;
+    }
+    SNAP = d;
+    $('gen').textContent = `${d.generated_at} | ${d.compute_ms ?? '?'}ms | ${d.source}`;
+    renderFilterBar(d);
+    if (window.MarketViz) { MarketViz.renderFilters(d, $('mv-filters'), FILT, toggleFacet); MarketViz.render(d, $('mixgrid'), FILT, toggleFacet); }
+    $('cards').className = 'cards';
+    renderCards(d); drawMap(d.geo); renderCities(d.geo); renderSkills(d.skills); renderStats(d); renderPanels(d.panels, d.scope);
+    renderOpenQueueEmployerAlert();
+    $('satellite-main').setAttribute('aria-busy', 'false');
+    if (force) loadNews(true);
+  } catch (e) {
+    if (e.message !== 'auth') {
+      $('cards').className = 'cards';
+      $('cards').innerHTML = emptyState('Could not load market data.', esc(e.message));
+      $('satellite-main').setAttribute('aria-busy', 'false');
+    }
+  }
+}
+async function renderOpenQueueEmployerAlert() {
+  const el = $('open-employer-alert');
+  if (!el) return;
+  el.innerHTML = '';
+  el.classList.add('hidden');
+  try {
+    const co = await jget('/api/open-employers');
+    if (!co || !co.alert) return;
+    el.classList.remove('hidden');
+    const lead = co.top && co.top[0] ? `${esc(co.top[0].name)} (${co.top[0].pct}%)` : '—';
+    el.innerHTML = `<div class="banner"><strong>Open queue concentration alert</strong> — HHI <b>${co.hhi ?? '—'}</b>, `
+      + `top-10 <b>${co.top10_pct ?? '—'}%</b>. Lead employer: ${lead}. `
+      + `<span class="mute">Same Open definition as the Ops dashboard (excludes URL stubs).</span></div>`;
+  } catch (_) { el.innerHTML = ''; el.classList.add('hidden'); }
+}
+function exportCsvUrl(jobs) {
+  let u = '/api/market/export.csv?' + exploreQuery({});
+  if (jobs) u += '&jobs=1';
+  return u;
+}
+$('export-csv').onclick = () => { window.location.href = exportCsvUrl(false); };
+$('export-jobs-csv').onclick = () => { window.location.href = exportCsvUrl(true); };
+$('refresh').onclick = () => load(true);
+$('clear-filters').onclick = () => clearFilters();
+$('scope').onchange = () => load(false);
+$('mapmode').onchange = () => { applyMapMode(); if (SNAP) drawMap(SNAP.geo); };
+applyMapMode();
+$('tiles').onchange = () => { if (!MAP) return; $('tiles').checked ? TILES.addTo(MAP) : MAP.removeLayer(TILES); };
+$('statelayer').onchange = () => { if (!MAP) return; $('statelayer').checked ? STATE_LAYER.addTo(MAP) : MAP.removeLayer(STATE_LAYER); };
+document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+const presetCtx = { $, FILT, load };
+if (window.MarketExplorePresets) MarketExplorePresets.init(presetCtx);
+$('cards').innerHTML = skel();
+load(false).then(() => { const h = location.hash.slice(1); if (['map', 'skills', 'stats', 'mix', 'panels'].includes(h)) showTab(h); });
+</script>
+</body>
+</html>

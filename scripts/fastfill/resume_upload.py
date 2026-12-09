@@ -652,7 +652,8 @@ def _is_job_scoped_resume(path: Path) -> bool:
         return False
     if path.suffix.lower() not in (".pdf", ".doc", ".docx"):
         return False
-    return "/resumes/" in s and "dummy_resume" not in s
+    # Job-scoped even when the file is named like a dummy (laundering bypass).
+    return "/resumes/" in s
 
 
 def resume_pdf_from_values(values: dict | None) -> Path:
@@ -736,6 +737,18 @@ def report_has_verified_resume(report: dict | None) -> bool:
             continue
         if f.get("ok") is True and rb:
             return True
+    # Workday Review step: the upload field no longer exists on this page, but the
+    # Review summary lists the uploaded filename (live evidence recorded by
+    # ``_workday_review_finalize`` — never set without that evidence).
+    _rf = report.get("review_finalized")
+    if (
+        isinstance(_rf, dict)
+        and str(_rf.get("resume_evidence") or "").startswith(
+            ("filename_on_review_page:", "earlier_ui_readback:")
+        )
+        and str(report.get("resume_gate") or "").startswith("verified")
+    ):
+        return True
     ru = report.get("resume_upload") or {}
     if isinstance(ru, dict) and ru.get("verified") is True:
         probe = ru.get("probe") if isinstance(ru.get("probe"), dict) else {}
@@ -1068,6 +1081,8 @@ async def upload_resume_to_page(
         page_url=getattr(page, "url", "") or "",
         report=report,
     )
+    if attach_pref not in ("file_chooser_first", UPLOAD_ATTACH_PREFERENCE):
+        attach_pref = UPLOAD_ATTACH_PREFERENCE
     out["attach_preference"] = attach_pref
 
     if target is not None and attach_pref == "file_chooser_first":

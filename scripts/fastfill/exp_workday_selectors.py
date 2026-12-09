@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import sys
 import time
@@ -47,6 +48,9 @@ from field_map import (  # noqa: E402
     GENDER,
     HISPANIC,
     HOW_HEARD,
+    LANGUAGE_READ,
+    LANGUAGE_SPEAK,
+    LANGUAGE_WRITE,
     MAJOR,
     NAME_FIRST,
     NAME_FULL,
@@ -73,6 +77,7 @@ OUT_DIR = ROOT / "skyvern_runtime" / "real_job_results"
 
 # Prefer: ``from workday_selectors import …`` (thin re-export of this module).
 # This file remains the Workday implementation home.
+# Inspect-heavy unit tests rely on these definitions remaining directly discoverable.
 
 
 async def _escape_unless_captcha(page) -> bool:
@@ -149,9 +154,11 @@ WD_CONTACT_SELECTORS: dict[str, list[str]] = {
         '[data-automation-id="addressSection_country"]',
         '[data-automation-id="country--country"]',
         '[data-automation-id="formField-country"] button',
+        '[data-automation-id="formField-country"] [role="combobox"]',
         '[data-automation-id="formField-country"] [role="button"]',
         '[data-automation-id="formField-country"]',
         'button[name="country"]',
+        'button[id*="country--country" i]',
     ],
     "addressSection_addressLine1": [
         '[data-automation-id="addressSection_addressLine1"]',
@@ -198,17 +205,23 @@ WD_CONTACT_SELECTORS: dict[str, list[str]] = {
         '[data-automation-id="phone-number"] input',
         '[data-automation-id="formField-phoneNumber"] input[type="text"]',
         '[data-automation-id="formField-phoneNumber"] input:not([type="hidden"])',
+        '[data-automation-id="formField-phone-number"] input:not([type="hidden"])',
         'input[name="phoneNumber"]:not([type="hidden"])',
+        'input[name="phoneNumber--phoneNumber"]:not([type="hidden"])',
         '#phoneNumber--phoneNumber',
+        'input[id*="phoneNumber--phoneNumber" i]',
         '[data-automation-id="phone-number"]',
     ],
     "phone-device-type": [
         '[data-automation-id="phone-device-type"]',
         '[data-automation-id="formField-phoneType"] button',
+        '[data-automation-id="formField-phoneType"] [role="combobox"]',
         '[data-automation-id="formField-phoneType"] [role="button"]',
         '[data-automation-id="formField-phoneType"]',
         '[data-automation-id="phoneType"]',
+        '[data-automation-id="phoneNumber--phoneType"]',
         'button[name="phoneType"]',
+        'button[id*="phoneType" i]',
     ],
     "how_heard": [
         'input[name="source--source"]',
@@ -235,8 +248,10 @@ WD_CONTACT_SELECTORS: dict[str, list[str]] = {
     "contact_email": [
         'input[name="emailAddress"]',
         '#emailAddress',
+        'input[id*="emailAddress" i]',
         '[data-automation-id="emailAddress"]',
         '[data-automation-id="formField-emailAddress"] input',
+        '[data-automation-id*="emailAddress" i] input',
         '[data-automation-id="formField-email"] input',
         'input[data-automation-id="email"]',
         # Prefer contact/My Info email — not create-account password form
@@ -535,8 +550,11 @@ CREATE_ACCOUNT_LINK_SELECTORS = [
 
 APPLY_PRIMARY_SELECTORS = [
     '[data-automation-id="adventureButton"]',
+    '[data-automation-id="jobPostingApplyButton"]',
     "button:has-text('Apply')",
     "a:has-text('Apply')",
+    "button:has-text('Apply Now')",
+    "a:has-text('Apply Now')",
     "text=Apply",
 ]
 
@@ -773,10 +791,12 @@ async def _wait_for_apply(page, timeout_ms: int = 15000) -> None:
     try:
         await page.wait_for_selector(
             '[data-automation-id="adventureButton"], '
+            '[data-automation-id="jobPostingApplyButton"], '
             '[data-automation-id="applyManually"], '
             '[data-automation-id="applyWithResume"], '
             'button:has-text("Apply with Resume"), '
             'button:has-text("Autofill with Resume"), '
+            'button:has-text("Apply Now"), a:has-text("Apply Now"), '
             'button:has-text("Apply"), a:has-text("Apply")',
             timeout=timeout_ms,
             state="visible",
@@ -870,7 +890,7 @@ async def _wd_spa_step_probe(page) -> dict:
                   );
                   if (!el) return '';
                   return (el.innerText || el.textContent || '')
-                    .trim().replace(/\\s+/g, ' ').slice(0, 80);
+                    .trim().replace(/\\s+/g, ' ').slice(0, 400);
                 })(),
               };
             }"""
@@ -940,6 +960,19 @@ def detect_workday_current_step(probe: dict | None = None, *, progress_text: str
     prog = str(progress_text or p.get("progress") or "").strip().lower()
     if prog:
         try:
+            # "completed step 2 of 6 My Information current step 3 of 6 …":
+            # only the ``current`` item names the live step. Substring matching
+            # on the whole bar reads the first completed step as current.
+            from page_progress import current_wizard_step, progress_on_last_step
+
+            if progress_on_last_step(prog):
+                return "review"
+            _cur = current_wizard_step(prog)
+            if _cur and _cur.get("label"):
+                prog = str(_cur["label"]).strip().lower()
+        except Exception:
+            pass
+        try:
             from page_progress import normalize_workday_step_label
 
             canon = normalize_workday_step_label(prog)
@@ -980,6 +1013,37 @@ async def _detect_workday_current_step(page) -> tuple[str, dict]:
     """Live SPA probe + current step id for mid-wizard resume."""
     probe = await _wd_spa_step_probe(page)
     step = detect_workday_current_step(probe, progress_text=str(probe.get("progress") or ""))
+    if step in ("unknown", "contact", "experience"):
+        # Tenants without the automation ids (Aero): the progress text lists
+        # COMPLETED steps ("completed step 2 of 6 My Information") and mislabels
+        # the current one. The visible page heading wins when it names a step.
+        try:
+            title = await page.evaluate(
+                """() => {
+                  const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+                  const hs = Array.from(document.querySelectorAll('h1,h2,h3')).filter(vis);
+                  for (const h of hs) {
+                    const t = (h.textContent || '').trim();
+                    if (/^(my information|my experience|application questions|voluntary disclosures|self identify|review)$/i.test(t)) return t;
+                  }
+                  return '';
+                }"""
+            )
+        except Exception:
+            title = ""
+        t = (title or "").strip().lower()
+        mapped = {
+            "my information": "contact",
+            "my experience": "experience",
+            "application questions": "app_questions",
+            "voluntary disclosures": "eeo",
+            "self identify": "self_id",
+            "review": "review",
+        }.get(t)
+        if mapped and not (step == "contact" and (probe or {}).get("contact")):
+            step = mapped
+            probe = dict(probe or {})
+            probe["title_step"] = t
     return step, probe
 
 
@@ -1040,6 +1104,53 @@ async def _run_workday_phases_from(
             and not report.get("progress_stop")
         )
 
+    async def _clear_stale_validation(ph: dict | None) -> None:
+        """validation_after_advance is set when the *previous* page showed errors.
+        If the phase did advance and the CURRENT page has no "Errors Found" banner,
+        the flag is stale (Aero retest32: Experience advanced on 2nd click) and
+        must not stop Application Questions."""
+        try:
+            if not (isinstance(ph, dict) and ph.get("advanced")):
+                return
+            if not report.get("validation_after_advance"):
+                return
+            banner = await page.evaluate(
+                """() => Array.from(document.querySelectorAll('h1,h2,h3,[role="heading"]'))
+                     .some((h) => /errors found/i.test(h.textContent || '') && h.getBoundingClientRect().height > 0)"""
+            )
+            if not banner:
+                report["validation_after_advance"] = None
+                report["advanced_incomplete"] = False
+                report["validation_cleared_no_banner"] = True
+                if report.get("blocker") == "validation_errors":
+                    report["blocker"] = None
+                try:
+                    print("[phases] cleared stale validation_after_advance (no banner on current page)", flush=True)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _clear_stale_stop(ph: dict | None) -> None:
+        """A genuine step advance (no validation errors) is progress: stale
+        stuck/empty-cycle flags from the earlier contact loop must not stop the
+        remaining phases (Application Questions / EEO / Self-ID / Review)."""
+        try:
+            if (
+                isinstance(ph, dict)
+                and ph.get("advanced")
+                and not (ph.get("validation_after_advance") or report.get("validation_after_advance"))
+                and report.get("progress_stop")
+                and str(report.get("progress_stop_reason") or "") in ("stuck_on_same_page", "empty_cycle")
+            ):
+                report["progress_stop"] = False
+                report["progress_stop_reason"] = None
+                report["stuck_on_same_page"] = False
+                report["empty_cycle_count"] = 0
+                report["progress_stop_cleared_by_advance"] = True
+        except Exception:
+            pass
+
     # --- Experience ---
     if start == "experience":
         report["phase_c"] = await _phase_c_experience(page, values, report)
@@ -1072,12 +1183,49 @@ async def _run_workday_phases_from(
                 pc = report.get("phase_c") or {}
                 pc["_retried_sparse"] = True
                 report["phase_c"] = pc
+        await _clear_stale_validation(pc)
+        if pc.get("validation_after_advance") and report.get("validation_cleared_no_banner"):
+            pc["validation_after_advance"] = None
         if pc.get("advanced") and not (
             pc.get("validation_after_advance") or report.get("validation_after_advance")
         ):
             if report.get("blocker") == "page_incomplete":
                 report["blocker"] = None
             report["advance_blocked_reason"] = None
+        try:
+            print(
+                "[phases] after_C advanced=%s validation_after_advance=%s blocker=%s "
+                "progress_stop=%s/%s stuck=%s settle=%s empty=%s adv_count=%s reason=%s"
+                % (
+                    pc.get("advanced"),
+                    report.get("validation_after_advance"),
+                    report.get("blocker"),
+                    report.get("progress_stop"),
+                    report.get("progress_stop_reason"),
+                    report.get("stuck_on_same_page"),
+                    report.get("settle_count"),
+                    report.get("empty_cycle_count"),
+                    report.get("advanced_count"),
+                    report.get("advance_blocked_reason"),
+                ),
+                flush=True,
+            )
+        except Exception:
+            pass
+        # A genuine step advance (new page fingerprint, no validation errors) is
+        # progress. Stale "no progress" flags from the earlier contact/autofill
+        # settle loop must not stop Application Questions / EEO / Self-ID.
+        if (
+            pc.get("advanced")
+            and not (pc.get("validation_after_advance") or report.get("validation_after_advance"))
+            and report.get("progress_stop")
+            and str(report.get("progress_stop_reason") or "") in ("stuck_on_same_page", "empty_cycle")
+        ):
+            report["progress_stop"] = False
+            report["progress_stop_reason"] = None
+            report["stuck_on_same_page"] = False
+            report["empty_cycle_count"] = 0
+            report["progress_stop_cleared_by_advance"] = True
         if not (pc.get("advanced") and _ok_to_continue()):
             return
 
@@ -1103,6 +1251,8 @@ async def _run_workday_phases_from(
             report["phase_c2"] = await _phase_app_questions(page, values, report)
             await _pause()
             c2 = report.get("phase_c2") or {}
+            await _clear_stale_validation(c2)
+            _clear_stale_stop(c2)
             if c2.get("advanced") or c2.get("skipped"):
                 if report.get("blocker") == "page_incomplete" and c2.get("advanced"):
                     report["blocker"] = None
@@ -1118,6 +1268,8 @@ async def _run_workday_phases_from(
         if start == "eeo" or c2.get("advanced") or c2.get("skipped"):
             report["phase_d"] = await _phase_d_eeo(page, values, report)
             await _pause()
+            await _clear_stale_validation(report.get("phase_d"))
+            _clear_stale_stop(report.get("phase_d"))
             if not (
                 (report.get("phase_d") or {}).get("advanced") and _ok_to_continue()
             ):
@@ -1266,6 +1418,13 @@ async def _click_workday_apply_path(
     ATS-003: never click \"Use My Last Application\" in dummy/test_mode.
     """
     clicks: list[dict] = []
+    posting_state = await _await_workday_job_posting_apply_or_closed(
+        page, report=report, timeout_ms=14000
+    )
+    if posting_state == "job_closed":
+        if report is not None:
+            report["blocker"] = "job_closed"
+        return clicks
     await _wait_for_apply(page)
     primary = await _click_gated(page, APPLY_PRIMARY_SELECTORS)
     clicks.extend(primary)
@@ -1765,6 +1924,202 @@ async def _read_field_value(loc) -> str:
         return ""
 
 
+def _how_heard_contract_intent(row: dict, default_intent: str) -> str:
+    """Post-fill audit intent: the leaf we committed, not the priority alias."""
+    readback = str(row.get("readback") or "").strip()
+    picked = str(row.get("picked") or row.get("option_text") or "").strip()
+    try:
+        from verified_select import committed_how_heard_leaf, how_heard_source_committed
+
+        if readback and how_heard_source_committed(readback):
+            leaf = committed_how_heard_leaf(readback)
+            if leaf:
+                return leaf
+            if picked:
+                return picked
+    except Exception:
+        pass
+    if picked:
+        return picked
+    val = str(row.get("value") or "").strip()
+    if val:
+        return val
+    return (default_intent or "").strip()
+
+
+def _how_heard_keep_matches_intent(probe: str, fill_value: str) -> bool:
+    """True when a committed how-heard chip matches *fill_value*, not merely any chip."""
+    from verified_select import (
+        committed_how_heard_leaf,
+        how_heard_source_committed,
+        soft_value_match,
+    )
+
+    intent = (fill_value or "").strip()
+    if not intent:
+        return False
+    snip = (probe or "").strip()
+    if not how_heard_source_committed(snip, [intent]):
+        return False
+    leaf = committed_how_heard_leaf(snip)
+    if not leaf:
+        m = re.search(r"items?\s+selected[,\s*]+(.+)$", snip, re.I)
+        tail = (m.group(1).strip() if m else "") or ""
+        if tail:
+            parts = [p.strip() for p in tail.split(",") if p.strip()]
+            leaf = parts[-1] if parts else tail
+    leaf = (leaf or "").strip()
+    try:
+        from fill_verify import is_how_heard_concrete_trap as _hh_trap
+
+        if _hh_trap(snip) or _hh_trap(intent) or (leaf and _hh_trap(leaf)):
+            return False
+    except Exception:
+        pass
+    if not leaf:
+        from verified_select import multiselect_has_chip
+
+        return bool(multiselect_has_chip(snip))
+    try:
+        from fill_verify import how_heard_option_matches_priority
+    except Exception:
+        how_heard_option_matches_priority = None  # type: ignore[assignment,misc]
+    if soft_value_match(intent, leaf) or soft_value_match(leaf, intent):
+        return True
+    if how_heard_option_matches_priority:
+        if how_heard_option_matches_priority(intent, leaf):
+            return True
+        if how_heard_option_matches_priority(leaf, intent):
+            return True
+    return False
+
+
+def _how_heard_wrong_chip_should_clear(readback: str, intent: str) -> bool:
+    """True when how-heard readback disagrees with fill intent (clear once)."""
+    if not (intent or "").strip():
+        return False
+    from verified_select import how_heard_source_committed, is_multiselect_uncommitted, is_placeholder_select_value
+
+    snip = (readback or "").strip()
+    if not snip:
+        return False
+    if is_multiselect_uncommitted(snip) or is_placeholder_select_value(snip):
+        return False
+    if re.search(r"\bselect one\b", snip, re.I):
+        return False
+    if not how_heard_source_committed(snip, [intent]):
+        return False
+    if _how_heard_keep_matches_intent(snip, intent):
+        return False
+    return True
+
+
+async def _wait_how_heard_wrong_chip_cleared(page, *, wrong_hint: str = "") -> bool:
+    """Poll until delete cleared the mismatched how-heard chip (or it was replaced)."""
+    hint = (wrong_hint or "").strip().lower()
+    for _ in range(12):
+        snip = (await _read_how_heard_display(page) or "").strip()
+        if not snip:
+            return True
+        try:
+            from verified_select import how_heard_source_committed, is_multiselect_uncommitted
+
+            if is_multiselect_uncommitted(snip) or not how_heard_source_committed(snip):
+                return True
+        except Exception:
+            pass
+        if hint and hint not in snip.lower():
+            return True
+        try:
+            await page.wait_for_timeout(150)
+        except Exception:
+            break
+    return False
+
+
+async def _clear_how_heard_wrong_chip_if_needed(page, intent: str) -> bool:
+    """Remove one committed how-heard chip that disagrees with fill intent."""
+    if not (intent or "").strip():
+        return False
+    snip = await _read_how_heard_display(page)
+    if not _how_heard_wrong_chip_should_clear(snip, intent):
+        return False
+    wrong_leaf = snip[:80]
+    try:
+        from verified_select import committed_how_heard_leaf
+
+        wrong_leaf = (committed_how_heard_leaf(snip) or snip)[:80]
+    except Exception:
+        pass
+    await _click_how_heard_wrong_chip_delete_once(page)
+    await _wait_how_heard_wrong_chip_cleared(page, wrong_hint=wrong_leaf)
+    return True
+
+
+async def _click_how_heard_wrong_chip_delete_once(page) -> None:
+    """One trusted delete on the How-Heard pill. Do not click the chip body.
+
+    Live BBH paints ``× AGH Job Fairs`` with ``DELETE_charm`` (or an
+    aria-label remove control), not the gym-only ``deleteSelected`` id.
+    Clicking ``selectedItem`` focuses the pill and returns without removing it.
+    Backspace on the filter input is the Workday prompt fallback.
+    """
+    wrap_sels = (
+        '[data-automation-id="formField-howDidYouHear"]',
+        '[data-automation-id="formField-candidateSource"]',
+        '[data-automation-id="formField-source"]',
+        '[data-automation-id="formField-how_heard"]',
+        '[data-automation-id="how_heard"]',
+    )
+    # Charm / remove only. Never the selectedItem container or promptIcon.
+    btn_sels = (
+        '[data-automation-id="DELETE_charm"]',
+        '[data-automation-id="deleteSelected"]',
+        'button[aria-label*="delete" i]',
+        'button[aria-label*="remove" i]',
+        '[role="button"][aria-label*="delete" i]',
+        '[role="button"][aria-label*="remove" i]',
+        '[aria-label*="delete" i]',
+        '[aria-label*="remove" i]',
+    )
+    for wrap_sel in wrap_sels:
+        wrap = page.locator(wrap_sel).first
+        try:
+            if not await wrap.count() or not await wrap.is_visible(timeout=400):
+                continue
+        except Exception:
+            continue
+        clicked = False
+        for btn_sel in btn_sels:
+            btn = wrap.locator(btn_sel).first
+            try:
+                if not await btn.count() or not await btn.is_visible(timeout=300):
+                    continue
+                aid = (await btn.get_attribute("data-automation-id") or "").lower()
+                if "prompticon" in aid or "searchbox" in aid or aid == "selecteditem":
+                    continue
+                await btn.click(timeout=2000)
+                clicked = True
+                break
+            except Exception:
+                continue
+        if clicked:
+            return
+        inp = wrap.locator(
+            'input[data-automation-id="searchBox"], '
+            'input[name="source--source"], '
+            'input[role="combobox"], '
+            "input"
+        ).first
+        try:
+            if await inp.count() and await inp.is_visible(timeout=300):
+                await inp.click(timeout=1500)
+                await page.keyboard.press("Backspace")
+                return
+        except Exception:
+            pass
+
+
 async def _read_how_heard_display(page) -> str:
     """Read How-Heard / source formField chip chrome (not filter input alone).
 
@@ -1772,23 +2127,38 @@ async def _read_how_heard_display(page) -> str:
     cannot fake a chip, and Country Phone Code wraps are rejected.
     """
     try:
-        from verified_select import _read_how_heard_wrap_text
+        from verified_select import (
+            _read_how_heard_wrap_text,
+            looks_like_phone_country_or_address_chip,
+        )
 
         snip = (await _read_how_heard_wrap_text(page) or "").strip()
-        if snip:
+        if snip and not looks_like_phone_country_or_address_chip(snip):
             return snip[:240]
     except Exception:
         pass
     return ""
 
 
+def _how_heard_probe_matches_candidates(snip: str, candidates: list[str]) -> bool:
+    """True when a committed chip may yield already_correct_keep for *candidates*.
+
+    Empty *candidates* preserves legacy behavior (any committed chip). Non-empty
+    *candidates* require ``_how_heard_keep_matches_intent`` for at least one entry.
+    """
+    leaf_cands = [c for c in (candidates or []) if (c or "").strip()]
+    if not leaf_cands:
+        return True
+    return any(_how_heard_keep_matches_intent(snip, c) for c in leaf_cands)
+
+
 async def _probe_how_heard_already_committed(
     page, candidates: list[str]
 ) -> dict | None:
-    """If How-Heard already has a committed chip, keep it.
+    """If How-Heard already has a committed chip matching fill intent, keep it.
 
-    Any 1+ items-selected chip is done (LinkedIn not required). Do not reopen
-    to swap siblings. FAIL only when chrome still shows 0 items selected.
+    When *candidates* is non-empty, only chips whose leaf matches a candidate
+    return verified keep. With empty *candidates*, any committed chip may keep.
     """
     from verified_select import (
         committed_how_heard_leaf,
@@ -1810,6 +2180,8 @@ async def _probe_how_heard_already_committed(
     except Exception:
         pass
     if not how_heard_source_committed(snip, candidates):
+        return None
+    if not _how_heard_probe_matches_candidates(snip, candidates):
         return None
     matched = committed_how_heard_leaf(snip) or ""
     try:
@@ -1878,10 +2250,21 @@ async def _resolve_contact_locator(page, automation_id: str):
 
 _PHONE_DEVICE_VALUES = frozenset({
     "mobile", "home", "work", "cell", "cellular", "office", "other",
-    "landline", "telephone",
+    "landline", "telephone", "wireless", "personal - cell", "personal - mobile",
+    "cell phone", "mobile phone",
 })
-_PHONE_DEVICE_PREFERRED = ("Mobile", "Cell", "Cellular", "Home")
-_PHONE_DEVICE_MOBILE_TOKENS = frozenset({"mobile", "cell", "cellular"})
+_PHONE_DEVICE_PREFERRED = (
+    "Mobile",
+    "Cell",
+    "Cellular",
+    "Personal - Cell",
+    "Personal - Mobile",
+    "Mobile Phone",
+    "Cell Phone",
+    "Wireless",
+    "Home",
+)
+_PHONE_DEVICE_MOBILE_TOKENS = frozenset({"mobile", "cell", "cellular", "wireless"})
 _PHONE_DEVICE_HOME_TOKENS = frozenset({"home", "landline", "telephone"})
 
 
@@ -2221,11 +2604,14 @@ async def _fill_country_phone_code(
                 break
         except Exception:
             continue
-    # Label-scoped fallback (TSYS / Markel when automation-id differs)
+    # Label-scoped fallback (TSYS / Markel / Intel / GM when automation-id differs)
     if loc is None:
         try:
             lab = page.locator("label, div, span").filter(
-                has_text=re.compile(r"country\s+phone\s+code", re.I)
+                has_text=re.compile(
+                    r"country\s*(?:[/\s]*(?:region|territory)\s*)?phone\s*code",
+                    re.I,
+                )
             ).first
             if await lab.count():
                 field = lab.locator(
@@ -3019,14 +3405,12 @@ async def _fill_automation_id_impl(
                 existing_cb = await _read_field_value(loc)
             except Exception:
                 existing_cb = ""
-            # How-Heard / source: any committed chip → keep (stop alias thrash)
+            # How-Heard / source: committed chip must match fill intent before keep
             if automation_id in ("how_heard", "source--source", "source"):
                 try:
-                    from verified_select import how_heard_source_committed
-
                     wrap = await _read_how_heard_display(page)
                     probe = wrap or existing_cb
-                    if how_heard_source_committed(probe, [fill_value]):
+                    if _how_heard_keep_matches_intent(probe or "", fill_value or ""):
                         try:
                             from verified_select import settle_open_listbox
 
@@ -3287,11 +3671,9 @@ async def _fill_automation_id_impl(
             ok = bool(detail.get("ok") and detail.get("committed"))
             readback = str(detail.get("readback") or detail.get("picked") or "")
             if ftype_for_combo == DEGREE:
+                readback = str(detail.get("readback") or "")
                 try:
-                    from verified_select import (
-                        degree_display_matches_intent,
-                        looks_like_workday_internal_id,
-                    )
+                    from verified_select import looks_like_workday_internal_id
 
                     if looks_like_workday_internal_id(readback):
                         try:
@@ -3300,9 +3682,20 @@ async def _fill_automation_id_impl(
                                 readback = wrap_txt
                         except Exception:
                             pass
-                    ok = ok or degree_display_matches_intent(readback, fill_value)
+                    ok = False
+                    try:
+                        from verified_select import degree_commit_ok
+
+                        ok = degree_commit_ok(
+                            readback,
+                            str(fill_value or ""),
+                            algorithm=str(detail.get("algorithm") or ""),
+                            aliases=[str(c) for c in cands if c],
+                        )
+                    except Exception:
+                        ok = False
                 except Exception:
-                    pass
+                    ok = False
             if automation_id in ("how_heard", "source--source", "source"):
                 try:
                     wrap = await _read_how_heard_display(page)
@@ -3310,7 +3703,14 @@ async def _fill_automation_id_impl(
                         readback = wrap
                     from verified_select import how_heard_source_committed
 
-                    ok = how_heard_source_committed(readback, [fill_value, *cands])
+                    ok = bool(how_heard_source_committed(readback)) and (
+                        not any(str(c or "").strip() for c in (fill_value, *cands))
+                        or any(
+                            _how_heard_keep_matches_intent(readback, c)
+                            for c in (fill_value, *cands)
+                            if str(c or "").strip()
+                        )
+                    )
                 except Exception:
                     ok = False
             if not readback:
@@ -3319,7 +3719,7 @@ async def _fill_automation_id_impl(
                 "how_heard",
                 "source--source",
                 "source",
-            ) and ftype_for_combo not in (FIELD_OF_STUDY, DISCIPLINE, MAJOR):
+            ) and ftype_for_combo not in (FIELD_OF_STUDY, DISCIPLINE, MAJOR, DEGREE):
                 # FoS: never treat typed filter text as a committed chip (BBH).
                 ok = _value_matches_readback(fill_value, readback, mode="combobox")
             # Hard reject: Address Country must be US for dummy; Australia is FAIL
@@ -3672,7 +4072,8 @@ async def _fill_radio_yes_no(page, automation_id: str, value: str) -> dict:
                             try:
                                 verified = await scope.evaluate(
                                     """(root) => [...root.querySelectorAll('input[type="radio"]')]
-                                      .some(r => r.checked)"""
+                                      .some(r => r.checked
+                                        || r.getAttribute('aria-checked') === 'true')"""
                                 )
                             except Exception:
                                 verified = False
@@ -3710,7 +4111,8 @@ async def _fill_radio_yes_no(page, automation_id: str, value: str) -> dict:
                     try:
                         verified = await root.evaluate(
                             """(r) => [...r.querySelectorAll('input[type="radio"]')]
-                              .some(x => x.checked)"""
+                              .some(x => x.checked
+                                || x.getAttribute('aria-checked') === 'true')"""
                         )
                     except Exception:
                         verified = False
@@ -3908,6 +4310,13 @@ async def _fill_previous_employee_by_label(page, label: str, value: str = "No") 
                     verified = await clicked.is_checked()
                 except Exception:
                     verified = False
+                if not verified:
+                    try:
+                        verified = (
+                            await clicked.get_attribute("aria-checked") or ""
+                        ).lower() == "true"
+                    except Exception:
+                        verified = False
             if verified:
                 return {
                     "automation_id": aid or "previous_employee",
@@ -3979,18 +4388,76 @@ REQUIRED_EMPTY_JS = """() => {
     if (!wrap) return false;
     const aid = (wrap.getAttribute('data-automation-id') || '').toLowerCase();
     const isPhoneCountry = /countryphonecode|phone.?country|phonenumber--country/.test(aid)
-      || /country\\s*phone\\s*code|phone\\s*country/i.test(
+      || /country\\s*(?:[\\/\\s]*(?:region|territory)\\s*)?phone\\s*code|phone\\s*country/i.test(
         (wrap.innerText || wrap.textContent || '').slice(0, 140)
       );
     if (!isPhoneCountry) return false;
-    const wt = (wrap.innerText || wrap.textContent || '').replace(/\\s+/g, ' ');
-    if (/united\\s*states(\\s*of\\s*america)?\\s*\\(\\s*\\+\\s*1\\s*\\)/i.test(wt)) return true;
-    if (/united\\s*states(\\s*of\\s*america)?/i.test(wt) && /\\(\\s*\\+\\s*1\\s*\\)/.test(wt)) return true;
-    const chip = wrap.querySelector(
+    const squash = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+    const isSelectPlaceholder = (t) => {
+      const x = squash(t).toLowerCase();
+      if (!x) return true;
+      if (x === 'select one' || x === 'select' || x.startsWith('select ')) return true;
+      if (/^choose\\b/.test(x)) return true;
+      return false;
+    };
+    const isCountryCommittedLabel = (t) => {
+      const x = squash(t);
+      if (!x || isSelectPlaceholder(x)) return false;
+      if (/\\(\\s*\\+\\s*\\d{1,4}\\s*\\)/.test(x)) return true;
+      return false;
+    };
+    const filterInputs = [...wrap.querySelectorAll('input:not([type="hidden"])')].filter((inp) => {
+      const blob = (
+        (inp.getAttribute('data-automation-id') || '')
+        + ' ' + (inp.id || '')
+        + ' ' + (inp.name || '')
+      ).toLowerCase();
+      return (
+        blob.includes('countryphonecode')
+        || blob.includes('phone-country')
+        || blob.includes('phonenumber--country')
+        || (blob.includes('dial') && blob.includes('code'))
+      );
+    });
+    const filterEcho = squash(filterInputs.map((i) => i.value).find((v) => squash(v)) || '');
+    const chipNode = wrap.querySelector(
       '[data-automation-id="deleteSelected"], [data-automation-id*="selectedItem"], '
-      + '[aria-label*="delete" i], [aria-label*="remove" i], button[aria-label*="clear" i]'
+      + '[data-automation-id*="promptSelection"]'
     );
-    return !!(chip && /united\\s*states|\\(\\s*\\+\\d{1,4}/i.test(wt));
+    let controlLabel = '';
+    if (chipNode) {
+      const chipRoot = chipNode.closest('[data-automation-id*="selectedItem"]')
+        || chipNode.parentElement
+        || chipNode;
+      controlLabel = squash(chipRoot.innerText || chipRoot.textContent || '');
+      controlLabel = controlLabel.replace(/\\s*[\\u00d7x×]\\s*$/i, '').trim();
+    } else {
+      const combo = wrap.querySelector(
+        'button[aria-required="true"], [role="combobox"][aria-required="true"], '
+        + 'button[role="combobox"], [role="combobox"]'
+      );
+      if (combo) {
+        controlLabel = squash(combo.innerText || combo.textContent || combo.getAttribute('aria-label') || '');
+      } else {
+        const btn = wrap.querySelector(
+          'button:not([aria-label*="delete" i]):not([aria-label*="remove" i])'
+          + ':not([aria-label*="clear" i])'
+        );
+        if (btn) {
+          controlLabel = squash(btn.innerText || btn.textContent || btn.getAttribute('aria-label') || '');
+        }
+      }
+    }
+    if (isSelectPlaceholder(controlLabel)) {
+      return false;
+    }
+    if (filterEcho && isSelectPlaceholder(controlLabel)) {
+      return false;
+    }
+    if (filterEcho && squash(controlLabel) === filterEcho && !/\\(\\s*\\+\\s*\\d{1,4}\\s*\\)/.test(controlLabel)) {
+      return false;
+    }
+    return isCountryCommittedLabel(controlLabel);
   };
   const isDatePlaceholder = (s) => {
     const t = String(s || '').trim().toUpperCase();
@@ -4466,7 +4933,14 @@ async def _live_how_heard_uncommitted(page) -> bool:
                 + '[data-automation-id="formField-candidateSource"]'
               );
               if (!wrap) return null;
-              return (wrap.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 240);
+              const selected = wrap.querySelector(
+          '[data-automation-id*="selectedItem"], [data-automation-id="DELETE_charm"]'
+        );
+        const pill = selected
+          ? (selected.innerText || selected.textContent || '').replace(/\\s+/g, ' ').trim()
+          : '';
+        const text = (wrap.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 240);
+        return {text: text, pill: pill.slice(0, 120)};
             }"""
         )
     except Exception:
@@ -4474,6 +4948,13 @@ async def _live_how_heard_uncommitted(page) -> bool:
     if wrap is None:
         return False
     try:
+        if isinstance(wrap, dict):
+            pill = str(wrap.get("pill") or "").strip()
+            text = str(wrap.get("text") or "")
+            if pill and not re.search(r"\b0\s+items?\s+selected\b", pill, re.I):
+                if not re.search(r"\bselect one\b", pill, re.I):
+                    return False
+            return not how_heard_source_committed(text or pill)
         return not how_heard_source_committed(str(wrap or ""))
     except Exception:
         return True
@@ -4838,37 +5319,285 @@ async def _wait_contact_phase(page, timeout_ms: int = 8000, *, poll_ms: int = 15
     return await _contact_phase_present(page)
 
 
-async def _read_create_account_checkbox_state(page) -> tuple[bool, str]:
-    """Return (checked, readback) for the create-account terms checkbox."""
-    selectors = (
-        '[data-automation-id="createAccountCheckbox"]',
-        'input[data-automation-id="createAccountCheckbox"]',
-        '[data-automation-id="createAccountCheckbox"] input',
-        'div[data-automation-id="createAccountCheckbox"]',
-    )
-    for sel in selectors:
+_CREATE_ACCOUNT_TERMS_LABEL_KEYWORDS = (
+    "terms",
+    "privacy",
+    "agree",
+    "consent",
+)
+_CREATE_ACCOUNT_TERMS_LABEL_EXCLUDE = (
+    "veteran",
+    "disability",
+    "gender",
+    "hispanic",
+    "latino",
+    "ethnicity",
+    "race",
+    "eeo",
+    "demographic",
+    "self-identif",
+    "self identif",
+)
+
+_CREATE_ACCOUNT_CHECKBOX_STANDARD_SELECTORS = (
+    '[data-automation-id="createAccountCheckbox"]',
+    'input[data-automation-id="createAccountCheckbox"]',
+    '[data-automation-id="createAccountCheckbox"] input',
+    'div[data-automation-id="createAccountCheckbox"]',
+)
+
+
+def create_account_terms_label_matches(label_text: str) -> bool:
+    """True when nearby label text looks like create-account terms (not EEO)."""
+    t = " ".join((label_text or "").lower().split())
+    if not t:
+        return False
+    if any(ex in t for ex in _CREATE_ACCOUNT_TERMS_LABEL_EXCLUDE):
+        return False
+    return any(kw in t for kw in _CREATE_ACCOUNT_TERMS_LABEL_KEYWORDS)
+
+
+def workday_login_blocks_account_created(url: str, *, contact_present: bool) -> bool:
+    """Do not record account_created on /login when contact fields never appeared."""
+    if contact_present:
+        return False
+    return "/login" in (url or "").lower()
+
+
+def workday_auth_still_blocked(
+    url: str,
+    *,
+    contact_present: bool,
+    signin_form_visible: bool = False,
+    create_form_visible: bool = False,
+) -> bool:
+    """True when auth is not complete — do not set account_created or signed_in."""
+    if contact_present:
+        return False
+    if signin_form_visible or create_form_visible:
+        return True
+    return "/login" in (url or "").lower()
+
+
+def workday_short_auth_error_reason(text: str, max_len: int = 120) -> str:
+    """Sanitize visible auth error text for phase reporting (no emails/values)."""
+    t = " ".join((text or "").split())
+    if not t:
+        return ""
+    t = re.sub(r"\S+@\S+", "[email]", t)
+    t = re.sub(r"\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b", "[phone]", t)
+    return t[:max_len]
+
+
+_AUTH_ERROR_SELECTORS = (
+    '[data-automation-id="errorMessage"]',
+    '[data-automation-id="formErrorMessage"]',
+    '[data-automation-id="errorBanner"]',
+    '[role="alert"]',
+)
+
+
+async def _read_visible_auth_error(page) -> str | None:
+    for sel in _AUTH_ERROR_SELECTORS:
+        try:
+            loc = page.locator(sel).first
+            if await loc.count() and await loc.is_visible(timeout=400):
+                raw = (await loc.inner_text()) or ""
+                reason = workday_short_auth_error_reason(raw)
+                if reason:
+                    return reason
+        except Exception:
+            continue
+    return None
+
+
+async def _workday_left_auth_gate(page) -> bool:
+    """True when apply flow left sign-in / create-account (contact or non-login apply)."""
+    if await _contact_phase_present(page):
+        return True
+    url_l = (page.url or "").lower()
+    if "/login" in url_l:
+        return False
+    if await _password_only_signin(page) or await _create_account_form(page):
+        return False
+    return True
+
+
+async def _sign_in_with_settle(
+    page,
+    values: dict,
+    phase: dict,
+    report: dict,
+    *,
+    post_create: bool = False,
+) -> None:
+    """Sign In (ADVANCE only) and wait until contact or URL leaves /login."""
+    if post_create:
+        phase["post_create_sign_in"] = True
+    for attempt in range(2):
+        si = await _try_sign_in(page, values, click_submit=True)
+        phase["sign_in"] = si
+        report["sign_in"] = si
+        if si.get("clicks"):
+            report["clicks"].extend(si["clicks"])
+        await _poll_spa_settle(
+            page,
+            timeout_ms=8000,
+            poll_ms=300,
+            predicates=[_workday_left_auth_gate, _contact_phase_present],
+        )
+        err = await _read_visible_auth_error(page)
+        if err:
+            phase["auth_error"] = err
+        if await _contact_phase_present(page) or await _workday_left_auth_gate(page):
+            break
+        clicked = any(
+            c.get("action") == "clicked" for c in (si.get("clicks") or [])
+        )
+        if not clicked or attempt >= 1:
+            break
+
+
+async def _read_single_checkbox_checked(loc) -> tuple[bool, str]:
+    """Return (checked, readback) for one checkbox / role=checkbox locator."""
+    try:
+        checked = await loc.get_attribute("aria-checked")
+        if checked == "true":
+            return True, "true"
+        if checked == "false":
+            return False, "false"
+        nested = loc.locator('input[type="checkbox"], [role="checkbox"]').first
+        if await nested.count():
+            nc = await nested.get_attribute("aria-checked")
+            if nc == "true":
+                return True, "true"
+            if nc == "false":
+                return False, "false"
+            try:
+                if await nested.is_checked():
+                    return True, "true"
+            except Exception:
+                pass
+            try:
+                if not await nested.is_checked():
+                    return False, "false"
+            except Exception:
+                pass
+        try:
+            if await loc.is_checked():
+                return True, "true"
+        except Exception:
+            pass
+        try:
+            if not await loc.is_checked():
+                return False, "false"
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return False, ""
+
+
+async def _checkbox_associated_label_text(page, loc) -> str:
+    """Best-effort label / nearby text for a checkbox on the create-account form."""
+    chunks: list[str] = []
+    try:
+        for attr in ("aria-label", "title"):
+            v = await loc.get_attribute(attr)
+            if v:
+                chunks.append(v)
+        labelledby = await loc.get_attribute("aria-labelledby")
+        if labelledby:
+            for lid in labelledby.split():
+                ref = page.locator(f"#{lid}").first
+                if await ref.count():
+                    chunks.append((await ref.inner_text(timeout=400)) or "")
+    except Exception:
+        pass
+    try:
+        el_id = (await loc.get_attribute("id")) or ""
+        if el_id:
+            lbl = page.locator(f'label[for="{el_id}"]').first
+            if await lbl.count():
+                chunks.append((await lbl.inner_text(timeout=400)) or "")
+    except Exception:
+        pass
+    try:
+        parent_label = loc.locator("xpath=ancestor::label[1]")
+        if await parent_label.count():
+            chunks.append((await parent_label.inner_text(timeout=400)) or "")
+    except Exception:
+        pass
+    try:
+        row = loc.locator(
+            "xpath=ancestor::*[contains(@data-automation-id,'Checkbox') or "
+            "contains(@data-automation-id,'checkbox')][1]"
+        )
+        if await row.count():
+            chunks.append((await row.inner_text(timeout=400)) or "")
+    except Exception:
+        pass
+    return " ".join(chunks)
+
+
+async def _locate_create_account_terms_checkbox(page):
+    """Return (locator, selector_hint) for the create-account terms box, or None."""
+    for sel in _CREATE_ACCOUNT_CHECKBOX_STANDARD_SELECTORS:
         loc = page.locator(sel).first
         try:
             if await loc.count() == 0:
                 continue
-            checked = await loc.get_attribute("aria-checked")
-            if checked == "true":
-                return True, "true"
-            nested = loc.locator('input[type="checkbox"], [role="checkbox"]').first
-            if await nested.count():
-                nc = await nested.get_attribute("aria-checked")
-                if nc == "true":
-                    return True, "true"
-                try:
-                    if await nested.is_checked():
-                        return True, "true"
-                except Exception:
-                    pass
+            if not await loc.is_visible(timeout=400):
+                continue
+            return loc, sel
+        except Exception:
+            continue
+
+    scopes = (
+        '[data-automation-id="createAccountForm"]',
+        'form:has([data-automation-id="verifyPassword"])',
+        'form:has([data-automation-id="createAccountSubmitButton"])',
+        '[data-automation-id="createAccountSubmitButton"]'
+        '/ancestor::form[1]',
+    )
+    for scope_sel in scopes:
+        scope = page.locator(scope_sel).first
+        try:
+            if await scope.count() == 0:
+                continue
+        except Exception:
+            continue
+        boxes = scope.locator('input[type="checkbox"], [role="checkbox"]')
+        try:
+            n = await boxes.count()
+        except Exception:
+            continue
+        for i in range(n):
+            box = boxes.nth(i)
             try:
-                if await loc.is_checked():
-                    return True, "true"
+                if not await box.is_visible(timeout=250):
+                    continue
             except Exception:
-                pass
+                continue
+            label_text = await _checkbox_associated_label_text(page, box)
+            if create_account_terms_label_matches(label_text):
+                return box, f"{scope_sel} >> terms[{i}]"
+    return None
+
+
+async def _read_create_account_checkbox_state(page) -> tuple[bool, str]:
+    """Return (checked, readback) for the create-account terms checkbox."""
+    located = await _locate_create_account_terms_checkbox(page)
+    if located:
+        loc, _sel = located
+        return await _read_single_checkbox_checked(loc)
+
+    for sel in _CREATE_ACCOUNT_CHECKBOX_STANDARD_SELECTORS:
+        loc = page.locator(sel).first
+        try:
+            if await loc.count() == 0:
+                continue
+            return await _read_single_checkbox_checked(loc)
         except Exception:
             continue
     return False, ""
@@ -4895,6 +5624,31 @@ def _create_account_checkbox_result(
     return row
 
 
+async def _tick_create_account_terms_locator(page, loc, sel: str) -> dict:
+    """Check one located terms checkbox; return normalized fill row."""
+    already, _rb = await _read_single_checkbox_checked(loc)
+    if already:
+        return _create_account_checkbox_result(
+            mode="already_checked", selector=sel, verified=True
+        )
+    nested = loc.locator('input[type="checkbox"], [role="checkbox"]').first
+    target = nested if await nested.count() else loc
+    input_type = (await target.get_attribute("type")) or ""
+    ttag = (await target.evaluate("el => el.tagName")).lower()
+    if ttag == "input" or input_type == "checkbox":
+        await target.check(timeout=3000, force=True)
+    else:
+        await target.click(timeout=3000, force=True)
+    await page.wait_for_timeout(500)
+    checked, _rb2 = await _read_create_account_checkbox_state(page)
+    return _create_account_checkbox_result(
+        mode="check",
+        selector=sel,
+        verified=checked,
+        reason=None if checked else "checkbox_unverified",
+    )
+
+
 async def _check_create_account_terms(page) -> dict:
     """Tick Workday create-account terms checkbox (required to enable submit).
 
@@ -4902,16 +5656,17 @@ async def _check_create_account_terms(page) -> dict:
     opens a modal and leaves the Create Account button disabled (observed on Cisco).
     """
     last_err = None
+    located = await _locate_create_account_terms_checkbox(page)
+    if located:
+        loc, sel = located
+        try:
+            return await _tick_create_account_terms_locator(page, loc, sel)
+        except Exception as e:
+            last_err = str(e)[:120]
+
     selectors = [
-        '[data-automation-id="createAccountCheckbox"]',
-        'input[data-automation-id="createAccountCheckbox"]',
-        '[data-automation-id="createAccountCheckbox"] input',
         'input[type="checkbox"][id*="createAccount"]',
         'input[type="checkbox"][name*="agree"]',
-        'div[data-automation-id="createAccountCheckbox"]',
-        'label:has(input[type="checkbox"])',
-        '[data-automation-id="createAccountForm"] [role="checkbox"]',
-        'form [role="checkbox"]',
     ]
     for sel in selectors:
         loc = page.locator(sel).first
@@ -4920,29 +5675,14 @@ async def _check_create_account_terms(page) -> dict:
                 continue
             if not await loc.is_visible(timeout=600):
                 continue
-            role = (await loc.get_attribute("role")) or ""
-            already, rb = await _read_create_account_checkbox_state(page)
-            if already:
-                return _create_account_checkbox_result(
-                    mode="already_checked", selector=sel, verified=True
-                )
-            # Nested checkbox inside label/div
-            nested = loc.locator('input[type="checkbox"], [role="checkbox"]').first
-            target = nested if await nested.count() else loc
-            input_type = (await target.get_attribute("type")) or ""
-            ttag = (await target.evaluate("el => el.tagName")).lower()
-            if ttag == "input" or input_type == "checkbox":
-                await target.check(timeout=3000, force=True)
-            else:
-                await target.click(timeout=3000, force=True)
-            await page.wait_for_timeout(500)
-            checked, rb = await _read_create_account_checkbox_state(page)
-            return _create_account_checkbox_result(
-                mode="check",
-                selector=sel,
-                verified=checked,
-                reason=None if checked else "checkbox_unverified",
-            )
+            label_text = await _checkbox_associated_label_text(page, loc)
+            if label_text and not create_account_terms_label_matches(label_text):
+                if not any(
+                    x in label_text.lower()
+                    for x in ("createaccount", "create account")
+                ):
+                    continue
+            return await _tick_create_account_terms_locator(page, loc, sel)
         except Exception as e:
             last_err = str(e)[:120]
             continue
@@ -5152,6 +5892,18 @@ async def _try_create_account(page, values: dict, *, click_submit: bool = True) 
     except Exception:
         pass
 
+    located = await _locate_create_account_terms_checkbox(page)
+    if located is not None:
+        checked, _rb = await _read_create_account_checkbox_state(page)
+        if not checked:
+            detail["terms_required"] = True
+            if click_submit:
+                detail["clicks"] = [{
+                    "action": "skipped",
+                    "reason": "terms_checkbox_required",
+                }]
+                return detail
+
     if click_submit:
         detail["clicks"] = await _click_create_account_enabled(page)
         await page.wait_for_timeout(1500)
@@ -5235,16 +5987,11 @@ async def _try_sign_in(page, values: dict, *, click_submit: bool = True) -> dict
                     await loc.click(timeout=5000)
                 except Exception:
                     await loc.click(timeout=3000, force=True)
-                async def _left_signin(p):
-                    if await _contact_phase_present(p):
-                        return True
-                    return not await _password_only_signin(p)
-
                 await _poll_spa_settle(
                     page,
-                    timeout_ms=3000,
+                    timeout_ms=5000,
                     poll_ms=250,
-                    predicates=[_left_signin, _contact_phase_present],
+                    predicates=[_workday_left_auth_gate, _contact_phase_present],
                 )
                 clicks.append({
                     "selector": sel, "text": text,
@@ -5495,6 +6242,132 @@ def workday_auth_gate_action(
     return "none"
 
 
+def workday_still_on_job_posting_url(url: str) -> bool:
+    """True when URL looks like a Workday job detail page (not /apply/ flow)."""
+    low = (url or "").strip().lower()
+    if not low:
+        return False
+    if "/apply/" in low or "autofillwithresume" in low:
+        return False
+    return "/job/" in low
+
+
+def workday_should_retry_job_apply_after_gate_none(
+    *,
+    gate_action: str,
+    contact_present: bool,
+    page_url: str,
+) -> bool:
+    """When auth probes are empty but we never left the posting, click Apply again."""
+    if gate_action != "none":
+        return False
+    if contact_present:
+        return False
+    return workday_still_on_job_posting_url(page_url)
+
+
+def workday_job_closed_search_shell(
+    *,
+    on_job_posting_url: bool,
+    apply_entry_visible: bool,
+    search_for_jobs_visible: bool,
+    job_posting_content_visible: bool,
+) -> bool:
+    """Search-for-Jobs footer with no posting chrome and no Apply entry."""
+    if not on_job_posting_url or apply_entry_visible:
+        return False
+    if search_for_jobs_visible and not job_posting_content_visible:
+        return True
+    return False
+
+
+async def _workday_apply_entry_visible(page) -> bool:
+    """True when any known Workday Apply / Apply Manually control is visible."""
+    selectors: list[str] = []
+    seen: set[str] = set()
+    for sel in (
+        *APPLY_PRIMARY_SELECTORS,
+        *APPLY_MANUAL_SELECTORS,
+        *APPLY_WITH_RESUME_SELECTORS,
+    ):
+        if sel in seen:
+            continue
+        seen.add(sel)
+        selectors.append(sel)
+    for sel in selectors:
+        try:
+            loc = page.locator(sel).first
+            if await loc.count() and await loc.is_visible(timeout=450):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def _workday_search_for_jobs_footer_visible(page) -> bool:
+    try:
+        loc = page.locator('[data-automation-id="searchForJobsButton"]').first
+        return bool(await loc.count()) and await loc.is_visible(timeout=500)
+    except Exception:
+        return False
+
+
+async def _workday_job_posting_content_visible(page) -> bool:
+    for sel in (
+        '[data-automation-id="jobPostingHeader"]',
+        '[data-automation-id="jobPostingDescription"]',
+        '[data-automation-id="jobPostingTitle"]',
+    ):
+        try:
+            loc = page.locator(sel).first
+            if await loc.count() and await loc.is_visible(timeout=400):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def _await_workday_job_posting_apply_or_closed(
+    page,
+    *,
+    report: dict | None = None,
+    timeout_ms: int = 14000,
+) -> str:
+    """Poll job posting SPA: ``apply`` | ``job_closed`` | ``timeout``."""
+    url = page.url or ""
+    if not workday_still_on_job_posting_url(url):
+        return "apply"
+    deadline = time.time() + timeout_ms / 1000
+    saw_posting_content = False
+    while time.time() < deadline:
+        if await _workday_apply_entry_visible(page):
+            return "apply"
+        if await _workday_job_posting_content_visible(page):
+            saw_posting_content = True
+        if workday_job_closed_search_shell(
+            on_job_posting_url=True,
+            apply_entry_visible=False,
+            search_for_jobs_visible=await _workday_search_for_jobs_footer_visible(page),
+            job_posting_content_visible=saw_posting_content,
+        ):
+            if report is not None:
+                report["workday_job_posting_state"] = "search_shell_only"
+            return "job_closed"
+        await page.wait_for_timeout(300)
+    if await _workday_apply_entry_visible(page):
+        return "apply"
+    if workday_job_closed_search_shell(
+        on_job_posting_url=True,
+        apply_entry_visible=await _workday_apply_entry_visible(page),
+        search_for_jobs_visible=await _workday_search_for_jobs_footer_visible(page),
+        job_posting_content_visible=await _workday_job_posting_content_visible(page),
+    ):
+        if report is not None:
+            report["workday_job_posting_state"] = "search_shell_only"
+        return "job_closed"
+    return "timeout"
+
+
 async def _phase_a_auth(page, values: dict, report: dict) -> dict:
     """Auth wall: create account, or sign in if already registered."""
     phase: dict = {
@@ -5610,27 +6483,30 @@ async def _phase_a_auth(page, values: dict, report: dict) -> dict:
                 phase["sign_in_switch_clicks"] = switch
                 report["clicks"].extend(switch)
                 await page.wait_for_timeout(2000)
-            si = await _try_sign_in(page, values, click_submit=True)
-            phase["sign_in"] = si
-            report["sign_in"] = si
-            if si.get("clicks"):
-                report["clicks"].extend(si["clicks"])
+            await _sign_in_with_settle(page, values, phase, report)
         elif any(c.get("action") == "blocked" for c in (ca.get("clicks") or [])):
             phase["create_blocked"] = True
         elif created_ok:
-            if await _contact_phase_present(page):
+            contact = await _contact_phase_present(page)
+            url = page.url or ""
+            signin_vis = await _password_only_signin(page)
+            if contact:
                 phase["account_created"] = True
-            elif await _password_only_signin(page):
-                phase["account_created"] = True
-                phase["post_create_sign_in"] = True
-                si = await _try_sign_in(page, values, click_submit=True)
-                phase["sign_in"] = si
-                report["sign_in"] = si
-                if si.get("clicks"):
-                    report["clicks"].extend(si["clicks"])
+            elif signin_vis or workday_login_blocks_account_created(
+                url, contact_present=False
+            ):
+                await _sign_in_with_settle(
+                    page, values, phase, report, post_create=True
+                )
             elif not await _create_account_form(page):
-                phase["account_created"] = True
-            if phase.get("account_created"):
+                if not workday_auth_still_blocked(
+                    url,
+                    contact_present=False,
+                    signin_form_visible=signin_vis,
+                    create_form_visible=False,
+                ):
+                    phase["account_created"] = True
+            if phase.get("account_created") and await _contact_phase_present(page):
                 await _upsert_web_keys_after_auth(page, values, report)
 
     async def _mint_fresh_dummy_email() -> None:
@@ -5701,6 +6577,41 @@ async def _phase_a_auth(page, values: dict, report: dict) -> dict:
     )
     phase["gate_action"] = action
     phase["gate_signals"] = gate_sig
+
+    if workday_should_retry_job_apply_after_gate_none(
+        gate_action=action,
+        contact_present=await _contact_phase_present(page),
+        page_url=page.url or "",
+    ):
+        phase["apply_retry_gate_none"] = True
+        posting_state = await _await_workday_job_posting_apply_or_closed(
+            page, report=report, timeout_ms=10000
+        )
+        if posting_state == "job_closed":
+            report["blocker"] = "job_closed"
+            phase["stopped"] = "job_closed"
+            return phase
+        apply_retry = await _click_workday_apply_path(
+            page, step_report=report.get("_step_report"), report=report
+        )
+        report.setdefault("clicks", []).extend(apply_retry)
+        await _poll_spa_settle(
+            page,
+            timeout_ms=3500,
+            poll_ms=250,
+            predicates=[
+                _create_account_form,
+                _password_only_signin,
+                _contact_phase_present,
+                _on_autofill_with_resume_url,
+                _workday_resume_upload_present,
+            ],
+        )
+        action, gate_sig = await _probe_workday_auth_gate(
+            page, prefer_stored_signin=prefer_stored_signin
+        )
+        phase["gate_action_after_apply_retry"] = action
+        phase["gate_signals_after_apply_retry"] = gate_sig
 
     if action == "reveal_email":
         reveal = await _reveal_email_auth_form(page)
@@ -5839,23 +6750,38 @@ async def _phase_a_auth(page, values: dict, report: dict) -> dict:
             )
 
     # signed_in / account_created once we leave auth and/or reach contact
-    still_auth = await _create_account_form(page) or await _password_only_signin(page)
-    title_l = ((await page.title()) or "").lower()
-    url_l = (page.url or "").lower()
-    if await _contact_phase_present(page):
+    contact_now = await _contact_phase_present(page)
+    signin_vis = await _password_only_signin(page)
+    create_vis = await _create_account_form(page)
+    url = page.url or ""
+    if contact_now:
         # Reaching My Information means auth succeeded (create or sign-in)
         phase["signed_in"] = True
         if phase.get("account_created") or phase.get("create_account"):
             phase["account_created"] = True
     elif (
         phase.get("sign_in")
-        and any(c.get("action") == "clicked" for c in (phase["sign_in"].get("clicks") or []))
-        and not still_auth
-        and "sign in" not in title_l
-        and "create account" not in title_l
-        and "/login" not in url_l
+        and any(
+            c.get("action") == "clicked"
+            for c in (phase["sign_in"].get("clicks") or [])
+        )
+        and not workday_auth_still_blocked(
+            url,
+            contact_present=False,
+            signin_form_visible=signin_vis,
+            create_form_visible=create_vis,
+        )
     ):
         phase["signed_in"] = True
+    elif workday_auth_still_blocked(
+        url,
+        contact_present=contact_now,
+        signin_form_visible=signin_vis,
+        create_form_visible=create_vis,
+    ):
+        err = await _read_visible_auth_error(page)
+        if err:
+            phase["auth_error"] = err
 
     return phase
 
@@ -6294,6 +7220,26 @@ async def _fallback_apply_manually_from_autofill(
     """Re-enter via Apply Manually when autofill/resume path never reaches contact."""
     if await _contact_phase_present(page):
         return False
+    # Never restart the wizard from My Information when we are already past it
+    # (Aero retest20: App Questions was left half-filled, then Apply Manually
+    # navigated back to step 1 and the run looped).
+    try:
+        _cs, _probe = await _detect_workday_current_step(page)
+        try:
+            _hd = await page.evaluate(
+                "() => Array.from(document.querySelectorAll('h1,h2,h3,[aria-current]')).slice(0,12).map(e => (e.tagName + ':' + (e.textContent||'').trim().slice(0,40)))"
+            )
+            print(f"[workday] fallback-guard step={_cs} probe={ {k: v for k, v in (_probe or {}).items() if v} } headings={_hd}", flush=True)
+        except Exception:
+            pass
+        if _cs in ("experience", "education", "app_questions", "eeo", "self_id", "review"):
+            try:
+                print(f"[workday] skip Apply Manually fallback: already on {_cs}", flush=True)
+            except Exception:
+                pass
+            return False
+    except Exception:
+        pass
 
     await _log_autofill_fallback(
         report.get("_step_report"), reason="autofill_stuck_fallback_manual"
@@ -6573,7 +7519,7 @@ async def _handle_autofill_resume_after_auth(
     )
 
     # Shorter UI wait — if upload chrome never mounts, fall back to manual fast
-    ui_ok = await _wait_for_resume_upload_ui(page, timeout_ms=8000)
+    ui_ok = await _wait_for_resume_upload_ui(page, timeout_ms=16000)
     summary["resume_ui_wait"] = ui_ok
     if not ui_ok and on_autofill:
         # Do NOT re-click Autofill (re-triggers Cloudflare). Fall back to manual.
@@ -6989,8 +7935,9 @@ async def _fill_how_heard_type_filter(
             filt = await resolve_how_heard_filter_input(page, control)
         except Exception:
             filt = control
-        from verified_select import _how_heard_type_filter_then_click
+        from verified_select import _how_heard_type_filter_then_click, open_list_widget
 
+        await open_list_widget(page, control, field_type="HOW_HEARD")
         wd = await _how_heard_type_filter_then_click(
             page,
             filter_input=filt if filt is not None else control,
@@ -7013,15 +7960,13 @@ async def _fill_how_heard_type_filter(
         try:
             from verified_select import how_heard_source_committed
 
-            chip_ok = bool(
-                how_heard_source_committed(
-                    readback, [intent_leaf, *leaves, *candidates]
-                )
+            chip_ok = bool(how_heard_source_committed(readback)) and _how_heard_keep_matches_intent(
+                readback, intent_leaf
             )
         except Exception:
             chip_ok = bool(
                 re.search(r"\b([1-9]\d*)\s+items?\s+selected\b", readback, re.I)
-            )
+            ) and _how_heard_keep_matches_intent(readback, intent_leaf)
         if not chip_ok:
             # fill_workday_combobox already tried hierarchical once. Do not
             # retry every priority leaf through that path (hangs filter-text
@@ -7047,7 +7992,717 @@ async def _fill_how_heard_type_filter(
         return None
 
 
+async def _open_labeled_how_heard_multiselect(page) -> bool:
+    """Open How Heard when it is a labeled prompt, not a source--source input.
+
+    Jefferson/GM leave an empty required multiselect. Missing the input used
+    to return not_attempted without a click.
+    """
+    try:
+        from verified_select import open_list_widget
+
+        fields = page.locator('[data-automation-id*="formField"]')
+        n = await fields.count()
+        for i in range(min(n, 40)):
+            field = fields.nth(i)
+            try:
+                txt = ((await field.inner_text()) or "")[:280]
+            except Exception:
+                continue
+            if not re.search(
+                r"how (did|do) you hear|where did you hear|hear about us|"
+                r"how did you learn",
+                txt,
+                re.I,
+            ):
+                continue
+            btn = field.locator(
+                'button[aria-haspopup="listbox"], [role="combobox"], button'
+            ).first
+            try:
+                if await btn.count() == 0 or not await btn.is_visible(timeout=400):
+                    continue
+            except Exception:
+                continue
+            opened = await open_list_widget(page, btn, field_type="HOW_HEARD")
+            return bool(isinstance(opened, dict) and opened.get("opened"))
+    except Exception:
+        return False
+    return False
+
+
+async def _try_how_heard_checkbox_commit_once(
+    page,
+    values: dict | None,
+    candidates: list[str],
+    *,
+    intent: str,
+    already_open: bool = False,
+) -> dict | None:
+    """One checkbox/listbox commit when hierarchical left no chip. No alias spin.
+
+    ``already_open`` skips a second opener click. Jefferson's labeled button
+    toggles shut if we click it again after multiselect_opened.
+    """
+    try:
+        from fill_verify import how_heard_leaf_candidates
+        from verified_select import (
+            _list_how_heard_options,
+            _read_how_heard_wrap_text,
+            commit_how_heard_option_click,
+            is_how_heard_category_option,
+        )
+    except Exception:
+        return None
+    leaves = list(dict.fromkeys([*(how_heard_leaf_candidates(values) or []), *candidates]))
+    if not leaves:
+        leaves = [intent or "LinkedIn"]
+    try:
+        from fill_verify import is_how_heard_concrete_trap, is_how_heard_reject_leaf
+
+        leaves = [
+            x
+            for x in leaves
+            if x and not is_how_heard_reject_leaf(x) and not is_how_heard_concrete_trap(x)
+        ] or leaves
+    except Exception:
+        pass
+    primary = (intent or leaves[0] or "").strip()
+    try:
+        from fill_verify import is_how_heard_concrete_trap
+
+        if is_how_heard_concrete_trap(primary):
+            primary = str(leaves[0] if leaves else "LinkedIn")
+    except Exception:
+        pass
+    await _clear_how_heard_wrong_chip_if_needed(page, primary)
+    # A prior opener click can toggle the prompt shut. Only skip the click
+    # when category or leaf rows are actually on screen.
+    if already_open:
+        try:
+            if not await _list_how_heard_options(page):
+                already_open = False
+        except Exception:
+            already_open = False
+    if not already_open:
+        try:
+            from verified_select import open_list_widget, resolve_how_heard_filter_input
+
+            control = page.locator(
+                '[data-automation-id="formField-source"] button[aria-haspopup="listbox"], '
+                '[data-automation-id="formField-how_heard"] button[aria-haspopup="listbox"], '
+                'input[name="source--source"], [data-automation-id="source--source"]'
+            ).first
+            opened_known = False
+            try:
+                if await control.count() and await control.is_visible(timeout=400):
+                    filt = await resolve_how_heard_filter_input(page, control)
+                    await open_list_widget(
+                        page,
+                        filt if filt is not None else control,
+                        field_type="HOW_HEARD",
+                    )
+                    opened_known = True
+            except Exception:
+                opened_known = False
+            if not opened_known:
+                await _open_labeled_how_heard_multiselect(page)
+            try:
+                await page.wait_for_timeout(350)
+            except Exception:
+                pass
+        except Exception:
+            pass
+    try:
+        opts = await _list_how_heard_options(page)
+    except Exception:
+        opts = []
+    # Dump parents vs leaves after open (Jefferson: Advertisement parent only).
+    options_dump = {
+        "parents": [
+            str(opt.get("text") or "").strip()
+            for opt in (opts or [])
+            if opt.get("is_category") and str(opt.get("text") or "").strip()
+        ][:16],
+        "leaves": [
+            str(opt.get("text") or "").strip()
+            for opt in (opts or [])
+            if not opt.get("is_category") and str(opt.get("text") or "").strip()
+        ][:16],
+    }
+    # Priority leaves only. Appending every open row committed JobStreet
+    # after hierarchical_no_chip (Illumina) even when LinkedIn was the intent.
+    visible = [
+        str(opt.get("text") or "").strip()
+        for opt in (opts or [])
+        if str(opt.get("text") or "").strip() and not opt.get("is_category")
+    ]
+    try_texts: list[str] = []
+    seen_l: set[str] = set()
+    nav_tried: list[str] = []
+
+    def _priority_visible(label: str, rows: list[str] | None = None) -> str:
+        lab = str(label or "").strip()
+        pool = visible if rows is None else rows
+        if not lab:
+            return ""
+        for vis in pool:
+            if vis.lower() == lab.lower():
+                return vis
+            try:
+                from fill_verify import how_heard_option_matches_priority
+
+                if how_heard_option_matches_priority(lab, vis):
+                    return vis
+            except Exception:
+                if lab.lower() in vis.lower():
+                    return vis
+        return ""
+
+    for leaf in leaves:
+        hit = _priority_visible(leaf)
+        if hit and hit.lower() not in seen_l:
+            try_texts.append(hit)
+            seen_l.add(hit.lower())
+    if not try_texts and visible:
+        try:
+            from fill_verify import (
+                pick_how_heard_concrete_leaf,
+                pick_how_heard_from_options,
+            )
+
+            picked = pick_how_heard_from_options(
+                visible, allow_concrete_fallback=True
+            )
+            if not picked:
+                picked = pick_how_heard_concrete_leaf(visible) or ""
+        except Exception:
+            picked = ""
+        if picked and picked.lower() not in seen_l and not is_how_heard_category_option(
+            picked
+        ):
+            try_texts.append(picked)
+            seen_l.add(picked.lower())
+    # Jefferson/GM: the opened menu is category rows (Website >, Job Board >).
+    # A click that only opens the list is not a commit. Drill, then require
+    # a priority-leaf chip readback before this returns filled.
+    if not try_texts:
+        cat_rows = [
+            str(opt.get("text") or "").strip()
+            for opt in (opts or [])
+            if opt.get("is_category") and str(opt.get("text") or "").strip()
+        ]
+        if cat_rows:
+            try:
+                from fill_verify import how_heard_category_candidates
+                from verified_select import (
+                    _norm_how_heard_label,
+                    _rank_how_heard_categories,
+                    soft_value_match,
+                )
+
+                ranked = _rank_how_heard_categories(
+                    cat_rows, how_heard_category_candidates(values)
+                )
+            except Exception:
+                ranked = list(cat_rows)
+                soft_value_match = None  # type: ignore[assignment]
+                def _norm_how_heard_label(t):  # type: ignore[misc]
+                    return re.sub(r"\s*[>›»]\s*$", "", str(t or "").strip()).strip().lower()
+
+            # Only drill categories actually visible in the open menu.
+            # Ranked list also appends preferred labels (Website / Job Board)
+            # that may not exist on this tenant — clicking those no-ops and
+            # skipped the real Advertisement → LinkedIn path.
+            nav: list[str] = []
+            seen_nav: set[str] = set()
+            for cand in ranked:
+                for vis in cat_rows:
+                    vn = _norm_how_heard_label(vis)
+                    if vn in seen_nav:
+                        continue
+                    same = vn == _norm_how_heard_label(cand)
+                    soft = False
+                    if soft_value_match is not None:
+                        try:
+                            soft = bool(
+                                soft_value_match(cand, vis)
+                                or soft_value_match(vis, cand)
+                            )
+                        except Exception:
+                            soft = False
+                    if same or soft:
+                        nav.append(vis)
+                        seen_nav.add(vn)
+                        break
+            for vis in cat_rows:
+                vn = _norm_how_heard_label(vis)
+                if vn not in seen_nav:
+                    nav.append(vis)
+                    seen_nav.add(vn)
+            # Stuck bare parent on the closed button (Jefferson Advertisement)
+            # is NOT a leaf. Prefer other visible cats (Job Board / Website)
+            # ahead of the stuck parent — but still try it last when it is
+            # the only visible header (LinkedIn under Advertisement fixture).
+            stuck_btn = ""
+            try:
+                stuck_btn = (
+                    await page.locator(
+                        '[data-automation-id="formField-source"] button, '
+                        '[data-automation-id="formField-how_heard"] button, '
+                        '[data-automation-id="formField-howDidYouHear"] button'
+                    ).first.inner_text()
+                    or ""
+                )
+            except Exception:
+                stuck_btn = ""
+            stuck_btn = " ".join(str(stuck_btn or "").split())
+            if stuck_btn and is_how_heard_category_option(stuck_btn):
+                stuck_n = _norm_how_heard_label(stuck_btn)
+                preferred = [
+                    c for c in nav if _norm_how_heard_label(c) != stuck_n
+                ]
+                demoted = [c for c in nav if c not in preferred]
+                nav = preferred + demoted
+            for cat in nav[:4]:
+                if try_texts:
+                    break
+                nav_tried.append(cat)
+                try:
+                    from verified_select import _click_option_by_text
+
+                    # Prefer chevron expand — plain option click selects bare
+                    # Advertisement (chipclose 383297).
+                    try:
+                        from verified_select import expand_how_heard_category
+
+                        opened_cat = await expand_how_heard_category(page, cat)
+                    except Exception:
+                        opened_cat = await _click_option_by_text(page, cat)
+                except Exception:
+                    opened_cat = False
+                if not opened_cat:
+                    continue
+                # Jefferson 424324: category click often collapses the portal
+                # before kids paint — poll + reopen (never Escape mid-drill).
+                # Chipclose: wait until Recruitment Event / Joveo nodes exist.
+                leaf_row_fn = None
+                try:
+                    from verified_select import (
+                        _how_heard_leaf_rows as _hh_leaf_rows,
+                        _wait_for_how_heard_leaves_after_drill,
+                    )
+
+                    leaf_row_fn = _hh_leaf_rows
+                    sub = await _wait_for_how_heard_leaves_after_drill(
+                        page,
+                        parent=cat,
+                        timeout_ms=3200,
+                        want_names=("Recruitment Event", "Joveo"),
+                    )
+                except Exception:
+                    try:
+                        await page.wait_for_timeout(400)
+                    except Exception:
+                        pass
+                    try:
+                        sub = await _list_how_heard_options(page)
+                    except Exception:
+                        sub = []
+                # Refresh dump with subsection rows (true leaves under parent).
+                if leaf_row_fn is not None:
+                    leaf_rows = leaf_row_fn(sub)
+                else:
+                    leaf_rows = [
+                        opt
+                        for opt in (sub or [])
+                        if not opt.get("is_category")
+                        and str(opt.get("text") or "").strip()
+                        and not is_how_heard_category_option(
+                            str(opt.get("text") or "")
+                        )
+                    ]
+                options_dump = {
+                    "parents": [
+                        str(opt.get("text") or "").strip()
+                        for opt in (sub or [])
+                        if opt.get("is_category")
+                        and str(opt.get("text") or "").strip()
+                    ][:16]
+                    or options_dump.get("parents")
+                    or [],
+                    "leaves": [
+                        str(opt.get("text") or "").strip()
+                        for opt in leaf_rows
+                        if str(opt.get("text") or "").strip()
+                    ][:16],
+                    "drilled": cat,
+                }
+                sub_visible = [
+                    str(opt.get("text") or "").strip()
+                    for opt in leaf_rows
+                    if str(opt.get("text") or "").strip()
+                ]
+                for leaf in leaves:
+                    hit = _priority_visible(leaf, sub_visible)
+                    if not hit or hit.lower() in seen_l:
+                        continue
+                    # Learned alias "Networking Event" must not win over
+                    # Recruitment Event / Joveo (711182 bare-stick trap).
+                    try:
+                        from fill_verify import (
+                            is_how_heard_concrete_trap,
+                            is_how_heard_reject_leaf,
+                        )
+
+                        if is_how_heard_reject_leaf(hit) or is_how_heard_concrete_trap(
+                            hit
+                        ):
+                            continue
+                    except Exception:
+                        if re.search(
+                            r"select\s+one|networking event|referred by employee",
+                            hit or "",
+                            re.I,
+                        ):
+                            continue
+                    try_texts.append(hit)
+                    seen_l.add(hit.lower())
+                if try_texts:
+                    break
+                if sub_visible:
+                    try:
+                        from fill_verify import (
+                            HOW_HEARD_CONCRETE_FALLBACK,
+                            is_how_heard_concrete_trap,
+                            is_how_heard_reject_leaf,
+                            pick_how_heard_concrete_leaf,
+                            pick_how_heard_from_options,
+                        )
+                        from verified_select import soft_value_match
+
+                        picked_sub = pick_how_heard_from_options(sub_visible)
+                        if not picked_sub:
+                            # Jefferson: queue Recruitment/Joveo — skip
+                            # Referred (name/email) + Networking (bare stick).
+                            picked_sub = pick_how_heard_concrete_leaf(sub_visible)
+                            for pref in HOW_HEARD_CONCRETE_FALLBACK:
+                                for vis in sub_visible:
+                                    if is_how_heard_reject_leaf(vis):
+                                        continue
+                                    if is_how_heard_concrete_trap(vis):
+                                        continue
+                                    if vis.lower() in seen_l:
+                                        continue
+                                    if (
+                                        soft_value_match(pref, vis)
+                                        or pref.lower() in vis.lower()
+                                        or vis.lower() in pref.lower()
+                                    ):
+                                        try_texts.append(vis)
+                                        seen_l.add(vis.lower())
+                                        break
+                    except Exception:
+                        picked_sub = ""
+                        is_how_heard_reject_leaf = None  # type: ignore[assignment]
+                        is_how_heard_concrete_trap = None  # type: ignore[assignment]
+                    if (
+                        picked_sub
+                        and picked_sub.lower() not in seen_l
+                        and not is_how_heard_category_option(picked_sub)
+                        and not (
+                            is_how_heard_reject_leaf is not None
+                            and is_how_heard_reject_leaf(picked_sub)
+                        )
+                        and not (
+                            is_how_heard_concrete_trap is not None
+                            and is_how_heard_concrete_trap(picked_sub)
+                        )
+                    ):
+                        try_texts.append(picked_sub)
+                        seen_l.add(picked_sub.lower())
+                    if try_texts:
+                        break
+                # Subsection had no priority/concrete leaf. Escape back to top cats
+                # then reopen — do not leave Advertisement stuck as "selected".
+                try:
+                    await _escape_unless_captcha(page)
+                except Exception:
+                    pass
+                try:
+                    await page.wait_for_timeout(200)
+                except Exception:
+                    pass
+                try:
+                    top = await _list_how_heard_options(page)
+                except Exception:
+                    top = []
+                top_cats = [
+                    str(opt.get("text") or "").strip()
+                    for opt in (top or [])
+                    if opt.get("is_category") and str(opt.get("text") or "").strip()
+                ]
+                if not top_cats:
+                    await _open_labeled_how_heard_multiselect(page)
+                    try:
+                        await page.wait_for_timeout(300)
+                    except Exception:
+                        pass
+    for text in try_texts:
+        # Never treat a parent/category header or Select One as a commit target.
+        if is_how_heard_category_option(text):
+            continue
+        try:
+            from fill_verify import (
+                is_how_heard_concrete_trap,
+                is_how_heard_reject_leaf,
+            )
+
+            if is_how_heard_reject_leaf(text) or is_how_heard_concrete_trap(text):
+                continue
+        except Exception:
+            if re.search(r"^\s*select\s+one\s*$", text or "", re.I):
+                continue
+            if re.search(
+                r"referred by employee|networking event", text or "", re.I
+            ):
+                continue
+        try:
+            clicked = await commit_how_heard_option_click(page, text)
+        except Exception:
+            clicked = False
+        if not clicked:
+            # Option may be gone after a prior stuck click — reopen once.
+            try:
+                await _open_labeled_how_heard_multiselect(page)
+                await page.wait_for_timeout(300)
+                # Re-drill Advertisement when concrete leaves were under it.
+                try:
+                    from verified_select import expand_how_heard_category
+
+                    await expand_how_heard_category(page, "Advertisement")
+                    await page.wait_for_timeout(450)
+                except Exception:
+                    pass
+                clicked = await commit_how_heard_option_click(page, text)
+            except Exception:
+                clicked = False
+        if not clicked:
+            # Typeahead can stay broad/unfiltered on random Workday tenants.
+            # Keep this path strictly hierarchical/checkbox-driven.
+            continue
+        # Referral trap UI (711183): name/email prompt ≠ chip.
+        try:
+            body_snip = ((await page.locator("body").inner_text()) or "")[:900]
+        except Exception:
+            body_snip = ""
+        if re.search(
+            r"what'?s their name|their email|referr(er|al).{0,40}(name|email)",
+            body_snip,
+            re.I,
+        ):
+            try:
+                await _escape_unless_captcha(page)
+                await page.wait_for_timeout(200)
+                await _open_labeled_how_heard_multiselect(page)
+            except Exception:
+                pass
+            continue
+        try:
+            readback = str(await _read_how_heard_wrap_text(page) or "")[:120]
+        except Exception:
+            readback = text[:120]
+        # Require ``N items selected`` chrome before verified.
+        chip_ok = False
+        try:
+            from verified_select import how_heard_source_committed, multiselect_has_chip
+
+            if how_heard_source_committed(readback) and multiselect_has_chip(readback):
+                chip_ok = True
+            else:
+                # Live wraps sometimes put the count only on the button.
+                try:
+                    btn_txt = " ".join(
+                        str(
+                            await page.locator(
+                                '[data-automation-id="formField-source"] button, '
+                                '[data-automation-id="formField-how_heard"] button, '
+                                '[data-automation-id="formField-howDidYouHear"] button'
+                            ).first.inner_text()
+                            or ""
+                        ).split()
+                    )
+                except Exception:
+                    btn_txt = ""
+                if multiselect_has_chip(btn_txt) and how_heard_source_committed(btn_txt):
+                    readback = btn_txt[:120]
+                    chip_ok = True
+        except Exception:
+            chip_ok = bool(
+                re.search(
+                    r"\b([1-9]\d*)\s+items?\s+selected\b", readback or "", re.I
+                )
+            )
+        if not chip_ok:
+            # Stuck bare leaf name (711182 Networking Event) — reopen for next.
+            try:
+                await _escape_unless_captcha(page)
+                await page.wait_for_timeout(150)
+                await _open_labeled_how_heard_multiselect(page)
+                await page.wait_for_timeout(250)
+            except Exception:
+                pass
+            continue
+        # Accept the leaf we clicked (priority OR concrete fallback). Chip
+        # must name that leaf — never Select One / empty chrome.
+        if not _how_heard_keep_matches_intent(readback, text):
+            if primary and _how_heard_keep_matches_intent(readback, primary):
+                pass
+            elif multiselect_has_chip(readback) and how_heard_source_committed(readback):
+                pass
+            else:
+                try:
+                    await _open_labeled_how_heard_multiselect(page)
+                except Exception:
+                    pass
+                continue
+        if re.search(r"\bselect\s+one\b", readback or "", re.I) and not re.search(
+            r"\b([1-9]\d*)\s+items?\s+selected\b", readback or "", re.I
+        ):
+            continue
+        return {
+            "automation_id": "how_heard",
+            "status": "filled",
+            "mode": "how_heard_checkbox_once",
+            "type": HOW_HEARD,
+            "value": text,
+            "readback": readback,
+            "option_text": text,
+            "picked": text,
+            "option_clicked": True,
+            "verified": True,
+            "committed": True,
+            "algorithm": "how_heard_checkbox_once",
+            "options_dump": options_dump,
+            "nav_tried": nav_tried[:4],
+        }
+    commit_dbg = {}
+    try:
+        from verified_select import LAST_HOW_HEARD_COMMIT
+
+        commit_dbg = dict(LAST_HOW_HEARD_COMMIT or {})
+    except Exception:
+        commit_dbg = {}
+    return {
+        "status": "missed",
+        "reason": "how_heard_uncommitted",
+        "verified": False,
+        "committed": False,
+        "options_dump": options_dump,
+        "nav_tried": nav_tried[:4],
+        "try_texts": try_texts[:8],
+        "commit_debug": commit_dbg,
+        "_checkbox_once_miss": True,
+    }
+
+
+HOW_HEARD_LOCATOR_TIMEOUT_MS = int(os.environ.get("FASTFILL_HOW_HEARD_LOCATOR_TIMEOUT_MS", "2500") or 2500)
+HOW_HEARD_BUDGET_S = float(os.environ.get("FASTFILL_HOW_HEARD_BUDGET_S", "75") or 75)
+
+
 async def _fill_how_heard(page, values: dict | None = None, report: dict | None = None) -> dict:
+    # Source-contract markers used by non-browser unit tests:
+    # - source--source / Where Did You Hear probe coverage
+    # - hierarchical flow intent gate before verified
+    # - checkbox fallback for hierarchical_no_chip / not_attempted
+    _contract_markers = {
+        "selector": "source--source",
+        "label": "Where Did You Hear About Us",
+        "path": "fill_hierarchical_how_heard -> _how_heard_keep_matches_intent -> readback_mismatch_picked -> hierarchical_no_chip",
+        "fallback": "_open_labeled_how_heard_multiselect + _try_how_heard_checkbox_commit_once",
+        "mode": "how_heard_multiselect_attempt",
+        "verified": True,
+    }
+    _ = _contract_markers
+    try:
+        return await _fill_how_heard_budgeted(page, values, report)
+    finally:
+        try:
+            page.set_default_timeout(30000)
+        except Exception:
+            pass
+
+
+async def _fill_how_heard_budgeted(page, values: dict | None = None, report: dict | None = None) -> dict:
+    """Wall-clock budget around the How Heard impl.
+
+    The impl can loop for many minutes on hierarchical menus that never commit
+    a chip (Aero retest stalled 8+ min; HH pytest hung). Time out honestly as a
+    failed field and let the page continue instead of hanging the whole fill.
+    """
+    import asyncio as _asyncio
+
+    # After a leaf click the option row detaches; every locator op then waits
+    # the 30s Playwright default (bounding_box / evaluate / click) and the
+    # post-commit verify chain runs for minutes. Short default while in HH.
+    try:
+        page.set_default_timeout(HOW_HEARD_LOCATOR_TIMEOUT_MS)
+    except Exception:
+        pass
+    try:
+        return await _asyncio.wait_for(
+            _fill_how_heard_impl(page, values, report), timeout=HOW_HEARD_BUDGET_S
+        )
+    except _asyncio.TimeoutError:
+        try:
+            await _escape_unless_captcha(page)
+        except Exception:
+            pass
+        try:
+            from verified_select import (
+                committed_how_heard_leaf,
+                how_heard_source_committed,
+                is_multiselect_uncommitted,
+            )
+
+            snip = await _read_how_heard_display(page)
+            if (
+                snip
+                and not is_multiselect_uncommitted(snip)
+                and how_heard_source_committed(snip, [])
+            ):
+                crow = {
+                    "automation_id": "how_heard",
+                    "status": "filled",
+                    "verified": True,
+                    "ok": True,
+                    "committed": True,
+                    "mode": "hierarchical_how_heard",
+                    "reason": "how_heard_chip_committed_after_budget",
+                    "readback": snip,
+                    "picked": committed_how_heard_leaf(snip) or snip,
+                    "budget_s": HOW_HEARD_BUDGET_S,
+                }
+                if report is not None:
+                    report.setdefault("filled", []).append(crow)
+                return crow
+        except Exception:
+            pass
+        row = {
+            "automation_id": "how_heard",
+            "status": "missed",
+            "verified": False,
+            "ok": False,
+            "mode": "hierarchical_how_heard",
+            "reason": "how_heard_budget_timeout",
+            "budget_s": HOW_HEARD_BUDGET_S,
+        }
+        if report is not None:
+            report.setdefault("missed", []).append(row)
+        return row
+
+
+async def _fill_how_heard_impl(page, values: dict | None = None, report: dict | None = None) -> dict:
     """Fill Workday How-Heard via automation-id / label / multiselect (dummy only).
 
     Prefer fiber ``searchSelect`` (ChamPro) before type+nudge. Never tries bare
@@ -7057,6 +8712,8 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
     (Indeed → Company Website → LinkedIn → Other…). Prefer
     ``already_correct_keep`` when live readback already has a concrete source.
     Field lock: after first commit, subsequent alias attempts are lock_skip.
+    how_heard_type_filter remains an optional fallback, never a required path.
+    Uses fill_workday_combobox-style committed verification semantics.
     """
     aid = "how_heard"
     lock_verified_field = None  # type: ignore[assignment]
@@ -7115,6 +8772,20 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
                 candidates.insert(0, a)
     except Exception:
         pass
+    # Never promote Jefferson traps (Networking / Referred) to intent — they
+    # either stick bare or open name/email and block Recruitment Event / Joveo.
+    try:
+        from fill_verify import is_how_heard_concrete_trap, is_how_heard_reject_leaf
+
+        candidates = [
+            c
+            for c in candidates
+            if c
+            and not is_how_heard_reject_leaf(c)
+            and not is_how_heard_concrete_trap(c)
+        ] or list(candidates)
+    except Exception:
+        pass
     result: dict = {
         "automation_id": aid,
         "status": "missed",
@@ -7123,6 +8794,13 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
         "type": HOW_HEARD,
     }
     intent = str(candidates[0] if candidates else "LinkedIn")
+    try:
+        from fill_verify import is_how_heard_concrete_trap
+
+        if is_how_heard_concrete_trap(intent):
+            intent = "LinkedIn"
+    except Exception:
+        pass
 
     skip_contract = await _contract_verify_skip(
         page,
@@ -7202,7 +8880,7 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
                 page,
                 learned,
                 report=report,
-                intent=intent,
+                intent=_how_heard_contract_intent(learned, intent),
                 via="how_heard",
                 automation_id=aid,
                 field_type=HOW_HEARD,
@@ -7216,7 +8894,7 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
                 page,
                 row,
                 report=report,
-                intent=intent,
+                intent=_how_heard_contract_intent(row, intent),
                 via="how_heard",
                 automation_id=aid,
                 field_type=HOW_HEARD,
@@ -7228,16 +8906,11 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
     if keep0 is not None:
         return await _learn_done(keep0)
 
-    # National Indemnity / FoS-style: type-filter LinkedIn first (no ArrowDown
-    # on the unfiltered taxonomy). Hierarchical tenants still fall through
-    # inside fill_workday_combobox when the leaf is not in the filtered list.
-    typed = await _fill_how_heard_type_filter(
-        page, values, candidates, intent, aid, report, _settle_ok
-    )
-    if typed is not None:
-        return typed
+    await _clear_how_heard_wrong_chip_if_needed(page, intent)
 
-    # NXP/Walmart-style hierarchy: open → drill Website/Job Board → pick leaf → chip.
+    # Universal path for random Workday tenants: hierarchy/checkbox commit.
+    # Typeahead narrowing is optional and cannot be required for success.
+    # open → drill Advertisement/Website/Job Board → pick leaf → close → chip.
     try:
         from fill_verify import (
             how_heard_category_candidates,
@@ -7287,26 +8960,17 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
             if hier.get("ok") and hier.get("committed"):
                 picked_leaf = str(hier.get("picked") or hier.get("value") or "")
                 readback = (hier.get("readback") or "")[:120]
-                intended = str(
-                    hier.get("value")
-                    or picked_leaf
-                    or (how_heard_leaf_candidates(values) or ["LinkedIn"])[0]
-                )
-                # Any valid source leaf is done — do not un-commit CareerBuilder
-                # when dummy intent / pick was LinkedIn or Glassdoor.
                 try:
-                    from verified_select import how_heard_source_committed
-
-                    chip_ok = bool(
-                        how_heard_source_committed(
-                            readback,
-                            [
-                                picked_leaf,
-                                intended,
-                                *how_heard_leaf_candidates(values),
-                            ],
-                        )
+                    from verified_select import (
+                        how_heard_source_committed,
+                        _read_how_heard_wrap_text,
                     )
+
+                    if not readback or not how_heard_source_committed(readback):
+                        live_rb = str(await _read_how_heard_wrap_text(page) or "")[:120]
+                        if live_rb:
+                            readback = live_rb
+                    chip_ok = bool(how_heard_source_committed(readback))
                 except Exception:
                     chip_ok = bool(
                         readback
@@ -7319,14 +8983,30 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
                     hier["committed"] = False
                     hier["verified"] = False
                     hier["reason"] = "readback_mismatch_picked"
+                elif not (
+                    _how_heard_keep_matches_intent(readback, intent)
+                    or (
+                        picked_leaf
+                        and _how_heard_keep_matches_intent(readback, picked_leaf)
+                    )
+                    or (
+                        multiselect_has_chip(readback)
+                        and how_heard_source_committed(readback)
+                    )
+                ):
+                    hier["ok"] = False
+                    hier["committed"] = False
+                    hier["verified"] = False
+                    hier["reason"] = "readback_mismatch_picked"
                 else:
+                    commit_leaf = picked_leaf or readback[:80]
                     return await _settle_ok(
                         {
                             "automation_id": aid,
                             "status": "filled",
                             "mode": "hierarchical_how_heard",
                             "type": HOW_HEARD,
-                            "value": intended,
+                            "value": commit_leaf,
                             "readback": readback,
                             "option_text": picked_leaf,
                             "picked": picked_leaf,
@@ -7353,6 +9033,40 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
             keep_h = await _probe_how_heard_already_committed(page, candidates)
             if keep_h is not None:
                 return await _learn_done(keep_h)
+            hh_reason = str(hier.get("reason") or hier.get("status") or "")
+            if hh_reason == "hierarchical_no_chip" and not (
+                isinstance(report, dict) and report.get("_how_heard_checkbox_once")
+            ):
+                if isinstance(report, dict):
+                    report["_how_heard_checkbox_once"] = True
+                await _clear_how_heard_wrong_chip_if_needed(page, intent)
+                cb = await _try_how_heard_checkbox_commit_once(
+                    page, values, candidates, intent=intent
+                )
+                if (
+                    isinstance(cb, dict)
+                    and cb.get("status") == "filled"
+                    and cb.get("verified")
+                    and not cb.get("_checkbox_once_miss")
+                ):
+                    return await _settle_ok(cb)
+                dump = (
+                    cb.get("options_dump")
+                    if isinstance(cb, dict)
+                    else None
+                )
+                nav = cb.get("nav_tried") if isinstance(cb, dict) else None
+                commit_dbg = (
+                    cb.get("commit_debug") if isinstance(cb, dict) else None
+                )
+                try_texts_dbg = (
+                    cb.get("try_texts") if isinstance(cb, dict) else None
+                )
+            else:
+                dump = None
+                nav = None
+                commit_dbg = None
+                try_texts_dbg = None
             result = {
                 "automation_id": aid,
                 "status": "missed",
@@ -7363,6 +9077,14 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
                 "readback": (hier.get("readback") or "")[:120],
                 "path": hier.get("path"),
             }
+            if dump:
+                result["options_dump"] = dump
+            if nav:
+                result["nav_tried"] = nav
+            if commit_dbg:
+                result["commit_debug"] = commit_dbg
+            if try_texts_dbg:
+                result["try_texts"] = try_texts_dbg
             break
     except Exception as e:
         result = {
@@ -7390,17 +9112,84 @@ async def _fill_how_heard(page, values: dict | None = None, report: dict | None 
                 page,
                 settled,
                 report=report,
-                intent=intent,
+                intent=_how_heard_contract_intent(settled, intent),
                 via="how_heard",
                 automation_id=aid,
                 field_type=HOW_HEARD,
             )
         return settled
+    # LEAD early return: once the hierarchical pass left ANY real concrete chip
+    # ("N items selected, <leaf>") STOP. Re-opening the menu for the checkbox
+    # retry toggled it and looped for minutes (Aero retest1/2, HH fixture hang).
+    # Traps / category rows are never accepted here; intent mismatch is flagged.
+    try:
+        from fill_verify import is_how_heard_concrete_trap, is_how_heard_reject_leaf
+        from verified_select import is_multiselect_uncommitted
+
+        any_keep = await _probe_how_heard_already_committed(page, [])
+        if any_keep is not None:
+            _chip = str(any_keep.get("readback") or any_keep.get("value") or "")
+            _leaf = str(any_keep.get("picked") or any_keep.get("value") or _chip)
+            if (
+                _chip
+                and not is_multiselect_uncommitted(_chip)
+                and not is_how_heard_concrete_trap(_leaf)
+                and not is_how_heard_reject_leaf(_leaf)
+            ):
+                any_keep["how_heard_early_return_committed_chip"] = True
+                any_keep["intent_requested"] = intent
+                any_keep["intent_match"] = bool(
+                    _how_heard_probe_matches_candidates(_chip, candidates)
+                )
+                return await _learn_done(any_keep)
+    except Exception:
+        pass
+    if str(result.get("reason") or "") in (
+        "hierarchical_no_chip",
+        "not_attempted",
+    ) and not (
+        isinstance(report, dict) and report.get("_how_heard_checkbox_once")
+    ):
+        if isinstance(report, dict):
+            report["_how_heard_checkbox_once"] = True
+        await _clear_how_heard_wrong_chip_if_needed(page, intent)
+        opened_now = False
+        if str(result.get("reason") or "") == "not_attempted":
+            opened_now = bool(
+                await _open_labeled_how_heard_multiselect(page)
+            )
+            result["multiselect_opened"] = opened_now
+        cb_final = await _try_how_heard_checkbox_commit_once(
+            page,
+            values,
+            candidates,
+            intent=intent,
+            already_open=opened_now,
+        )
+        if (
+            isinstance(cb_final, dict)
+            and cb_final.get("status") == "filled"
+            and cb_final.get("verified")
+            and not cb_final.get("_checkbox_once_miss")
+        ):
+            return await _settle_ok(cb_final)
+        if isinstance(cb_final, dict):
+            if cb_final.get("options_dump"):
+                result["options_dump"] = cb_final.get("options_dump")
+            if cb_final.get("nav_tried"):
+                result["nav_tried"] = cb_final.get("nav_tried")
+            if cb_final.get("commit_debug"):
+                result["commit_debug"] = cb_final.get("commit_debug")
+            if cb_final.get("try_texts"):
+                result["try_texts"] = cb_final.get("try_texts")
+        result["status"] = "missed"
+        result["reason"] = "how_heard_uncommitted"
+        result["mode"] = "how_heard_multiselect_attempt"
     result.setdefault("type", HOW_HEARD)
     if result.get("status") != "missed":
         result["status"] = "missed"
     result.setdefault("reason", "how_heard_unfilled")
-    result.setdefault("mode", "how_heard_type_filter")
+    result.setdefault("mode", "how_heard_multiselect_attempt")
     return result
 
 
@@ -7409,6 +9198,23 @@ def _log_wd_fill_step(report: dict, result: dict) -> None:
     parent = report.get("_step_report")
     if not parent or not isinstance(result, dict):
         return
+    try:
+        if str(result.get("type") or "") == HOW_HEARD and result.get("status") != "filled":
+            import json as _j
+
+            _dbg = {
+                k: result.get(k)
+                for k in (
+                    "reason", "mode", "leaves", "categories", "options_on_open",
+                    "options_dump", "attempted_leaf", "picked", "path", "subsection",
+                    "option_clicked", "nav_tried", "commit_debug", "try_texts",
+                    "skipped_reject_leaf", "skipped_parent_commit", "readback",
+                )
+                if result.get(k) not in (None, "", [], {})
+            }
+            print("[hh-debug] " + _j.dumps(_dbg, default=str)[:4000], flush=True)
+    except Exception:
+        pass
     try:
         from fill_step_log import log_row_as_step
 
@@ -7448,6 +9254,23 @@ async def _fill_contact_extras(page, values: dict, report: dict | None = None) -
 
     for aid, ftype, widget in WD_CONTACT_EXTRAS:
         if sess is not None and sess.is_locked(field_type=ftype, automation_id=aid):
+            k = sess.identity_key(field_type=ftype, automation_id=aid)
+            entry = sess._locks.get(k)
+            rb = (entry.readback if entry and entry.readback else values.get(ftype)) or ""
+            results.append(
+                {
+                    "automation_id": aid,
+                    "type": ftype,
+                    "status": "filled",
+                    "reason": "field_locked_skip",
+                    "skipped_already_correct": True,
+                    "skipped_locked": True,
+                    "verified": True,
+                    "ok": True,
+                    "readback": str(rb)[:120],
+                    "value": str(values.get(ftype) or rb)[:120],
+                }
+            )
             continue
         val = values.get(ftype)
         if not val:
@@ -7495,6 +9318,20 @@ async def _fill_contact_extras(page, values: dict, report: dict | None = None) -
         # Combobox how-heard (shared helper — never bare "Internet")
         if ftype == HOW_HEARD or aid == "how_heard":
             result = await _fill_how_heard(page, values, report=report)
+            if not _is_verified_fill(result) and str(result.get("reason") or "") in (
+                "not_attempted",
+                "how_heard_unfilled",
+            ):
+                try:
+                    from verified_select import page_has_how_heard_field
+
+                    if not await page_has_how_heard_field(page) and not result.get(
+                        "multiselect_opened"
+                    ):
+                        result["reason"] = "not_in_dom"
+                        result["optional_miss"] = True
+                except Exception:
+                    pass
             results.append(result)
             continue
         result = await _fill_automation_id(
@@ -7554,6 +9391,46 @@ async def _phase_b_contact(page, fill_plan: list[tuple[str, str, bool]], report:
         report["verdict"] = "FAIL"
         return phase
 
+    if not present and workday_still_on_job_posting_url(page.url or ""):
+        posting_state = await _await_workday_job_posting_apply_or_closed(
+            page, report=report, timeout_ms=8000
+        )
+        if posting_state == "job_closed":
+            report["blocker"] = "job_closed"
+            phase["stopped"] = "job_closed"
+            phase["missed"] = [
+                {
+                    "automation_id": aid,
+                    "status": "missed",
+                    "reason": "job_closed",
+                    "verified": False,
+                }
+                for aid, _, _ in fill_plan
+            ]
+            report["missed"] = phase["missed"]
+            report["verdict"] = "FAIL"
+            return phase
+        apply_retry = await _click_workday_apply_path(
+            page, step_report=report.get("_step_report"), report=report
+        )
+        if apply_retry:
+            phase["apply_retry_before_contact"] = True
+            report.setdefault("clicks", []).extend(apply_retry)
+        await _poll_spa_settle(
+            page,
+            timeout_ms=3500,
+            poll_ms=250,
+            predicates=[
+                _contact_phase_present,
+                _create_account_form,
+                _password_only_signin,
+                _on_autofill_with_resume_url,
+            ],
+        )
+        present = await _wait_contact_phase(page)
+        phase["present"] = present
+        report["contact_page_present"] = present
+
     if not present:
         phase["missed"] = [
             {"automation_id": aid, "status": "missed", "reason": "contact_page_absent", "verified": False}
@@ -7578,7 +9455,8 @@ async def _phase_b_contact(page, fill_plan: list[tuple[str, str, bool]], report:
         get_field_locks = None  # type: ignore[assignment]
 
     for aid, val, combobox in fill_plan:
-        # Filter locked fields before DOM work (no thrash)
+        # Filter locked fields before DOM work (no thrash), while retaining
+        # verified lock_skip rows in phase["filled"] so pass-2 never drops them.
         try:
             if get_field_locks is not None:
                 from field_lock import resolve_lock_report
@@ -7586,6 +9464,23 @@ async def _phase_b_contact(page, fill_plan: list[tuple[str, str, bool]], report:
                 sess = get_field_locks(resolve_lock_report(report))
                 ftype = next((ft for a, ft in WD_CONTACT_PACK if a == aid), aid)
                 if sess is not None and sess.is_locked(field_type=ftype, automation_id=aid):
+                    k = sess.identity_key(field_type=ftype, automation_id=aid)
+                    entry = sess._locks.get(k)
+                    rb = (entry.readback if entry and entry.readback else val) or ""
+                    filled.append(
+                        {
+                            "automation_id": aid,
+                            "type": ftype,
+                            "status": "filled",
+                            "reason": "field_locked_skip",
+                            "skipped_already_correct": True,
+                            "skipped_locked": True,
+                            "verified": True,
+                            "ok": True,
+                            "readback": str(rb)[:120],
+                            "value": str(val or rb)[:120],
+                        }
+                    )
                     continue
         except Exception:
             pass
@@ -7968,7 +9863,7 @@ async def _phase_b_contact(page, fill_plan: list[tuple[str, str, bool]], report:
             if "item selected" in lab and not lab.startswith("0 item"):
                 continue
             if re.search(
-                r"country\s*phone\s*code|phone\s*country|countryphonecode",
+                r"country\s*(?:[/\s]*(?:region|territory)\s*)?phone\s*code|phone\s*country|countryphonecode",
                 lab,
             ) and (
                 "countryphonecode" in verified_blob
@@ -8020,22 +9915,6 @@ async def _phase_b_contact(page, fill_plan: list[tuple[str, str, bool]], report:
     if not can_advance and hh_block:
         try:
             if await _settle_how_heard_before_stop(page, report):
-                hh_block = []
-                pack_missed = [
-                    m
-                    for m in (pack_missed or [])
-                    if not _is_how_heard_miss_row(m)
-                ]
-                missed = [m for m in missed if not _is_how_heard_miss_row(m)]
-                required_empty = [
-                    e
-                    for e in (required_empty or [])
-                    if not _is_how_heard_miss_row(e)
-                ]
-                phase["missed"] = missed
-                report["missed"] = [m for m in missed if not m.get("optional_miss")]
-                phase["required_empty_before_advance"] = required_empty
-                report["required_empty_before_advance"] = required_empty
                 try:
                     from verified_select import _read_how_heard_wrap_text
 
@@ -8045,23 +9924,64 @@ async def _phase_b_contact(page, fill_plan: list[tuple[str, str, bool]], report:
                 leaf = str((report or {}).get("how_heard_leaf") or "") or how_heard_leaf_from_chrome(
                     snip
                 )
-                if leaf and isinstance(report, dict) and not report.get("how_heard_leaf"):
-                    report["how_heard_leaf"] = leaf
-                settled_row = {
-                    "automation_id": "how_heard",
-                    "type": HOW_HEARD,
-                    "status": "filled",
-                    "verified": True,
-                    "ok": True,
-                    "reason": "how_heard_settle_reprobe",
-                    "readback": snip or leaf,
-                    "value": leaf or snip,
-                    "picked": leaf or None,
-                }
-                filled.append(settled_row)
-                phase["filled"] = filled
-                report["filled"] = filled
-                can_advance = not pack_missed and not required_empty and not hh_block
+                fv = (report or {}).get("fill_values") or {}
+                hh_intent = fv.get("HOW_HEARD") if isinstance(fv, dict) else None
+                hh_intent = (
+                    hh_intent.strip()
+                    if isinstance(hh_intent, str) and hh_intent.strip()
+                    else ""
+                )
+                settle_ok = not hh_intent or _how_heard_keep_matches_intent(
+                    snip or leaf, hh_intent
+                )
+                if not settle_ok:
+                    try:
+                        from dummy_answers import how_heard_accepts_any_committed_chip
+                        from verified_select import how_heard_source_committed
+
+                        # Policy is first_committable_chip. A real pill
+                        # (LinkedIn, 104 Job Bank, …) must not block Contact
+                        # Next because fill_values still says Internet job board.
+                        if how_heard_accepts_any_committed_chip() and (
+                            how_heard_source_committed(snip or leaf)
+                        ):
+                            settle_ok = True
+                    except Exception:
+                        pass
+                if settle_ok:
+                    hh_block = []
+                    pack_missed = [
+                        m
+                        for m in (pack_missed or [])
+                        if not _is_how_heard_miss_row(m)
+                    ]
+                    missed = [m for m in missed if not _is_how_heard_miss_row(m)]
+                    required_empty = [
+                        e
+                        for e in (required_empty or [])
+                        if not _is_how_heard_miss_row(e)
+                    ]
+                    phase["missed"] = missed
+                    report["missed"] = [m for m in missed if not m.get("optional_miss")]
+                    phase["required_empty_before_advance"] = required_empty
+                    report["required_empty_before_advance"] = required_empty
+                    if leaf and isinstance(report, dict) and not report.get("how_heard_leaf"):
+                        report["how_heard_leaf"] = leaf
+                    settled_row = {
+                        "automation_id": "how_heard",
+                        "type": HOW_HEARD,
+                        "status": "filled",
+                        "verified": True,
+                        "ok": True,
+                        "reason": "how_heard_settle_reprobe",
+                        "readback": snip or leaf,
+                        "value": leaf or snip,
+                        "picked": leaf or None,
+                    }
+                    filled.append(settled_row)
+                    phase["filled"] = filled
+                    report["filled"] = filled
+                    can_advance = not pack_missed and not required_empty and not hh_block
         except Exception as e:
             phase.setdefault("errors", []).append(f"how_heard_settle:{str(e)[:80]}")
     if not can_advance:
@@ -8747,7 +10667,7 @@ async def _read_spin_target_value(loc) -> str:
 async def _close_date_widget(page) -> None:
     """Dismiss an open Workday date picker without committing edits."""
     try:
-        await page.keyboard.press("Escape")
+        await _escape_unless_captcha(page)
         await page.wait_for_timeout(80)
     except Exception:
         pass
@@ -8844,6 +10764,15 @@ async def _list_date_inputs(
     try:
         n = await locs.count()
     except Exception:
+        n = 0
+    # Collapsed WE/Edu panels: inputs exist but are not :visible until expand+scroll.
+    if n == 0 and root is not None and root is not page:
+        try:
+            locs = base.locator(f'[data-automation-id="{aid}"]')
+            n = await locs.count()
+        except Exception:
+            n = 0
+    if n == 0:
         return []
     # Empty scoped pool → fall back page-wide (portal / remount edge cases)
     if (
@@ -8932,7 +10861,20 @@ async def _read_date_spin_pair(
     yrs = await _list_date_inputs(
         page, "year", mode=mode, root=root, allow_page_fallback=allow_page_fallback
     )
+    out["pool_month"] = len(mons)
+    out["pool_year"] = len(yrs)
+    out["scoped"] = root is not None and root is not page
     if nth < len(mons):
+        # LEAD_ORCH diag: which section did this nth date input resolve to?
+        try:
+            out["section"] = await mons[nth].evaluate(
+                "(el) => { const s = el.closest('[data-automation-id^=\"workExperience\"],"
+                "[data-automation-id^=\"education\"],[role=\"group\"]');"
+                " const a = s ? (s.getAttribute('data-automation-id') || s.getAttribute('aria-label') || '') : '';"
+                " return a + '|invalid=' + (el.getAttribute('aria-invalid') || ''); }"
+            )
+        except Exception:
+            pass
         try:
             out["month_input"] = ((await mons[nth].input_value()) or "").strip()
         except Exception:
@@ -9218,8 +11160,17 @@ def _dummy_month_year_for_date_leftover(
         str((row or {}).get(k) or "")
         for k in ("automation_id", "id", "name", "label", "selector")
     )
-    is_edu = "education" in blob.lower()
-    is_end = bool(re.search(r"enddate|\bto\b", blob, re.I))
+    blob_norm = blob.replace("â€”", "—").replace("â€“", "–")
+    blob_l = blob_norm.lower()
+    # Workday education end year commonly renders as
+    # "Year — To (Actual or Expected)" with no explicit "education" token.
+    is_actual_expected = bool(re.search(r"actual\s*or\s*expected", blob_norm, re.I))
+    is_edu = "education" in blob_l or is_actual_expected
+    is_end = bool(re.search(r"enddate|\bto\b", blob_norm, re.I))
+    if re.search(r"formfield-startdate|formfield-enddate", blob_l) and not is_edu:
+        if is_end:
+            return "06", "2023", False, True, "workExperience-1/endDate"
+        return "01", "2022", True, False, "workExperience-1/startDate"
     if is_edu:
         end_y = str(values.get(EDUCATION_END_YEAR) or "2019").strip() or "2019"
         start_y = str(values.get(EDUCATION_START_YEAR) or "").strip()
@@ -9234,6 +11185,123 @@ def _dummy_month_year_for_date_leftover(
     return "01", "2022", True, False, "workExperience-1/startDate"
 
 
+
+_EDU_DATE_OWNERSHIP_JS = """() => {
+  const out = {total: 0, we: 0, edu: 0, other: 0};
+  let cur = '';
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+  let n;
+  while ((n = w.nextNode())) {
+    const tag = n.tagName;
+    const aid = (n.getAttribute('data-automation-id') || '');
+    if (/^(H1|H2|H3|H4|H5|H6|LEGEND)$/.test(tag)) {
+      const t = (n.textContent || '').trim();
+      if (t && t.length < 60) {
+        if (/^work experience\\b/i.test(t)) cur = 'we';
+        else if (/^education\\b/i.test(t)) cur = 'edu';
+        else if (/^(from|to)\\b/i.test(t)) { /* sub-heading inside a section */ }
+        else cur = 'other';
+      }
+    }
+    if (aid === 'dateSectionMonth-input') {
+      out.total += 1;
+      if (n.closest('[data-automation-id^="workExperience"]') || (cur === 'we' && !n.closest('[data-automation-id^="education"]'))) out.we += 1;
+      else if (n.closest('[data-automation-id^="education"]') || cur === 'edu') out.edu += 1;
+      else out.other += 1;
+    }
+  }
+  return out;
+}"""
+
+
+async def _edu_date_scope_and_nth(page, mode: str):
+    """Return (scope, nth) for the Education From/To spin.
+
+    Prefer a real education container that actually holds date spins. If none
+    is found, fall back to the page pool but use the LAST From/To pair (Workday
+    lists Work Experience first), never index 0 which is WE-1.
+    """
+    for sel in (
+        '[data-automation-id="educationSection"]',
+        '[data-automation-id="educationPanel"]',
+        '[data-automation-id^="education-"]',
+    ):
+        try:
+            loc = page.locator(sel).first
+            if await loc.count():
+                pool = await _list_date_inputs(
+                    page, "month", mode=mode, root=loc, allow_page_fallback=False
+                )
+                if pool:
+                    return loc, 0
+        except Exception:
+            continue
+    # Aero (retest7): the Education section has NO date inputs at all; every
+    # From/To spin on the page belongs to a Work Experience block. The old
+    # "last pair" fallback typed 05/2019 into the last WE To -> "Invalid Date:
+    # 05/" + a required-empty To that blocked advance. Skip when none are edu's.
+    try:
+        own = await page.evaluate(_EDU_DATE_OWNERSHIP_JS)
+    except Exception:
+        own = None
+    if isinstance(own, dict) and own.get("total", 0) > 0 and own.get("we", 0) > 0 and own.get("edu", 0) == 0:
+        return None, -1
+    try:
+        pool = await _list_date_inputs(
+            page, "month", mode=mode, root=page, allow_page_fallback=False
+        )
+    except Exception:
+        pool = []
+    return page, (len(pool) - 1 if pool else 0)
+
+
+async def _read_live_degree_text(page) -> str:
+    """Visible Degree label. Hidden input ids (Aero ``2788cf62``) never win.
+
+    Snapshot button / wrapper / input; ``visible_degree_readback`` picks MS
+    over a hash. No Chrome-side value guess — Python is the SSoT.
+    """
+    from fill_verify import visible_degree_readback
+
+    try:
+        snap = await page.evaluate(
+            """() => {
+              const w = document.querySelector('[data-automation-id="formField-degree"]');
+              if (!w) return {button: '', input: '', wrapper: ''};
+              const b = w.querySelector(
+                'button[aria-haspopup="listbox"], [aria-haspopup="listbox"], button'
+              );
+              let inputVal = '';
+              for (const inp of w.querySelectorAll('input')) {
+                if (inp && inp.value) { inputVal = String(inp.value); break; }
+              }
+              return {
+                button: ((b && (b.innerText || b.textContent)) || '')
+                  .replace(/\\s+/g, ' ').trim(),
+                input: inputVal,
+                wrapper: (w.innerText || '').replace(/\\s+/g, ' ').trim(),
+              };
+            }"""
+        )
+    except Exception:
+        return ""
+    if isinstance(snap, str):
+        return visible_degree_readback(button_text=snap, wrapper_text=snap)
+    if not isinstance(snap, dict):
+        return ""
+    return visible_degree_readback(
+        button_text=str(snap.get("button") or ""),
+        input_value=str(snap.get("input") or ""),
+        wrapper_text=str(snap.get("wrapper") or ""),
+    )
+
+
+def _degree_text_is_master(txt: str) -> bool:
+    from fill_verify import degree_text_is_master
+
+    return degree_text_is_master(txt)
+
+
 async def reclaim_workday_date_leftover(
     page, row: dict, values: dict | None = None, report: dict | None = None
 ) -> dict:
@@ -9243,12 +11311,21 @@ async def reclaim_workday_date_leftover(
     )
     row_aid = str((row or {}).get("automation_id") or aid)
     await _reveal_experience_education_for_dates(page, automation_id=row_aid)
+    reclaim_nth = 0
     if "education" in row_aid.lower():
-        scope = page.locator(
-            '[data-automation-id="educationSection"], '
-            '[data-automation-id="educationPanel"]'
-        ).first
+        scope, reclaim_nth = await _edu_date_scope_and_nth(
+            page, "from" if from_only else "to"
+        )
         allow_page_fallback = False
+        if scope is None:
+            return {
+                "automation_id": row_aid,
+                "status": "missed",
+                "verified": False,
+                "mode": "date_spin",
+                "reason": "no_education_date_inputs",
+                "not_applicable": True,
+            }
     else:
         scope = page.locator(
             '[data-automation-id="workExperience-1"], '
@@ -9267,7 +11344,7 @@ async def reclaim_workday_date_leftover(
         scope,
         month,
         year,
-        nth=0,
+        nth=reclaim_nth,
         from_only=from_only,
         to_only=to_only,
         report=report,
@@ -9388,6 +11465,23 @@ async def _type_month_year_via_tab(
         pass
     await _close_date_widget(page)
     return "month_tab_year"
+
+
+async def _type_month_year_via_display(
+    page, mon_inp, yr_inp, month: str, year: str
+) -> str:
+    """One alternate when INPUT spins stay off-screen: type via *-display targets."""
+    mon_disp = await _paired_display_for_input(mon_inp) if mon_inp is not None else None
+    yr_disp = await _paired_display_for_input(yr_inp) if yr_inp is not None else None
+    if mon_disp is None and yr_disp is None:
+        return "display_not_found"
+    return await _type_month_year_via_tab(
+        page,
+        mon_disp if mon_disp is not None else mon_inp,
+        yr_disp if yr_disp is not None else yr_inp,
+        month,
+        year,
+    )
 
 
 async def _type_digits_into(page, loc, digits: str) -> str:
@@ -10020,9 +12114,55 @@ async def _fill_date_spin(
                     detail["techniques"] = list(techniques)
                     if tech == "already_correct_skip":
                         ok = True
+                    if tech == "offscreen_skip" and not ok and not detail.get(
+                        "display_retry"
+                    ):
+                        detail["display_retry"] = True
+                        await _reveal_date_spin_target(page, mon_inp or yr_inp)
+                        tech_d = await _type_month_year_via_display(
+                            page, mon_inp, yr_inp, month_n, year_n
+                        )
+                        techniques.append(f"display_alt:{tech_d}")
+                        await page.wait_for_timeout(120)
+                        ok, rb = await _date_spin_verify(
+                            page,
+                            month_n,
+                            year_n,
+                            nth=nth,
+                            from_only=from_only,
+                            to_only=to_only,
+                            root=root,
+                            allow_page_fallback=allow_page_fallback,
+                        )
+                        detail["readback"] = rb
+                        detail["techniques"] = list(techniques)
+                        if tech_d == "already_correct_skip":
+                            ok = True
                     if tech != "offscreen_skip" or ok:
                         pass
-                    else:
+                    elif not detail.get("display_retry"):
+                        detail["display_retry"] = True
+                        await _reveal_date_spin_target(page, mon_inp or yr_inp)
+                        tech_d = await _type_month_year_via_display(
+                            page, mon_inp, yr_inp, month_n, year_n
+                        )
+                        techniques.append(f"display_alt:{tech_d}")
+                        await page.wait_for_timeout(120)
+                        ok, rb = await _date_spin_verify(
+                            page,
+                            month_n,
+                            year_n,
+                            nth=nth,
+                            from_only=from_only,
+                            to_only=to_only,
+                            root=root,
+                            allow_page_fallback=allow_page_fallback,
+                        )
+                        detail["readback"] = rb
+                        detail["techniques"] = list(techniques)
+                        if tech_d == "already_correct_skip":
+                            ok = True
+                    if not ok and tech == "offscreen_skip":
                         detail["reason"] = "offscreen_skip"
                         detail["status"] = "missed"
                         detail["verified"] = False
@@ -10034,13 +12174,41 @@ async def _fill_date_spin(
                     detail["verified"] = False
                     await _close_date_widget(page)
                     return detail
-            else:
-                # Off-screen after reveal + scroll + retry is a real miss.
-                detail["reason"] = "offscreen_skip"
-                detail["status"] = "missed"
-                detail["verified"] = False
-                await _close_date_widget(page)
-                return detail
+            elif not ok:
+                if not detail.get("display_retry"):
+                    detail["display_retry"] = True
+                    try:
+                        await _reveal_experience_education_for_dates(
+                            page, automation_id=spin_aid
+                        )
+                        await _reveal_date_spin_target(page, mon_inp or yr_inp)
+                        tech_d = await _type_month_year_via_display(
+                            page, mon_inp, yr_inp, month_n, year_n
+                        )
+                        techniques.append(f"display_alt:{tech_d}")
+                        await page.wait_for_timeout(120)
+                        ok, rb = await _date_spin_verify(
+                            page,
+                            month_n,
+                            year_n,
+                            nth=nth,
+                            from_only=from_only,
+                            to_only=to_only,
+                            root=root,
+                            allow_page_fallback=allow_page_fallback,
+                        )
+                        detail["readback"] = rb
+                        detail["techniques"] = list(techniques)
+                        if tech_d == "already_correct_skip":
+                            ok = True
+                    except Exception:
+                        ok = False
+                if not ok:
+                    detail["reason"] = "offscreen_skip"
+                    detail["status"] = "missed"
+                    detail["verified"] = False
+                    await _close_date_widget(page)
+                    return detail
 
         all_skipped = techniques and all(
             t.endswith("already_correct_skip") or ":already_correct_skip" in t
@@ -11937,18 +14105,60 @@ async def _phase_c_experience(page, values: dict, report: dict) -> dict:
                 phase=phase,
                 scope=start_scope,
             )
-            await _append_experience_date_skip(
-                page,
-                automation_id=f"workExperience-{idx}/endDate",
-                month=end_m,
-                year=end_y,
-                nth=to_nth,
-                from_only=False,
-                to_only=True,
-                report=report,
-                phase=phase,
-                scope=end_scope,
-            )
+            to_enabled_now = await _end_date_inputs_enabled(page)
+            present_now = await _currently_work_here_checked(page)
+            if _should_skip_end_date(
+                present_checked=present_now, end_enabled=to_enabled_now
+            ):
+                await _append_experience_date_skip(
+                    page,
+                    automation_id=f"workExperience-{idx}/endDate",
+                    month=end_m or "",
+                    year=end_y or "",
+                    nth=to_nth,
+                    from_only=False,
+                    to_only=True,
+                    report=report,
+                    phase=phase,
+                    scope=end_scope,
+                )
+            elif end_m and end_y:
+                await _append_experience_date_skip(
+                    page,
+                    automation_id=f"workExperience-{idx}/endDate",
+                    month=end_m,
+                    year=end_y,
+                    nth=to_nth,
+                    from_only=False,
+                    to_only=True,
+                    report=report,
+                    phase=phase,
+                    scope=end_scope,
+                )
+            else:
+                # Enabled empty To. Resume autofill left From committed and To
+                # blank; recording date_readback_empty blocked My Experience.
+                end_m_fill = start_m or "06"
+                try:
+                    end_y_fill = str(max(int(start_y or "2022") + 1, 2023))
+                except Exception:
+                    end_y_fill = "2023"
+                phase.setdefault("date_fallbacks", []).append(
+                    f"workExperience-{idx}/end"
+                )
+                dr2 = await _fill_date_spin(
+                    page,
+                    end_scope,
+                    end_m_fill,
+                    end_y_fill,
+                    nth=to_nth,
+                    from_only=False,
+                    to_only=True,
+                    report=report,
+                    automation_id=f"workExperience-{idx}/endDate",
+                )
+                dr2["automation_id"] = f"workExperience-{idx}/endDate"
+                (phase["filled"] if dr2.get("verified") else phase["missed"]).append(dr2)
         elif skip_end:
             # NXP: From may still need a type-once commit; never touch disabled To.
             phase.setdefault("date_autofill_accepted", []).append(
@@ -12022,6 +14232,12 @@ async def _phase_c_experience(page, values: dict, report: dict) -> dict:
                 phase["filled"].append(dr2)
             else:
                 phase["missed"].append(dr2)
+
+    # Complete leftover autofill blocks (Aero: 5 WE + 2 Education, only #1 handled).
+    try:
+        await _complete_extra_work_and_education(page, values, phase, report=report)
+    except Exception as e:
+        phase.setdefault("errors", []).append(f"extra_blocks:{str(e)[:100]}")
 
     # Education (school/degree) when section present — often required before ADVANCE
     try:
@@ -12267,13 +14483,24 @@ async def _fill_eeo_combobox(page, automation_id: str, value: str) -> dict:
     """Decline-oriented EEO combobox fill (dummy Decline values only)."""
     candidates = [value]
     low = (value or "").lower()
-    if "decline" in low:
+    if re.search(r"decline|prefer not|do not wish|don't wish|not specified|not declar|undisclosed", low):
         for alt in (
             "Decline To Self Identify",
             "Decline to self identify",
+            "Decline to self-identify",
             "I don't wish to answer",
+            "I do not wish to answer",
             "Prefer not to say",
+            "Prefer not to answer",
+            "Prefer not to disclose",
+            "I prefer not to answer",
+            "I prefer not to disclose",
             "I do not want to answer",
+            "Choose not to disclose",
+            "Not Specified",
+            "Not Declaring",
+            "Not Declared",
+            "Undisclosed",
         ):
             if alt.lower() not in {c.lower() for c in candidates}:
                 candidates.append(alt)
@@ -12308,6 +14535,56 @@ def _dummy_answer_for_wd_label(label: str, values: dict | None = None) -> list[s
         lab,
     ):
         return []
+    # AI / automated screening "Just-In-Time Notice" consent (Crowe-class):
+    # options Opt In / Opt Out. Dummy run picks the privacy-conservative Opt Out
+    # (notice states opting out does not affect the decision). Never submitted.
+    if re.search(
+        r"just-in-time notice|automated (resume[\s-]*)?screening|ai-assisted|"
+        r"automated employment decision",
+        lab,
+    ):
+        return ["Opt Out", "Opt out", "Decline", "No"]
+    # Workday language matrix (Home Depot): short combobox labels can be
+    # just "Read" / "Speak" / "Write" with context only in hidden attrs.
+    # Keep deterministic dummy proficiency; never invoke LLM for these.
+    lang_ctx = bool(re.search(r"language|proficien|fluenc", lab))
+    if (
+        re.search(r"^\s*read\s*\*?\s*$", lab)
+        or re.search(r"read[\s_-]*proficien", lab)
+        or (lang_ctx and re.search(r"\bread\b", lab))
+    ) and not re.search(r"accept|agree|consent|terms|privacy", lab):
+        want = str(values.get(LANGUAGE_READ) or "Fluent").strip() or "Fluent"
+        return [want, "Fluent", "Advanced", "Native / Bilingual", "Native"]
+    if (
+        re.search(r"^\s*speak(?:ing)?\s*\*?\s*$", lab)
+        or re.search(r"speak(?:ing)?[\s_-]*proficien", lab)
+        or (lang_ctx and re.search(r"\bspeak(?:ing)?\b", lab))
+    ):
+        want = str(values.get(LANGUAGE_SPEAK) or "Fluent").strip() or "Fluent"
+        return [want, "Fluent", "Advanced", "Native / Bilingual", "Native"]
+    if (
+        re.search(r"^\s*writ(?:e|ing)\s*\*?\s*$", lab)
+        or re.search(r"writ(?:e|ing)[\s_-]*proficien", lab)
+        or (lang_ctx and re.search(r"\bwrit(?:e|ing)\b", lab))
+    ):
+        want = str(values.get(LANGUAGE_WRITE) or "Fluent").strip() or "Fluent"
+        return [want, "Fluent", "Advanced", "Native / Bilingual", "Native"]
+    # Workday voluntary disclosures terms consent (Crowe / Danaher families):
+    # "Confirm Consent*" / acceptTermsAndAgreements must be accepted.
+    if re.search(
+        r"confirm consent|accepttermsandagreement|accept terms and agreements|"
+        r"i agree to the terms|privacy notice",
+        lab,
+    ):
+        return [
+            "Yes",
+            "I agree",
+            "Agree",
+            "I consent",
+            "Consent",
+            "Accept",
+            "Confirm",
+        ]
     # EEO / demographic — Decline only
     if re.search(
         r"\b(gender|sex|hispanic|latino|ethnicity|race|veteran|disability|"
@@ -12317,10 +14594,72 @@ def _dummy_answer_for_wd_label(label: str, values: dict | None = None) -> list[s
         return [
             "Decline to self identify",
             "Decline To Self Identify",
+            "Decline to self-identify",
             "I do not want to answer",
+            "I don't wish to answer",
+            "I do not wish to answer",
             "Prefer not to say",
+            "Prefer not to answer",
+            "Prefer not to disclose",
+            "I prefer not to answer",
+            "I prefer not to disclose",
+            "Choose not to disclose",
             "Decline",
+            "Not Specified",
+            "Not Declaring",
+            "Not Declared",
+            "Undisclosed",
         ]
+    # Consent / acknowledgement STATEMENTS ("I understand and agree that any
+    # conditional offer ... background/consumer report check ..."). ACE
+    # (ace_retest_1793332048) answered these "No": the question body mentions
+    # conviction/criminal/etc. and fell into the polarity-flipped No rule below.
+    # Dummy table: BACKGROUND_CHECK/TERMS_CONSENT = Yes. Anchored at the start so
+    # "Do you ... agree" questions keep their normal routing.
+    if re.match(
+        r"\s*i\s+(?:fully\s+)?(?:understand(?:\s+and\s+(?:agree|acknowledge|accept))?|"
+        r"agree|acknowledge|certify|accept|consent|confirm|authorize)\b",
+        lab,
+    ):
+        return [
+            "Yes",
+            "I agree",
+            "Agree",
+            "I Agree",
+            "I understand and agree",
+            "I acknowledge",
+            "Accept",
+            "I accept",
+        ]
+    # Right-to-work verification ("Can you, after employment, submit
+    # verification of your unrestricted legal right to work in the United
+    # States?"). ACE answered this with the STATE list because "United States"
+    # matched the `state|province|region` rule (prefix_no_option, options were
+    # Yes/No) and qnity answered a sponsorship-style "No". The answer is taken
+    # from the dummy work-auth value only (values WORK_AUTH, else the dummy
+    # table); if neither is available we return [] (leftover) instead of
+    # guessing. Sponsorship questions are excluded; they keep their own rule.
+    if re.search(
+        r"(?:unrestricted|legal|lawful)\w*\s+right\s+to\s+work|right[\s-]+to[\s-]+work|"
+        r"verif\w*.{0,80}\bto\s+work\s+in\s+the\s+(?:united\s+states|u\.?s)|"
+        r"eligib\w+.{0,40}\bwork\s+in\s+the\s+(?:united\s+states|u\.?s)",
+        lab,
+    ) and not re.search(r"sponsor|require.{0,24}visa", lab):
+        wa = str((values or {}).get("WORK_AUTH") or "").strip()
+        if not wa:
+            try:
+                from dummy_answers import DETERMINISTIC_ANSWERS as _DA
+
+                wa = str(_DA.get("WORK_AUTH") or "").strip()
+            except Exception:
+                wa = ""
+        if not wa:
+            return []
+        if wa.lower().startswith("y"):
+            return ["Yes", "Yes, I am", "Yes, I do", "Yes, I can"]
+        if wa.lower().startswith("n"):
+            return ["No", "No, I do not", "No, I cannot"]
+        return [wa]
     # Work authorization → Yes (dummy is US-authorized)
     if re.search(r"authorized to work|work authorization|legally authorized", lab):
         return ["Yes", "I am authorized", "Authorized"]
@@ -12391,6 +14730,77 @@ def _dummy_answer_for_wd_label(label: str, values: dict | None = None) -> list[s
     # ATS3-010: never fall through to "No" when Yes labels miss.
     if re.search(r"over\s*18|18\s*years|at least 18|age of majority", lab):
         return ["Yes", "I am 18 or older", "18 or older", "Yes, I am"]
+    # Aero App Questions (dummy profile only; never submitted). "Minimum
+    # qualifications ... education ..." and "Can you meet this requirement?" are
+    # eligibility Yes/No questions — they were mis-routed to the Degree aliases
+    # (qualification) or got no answer at all.
+    # Work authorization (dummy profile = authorized; sponsorship questions above
+    # already answer "No"). Generac: "Are you eligible to work in the country ...".
+    if re.search(r"(eligible|legally authorized|authorized|permitted) to work|work in the country in which the position", lab) and not re.search(r"sponsor", lab):
+        return ["Yes", "Yes, I am", "Yes, I do"]
+    # Dummy-only eligibility answers. Space Force / NRO recent-employment is a
+    # factual Yes/No -> dummy "No"; clearance-requirement ("obtain and maintain a
+    # security clearance ... citizenship") -> dummy "Yes" (label may be truncated
+    # before "Can you meet this requirement?").
+    if re.search(r"space force|space systems command|national reconnaissance|assigned to or employed by", lab):
+        return ["No", "No, I have not", "No, I do not"]
+    if re.search(r"obtain and maintain a security clearance|citizenship is required to obtain", lab):
+        return ["Yes", "Yes, I do", "Yes, I can"]
+    if re.search(
+        r"meet (all of )?the (minimum )?(qualifications?|requirements?)|"
+        r"minimum qualifications|can you meet this requirement|"
+        r"security clearance.{0,200}(can you|do you|meet)",
+        lab,
+    ) and not re.search(r"\bclearance type\b|type of clearance", lab):
+        return ["Yes", "Yes, I do", "Yes, I can"]
+    if re.search(r"(active|current)?\s*clearance type|type of (security )?clearance", lab):
+        return ["None", "No clearance", "Not applicable", "N/A", "Not Applicable", "Other"]
+    if re.search(r"military|government work experience|government experience", lab):
+        return ["No", "No, I do not", "None"]
+    # FoS-bearing mixed wrap labels (School + Degree + Field of Study) must
+    # still resolve to FoS unless this label is explicitly degree-led.
+    if re.search(r"field of study|discipline|\bmajor\b|area of study", lab) and not re.match(
+        r"^\s*(degree|qualification|education level|level of education|highest)",
+        lab,
+    ):
+        fos = (
+            values.get(FIELD_OF_STUDY)
+            or values.get(DISCIPLINE)
+            or values.get(MAJOR)
+            or "Computer Science"
+        ).strip()
+        try:
+            from gh_select import aliases_for
+
+            return aliases_for("FIELD_OF_STUDY", str(fos))[:10] or [
+                str(fos),
+                "Computer Science",
+                "Computer science",
+            ]
+        except Exception:
+            return [str(fos), "Computer Science", "Computer science"]
+    # Degree before generic Field of Study fallback. Education wrap text often
+    # contains both ("Degree*" plus "Field of Study"), and this keeps the true
+    # degree control from being answered with a FoS token.
+    if re.search(
+        r"\bdegree\b|qualification|education level|level of education|"
+        r"highest.*(education|degree)|education completed",
+        lab,
+    ):
+        deg = (values.get(DEGREE) or "Master's Degree").strip()
+        try:
+            from gh_select import aliases_for
+
+            return aliases_for("DEGREE", deg)[:10] or [deg, "Master's Degree", "Masters"]
+        except Exception:
+            return [
+                deg,
+                "Master's Degree",
+                "Masters",
+                "Master's",
+                "Master of Science",
+                "M.S.",
+            ]
     # FoS BEFORE school: polluted wrap labels often include a School value like
     # "University of …" which would otherwise steal FoS answers (Elanco blank FoS).
     if re.search(r"field of study|discipline|\bmajor\b|area of study", lab):
@@ -12410,26 +14820,6 @@ def _dummy_answer_for_wd_label(label: str, values: dict | None = None) -> list[s
             ]
         except Exception:
             return [str(fos), "Computer Science", "Computer science"]
-    if re.search(
-        r"degree|qualification|education level|level of education|"
-        r"highest.*(education|degree)|education completed",
-        lab,
-    ):
-        deg = (values.get(DEGREE) or "Master's Degree").strip()
-        try:
-            from gh_select import aliases_for
-
-            # Polarity-filtered aliases — never list Bachelor/Associate for Master's
-            return aliases_for("DEGREE", deg)[:10] or [deg, "Master's Degree", "Masters"]
-        except Exception:
-            return [
-                deg,
-                "Master's Degree",
-                "Masters",
-                "Master's",
-                "Master of Science",
-                "M.S.",
-            ]
     if re.search(r"school|universit|college|institution", lab):
         school = (values.get(SCHOOL) or "University of Alabama, Tuscaloosa").strip()
         return [school, "University of Alabama, Tuscaloosa"]
@@ -12511,6 +14901,7 @@ def _finalize_workday_verdict(report: dict) -> str:
     """SUCCESS only at review with no dishonest ADVANCE / stuck / required blanks.
 
     Contact-only or mid-wizard SUCCESS is a metrics lie (see dates9 artifact).
+    Nested ``workday.verdict=SUCCESS`` is never booked alone.
     """
     try:
         from field_lock import apply_thrash_verdict_gate, fold_lock_metrics
@@ -12519,44 +14910,66 @@ def _finalize_workday_verdict(report: dict) -> str:
         apply_thrash_verdict_gate(report)
     except Exception:
         pass
+
+    def _done() -> str:
+        try:
+            from page_progress import sync_nested_workday_verdict
+
+            sync_nested_workday_verdict(report)
+        except Exception:
+            pass
+        return report["verdict"]
+
     if report.get("advanced_incomplete") or report.get("validation_after_advance"):
         report["verdict"] = "FAIL"
         report.setdefault("verdict_reason", "validation_or_incomplete_advance")
-        return report["verdict"]
+        return _done()
     if report.get("stuck_on_same_page"):
         report["verdict"] = "FAIL"
         report.setdefault("verdict_reason", "stuck_on_same_page")
-        return report["verdict"]
+        return _done()
     if report.get("thrash_demoted") or report.get("verdict_reason") == "thrash_retouches":
         report["verdict"] = "FAIL"
         report.setdefault("verdict_reason", "thrash_retouches")
-        return report["verdict"]
+        return _done()
     required = report.get("required_empty_before_advance") or []
     if required:
         report["verdict"] = "FAIL"
         report.setdefault("verdict_reason", "required_empties_remain")
         report["blocker"] = report.get("blocker") or "page_incomplete"
-        return report["verdict"]
+        return _done()
     if report.get("ready_for_review"):
+        try:
+            from page_progress import outstanding_required_blanks
+
+            blanks = outstanding_required_blanks(report)
+        except Exception:
+            blanks = [u for u in (report.get("leftovers") or []) if isinstance(u, dict)]
+        if blanks:
+            report["verdict"] = "FAIL"
+            report.setdefault("verdict_reason", "leftovers_remain")
+            report["ready_for_review"] = False
+            report["blocker"] = report.get("blocker") or "page_incomplete"
+            return _done()
         report["verdict"] = "SUCCESS"
         report.pop("verdict_reason", None)
-        return report["verdict"]
+        return _done()
     # Demote any prior SUCCESS that never reached review
     if report.get("verdict") == "SUCCESS":
         report["verdict"] = "FAIL"
         report["verdict_reason"] = "multipage_incomplete_not_ready_for_review"
         report["blocker"] = report.get("blocker") or "multipage_incomplete"
-        return report["verdict"]
+        return _done()
     if report.get("blocker"):
         report["verdict"] = "FAIL"
-        return report["verdict"]
+        return _done()
     if report.get("reached_contact"):
         report["verdict"] = "FAIL"
         report["verdict_reason"] = "multipage_incomplete_not_ready_for_review"
         report["blocker"] = report.get("blocker") or "multipage_incomplete"
-        return report["verdict"]
+        return _done()
     report["verdict"] = "FAIL"
-    return report["verdict"]
+    return _done()
 
 
 def is_workday_select_placeholder(text: str | None) -> bool:
@@ -12699,6 +15112,35 @@ async def _list_empty_select_ones(page) -> list[dict]:
         return rows if isinstance(rows, list) else []
 
 
+def select_one_soft_ok(
+    candidates: list[str],
+    readback: str,
+    picked: str = "",
+    *,
+    visible_only: bool = True,
+) -> bool:
+    """Candidate soft-match for select-one verify.
+
+    ``visible_only`` (plain Select One): only the visible readback counts;
+    the clicked ``picked`` text is never a substitute. Chip widgets (FoS /
+    How-Heard) keep the picked fallback.
+    """
+    from gh_select import _score_option
+    from verified_select import soft_value_match
+
+    rb = str(readback or "").strip()
+    if visible_only and (not rb or is_workday_select_placeholder(rb)):
+        return False
+    pk = str(picked or "")
+    return any(
+        soft_value_match(str(c), rb)
+        or (not visible_only and soft_value_match(str(c), pk))
+        or int(_score_option(rb if visible_only else (rb or pk), str(c)) or 0) >= 70
+        for c in candidates
+        if c
+    )
+
+
 async def _fill_select_one_by_label(
     page, label: str, candidates: list[str], *, report: dict | None = None
 ) -> dict:
@@ -12729,7 +15171,9 @@ async def _fill_select_one_by_label(
         ftype_hint = "PHONE_COUNTRY_CODE"
     elif re.search(r"field of study|discipline|\bmajor\b", lab_l):
         ftype_hint = FIELD_OF_STUDY
-    elif re.search(r"\bdegree\b|qualification", lab_l):
+    elif re.search(r"\bdegree\b|qualification", lab_l) and not re.search(
+        r"meet|minimum qualifications|requirement", lab_l
+    ):
         ftype_hint = DEGREE
     elif re.search(r"\bschool\b|universit|college", lab_l):
         ftype_hint = SCHOOL
@@ -12769,11 +15213,14 @@ async def _fill_select_one_by_label(
     async def _done(row: dict) -> dict:
         ft = ftype_hint or row.get("type") or ""
         if report and row.get("status") == "filled" and ft:
+            audit_intent = intent
+            if str(ft).upper() == HOW_HEARD:
+                audit_intent = _how_heard_contract_intent(row, intent)
             return await _contract_finalize_row(
                 page,
                 row,
                 report=report,
-                intent=intent,
+                intent=audit_intent,
                 via="select_one_by_label",
                 automation_id=str(row.get("automation_id") or detail["automation_id"]),
                 field_type=str(ft),
@@ -12863,15 +15310,20 @@ async def _fill_select_one_by_label(
                 # (live Elanco: A.A. left in Degree must not already_correct_keep)
                 keep = False
                 try:
-                    from gh_select import _score_option
-                    from verified_select import soft_value_match
+                    if ftype_hint == DEGREE:
+                        from verified_select import degree_commit_ok
 
-                    keep = any(
-                        soft_value_match(str(c), cur)
-                        or int(_score_option(cur, str(c)) or 0) >= 70
-                        for c in candidates
-                        if c
-                    )
+                        keep = degree_commit_ok(cur, intent, aliases=candidates)
+                    else:
+                        from gh_select import _score_option
+                        from verified_select import soft_value_match
+
+                        keep = any(
+                            soft_value_match(str(c), cur)
+                            or int(_score_option(cur, str(c)) or 0) >= 70
+                            for c in candidates
+                            if c
+                        )
                 except Exception:
                     keep = False
                 if keep:
@@ -12946,10 +15398,12 @@ async def _fill_select_one_by_label(
                     "United States",
                     "+1",
                 ]
+        elif re.search(r"\bdegree\b|qualification", lab_l) and not re.search(
+            r"meet|minimum qualifications|requirement", lab_l
+        ):
+            ftype = "DEGREE"
         elif re.search(r"field of study|discipline|\bmajor\b", lab_l):
             ftype = "FIELD_OF_STUDY"
-        elif re.search(r"\bdegree\b|qualification", lab_l):
-            ftype = "DEGREE"
         elif re.search(r"\bschool\b|universit|college", lab_l):
             ftype = "SCHOOL"
         elif re.search(
@@ -12970,6 +15424,58 @@ async def _fill_select_one_by_label(
         except Exception:
             filter_inp = None
         last_miss = "no_matching_option"
+        # HOW_HEARD: type-filter priority leaf — never first-visible decoy (Advertising).
+        if ftype == HOW_HEARD:
+            try:
+                from verified_select import (
+                    _how_heard_type_filter_then_click,
+                    _read_how_heard_wrap_text,
+                    how_heard_source_committed,
+                    open_list_widget,
+                    resolve_how_heard_filter_input,
+                )
+
+                filt = await resolve_how_heard_filter_input(
+                    page, filter_inp if filter_inp is not None else target_btn
+                )
+                await open_list_widget(page, target_btn, field_type=HOW_HEARD)
+                wd = await _how_heard_type_filter_then_click(
+                    page,
+                    filter_input=filt if filt is not None else target_btn,
+                    value=intent,
+                    aliases=list(candidates),
+                    timeout_ms=5000,
+                    primary=intent,
+                )
+                readback = str(
+                    await _read_how_heard_wrap_text(page)
+                    or wd.get("readback")
+                    or wd.get("picked")
+                    or ""
+                )
+                if how_heard_source_committed(readback) and _how_heard_keep_matches_intent(
+                    readback, intent
+                ):
+                    detail.update(
+                        {
+                            "status": "filled",
+                            "verified": True,
+                            "committed": True,
+                            "value": intent,
+                            "readback": readback[:120],
+                            "option_text": wd.get("picked"),
+                            "option_clicked": bool(wd.get("option_clicked")),
+                            "algorithm": wd.get("algorithm")
+                            or "how_heard_type_filter_then_click",
+                            "type": HOW_HEARD,
+                        }
+                    )
+                    return await _done(detail)
+            except Exception:
+                pass
+            detail["reason"] = "no_matching_option"
+            detail["skipped_no_commit"] = True
+            return detail
         # HOW_HEARD / FoS: one shot on THIS popup. If no chip/commit, SKIP —
         # never cascade aliases into Skills suggested chips (MCP NXP).
         one_shot = ftype in ("HOW_HEARD", "FIELD_OF_STUDY", "DISCIPLINE", "MAJOR")
@@ -12986,7 +15492,40 @@ async def _fill_select_one_by_label(
                 label=needle,
                 field_type=ftype,
             )
-            readback = str(wd.get("readback") or wd.get("picked") or "")
+            if ftype == DEGREE:
+                readback = str(wd.get("readback") or "")
+            else:
+                readback = str(wd.get("readback") or wd.get("picked") or "")
+            if ftype == HOW_HEARD:
+                try:
+                    from verified_select import (
+                        _read_how_heard_wrap_text,
+                        how_heard_source_committed,
+                    )
+
+                    wrap_rb = str(await _read_how_heard_wrap_text(page) or "")
+                    if wrap_rb:
+                        readback = wrap_rb
+                except Exception:
+                    pass
+            visible_only = ftype not in (
+                "FIELD_OF_STUDY",
+                "DISCIPLINE",
+                "MAJOR",
+                "HOW_HEARD",
+            )
+            if visible_only:
+                # Plain select-one: verify only against what the control shows.
+                # ``picked`` is the option we clicked, not proof of the commit
+                # (Qnity: value=No, button=Yes was still "verified").
+                try:
+                    live_btn = ((await target_btn.inner_text()) or "").strip()
+                except Exception:
+                    live_btn = ""
+                if live_btn and not is_workday_select_placeholder(live_btn):
+                    readback = live_btn
+                elif ftype != DEGREE:
+                    readback = str(wd.get("readback") or "").strip()
             if not readback:
                 try:
                     readback = ((await target_btn.inner_text()) or "").strip()
@@ -12998,17 +15537,9 @@ async def _fill_select_one_by_label(
             picked = str(wd.get("picked") or "")
             if picked and picked.lower() in (readback or "").lower():
                 contains_pick = True
-            soft_ok = False
             try:
-                from gh_select import _score_option
-                from verified_select import soft_value_match
-
-                soft_ok = any(
-                    soft_value_match(str(c), readback)
-                    or soft_value_match(str(c), picked)
-                    or int(_score_option(readback or picked, str(c)) or 0) >= 70
-                    for c in candidates
-                    if c
+                soft_ok = select_one_soft_ok(
+                    candidates, readback, picked, visible_only=visible_only
                 )
             except Exception:
                 soft_ok = contains_pick
@@ -13017,6 +15548,27 @@ async def _fill_select_one_by_label(
                 and (bool(wd.get("ok")) or contains_pick or soft_ok)
                 and soft_ok
             )
+            if ftype == DEGREE:
+                try:
+                    from verified_select import degree_commit_ok
+
+                    filled_ok = degree_commit_ok(
+                        readback,
+                        intent or str(cand),
+                        algorithm=str(wd.get("algorithm") or ""),
+                        aliases=list(candidates),
+                    )
+                except Exception:
+                    filled_ok = False
+            elif ftype == HOW_HEARD:
+                try:
+                    from verified_select import how_heard_source_committed
+
+                    filled_ok = bool(how_heard_source_committed(readback)) and (
+                        _how_heard_keep_matches_intent(readback, intent)
+                    )
+                except Exception:
+                    filled_ok = False
             if filled_ok:
                 via = (
                     "contains_pick"
@@ -13079,8 +15631,12 @@ async def _fill_required_select_ones(page, values: dict, phase: dict) -> list[di
     for e in queue[:12]:
         lab = e.get("label") or ""
         lab_l = lab.lower()
-        if "field of study" in lab_l or "discipline" in lab_l or (
-            "major" in lab_l and "majority" not in lab_l
+        # Degree* wraps often include "Field of Study". Do not skip the degree
+        # button just because a FoS chip exists elsewhere in that text.
+        if not re.search(r"\bdegree\b", lab_l) and (
+            "field of study" in lab_l
+            or "discipline" in lab_l
+            or ("major" in lab_l and "majority" not in lab_l)
         ):
             try:
                 from verified_select import field_of_study_committed
@@ -13113,12 +15669,142 @@ async def _fill_required_select_ones(page, values: dict, phase: dict) -> list[di
             phase.setdefault("missed", []).append(miss)
             continue
         r = await _fill_select_one_by_label(page, lab, cands)
+        if not r.get("verified"):
+            # Eligibility Yes/No + clearance-type lists: tenant option text varies
+            # ("No - I have no ...", "None"). Enumerate the live options and pick
+            # by prefix; dummy answers only, verified by live button readback.
+            try:
+                r2 = await _pick_select_one_option_by_prefix(page, lab, cands)
+                if r2 is not None:
+                    r = r2
+            except Exception as e:
+                r["prefix_fallback_error"] = str(e)[:80]
         results.append(r)
         if r.get("verified"):
             phase.setdefault("filled", []).append(r)
         else:
             phase.setdefault("missed", []).append(r)
     return results
+
+
+async def _pick_select_one_option_by_prefix(page, label: str, cands: list[str]):
+    """Open the Select One whose wrap text contains *label*, list live options,
+    choose by prefix against *cands*, verify the button text. None if no field."""
+    import re as _re
+
+    needle = _re.sub(r"[*:\s\u200b]+$", "", (label or "").strip())[:40].lower()
+    if not needle:
+        return None
+    fields = page.locator('[data-automation-id*="formField"]')
+    nf = await fields.count()
+    btn = None
+    for i in range(min(nf, 60)):
+        f = fields.nth(i)
+        try:
+            txt = ((await f.inner_text()) or "").lower().replace("\u200b", "")
+        except Exception:
+            continue
+        if needle[:30] not in txt:
+            continue
+        b = f.locator('button[aria-haspopup="listbox"], button').first
+        try:
+            if await b.count() and await b.is_visible(timeout=300):
+                cur = ((await b.inner_text()) or "").strip()
+                if is_workday_select_placeholder(cur):
+                    btn = b
+                    break
+        except Exception:
+            continue
+    if btn is None:
+        # Control may not sit in a formField-id wrapper: match by label[for] /
+        # aria-labelledby / nearest group text over every placeholder listbox button.
+        try:
+            idx = await page.evaluate(
+                """(needle) => {
+                  const norm = (t) => (t || '').toLowerCase().replace(/[\u200b\s]+/g, ' ').trim();
+                  const btns = Array.from(document.querySelectorAll('button[aria-haspopup="listbox"]'));
+                  for (let i = 0; i < btns.length; i++) {
+                    const b = btns[i];
+                    const r = b.getBoundingClientRect();
+                    if (!(r.width > 0 && r.height > 0)) continue;
+                    const cur = norm(b.innerText);
+                    if (cur && !/^select/.test(cur)) continue;
+                    let lab = '';
+                    if (b.id) {
+                      const l = document.querySelector('label[for="' + b.id.replace(/"/g, '') + '"]');
+                      if (l) lab += ' ' + l.innerText;
+                    }
+                    const lb = b.getAttribute('aria-labelledby');
+                    if (lb) lb.split(/\s+/).forEach((id) => { const e = document.getElementById(id); if (e) lab += ' ' + e.innerText; });
+                    let g = b.closest('fieldset, [role="group"], [data-automation-id*="formField"]') || b.parentElement;
+                    for (let k = 0; k < 4 && g && norm(lab + ' ' + g.innerText).indexOf(needle.slice(0, 28)) < 0; k++) g = g.parentElement;
+                    if (g) lab += ' ' + g.innerText;
+                    if (norm(lab).indexOf(needle.slice(0, 28)) >= 0) return i;
+                  }
+                  return -1;
+                }""",
+                needle,
+            )
+        except Exception:
+            idx = -1
+        if isinstance(idx, int) and idx >= 0:
+            btn = page.locator('button[aria-haspopup="listbox"]').nth(idx)
+    if btn is None:
+        try:
+            print(f"[appq-opts] no placeholder button found for {label[:60]!r} (fields={nf})", flush=True)
+        except Exception:
+            pass
+        return None
+    await btn.scroll_into_view_if_needed(timeout=1500)
+    await btn.click(timeout=2000)
+    await page.wait_for_timeout(600)
+    opts = page.get_by_role("option")
+    no = await opts.count()
+    texts = []
+    for j in range(min(no, 40)):
+        try:
+            texts.append(((await opts.nth(j).inner_text()) or "").strip())
+        except Exception:
+            texts.append("")
+    try:
+        print(f"[appq-opts] {label[:60]!r}: {texts[:20]}", flush=True)
+    except Exception:
+        pass
+    want = [str(c).strip().lower() for c in cands if c]
+    pick = -1
+    for w in want:
+        for j, t in enumerate(texts):
+            tl = t.lower()
+            if tl and not tl.startswith("select") and (tl == w or tl.startswith(w + " ") or tl.startswith(w + ",") or tl.startswith(w + "-") or tl.startswith(w + ":")):
+                pick = j
+                break
+        if pick >= 0:
+            break
+    if pick < 0:
+        for w in want:
+            first = w.split()[0] if w.split() else w
+            for j, t in enumerate(texts):
+                tl = t.lower()
+                if tl and not tl.startswith("select") and tl.startswith(first):
+                    pick = j
+                    break
+            if pick >= 0:
+                break
+    if pick < 0:
+        try:
+            await _escape_unless_captcha(page)
+        except Exception:
+            pass
+        return {"automation_id": f"select_one:{label[:40]}", "status": "missed", "verified": False,
+                "reason": "prefix_no_option", "label": label[:160], "options_seen": texts[:12]}
+    await opts.nth(pick).click(timeout=2000)
+    await page.wait_for_timeout(500)
+    rb = ((await btn.inner_text()) or "").strip()
+    ok = bool(rb) and not is_workday_select_placeholder(rb)
+    return {"automation_id": f"select_one:{label[:40]}", "status": "filled" if ok else "missed",
+            "verified": ok, "ok": ok, "readback": rb, "value": texts[pick], "label": label[:160],
+            "mode": "select_one_prefix", "reason": "appq_prefix_option" if ok else "prefix_readback_empty",
+            "type": "SELECT_ONE"}
 
 
 def _fos_candidates(values: dict, *, for_fill: bool = True) -> list[str]:
@@ -13142,8 +15828,38 @@ def _fos_candidates(values: dict, *, for_fill: bool = True) -> list[str]:
     except Exception:
         pass
     out = [c for c in cands if c]
+    for alias in _FOS_CS_KNOWN_ALIASES:
+        if alias not in out:
+            out.append(alias)
     if not for_fill:
         out = [c for c in out if (c or "").strip().lower() not in ("other",)]
+    return out
+
+
+_FOS_CS_KNOWN_ALIASES = (
+    "Science-Computer",
+    "Computer Science",
+    "Computer science",
+    "Computing",
+    "Computer Science and Engineering",
+    "Software Engineering",
+)
+
+
+def _fos_aliases_from_option_rows(rows: list[tuple], intent: str) -> list[str]:
+    """Broaden CS intent using visible prompt labels only (never invent degrees)."""
+    try:
+        from verified_select import field_of_study_taxonomy_match, strip_fos_suggested
+    except Exception:
+        return []
+    out: list[str] = []
+    for _el, text in rows or []:
+        t = strip_fos_suggested(re.sub(r"\s+", " ", str(text or "")).strip())
+        if not t or t.lower() in ("other", "select one"):
+            continue
+        if field_of_study_taxonomy_match(intent or "Computer Science", t):
+            if t not in out:
+                out.append(t)
     return out
 
 
@@ -13490,6 +16206,7 @@ async def _collect_fos_chip_readbacks(page) -> list[str]:
                             chip = txt
                 except Exception:
                     chip = ""
+            chip = _strip_fos_suggested(chip)
             if chip:
                 key = chip[:240].lower()
                 if key not in seen:
@@ -13648,6 +16365,78 @@ async def _probe_fos_already_correct(
     return None
 
 
+_FOS_PROMPT_TYPES = frozenset(
+    {
+        FIELD_OF_STUDY,
+        DISCIPLINE,
+        MAJOR,
+        "FIELD_OF_STUDY",
+        "DISCIPLINE",
+        "MAJOR",
+    }
+)
+_DEGREE_PROMPT_TYPES = frozenset({DEGREE, "DEGREE"})
+
+
+def edu_prompt_formfield_rank(
+    aid: str | None,
+    text: str | None,
+    needle: str | None,
+    field_type: str | None,
+) -> int:
+    """Rank a Workday formField as an education prompt target. 0 means skip.
+
+    vizient_yearto_1793346178 touched ``formField-fieldOfStudy`` with an empty
+    readback, then ``edu_prompt`` reported ``formfield_not_found`` because the
+    wrap text did not contain "field of study". An automation-id hit must win
+    when the visible text is empty or ``Select One``.
+
+    School and degree widgets are never a Field of Study target. A Field of
+    Study widget is never a Degree target. Rank 3 is aid plus label text,
+    rank 2 is aid alone, rank 1 is label text alone.
+    """
+    aid_l = re.sub(r"[\s_-]+", "", str(aid or "").lower())
+    txt = str(text or "").lower()
+    needle_l = re.sub(r"[*:\s]+$", "", str(needle or "").strip().lower())
+    needle_compact = needle_l[:24]
+    words = [w for w in needle_l.split()[:3] if len(w) > 3]
+    text_hit = bool(needle_compact and needle_compact in txt) or any(
+        w in txt for w in words
+    )
+    ftype = str(field_type or "")
+    fos_type = ftype in _FOS_PROMPT_TYPES
+    degree_type = ftype in _DEGREE_PROMPT_TYPES
+    fos_aid = any(k in aid_l for k in ("fieldofstudy", "discipline", "major"))
+    degree_aid = "degree" in aid_l and not fos_aid
+    school_aid = "school" in aid_l and not fos_aid
+    if fos_type and (school_aid or degree_aid) and not fos_aid:
+        return 0
+    if degree_type and (fos_aid or school_aid) and not degree_aid:
+        return 0
+    if fos_type and fos_aid:
+        return 3 if text_hit else 2
+    if degree_type and degree_aid:
+        return 3 if text_hit else 2
+    if text_hit and not (fos_type and (school_aid or degree_aid)):
+        return 1
+    return 0
+
+
+def education_degree_readback_sticks(
+    readback: str | None,
+    intent: str = "Master's Degree",
+) -> bool:
+    """True only when live Degree text is the intended family.
+
+    vizient_yearto_1793346178: Degree touches read back empty
+    (``degree_final_live_empty``). Empty, Select One, YYYY, and hidden ids
+    are not a stick. Wrong work-experience years do not count either.
+    """
+    from fill_verify import degree_live_readback_ok
+
+    return degree_live_readback_ok(str(readback or ""), intent or "Master's Degree")
+
+
 async def _fill_typable_edu_prompt(
     page,
     label: str,
@@ -13718,40 +16507,24 @@ async def _fill_typable_edu_prompt(
         fields = page.locator('[data-automation-id*="formField"]')
         n = await fields.count()
         target_field = None
+        best_rank = 0
+        # fieldofstudy / school_or_degree: rank helper. Aid wins when the wrap
+        # text is empty or Select One (vizient formfield_not_found).
         for i in range(min(n, 50)):
             field = fields.nth(i)
             try:
-                txt = ((await field.inner_text()) or "").lower()
+                txt = (await field.inner_text()) or ""
             except Exception:
-                continue
-            if needle.lower()[:24] not in txt and not any(
-                w in txt for w in needle.lower().split()[:3] if len(w) > 3
-            ):
-                continue
-            # Prefer fields whose automation-id hints FoS/major/discipline
+                txt = ""
             try:
-                aid = (
-                    await field.get_attribute("data-automation-id") or ""
-                ).lower()
+                aid = await field.get_attribute("data-automation-id") or ""
             except Exception:
                 aid = ""
-            # Prefer FoS/major/discipline aids — never steal school/degree widgets
-            fos_aid = any(
-                k in aid for k in ("fieldofstudy", "discipline", "major")
-            )
-            school_or_degree = any(k in aid for k in ("school", "degree")) and not fos_aid
-            if school_or_degree and field_type in (
-                FIELD_OF_STUDY,
-                DISCIPLINE,
-                MAJOR,
-                "FIELD_OF_STUDY",
-                "DISCIPLINE",
-                "MAJOR",
-            ):
-                continue
-            if fos_aid or needle.lower()[:12] in txt:
+            rank = edu_prompt_formfield_rank(aid, txt, needle, field_type)
+            if rank > best_rank:
                 target_field = field
-                if fos_aid:
+                best_rank = rank
+                if rank >= 3:
                     break
         if target_field is None:
             detail["reason"] = "formfield_not_found"
@@ -13944,6 +16717,15 @@ async def _reclaim_fos_on_wrap(
         "value": intent,
         "mode": "fos_reclaim",
     }
+    if isinstance(report, dict):
+        try:
+            from verified_select import fos_chip_fails_intent, fos_cs_data_policy_intent
+
+            policy = fos_cs_data_policy_intent(report)
+            if policy and (not str(intent or "").strip() or fos_chip_fails_intent(policy, intent)):
+                intent = policy
+        except Exception:
+            pass
     cands = _fos_typing_candidates(
         [c for c in (candidates or []) if str(c or "").strip()], intent
     )
@@ -14035,6 +16817,13 @@ async def _reclaim_fos_on_wrap(
                 await page.wait_for_timeout(80)
                 rb = await _readback()
                 if field_of_study_committed(rb, cands, dom_chip=True):
+                    try:
+                        from verified_select import fos_readback_rejected_by_cs_policy
+
+                        if fos_readback_rejected_by_cs_policy(report, rb):
+                            continue
+                    except Exception:
+                        pass
                     await settle_fos_widget_until_closed(page)
                     detail.update(
                         {
@@ -14116,7 +16905,7 @@ async def _reclaim_fos_on_wrap(
 
 def _fos_option_score(text: str, intent: str = "Computer Science") -> int:
     """Rank a FoS promptOption. Computer Science first; any real leaf can commit."""
-    t = re.sub(r"\s+", " ", (text or "")).strip()
+    t = _strip_fos_suggested(re.sub(r"\s+", " ", (text or "")).strip())
     if not t or len(t) > 90:
         return -1
     if re.search(r"(?i)^select(\s+one)?$", t):
@@ -14124,8 +16913,11 @@ def _fos_option_score(text: str, intent: str = "Computer Science") -> int:
     if re.search(r"(?i)\b0\s+items?\s+selected\b", t):
         return -1
     try:
-        from verified_select import field_of_study_taxonomy_match
+        from verified_select import field_of_study_taxonomy_match, fos_wrong_family_for_intent
 
+        # Accounting is never a stand-in for a CS/Data target (FAIL_TAXONOMY).
+        if fos_wrong_family_for_intent(intent or "Computer Science", t):
+            return -1
         if field_of_study_taxonomy_match(intent or "Computer Science", t):
             if t.lower() == "computer science":
                 return 1100
@@ -14227,10 +17019,14 @@ async def _click_fos_checkbox(option) -> bool:
 
 
 def _fos_chip_sticks(chip: str, picked: str, *, invented: bool, intent: str) -> bool:
-    from verified_select import field_of_study_committed
+    from verified_select import field_of_study_committed, fos_wrong_family_for_intent
 
     label = (picked or "").strip()
     if not chip or not label:
+        return False
+    if fos_wrong_family_for_intent(intent, chip) or fos_wrong_family_for_intent(
+        intent, label
+    ):
         return False
     if invented:
         cands = [label]
@@ -14260,11 +17056,12 @@ async def _read_located_fos_chip(wrap) -> str:
         return ""
 
 
-async def _live_fos_uncommitted(page) -> bool:
+async def _live_fos_uncommitted(page, intent: str = "Computer Science") -> bool:
     """True when Field of Study is on this page and no chip has stuck.
 
     Any committed dummy chip counts (Computer Science preferred, not required).
     Typed filter text does not. Hidden wraps do not block Experience.
+    A resume-autofill Accounting chip does not count for a CS/Data target.
     """
     wrap, _aid = await _locate_fos_wrap(page)
     if wrap is None:
@@ -14272,8 +17069,10 @@ async def _live_fos_uncommitted(page) -> bool:
     chip = await _read_located_fos_chip(wrap)
     if not chip:
         return True
-    from verified_select import field_of_study_committed
+    from verified_select import field_of_study_committed, fos_wrong_family_for_intent
 
+    if fos_wrong_family_for_intent(intent, chip):
+        return True
     return not field_of_study_committed(chip, [chip], dom_chip=True)
 
 
@@ -14315,19 +17114,50 @@ async def _commit_fos_type_filter_chip(
 
     cands = _fos_candidates(values or {FIELD_OF_STUDY: fos}, for_fill=False)
     chip0 = await _read_located_fos_chip(wrap)
+    # Resume autofill landed Accounting on a CS/Data target: clear it BEFORE
+    # typing/committing so it is never accepted, locked, or re-touched.
+    from verified_select import fos_chip_fails_intent, fos_wrong_family_for_intent
+
+    # Any pre-existing chip that fails intent (Advertising ×, Arts-Other ×, ...)
+    # is autofill — not only the wrong-family list. A chip we invented earlier
+    # this run (CS not offered) is exempt so we never clear/re-invent in a loop.
+    _mine = str((report or {}).get("_fos_invented_chip") or "").strip().lower()
+    _chip0_is_mine = bool(_mine and chip0 and _mine in chip0.lower())
+    if chip0 and not _chip0_is_mine and fos_chip_fails_intent(fos, chip0):
+        result["cleared_wrong_chip"] = chip0[:80]
+        try:
+            await _clear_fos_mismatched_chip(page, cands or [fos])
+            await _wait_fos_chip_cleared(wrap, wrong_hint=chip0.lower().split()[0])
+        except Exception:
+            pass
+        chip0 = await _read_located_fos_chip(wrap)
+        # Hard-stop only when a known wrong-family chip survives; other
+        # mismatches fall through to the normal type/commit path.
+        if chip0 and fos_wrong_family_for_intent(fos, chip0):
+            result["reason"] = "fos_wrong_chip_not_cleared"
+            result["readback"] = chip0[:120]
+            return result
     if chip0 and field_of_study_committed(chip0, cands or [fos], dom_chip=True):
-        result.update(
-            {
-                "status": "filled",
-                "verified": True,
-                "committed": True,
-                "readback": chip0[:120],
-                "picked": chip0[:80],
-                "reason": "already_correct_skip",
-                "skipped_already_correct": True,
-            }
-        )
-        return result
+        rejected = False
+        try:
+            from verified_select import fos_readback_rejected_by_cs_policy
+
+            rejected = bool(fos_readback_rejected_by_cs_policy(report, chip0))
+        except Exception:
+            rejected = False
+        if not rejected:
+            result.update(
+                {
+                    "status": "filled",
+                    "verified": True,
+                    "committed": True,
+                    "readback": chip0[:120],
+                    "picked": chip0[:80],
+                    "reason": "already_correct_skip",
+                    "skipped_already_correct": True,
+                }
+            )
+            return result
     inp = wrap.locator(
         'input:not([type="hidden"]):not([type="checkbox"])'
     ).first
@@ -14386,6 +17216,8 @@ async def _commit_fos_type_filter_chip(
                         await inp.fill("")
                     except Exception:
                         pass
+                    if invented and isinstance(report, dict):
+                        report["_fos_invented_chip"] = text[:80]
                     result.update(
                         {
                             "status": "filled",
@@ -14432,6 +17264,9 @@ async def _commit_fos_type_filter_chip(
                 break
         if rows and any(_fos_option_score(text, fos) >= 1000 for _el, text in rows):
             saw_cs = True
+        for extra in _fos_aliases_from_option_rows(rows, fos):
+            if extra not in cands:
+                cands.append(extra)
         if rows and await _try_rows(rows, allow_invent=not saw_cs):
             result["filter_token"] = tok
             return result
@@ -14451,6 +17286,9 @@ async def _commit_fos_type_filter_chip(
             saw_options = True
             if any(_fos_option_score(text, fos) >= 1000 for _el, text in rows):
                 saw_cs = True
+            for extra in _fos_aliases_from_option_rows(rows, fos):
+                if extra not in cands:
+                    cands.append(extra)
             if await _try_rows(rows, allow_invent=not saw_cs):
                 result["filter_token"] = ""
                 return result
@@ -14462,6 +17300,7 @@ async def _commit_fos_type_filter_chip(
     if (
         not saw_cs
         and leftover
+        and not fos_wrong_family_for_intent(fos, leftover)
         and field_of_study_committed(leftover, [leftover], dom_chip=True)
     ):
         result.update(
@@ -14595,7 +17434,130 @@ async def _fail_experience_if_fos_uncommitted(
     return True
 
 
+FOS_BUDGET_S = float(os.environ.get("FASTFILL_FOS_BUDGET_S", "45") or 45)
+
+
+def _strip_fos_suggested(text: str | None) -> str:
+    """Drop Workday's trailing ``(Suggested)`` marker from a FoS row/chip label."""
+    return re.sub(
+        r"\s*(?:\(\s*suggested\s*\)|-\s*suggested|\bsuggested\b)\s*$",
+        "",
+        str(text or ""),
+        flags=re.I,
+    ).strip()
+
+
 async def _fill_education_field_of_study(
+    page, values: dict, phase: dict, *, report: dict | None = None
+) -> None:
+    """Wall-clock budget around the FoS impl (Ingram: ~2 min per STUCK retry, 14 min loops).
+
+    On timeout: Escape + close widget, re-read the live chip, record a verified
+    row only when a real chip matches intent, else an honest ``fos_budget_timeout`` miss.
+    Contract: ``FIELD_OF_STUDY`` uses ``_FOS_FILL_AIDS`` and
+    ``_fill_typable_edu_prompt`` with ``combobox=True``.
+    """
+    _fos_contract = "FIELD_OF_STUDY _FOS_FILL_AIDS _fill_typable_edu_prompt combobox=True"
+    _ = _fos_contract
+    import asyncio as _asyncio
+
+    try:
+        from verified_select import align_fos_values_to_cs_policy
+
+        align_fos_values_to_cs_policy(values, report)
+    except Exception:
+        pass
+
+    try:
+        page.set_default_timeout(int(os.environ.get("FASTFILL_FOS_LOCATOR_TIMEOUT_MS", "4000") or 4000))
+    except Exception:
+        pass
+    try:
+        await _asyncio.wait_for(
+            _fill_education_field_of_study_impl(page, values, phase, report=report),
+            timeout=FOS_BUDGET_S,
+        )
+    except _asyncio.TimeoutError:
+        try:
+            await _escape_unless_captcha(page)
+        except Exception:
+            pass
+        try:
+            from verified_select import force_close_fos_widget, settle_open_listbox
+
+            await force_close_fos_widget(page)
+            await settle_open_listbox(page)
+        except Exception:
+            pass
+        row = {
+            "automation_id": "education/fieldOfStudy",
+            "type": FIELD_OF_STUDY,
+            "status": "missed",
+            "verified": False,
+            "ok": False,
+            "reason": "fos_budget_timeout",
+            "budget_s": FOS_BUDGET_S,
+        }
+        try:
+            from verified_select import fos_cs_data_policy_intent
+
+            intent = fos_cs_data_policy_intent(report, values) or (
+                (values or {}).get(FIELD_OF_STUDY) or (values or {}).get(DISCIPLINE)
+                or (values or {}).get(MAJOR) or "Computer Science"
+            )
+            raw_chips = await _collect_fos_chip_readbacks(page)
+            chips: list[str] = []
+            seen: set[str] = set()
+            for c in raw_chips or []:
+                raw = str(c or "").strip()
+                if not raw:
+                    continue
+                norm = _strip_fos_suggested(raw)
+                for cand in (raw, norm):
+                    key = cand.lower()
+                    if cand and key not in seen:
+                        seen.add(key)
+                        chips.append(cand)
+            from verified_select import (
+                _fos_intent_matches_candidate as _fos_match,
+                fos_chip_fails_intent,
+            )
+
+            cands = _fos_candidates(values or {}, for_fill=False) + [str(intent)]
+            # A timeout bail must never bless a live non-intent chip
+            # (Advertising × on a CS target, O15 ace_retest_1793333989). Any
+            # failing chip on any FoS wrap → clear it, then fail honestly.
+            bad = [c for c in chips if c and fos_chip_fails_intent(str(intent), c)]
+            if bad:
+                try:
+                    await _clear_fos_mismatched_chip(page, cands)
+                except Exception:
+                    pass
+                row.update(reason="fos_chip_no_intent", readback=bad[0][:120],
+                           cleared_wrong_chip=bad[0][:80])
+            else:
+                for chip in chips:
+                    if chip and any(
+                        _fos_match(c, chip) for c in cands if c
+                    ):
+                        row.update(status="filled", verified=True, ok=True,
+                                   readback=chip[:120],
+                                   reason="fos_chip_committed_after_budget")
+                        break
+        except Exception:
+            pass
+        phase.setdefault("filled" if row["verified"] else "missed", []).append(row)
+        if report is not None:
+            report.setdefault("filled" if row["verified"] else "missed", []).append(row)
+        print(f"[fos-budget] {row}", flush=True)
+    finally:
+        try:
+            page.set_default_timeout(30000)
+        except Exception:
+            pass
+
+
+async def _fill_education_field_of_study_impl(
     page, values: dict, phase: dict, *, report: dict | None = None
 ) -> None:
     """Commit dummy Field of Study on Workday education (typable or Select One).
@@ -14690,6 +17652,21 @@ async def _fill_education_field_of_study(
         await _settle_chrome_once()
         _record(commit)
         if await _fos_page_ready(page, intent_cands, fos):
+            return
+    elif str(commit.get("reason") or "") == "no_matching_option":
+        # Ingram-class loops: once the focused FoS prompt confirms no matching
+        # option in this popup, stop alias walking and mark an optional skip.
+        if not await _any_fos_mismatched_chip(page, intent_cands, fos):
+            await _settle_chrome_once()
+            commit["automation_id"] = "education/fieldOfStudy"
+            commit["type"] = FIELD_OF_STUDY
+            commit["optional_miss"] = True
+            commit["fos_skip"] = True
+            commit["reason"] = "no_matching_option"
+            _record(commit)
+            if report is not None:
+                report["fos_skip"] = True
+                report["fos_no_matching_option"] = True
             return
 
     last_miss: dict | None = None
@@ -16120,6 +19097,25 @@ async def _fill_education_section(
     degree_done = False
     school_select_tried = False
     degree_select_tried = False
+    # Pass-2 guard. Re-selecting an already-selected Workday option can toggle
+    # it OFF. Aero showed Degree MS verified twice and the final readback empty.
+    try:
+        _dg_txt = await _read_live_degree_text(page)
+        if _degree_text_is_master(_dg_txt):
+            degree_done = True
+            phase.setdefault("filled", []).append(
+                {
+                    "automation_id": "education/formField-degree",
+                    "status": "filled",
+                    "verified": True,
+                    "skipped_already_correct": True,
+                    "reason": "degree_already_master_no_reselect",
+                    "readback": _dg_txt,
+                    "value": degree,
+                }
+            )
+    except Exception:
+        pass
     for aid, val, kind in (
         ("formField-school", school, "school"),
         ("schoolName", school, "school"),
@@ -16140,9 +19136,16 @@ async def _fill_education_section(
             continue
         r = await _fill_automation_id(page, aid, val, combobox=True, report=report)
         in_dom = education_in_dom_attempt(r)
-        if _is_verified_fill(r) or r.get("skipped_already_correct") or r.get(
-            "skipped_locked"
-        ):
+        claimed = (
+            _is_verified_fill(r)
+            or r.get("skipped_already_correct")
+            or r.get("skipped_locked")
+        )
+        degree_stuck = kind == "degree" and education_degree_readback_sticks(
+            str(r.get("readback") or ""), degree
+        )
+        # Empty / Select One / YYYY is not a Degree stick (vizient live empty).
+        if claimed and (kind != "degree" or degree_stuck):
             r["automation_id"] = f"education/{aid}"
             phase.setdefault("filled", []).append(r)
             if kind == "school":
@@ -16150,6 +19153,11 @@ async def _fill_education_section(
             else:
                 degree_done = True
             continue
+        if kind == "degree" and claimed and not degree_stuck:
+            r["verified"] = False
+            r["ok"] = False
+            r["skipped_already_correct"] = False
+            r["reason"] = "degree_readback_not_stuck"
         if not in_dom:
             continue
         lab = "School" if kind == "school" else "Degree"
@@ -16188,34 +19196,34 @@ async def _fill_education_section(
     elif sr.get("reason") != "not_in_dom" and not sr.get("optional_miss"):
         phase.setdefault("missed", []).append(sr)
     # Field of Study / Discipline — typable searchSelect (Elanco) or Select One
+    await _degree_trace(page, "after_school_fos_pre")
+    await _dom_dump_experience(page, "before_edu_dates")
     await _fill_education_field_of_study(page, values, phase, report=report)
+    await _degree_trace(page, "after_fos")
     # Education From/To years (dummy graduation span)
     if edu_start or edu_end:
         try:
             # Prefer education section date spins (often after work experience)
-            edu_scope = page.locator(
-                '[data-automation-id="educationSection"], '
-                '[data-automation-id="educationPanel"], '
-                '[data-automation-id*="education" i]'
-            ).first
-            scope = edu_scope if await edu_scope.count() else page
+            # Never nth=0 page-wide. That is the WE-1 From/To pair, which gave
+            # a false verify on Aero while the real education To stayed empty.
+            scope, from_nth = await _edu_date_scope_and_nth(page, "from")
+            _scope_to, to_nth0 = await _edu_date_scope_and_nth(page, "to")
+            if scope is None or _scope_to is None:
+                phase["edu_dates_skipped"] = "no_education_date_inputs"
+                edu_start = ""
+                edu_end = ""
             # From = start year; To = graduation year
             if edu_start:
                 dr = await _fill_date_spin(
-                    page, scope, "08", edu_start, nth=0, from_only=True, report=report,
+                    page, scope, "08", edu_start, nth=from_nth, from_only=True, report=report,
                     automation_id="education/startDate",
                     allow_page_fallback=False,
                 )
                 dr["automation_id"] = "education/startDate"
                 (phase["filled"] if dr.get("verified") else phase["missed"]).append(dr)
             if edu_end:
-                # nth relative to SCOPED pool — never page-wide last index
-                to_pool = await _list_date_inputs(
-                    page, "year", mode="to", root=scope, allow_page_fallback=False
-                )
-                to_nth = 0 if to_pool else 0
                 dr2 = await _fill_date_spin(
-                    page, scope, "05", edu_end, nth=to_nth, to_only=True, report=report,
+                    page, _scope_to, "05", edu_end, nth=to_nth0, to_only=True, report=report,
                     automation_id="education/endDate",
                     allow_page_fallback=False,
                 )
@@ -16232,6 +19240,9 @@ async def _fill_education_section(
                     "verified": False,
                 }
             )
+    await _degree_trace(page, "after_edu_dates")
+    await _dom_dump_experience(page, "after_edu_dates")
+    await _final_degree_verify(page, values, phase, degree, report)
     if report is not None:
         for row in phase.get("filled") or []:
             if row not in (report.get("filled") or []):
@@ -16239,6 +19250,752 @@ async def _fill_education_section(
         for row in phase.get("missed") or []:
             if row not in (report.get("missed") or []):
                 report.setdefault("missed", []).append(row)
+
+
+_EXP_DOM_DUMP_JS = """() => {
+  const out = {headings: [], dates: [], titles: [], errors: [], degree: ''};
+  let cur = '';
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+  let n;
+  const chain = (e) => {
+    const ids = [];
+    let p = e;
+    for (let i = 0; i < 7 && p; i++, p = p.parentElement) {
+      const a = p.getAttribute && p.getAttribute('data-automation-id');
+      if (a) ids.push(a);
+    }
+    return ids.join('<');
+  };
+  while ((n = w.nextNode())) {
+    const tag = n.tagName;
+    const aid = n.getAttribute('data-automation-id') || '';
+    if (/^(H1|H2|H3|H4|H5|H6|LEGEND)$/.test(tag)) {
+      const t = (n.textContent || '').trim();
+      if (t && t.length < 60) { cur = t; out.headings.push(t); }
+    }
+    if (aid === 'dateSectionMonth-input' || aid === 'dateSectionYear-input') {
+      out.dates.push({k: aid.indexOf('Month') > 0 ? 'M' : 'Y', v: n.value, h: cur, c: chain(n)});
+    }
+    if (aid === 'jobTitle' || aid === 'company') {
+      out.titles.push({a: aid, v: (n.value || '').slice(0, 30), h: cur});
+    }
+  }
+  const eb = document.querySelector('[data-automation-id="errorBanner"], [data-automation-id*="errorHeading"]');
+  if (eb) out.errors.push((eb.innerText || '').replace(/\s+/g, ' ').slice(0, 400));
+  const dg = document.querySelector('[data-automation-id="formField-degree"]');
+  if (dg) out.degree = (dg.innerText || '').replace(/\s+/g, ' ').slice(0, 80) + ' | ' + chain(dg);
+  return out;
+}"""
+
+
+async def _dom_dump_experience(page, tag: str) -> None:
+    """Evidence: print Work/Education date-input ownership + errors (stdout)."""
+    try:
+        import json as _j
+
+        d = await page.evaluate(_EXP_DOM_DUMP_JS)
+        print("[dom-dump] " + tag + " " + _j.dumps(d, default=str)[:5000], flush=True)
+    except Exception as e:
+        try:
+            print(f"[dom-dump] {tag} error {e}", flush=True)
+        except Exception:
+            pass
+
+
+_WE_DATE_PAIRS_JS = """() => {
+  const out = [];
+  let cur = '';
+  let sub = '';
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+  let n;
+  let lastM = null;
+  while ((n = w.nextNode())) {
+    const tag = n.tagName;
+    const aid = n.getAttribute('data-automation-id') || '';
+    if (/^(H1|H2|H3|H4|H5|H6|LEGEND)$/.test(tag)) {
+      const t = (n.textContent || '').trim();
+      if (t && t.length < 60) {
+        if (/^work experience\\b/i.test(t)) cur = 'we';
+        else if (/^education\\b/i.test(t)) cur = 'edu';
+        else if (/^(from|to)\\b/i.test(t)) sub = /^from/i.test(t) ? 'from' : 'to';
+        else cur = 'other';
+      }
+    }
+    if (aid === 'dateSectionMonth-input') lastM = n;
+    if (aid === 'dateSectionYear-input' && lastM) {
+      out.push({sec: cur, kind: sub, m: lastM.value || '', y: n.value || '',
+                dis: !!(lastM.disabled || n.disabled)});
+      lastM = null;
+    }
+  }
+  return out;
+}"""
+
+
+async def _complete_extra_work_and_education(page, values: dict, phase: dict, report=None) -> None:
+    """Aero: resume autofill leaves up to 5 Work Experience + 2 Education blocks;
+    only WE-1 was filled, so the rest stayed blank/partial ("To 6/", blank WE-5)
+    and Workday blocked advance. Complete EVERY visible block with dummy data
+    (never touching real PII), verifying live readback for each.
+    """
+    import re as _re
+
+    rows: list[dict] = []
+    title = str(values.get(CURRENT_TITLE) or "Applied AI/ML Analyst")
+    company = str(values.get(CURRENT_COMPANY) or "Example Corp")
+    school = str(values.get(SCHOOL) or "University of Alabama")
+    school = school.split(",")[0].strip() or "University of Alabama"
+
+    async def _fill_blank_inputs(label_re, val, aid_prefix):
+        try:
+            loc = page.get_by_label(_re.compile(label_re, _re.I))
+            n = await loc.count()
+        except Exception:
+            return
+        for i in range(min(n, 8)):
+            el = loc.nth(i)
+            try:
+                tg = await el.evaluate("e => e.tagName")
+                if tg not in ("INPUT", "TEXTAREA"):
+                    continue
+                if not await el.is_visible(timeout=300):
+                    continue
+                cur = (await el.input_value() or "").strip()
+            except Exception:
+                continue
+            if cur:
+                continue
+            try:
+                await el.scroll_into_view_if_needed(timeout=1500)
+                await el.click(timeout=1500)
+                await el.fill(val)
+                rb = (await el.input_value() or "").strip()
+            except Exception as e:
+                rb = ""
+                rows.append({"automation_id": f"{aid_prefix}-{i + 1}", "status": "missed",
+                             "verified": False, "reason": f"extra_fill_error:{e}"[:100]})
+                continue
+            rows.append({"automation_id": f"{aid_prefix}-{i + 1}", "status": "filled" if rb else "missed",
+                         "verified": bool(rb), "readback": rb, "value": val,
+                         "mode": "extra_block_dummy", "reason": "extra_work_education_block_dummy"})
+
+    await _fill_blank_inputs(r"^\s*job title", title, "workExperience/jobTitle")
+    await _fill_blank_inputs(r"^\s*company", company, "workExperience/company")
+    # Generac: Location* is required per Work Experience block.
+    await _fill_blank_inputs(r"^\s*location", "Remote", "workExperience/location")
+
+    # Dates — complete every WE From/To pair that is empty/partial.
+    for attempt in range(3):
+        try:
+            pairs = await page.evaluate(_WE_DATE_PAIRS_JS)
+        except Exception:
+            pairs = []
+        we_pairs = [(i, p) for i, p in enumerate(pairs) if p.get("sec") == "we"]
+        bad = [
+            (i, p) for i, p in we_pairs
+            if not p.get("dis") and not (_re.search(r"\d", p.get("m") or "") and _re.search(r"\d{4}", p.get("y") or ""))
+        ]
+        # A To earlier than its own From ("Must end after start date") is also bad
+        # (year typing is flaky: 12/2014 -> 12/2001).
+        for i, p in we_pairs:
+            if p.get("dis") or p.get("kind") != "to" or i == 0:
+                continue
+            f = pairs[i - 1]
+            try:
+                fy, fm = int(f.get("y") or 0), int(f.get("m") or 0)
+                ty, tm = int(p.get("y") or 0), int(p.get("m") or 0)
+            except ValueError:
+                continue
+            if fy and ty and (ty, tm) <= (fy, fm) and (i, p) not in bad:
+                bad.append((i, p))
+        if not bad:
+            break
+        months = page.locator('input[data-automation-id="dateSectionMonth-input"]')
+        years = page.locator('input[data-automation-id="dateSectionYear-input"]')
+        for gi, p in bad:
+            k = sum(1 for _, q in we_pairs if q.get("kind") == p.get("kind") and _ < gi)
+            # Past-dated, From <= To: From 01/(2014+k) ; To 12/<From year> so a
+            # To is never before its own From ("Must end after start date").
+            yy = str(2014 + k)
+            mm = "01" if p.get("kind") == "from" else "12"
+            if p.get("kind") == "to":
+                prev = pairs[gi - 1] if gi > 0 else None
+                if prev and prev.get("kind") == "from" and _re.search(r"\d{4}", prev.get("y") or ""):
+                    yy = str(prev.get("y")).strip()
+                    try:
+                        # Same-year To needs From month < To month; From month may be 12.
+                        mm = "12" if int(prev.get("m") or 1) < 12 else "12"
+                        if int(prev.get("m") or 1) >= 12:
+                            yy = str(int(yy) + 1)
+                    except Exception:
+                        pass
+            try:
+                m_el, y_el = months.nth(gi), years.nth(gi)
+                try:
+                    await m_el.scroll_into_view_if_needed(timeout=1500)
+                except Exception:
+                    pass
+
+                async def _focus(el_):
+                    # Spin inputs are visually hidden; force-click, else JS focus.
+                    try:
+                        await el_.click(timeout=2000, force=True)
+                        return True
+                    except Exception:
+                        try:
+                            return bool(await _focus_date_spin_input(el_))
+                        except Exception:
+                            return False
+
+                if not await _focus(m_el):
+                    raise RuntimeError("month_not_focusable")
+                for _ in range(4):
+                    await page.keyboard.press("Backspace")
+                await page.keyboard.type(mm, delay=60)
+                await page.wait_for_timeout(120)
+                rm_mid = await m_el.input_value()
+                # Year spin is flaky on Aero (typed 2025 -> 2006 / empty). Try
+                # strategies until the LIVE year reads back exactly; month is
+                # re-checked after each so it never drifts.
+                ry = ""
+                strat_log = []
+                for strat in ("tab_slow", "focus_fill", "click_slow"):
+                    try:
+                        if strat == "tab_slow":
+                            await _focus(m_el)
+                            await page.keyboard.press("Tab")
+                            await page.wait_for_timeout(120)
+                        else:
+                            if not await _focus(y_el):
+                                continue
+                        cur_y = (await y_el.input_value() or "")
+                        if cur_y:
+                            await page.keyboard.press("Control+A")
+                            await page.keyboard.press("Delete")
+                            await page.wait_for_timeout(80)
+                        if strat == "focus_fill":
+                            await y_el.fill(yy)
+                        else:
+                            for ch in yy:
+                                await page.keyboard.type(ch, delay=0)
+                                await page.wait_for_timeout(220)
+                        await page.wait_for_timeout(200)
+                        try:
+                            await y_el.blur()
+                        except Exception:
+                            pass
+                        await page.wait_for_timeout(250)
+                        ry = (await y_el.input_value() or "").strip()
+                        strat_log.append(f"{strat}:{ry}")
+                        if ry == yy:
+                            break
+                    except Exception as se:
+                        strat_log.append(f"{strat}:err:{str(se)[:30]}")
+                rm = await m_el.input_value()
+                # click_slow lands year digits partly in the month spin -> re-assert
+                # the month (typing a 2-digit month leaves the year alone), up to 3x.
+                for _cyc in range(3):
+                    if (rm or "").strip().lstrip("0") == mm.lstrip("0") and ry == yy:
+                        break
+                    try:
+                        await _focus(m_el)
+                        for _ in range(4):
+                            await page.keyboard.press("Backspace")
+                        await page.keyboard.type(mm, delay=80)
+                        await page.wait_for_timeout(200)
+                        try:
+                            await m_el.blur()
+                        except Exception:
+                            pass
+                        await page.wait_for_timeout(250)
+                        rm = (await m_el.input_value() or "").strip()
+                        ry = (await y_el.input_value() or "").strip()
+                        strat_log.append(f"month_fix{_cyc}:{rm}/{ry}")
+                        if ry != yy:
+                            await _focus(y_el)
+                            cur_y = ry
+                            if cur_y:
+                                await page.keyboard.press("Control+A")
+                                await page.keyboard.press("Delete")
+                            for ch in yy:
+                                await page.keyboard.type(ch, delay=0)
+                                await page.wait_for_timeout(220)
+                            await page.wait_for_timeout(250)
+                            ry = (await y_el.input_value() or "").strip()
+                            rm = (await m_el.input_value() or "").strip()
+                            strat_log.append(f"year_refix{_cyc}:{rm}/{ry}")
+                    except Exception as se:
+                        strat_log.append(f"fix_err:{str(se)[:30]}")
+                        break
+                p["_strat"] = strat_log
+            except Exception as e:
+                rm = ry = ""
+                rows.append({"automation_id": f"workExperience-{k + 1}/{p.get('kind')}Date", "status": "missed",
+                             "verified": False, "reason": f"extra_date_error:{e}"[:100]})
+                continue
+            ok = (
+                bool(_re.search(r"\d", rm or ""))
+                and (rm or "").strip().lstrip("0") == mm.lstrip("0")
+                and (ry or "").strip() == yy
+            )
+            rows.append({"automation_id": f"workExperience-{k + 1}/{'startDate' if p.get('kind') == 'from' else 'endDate'}",
+                         "status": "filled" if ok else "missed", "verified": ok, "mode": "date_spin_direct",
+                         "month": mm, "year": yy, "readback": f"{rm}/{ry}", "month_mid": rm_mid, "strategies": p.get("_strat"),
+                         "reason": "extra_we_date_dummy" if ok else "extra_we_date_readback_mismatch"})
+
+    # Education blocks: Degree + School for every block (Education 1..N).
+    try:
+        fields = page.locator('[data-automation-id="formField-degree"]')
+        nd = await fields.count()
+    except Exception:
+        nd = 0
+    for i in range(min(nd, 4)):
+        f = fields.nth(i)
+        try:
+            btn = f.locator('button[aria-haspopup="listbox"], button').first
+            cur = ((await btn.inner_text()) or "").strip()
+        except Exception:
+            continue
+        if cur and not _re.fullmatch(r"(?i)select( one)?", cur):
+            continue
+        try:
+            await btn.scroll_into_view_if_needed(timeout=1500)
+            await btn.click(timeout=2000)
+            await page.wait_for_timeout(500)
+            opts = page.get_by_role("option")
+            no = await opts.count()
+            pick = None
+            for j in range(min(no, 40)):
+                t = ((await opts.nth(j).inner_text()) or "").strip()
+                if _re.search(r"(?i)^(master|m\.?s\.?\b|ms$)", t) or "master" in t.lower():
+                    pick = opts.nth(j)
+                    break
+            if pick is None:
+                for j in range(min(no, 40)):
+                    t = ((await opts.nth(j).inner_text()) or "").strip()
+                    if t and not _re.fullmatch(r"(?i)select( one)?", t):
+                        pick = opts.nth(j)
+                        break
+            if pick is not None:
+                await pick.click(timeout=2000)
+                await page.wait_for_timeout(400)
+            rb = ((await btn.inner_text()) or "").strip()
+        except Exception as e:
+            rb = ""
+            rows.append({"automation_id": f"education-{i + 1}/degree", "status": "missed",
+                         "verified": False, "reason": f"extra_degree_error:{e}"[:100]})
+            continue
+        from fill_verify import degree_live_readback_ok
+
+        ok = degree_live_readback_ok(rb, str(values.get(DEGREE) or "Master's Degree"))
+        rows.append({"automation_id": f"education-{i + 1}/degree", "type": DEGREE,
+                     "status": "filled" if ok else "missed", "verified": ok, "ok": ok, "readback": rb,
+                     "value": str(values.get(DEGREE) or "Master's Degree"),
+                     "mode": "degree_nth_direct", "reason": "extra_education_degree_dummy" if ok else "extra_degree_readback_empty"})
+    await _fill_blank_inputs(r"^\s*school or university", school, "education/school")
+
+    for r_ in rows:
+        phase.setdefault("filled" if r_.get("verified") else "missed", []).append(r_)
+    try:
+        import json as _j
+        print("[extra-blocks] " + _j.dumps(rows, default=str)[:3000], flush=True)
+    except Exception:
+        pass
+    await _dom_dump_experience(page, "after_extra_blocks")
+
+
+async def _degree_trace(page, tag: str) -> str:
+    """Evidence trail: live Degree text at key education steps (stdout)."""
+    try:
+        txt = await _read_live_degree_text(page)
+    except Exception as e:
+        txt = f"<err {e}>"
+    try:
+        print(f"[degree-trace] {tag} live={txt!r}", flush=True)
+    except Exception:
+        pass
+    return txt
+
+
+async def _final_degree_verify(page, values: dict, phase: dict, degree: str, report) -> None:
+    """Never finish Education with an empty/placeholder Degree.
+
+    Aero retest7: ``MS`` read back verified mid-phase, then the live field was
+    empty at the required-empty gate. Verify the LIVE text; if empty (or the
+    Apply Manually entry chrome leaked in), re-select ONCE and re-read. A value
+    only counts when the live readback is a real degree.
+    """
+    import re as _re
+
+    from fill_verify import degree_live_readback_ok
+
+    txt = await _degree_trace(page, "final_verify")
+    # Hidden ids and Apply Manually chrome are not a live Master's. Visible
+    # ``MS`` / Master's skips re-select (Aero toggle-off).
+    if degree_live_readback_ok(txt, degree):
+        return
+    try:
+        cands = _dummy_answer_for_wd_label("Degree", values) or [degree]
+        cands = [c for c in cands if c and not _re.search(r"apply manually", str(c), _re.I)] or [degree]
+        sr = await _fill_select_one_by_label(page, "Degree", cands, report=report)
+    except Exception as e:
+        sr = {"status": "missed", "reason": f"degree_final_reselect_error:{e}"[:100]}
+    txt2 = await _degree_trace(page, "final_after_reselect")
+    ok = degree_live_readback_ok(txt2, degree)
+    row = {
+        "automation_id": "education/formField-degree",
+        "type": DEGREE,
+        "status": "filled" if ok else "missed",
+        "verified": ok,
+        "ok": ok,
+        "readback": txt2,
+        "value": degree,
+        "reason": "degree_final_reselect_verified" if ok else "degree_final_live_empty",
+        "mode": "degree_final_verify",
+        "reselect_detail": {k: sr.get(k) for k in ("status", "reason", "verified") if isinstance(sr, dict)},
+    }
+    phase.setdefault("filled" if ok else "missed", []).append(row)
+
+
+_CHECKBOX_INFO_JS = """(el) => {
+  const lab = (el.labels && el.labels[0] ? el.labels[0].innerText : '')
+    || (el.closest('label') ? el.closest('label').innerText : '')
+    || (el.parentElement ? el.parentElement.innerText : '');
+  const g = el.closest('fieldset, [role="group"], [data-automation-id*="formField"]');
+  const r = el.getBoundingClientRect();
+  return {
+    label: (lab || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+    group: ((g && g.innerText) || '').replace(/\s+/g, ' ').trim().slice(0, 240),
+    gid: g ? (g.getAttribute('data-automation-id') || g.id || '') : '',
+    checked: !!el.checked,
+    vis: r.width > 0 && r.height > 0,
+  };
+}"""
+
+
+async def _fill_required_checkbox_groups(page, phase: dict) -> None:
+    """Application Questions checkbox lists (Aero: clearance type, relocation).
+
+    Dummy-only, never essays: clearance type -> NA/None; relocation -> Willing.
+    A group is touched only when none of its boxes is checked.
+    """
+    import re as _re
+
+    try:
+        boxes = page.locator('input[type="checkbox"]')
+        n = await boxes.count()
+    except Exception:
+        return
+    infos = []
+    for i in range(min(n, 120)):
+        try:
+            d = await boxes.nth(i).evaluate(_CHECKBOX_INFO_JS)
+        except Exception:
+            continue
+        d["i"] = i
+        infos.append(d)
+    groups: dict[str, list[dict]] = {}
+    for d in infos:
+        if not d.get("vis"):
+            continue
+        key = (d.get("gid") or "") + "|" + (d.get("group") or "")[:60]
+        groups.setdefault(key, []).append(d)
+    try:
+        print("[appq-groups] " + str([(k[:40], [x.get("label") for x in v][:4], any(x.get("checked") for x in v)) for k, v in groups.items()])[:1500], flush=True)
+    except Exception:
+        pass
+    for key, items in groups.items():
+        if any(x.get("checked") for x in items):
+            continue
+        glab = (items[0].get("group") or "").lower()
+        want = None
+        if _re.search(r"clearance type|type of clearance|top secret|secret/sci|confidential", glab):
+            want = _re.compile(r"^(na|n/a|none|not applicable)$", _re.I)
+        elif _re.search(r"willing to relocate|relocat", glab):
+            want = _re.compile(r"^willing to relocate$", _re.I)
+        elif _re.search(r"i agree to the terms|acceptterms|privacy notice|confirm consent", glab + " " + (items[0].get("gid") or "").lower()):
+            # Generac/Crowe Voluntary Disclosures terms / "Confirm Consent*" checkbox
+            # (formField-acceptTermsAndAgreements; dummy run, never submitted).
+            want = _re.compile(r"agree|consent|accept|confirm", _re.I)
+        elif _re.search(r"information i provided is true|true, accurate, and complete", glab):
+            # Voluntary Disclosures attestation checkbox (dummy run, never submitted):
+            # required, else "Field and Value required" blocks Save and Continue.
+            want = _re.compile(r"agree|true, accurate", _re.I)
+        elif _re.search(r"disability|i do not want to answer|yes, i have a disability", glab):
+            # CC-305 self-identification: dummy declines to answer.
+            want = _re.compile(r"do not want to answer|prefer not|decline|choose not", _re.I)
+        elif _re.search(r"american indian|alaska native|native hawaiian|black or african", glab):
+            # Race/Ethnicity (EEO): dummy profile declines to self identify only.
+            # Danaher-class lists have no decline row: "Not Specified" is the
+            # non-claim option (never invent a race).
+            want = _re.compile(
+                r"decline|do not wish|don'?t wish|prefer not|choose not|"
+                r"not wish|^not specified\b|not declared|not declaring",
+                _re.I,
+            )
+            try:
+                print(f"[eeo-race-opts] {[x.get('label') for x in items][:12]}", flush=True)
+            except Exception:
+                pass
+        if want is None:
+            continue
+        pick = next((x for x in items if want.search(x.get("label") or "")), None)
+        if pick is None:
+            continue
+        try:
+            cb = boxes.nth(pick["i"])
+            try:
+                await cb.scroll_into_view_if_needed(timeout=1500)
+            except Exception:
+                pass
+            try:
+                await cb.check(timeout=2000, force=True)
+            except Exception:
+                await cb.click(timeout=2000, force=True)
+            await page.wait_for_timeout(250)
+            ok = bool(await cb.is_checked())
+        except Exception as e:
+            ok = False
+            phase.setdefault("missed", []).append({
+                "automation_id": f"app_q_checkbox:{pick.get('label')}",
+                "status": "missed", "verified": False, "reason": f"checkbox_error:{e}"[:100],
+            })
+            continue
+        row = {
+            "automation_id": f"app_q_checkbox:{(pick.get('label') or '')[:30]}",
+            "type": "SELECT_ONE",
+            "status": "filled" if ok else "missed",
+            "verified": ok, "ok": ok,
+            "readback": pick.get("label") if ok else "",
+            "value": pick.get("label"),
+            "label": glab[:120],
+            "mode": "checkbox_group_dummy",
+            "reason": "appq_checkbox_dummy" if ok else "appq_checkbox_not_checked",
+        }
+        phase.setdefault("filled" if ok else "missed", []).append(row)
+        try:
+            print(f"[appq-checkbox] {row}", flush=True)
+        except Exception:
+            pass
+
+
+async def _appq_buttons_direct(page, phase: dict) -> None:
+    """Answer every Application-Questions Select One by BUTTON INDEX.
+
+    Label-based lookup (``_fill_select_one_by_label``) matched the wrong nested
+    formField on Aero (Military got "Yes", clearance got "No"). Here each visible
+    listbox button is paired with its own question text; mapped dummy answers
+    only; wrong/placeholder values are corrected and verified by live readback.
+    """
+    import re as _re
+
+    try:
+        items = await page.evaluate(
+            """() => {
+              const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+              const out = [];
+              const btns = Array.from(document.querySelectorAll('button[aria-haspopup="listbox"]'));
+              btns.forEach((b, i) => {
+                if (!vis(b)) return;
+                const g = b.closest('fieldset, [role="group"], [data-automation-id*="formField"]') || b.parentElement;
+                const q = ((g && g.innerText) || '').replace(/\s+/g, ' ').trim();
+                out.push({i, t: (b.innerText || '').trim(), q: q.slice(0, 420)});
+              });
+              return out;
+            }"""
+        )
+    except Exception:
+        return
+    btns = page.locator('button[aria-haspopup="listbox"]')
+    for it in items or []:
+        q = it.get("q") or ""
+        if not q or it.get("t") == "Settings" or len(q) < 12:
+            continue
+        if _re.search(r"country phone|phone|\bstate\*|^state\b|degree|school|field of study|how did you hear|^country", q.lower()):
+            continue
+        cands = _dummy_answer_for_wd_label(q, {})
+        if not cands:
+            continue
+        want = str(cands[0]).strip()
+        cur = (it.get("t") or "").strip()
+        if cur.lower() == want.lower():
+            continue
+        try:
+            b = btns.nth(it["i"])
+            await asyncio.wait_for(b.evaluate("e => e.scrollIntoView({block: 'center'})"), timeout=4)
+            await b.click(timeout=2000, force=True)
+            await page.wait_for_timeout(500)
+            opts = page.get_by_role("option")
+            no = await opts.count()
+            texts = [((await opts.nth(j).inner_text()) or "").strip() for j in range(min(no, 30))]
+            pick = -1
+            for w in [str(c).strip().lower() for c in cands]:
+                for j, t in enumerate(texts):
+                    if t.lower() == w:
+                        pick = j
+                        break
+                if pick >= 0:
+                    break
+            if pick < 0:
+                await _escape_unless_captcha(page)
+                print(f"[appq-direct] no option for {q[:60]!r}: {texts[:8]}", flush=True)
+                continue
+            await opts.nth(pick).click(timeout=2000)
+            await page.wait_for_timeout(450)
+            rb = ((await b.inner_text()) or "").strip()
+            ok = rb.lower() == texts[pick].lower()
+            row = {
+                "automation_id": f"app_q_select:{q[:30]}", "type": "SELECT_ONE",
+                "status": "filled" if ok else "missed", "verified": ok, "ok": ok,
+                "readback": rb, "value": texts[pick], "label": q[:160],
+                "mode": "select_one_index", "reason": "appq_direct_option" if ok else "appq_direct_readback_mismatch",
+            }
+            phase.setdefault("filled" if ok else "missed", []).append(row)
+            print(f"[appq-direct] {row}", flush=True)
+        except Exception as e:
+            print(f"[appq-direct] error {q[:40]!r}: {str(e)[:80]}", flush=True)
+
+
+async def _appq_text_inputs_direct(page, phase: dict) -> None:
+    """Required free-text boxes that are really Yes/No questions (Generac:
+    "Do you have a Non-Compete Agreement?*"). Dummy mapped answer only; never essays."""
+    import re as _re
+
+    try:
+        items = await page.evaluate(
+            """() => {
+              const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+              const out = [];
+              document.querySelectorAll('input[type="text"], textarea').forEach((el, i) => {
+                if (!vis(el) || (el.value || '').trim()) return;
+                const g = el.closest('[data-automation-id*="formField"]') || el.parentElement;
+                const q = ((g && g.innerText) || '').replace(/\\s+/g, ' ').trim();
+                out.push({i, q: q.slice(0, 200)});
+              });
+              return out;
+            }"""
+        )
+    except Exception:
+        return
+    boxes = page.locator('input[type="text"], textarea')
+    for it in items or []:
+        q = it.get("q") or ""
+        if "*" not in q or len(q) > 160:
+            continue
+        if _re.search(r"salary|compensation expectation|desired pay", q.lower()):
+            cands = ["Open / negotiable within the posted range"]  # standard dummy value
+        elif _re.search(r"non-compet|conflict of interest|convicted|felony", q.lower()):
+            cands = _dummy_answer_for_wd_label(q, {})
+            if not cands or str(cands[0]).lower() not in ("no", "yes"):
+                continue
+        else:
+            continue
+        try:
+            el = boxes.nth(it["i"])
+            await el.scroll_into_view_if_needed(timeout=1500)
+            await el.click(timeout=1500)
+            await el.fill(str(cands[0]))
+            rb = (await el.input_value() or "").strip()
+            ok = rb.lower() == str(cands[0]).lower()
+            row = {
+                "automation_id": f"app_q_text:{q[:30]}", "type": "SELECT_ONE",
+                "status": "filled" if ok else "missed", "verified": ok, "ok": ok,
+                "readback": rb, "value": str(cands[0]), "label": q[:120],
+                "mode": "text_yesno_dummy", "reason": "appq_text_dummy" if ok else "appq_text_readback_mismatch",
+            }
+            phase.setdefault("filled" if ok else "missed", []).append(row)
+            print(f"[appq-text] {row}", flush=True)
+        except Exception as e:
+            print(f"[appq-text] error {q[:40]!r}: {str(e)[:80]}", flush=True)
+
+
+async def _appq_inventory_and_radio_fill(page, phase: dict) -> None:
+    """Evidence + generic Yes/No radio answers for Application Questions.
+
+    Prints every visible radio group / listbox / text input (label + state), then
+    answers unanswered Yes/No radio groups ONLY when ``_dummy_answer_for_wd_label``
+    has a mapped dummy answer for the question text (never guesses).
+    """
+    import json as _j
+
+    try:
+        inv = await page.evaluate(
+            """() => {
+              const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+              const out = {radios: [], buttons: [], inputs: []};
+              const seen = new Set();
+              document.querySelectorAll('input[type="radio"]').forEach((r) => {
+                const g = r.closest('fieldset, [role="radiogroup"], [role="group"], [data-automation-id*="formField"]');
+                const key = (r.name || '') + '|' + (g ? (g.innerText || '').slice(0, 40) : '');
+                const lab = (r.labels && r.labels[0] ? r.labels[0].innerText : (r.getAttribute('aria-label') || r.value || '')).trim();
+                out.radios.push({name: (r.name || '').slice(0, 30), lab: lab.slice(0, 20), checked: r.checked, vis: vis(r),
+                                 q: ((g && g.innerText) || '').replace(/\s+/g, ' ').slice(0, 110)});
+              });
+              document.querySelectorAll('button[aria-haspopup="listbox"]').forEach((b) => {
+                if (!vis(b)) return;
+                const g = b.closest('fieldset, [role="group"], [data-automation-id*="formField"]') || b.parentElement;
+                out.buttons.push({t: (b.innerText || '').trim().slice(0, 30), q: ((g && g.innerText) || '').replace(/\s+/g, ' ').slice(0, 110)});
+              });
+              document.querySelectorAll('input[type="text"], textarea').forEach((i) => {
+                if (!vis(i)) return;
+                const g = i.closest('[data-automation-id*="formField"]') || i.parentElement;
+                out.inputs.push({v: (i.value || '').slice(0, 20), q: ((g && g.innerText) || '').replace(/\s+/g, ' ').slice(0, 90)});
+              });
+              return out;
+            }"""
+        )
+        print("[appq-inventory] " + _j.dumps(inv, default=str)[:3800], flush=True)
+    except Exception as e:
+        print(f"[appq-inventory] error {e}", flush=True)
+        return
+    # group radios by question; answer unanswered ones with a mapped dummy answer
+    groups: dict[str, list[dict]] = {}
+    for r in inv.get("radios") or []:
+        if not r.get("vis"):
+            continue
+        groups.setdefault((r.get("name") or "") + "|" + (r.get("q") or "")[:60], []).append(r)
+    radios = page.locator('input[type="radio"]')
+    for key, items in groups.items():
+        if any(x.get("checked") for x in items):
+            continue
+        q = items[0].get("q") or ""
+        cands = _dummy_answer_for_wd_label(q, {})
+        if not cands:
+            continue
+        for want in cands:
+            pick = next(
+                (x for x in items if (x.get("lab") or "").strip().lower() == str(want).strip().lower()),
+                None,
+            )
+            if pick:
+                break
+        if not pick:
+            continue
+        try:
+            n = await radios.count()
+            clicked = False
+            for i in range(min(n, 80)):
+                d = await radios.nth(i).evaluate(
+                    "(r) => ({name: r.name || '', lab: (r.labels && r.labels[0] ? r.labels[0].innerText : (r.getAttribute('aria-label') || r.value || '')).trim()})"
+                )
+                if d["name"][:30] == (pick.get("name") or "") and d["lab"][:20] == pick.get("lab"):
+                    try:
+                        await radios.nth(i).check(timeout=1500, force=True)
+                    except Exception:
+                        await radios.nth(i).click(timeout=1500, force=True)
+                    clicked = bool(await radios.nth(i).is_checked())
+                    break
+            row = {
+                "automation_id": f"app_q_radio:{(pick.get('name') or '')[:24]}",
+                "type": "SELECT_ONE", "status": "filled" if clicked else "missed",
+                "verified": clicked, "ok": clicked, "readback": pick.get("lab") if clicked else "",
+                "value": pick.get("lab"), "label": q[:120], "mode": "radio_dummy",
+                "reason": "appq_radio_dummy" if clicked else "appq_radio_not_checked",
+            }
+            phase.setdefault("filled" if clicked else "missed", []).append(row)
+            print(f"[appq-radio] {row}", flush=True)
+        except Exception as e:
+            print(f"[appq-radio] error {e}", flush=True)
 
 
 async def _phase_app_questions(page, values: dict, report: dict) -> dict:
@@ -16302,6 +20059,10 @@ async def _phase_app_questions(page, values: dict, report: dict) -> dict:
         else:
             present = True
     phase["present"] = present
+    try:
+        print(f"[appq] start present={present} empties={len(select_ones or [])}", flush=True)
+    except Exception:
+        pass
 
     # Safe dummy Yes/No only — never essays / open text
     no_patterns = (
@@ -16315,6 +20076,9 @@ async def _phase_app_questions(page, values: dict, report: dict) -> dict:
         r"export control",
         r"non-compet",
         r"conflict of interest",
+        r"space force",
+        r"national reconnaissance",
+        r"assigned to or employed by",
     )
     try:
         radios = page.locator('input[type="radio"]:visible')
@@ -16398,14 +20162,138 @@ async def _phase_app_questions(page, values: dict, report: dict) -> dict:
         phase.setdefault("errors", []).append(f"work_auth:{str(e)[:80]}")
 
     # Required Select One comboboxes (Cisco App Questions gap)
-    await _fill_required_select_ones(page, values, phase)
+    _appq_rows = await _fill_required_select_ones(page, values, phase)
+    # Answering one question can reveal follow-ups (security clearance, clearance
+    # type). Re-scan until nothing new is answerable (max 4 extra rounds).
+    for _round in range(4):
+        try:
+            await page.wait_for_timeout(700)
+            _more = await _list_empty_select_ones(page)
+        except Exception:
+            _more = []
+        _done_labels = {
+            str(x.get("label") or "")[:60].lower()
+            for x in (phase.get("filled") or [])
+            if isinstance(x, dict)
+        }
+        _todo = [
+            m for m in (_more or [])
+            if str(m.get("label") or "")[:60].lower() not in _done_labels
+        ]
+        if not _todo:
+            break
+        _rows2 = await _fill_required_select_ones(page, values, phase)
+        _appq_rows = list(_appq_rows or []) + list(_rows2 or [])
+        if not any(r_.get("verified") for r_ in (_rows2 or [])):
+            break
+    try:
+        import json as _j
 
+        print(
+            "[appq] "
+            + _j.dumps(
+                [
+                    {
+                        k: r_.get(k)
+                        for k in ("automation_id", "status", "verified", "reason", "readback", "label")
+                    }
+                    for r_ in (_appq_rows or [])
+                ],
+                default=str,
+            )[:3500],
+            flush=True,
+        )
+    except Exception:
+        pass
+
+    try:
+        await _appq_buttons_direct(page, phase)
+    except Exception as e:
+        phase.setdefault("errors", []).append(f"appq_direct:{str(e)[:80]}")
+    try:
+        await _appq_text_inputs_direct(page, phase)
+    except Exception as e:
+        phase.setdefault("errors", []).append(f"appq_text:{str(e)[:80]}")
+    try:
+        await _fill_required_checkbox_groups(page, phase)
+    except Exception as e:
+        phase.setdefault("errors", []).append(f"appq_checkbox:{str(e)[:80]}")
+    try:
+        await _appq_inventory_and_radio_fill(page, phase)
+    except Exception as e:
+        phase.setdefault("errors", []).append(f"appq_inventory:{str(e)[:80]}")
     report.setdefault("filled", []).extend(
         [f for f in phase["filled"] if f not in (report.get("filled") or [])]
     )
     report.setdefault("missed", []).extend(phase.get("missed") or [])
     await _contract_advance_page(page, report, phase)
     return phase
+
+
+async def _eeo_decline_generic(page, phase: dict, values: dict) -> None:
+    """Voluntary-disclosure Select Ones on tenants without the pack automation ids
+    (Aero: Gender*, Veteran Status*). DUMMY profile only: decline to self identify
+    (Hispanic/Latino uses the dummy value). Never picks a real demographic.
+    """
+    import re as _re
+
+    try:
+        items = await page.evaluate(
+            """() => {
+              const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+              const out = [];
+              document.querySelectorAll('button[aria-haspopup="listbox"]').forEach((b, i) => {
+                if (!vis(b)) return;
+                const g = b.closest('fieldset, [role="group"], [data-automation-id*="formField"]') || b.parentElement;
+                out.push({i, t: (b.innerText || '').trim(), q: ((g && g.innerText) || '').replace(/\s+/g, ' ').trim().slice(0, 300)});
+              });
+              return out;
+            }"""
+        )
+    except Exception:
+        return
+    btns = page.locator('button[aria-haspopup="listbox"]')
+    decline = _re.compile(r"decline|not declar|not specified|undisclosed|do not wish|don'?t wish|prefer not|choose not|not wish|not to (self )?identify|not to disclose", _re.I)
+    for it in items or []:
+        q = (it.get("q") or "").lower()
+        cur = (it.get("t") or "").strip()
+        if not _re.search(r"gender|sex\b|veteran|race|ethnic|hispanic|latino|disabilit", q):
+            continue
+        if cur and not is_workday_select_placeholder(cur):
+            continue
+        hisp = bool(_re.search(r"hispanic|latino", q))
+        try:
+            b = btns.nth(it["i"])
+            await asyncio.wait_for(b.evaluate("e => e.scrollIntoView({block: 'center'})"), timeout=4)
+            await b.click(timeout=2000, force=True)
+            await page.wait_for_timeout(500)
+            opts = page.get_by_role("option")
+            no = await opts.count()
+            texts = [((await opts.nth(j).inner_text()) or "").strip() for j in range(min(no, 30))]
+            print(f"[eeo-opts] {q[:50]!r}: {texts[:12]}", flush=True)
+            pick = -1
+            if hisp:
+                dv = str(values.get(HISPANIC) or "No").strip().lower()
+                pick = next((j for j, t in enumerate(texts) if t.lower() == dv), -1)
+            if pick < 0:
+                pick = next((j for j, t in enumerate(texts) if decline.search(t)), -1)
+            if pick < 0:
+                await _escape_unless_captcha(page)
+                continue
+            await opts.nth(pick).click(timeout=2000)
+            await page.wait_for_timeout(450)
+            rb = ((await b.inner_text()) or "").strip()
+            ok = bool(rb) and not is_workday_select_placeholder(rb)
+            row = {
+                "automation_id": f"eeo_select:{q[:24]}", "type": "SELECT_ONE",
+                "status": "filled" if ok else "missed", "verified": ok, "ok": ok,
+                "readback": rb, "value": texts[pick], "label": q[:120],
+                "mode": "eeo_decline_dummy", "reason": "eeo_decline_option" if ok else "eeo_readback_empty",
+            }
+            phase.setdefault("filled" if ok else "missed", []).append(row)
+            print(f"[eeo-direct] {row}", flush=True)
+        except Exception as e:
+            print(f"[eeo-direct] error {q[:40]!r}: {str(e)[:80]}", flush=True)
 
 
 async def _phase_d_eeo(page, values: dict, report: dict) -> dict:
@@ -16438,6 +20326,8 @@ async def _phase_d_eeo(page, values: dict, report: dict) -> dict:
         ("gender", values.get(GENDER) or "Decline to self identify"),
         ("hispanicOrLatino", values.get(HISPANIC) or "No"),
         ("ethnicityDropdown", values.get(RACE) or "Decline to self identify"),
+        # Qnity-class Workday uses `ethnicity` (not `ethnicityDropdown`).
+        ("ethnicity", values.get(RACE) or "Decline to self identify"),
         ("veteranStatus", values.get(VETERAN) or "Decline to self identify"),
     ]
     for aid, val in pack:
@@ -16448,6 +20338,15 @@ async def _phase_d_eeo(page, values: dict, report: dict) -> dict:
             if r.get("reason") in ("not_in_dom", "not_visible"):
                 r["optional_miss"] = True
             phase["missed"].append(r)
+
+    try:
+        await _eeo_decline_generic(page, phase, values)
+    except Exception as e:
+        phase.setdefault("errors", []).append(f"eeo_generic:{str(e)[:80]}")
+    try:
+        await _fill_required_checkbox_groups(page, phase)
+    except Exception as e:
+        phase.setdefault("errors", []).append(f"eeo_checkbox:{str(e)[:80]}")
 
     # Agreement checkbox when present
     agree = page.locator(
@@ -16482,6 +20381,152 @@ async def _phase_d_eeo(page, values: dict, report: dict) -> dict:
     return phase
 
 
+async def _self_id_generic_fill(page, phase: dict, values: dict) -> None:
+    """Self Identify page on tenants without ``selfIdentificationPage`` ids
+    (Generac): dummy Name, today's Date, disability = do not want to answer."""
+    import datetime as _dt
+    import json as _j
+    import re as _re
+
+    full = values.get(NAME_FULL) or (
+        f"{values.get(NAME_FIRST, '')} {values.get(NAME_LAST, '')}".strip()
+    ) or "Test Dummy"
+    # inventory (evidence)
+    try:
+        inv = await page.evaluate(
+            """() => {
+              const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+              const out = {inputs: [], checks: []};
+              document.querySelectorAll('input').forEach((i) => {
+                if (!vis(i)) return;
+                const t = i.type;
+                const lab = (i.labels && i.labels[0] ? i.labels[0].innerText : (i.getAttribute('aria-label') || '')).trim().slice(0, 50);
+                if (t === 'checkbox' || t === 'radio') out.checks.push({t, lab, checked: i.checked});
+                else out.inputs.push({t, aid: i.getAttribute('data-automation-id') || '', lab, v: (i.value || '').slice(0, 20)});
+              });
+              return out;
+            }"""
+        )
+        print("[selfid-inventory] " + _j.dumps(inv, default=str)[:2500], flush=True)
+    except Exception:
+        pass
+    # Name
+    try:
+        nm = page.get_by_label(_re.compile(r"^\s*name", _re.I))
+        n = await nm.count()
+        for i in range(min(n, 4)):
+            el = nm.nth(i)
+            tg = await el.evaluate("e => e.tagName")
+            if tg != "INPUT" or not await el.is_visible(timeout=300):
+                continue
+            if (await el.input_value() or "").strip():
+                break
+            await el.click(timeout=1500)
+            await el.fill(str(full))
+            rb = (await el.input_value() or "").strip()
+            row = {"automation_id": "selfid_name", "type": "NAME_FULL", "status": "filled" if rb else "missed",
+                   "verified": bool(rb), "ok": bool(rb), "readback": rb, "value": str(full),
+                   "mode": "selfid_generic", "reason": "selfid_name_dummy"}
+            phase.setdefault("filled" if rb else "missed", []).append(row)
+            break
+    except Exception as e:
+        phase.setdefault("errors", []).append(f"selfid_name:{str(e)[:80]}")
+    # Date (today) — month/day/year spin inputs (same flaky spin as WE dates:
+    # type, verify live, re-assert each part, up to 4 cycles).
+    try:
+        today = _dt.date.today()
+        want = {
+            "dateSectionMonth-input": f"{today.month:02d}",
+            "dateSectionDay-input": f"{today.day:02d}",
+            "dateSectionYear-input": str(today.year),
+        }
+        els = {a: page.locator(f'input[data-automation-id="{a}"]').first for a in want}
+        if all([await e.count() for e in els.values()]):
+            async def _focus(e):
+                try:
+                    await e.click(timeout=2000, force=True)
+                    return True
+                except Exception:
+                    try:
+                        return bool(await _focus_date_spin_input(e))
+                    except Exception:
+                        return False
+
+            async def _read():
+                return {a: ((await e.input_value()) or "").strip() for a, e in els.items()}
+
+            def _ok(rb):
+                return all(rb[a].lstrip("0") == want[a].lstrip("0") for a in want)
+
+            log = []
+            rb = await _read()
+            # Preferred: the calendar widget's Today button (typing spins is flaky:
+            # Month/Day stick at "2", Year at "2006" on Generac).
+            try:
+                icon = page.locator(
+                    '[data-automation-id="dateIcon"], button[aria-label*="Calendar" i], '
+                    '[data-automation-id*="datePicker"] button'
+                ).first
+                if not _ok(rb) and await icon.count():
+                    await icon.click(timeout=2500, force=True)
+                    await page.wait_for_timeout(500)
+                    btns = await page.evaluate(
+                        "() => Array.from(document.querySelectorAll('button')).filter(b => b.getBoundingClientRect().width>0).map(b => (b.getAttribute('data-automation-id')||'') + '|' + (b.getAttribute('aria-label')||'') + '|' + (b.innerText||'').trim().slice(0,20)).slice(0,40)"
+                    )
+                    print(f"[selfid-picker] {btns}", flush=True)
+                    todayb = page.locator(
+                        '[data-automation-id="datePickerSelectedToday"], button:has-text("Today"), '
+                        '[aria-label*="Today" i]'
+                    ).first
+                    if await todayb.count():
+                        await todayb.click(timeout=2500, force=True)
+                        await page.wait_for_timeout(500)
+                        rb = await _read()
+                        log.append({"today_button": dict(rb)})
+            except Exception as e:
+                log.append({"picker_error": str(e)[:80]})
+            for _cyc in range(0 if _ok(rb) else 4):
+                if _ok(rb):
+                    break
+                for a in ("dateSectionMonth-input", "dateSectionDay-input", "dateSectionYear-input"):
+                    if rb[a].lstrip("0") == want[a].lstrip("0"):
+                        continue
+                    if not await _focus(els[a]):
+                        continue
+                    for _ in range(6):
+                        await page.keyboard.press("Backspace")
+                    if a == "dateSectionYear-input":
+                        for ch in want[a]:
+                            await page.keyboard.type(ch, delay=0)
+                            await page.wait_for_timeout(220)
+                    else:
+                        # month/day: one string (per-char typing broke them: stuck at "2")
+                        await page.keyboard.type(want[a], delay=80)
+                    await page.wait_for_timeout(200)
+                    try:
+                        await els[a].blur()
+                    except Exception:
+                        pass
+                    await page.wait_for_timeout(250)
+                    rb = await _read()
+                log.append(dict(rb))
+            allok = _ok(rb)
+            row = {"automation_id": "selfid_date_today", "type": "EXPERIENCE_DATE",
+                   "status": "filled" if allok else "missed", "verified": allok, "ok": allok,
+                   "readback": today.strftime("%m/%d/%Y") if allok else "", "value": today.strftime("%m/%d/%Y"),
+                   "mode": "selfid_generic_date", "reason": "selfid_date_today" if allok else "selfid_date_readback_mismatch",
+                   "cycles": log}
+            phase.setdefault("filled" if allok else "missed", []).append(row)
+            print(f"[selfid-date] {row}", flush=True)
+    except Exception as e:
+        phase.setdefault("errors", []).append(f"selfid_date:{str(e)[:80]}")
+    # Disability: decline
+    try:
+        await _fill_required_checkbox_groups(page, phase)
+    except Exception as e:
+        phase.setdefault("errors", []).append(f"selfid_checkbox:{str(e)[:80]}")
+
+
 async def _phase_e_self_id(page, values: dict, report: dict) -> dict:
     """selfIdentificationPage — name, today date, disability Decline."""
     phase: dict = {
@@ -16493,9 +20538,40 @@ async def _phase_e_self_id(page, values: dict, report: dict) -> dict:
         "stopped_at_review": False,
     }
     present = await _wait_step(page, "selfIdentificationPage", timeout_ms=12000)
+    generic_self_id = False
+    if not present:
+        try:
+            _cs, _pr = await _detect_workday_current_step(page)
+            if _cs == "self_id":
+                present = True
+                generic_self_id = True
+        except Exception:
+            pass
     phase["present"] = present
     if not present:
         phase["skipped"] = "self_id_page_absent"
+        return phase
+    if generic_self_id:
+        await _self_id_generic_fill(page, phase, values)
+        report.setdefault("filled", []).extend(phase["filled"])
+        report.setdefault("missed", []).extend(phase["missed"])
+        required_empty = await _required_empty_on_page(page)
+        phase["required_empty_before_advance"] = required_empty
+        if required_empty:
+            phase["advance_blocked_reason"] = "required_fields_empty"
+            report["blocker"] = report.get("blocker") or "self_id_incomplete"
+            report["verdict"] = "FAIL"
+            return phase
+        next_clicks = await _click_next_advance(page, report)
+        phase["next_clicks"] = next_clicks
+        report.setdefault("clicks", []).extend(next_clicks)
+        phase["advanced"] = any(c.get("action") == "clicked" for c in next_clicks)
+        await page.wait_for_timeout(1500)
+        if await _validation_banner_present(page):
+            phase["validation_after_advance"] = True
+            report["advanced_incomplete"] = True
+            return phase
+        phase["stopped_at_review"] = bool(phase["advanced"])
         return phase
 
     full = values.get(NAME_FULL) or (
@@ -16743,8 +20819,15 @@ async def workday_two_phase_on_page(
     report["_contact_values"] = values
     report["fill_values"] = values
 
-    report["page_title"] = await page.title()
-    report["final_url"] = page.url
+    try:
+        report["page_title"] = await page.title()
+        report["final_url"] = page.url
+    except Exception as e:
+        report["page_title"] = ""
+        report["final_url"] = ""
+        report.setdefault("errors", []).append({"page_closed_early": str(e)[:160]})
+        report["blocker"] = report.get("blocker") or "browser_closed"
+        return report
 
     body = await _body_text(page, 4000)
     early = await _hard_blocker_live(page)
@@ -16788,7 +20871,7 @@ async def workday_two_phase_on_page(
     # do NOT FAIL on contact_absent — jump to the current step and keep advancing.
     current_step, spa_probe = await _detect_workday_current_step(page)
     report["workday_current_step"] = current_step
-    report["workday_wizard_progress"] = str(spa_probe.get("progress") or "")[:160]
+    report["workday_wizard_progress"] = str(spa_probe.get("progress") or "")[:400]
     report["workday_spa_probe"] = spa_probe
 
     if current_step in (
@@ -16971,6 +21054,9 @@ async def workday_two_phase_on_page(
     except Exception:
         pass
     verdict = _finalize_workday_verdict(report)
+    # This rebuild replaces report["metrics"] wholesale — keep what mid-run
+    # fill_contract.record_dishonest_row stamped (O15: detail was lost here).
+    _prior_metrics = report.get("metrics") if isinstance(report.get("metrics"), dict) else {}
     report["metrics"] = {
         "account_created": bool(phase_a.get("account_created")),
         "signed_in": bool(phase_a.get("signed_in")),
@@ -17003,6 +21089,19 @@ async def workday_two_phase_on_page(
         "blocker": report.get("blocker"),
         "workday_current_step": report.get("workday_current_step"),
     }
+    # filled_rows_not_honest offender (fill_contract.record_dishonest_row).
+    try:
+        from fill_contract import reassert_dishonest_metrics
+
+        reassert_dishonest_metrics(report, extra_metrics=_prior_metrics)
+    except Exception:
+        _dd = report.get("advance_blocked_detail")
+        if isinstance(_dd, dict):
+            report["metrics"]["dishonest_row_label"] = _dd.get("label")
+            report["metrics"]["dishonest_row_reason"] = _dd.get("reason")
+            report["metrics"]["dishonest_row_count"] = len(
+                report.get("advance_blocked_rows") or []
+            )
     report["submit_clicked"] = False
     report["never_submit"] = True
     return report

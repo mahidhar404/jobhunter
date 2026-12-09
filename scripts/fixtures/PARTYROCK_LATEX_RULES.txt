@@ -1,7 +1,9 @@
-PartyRock / Ultron final-latex widget
-
-Paste the full contents of scripts/fixtures/PARTYROCK_ULTRON_LATEX_WIDGET.txt into the Ultron "final latex resume" widget instructions (replace the old prompt entirely).
-
-The canonical LaTeX skeleton is already embedded in that file as a FIXED TEMPLATE with % FILL: markers. PartyRock only fills content; it must not reinvent formatting.
-
-Naming: instruction text must use plain names (the job description, the constants block, the initial plain text resume, the ATS score and hiring manager review). Never use square-bracket tokens like widget refs -- PartyRock Ultron treats square brackets as references to another widget output. When describing titlesec after-code, say "square brackets" in words (or OPEN-SQUARE-BRACKET / CLOSE-SQUARE-BRACKET); keep literal square brackets only inside the FIXED TEMPLATE LaTeX skeleton.
+PartyRock / Ultron final-latex widget
+
+Index: scripts/fixtures/README.md
+
+Paste the full contents of scripts/fixtures/PARTYROCK_ULTRON_LATEX_WIDGET.txt into the Ultron "final latex resume" widget instructions (replace the old prompt entirely).
+
+The canonical LaTeX skeleton is already embedded in that file as a FIXED TEMPLATE with % FILL: markers. PartyRock only fills content; it must not reinvent formatting.
+
+Naming: instruction text must use plain names (the job description, the constants block, the initial plain text resume, the ATS score and hiring manager review). Never use square-bracket tokens like widget refs -- PartyRock Ultron treats square brackets as references to another widget output. When describing titlesec after-code, say "square brackets" in words (or OPEN-SQUARE-BRACKET / CLOSE-SQUARE-BRACKET); keep literal square brackets only inside the FIXED TEMPLATE LaTeX skeleton.

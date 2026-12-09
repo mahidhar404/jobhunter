@@ -96,6 +96,131 @@ _SOFT_EVIDENCE_RES = (
     re.compile(r"autocomplete=['\"]?email", re.I),
 )
 
+# Bounded poll before honest "no form" (iframe / SPA paint lag).
+BOUNDED_DISCOVERY_BUDGET_MS = 8000
+BOUNDED_DISCOVERY_STEP_MS = 350
+
+# Family-specific hard markers — one visible hit ⇒ form reached (not job-alert email).
+_FORM_FAMILY_HARD_RES = (
+    re.compile(r"css_loginName", re.I),
+    re.compile(r"PersonProfileFields", re.I),
+    re.compile(r"dialogForm-email", re.I),
+    re.compile(r"personal_info_FirstName", re.I),
+    re.compile(r"ResumeUpload", re.I),
+    re.compile(r"givenName|familyName", re.I),
+    re.compile(r"cntryFields", re.I),
+    re.compile(r"phoneWidget", re.I),
+    re.compile(r"field-email", re.I),
+    re.compile(r"candidate\[email\]", re.I),
+    re.compile(r"fbclc_userName|fbclc_firstName", re.I),
+)
+
+_FORM_FAMILY_EVIDENCE_SELECTORS: tuple[str, ...] = (
+    "input[name='css_loginName']",
+    "input[name='PersonProfileFields.Login']",
+    "input[name='PersonProfileFields.FirstName']",
+    "input[id$='dialogForm-email']",
+    "input[id*='personal_info_FirstName' i]",
+    "input[id*='ResumeUploadInputFile']",
+    "input[id*='givenName' i]",
+    "input[id*='familyName' i]",
+    "input[id='cntryFields.firstName']",
+    "input[id='phoneWidget.phoneNumber']",
+    "#field-email",
+    "input[name='candidate[email]']",
+    "#fbclc_userName",
+    "#fbclc_firstName",
+)
+
+_AKAMAI_WALL_HINTS = (
+    "access denied",
+    "request blocked",
+    "reference #",
+    "edgesuite.net",
+    "akamai",
+    "bot manager",
+    "security check",
+    "unusual traffic",
+    "automated access",
+)
+
+
+def merge_evidence_selectors(extra: list[str] | None) -> list[str]:
+    """Caller selectors + built-in iframe/SPA family markers (deduped, capped)."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for sel in list(_FORM_FAMILY_EVIDENCE_SELECTORS) + list(extra or []):
+        s = (sel or "").strip()
+        if not s or s in seen:
+            continue
+        seen.add(s)
+        out.append(s)
+        if len(out) >= 48:
+            break
+    return out
+
+
+def _evidence_is_family_hard(evidence: list[str]) -> bool:
+    for sel in evidence or []:
+        if any(rx.search(sel) for rx in _FORM_FAMILY_HARD_RES):
+            return True
+    return False
+
+
+def _is_icims_job_search_chrome(url: str) -> bool:
+    """iCIMS job-search / not-found iframes are not the application form."""
+    url_l = (url or "").lower()
+    if "/jobs/search" in url_l:
+        return True
+    if "notfound=1" in url_l:
+        return True
+    return False
+
+
+def detect_job_closed_url(url: str) -> bool:
+    """iCIMS expired posting → job search iframe (not an apply form)."""
+    return _is_icims_job_search_chrome(url)
+
+
+def form_reached_from_signal(
+    evidence: list[str],
+    visible_input_count: int,
+    url: str = "",
+) -> bool:
+    """Pure form-reached gate (noise widgets already excluded in frame evaluate)."""
+    evidence = list(evidence or [])
+    if _evidence_is_family_hard(evidence):
+        return True
+    if _is_icims_job_search_chrome(url):
+        return False
+    hard = [e for e in evidence if not any(rx.search(e) for rx in _SOFT_EVIDENCE_RES)]
+    soft = [e for e in evidence if any(rx.search(e) for rx in _SOFT_EVIDENCE_RES)]
+    url_l = (url or "").lower()
+    on_apply_path = bool(
+        re.search(r"/apply|/application|/candidate|/login|jobapplication", url_l)
+    )
+    if hard or int(visible_input_count or 0) >= 3:
+        return True
+    if soft and (on_apply_path or int(visible_input_count or 0) >= 2):
+        return True
+    return False
+
+
+def detect_access_wall_blocker(
+    page_text: str, title: str = "", url: str = ""
+) -> str | None:
+    """Akamai / bot wall — never click through; report blocker."""
+    blob = f"{title}\n{url}\n{page_text}".lower()
+    url_l = (url or "").lower()
+    if "akamai" in url_l or "edgesuite.net" in url_l:
+        return "akamai_wall"
+    if any(h in blob for h in _AKAMAI_WALL_HINTS):
+        if "akamai" in blob or "edgesuite" in blob or "reference #" in blob:
+            return "akamai_wall"
+        if "access denied" in blob or "request blocked" in blob:
+            return "access_denied"
+    return None
+
 
 def _frame_hint(frame) -> str:
     try:
@@ -115,13 +240,6 @@ def _frame_looks_apply(frame) -> bool:
         return False
     if _IFRAME_HINTS.search(hint):
         return True
-    # nameless about:blank children often host SPA apply widgets
-    try:
-        url = (frame.url or "").lower()
-        if url in ("", "about:blank", "about:srcdoc"):
-            return True
-    except Exception:
-        pass
     return False
 
 
@@ -156,36 +274,28 @@ async def frame_form_signal(frame, evidence_selectors: list[str] | None = None) 
     except Exception as e:
         out["error"] = str(e)[:120]
         return out
-    if evidence_selectors:
+    sels = merge_evidence_selectors(evidence_selectors)
+    if sels:
         try:
-            out["evidence"] = await frame.evaluate(_FORM_EVIDENCE_JS, evidence_selectors[:40])
+            out["evidence"] = await frame.evaluate(_FORM_EVIDENCE_JS, sels[:48])
         except Exception:
             out["evidence"] = []
 
-    evidence = list(out["evidence"] or [])
-    hard = [e for e in evidence if not any(rx.search(e) for rx in _SOFT_EVIDENCE_RES)]
-    soft = [e for e in evidence if any(rx.search(e) for rx in _SOFT_EVIDENCE_RES)]
-    url_l = (out.get("url") or "").lower()
-    on_apply_path = bool(
-        re.search(r"/apply|/application|/candidate|/login|jobapplication", url_l)
+    out["reached"] = form_reached_from_signal(
+        list(out["evidence"] or []),
+        int(out["visible_input_count"] or 0),
+        out.get("url") or "",
     )
-    # Reached when: hard evidence, enough real inputs, soft email on apply/login
-    # path, or apply-looking frame with ≥1 real input (classic iframe ATS).
-    if hard or out["visible_input_count"] >= 3:
-        out["reached"] = True
-    elif soft and (on_apply_path or out["visible_input_count"] >= 2):
-        out["reached"] = True
-    else:
-        out["reached"] = False
     return out
 
 
 async def list_fill_contexts(page, evidence_selectors: list[str] | None = None) -> list[dict]:
     """Rank page + child frames by form-field signal (best first)."""
+    sels = merge_evidence_selectors(evidence_selectors)
     contexts: list[dict] = []
     # Main page first (may already have fields)
     try:
-        main = await frame_form_signal(page, evidence_selectors)
+        main = await frame_form_signal(page, sels)
         main["kind"] = "page"
         main["frame"] = page
         main["is_main"] = True
@@ -212,11 +322,17 @@ async def list_fill_contexts(page, evidence_selectors: list[str] | None = None) 
         hint = _frame_hint(fr)
         if _is_noise_frame(hint):
             continue
+        try:
+            fr_url = fr.url or ""
+        except Exception:
+            fr_url = ""
+        if detect_job_closed_url(fr_url):
+            continue
         # Skip tiny tracking / ads when URL is clearly unrelated
         if not _frame_looks_apply(fr) and "javascript:" in hint.lower():
             continue
         try:
-            sig = await frame_form_signal(fr, evidence_selectors)
+            sig = await frame_form_signal(fr, sels)
         except Exception as e:
             sig = {
                 "reached": False,
@@ -237,20 +353,56 @@ async def list_fill_contexts(page, evidence_selectors: list[str] | None = None) 
     def _score(c: dict) -> tuple:
         url_l = (c.get("url") or c.get("hint") or "").lower()
         on_app = 1 if re.search(r"/application|/apply", url_l) else 0
+        vic = int(c.get("visible_input_count") or 0)
+        # Prefer iframe only when it actually has fields (empty about:blank must not beat main).
+        prefer_frame = c.get("kind") == "frame" and vic >= 1
         return (
             1 if c.get("reached") else 0,
-            c.get("visible_input_count") or 0,
+            vic,
             on_app,
             1 if c.get("kind") == "frame" and _IFRAME_HINTS.search(c.get("hint") or c.get("url") or "") else 0,
-            0 if c.get("is_main") else 1,  # prefer frame when tied (iframe ATS)
+            1 if prefer_frame else 0,
         )
 
     contexts.sort(key=_score, reverse=True)
     return contexts
 
 
-async def pick_fill_context(page, evidence_selectors: list[str] | None = None) -> dict:
-    """Return the best page/frame context for extract + pack fill."""
+async def _maybe_prefer_top_page(best: dict, page, sels: list[str]) -> dict:
+    """If best iframe is empty, retry top page once (hybrid hosts)."""
+    if best.get("kind") != "frame":
+        return best
+    if best.get("reached") and int(best.get("visible_input_count") or 0) > 0:
+        return best
+    if int(best.get("visible_input_count") or 0) > 0:
+        return best
+    main = await frame_form_signal(page, sels)
+    main_count = int(main.get("visible_input_count") or 0)
+    main_reached = form_reached_from_signal(
+        list(main.get("evidence") or []),
+        main_count,
+        main.get("url") or "",
+    )
+    if main_reached or main_count >= 1:
+        return {
+            **main,
+            "kind": "page",
+            "frame": page,
+            "is_main": True,
+            "reached": bool(main_reached or main_count >= 3 or main.get("evidence")),
+        }
+    # Empty iframe shell (Lever SPA) — fill on top page, not about:blank.
+    return {
+        **main,
+        "kind": "page",
+        "frame": page,
+        "is_main": True,
+        "reached": bool(main_reached),
+    }
+
+
+async def _pick_fill_context_once(page, evidence_selectors: list[str] | None) -> tuple[dict, list[dict]]:
+    sels = merge_evidence_selectors(evidence_selectors)
     ranked = await list_fill_contexts(page, evidence_selectors)
     best = ranked[0] if ranked else {
         "frame": page,
@@ -259,6 +411,53 @@ async def pick_fill_context(page, evidence_selectors: list[str] | None = None) -
         "reached": False,
         "visible_input_count": 0,
     }
+    best = await _maybe_prefer_top_page(best, page, sels)
+    return best, ranked
+
+
+async def pick_fill_context(
+    page,
+    evidence_selectors: list[str] | None = None,
+    *,
+    bounded_poll_ms: int = 0,
+) -> dict:
+    """Return the best page/frame context for extract + pack fill."""
+    budget = max(0, int(bounded_poll_ms or 0))
+    step_s = max(0.05, BOUNDED_DISCOVERY_STEP_MS / 1000.0)
+    t0 = time.time()
+    best: dict
+    ranked: list[dict] = []
+    while True:
+        best, ranked = await _pick_fill_context_once(page, evidence_selectors)
+        if best.get("reached") or budget <= 0:
+            break
+        if (time.time() - t0) * 1000 >= budget:
+            break
+        await asyncio.sleep(step_s)
+
+    try:
+        page_url = getattr(page, "url", None) or ""
+        closed_probe = [page_url, best.get("url") or ""]
+        try:
+            for fr in list(page.frames):
+                try:
+                    closed_probe.append(fr.url or "")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        if any(detect_job_closed_url(u) for u in closed_probe):
+            best["blocker"] = "job_closed"
+            best["reached"] = False
+        target = best.get("frame") or page
+        body = await _frame_body_snip(target, 1200)
+        url = best.get("url") or page_url
+        wall = detect_access_wall_blocker(body, url=url)
+        if wall:
+            best["blocker"] = wall
+    except Exception:
+        pass
+
     best["candidates"] = [
         {
             "kind": c.get("kind"),
@@ -270,6 +469,8 @@ async def pick_fill_context(page, evidence_selectors: list[str] | None = None) -
         }
         for c in ranked[:8]
     ]
+    if budget > 0:
+        best["discovery_poll_ms"] = int((time.time() - t0) * 1000)
     return best
 
 
@@ -329,7 +530,8 @@ async def wait_for_form_spa(
             pass
 
         try:
-            ctx = await pick_fill_context(page, evidence_selectors)
+            bpm = min(BOUNDED_DISCOVERY_BUDGET_MS, timeout_ms) if report["polls"] == 1 else 0
+            ctx = await pick_fill_context(page, evidence_selectors, bounded_poll_ms=bpm)
         except Exception as e:
             if "closed" in str(e).lower() or "TargetClosed" in type(e).__name__:
                 report["error"] = "page_closed"
@@ -352,7 +554,7 @@ async def wait_for_form_spa(
             return report
 
         # Prefer asyncio.sleep — page.wait_for_timeout dies if the human closes the tab
-        await asyncio.sleep(max(0.05, poll_ms / 1000.0))
+        await asyncio.sleep(max(0.05, min(poll_ms, BOUNDED_DISCOVERY_STEP_MS) / 1000.0))
 
     report["waited_ms"] = int((time.time() - t0) * 1000)
     if best:
@@ -540,6 +742,31 @@ def sign_in_wall_from_signals(
     return False
 
 
+def defer_captcha_stop_for_auth_email_step(
+    *,
+    email_done: bool,
+    password_count: int = 0,
+    email_count: int = 0,
+    appish_count: int = 0,
+) -> bool:
+    """True when CAPTCHA hard-stop should wait until after auth ADVANCE.
+
+    iCIMS (and similar) often paint email first; password / create-account fields
+    appear only after Continue. Stopping on a visible widget before ADVANCE yields
+    email-only fills and ``extracted_count: 0`` even when no interactive challenge
+    is blocking yet.
+    """
+    if not email_done:
+        return False
+    if int(password_count or 0) >= 1:
+        return False
+    if int(email_count or 0) < 1:
+        return False
+    if int(appish_count or 0) >= 1:
+        return False
+    return True
+
+
 def looks_like_login_context(
     url: str = "", *, password_count: int = 0, email_count: int = 0
 ) -> bool:
@@ -679,12 +906,12 @@ async def _fill_visible(frame, selectors: list[str], value: str) -> dict | None:
                     continue
                 await item.fill(str(value), timeout=4000)
                 itype = ((await item.get_attribute("type")) or "").lower()
-                if itype != "password":
-                    got = await item.input_value()
-                    if str(got).strip() != str(value).strip():
-                        continue
+                got = await item.input_value()
+                if str(got).strip() != str(value).strip():
+                    continue
                 return {
                     "ok": True,
+                    "verified": True,
                     "selector": sel,
                     "value": value if itype != "password" else "***",
                 }
@@ -707,14 +934,18 @@ async def _fill_passwords(frame, password: str) -> list[dict]:
             if not await item.is_visible(timeout=400):
                 continue
             await item.fill(str(password), timeout=4000)
+            got = await item.input_value()
             ftype = "PASSWORD_CONFIRM" if len(filled) >= 1 else "PASSWORD"
+            ok = str(got).strip() == str(password).strip()
             filled.append(
                 {
-                    "ok": True,
+                    "ok": ok,
+                    "verified": ok,
                     "type": ftype,
                     "selector": f"input[type=password]:nth({i})",
                     "value": "***",
                     "via": "iframe_login",
+                    "reason": None if ok else "unverified_readback",
                 }
             )
         except Exception as e:
@@ -1052,6 +1283,22 @@ async def run_auth_gate_before_pack(
         "fill_target": fill_target,
         "forced": bool(force),
     }
+    try:
+        urls = [getattr(page, "url", None) or ""]
+        if fill_target is not None:
+            urls.append(getattr(fill_target, "url", None) or "")
+        for fr in list(page.frames):
+            try:
+                urls.append(fr.url or "")
+            except Exception:
+                pass
+        if any(detect_job_closed_url(u) for u in urls):
+            out["blocker"] = "job_closed"
+            out["skip_app_pack"] = True
+            out["skipped"] = "job_closed"
+            return out
+    except Exception:
+        pass
     target = fill_target or page
     wall = False
     try:
@@ -1203,6 +1450,11 @@ async def continue_iframe_login(
         except Exception:
             pass
         # Email-verify text stop (before wasting a click)
+        wall_blocker = detect_access_wall_blocker(body, title, url)
+        if wall_blocker:
+            report["blocker"] = wall_blocker
+            report["fill_target"] = target
+            return report
         text_blocker = detect_auth_blocker(body, title, url)
         if text_blocker == "email_verify":
             report["blocker"] = "email_verify"
@@ -1215,12 +1467,23 @@ async def continue_iframe_login(
             return report
 
         email_done = any(
-            f.get("type") == EMAIL and f.get("ok") for f in report["filled"]
+            f.get("type") == EMAIL and f.get("ok") and f.get("verified")
+            for f in report["filled"]
         )
         if not email_done and counts.get("email", 0) >= 1:
             got = await _fill_visible(target, _AUTH_EMAIL_SELS, email)
-            if got:
+            if got and got.get("ok"):
                 report["filled"].append({**got, "type": EMAIL, "via": "iframe_login"})
+            elif counts.get("email", 0) >= 1:
+                report["filled"].append(
+                    {
+                        "ok": False,
+                        "verified": False,
+                        "type": EMAIL,
+                        "via": "iframe_login",
+                        "reason": "unverified_readback",
+                    }
+                )
 
         if password and counts.get("password", 0) >= 1:
             report["filled"] = [
@@ -1230,17 +1493,25 @@ async def continue_iframe_login(
             ]
             report["filled"].extend(await _fill_passwords(target, password))
 
+        defer_captcha = defer_captcha_stop_for_auth_email_step(
+            email_done=email_done,
+            password_count=counts.get("password", 0),
+            email_count=counts.get("email", 0),
+            appish_count=counts.get("appish", 0),
+        )
+
         # Visible interactive CAPTCHA → stop (never solve). Still keep filled email.
-        if await visible_captcha_challenge(target) or await visible_captcha_challenge(
-            host_page
-        ):
-            report["blocker"] = "captcha"
-            report["fill_target"] = target
-            return report
-        if text_blocker == "captcha":
-            report["blocker"] = "captcha"
-            report["fill_target"] = target
-            return report
+        if not defer_captcha:
+            if await visible_captcha_challenge(target) or await visible_captcha_challenge(
+                host_page
+            ):
+                report["blocker"] = "captcha"
+                report["fill_target"] = target
+                return report
+            if text_blocker == "captcha":
+                report["blocker"] = "captcha"
+                report["fill_target"] = target
+                return report
 
         ctrl = await _pick_auth_advance(target)
         if not ctrl:

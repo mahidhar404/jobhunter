@@ -17,9 +17,9 @@
 #
 # Usage:
 #   ./open_partyrock.sh                        # Real app (production default)
-#   ./open_partyrock.sh --test                 # Testing app
-#   ./open_partyrock.sh --real                 # Real app
-#   TEST_MODE=1 ./open_partyrock.sh            # Testing app via env
+#   ./open_partyrock.sh --test                 # partyrock.json test key (Best-Resume-v1)
+#   ./open_partyrock.sh --real                 # partyrock.json real key (same URL in prod)
+#   TEST_MODE=1 ./open_partyrock.sh            # via env (same Best-Resume-v1 in prod)
 # Windows PowerShell helper:
 #   powershell -ExecutionPolicy Bypass -File scripts/open_partyrock_windows.ps1
 set -euo pipefail

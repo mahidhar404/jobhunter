@@ -277,8 +277,9 @@ JOBS_FILE = ROOT / "jobs.json"
 # vice versa). _lock still serializes this process's own threads; this
 # additionally guards against every other process that touches the file.
 JOBS_LOCK_FILE = JOBS_FILE.with_suffix(".json.lock")
-# SQLite store (data/jobs.db) — preferred when populated; see TOOLS.md.
-JOBS_DB_FILE = _jobs_db_mod.DEFAULT_DB_PATH
+# SQLite store. JOBHUNTER_JOBS_DB points local dev at data/local-dev/jobs.db
+# so this process never opens the prod file. See scripts/run_local_dashboard.sh.
+JOBS_DB_FILE = _jobs_db_mod.get_db_path()
 # Keep module paths aligned so flock + RMW hit the same files as scripts/.
 _jobs_lock_mod.JOBS_FILE = JOBS_FILE
 _jobs_lock_mod.LOCK_FILE = JOBS_LOCK_FILE

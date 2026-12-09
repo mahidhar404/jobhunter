@@ -1,0 +1,212 @@
+﻿<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Applicant tools — OmniDex</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/satellite.css">
+<style>
+  html, body { min-height: 100%; font-size: 13px; }
+  .tools-sub { color: var(--text-dim); font-size: 11px; max-width: 520px; margin: 2px 0 0; }
+  main { max-width: 920px; display: grid; gap: 14px; }
+  section { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px 14px; }
+  section h2 { font-size: 11px; margin: 0 0 8px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; }
+  ul.link-grid { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+  ul.link-grid li { border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+  ul.link-grid a { font-weight: 600; }
+  ul.link-grid .note { display: block; color: var(--text-mute); font-size: 11px; margin-top: 2px; }
+  .notebox { border-left: 3px solid var(--blue); background: var(--blue-dim); padding: 8px 12px; border-radius: 4px; font-size: 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  input, button { font: inherit; }
+  input[type=date], input[type=text], input[type=number] {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 6px 8px; color: var(--text);
+  }
+  button.satellite-btn { cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--text-dim); font-weight: 500; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); }
+  .offer-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+  .offer-grid label { display: block; font-size: 11px; color: var(--text-dim); margin-top: 6px; }
+</style>
+</head>
+<body>
+<a class="satellite-skip-link" href="#satellite-main">Skip to main content</a>
+<header class="satellite-header">
+  <a class="satellite-brand" href="/" title="OmniDex dashboard"><span class="mark">OmniDex</span></a>
+  <div>
+    <h1 class="satellite-title">Applicant tools</h1>
+    <p class="tools-sub">LLM-free index — deterministic reads from jobs.db metadata and local fixtures only.</p>
+  </div>
+  <span class="sp"></span>
+  <nav class="satellite-nav" aria-label="OmniDex satellite navigation">
+    <a href="/">Dashboard</a>
+    <a href="/market">Intel</a>
+    <a href="/market/explore">Explorer</a>
+    <a href="/hive">Hive</a>
+    <a href="/cover-letter">Cover letter</a>
+    <a href="/applicant/funnel">Funnel</a>
+    <a href="/applicant/checklist">Checklist</a>
+    <a href="/applicant/prep">Prep</a>
+    <a href="/applicant/gap">Gap</a>
+    <a href="/applicant/signals">Signals</a>
+    <a href="/applicant/dashboard">Hub</a>
+    <a href="/tools/glossary">Glossary</a>
+  </nav>
+</header>
+<main id="satellite-main" tabindex="-1" aria-live="polite">
+  <section id="never-submit" aria-labelledby="ns-h">
+    <h2 id="ns-h">Fill safety</h2>
+    <div class="notebox" id="ns-card">Loading never-submit rules…</div>
+  </section>
+  <section aria-labelledby="wf-h">
+    <h2 id="wf-h">Applicant workflow</h2>
+    <ul class="link-grid" id="applicant-links"></ul>
+  </section>
+  <section aria-labelledby="ref-h">
+    <h2 id="ref-h">LLM-free references</h2>
+    <ul class="link-grid" id="reference-links"></ul>
+  </section>
+  <section aria-labelledby="fu-h">
+    <h2 id="fu-h">Follow-up planner</h2>
+    <p class="tools-sub">Business-day checkpoints at 3 / 7 / 14 weekdays after you mark applied (US federal holidays skipped).</p>
+    <div class="row">
+      <label for="applied-on">Applied on</label>
+      <input id="applied-on" type="date">
+      <button type="button" class="satellite-btn" id="fu-run">Plan</button>
+    </div>
+    <div id="fu-out"></div>
+  </section>
+  <section aria-labelledby="oc-h">
+    <h2 id="oc-h">Offer compare (USD)</h2>
+    <p class="tools-sub">Local worksheet — omitted fields are not zeros. State stays in the URL hash only.</p>
+    <div class="offer-grid">
+      <div>
+        <strong>Offer A</strong>
+        <label>Label <input id="oa-label" type="text" value="Company A"></label>
+        <label>Base USD <input id="oa-base" type="text" inputmode="decimal" placeholder="180000"></label>
+        <label>Bonus % <input id="oa-bonus" type="text" inputmode="decimal" placeholder="10"></label>
+      </div>
+      <div>
+        <strong>Offer B</strong>
+        <label>Label <input id="ob-label" type="text" value="Company B"></label>
+        <label>Base USD <input id="ob-base" type="text" inputmode="decimal" placeholder="175000"></label>
+        <label>Bonus % <input id="ob-bonus" type="text" inputmode="decimal" placeholder="15"></label>
+      </div>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button type="button" class="satellite-btn" id="oc-run">Compare</button>
+      <button type="button" class="satellite-btn" id="oc-share">Copy share link</button>
+    </div>
+    <div id="oc-out"></div>
+  </section>
+</main>
+<script src="/satellite_nav.js"></script>
+<script>
+const esc = (v) => String(v ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function renderLinks(elId, rows) {
+  const el = document.getElementById(elId);
+  el.innerHTML = rows.map(r => `<li><a href="${esc(r.href)}">${esc(r.label)}</a><span class="note">${esc(r.note)}</span></li>`).join('');
+}
+
+async function loadIndex() {
+  const r = await fetch('/api/tools/index', { credentials: 'same-origin' });
+  if (r.status === 401) { location.href = '/login'; return; }
+  const d = await r.json();
+  if (!d.ok) return;
+  renderLinks('applicant-links', d.applicant_pages || []);
+  renderLinks('reference-links', d.reference_pages || []);
+}
+
+async function loadNeverSubmit() {
+  const r = await fetch('/api/tools/never-submit', { credentials: 'same-origin' });
+  const d = await r.json();
+  const el = document.getElementById('ns-card');
+  if (!d.ok) { el.textContent = 'Unavailable.'; return; }
+  el.innerHTML = `<strong>${esc(d.headline)}</strong><ul>` +
+    (d.rules || []).map(x => `<li>${esc(x)}</li>`).join('') +
+    `</ul><p class="tools-sub">${esc(d.strict_pass)}</p>`;
+}
+
+async function runFollowUp() {
+  const applied = document.getElementById('applied-on').value;
+  const out = document.getElementById('fu-out');
+  if (!applied) { out.innerHTML = '<p class="warn">Pick an applied date.</p>'; return; }
+  const r = await fetch('/api/applicant/follow-up-plan?applied_on=' + encodeURIComponent(applied), { credentials: 'same-origin' });
+  const d = await r.json();
+  if (!d.ok) { out.innerHTML = `<p class="warn">${esc(d.error || 'Failed')}</p>`; return; }
+  const rows = (d.checkpoints || []).map(c =>
+    `<tr><td>${esc(c.label)}</td><td>${esc(c.on)}</td><td class="${c.status === 'overdue' ? 'warn' : c.status === 'due' ? 'ok' : ''}">${esc(c.status)}</td></tr>`
+  ).join('');
+  out.innerHTML = `<p>As of ${esc(d.as_of)} — ${d.business_days_since} business days since applied.</p>` +
+    `<table><thead><tr><th>Checkpoint</th><th>On</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function offerPayload() {
+  const mk = (pfx) => ({
+    label: document.getElementById(pfx + '-label').value.trim(),
+    base_usd: document.getElementById(pfx + '-base').value.trim(),
+    bonus_percent: document.getElementById(pfx + '-bonus').value.trim() || undefined,
+  });
+  return { offers: [mk('oa'), mk('ob')] };
+}
+
+function syncHashFromForm() {
+  const p = offerPayload();
+  location.hash = 'compare=' + encodeURIComponent(JSON.stringify(p));
+}
+
+function loadFormFromHash() {
+  const m = location.hash.match(/compare=([^&]+)/);
+  if (!m) return;
+  try {
+    const p = JSON.parse(decodeURIComponent(m[1]));
+    const set = (pfx, o) => {
+      if (!o) return;
+      document.getElementById(pfx + '-label').value = o.label || '';
+      document.getElementById(pfx + '-base').value = o.base_usd || '';
+      document.getElementById(pfx + '-bonus').value = o.bonus_percent || '';
+    };
+    set('oa', p.offers?.[0]); set('ob', p.offers?.[1]);
+  } catch (_) {}
+}
+
+async function runCompare() {
+  syncHashFromForm();
+  const out = document.getElementById('oc-out');
+  const r = await fetch('/api/tools/offer-compare', {
+    method: 'POST', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(offerPayload()),
+  });
+  const d = await r.json();
+  if (!d.ok) { out.innerHTML = `<p class="warn">${esc(d.error || 'Compare failed')}</p>`; return; }
+  const rows = (d.offers || []).map(o => {
+    if (!o.ok) return `<tr><td>${esc(o.label || o.index)}</td><td colspan="2">${esc(o.error)}</td></tr>`;
+    return `<tr><td>${esc(o.label)}</td><td>${o.steady_annual_usd ?? '—'}</td><td>${o.rank ?? '—'}</td></tr>`;
+  }).join('');
+  out.innerHTML = `<table><thead><tr><th>Offer</th><th>Steady annual USD</th><th>Rank</th></tr></thead><tbody>${rows}</tbody></table>` +
+    `<p class="tools-sub">${esc(d.note)}</p>`;
+}
+
+document.getElementById('fu-run').onclick = runFollowUp;
+document.getElementById('oc-run').onclick = runCompare;
+document.getElementById('oc-share').onclick = () => { syncHashFromForm(); navigator.clipboard?.writeText(location.href); };
+['oa-label','oa-base','oa-bonus','ob-label','ob-base','ob-bonus'].forEach(id => {
+  document.getElementById(id).addEventListener('change', syncHashFromForm);
+});
+
+loadIndex();
+loadNeverSubmit();
+loadFormFromHash();
+if (location.hash.startsWith('#compare=')) runCompare();
+</script>
+</body>
+</html>

@@ -421,11 +421,13 @@ class FieldLockSession:
                     field_id=field_id,
                 )
             )
-            self.note_retouch(k)
+            # Alias revisits (fieldOfStudy / discipline / major) are the lock
+            # working. Counting each one made Generac thrash×10 on one chip.
+            self._lock_skips += 1
             return {
                 "action": "lock_skip",
                 "key": k,
-                "thrash": True,
+                "thrash": False,
                 "thrash_retouches": self.thrash_retouches,
                 "readback": entry.readback if entry else None,
                 "locked_via": entry.via if entry else None,

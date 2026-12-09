@@ -1,0 +1,227 @@
+﻿<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Hive analytics — OmniDex</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/satellite.css">
+<style>
+  html, body { min-height: 100%; font-size: 13px; }
+  .hive-sub { color: var(--text-dim); font-size: 11px; max-width: 420px; margin: 2px 0 0; }
+  #meta { font-size: 11px; color: var(--text-mute); font-family: var(--mono); margin-left: auto; }
+  main { max-width: 1320px; display: grid; gap: 14px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 10px; }
+  .card, section {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 11px 13px;
+  }
+  .card .k { color: var(--text-dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .card .v { font-size: 24px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .card .s { color: var(--text-mute); font-size: 11px; margin-top: 2px; }
+  section h2 {
+    font-size: 11px; margin: 0 0 8px; color: var(--text-dim);
+    text-transform: uppercase; letter-spacing: 0.06em;
+  }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--text-dim); font-weight: 500; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .bar { height: 8px; background: var(--surface-inset); border-radius: 4px; overflow: hidden; min-width: 80px; border: 1px solid var(--border); }
+  .bar > i { display: block; height: 100%; background: var(--blue); }
+  .notebox {
+    border-left: 3px solid var(--blue); background: var(--blue-dim); padding: 8px 12px;
+    border-radius: 4px; margin: 4px 0; font-size: 12px;
+  }
+  .warnbox {
+    border-left: 3px solid var(--bad); background: var(--red-dim); padding: 8px 12px;
+    border-radius: 4px; margin: 4px 0; font-size: 12px;
+  }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 900px) { .two { grid-template-columns: 1fr; } }
+  code { color: var(--text-mute); font-size: 11px; font-family: var(--mono); word-break: break-all; }
+  .spark { display: flex; align-items: flex-end; gap: 3px; height: 56px; }
+  .spark b { flex: 1; background: var(--blue); min-width: 5px; border-radius: 2px 2px 0 0; opacity: 0.85; }
+  .spark b.p { background: var(--ok); opacity: 1; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    font-size: 11px; padding: 3px 8px; border-radius: 4px; border: 1px solid var(--border);
+    background: var(--surface-tag); font-variant-numeric: tabular-nums;
+  }
+  .chip b { color: var(--text); margin-left: 4px; }
+  .rule { font-size: 11px; color: var(--text-mute); margin: 0; }
+  .hive-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+  @media (max-width: 1100px) { .hive-charts { grid-template-columns: 1fr; } }
+  .hv-panel { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 11px 13px; }
+  .hv-panel h2 { font-size: 11px; margin: 0 0 8px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; }
+  .hv-panel .note { font-size: 11px; color: var(--text-mute); margin-top: 8px; }
+  .hv-donut { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .hv-legs { display: grid; gap: 2px; font-size: 12px; }
+  .hv-leg i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+  .hv-bar { display: grid; grid-template-columns: 108px 1fr auto; gap: 8px; align-items: center; font-size: 11px; margin-bottom: 4px; }
+  .hv-bar .hv-tag { font-family: var(--mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hv-bar .track { position: relative; height: 10px; background: var(--surface-inset); border-radius: 4px; border: 1px solid var(--border); overflow: hidden; }
+  .hv-bar .fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--blue); border-radius: 3px; opacity: 0.9; }
+  .hv-bar .cum { position: absolute; left: 0; top: 0; bottom: 0; border-right: 2px solid var(--warn); pointer-events: none; }
+  .hv-timeline { margin-top: 4px; max-height: 80px; }
+  .hv-crash-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+  .hv-crash-chip {
+    font-size: 11px; padding: 4px 8px; border-radius: 4px; border: 1px solid var(--border);
+    background: var(--surface-tag); font-variant-numeric: tabular-nums;
+  }
+  .hv-crash-chip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+  .hv-crash-ex { font-size: 11px; margin-top: 6px; line-height: 1.45; }
+  .satellite-toolbar label { color: var(--text-dim); font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
+  .satellite-toolbar select { max-width: 280px; }
+</style>
+</head>
+<body>
+<a class="satellite-skip-link" href="#satellite-main">Skip to main content</a>
+<header class="satellite-header">
+  <a class="satellite-brand" href="/" title="OmniDex dashboard"><span class="mark">OmniDex</span></a>
+  <div>
+    <h1 class="satellite-title">Hive analytics</h1>
+    <p class="hive-sub" id="rule">Honest fill scoreboard — strict PASS only when headed + ready_for_review + never_submit.</p>
+  </div>
+  <span class="sp"></span>
+
+  <nav class="satellite-nav" aria-label="OmniDex satellite navigation">
+    <a href="/">Dashboard</a>
+    <a href="/market">Intel</a>
+    <a href="/market/explore">Explorer</a>
+    <a href="/hive" aria-current="page">Hive</a>
+    <a href="/cover-letter">Cover letter</a>
+    <a href="/applicant/funnel">Funnel</a>
+    <a href="/applicant/checklist">Checklist</a>
+    <a href="/applicant/prep">Prep</a>
+    <a href="/applicant/gap">Gap</a>
+    <a href="/applicant/signals">Signals</a>
+    <a href="/applicant/dashboard">Hub</a>
+    <a href="/tools/glossary">Glossary</a>
+  </nav>
+</header>
+<div class="satellite-toolbar">
+  <label>hub <select id="hub"></select></label>
+  <button id="refresh" type="button" class="satellite-btn">Refresh scan</button>
+  <span id="meta"></span>
+</div>
+<main id="satellite-main" tabindex="-1" aria-live="polite" aria-busy="true">
+  <div class="cards satellite-skeleton-cards" id="hive-loading" aria-hidden="true"></div>
+</main>
+<script src="/satellite_nav.js"></script>
+<script src="/hive/assets/hive_viz.js"></script>
+<script>
+const $ = (s) => document.querySelector(s);
+const hiveSkel = () => (window.SatelliteNav ? SatelliteNav.cardsSkeletonHTML(8) : '');
+document.getElementById('hive-loading').innerHTML = hiveSkel();
+const esc = (v) => String(v ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const pct = (v) => v == null ? '—' : v + '%';
+const fmt = (v) => v == null ? '—' : String(v);
+const hiveEmpty = (msg, detail) => (window.SatelliteNav ? SatelliteNav.emptyStateHTML(msg, detail) : `<div class="warnbox">${msg}</div>`);
+
+async function load(force, silent) {
+  const main = $('#satellite-main');
+  if (!silent) {
+    main.setAttribute('aria-busy', 'true');
+    main.innerHTML = `<div class="cards satellite-skeleton-cards" id="hive-loading" aria-hidden="true">${hiveSkel()}</div>`;
+  }
+  const hub = $('#hub').value;
+  const q = new URLSearchParams();
+  if (hub) q.set('hub', hub);
+  if (force) q.set('refresh', '1');
+  try {
+    const r = await fetch('/api/hive/stats?' + q, { credentials: 'same-origin' });
+    if (r.status === 401) { location.href = '/login'; return; }
+    if (r.status === 403) { main.innerHTML = hiveEmpty('Owner session required.'); main.setAttribute('aria-busy', 'false'); return; }
+    const d = await r.json();
+    if (!d.ok) {
+      main.innerHTML = hiveEmpty('Hive stats unavailable.', esc(d.error || 'unavailable'));
+      main.setAttribute('aria-busy', 'false');
+      return;
+    }
+    render(d);
+  } catch (e) {
+    main.innerHTML = hiveEmpty('Hive stats unavailable.', esc(e.message));
+    main.setAttribute('aria-busy', 'false');
+  }
+}
+
+function render(d) {
+  const sel = $('#hub');
+  if (!sel.options.length) {
+    (d.hubs || []).forEach(h => sel.add(new Option(h, h, false, h === d.hub)));
+  }
+  if (d.rule) $('#rule').textContent = d.rule;
+  const crashN = d.crashes?.runs_without_report ?? 0;
+  const crashSub = crashN
+    ? `${crashN} no-report · ${d.crashes?.no_report_with_flight ?? 0} flight · ${d.crashes?.reports_with_browser_closed ?? 0} browser-closed`
+    : `${d.crashes?.reports_with_browser_closed ?? 0} browser-closed reports`;
+  $('#meta').textContent = (d.hub || '') + ' · ' + d.scan_ms + 'ms · ' + (d.generated_at || '') + ' · continuous refresh 60s';
+  const h = d.headline || {};
+  const claimGap = h.claim_minus_proven;
+  const cards = [
+    ['Strict PASS (URLs)', h.strict_pass_urls, 'headed + ready_for_review', h.strict_pass_urls ? 'ok' : 'bad'],
+    ['Scoreboard claims', h.scoreboard_claimed_absolute ?? '—', claimGap > 0 ? ('+' + claimGap + ' unproven') : 'matches ledger', claimGap > 0 ? 'bad' : 'ok'],
+    ['Strict rate', pct(h.strict_rate_pct), 'CI95 ' + (h.strict_rate_ci95 || []).join('–') + '% · n=' + h.scored_urls, 'bad'],
+    ['Substantial or better', pct(h.substantial_or_better_rate_pct), 'upper bound — not booked PASS', 'warn'],
+    ['Goal gap', h.goal_gap_pp + ' pp', 'target ' + d.goal_pct + '% strict', h.goal_gap_pp > 10 ? 'bad' : 'warn'],
+    ['Attempts / URL', h.attempts_per_url, h.attempts + ' attempts · ' + h.unique_urls + ' URLs', ''],
+    ['Chrome wasted', pct(h.chrome_wasted_pct), 'non-PASS attempt time', 'warn'],
+    ['Crash / kill', crashN, crashSub, crashN ? 'warn' : 'ok'],
+  ];
+  let html = '<div class="cards">' + cards.map(c =>
+    `<div class="card"><div class="k">${esc(c[0])}</div><div class="v ${c[3]}">${esc(c[1])}</div><div class="s">${esc(c[2])}</div></div>`).join('') + '</div>';
+
+  html += `<section><h2>Honesty notes</h2><div class="notebox">${esc(h.bar_note || '')}</div>` +
+    (d.warnings || []).map(w => `<div class="warnbox">${esc(w)}</div>`).join('') + '</section>';
+
+  if (d.attempt_classes) {
+    html += '<section><h2>Attempt classes (all runs)</h2><div class="chips">' +
+      Object.entries(d.attempt_classes).map(([k, n]) => `<span class="chip">${esc(k)}<b>${fmt(n)}</b></span>`).join('') +
+      '</div></section>';
+  }
+  if (d.ledger_check) {
+    const lc = d.ledger_check;
+    html += `<section><h2>Runner ledger cross-check</h2><div class="notebox">${fmt(lc.contradicted)} / ${fmt(lc.pass_rows)} PASS rows contradict report evidence (of ${fmt(lc.rows)} ledger rows).</div></section>`;
+  }
+
+  html += '<div class="hive-charts" id="hive-charts" aria-label="Hive charts (Pareto + platform mix)"></div>';
+
+  const tax = d.taxonomy || [];
+  const maxOpen = Math.max(1, ...tax.map(t => t.open_urls_now));
+  html += '<section><h2>FAIL taxonomy — fix the tag that moves the most open URLs</h2><table><tr><th>Tag</th><th class="n">Open URLs</th><th></th><th class="n">Fail attempts</th><th class="n">Primary</th><th>Top platforms</th><th>Examples</th></tr>' +
+    tax.map(t => `<tr><td><b>${esc(t.tag)}</b><br><code>${esc(t.label)}</code></td><td class="n">${t.open_urls_now}</td>
+      <td><div class="bar"><i style="width:${100 * t.open_urls_now / maxOpen}%"></i></div></td>
+      <td class="n">${t.fail_attempts} <code>(${pct(t.share_pct)})</code></td><td class="n">${t.primary_attempts}</td>
+      <td>${(t.top_platforms || []).map(p => esc(p.platform) + ' ' + p.n).join(', ')}</td>
+      <td><code>${(t.example_runs || []).map(esc).join('<br>')}</code></td></tr>`).join('') + '</table></section>';
+
+  html += '<section><h2>By platform</h2><table><tr><th>Platform</th><th class="n">URLs</th><th class="n">Attempts</th><th class="n">Strict</th><th class="n">Substantial</th><th class="n">Fail</th><th class="n">Blocked/no form</th><th class="n">Strict %</th><th class="n">Subst.+ %</th><th class="n">p50 s</th><th class="n">p90 s</th><th>ready flag</th></tr>' +
+    (d.platforms || []).map(p => `<tr><td>${esc(p.platform)}</td><td class="n">${p.urls}</td><td class="n">${p.attempts}</td><td class="n">${p.strict}</td><td class="n">${p.substantial_not_ready}</td><td class="n">${p.fail}</td><td class="n">${p.blocked_or_no_form}</td><td class="n">${pct(p.strict_rate_pct)}</td><td class="n">${pct(p.substantial_or_better_rate_pct)}</td><td class="n">${p.p50_s ?? '—'}</td><td class="n">${p.p90_s ?? '—'}</td><td>${p.ready_flag_ever_true ? '<span class="ok">emitted</span>' : '<span class="warn">never true</span>'}</td></tr>`).join('') + '</table></section>';
+
+  html += '<div class="two"><section><h2>Retry burn (3+ attempts, still not PASS)</h2><table><tr><th>URL</th><th class="n">Tries</th><th class="n">Chrome min</th><th>Last tags</th></tr>' +
+    ((d.retry_burn || []).map(b => `<tr><td><code>${esc(b.url)}</code></td><td class="n">${b.attempts}</td><td class="n">${b.chrome_minutes}</td><td>${esc((b.last_tags || []).join(', '))}</td></tr>`).join('') || '<tr><td colspan="4">none</td></tr>') +
+    '</table></section><section><h2>Regressed after strict PASS</h2><table>' +
+    ((d.regressions || []).map(b => `<tr><td><code>${esc(b.url)}</code><br><code>${esc(b.run)}</code></td><td>${esc((b.tags || []).join(', '))}</td></tr>`).join('') || '<tr><td>none</td></tr>') +
+    '</table></section></div>';
+
+  html += '<section><h2>Strict PASS list (booked passes only)</h2><table>' +
+    ((d.strict_pass_list || []).map(p => `<tr><td>${esc(p.platform)}</td><td><code>${esc(p.url)}</code></td><td class="n">${p.filled} fills</td></tr>`).join('') || '<tr><td>none</td></tr>') +
+    '</table></section>';
+  const root = $('#satellite-main');
+  root.innerHTML = html;
+  root.setAttribute('aria-busy', 'false');
+  if (globalThis.HiveViz) HiveViz.render(d, document.getElementById('hive-charts'));
+}
+
+$('#refresh').onclick = () => load(true, false);
+$('#hub').onchange = () => load(false, false);
+load(false, false);
+setInterval(() => load(false, true), 60000);
+</script>
+</body>
+</html>

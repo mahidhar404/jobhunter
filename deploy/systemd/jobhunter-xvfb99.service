@@ -1,0 +1,8 @@
+[Unit]
+Description=Xvfb :99 for LinkedIn login browser (Pi-only)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/Xvfb :99 -screen 0 1280x800x24 -nolisten tcp
+Restart=on-failure
+RestartSec=3

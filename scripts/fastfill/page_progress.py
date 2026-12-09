@@ -538,6 +538,8 @@ def reconcile_vision_with_done(report: dict) -> dict:
     if verdict == "BLOCKED" or vj.get("blocker"):
         return report
     if kept:
+        # Still refuse a lying COMPLETE if leftovers remain.
+        align_vision_complete_with_leftovers(report)
         return report
     if dropped and verdict in ("FAIL_BLANK", "AMBIGUOUS", "", "COMPLETE"):
         vj["complete"] = True
@@ -552,7 +554,137 @@ def reconcile_vision_with_done(report: dict) -> dict:
             report["blocker"] = None
         if report.get("ready_claim_reason") == "vision_incomplete":
             report.pop("ready_claim_reason", None)
+    # Never persist COMPLETE while hard leftovers remain (navigate-away liar).
+    align_vision_complete_with_leftovers(report)
     return report
+
+
+def align_vision_complete_with_leftovers(report: dict) -> dict:
+    """Demote vision COMPLETE when hard leftovers remain.
+
+    Live DOM can scan a careers listing after navigate-away and report
+    COMPLETE / empty_fields=[] while ``leftovers`` still lists required fields.
+    """
+    hard = _hard_non_essay_leftovers(report)
+    vj = report.get("vision_judge_live")
+    if not isinstance(vj, dict) or not hard:
+        return report
+    if vj.get("complete") is not True and str(vj.get("verdict") or "").upper() != "COMPLETE":
+        return report
+    vj["complete"] = False
+    vj["verdict"] = "FAIL_BLANK"
+    vj["confidence"] = "ambiguous"
+    vj["misaligned_leftovers"] = len(hard)
+    note = f"COMPLETE demoted: {len(hard)} leftover(s) remain"
+    vj["notes"] = f"{(vj.get('notes') or '').strip()} {note}".strip()
+    report["vision_incomplete"] = True
+    return report
+
+
+def _demote_success_tree(
+    node: Any,
+    top: Any,
+    reason: str | None = None,
+    _seen: set[int] | None = None,
+) -> None:
+    """Rewrite nested ``verdict: SUCCESS`` so it cannot outrank ``top``.
+
+    Report trees can contain cycles (a row pointing back at the parent).
+    Track object ids so finalize cannot die with ``RecursionError`` and
+    drop ``report.json`` (ACE ``ace_retest_1793345653``).
+    """
+    if top == "SUCCESS":
+        return
+    if not isinstance(node, (dict, list)):
+        return
+    if _seen is None:
+        _seen = set()
+    marker = id(node)
+    if marker in _seen:
+        return
+    _seen.add(marker)
+    replacement = top or "FAIL"
+    why = reason or "nested_success_without_top_level"
+    if isinstance(node, dict):
+        if node.get("verdict") == "SUCCESS":
+            node["verdict"] = replacement
+            if not node.get("verdict_reason"):
+                node["verdict_reason"] = why
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                _demote_success_tree(value, top, why, _seen)
+    else:
+        for item in node:
+            if isinstance(item, (dict, list)):
+                _demote_success_tree(item, top, why, _seen)
+
+
+def sync_nested_workday_verdict(report: dict) -> dict:
+    """Never leave nested workday/metrics SUCCESS when top-level is not SUCCESS.
+
+    Walks ``workday`` (including ``metrics`` and phase blobs), top-level
+    ``metrics`` / ``flash``, and each ``rows`` / ``results`` entry. A row may
+    stay SUCCESS on its own; nested SUCCESS inside a non-SUCCESS row is demoted
+    to that row. When the parent report verdict is an explicit non-SUCCESS,
+    row-level SUCCESS is demoted too.
+    """
+    top = report.get("verdict")
+    why = report.get("verdict_reason") or "nested_success_without_top_level"
+    for key in ("workday", "metrics", "flash"):
+        node = report.get(key)
+        if isinstance(node, (dict, list)):
+            _demote_success_tree(node, top, why)
+    if top not in (None, "", "SUCCESS"):
+        for bucket in ("rows", "results"):
+            for row in report.get(bucket) or []:
+                if isinstance(row, dict) and row.get("verdict") == "SUCCESS":
+                    row["verdict"] = top or "FAIL"
+                    row["verdict_reason"] = (
+                        report.get("verdict_reason") or "nested_success_without_top_level"
+                    )
+    for bucket in ("rows", "results"):
+        for row in report.get(bucket) or []:
+            if not isinstance(row, dict):
+                continue
+            row_top = row.get("verdict")
+            for key in ("workday", "metrics", "flash"):
+                node = row.get(key)
+                if isinstance(node, (dict, list)):
+                    _demote_success_tree(node, row_top)
+    _mirror_nested_workday_ready(report)
+    return report
+
+
+def _mirror_nested_workday_ready(report: dict) -> None:
+    """Keep ``workday.verdict`` / ``ready_for_review`` from contradicting the top.
+
+    PASS is still the top-level book rule. When that top is an honest Ready
+    SUCCESS, a stale nested FAIL (mid-wizard flag cleared on Review) is aligned.
+    Nested Ready is never a booking, and a nested hard-fail signal is not painted
+    over. Any other top clears a nested Ready flag.
+    """
+    wd = report.get("workday")
+    if not isinstance(wd, dict):
+        return
+    honest_ready = (
+        report.get("verdict") == "SUCCESS"
+        and report.get("ready_for_review") is True
+        and report.get("never_submit") is True
+        and report.get("submit_clicked") is not True
+        and not report.get("advanced_incomplete")
+        and not report.get("validation_after_advance")
+        and not wd.get("advanced_incomplete")
+        and not wd.get("validation_after_advance")
+        and not wd.get("blocker")
+    )
+    if honest_ready:
+        if wd.get("verdict") in (None, "", "FAIL", "PARTIAL"):
+            wd["verdict"] = "SUCCESS"
+            wd["verdict_reason"] = "aligned_to_top_ready_for_review"
+        wd["ready_for_review"] = True
+        return
+    if wd.get("ready_for_review"):
+        wd["ready_for_review"] = False
 
 
 def vision_blocks_ready(report: dict) -> bool:
@@ -611,15 +743,128 @@ def normalize_workday_step_label(label: str) -> str | None:
     return None
 
 
+# Real Workday progress-bar text: "completed step 5 of 6 Voluntary Disclosures
+# current step 6 of 6 Review". The status word (current/completed) is optional
+# so a bare "step 6 of 6 Review" parses with status "".
+_WD_STEP_OF_RE = re.compile(
+    r"(?:\b(current|completed|upcoming|next)\s+)?\bstep\s+(\d+)\s+of\s+(\d+)\b",
+    re.I,
+)
+_REVIEW_HEADING_RE = re.compile(
+    r"^review(?:\s*(?:and|&)\s*submit|\s+(?:your\s+)?application)?$",
+    re.I,
+)
+_ERRORS_FOUND_RE = re.compile(r"\berrors?\s+found\b", re.I)
+
+
+def parse_wizard_progress(text: str) -> list[dict[str, Any]]:
+    """Parse ``[status] step N of M <label>`` items from Workday progress text.
+
+    Pure (no DOM). Returns ``[{status, index, total, label}]`` in text order;
+    ``status`` is ``current|completed|upcoming|next`` or ``""`` when absent.
+    """
+    raw = " ".join((text or "").split())
+    matches = list(_WD_STEP_OF_RE.finditer(raw))
+    items: list[dict[str, Any]] = []
+    for i, m in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(raw)
+        items.append(
+            {
+                "status": (m.group(1) or "").lower(),
+                "index": int(m.group(2)),
+                "total": int(m.group(3)),
+                "label": raw[m.end() : end].strip(" :-\u2013\u2014"),
+            }
+        )
+    return items
+
+
+def current_wizard_step(text: str) -> dict[str, Any] | None:
+    """The ``current step N of M`` item from progress text, else ``None``.
+
+    Never treats a ``completed``/bare ``step N of M`` item as current — that is
+    the Aero mislabel (completed My Information read as the live step).
+    """
+    for item in parse_wizard_progress(text):
+        if item["status"] == "current":
+            return item
+    return None
+
+
+def progress_on_last_step(text: str) -> bool:
+    """True when ``current step N of N`` (N >= 2) — the Review end state."""
+    cur = current_wizard_step(text)
+    return bool(cur and cur["total"] >= 2 and cur["index"] == cur["total"])
+
+
+def is_review_heading(text: str) -> bool:
+    """Visible heading text naming the Review step (tenant wording variants)."""
+    return bool(_REVIEW_HEADING_RE.match(" ".join((text or "").split())))
+
+
+def classify_workday_review_probe(
+    headings: list[str] | tuple[str, ...] | None,
+    body_text: str = "",
+) -> str:
+    """Pure Review-page verdict from extracted DOM facts.
+
+    Returns ``review`` | ``errors`` | ``mid_wizard`` | ``absent``:
+      - ``absent``     no Review heading visible
+      - ``errors``     Review heading but an "Errors Found" heading is visible
+      - ``mid_wizard`` Review heading visible but progress is not on the last step
+      - ``review``     Review heading AND ``current step N of N``
+    """
+    hs = [" ".join(str(h or "").split()) for h in (headings or [])]
+    if not any(is_review_heading(h) for h in hs):
+        return "absent"
+    if any(_ERRORS_FOUND_RE.search(h) for h in hs):
+        return "errors"
+    return "review" if progress_on_last_step(body_text) else "mid_wizard"
+
+
+REVIEW_WAIT_DEFAULT_MS = 4000
+REVIEW_WAIT_MAX_MS = 60000
+
+
+def resolve_review_wait_ms(
+    explicit: int | float | str | None = None,
+    env_value: str | None = None,
+) -> int:
+    """Review-mount wait budget in ms: explicit > env > default, clamped 0..60000.
+
+    ``env_value`` defaults to ``FASTFILL_WD_REVIEW_WAIT_MS``. Junk values fall
+    through to the next source (never raise, never negative).
+    """
+    if env_value is None:
+        env_value = os.environ.get("FASTFILL_WD_REVIEW_WAIT_MS")
+    for cand in (explicit, env_value):
+        if cand is None or (isinstance(cand, str) and not cand.strip()):
+            continue
+        try:
+            val = int(float(cand))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        return max(0, min(REVIEW_WAIT_MAX_MS, val))
+    return REVIEW_WAIT_DEFAULT_MS
+
+
 def workday_progress_unfinished_after_current(progress_text: str) -> bool:
     """True when progress text shows unfinished steps after the current one.
 
     Handles phrases like ``My Experience current`` / ``Application Questions``
-    still listed after a completed My Information checkmark.
+    still listed after a completed My Information checkmark, and the real
+    ``current step N of M <label>`` format (checked first).
     """
     text = " ".join((progress_text or "").strip().lower().split())
     if not text:
         return False
+    cur = current_wizard_step(text)
+    if cur is not None:
+        # Unambiguous: last step (or a Review label) is the end state; any
+        # earlier current step is unfinished. Completed names listed before
+        # the current one must not be re-read as "current" (false
+        # multipage_incomplete on the real Review page).
+        return cur["index"] < cur["total"]
     # Explicit pending markers after a known mid-wizard current step
     current_idx: int | None = None
     for i, name in enumerate(_WD_WIZARD_ORDER):
@@ -910,6 +1155,11 @@ def workday_wizard_incomplete(report: dict) -> bool:
     )
     if footer_dec is True:
         return True
+    # Live DOM confirmed the Review step (``_wd_on_review_page``): stale
+    # mid-wizard fields (workday_current_step=experience, blocker
+    # multipage_incomplete from battle_fill FAIL) must not outvote it.
+    if report.get("workday_review_confirmed") is True:
+        return False
     if footer_dec is False:
         # Submit visible as primary → Review end state for hold framing.
         # Still allow Workday phase heuristics below when platform is workday
@@ -991,6 +1241,59 @@ def workday_wizard_incomplete(report: dict) -> bool:
         # review" — refuse review-hold labeling (browser may still stay open).
         return True
     return False
+
+
+_STALE_MULTIPAGE_BLOCKERS = frozenset({
+    "multipage_incomplete",
+    "self_id_incomplete",
+    "validation_errors",
+    "page_incomplete",
+    "contact_incomplete",
+})
+
+
+def retire_stale_multipage_flags(report: dict) -> list[str]:
+    """Clear mid-wizard leftovers once live Review is confirmed. Pure; no DOM.
+
+    Requires ``workday_review_confirmed`` (set only from the live detector) and
+    refuses when the footer primary is still ADVANCE. Returns what was cleared.
+    """
+    if report.get("workday_review_confirmed") is not True:
+        return []
+    if footer_primary_wizard_incomplete(
+        report.get("footer_primary_kind"), report.get("footer_primary_label")
+    ) is True:
+        return []
+    cleared: list[str] = []
+    blocker = str(report.get("blocker") or "").strip()
+    if blocker in _STALE_MULTIPAGE_BLOCKERS:
+        cleared.append(f"blocker:{blocker}")
+        report["blocker"] = None
+    if report.get("hold_incomplete"):
+        cleared.append("hold_incomplete")
+        report["hold_incomplete"] = False
+    if str(report.get("workday_current_step") or "").strip().lower() != "review":
+        cleared.append(f"workday_current_step:{report.get('workday_current_step')}")
+        report["workday_current_step"] = "review"
+    if report.get("ready_claim_reason") in (
+        "workday_wizard_incomplete",
+        "footer_primary_advance",
+        "multipage_incomplete",
+    ):
+        cleared.append("ready_claim_reason")
+        report.pop("ready_claim_reason", None)
+        report.pop("ready_claim_refused", None)
+    if report.get("verdict_reason") == "multipage_incomplete_not_ready_for_review":
+        cleared.append("verdict_reason")
+        report.pop("verdict_reason", None)
+    wd = report.get("workday")
+    if isinstance(wd, dict):
+        if str(wd.get("blocker") or "") in _STALE_MULTIPAGE_BLOCKERS:
+            wd["blocker"] = None
+        wd["workday_current_step"] = "review"
+        if str(wd.get("current_step") or "").lower() != "review":
+            wd["current_step"] = "review"
+    return cleared
 
 
 def may_enter_review_hold(report: dict) -> bool:
@@ -1360,5 +1663,7 @@ def apply_progress_verdict_gates(report: dict) -> dict:
     report.setdefault("pages_seen", report.get("pages_seen") or [])
     report.setdefault("advanced_count", int(report.get("advanced_count") or 0))
     report.setdefault("stuck_on_same_page", bool(report.get("stuck_on_same_page")))
+    align_vision_complete_with_leftovers(report)
+    sync_nested_workday_verdict(report)
     finalize_ready_flag(report)
     return report

@@ -1,0 +1,12 @@
+[Unit]
+Description=Check GitHub main every 3 minutes and deploy when it moves
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=3min
+AccuracySec=30s
+Persistent=true
+Unit=jobhunter-deploy.service
+
+[Install]
+WantedBy=timers.target

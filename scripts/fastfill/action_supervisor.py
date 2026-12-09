@@ -53,6 +53,42 @@ def supervisor_enabled() -> bool:
     )
 
 
+def note_advance_skip(report: dict | None, key: str, reason: str) -> None:
+    """Remember a field that must not be clicked again this run."""
+    if not isinstance(report, dict) or not key:
+        return
+    skips = report.setdefault("supervisor_advance_skips", [])
+    if not isinstance(skips, list):
+        return
+    if any(isinstance(row, dict) and row.get("key") == key for row in skips):
+        return
+    if len(skips) >= 200:
+        return
+    skips.append({"key": key, "reason": (reason or "supervisor_advance_skip")[:160]})
+
+
+def advance_skip_for(
+    report: dict | None,
+    *,
+    field: str = "",
+    field_type: str = "",
+    selector: str = "",
+    automation_id: str = "",
+) -> dict[str, Any] | None:
+    if not isinstance(report, dict):
+        return None
+    key = _field_key(
+        field=field,
+        field_type=field_type,
+        selector=selector,
+        automation_id=automation_id,
+    )
+    for row in report.get("supervisor_advance_skips") or []:
+        if isinstance(row, dict) and row.get("key") == key:
+            return row
+    return None
+
+
 def _field_key(
     *,
     field: str = "",
@@ -109,6 +145,24 @@ class ActionSupervisor:
             self._touch_state[key] = st
         return int(st["touches"])
 
+    @staticmethod
+    def _diagnose_thrash(
+        judge: dict[str, Any],
+        *,
+        touches: int,
+        before: str,
+        after: str,
+    ) -> str:
+        """Name the thrash cause so the next action is a new hypothesis."""
+        reason = str(judge.get("reason") or "")
+        if reason in ("rewrote_already_correct", "rewrote_autofill"):
+            return "retry_storm_rewrite"
+        if before and after and before.strip() == after.strip() and touches >= 2:
+            return "no_op_same_readback"
+        if touches >= 2:
+            return "touch_storm"
+        return reason or "thrash_detected"
+
     def _map_supervisor_verdict(
         self,
         judge: dict[str, Any],
@@ -125,13 +179,15 @@ class ActionSupervisor:
             return "THRASH"
         if jv == "wrong_autofill":
             return "WRONG"
-        if touches >= self.thrash_limit:
-            return "THRASH"
-        if intent and after and value_matches_readback(intent, after, mode="fill"):
-            return "OK"
+        # Already-correct readback is not a rewrite storm. Touch count used to
+        # promote before_matches_intent to THRASH (Generac FoS Accounting ×).
         if jv == "correct_skip":
             if intent and after and not value_matches_readback(intent, after, mode="fill"):
                 return "WRONG"
+            return "OK"
+        if touches >= self.thrash_limit:
+            return "THRASH"
+        if intent and after and value_matches_readback(intent, after, mode="fill"):
             return "OK"
         if intent and after and not value_matches_readback(intent, after, mode="fill"):
             return "WRONG"
@@ -243,6 +299,7 @@ class ActionSupervisor:
             locked=locked,
         )
         issue = ""
+        diagnosis = ""
 
         # Reject OK/autofill lock when unified contract says wrong/incomplete.
         want = (intent or "").strip()
@@ -279,8 +336,9 @@ class ActionSupervisor:
                     supervisor_verdict = "WRONG"
                     issue = done_reason or "field_done_reject"
                 elif supervisor_verdict == "THRASH":
-                    supervisor_verdict = "STUCK"
-                    issue = done_reason or "field_done_reject_no_lock"
+                    # Keep THRASH so the one-shot restore below can run.
+                    # Demoting to STUCK here skipped the fix and left the loop spinning.
+                    issue = issue or done_reason or "field_done_reject_no_lock"
 
         if supervisor_verdict == "WRONG" and fix_fn is not None:
             st = self._touch_state.get(key) or {}
@@ -312,17 +370,57 @@ class ActionSupervisor:
                     issue = f"fix_error:{str(e)[:80]}"
 
         if supervisor_verdict == "THRASH":
-            issue = issue or str(judge.get("reason") or "thrash_detected")
-            # Never lock wrong autofill as verified — field_done gate above.
-            if issue != "field_done_reject_no_lock":
-                self._lock_field(
-                    report,
-                    field_type=field_type,
-                    selector=selector,
-                    automation_id=automation_id or field,
-                    readback=live_after,
-                    via=via or "action_supervisor",
-                )
+            diagnosis = self._diagnose_thrash(
+                judge, touches=touches, before=before, after=live_after
+            )
+            issue = issue or diagnosis
+            # One new hypothesis: restore intent. Do not repeat the same touch.
+            st = self._touch_state.get(key) or {}
+            if fix_fn is not None and not st.get("fix_attempted"):
+                st["fix_attempted"] = True
+                self._touch_state[key] = st
+                fix_attempted = True
+                try:
+                    live_after = (await fix_fn()).strip()
+                    judge = judge_field_action(
+                        field=field or key,
+                        before=before,
+                        after=live_after,
+                        intent=intent,
+                        action=action,
+                    )
+                    record_action_judge(
+                        report,
+                        {**judge, "fix_retry": True, "thrash_recovery": diagnosis},
+                    )
+                    supervisor_verdict = self._map_supervisor_verdict(
+                        judge,
+                        intent=intent,
+                        after=live_after,
+                        touches=touches,
+                        locked=False,
+                    )
+                    if supervisor_verdict == "OK":
+                        issue = f"thrash_restored:{diagnosis}"
+                    elif supervisor_verdict == "THRASH":
+                        issue = f"thrash_unfixable:{diagnosis}"
+                    else:
+                        supervisor_verdict = "STUCK"
+                        issue = f"thrash_restore_still_wrong:{diagnosis}"
+                except Exception as e:
+                    supervisor_verdict = "STUCK"
+                    issue = f"thrash_fix_error:{diagnosis}:{str(e)[:60]}"
+            if supervisor_verdict == "THRASH":
+                # Unfixable: lock so the same click cannot spin, then advance.
+                if issue != "field_done_reject_no_lock":
+                    self._lock_field(
+                        report,
+                        field_type=field_type,
+                        selector=selector,
+                        automation_id=automation_id or field,
+                        readback=live_after,
+                        via=via or "action_supervisor",
+                    )
         elif supervisor_verdict == "STUCK":
             issue = issue or "supervisor_stuck"
             if report is not None:
@@ -353,6 +451,7 @@ class ActionSupervisor:
             "fix_attempted": fix_attempted,
             "touch_count": touches,
             "issue": issue or None,
+            "diagnosis": diagnosis or None,
             "via": (via or "")[:64] or None,
         }
         self._append_audit(audit_row)
@@ -383,11 +482,27 @@ class ActionSupervisor:
             except Exception:
                 pass
 
+        # THRASH skip and a failed one-shot restore both advance the form loop.
+        # A bare STUCK (no fix attempted) stays stuck for the caller to surface.
+        if supervisor_verdict == "THRASH" or (
+            supervisor_verdict == "STUCK" and fix_attempted
+        ):
+            note_advance_skip(
+                report,
+                key,
+                issue or str(judge.get("reason") or "supervisor_advance_skip"),
+            )
+        advanced = supervisor_verdict in ("OK", "WRONG", "THRASH") or (
+            supervisor_verdict == "STUCK" and fix_attempted
+        )
         return {
             **audit_row,
-            "continue": supervisor_verdict in ("OK", "WRONG"),
-            "skip_field": supervisor_verdict == "THRASH",
-            "stuck": supervisor_verdict == "STUCK",
+            "continue": advanced,
+            "skip_field": supervisor_verdict == "THRASH"
+            or (supervisor_verdict == "STUCK" and fix_attempted),
+            "stuck": supervisor_verdict == "STUCK" and not fix_attempted,
+            "recovered": supervisor_verdict == "OK" and fix_attempted,
+            "diagnosis": issue or None,
             "readback": live_after,
         }
 
@@ -589,8 +704,8 @@ async def audit_fill_row(
     if result.get("skip_field"):
         row["supervisor_skip"] = True
         row["skipped_locked"] = True
-        row["reason"] = "supervisor_thrash_lock"
-    if result.get("stuck"):
+        row["reason"] = str(result.get("issue") or "supervisor_thrash_lock")[:120]
+    if result.get("stuck") or result.get("supervisor_verdict") == "STUCK":
         row["supervisor_stuck"] = True
         row["verified"] = False
         row["ok"] = False

@@ -1,0 +1,689 @@
+<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Interview prep — OmniDex</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/satellite.css">
+<style>
+  main { max-width: 1200px; margin: 0 auto; display: grid; gap: 16px; padding: 16px 20px 48px; }
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 14px 16px; }
+  .panel-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .panel-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); margin: 0; }
+  
+  /* Role selector & matching */
+  .search-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+  @media (max-width: 820px) { .search-grid { grid-template-columns: 1fr; } }
+  
+  .input-wrap { display: flex; flex-direction: column; gap: 6px; }
+  .input-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-mute); }
+  .input-row { display: flex; gap: 8px; }
+  
+  input[type="text"], select {
+    background: var(--bg-elev);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px 12px;
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  input[type="text"]:focus, select:focus {
+    border-color: var(--blue);
+    box-shadow: 0 0 0 1px var(--blue);
+  }
+  input[type="text"] { width: 100%; }
+  
+  /* Quick track pills */
+  .track-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .track-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--surface-tag);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 6px 12px;
+    font-size: 12px;
+    color: var(--text);
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .track-btn:hover { border-color: var(--blue); color: var(--blue); }
+  .track-btn.active {
+    background: var(--blue-dim);
+    border-color: var(--blue);
+    color: #ffffff;
+    font-weight: 600;
+  }
+  .track-btn .badge {
+    font-size: 10px;
+    font-family: var(--mono);
+    padding: 1px 5px;
+    border-radius: 10px;
+    background: rgba(255,255,255,0.08);
+  }
+  
+  /* Match banner */
+  .match-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--surface-inset);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--blue);
+    border-radius: var(--radius-sm);
+    padding: 10px 14px;
+    font-size: 12px;
+  }
+  .match-banner.ds { border-left-color: var(--ok); }
+  .match-banner.mle { border-left-color: var(--warn); }
+  .match-banner.de { border-left-color: var(--blue); }
+  
+  .match-info { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .match-tag {
+    font-size: 11px;
+    font-weight: 700;
+    font-family: var(--mono);
+    padding: 2px 7px;
+    border-radius: var(--radius-sm);
+    text-transform: uppercase;
+  }
+  .tag-ds { background: var(--green-dim); color: var(--ok); border: 1px solid var(--ok); }
+  .tag-mle { background: rgba(232,145,58,0.15); color: var(--warn); border: 1px solid var(--warn); }
+  .tag-de { background: var(--blue-dim); color: var(--blue); border: 1px solid var(--blue); }
+  .tag-gen { background: var(--surface-tag); color: var(--text-dim); border: 1px solid var(--border); }
+  
+  .match-meta { color: var(--text-mute); font-size: 11px; font-family: var(--mono); }
+  .llm-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--ok);
+    font-weight: 500;
+  }
+  
+  /* Filter bar */
+  .filter-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+  .cat-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cat-btn {
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 4px 10px;
+    font-size: 11px;
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+  .cat-btn:hover { border-color: var(--text-dim); color: var(--text); }
+  .cat-btn.active { background: var(--surface-tag); border-color: var(--blue); color: var(--blue); font-weight: 600; }
+  
+  .controls-row { display: flex; gap: 8px; align-items: center; }
+  
+  /* Progress counter */
+  .progress-wrap { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-dim); }
+  .progress-bar-bg { width: 100px; height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; }
+  .progress-bar-fill { height: 100%; background: var(--ok); width: 0%; transition: width 0.3s; }
+  
+  /* Questions list */
+  .question-list { display: grid; gap: 12px; }
+  .q-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .q-card:hover { border-color: var(--border-hi); }
+  .q-card.mastered { border-left: 3px solid var(--ok); }
+  
+  .q-header {
+    padding: 12px 14px;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    cursor: pointer;
+    user-select: none;
+  }
+  
+  .q-check {
+    margin-top: 3px;
+    cursor: pointer;
+    accent-color: var(--ok);
+    width: 16px;
+    height: 16px;
+  }
+  
+  .q-main { flex: 1; min-width: 0; }
+  .q-meta-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+  
+  .pill {
+    display: inline-block;
+    font-size: 10px;
+    font-family: var(--mono);
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    text-transform: uppercase;
+  }
+  .pill-cat { background: var(--surface-tag); color: var(--text-dim); border: 1px solid var(--border); }
+  .pill-core { background: var(--blue-dim); color: var(--blue); border: 1px solid var(--blue); }
+  .pill-med { background: rgba(232,145,58,0.15); color: var(--warn); border: 1px solid var(--warn); }
+  .pill-adv { background: rgba(188,140,255,0.15); color: var(--violet); border: 1px solid var(--violet); }
+  
+  .q-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+    margin: 0;
+    line-height: 1.4;
+  }
+  .q-title.mastered-title { color: var(--text-dim); }
+  
+  .q-toggle-icon {
+    font-size: 11px;
+    color: var(--text-mute);
+    transition: transform 0.2s;
+    padding-top: 4px;
+  }
+  .q-card.open .q-toggle-icon { transform: rotate(180deg); color: var(--blue); }
+  
+  .q-body {
+    display: none;
+    padding: 0 14px 14px 42px;
+    border-top: 1px solid var(--border);
+    margin-top: 4px;
+    padding-top: 12px;
+  }
+  .q-card.open .q-body { display: block; }
+  
+  .section-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-dim);
+    margin: 10px 0 6px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .section-label:first-child { margin-top: 0; }
+  
+  .chip-container { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .key-chip {
+    font-size: 11px;
+    font-family: var(--mono);
+    background: var(--surface-tag);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+  }
+  
+  .outline-list {
+    margin: 0 0 10px;
+    padding-left: 20px;
+    font-size: 13px;
+    color: var(--text);
+    line-height: 1.5;
+  }
+  .outline-list li { margin: 4px 0; }
+  
+  .pitfalls-box {
+    background: var(--red-dim);
+    border: 1px solid rgba(224,85,85,0.3);
+    border-left: 3px solid var(--bad);
+    border-radius: var(--radius-sm);
+    padding: 8px 12px;
+    font-size: 12px;
+    margin-top: 8px;
+  }
+  .pitfalls-box ul { margin: 4px 0 0; padding-left: 18px; color: #f0a0a0; }
+  .pitfalls-box li { margin: 3px 0; }
+  
+  .q-actions { display: flex; gap: 8px; margin-top: 12px; }
+  
+  .empty-state {
+    text-align: center;
+    padding: 40px 20px;
+    color: var(--text-dim);
+    background: var(--card);
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-md);
+  }
+</style>
+</head>
+<body>
+<a class="satellite-skip-link" href="#satellite-main">Skip to main content</a>
+<header class="satellite-header">
+  <a class="satellite-brand" href="/" title="OmniDex dashboard"><span class="mark">OmniDex</span></a>
+  <h1 class="satellite-title">Interview prep</h1>
+  <span class="mute" id="meta-tag">LLM-Free Canned Question Banks</span>
+  <span class="sp"></span>
+  <nav class="satellite-nav" aria-label="OmniDex satellite navigation">
+    <a href="/">Dashboard</a>
+    <a href="/market">Intel</a>
+    <a href="/market/explore">Explorer</a>
+    <a href="/hive">Hive</a>
+    <a href="/cover-letter">Cover letter</a>
+    <a href="/applicant/funnel">Funnel</a>
+    <a href="/applicant/checklist">Checklist</a>
+    <a href="/applicant/prep" aria-current="page">Prep</a>
+    <a href="/applicant/gap">Gap</a>
+    <a href="/applicant/signals">Signals</a>
+    <a href="/applicant/dashboard">Hub</a>
+    <a href="/tools/glossary">Glossary</a>
+  </nav>
+</header>
+
+<main id="satellite-main" tabindex="-1">
+  <!-- Role & Matcher Panel -->
+  <section class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">Role Title Matching &amp; Canned Banks (No LLMs)</h2>
+      <div class="llm-badge">
+        <span aria-hidden="true">✓</span> 100% Deterministic &bull; Zero External AI Calls
+      </div>
+    </div>
+    
+    <div class="search-grid">
+      <div class="input-wrap">
+        <label class="input-label" for="title-input">Job Title Pattern Matcher</label>
+        <div class="input-row">
+          <input id="title-input" type="text" placeholder="e.g. Senior Machine Learning Engineer, Staff Data Scientist, Lead DE, Analytics Engineer..." autocomplete="off">
+          <button id="clear-btn" type="button" class="satellite-btn" title="Clear title">Clear</button>
+        </div>
+      </div>
+      
+      <div class="input-wrap">
+        <label class="input-label" for="job-select">Load From Active Pipeline Job</label>
+        <select id="job-select">
+          <option value="">-- Select active job from dashboard --</option>
+        </select>
+      </div>
+    </div>
+    
+    <!-- Quick Select Track Buttons -->
+    <div class="track-pills">
+      <button type="button" class="track-btn" data-track="data_scientist">
+        <span>🧪 Data Scientist</span>
+        <span class="badge" id="badge-ds">0</span>
+      </button>
+      <button type="button" class="track-btn" data-track="ml_engineer">
+        <span>🤖 ML Eng (Machine Learning)</span>
+        <span class="badge" id="badge-mle">0</span>
+      </button>
+      <button type="button" class="track-btn" data-track="data_engineer">
+        <span>⚡ DE (Data Engineer)</span>
+        <span class="badge" id="badge-de">0</span>
+      </button>
+      <button type="button" class="track-btn" data-track="general">
+        <span>⚙️ General Tech</span>
+        <span class="badge" id="badge-gen">0</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- Match Status Banner -->
+  <div id="match-banner" class="match-banner de">
+    <div class="match-info">
+      <span id="match-tag" class="match-tag tag-de">DE</span>
+      <strong id="match-name">Data Engineer</strong>
+      <span class="mute">&bull;</span>
+      <span id="match-pattern" class="match-meta">Pattern: \bdata\s+eng\b</span>
+    </div>
+    <div class="progress-wrap">
+      <span id="progress-text">0 / 0 Mastered</span>
+      <div class="progress-bar-bg"><div id="progress-bar-fill" class="progress-bar-fill"></div></div>
+    </div>
+  </div>
+
+  <!-- Filter & Search Toolbar -->
+  <section class="panel">
+    <div class="filter-bar">
+      <div class="cat-pills" id="category-pills">
+        <button type="button" class="cat-btn active" data-cat="">All Categories</button>
+      </div>
+      
+      <div class="controls-row">
+        <input id="search-input" type="text" placeholder="Filter questions..." style="width: 180px; padding: 4px 8px; font-size: 12px;">
+        <button id="toggle-expand-btn" type="button" class="satellite-btn" style="font-size: 11px; padding: 4px 8px;">Expand All</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Questions Container -->
+  <div id="questions-container" class="question-list">
+    <div class="empty-state">Loading interview question bank...</div>
+  </div>
+</main>
+
+<script src="/satellite_nav.js"></script>
+<script>
+(function() {
+  const $ = (id) => document.getElementById(id);
+  const STORAGE_KEY = 'jh_prep_mastered_v1';
+  
+  let currentTitle = '';
+  let currentTrackOverride = null;
+  let currentCategory = '';
+  let currentSearchQuery = '';
+  let payloadData = null;
+  let allExpanded = false;
+  
+  // Load mastered state from localStorage
+  function getMasteredSet() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      return new Set(raw ? JSON.parse(raw) : []);
+    } catch (e) {
+      return new Set();
+    }
+  }
+  
+  function saveMastered(id, isMastered) {
+    const set = getMasteredSet();
+    if (isMastered) {
+      set.add(id);
+    } else {
+      set.delete(id);
+    }
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(set)));
+    } catch (e) {}
+    updateProgressUI();
+  }
+
+  function updateProgressUI() {
+    if (!payloadData || !payloadData.questions) return;
+    const mastered = getMasteredSet();
+    const total = payloadData.questions.length;
+    let count = 0;
+    payloadData.questions.forEach(q => {
+      if (mastered.has(q.id)) count++;
+    });
+    $('progress-text').textContent = `${count} / ${total} Mastered`;
+    const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+    $('progress-bar-fill').style.width = pct + '%';
+  }
+
+  // Fetch prep data from API
+  async function fetchPrepData() {
+    const params = new URLSearchParams();
+    if (currentTitle) params.set('title', currentTitle);
+    if (currentTrackOverride) params.set('track', currentTrackOverride);
+    if (currentCategory) params.set('category', currentCategory);
+    if (currentSearchQuery) params.set('q', currentSearchQuery);
+
+    try {
+      const resp = await fetch('/api/applicant/prep?' + params.toString());
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      payloadData = await resp.json();
+      renderUI();
+    } catch (err) {
+      $('questions-container').innerHTML = `<div class="empty-state">Error loading prep questions: ${err.message}</div>`;
+    }
+  }
+
+  // Populate active jobs dropdown from /api/jobs
+  async function loadActiveJobs() {
+    try {
+      const resp = await fetch('/api/jobs?limit=50');
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const jobs = data.jobs || [];
+      const sel = $('job-select');
+      jobs.forEach(j => {
+        if (!j.title) return;
+        const opt = document.createElement('option');
+        opt.value = j.title;
+        opt.textContent = `${j.company || 'Unknown'} — ${j.title}`;
+        sel.appendChild(opt);
+      });
+    } catch (e) {
+      // Non-blocking
+    }
+  }
+
+  function renderUI() {
+    if (!payloadData || !payloadData.ok) return;
+    
+    const track = payloadData.track || {};
+    const match = payloadData.match || {};
+    const questions = payloadData.questions || [];
+    const tracksList = payloadData.available_tracks || [];
+    
+    // Update track badges count
+    tracksList.forEach(t => {
+      if (t.id === 'data_scientist') $('badge-ds').textContent = t.question_count;
+      if (t.id === 'ml_engineer') $('badge-mle').textContent = t.question_count;
+      if (t.id === 'data_engineer') $('badge-de').textContent = t.question_count;
+      if (t.id === 'general') $('badge-gen').textContent = t.question_count;
+    });
+
+    // Update track button active states
+    document.querySelectorAll('.track-btn').forEach(btn => {
+      const tid = btn.getAttribute('data-track');
+      btn.classList.toggle('active', tid === track.id);
+    });
+
+    // Update match banner
+    const banner = $('match-banner');
+    banner.className = 'match-banner ' + (
+      track.id === 'data_scientist' ? 'ds' :
+      track.id === 'ml_engineer' ? 'mle' :
+      track.id === 'data_engineer' ? 'de' : 'gen'
+    );
+    
+    const tag = $('match-tag');
+    tag.textContent = track.short_name || track.name;
+    tag.className = 'match-tag ' + (
+      track.id === 'data_scientist' ? 'tag-ds' :
+      track.id === 'ml_engineer' ? 'tag-mle' :
+      track.id === 'data_engineer' ? 'tag-de' : 'tag-gen'
+    );
+
+    $('match-name').textContent = track.name + (track.description ? ` — ${track.description}` : '');
+    
+    const patText = match.pattern_matched 
+      ? `Pattern: ${match.pattern_matched} (matched "${match.matched_keyword}")` 
+      : (match.confidence === 'fallback' ? 'Default / General Bank' : 'Selected Track');
+    $('match-pattern').textContent = patText;
+
+    // Render category pills
+    const catContainer = $('category-pills');
+    catContainer.innerHTML = '';
+    
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'cat-btn' + (currentCategory === '' ? ' active' : '');
+    allBtn.textContent = 'All Categories';
+    allBtn.onclick = () => { currentCategory = ''; fetchPrepData(); };
+    catContainer.appendChild(allBtn);
+
+    const categories = payloadData.categories || [];
+    categories.forEach(cat => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cat-btn' + (currentCategory === cat ? ' active' : '');
+      btn.textContent = cat;
+      btn.onclick = () => { currentCategory = cat; fetchPrepData(); };
+      catContainer.appendChild(btn);
+    });
+
+    // Render questions
+    renderQuestions(questions);
+    updateProgressUI();
+  }
+
+  function renderQuestions(questions) {
+    const container = $('questions-container');
+    if (!questions || questions.length === 0) {
+      container.innerHTML = '<div class="empty-state">No interview questions match your current filters.</div>';
+      return;
+    }
+
+    const mastered = getMasteredSet();
+    container.innerHTML = '';
+
+    questions.forEach((q, idx) => {
+      const isMastered = mastered.has(q.id);
+      const card = document.createElement('div');
+      card.className = 'q-card' + (isMastered ? ' mastered' : '') + (allExpanded ? ' open' : '');
+      card.id = 'card-' + q.id;
+
+      // Difficulty badge class
+      const diffClass = q.difficulty === 'Core' ? 'pill-core' : (q.difficulty === 'Advanced' ? 'pill-adv' : 'pill-med');
+
+      const keyChipsHtml = (q.key_points || []).map(kp => `<span class="key-chip">${escapeHtml(kp)}</span>`).join('');
+      const outlineHtml = (q.sample_outline || []).map(step => `<li>${escapeHtml(step)}</li>`).join('');
+      const pitfallsHtml = (q.pitfalls || []).map(p => `<li>${escapeHtml(p)}</li>`).join('');
+
+      card.innerHTML = `
+        <div class="q-header">
+          <input type="checkbox" class="q-check" title="Mark as reviewed / mastered" ${isMastered ? 'checked' : ''}>
+          <div class="q-main">
+            <div class="q-meta-row">
+              <span class="pill pill-cat">${escapeHtml(q.category || '')}</span>
+              <span class="pill ${diffClass}">${escapeHtml(q.difficulty || 'Core')}</span>
+              <span class="mute" style="font-size: 10px; font-family: var(--mono);">${escapeHtml(q.id)}</span>
+            </div>
+            <h3 class="q-title ${isMastered ? 'mastered-title' : ''}">${escapeHtml(q.question)}</h3>
+          </div>
+          <span class="q-toggle-icon" aria-hidden="true">&#9660;</span>
+        </div>
+        <div class="q-body">
+          <div class="section-label">🔑 Key Concepts &amp; Keywords to Mention</div>
+          <div class="chip-container">${keyChipsHtml}</div>
+          
+          <div class="section-label">📋 Suggested Answer Framework</div>
+          <ol class="outline-list">${outlineHtml}</ol>
+          
+          ${q.pitfalls && q.pitfalls.length ? `
+            <div class="section-label" style="color: var(--bad);">⚠️ Common Pitfalls &amp; Traps</div>
+            <div class="pitfalls-box">
+              <ul>${pitfallsHtml}</ul>
+            </div>
+          ` : ''}
+
+          <div class="q-actions">
+            <button type="button" class="satellite-btn copy-btn" style="font-size: 11px; padding: 4px 8px;">Copy Question</button>
+          </div>
+        </div>
+      `;
+
+      // Accordion click
+      const header = card.querySelector('.q-header');
+      header.onclick = (e) => {
+        if (e.target.classList.contains('q-check')) return;
+        card.classList.toggle('open');
+      };
+
+      // Checkbox click
+      const check = card.querySelector('.q-check');
+      check.onchange = (e) => {
+        const checked = e.target.checked;
+        saveMastered(q.id, checked);
+        card.classList.toggle('mastered', checked);
+        card.querySelector('.q-title').classList.toggle('mastered-title', checked);
+      };
+
+      // Copy button
+      const copyBtn = card.querySelector('.copy-btn');
+      copyBtn.onclick = () => {
+        const textToCopy = `Question: ${q.question}\n\nKey Concepts:\n${(q.key_points || []).map(k => '- ' + k).join('\n')}\n\nOutline:\n${(q.sample_outline || []).map(s => s).join('\n')}`;
+        navigator.clipboard.writeText(textToCopy).then(() => {
+          copyBtn.textContent = 'Copied!';
+          setTimeout(() => { copyBtn.textContent = 'Copy Question'; }, 1500);
+        });
+      };
+
+      container.appendChild(card);
+    });
+  }
+
+  function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  // Event handlers
+  let searchTimer = null;
+  $('title-input').addEventListener('input', (e) => {
+    currentTitle = e.target.value.trim();
+    currentTrackOverride = null; // Typing overrides explicit button selection
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(fetchPrepData, 250);
+  });
+
+  $('clear-btn').addEventListener('click', () => {
+    $('title-input').value = '';
+    currentTitle = '';
+    currentTrackOverride = null;
+    fetchPrepData();
+  });
+
+  $('job-select').addEventListener('change', (e) => {
+    const val = e.target.value;
+    if (val) {
+      $('title-input').value = val;
+      currentTitle = val;
+      currentTrackOverride = null;
+      fetchPrepData();
+    }
+  });
+
+  document.querySelectorAll('.track-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tid = btn.getAttribute('data-track');
+      currentTrackOverride = tid;
+      fetchPrepData();
+    });
+  });
+
+  let filterTimer = null;
+  $('search-input').addEventListener('input', (e) => {
+    currentSearchQuery = e.target.value.trim();
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(fetchPrepData, 200);
+  });
+
+  $('toggle-expand-btn').addEventListener('click', () => {
+    allExpanded = !allExpanded;
+    $('toggle-expand-btn').textContent = allExpanded ? 'Collapse All' : 'Expand All';
+    document.querySelectorAll('.q-card').forEach(c => {
+      c.classList.toggle('open', allExpanded);
+    });
+  });
+
+  // URL query params initialization
+  const urlParams = new URLSearchParams(window.location.search);
+  const initialTitle = urlParams.get('title');
+  const initialTrack = urlParams.get('track');
+  if (initialTitle) {
+    $('title-input').value = initialTitle;
+    currentTitle = initialTitle;
+  }
+  if (initialTrack) {
+    currentTrackOverride = initialTrack;
+  }
+
+  loadActiveJobs();
+  fetchPrepData();
+})();
+</script>
+</body>
+</html>

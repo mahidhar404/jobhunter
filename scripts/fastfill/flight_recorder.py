@@ -394,7 +394,15 @@ def get_flight(report: dict[str, Any] | None) -> FlightRecorder | None:
     if not report:
         return None
     rec = report.get("_flight_recorder")
-    return rec if isinstance(rec, FlightRecorder) else None
+    if isinstance(rec, FlightRecorder):
+        return rec
+    # Workday inner report: share the outer fast_fill run's recorder (same run.log).
+    parent = report.get("_step_report")
+    if isinstance(parent, dict) and parent is not report:
+        prec = parent.get("_flight_recorder")
+        if isinstance(prec, FlightRecorder):
+            return prec
+    return None
 
 
 def note_flight(report: dict[str, Any] | None, event: str, **kwargs: Any) -> dict[str, Any] | None:

@@ -1,0 +1,201 @@
+﻿<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Application funnel — OmniDex</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/satellite.css">
+<style>
+  html, body { min-height: 100%; font-size: 13px; }
+  .fn-sub { color: var(--text-dim); font-size: 11px; max-width: 480px; margin: 2px 0 0; }
+  #meta { font-size: 11px; color: var(--text-mute); font-family: var(--mono); margin-left: auto; }
+  main { max-width: 1100px; display: grid; gap: 14px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .card, section {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 11px 13px;
+  }
+  .card .k { color: var(--text-dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .card .v { font-size: 22px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .card .s { color: var(--text-mute); font-size: 11px; margin-top: 2px; }
+  section h2 {
+    font-size: 11px; margin: 0 0 8px; color: var(--text-dim);
+    text-transform: uppercase; letter-spacing: 0.06em;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--text-dim); font-weight: 500; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .bar { height: 8px; background: var(--surface-inset); border-radius: 4px; overflow: hidden; border: 1px solid var(--border); }
+  .bar > i { display: block; height: 100%; background: var(--blue); }
+  .notebox {
+    border-left: 3px solid var(--blue); background: var(--blue-dim); padding: 8px 12px;
+    border-radius: 4px; font-size: 12px;
+  }
+  .ok { color: var(--ok); } .warn { color: var(--warn); }
+  .satellite-toolbar label { color: var(--text-dim); font-size: 12px; }
+</style>
+</head>
+<body>
+<a class="satellite-skip-link" href="#satellite-main">Skip to main content</a>
+<header class="satellite-header">
+  <a class="satellite-brand" href="/" title="OmniDex dashboard"><span class="mark">OmniDex</span></a>
+  <div>
+    <h1 class="satellite-title">Application funnel</h1>
+    <p class="fn-sub" id="basis">Turbo funnel from jobs.db — live while the store revision changes. LLM-free.</p>
+  </div>
+  <span class="sp"></span>
+  <nav class="satellite-nav" aria-label="OmniDex satellite navigation">
+    <a href="/">Dashboard</a>
+    <a href="/market">Intel</a>
+    <a href="/market/explore">Explorer</a>
+    <a href="/hive">Hive</a>
+    <a href="/cover-letter">Cover letter</a>
+    <a href="/applicant/funnel" aria-current="page">Funnel</a>
+    <a href="/applicant/checklist">Checklist</a>
+    <a href="/applicant/prep">Prep</a>
+    <a href="/applicant/gap">Gap</a>
+    <a href="/applicant/signals">Signals</a>
+    <a href="/applicant/dashboard">Hub</a>
+    <a href="/tools/glossary">Glossary</a>
+  </nav>
+</header>
+<div class="satellite-toolbar">
+  <button id="refresh" type="button" class="satellite-btn">Refresh</button>
+  <span id="meta"></span>
+</div>
+<main id="satellite-main" tabindex="-1" aria-live="polite" aria-busy="true">
+  <div class="cards satellite-skeleton-cards" id="funnel-loading" aria-hidden="true"></div>
+</main>
+<script src="/satellite_nav.js"></script>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt = (v) => v == null ? '—' : String(v);
+const pct = (v) => v == null ? '—' : v + '%';
+const skel = () => (window.SatelliteNav ? SatelliteNav.cardsSkeletonHTML(8) : '');
+const emptyState = (msg, detail) => (window.SatelliteNav ? SatelliteNav.emptyStateHTML(msg, detail) : `<div class="notebox">${esc(msg)}</div>`);
+let rev = null;
+let pollMs = 8000;
+let timer = null;
+$('funnel-loading').innerHTML = skel();
+
+function table(rows, cols) {
+  return '<table><tr>' + cols.map(c => `<th class="${c.n ? 'n' : ''}">${esc(c.h)}</th>`).join('') +
+    '</tr>' + rows.map(r => '<tr>' + cols.map(c => `<td class="${c.n ? 'n' : ''}">${c.f(r)}</td>`).join('') + '</tr>').join('') + '</table>';
+}
+
+function arm() {
+  if (timer) clearInterval(timer);
+  timer = setInterval(() => load(false, true), pollMs);
+}
+
+async function load(force, silent) {
+  const main = $('#satellite-main');
+  if (!silent) {
+    main.setAttribute('aria-busy', 'true');
+    main.innerHTML = `<div class="cards satellite-skeleton-cards" aria-hidden="true">${skel()}</div>`;
+  }
+  const q = new URLSearchParams();
+  if (force) q.set('refresh', '1');
+  else if (rev != null) q.set('since', String(rev));
+  const qs = q.toString();
+  const url = '/api/applicant/funnel' + (qs ? '?' + qs : '');
+  let r;
+  try {
+    r = await fetch(url, { credentials: 'same-origin' });
+  } catch (err) {
+    if (!silent) main.innerHTML = emptyState('Funnel unavailable.', 'network');
+    else $('#meta').textContent = 'live · refresh failed';
+    main.setAttribute('aria-busy', 'false');
+    return;
+  }
+  if (r.status === 401) { location.href = '/login'; return; }
+  if (r.status === 403) { main.innerHTML = emptyState('Owner session required.'); main.setAttribute('aria-busy', 'false'); return; }
+  const d = await r.json();
+  if (!d.ok) {
+    if (!silent) main.innerHTML = emptyState('Funnel unavailable.', esc(d.error));
+    else $('#meta').textContent = 'live · refresh failed';
+    main.setAttribute('aria-busy', 'false');
+    return;
+  }
+  if (typeof d.poll_ms === 'number' && d.poll_ms >= 2000 && d.poll_ms !== pollMs) {
+    pollMs = d.poll_ms;
+    arm();
+  }
+  if (d.unchanged) {
+    const stamp = d.revision == null ? rev : d.revision;
+    $('#meta').textContent = 'live · turbo · rev ' + stamp + ' · unchanged';
+    main.setAttribute('aria-busy', 'false');
+    return;
+  }
+  if (d.revision != null) rev = d.revision;
+  render(d);
+}
+
+function render(d) {
+  if (d.basis) $('#basis').textContent = d.basis;
+  const stamp = d.revision == null ? '—' : d.revision;
+  const mode = d.turbo ? 'turbo' : 'live';
+  $('#meta').textContent = mode + ' · rev ' + stamp + (d.stale ? ' · stale' : '') + ' · ' + (d.generated_at || '');
+  const h = d.headline || {};
+  const q = d.queue || {}, c = d.checklist || {}, lc = d.lifecycle || {};
+  const cards = [
+    ['Active queue', h.active_jobs, 'sidebar buckets', ''],
+    ['Open', h.open, 'needs apply URL', ''],
+    ['In progress', h.in_progress, 'tailor / fill', ''],
+    ['Stuck', h.stuck, 'CAPTCHA or blocked', h.stuck ? 'warn' : 'ok'],
+    ['Ready for review', h.ready_for_review, 'awaiting human submit', h.ready_for_review ? 'ok' : ''],
+    ['Applied', h.applied, 'submitted', h.applied ? 'ok' : ''],
+    ['Checklist filled', pct(h.checklist_filled_pct), 'of active jobs', 'warn'],
+    ['Fill w/ leftovers', h.with_leftovers, 'needs cleanup', h.with_leftovers ? 'warn' : 'ok'],
+  ];
+  const maxQ = Math.max(1, ...(q.rows || []).map(x => x.count));
+  let html = '<div class="cards">' + cards.map(([k, v, s, cls]) =>
+    `<div class="card"><div class="k">${esc(k)}</div><div class="v ${cls}">${esc(v)}</div><div class="s">${esc(s)}</div></div>`,
+  ).join('') + '</div>';
+  html += `<div class="notebox">${esc(d.basis || '')} Fill quality (strict PASS) lives on <a href="/hive">Hive analytics</a> — separate from this jobs.db funnel.</div>`;
+  html += '<section><h2>Queue funnel</h2>' + esc(q.note || '') +
+    table(q.rows || [], [
+      { h: 'Bucket', f: r => esc(r.label) },
+      { h: 'Jobs', n: 1, f: r => fmt(r.count) },
+      { h: '% active', n: 1, f: r => pct(r.share_pct) },
+      { h: '', f: r => `<div class="bar"><i style="width:${100 * r.count / maxQ}%"></i></div>` },
+    ]) + '</section>';
+  html += '<section><h2>Checklist completion</h2>' + esc(c.note || '') +
+    table(c.rows || [], [
+      { h: 'Step', f: r => esc(r.label) },
+      { h: 'Jobs', n: 1, f: r => fmt(r.count) },
+      { h: '% of active', n: 1, f: r => pct(r.share_pct) },
+      { h: 'Step conv.', n: 1, f: r => pct(r.step_conversion_pct) },
+    ]) + '</section>';
+  html += '<section><h2>Lifecycle statuses</h2>' + esc(lc.note || '') +
+    table(lc.rows || [], [
+      { h: 'Status', f: r => esc(r.label) },
+      { h: 'Count', n: 1, f: r => fmt(r.count) },
+      { h: '%', n: 1, f: r => pct(r.share_pct) },
+    ]) + '</section>';
+  const main = $('#satellite-main');
+  main.innerHTML = html;
+  main.setAttribute('aria-busy', 'false');
+}
+
+$('#refresh').onclick = () => load(true, false);
+load(false, false);
+arm();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (timer) clearInterval(timer);
+    timer = null;
+  } else {
+    load(false, true);
+    arm();
+  }
+});
+</script>
+</body>
+</html>

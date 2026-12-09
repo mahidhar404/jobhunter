@@ -26,9 +26,17 @@ from verified_select import (
     _fuzzy_school_score,
     _is_salary_like,
     _is_school_like,
+    click_option_exact_text,
+    click_first_visible_option,
     fill_typable_dropdown,
+    how_heard_filter_tokens,
+    is_multiselect_uncommitted,
     is_placeholder_select_value,
+    location_display_matches,
+    location_option_aliases,
+    looks_like_phone_country_or_address_chip,
     normalize_select_answer,
+    pick_best_scored_option,
     read_gh_select_display,
     select_readback_ok,
     typable_dropdown_narrow_and_click,
@@ -43,6 +51,24 @@ OPTION_ALIASES: dict[str, list[str]] = {
         "United States +1",
         "USA",
         "US",
+    ],
+    "PHONE_COUNTRY_CODE": [
+        "United States of America (+1)",
+        "United States (+1)",
+        "United States of America",
+        "United States",
+        "+1",
+    ],
+    "PHONE_DEVICE": [
+        "Mobile",
+        "Cell",
+        "Cellular",
+        "Personal - Cell",
+        "Personal - Mobile",
+        "Mobile Phone",
+        "Cell Phone",
+        "Wireless",
+        "Home",
     ],
     "ADDRESS_CITY": [
         # build_value_map supplies city; callers usually pass "Springfield" etc.
@@ -82,6 +108,10 @@ OPTION_ALIASES: dict[str, list[str]] = {
         "I agree",
         "I consent",
         "Yes",
+        "Confirm Consent",
+        "I confirm consent",
+        "I have read and consent to the terms and conditions",
+        "I agree to the terms and conditions",
         "Agree",
         "Consent",
         "Accept",
@@ -157,6 +187,13 @@ OPTION_ALIASES: dict[str, list[str]] = {
         "Flexible",
         "Discuss",
         "Competitive",
+        "Annual",
+        "Annually",
+        "Yearly",
+        "Per year",
+        "Per annum",
+        "Hourly",
+        "Per hour",
         "Other",
     ],
     "DEGREE": [
@@ -211,6 +248,30 @@ OPTION_ALIASES: dict[str, list[str]] = {
         "Computing",
         "Other",
     ],
+    "LANGUAGE_READ": [
+        "Fluent",
+        "Advanced",
+        "Professional working proficiency",
+        "Native / Bilingual",
+        "Native",
+        "Full professional proficiency",
+    ],
+    "LANGUAGE_SPEAK": [
+        "Fluent",
+        "Advanced",
+        "Professional working proficiency",
+        "Native / Bilingual",
+        "Native",
+        "Full professional proficiency",
+    ],
+    "LANGUAGE_WRITE": [
+        "Fluent",
+        "Advanced",
+        "Professional working proficiency",
+        "Native / Bilingual",
+        "Native",
+        "Full professional proficiency",
+    ],
     "SCHOOL": [
         # Dummy primary: University of Alabama, Tuscaloosa (curated GH lists)
         "University of Alabama, Tuscaloosa",
@@ -253,11 +314,34 @@ OPTION_ALIASES: dict[str, list[str]] = {
         "ASAP",
         "2 weeks",
         "Two weeks",
+        "2 weeks notice",
+        "Two weeks notice",
+        "14 days",
+        "4 weeks",
+        "1 month",
+        "One month",
+        "30 days",
+    ],
+    "YEARS_EXPERIENCE": [
+        "Less than 1 year",
+        "0-1 years",
+        "1 year",
+        "2 years",
+        "3 years",
+        "4 years",
+        "5 years",
+        "1-3 years",
+        "3-5 years",
+        "5+ years",
+        "7+ years",
+        "10+ years",
     ],
     "AGE_RANGE": [
         "Prefer not to disclose",
         "Prefer not to say",
         "Prefer not to answer",
+        "I prefer not to answer",
+        "I prefer not to disclose",
         "Decline to self identify",
         "Decline to answer",
         "I don't wish to answer",
@@ -267,6 +351,8 @@ OPTION_ALIASES: dict[str, list[str]] = {
         "Prefer not to disclose",
         "Prefer not to say",
         "Prefer not to answer",
+        "I prefer not to answer",
+        "I prefer not to disclose",
         "Decline to self identify",
         "Decline to answer",
         "I don't wish to answer",
@@ -278,9 +364,10 @@ OPTION_ALIASES: dict[str, list[str]] = {
         "Prefer not to say",
         "Prefer not to disclose",
         "Prefer not to answer",
-        "Decline to answer",
+        "I prefer not to answer",
         "I prefer not to say",
         "I prefer not to disclose",
+        "Decline to answer",
         "Choose not to disclose",
         "Decline",
     ],
@@ -319,7 +406,11 @@ OPTION_ALIASES: dict[str, list[str]] = {
         "Decline to Self Identify",
         "Decline to self identify",
         "Decline to self-identify",
+        "Not Specified",
+        "Not Declaring",
+        "Not Declared",
         "Decline to answer",
+        "I prefer not to answer",
         "Prefer not to say",
         "Prefer not to answer",
         "I don't wish to answer",
@@ -431,8 +522,85 @@ _YESNO_SELECT_TYPES = frozenset(
         "FELONY",
         "EMPLOYEE_REFERRAL",
         "ACCOMMODATIONS",
+        "SPONSORSHIP",
     }
 )
+
+_LOCATION_SELECT_TYPES = frozenset({"ADDRESS_CITY", "LOCATION"})
+
+_OPTION_SELECTORS = (
+    ".select__option",
+    "[id*='react-select'][id*='option']",
+    "[role='listbox'] [role='option']",
+    "[role='option']",
+)
+
+
+def _score_fn_for(field_type: str):
+    """Score options with field-type guards (city≠country, sponsorship traps)."""
+    ft = (field_type or "").upper()
+
+    def _fn(opt_text: str, alias: str) -> int:
+        return _score_option(opt_text, alias, field_type=ft)
+
+    return _fn
+
+
+def gh_how_heard_committed(
+    shown: str | None,
+    candidates: Iterable[str] | None = None,
+    *,
+    picked: str = "",
+) -> bool:
+    """True when GH react-select how-heard shows a committed chip (not filter text).
+
+    Workday ``N items selected`` chrome is optional. Filter-only readback
+    (typed token with no chip) must never count as committed.
+    """
+    s = (shown or "").strip()
+    if not s or is_placeholder_select_value(s) or is_multiselect_uncommitted(s):
+        return False
+    if looks_like_phone_country_or_address_chip(s):
+        return False
+    cands = [c for c in (candidates or []) if c]
+    if picked and picked.strip():
+        cands = [picked.strip(), *cands]
+    if not cands:
+        return False
+    score_fn = _score_fn_for("HOW_HEARD")
+    if select_readback_ok(s, cands, picked=picked or s, score_fn=score_fn, min_score=50):
+        return True
+    # Chip label may be a single leaf while candidates list is long.
+    try:
+        from fill_verify import how_heard_leaf_candidates
+
+        for leaf in how_heard_leaf_candidates():
+            if leaf and leaf.lower() in s.lower():
+                if select_readback_ok(
+                    s, [leaf, *cands], picked=leaf, score_fn=score_fn, min_score=45
+                ):
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def _location_aliases_for_value(value: str) -> list[str]:
+    """Springfield + IL + United States aliases for GH Location selects."""
+    city = (value or "").strip()
+    city_head = city.split(",")[0].strip() if city else ""
+    if not city_head:
+        city_head = "Springfield"
+    state = "IL"
+    st_full = "Illinois"
+    if "," in city:
+        parts = [p.strip() for p in city.split(",") if p.strip()]
+        if len(parts) >= 2 and len(parts[1]) <= 3:
+            state = parts[1].upper()
+            st_full = "Illinois" if state == "IL" else parts[1]
+    return location_option_aliases(
+        city_head, state=state, state_full=st_full, country="United States"
+    )
 
 
 def is_post_resume_reassert_via(via: str) -> bool:
@@ -459,6 +627,21 @@ def aliases_for(field_type: str, value: str) -> list[str]:
     out: list[str] = []
     raw_aliases = list(OPTION_ALIASES.get(field_type or "", []))
     vlow = (value or "").lower()
+    if field_type == "YEARS_EXPERIENCE":
+        m_num = re.search(r"(\d+(?:\.\d+)?)", vlow)
+        if m_num:
+            try:
+                years = int(float(m_num.group(1)))
+            except Exception:
+                years = 0
+            if years > 0:
+                dynamic = [
+                    f"{years} years",
+                    f"{years} year",
+                    f"{years}+ years",
+                    f"{max(0, years - 1)}-{years + 1} years",
+                ]
+                raw_aliases = [*dynamic, *raw_aliases]
     if field_type == "DEGREE":
         wants_doctorate = bool(
             re.search(r"\bph\.?d\.?\b|\bdoctorate\b|\bdoctoral\b|\bdoctor\s+of\b", vlow)
@@ -528,6 +711,10 @@ def aliases_for(field_type: str, value: str) -> list[str]:
     for cand in [value, *raw_aliases]:
         if cand and cand not in out:
             out.append(cand)
+    if field_type in _LOCATION_SELECT_TYPES:
+        for loc_a in _location_aliases_for_value(value):
+            if loc_a and loc_a not in out:
+                out.append(loc_a)
     return out
 
 
@@ -649,10 +836,185 @@ def iti_flag_matches_country(flag_class: str, cands: list[str], picked: str = ""
     return flag_iso in expected
 
 
-def _score_option(opt_text: str, alias: str) -> int:
+_UNIT_WORD_NUMBERS: dict[str, int] = {
+    "zero": 0,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+}
+
+_UNIT_CANONICAL: dict[str, str] = {
+    "year": "year",
+    "years": "year",
+    "yr": "year",
+    "yrs": "year",
+    "month": "month",
+    "months": "month",
+    "mo": "month",
+    "mos": "month",
+    "week": "week",
+    "weeks": "week",
+    "wk": "week",
+    "wks": "week",
+    "day": "day",
+    "days": "day",
+    "hour": "hour",
+    "hours": "hour",
+    "hr": "hour",
+    "hrs": "hour",
+}
+
+_UNIT_TO_DAYS: dict[str, float] = {
+    "year": 365.0,
+    "month": 30.0,
+    "week": 7.0,
+    "day": 1.0,
+    "hour": 1.0 / 24.0,
+}
+
+
+def _replace_word_numbers(text: str) -> str:
+    out = text
+    for word, n in _UNIT_WORD_NUMBERS.items():
+        out = re.sub(rf"\b{re.escape(word)}\b", str(n), out, flags=re.I)
+    return out
+
+
+def _canonical_unit(text: str) -> str:
+    t = (text or "").lower().strip()
+    return _UNIT_CANONICAL.get(t, t)
+
+
+def _parse_unit_interval(text: str) -> tuple[float, float, str] | None:
+    """Parse values like `2 weeks`, `3-5 years`, `10+ years` into a numeric interval."""
+    s = _replace_word_numbers((text or "").lower())
+    unit_m = re.search(
+        r"\b(years?|yrs?|yr|months?|mos?|mo|weeks?|wks?|wk|days?|hours?|hrs?|hr)\b",
+        s,
+    )
+    if not unit_m:
+        return None
+    unit = _canonical_unit(unit_m.group(1))
+    if unit not in _UNIT_TO_DAYS:
+        return None
+
+    m_less = re.search(r"\bless\s+than\s+(\d+(?:\.\d+)?)\b", s)
+    if m_less:
+        return 0.0, float(m_less.group(1)), unit
+
+    m_plus = re.search(r"\b(\d+(?:\.\d+)?)\s*\+\b", s)
+    if m_plus:
+        return float(m_plus.group(1)), float("inf"), unit
+
+    m_range = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:-|to)\s*(\d+(?:\.\d+)?)\b", s)
+    if m_range:
+        lo = float(m_range.group(1))
+        hi = float(m_range.group(2))
+        if hi < lo:
+            lo, hi = hi, lo
+        return lo, hi, unit
+
+    m_single = re.search(r"\b(\d+(?:\.\d+)?)\b", s)
+    if m_single:
+        v = float(m_single.group(1))
+        return v, v, unit
+    return None
+
+
+def _interval_to_days(iv: tuple[float, float, str]) -> tuple[float, float]:
+    lo, hi, unit = iv
+    scale = _UNIT_TO_DAYS.get(unit, 1.0)
+    return lo * scale, hi * scale
+
+
+def _score_unit_interval_match(opt_text: str, alias: str) -> int | None:
+    """Score unit/range overlaps; None means this heuristic is not applicable."""
+    opt_iv = _parse_unit_interval(opt_text)
+    alias_iv = _parse_unit_interval(alias)
+    if not opt_iv or not alias_iv:
+        return None
+    opt_lo, opt_hi = _interval_to_days(opt_iv)
+    al_lo, al_hi = _interval_to_days(alias_iv)
+    overlap = min(opt_hi, al_hi) - max(opt_lo, al_lo)
+    if overlap < 0:
+        return 0
+    if opt_lo == al_lo and opt_hi == al_hi:
+        return 98
+    return 90
+
+
+def _salary_cadence_key(text: str) -> str:
+    s = (text or "").lower()
+    if not s:
+        return ""
+    if re.search(r"per\s+year|yearly|annual|annually|per\s+annum", s):
+        return "yearly"
+    if re.search(r"per\s+hour|hourly", s):
+        return "hourly"
+    if re.search(r"per\s+month|monthly", s):
+        return "monthly"
+    if re.search(r"per\s+week|weekly", s):
+        return "weekly"
+    return ""
+
+
+def _score_option(opt_text: str, alias: str, *, field_type: str = "") -> int:
     o_raw, a = (opt_text or "").strip(), (alias or "").lower().strip()
     if not o_raw or not a:
         return 0
+    ft = (field_type or "").upper()
+    if ft in _LOCATION_SELECT_TYPES:
+        if looks_like_dial_code_option(o_raw) and not looks_like_dial_code_option(alias):
+            return 0
+        if is_dial_only_display(o_raw):
+            return 0
+        o_l0 = o_raw.lower().strip()
+        if o_l0 in (
+            "united states",
+            "united states of america",
+            "usa",
+            "us",
+        ) and "," not in (alias or ""):
+            return 0
+        if looks_like_phone_country_or_address_chip(o_raw) and "," not in o_raw:
+            return 0
+        if "," in o_raw and "," in (alias or ""):
+            o_parts = [p.strip().lower() for p in o_raw.split(",") if p.strip()]
+            a_parts = [p.strip().lower() for p in alias.split(",") if p.strip()]
+            if len(o_parts) >= 2 and len(a_parts) >= 2:
+                o_st, a_st = o_parts[1], a_parts[1]
+                if o_st != a_st and not (
+                    (o_st in ("il", "illinois") and a_st in ("il", "illinois"))
+                    or (o_st in ("mo", "missouri") and a_st in ("mo", "missouri"))
+                ):
+                    # Different state — never soft-match on shared city name only.
+                    if o_st[:2] != a_st[:2] or (
+                        len(o_st) > 2 and len(a_st) > 2 and o_st != a_st
+                    ):
+                        return 0
+                if o_parts[0] == a_parts[0] and (
+                    (o_st in ("il", "illinois") and a_st in ("il", "illinois"))
+                    or o_st == a_st
+                ):
+                    return 92
+        if "," not in (alias or "") and "," in o_raw:
+            city_a = (alias or "").split(",")[0].strip().lower() or (alias or "").lower()
+            o_city = o_raw.split(",")[0].strip().lower()
+            if city_a and o_city == city_a and (
+                "illinois" in o_l0 or re.search(r",\s*il\b", o_l0)
+            ):
+                return 86
+            if city_a and o_city == city_a and "missouri" in o_l0:
+                return 0
     # Confusable US states — keep LOCAL (do NOT import verified_select;
     # circular import with verified_select._default_score_option → recursion).
     # ATS2-014: full pair table, not only IL↔ID.
@@ -718,6 +1080,16 @@ def _score_option(opt_text: str, alias: str) -> int:
         sal = _fuzzy_salary_score(opt_text, alias)
         if sal:
             return sal
+    if ft == "SALARY_EXPECTED":
+        cad_o = _salary_cadence_key(opt_text)
+        cad_a = _salary_cadence_key(alias)
+        if cad_o and cad_a:
+            return 96 if cad_o == cad_a else 0
+
+    if ft in {"YEARS_EXPERIENCE", "NOTICE_PERIOD"}:
+        iv_score = _score_unit_interval_match(opt_text, alias)
+        if iv_score is not None:
+            return iv_score
 
     # School / institution — compare name head before city comma
     if _is_school_like(opt_text) or _is_school_like(alias):
@@ -748,6 +1120,15 @@ def _score_option(opt_text: str, alias: str) -> int:
     a_lvl, o_lvl = _degree_level(a), _degree_level(o)
     if a_lvl and o_lvl and a_lvl != o_lvl:
         return 0
+    # Same coarse level is not enough: Masters of Technology ≠ Master's Degree.
+    if a_lvl == "master" and o_lvl == "master":
+        _spec = re.compile(
+            r"technolog|engineering|\bm\.?\s*tech\b|\barts\b|\bbusiness\b|\bmba\b|"
+            r"\bfinance\b|\blaw\b|\bcommerce\b",
+            re.I,
+        )
+        if bool(_spec.search(o)) != bool(_spec.search(a)):
+            return 0
     # Bare "degree" must not soft-match across levels when one side is leveled
     if (a_lvl or o_lvl) and (
         re.fullmatch(r"degrees?", a) or re.fullmatch(r"degrees?", o)
@@ -957,6 +1338,21 @@ def _score_option(opt_text: str, alias: str) -> int:
     if a in ("us citizen", "u.s. citizen", "citizen", "permanent resident"):
         if o == a or a in o or o in a:
             return 95
+    if ft in _LOCATION_SELECT_TYPES and "," in (alias or ""):
+        try:
+            if location_display_matches(
+                o_raw,
+                [alias],
+                city=(alias or "").split(",")[0].strip(),
+                state="IL",
+                state_full="Illinois",
+                country="United States",
+                score_fn=lambda x, y: _score_option(x, y, field_type=ft),
+                min_score=45,
+            ):
+                return 88
+        except Exception:
+            pass
     return 0
 
 
@@ -1050,6 +1446,13 @@ def _type_fragment_for(field_type: str, cands: list[str]) -> str:
             if al == "other":
                 return "Other"
         return ""
+    if field_type in _LOCATION_SELECT_TYPES:
+        loc_aliases = _location_aliases_for_value(cands[0] if cands else "")
+        for a in loc_aliases:
+            if a and "," in a:
+                return a.split(",")[0].strip()[:24]
+        head = (cands[0] if cands else "").split(",")[0].strip()
+        return head[:24] if head else ""
     if field_type == "SCHOOL":
         # Long "University of X, City" fragments often zero GH school menus
         # (virtualized). Prefer institution token (Alabama), NOT city (Tuscaloosa)
@@ -1236,7 +1639,24 @@ def _shown_matches_cands(shown: str, cands: list[str], *, field_type: str = "") 
         preferred = [c for c in cands if c and not is_decline_like_alias(c)]
         if preferred:
             check = preferred
-    return select_readback_ok(shown, check, score_fn=_score_option, min_score=50)
+    score_fn = _score_fn_for(field_type)
+    if field_type in _LOCATION_SELECT_TYPES:
+        loc_aliases = _location_aliases_for_value(cands[0] if cands else "")
+        if loc_aliases:
+            check = list(dict.fromkeys([*loc_aliases, *check]))
+        return location_display_matches(
+            shown,
+            check,
+            city=(cands[0] if cands else "Springfield").split(",")[0].strip(),
+            state="IL",
+            state_full="Illinois",
+            country="United States",
+            score_fn=score_fn,
+            min_score=50,
+        )
+    if field_type == "HOW_HEARD":
+        return gh_how_heard_committed(shown, check)
+    return select_readback_ok(shown, check, score_fn=score_fn, min_score=50)
 
 
 async def _resolve_gh_select_container(page, label: str, *, timeout_ms: int = 4000):
@@ -1276,6 +1696,259 @@ async def _resolve_gh_select_container(page, label: str, *, timeout_ms: int = 40
             "field_absent": False,
         }
     return lab, container, control, None
+
+
+async def _gh_how_heard_narrow_and_click(
+    page,
+    *,
+    container,
+    filter_input,
+    cands: list[str],
+    value: str,
+    timeout_ms: int,
+    use_type: bool,
+    alt_click: bool = False,
+) -> dict[str, Any]:
+    """GH multiselect how-heard: type filter → click leaf → verify chip display."""
+    score_fn = _score_fn_for("HOW_HEARD")
+    intent = value or (cands[0] if cands else "")
+    try:
+        from fill_verify import how_heard_leaf_candidates
+
+        leaves = how_heard_leaf_candidates()
+        if leaves:
+            intent = leaves[0]
+    except Exception:
+        pass
+    detail: dict[str, Any] = {
+        "option_clicked": False,
+        "typed_frag": "",
+        "options": [],
+        "steps": [],
+        "aliases_tried": cands[:12],
+    }
+    filt = filter_input
+    if use_type and filt is not None:
+        tokens = how_heard_filter_tokens(intent, cands)
+        if tokens:
+            tok = tokens[0]
+            detail["typed_frag"] = tok
+            try:
+                await filt.fill("")
+            except Exception:
+                pass
+            try:
+                await filt.fill(tok[:28], timeout=timeout_ms)
+            except Exception:
+                try:
+                    await page.keyboard.type(tok[:28], delay=22)
+                except Exception:
+                    pass
+            try:
+                await page.wait_for_timeout(320)
+            except Exception:
+                pass
+
+    _opts, texts = await wait_for_option_texts(
+        page,
+        selectors=list(_OPTION_SELECTORS),
+        timeout_ms=min(int(timeout_ms or 4000), 1800),
+        root=container,
+        field_type="HOW_HEARD",
+    )
+    detail["options"] = (texts or [])[:20]
+    picked = ""
+    try:
+        from fill_verify import pick_how_heard_from_options
+
+        picked = str(pick_how_heard_from_options(texts or []) or "")
+    except Exception:
+        picked = ""
+    if not picked and texts:
+        pick = pick_best_scored_option(
+            texts, cands, score_fn, intent=intent, min_score=50
+        )
+        if pick:
+            _idx, picked, detail["score"] = pick
+    if not picked:
+        detail["error"] = "no_matching_option"
+        return detail
+
+    clicked = False
+    if alt_click:
+        opt = container.locator(".select__option").filter(
+            has_text=re.compile(re.escape(picked[:48]), re.I)
+        ).first
+        if await opt.count():
+            try:
+                await opt.dispatch_event("mousedown")
+                clicked = True
+            except Exception:
+                try:
+                    await opt.click(timeout=timeout_ms, force=True)
+                    clicked = True
+                except Exception:
+                    clicked = False
+    if not clicked:
+        clicked = await click_option_exact_text(
+            page,
+            picked,
+            root=container,
+            timeout_ms=timeout_ms,
+            allow_soft=True,
+            field_type="HOW_HEARD",
+        )
+    if not clicked:
+        detail["error"] = "option_click_failed"
+        return detail
+
+    try:
+        await page.wait_for_timeout(260)
+    except Exception:
+        pass
+    shown = await read_gh_select_display(container)
+    if not gh_how_heard_committed(shown, cands, picked=picked):
+        detail["steps"].append(
+            {
+                "phase": "gh_how_heard_uncommitted",
+                "readback": (shown or "")[:100],
+                "picked": picked[:48],
+                "alt_click": alt_click,
+            }
+        )
+        detail["error"] = "multiselect_uncommitted"
+        return detail
+    detail.update(
+        {
+            "option_clicked": True,
+            "picked": picked,
+            "shown": shown,
+            "score": int(detail.get("score") or 100),
+            "committed": True,
+        }
+    )
+    return detail
+
+
+async def _gh_alt_click_from_menu(
+    page,
+    *,
+    container,
+    control,
+    cands: list[str],
+    field_type: str,
+    value: str,
+    timeout_ms: int,
+) -> dict[str, Any]:
+    """Second attempt: enumerate full menu → force-click option (not control)."""
+    score_fn = _score_fn_for(field_type)
+    detail: dict[str, Any] = {"option_clicked": False, "steps": [{"phase": "alt_click"}]}
+    try:
+        await control.click(timeout=timeout_ms)
+        await page.wait_for_timeout(160)
+    except Exception:
+        pass
+    _opts, texts = await wait_for_option_texts(
+        page,
+        selectors=list(_OPTION_SELECTORS),
+        timeout_ms=min(int(timeout_ms or 4000), 1800),
+        root=container,
+        field_type=field_type,
+    )
+    detail["options"] = (texts or [])[:16]
+    intent = str(value or (cands[0] if cands else ""))
+    pick = pick_best_scored_option(
+        texts or [], cands, score_fn, intent=intent, min_score=45
+    )
+    if not pick:
+        detail["error"] = "no_matching_option"
+        return detail
+    _idx, picked, best_s = pick
+    opt = container.locator(".select__option").filter(
+        has_text=re.compile(re.escape(picked[:48]), re.I)
+    ).first
+    clicked = False
+    if await opt.count():
+        try:
+            await opt.dispatch_event("mousedown")
+            clicked = True
+        except Exception:
+            try:
+                await opt.click(timeout=timeout_ms, force=True)
+                clicked = True
+            except Exception:
+                clicked = False
+    if not clicked:
+        clicked = await click_option_exact_text(
+            page,
+            picked,
+            root=container,
+            timeout_ms=timeout_ms,
+            allow_soft=True,
+            field_type=field_type,
+        )
+    if not clicked:
+        detail["error"] = "option_click_failed"
+        return detail
+    detail.update(
+        option_clicked=True,
+        picked=picked,
+        score=best_s,
+        typed_frag="",
+    )
+    return detail
+
+
+def _gh_readback_ok(
+    shown: str,
+    picked: str,
+    cands: list[str],
+    *,
+    field_type: str,
+    typed_frag: str = "",
+) -> bool:
+    """Committed-value check — never accept filter-only typing as success."""
+    score_fn = _score_fn_for(field_type)
+    ft = (field_type or "").upper()
+    blob = (shown or picked or "").strip()
+    if not blob or is_placeholder_select_value(blob):
+        return False
+    if ft == "HOW_HEARD":
+        return gh_how_heard_committed(blob, cands, picked=picked or blob)
+    if ft == "SPONSORSHIP":
+        low = blob.lower()
+        requires = bool(
+            re.search(
+                r"\b(will|do|would)\s+require\b|\brequire[sd]?\s+(visa\s+)?sponsor",
+                low,
+            )
+        ) and not re.search(
+            r"will\s+not|do\s+not|don'?t\s+require|not\s+require",
+            low,
+        )
+        if requires:
+            return False
+    if ft in _LOCATION_SELECT_TYPES:
+        loc_aliases = _location_aliases_for_value(cands[0] if cands else "")
+        pool = list(dict.fromkeys([*loc_aliases, *cands]))
+        return location_display_matches(
+            blob,
+            pool,
+            city=(cands[0] if cands else "Springfield").split(",")[0].strip(),
+            state="IL",
+            state_full="Illinois",
+            country="United States",
+            score_fn=score_fn,
+            min_score=50,
+        )
+    return select_readback_ok(
+        blob,
+        cands,
+        typed_frag=typed_frag,
+        picked=picked,
+        score_fn=score_fn,
+        min_score=50,
+    )
 
 
 async def fill_gh_select(
@@ -1380,19 +2053,56 @@ async def fill_gh_select(
         except Exception:
             pass
 
-    async def _attempt(*, use_type: bool) -> dict:
-        """One open → word-by-word type → wait → click → verify cycle."""
-        await control.click(timeout=timeout_ms)
-        await page.wait_for_timeout(140)
+    score_fn = _score_fn_for(field_type)
 
+    async def _attempt(*, use_type: bool, alt_click: bool = False) -> dict:
+        """One open → type/filter → wait → click → verify cycle."""
         inp = container.locator(
             "input.select__input, input[role='combobox']"
         ).first
         filter_loc = inp if await inp.count() else control
 
+        if field_type == "HOW_HEARD":
+            hh = await _gh_how_heard_narrow_and_click(
+                page,
+                container=container,
+                filter_input=filter_loc,
+                cands=cands,
+                value=value,
+                timeout_ms=timeout_ms,
+                use_type=use_type,
+                alt_click=alt_click,
+            )
+            if hh.get("committed"):
+                shown = str(hh.get("shown") or hh.get("picked") or "")
+                return {
+                    "ok": True,
+                    "picked": hh.get("picked") or shown,
+                    "shown": shown,
+                    "score": int(hh.get("score") or 100),
+                    "aliases_tried": cands,
+                    "typed_frag": str(hh.get("typed_frag") or ""),
+                    "option_clicked": True,
+                    "verified": True,
+                    "steps": hh.get("steps"),
+                    "options": list(hh.get("options") or [])[:12],
+                }
+            await _escape_menu()
+            return {
+                "ok": False,
+                "error": hh.get("error") or "how_heard_uncommitted",
+                "options": list(hh.get("options") or [])[:12],
+                "aliases_tried": cands,
+                "typed_frag": str(hh.get("typed_frag") or ""),
+                "verified": False,
+                "steps": hh.get("steps"),
+            }
+
+        await control.click(timeout=timeout_ms)
+        await page.wait_for_timeout(140)
+
         primary = cands[0] if cands else value
         if field_type in _YESNO_SELECT_TYPES:
-            # verified_select word-by-word: Yes / No only (never "authorized" filter).
             primary = str(value or (cands[0] if cands else ""))
         elif field_type in _EEO_TYPES:
             frag = _type_fragment_for(field_type, cands)
@@ -1403,7 +2113,6 @@ async def fill_gh_select(
             if frag:
                 primary = frag
         elif field_type == "SCHOOL":
-            # Word-by-word on institution head (no city) via typable_dropdown_narrow_and_click
             primary = ""
             for c in cands:
                 head = c.split(",")[0].strip()
@@ -1414,18 +2123,8 @@ async def fill_gh_select(
                 frags = _school_type_fragments(cands)
                 primary = frags[0] if frags else (cands[0] if cands else value)
         elif field_type == "SPONSORSHIP":
-            # Prefer alias text for word split ("will" → "not" → "require" …).
             primary = cands[0] if cands else value
-        elif field_type == "HOW_HEARD":
-            try:
-                from fill_verify import how_heard_leaf_candidates
-
-                leaves = how_heard_leaf_candidates()
-                primary = leaves[0] if leaves else (cands[0] if cands else value)
-            except Exception:
-                primary = cands[0] if cands else value
         elif field_type == "SALARY_EXPECTED":
-            # Full band text for word-by-word narrow (not bare numeric fill-only)
             for c in cands:
                 if re.search(r"\d{1,3}(?:,\d{3})+", c):
                     primary = c
@@ -1440,18 +2139,10 @@ async def fill_gh_select(
             filter_input=filter_loc,
             value=str(primary),
             aliases=cands,
-            score_fn=_score_option,
+            score_fn=score_fn,
             timeout_ms=timeout_ms,
             use_type=use_type,
-            option_selectors=[
-                ".select__option",
-                "[id*='react-select'][id*='option']",
-                "[role='listbox'] [role='option']",
-                "[role='option']",
-            ],
-            # Scope options to THIS select's container: GH mounts every select
-            # menu at once, so a page-wide click on "Decline To Self Identify"
-            # (shared by Hispanic + Race) clobbered the sibling select.
+            option_selectors=list(_OPTION_SELECTORS),
             root=container,
             field_type=field_type or "",
             label=label or "",
@@ -1462,7 +2153,6 @@ async def fill_gh_select(
         best_s = int(click.get("score") or 0)
 
         if not click.get("option_clicked"):
-            # EEO: clear filter that zeroed Decline options, retry click-only
             if use_type and field_type in _EEO_TYPES and await inp.count():
                 try:
                     await inp.fill("")
@@ -1475,7 +2165,7 @@ async def fill_gh_select(
                     filter_input=filter_loc,
                     value=str(primary),
                     aliases=cands,
-                    score_fn=_score_option,
+                    score_fn=score_fn,
                     timeout_ms=timeout_ms,
                     use_type=False,
                     option_selectors=[".select__option", "[role='option']"],
@@ -1488,11 +2178,13 @@ async def fill_gh_select(
                 best_s = int(click.get("score") or best_s)
             if not click.get("option_clicked"):
                 opts, texts = await wait_for_option_texts(
-                    page, timeout_ms=min(timeout_ms, 1600)
+                    page,
+                    selectors=list(_OPTION_SELECTORS),
+                    timeout_ms=min(timeout_ms, 1600),
+                    root=container,
+                    field_type=field_type,
                 )
                 texts_note = [t for t in (texts or []) if t] or texts_note
-                # ATS2-013: never guess salary band (~⅔) or "Create …" school —
-                # fail closed when scoring/narrowing did not pick a clear option.
                 await _escape_menu()
                 return {
                     "ok": False,
@@ -1504,7 +2196,7 @@ async def fill_gh_select(
                     "steps": click.get("steps"),
                 }
 
-        picked = click.get("picked") or ""
+        picked = str(click.get("picked") or "")
         await page.wait_for_timeout(220)
         shown = await read_gh_select_display(container)
         if not shown and field_type == "ADDRESS_COUNTRY" and picked:
@@ -1524,29 +2216,24 @@ async def fill_gh_select(
                 except Exception:
                     pass
 
-        # GH Dragos Country*: options are "United States +1", committed shown is
-        # "+1" + iti__us flag. Accept via select_readback_ok(picked=…) rescue.
-        ok = select_readback_ok(
+        ok = _gh_readback_ok(
             shown or picked,
+            picked,
             cands,
+            field_type=field_type,
             typed_frag=typed_frag,
-            picked=picked,
-            score_fn=_score_option,
-            min_score=50,
         )
-        # Extra: dial-only shown + US flag in container + picked matches country
         if (
             not ok
             and field_type == "ADDRESS_COUNTRY"
             and is_dial_only_display(shown)
             and picked
-            and _score_option(picked, cands[0] if cands else "United States") >= 50
+            and score_fn(picked, cands[0] if cands else "United States") >= 50
         ):
             try:
                 flag = container.locator(".iti__flag").first
                 if await flag.count():
                     cls = ((await flag.get_attribute("class")) or "").lower()
-                    # US / USA / United States → iti__us
                     want_us = any(
                         re.search(r"united\s*states|\busa\b|\bus\b", c, re.I)
                         for c in cands
@@ -1554,17 +2241,17 @@ async def fill_gh_select(
                     if want_us and "iti__us" in cls:
                         ok = True
                     elif not want_us:
-                        # ATS-011: require flag ISO to match intended country
                         ok = iti_flag_matches_country(cls, cands, picked)
             except Exception:
                 pass
         if is_placeholder_select_value(shown) and not (
-            field_type == "ADDRESS_COUNTRY" and picked and looks_like_dial_code_option(picked)
+            field_type == "ADDRESS_COUNTRY"
+            and picked
+            and looks_like_dial_code_option(picked)
         ):
             ok = False
         if not shown and not picked:
             ok = False
-        # Never promote bare dial-only shown without a matching country pick
         if (
             not ok
             and picked
@@ -1596,24 +2283,55 @@ async def fill_gh_select(
             "options": texts_note[:12],
         }
 
-    # Attempt 1: type filter then click option
     result = await _attempt(use_type=True)
     if result.get("ok") and result.get("verified"):
         return await _contract(result)
 
-    # Attempt 2 (retry once): reopen, no type, click matching option from full list
     try:
         await _escape_menu()
         await page.wait_for_timeout(120)
     except Exception:
         pass
-    retry = await _attempt(use_type=False)
+    retry = await _attempt(use_type=False, alt_click=(field_type == "HOW_HEARD"))
     retry["retried"] = True
     retry["first_error"] = result.get("error")
     if retry.get("ok") and retry.get("verified"):
         return await _contract(retry)
 
-    # Both failed — do not thrash further
+    if field_type != "HOW_HEARD":
+        alt = await _gh_alt_click_from_menu(
+            page,
+            container=container,
+            control=control,
+            cands=cands,
+            field_type=field_type,
+            value=value,
+            timeout_ms=timeout_ms,
+        )
+        if alt.get("option_clicked"):
+            picked = str(alt.get("picked") or "")
+            await page.wait_for_timeout(220)
+            shown = await read_gh_select_display(container)
+            ok = _gh_readback_ok(
+                shown or picked,
+                picked,
+                cands,
+                field_type=field_type,
+            )
+            if ok:
+                alt_row = {
+                    "ok": True,
+                    "picked": picked,
+                    "shown": shown or picked,
+                    "score": int(alt.get("score") or 0),
+                    "aliases_tried": cands,
+                    "option_clicked": True,
+                    "verified": True,
+                    "retried": True,
+                    "options": list(alt.get("options") or [])[:12],
+                }
+                return await _contract(alt_row)
+
     await _escape_menu()
     return await _contract({
         "ok": False,
@@ -1721,6 +2439,8 @@ def self_test() -> None:
     # Salary band cross-format
     assert _score_option("$80,000-$100,000", "$80,000 - $100,000") >= 95
     assert _score_option("80,000 - 100,000", "$80,000 - $100,000") >= 80
+    assert _score_option("Annual salary", "Per year", field_type="SALARY_EXPECTED") >= 90
+    assert _score_option("Hourly", "Per year", field_type="SALARY_EXPECTED") == 0
 
     # School head match (city suffix in alias only)
     assert _score_option("University of Alabama", "University of Alabama, Tuscaloosa") >= 88
@@ -1733,6 +2453,11 @@ def self_test() -> None:
     assert _score_option("Associate Degree", "Master's Degree") == 0
     assert _score_option("A.A.", "Master's Degree") == 0
     assert _score_option("Associate of Arts Degree", "Master") == 0
+    # Unit/range selects: notice period + years experience
+    assert _score_option("14 days", "2 weeks", field_type="NOTICE_PERIOD") >= 90
+    assert _score_option("30 days", "2 weeks", field_type="NOTICE_PERIOD") == 0
+    assert _score_option("3-5 years", "4 years", field_type="YEARS_EXPERIENCE") >= 90
+    assert _score_option("6-8 years", "4 years", field_type="YEARS_EXPERIENCE") == 0
     # EEO type fragment must NOT filter to Decline when preferred exists
     dis_cands = aliases_for("DISABILITY", "I do not have a disability")
     frag = _type_fragment_for("DISABILITY", dis_cands)
@@ -1753,6 +2478,25 @@ def self_test() -> None:
     # Master's aliases drop Bachelor — Bachelor cannot win the tie
     master_cands = aliases_for("DEGREE", "Master's Degree")
     assert not any(re.search(r"bachelor", c, re.I) for c in master_cands)
+    # GH how-heard chip (no Workday "N items selected" chrome)
+    assert gh_how_heard_committed("LinkedIn", ["LinkedIn", "Indeed"])
+    assert not gh_how_heard_committed("", ["LinkedIn"])
+    assert not gh_how_heard_committed("Select...", ["LinkedIn"])
+    # Location aliases + scoring must not steal country/phone rows
+    loc_cands = aliases_for("ADDRESS_CITY", "Springfield")
+    assert any("Illinois" in a for a in loc_cands)
+    assert _score_option("United States", "Springfield", field_type="ADDRESS_CITY") == 0
+    assert _score_option("United States +1", "Springfield, IL", field_type="ADDRESS_CITY") == 0
+    assert _score_option(
+        "Springfield, Illinois, United States",
+        "Springfield, IL, USA",
+        field_type="ADDRESS_CITY",
+    ) >= 80
+    assert _shown_matches_cands(
+        "Springfield, Illinois, United States",
+        loc_cands,
+        field_type="ADDRESS_CITY",
+    )
     from verified_select import clear_closest_match, rank_option_matches
 
     ranked = rank_option_matches(

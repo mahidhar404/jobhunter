@@ -38,6 +38,9 @@ def try_handle_work_queue_get(handler: Any, parts: list[str]) -> bool:
         return False
     if handler._reject_if_unauthenticated():
         return True
+    gate = getattr(handler, "_reject_if_guest", None)
+    if callable(gate) and gate("read work queue"):
+        return True
     raw_id = parts[2]
     try:
         task_id = int(raw_id)

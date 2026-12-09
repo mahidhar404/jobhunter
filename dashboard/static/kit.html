@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Applicant kit — OmniDex</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/satellite.css">
+<style>
+  html, body { min-height: 100%; font-size: 13px; }
+  .kit-sub { color: var(--text-dim); font-size: 11px; max-width: 520px; margin: 2px 0 0; }
+  #meta { font-size: 11px; color: var(--text-mute); font-family: var(--mono); margin-left: auto; }
+  main { max-width: 1180px; display: grid; gap: 14px; }
+  section { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 11px 13px; }
+  section h2 { font-size: 11px; margin: 0 0 8px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; }
+  .card .k { color: var(--text-dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .card .v { font-size: 22px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .card .s { color: var(--text-mute); font-size: 11px; margin-top: 2px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--text-dim); font-weight: 500; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .ok { color: var(--green); } .warn { color: var(--orange); } .bad { color: var(--red); } .dim { color: var(--text-mute); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+  input[type=text], input[type=number], select, textarea {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 6px 10px; color: var(--text);
+  }
+  input[type=text] { flex: 1 1 240px; min-width: 0; }
+  input[type=number] { width: 110px; }
+  textarea { width: 100%; min-height: 150px; font-family: var(--mono); font-size: 12px; resize: vertical; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; border-color: var(--focus-ring); box-shadow: 0 0 0 1px var(--focus-ring); }
+  .chip { display: inline-block; font-size: 11px; padding: 3px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-tag); margin: 0 6px 6px 0; }
+  .chip.ok { border-color: var(--green); } .chip.bad { border-color: var(--red); }
+  .notebox { border-left: 3px solid var(--blue); background: var(--blue-dim); padding: 8px 12px; border-radius: var(--radius-sm); margin: 4px 0; font-size: 12px; }
+  .warnbox { border-left: 3px solid var(--red); background: var(--red-dim); padding: 8px 12px; border-radius: var(--radius-sm); margin: 4px 0; font-size: 12px; }
+  .alert-warn { border-left: 3px solid var(--orange); padding: 6px 10px; margin: 4px 0; background: #e8913a14; border-radius: var(--radius-sm); }
+  .alert-info { border-left: 3px solid var(--blue); padding: 6px 10px; margin: 4px 0; background: var(--blue-dim); border-radius: var(--radius-sm); }
+  ul.plain { margin: 0; padding-left: 1.2rem; } ul.plain li { margin: 5px 0; }
+  .check { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; border-bottom: 1px solid var(--border); }
+  .check input { margin-top: 3px; }
+  .check.done label { color: var(--text-mute); text-decoration: line-through; }
+  .grp { color: var(--text-dim); font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; margin: 10px 0 2px; }
+  pre.md { background: var(--surface-inset); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px; white-space: pre-wrap; font-family: var(--mono); font-size: 12px; margin: 6px 0; }
+  .bar { height: 8px; background: #111; border-radius: 4px; overflow: hidden; border: 1px solid var(--border); min-width: 80px; }
+  .bar > i { display: block; height: 100%; background: var(--blue); }
+  .jobpick { max-height: 180px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .jobpick button { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; color: var(--text); }
+  .jobpick button:hover { background: var(--hover); }
+  .hint { color: var(--text-mute); font-size: 11px; }
+</style>
+</head>
+<body>
+<header class="satellite-header">
+  <a class="satellite-brand" href="/" title="OmniDex dashboard"><span class="mark">OmniDex</span></a>
+  <div>
+    <h1 class="satellite-title">Applicant kit</h1>
+    <p class="kit-sub">Prep tools for applications — local compute only, no LLM. Never submits, never guesses EEO / work-auth.</p>
+  </div>
+  <span class="sp"></span>
+  <nav class="satellite-nav" aria-label="OmniDex satellite navigation">
+    <a href="/">Dashboard</a>
+    <a href="/market">Intel</a>
+    <a href="/market/explore">Explorer</a>
+    <a href="/hive">Hive</a>
+    <a href="/cover-letter">Cover letter</a>
+    <a href="/applicant/funnel">Funnel</a>
+    <a href="/applicant/checklist">Checklist</a>
+    <a href="/applicant/prep">Prep</a>
+    <a href="/applicant/gap">Gap</a>
+    <a href="/applicant/signals">Signals</a>
+    <a href="/applicant/dashboard">Hub</a>
+    <a href="/tools/glossary">Glossary</a>
+  </nav>
+</header>
+
+<div class="satellite-toolbar">
+  <label for="jobq">job
+    <input id="jobq" type="text" placeholder="search company / title / location, then pick" autocomplete="off">
+  </label>
+  <button id="jobgo" type="button" class="satellite-btn">Find</button>
+  <span id="jobsel" class="hint">no job selected</span>
+  <span id="meta"></span>
+</div>
+<div class="satellite-toolbar" role="tablist" aria-label="Kit tools">
+  <div class="satellite-tabs" id="tabs">
+    <button type="button" data-tab="checklist" class="on">Checklist</button>
+    <button type="button" data-tab="salary">Salary notes</button>
+    <button type="button" data-tab="concentration">Concentration</button>
+    <button type="button" data-tab="commute">Commute / remote</button>
+    <button type="button" data-tab="gap">Keyword gap</button>
+    <button type="button" data-tab="prep">Interview bank</button>
+    <button type="button" data-tab="cover">Cover letter</button>
+    <button type="button" data-tab="saved">Saved searches</button>
+  </div>
+</div>
+
+<main>
+  <div id="jobpick" class="jobpick" hidden></div>
+  <div id="root" aria-live="polite"><div class="notebox">Loading…</div></div>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const usd = (v) => v == null ? 'n/a' : '$' + Math.round(v).toLocaleString('en-US');
+const state = { tab: 'checklist', job: null };
+
+async function api(path, opts) {
+  const r = await fetch(path, Object.assign({ credentials: 'same-origin' }, opts || {}));
+  if (r.status === 401) { location.href = '/login'; throw new Error('login'); }
+  let d = {};
+  try { d = await r.json(); } catch (e) { d = { ok: false, error: 'bad response' }; }
+  if (r.status >= 400 && d.ok === undefined) d.ok = false;
+  return d;
+}
+const post = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const err = (d) => '<div class="warnbox">' + esc(d.error || 'unavailable') + '</div>';
+const needJob = '<div class="notebox">Pick a job above (search by company or title) to use this tool.</div>';
+
+function setTab(t) {
+  state.tab = t;
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  if (location.hash !== '#' + t) history.replaceState(null, '', '#' + t);
+  render();
+}
+
+async function findJobs() {
+  const q = $('#jobq').value.trim();
+  const box = $('#jobpick');
+  if (!q) { box.hidden = true; return; }
+  const d = await api('/api/kit/jobs?q=' + encodeURIComponent(q));
+  box.hidden = false;
+  box.innerHTML = (d.jobs || []).map((j, i) =>
+    `<button type="button" data-i="${i}">${esc(j.company)} — ${esc(j.title)} <span class="dim">${esc(j.location)} · ${esc(j.status)}</span></button>`
+  ).join('') || '<div class="hint" style="padding:8px">No matches.</div>';
+  box.querySelectorAll('button').forEach(b => b.onclick = () => selectJob(d.jobs[+b.dataset.i]));
+}
+
+function selectJob(j) {
+  state.job = j;
+  $('#jobsel').textContent = j.company + ' — ' + j.title;
+  $('#jobpick').hidden = true;
+  render();
+}
+
+async function render() {
+  const root = $('#root');
+  const t = state.tab;
+  try {
+    root.innerHTML = await VIEWS[t]();
+    if (AFTER[t]) AFTER[t]();
+  } catch (e) {
+    if (e && e.message !== 'login') root.innerHTML = '<div class="warnbox">' + esc(e.message || e) + '</div>';
+  }
+}
+
+const jid = () => state.job ? encodeURIComponent(state.job.id) : '';
+
+// ---------------------------------------------------------------- checklist
+function checklistHtml(d) {
+  let h = `<section><h2>Application checklist — ${esc(d.job.company)} · ${esc(d.job.title)}</h2>`;
+  h += `<div class="row"><div class="bar" style="flex:1"><i style="width:${d.pct}%"></i></div><b>${d.done}/${d.total}</b> <span class="dim">${d.pct}% · ATS ${esc(d.ats)} · ${esc(d.work_mode)}</span></div>`;
+  let grp = '';
+  for (const it of d.items) {
+    if (it.group !== grp) { grp = it.group; h += `<div class="grp">${esc(grp)}</div>`; }
+    h += `<div class="check ${it.done ? 'done' : ''}"><input type="checkbox" id="c_${esc(it.id)}" data-item="${esc(it.id)}" ${it.done ? 'checked' : ''}>`
+      + `<label for="c_${esc(it.id)}">${esc(it.label)}${it.why ? ` <span class="hint">(${esc(it.why)})</span>` : ''}</label></div>`;
+  }
+  return h + '<p class="hint">Progress is saved locally in data/applicant_prefs.json. The agent never submits — the last step is yours.</p></section>';
+}
+const VIEWS_checklist = async () => {
+  if (!state.job) return needJob;
+  const d = await api('/api/kit/checklist?job_id=' + jid());
+  return d.ok ? checklistHtml(d) : err(d);
+};
+const AFTER_checklist = () => {
+  document.querySelectorAll('#root input[data-item]').forEach(cb => cb.onchange = async () => {
+    const d = await post('/api/kit/checklist', { job_id: state.job.id, item: cb.dataset.item, done: cb.checked });
+    $('#root').innerHTML = d.ok ? checklistHtml(d) : err(d);
+    AFTER_checklist();
+  });
+};
+
+// ------------------------------------------------------------------- salary
+const VIEWS_salary = async () => {
+  if (!state.job) return needJob;
+  const d = await api('/api/kit/salary?job_id=' + jid());
+  if (!d.ok) return err(d);
+  let h = `<section><h2>Salary negotiation notes — ${esc(d.job.company)} · ${esc(d.job.title)}</h2><div class="cards">`;
+  h += `<div class="card"><div class="k">Posted band</div><div class="v">${d.pay.mid == null ? 'none' : usd(d.pay.lo) + '–' + usd(d.pay.hi)}</div><div class="s">${esc(d.pay.basis)}</div></div>`;
+  if (d.anchor) {
+    h += `<div class="card"><div class="k">Open with</div><div class="v">${usd(d.anchor.open_with)}</div></div>`;
+    h += `<div class="card"><div class="k">Target</div><div class="v">${usd(d.anchor.target)}</div></div>`;
+    h += `<div class="card"><div class="k">Floor (midpoint)</div><div class="v">${usd(d.anchor.floor_midpoint)}</div></div>`;
+  }
+  if (d.market.n) h += `<div class="card"><div class="k">Peer median</div><div class="v">${d.market.p50 ? usd(d.market.p50) : '—'}</div><div class="s">n=${d.market.n} · ${esc(d.market.label)}${d.market.directional_only ? ' · directional' : ''}</div></div>`;
+  h += '</div>';
+  h += '<ul class="plain">' + d.notes.map(n => `<li>${esc(n)}</li>`).join('') + '</ul>';
+  h += '<h2 style="margin-top:12px">Scripts (edit the [brackets])</h2>';
+  h += d.scripts.map(s => `<div class="notebox"><b>${esc(s.when)}</b><br>${esc(s.text)}</div>`).join('');
+  h += '<h2 style="margin-top:12px">Levers beyond base</h2>' + d.levers.map(l => `<span class="chip">${esc(l)}</span>`).join('');
+  return h + `<p class="hint">${esc(d.disclaimer)}</p></section>`;
+};
+
+// ------------------------------------------------------------ concentration
+const VIEWS_concentration = async () => {
+  const d = await api('/api/kit/concentration');
+  if (!d.ok) return err(d);
+  let h = '<div class="cards">';
+  h += `<div class="card"><div class="k">Open roles</div><div class="v">${d.n_open}</div><div class="s">${d.n_companies_open} companies</div></div>`;
+  h += `<div class="card"><div class="k">In flight</div><div class="v">${d.n_inflight}</div></div>`;
+  h += `<div class="card"><div class="k">Top-5 share</div><div class="v">${d.top5_share_pct == null ? '—' : d.top5_share_pct + '%'}</div></div>`;
+  h += `<div class="card"><div class="k">HHI</div><div class="v">${d.hhi}</div><div class="s">0–10000</div></div></div>`;
+  h += '<section><h2>Alerts</h2>' + (d.alerts.length
+    ? d.alerts.map(a => `<div class="alert-${a.level === 'warn' ? 'warn' : 'info'}"><b>${esc(a.kind.replace('_', ' '))}</b> — ${esc(a.message)}</div>`).join('')
+    : '<div class="notebox">No concentration alerts.</div>') + '</section>';
+  h += '<section><h2>Top companies (open)</h2><table><thead><tr><th>Company</th><th class="n">Open</th><th class="n">Share</th><th class="n">In flight</th></tr></thead><tbody>';
+  h += d.top.map(r => `<tr><td>${esc(r.company)}</td><td class="n">${r.open}</td><td class="n">${r.share_pct}%</td><td class="n">${r.inflight}</td></tr>`).join('');
+  return h + `</tbody></table><p class="hint">${d.n_open_unknown_company} open roles have no company name and are excluded from shares.</p></section>`;
+};
+
+// ------------------------------------------------------------------ commute
+let PRESETS = null;
+const VIEWS_commute = async () => {
+  if (!PRESETS) PRESETS = (await api('/api/kit/presets')).presets || [];
+  let h = '<section><h2>Commute / remote presets</h2><div class="row">';
+  h += '<select id="preset">' + PRESETS.map(p => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('') + '</select>';
+  h += '<input id="home" type="text" placeholder="home city, e.g. Boston, MA" style="max-width:260px">';
+  h += '<input id="radius" type="number" min="1" max="3000" placeholder="radius mi">';
+  h += '<button id="runpreset" type="button" class="satellite-btn">Apply</button></div>';
+  h += '<div id="presetdesc" class="hint"></div><div id="presetout"></div></section>';
+  return h;
+};
+const AFTER_commute = () => {
+  const desc = () => { const p = PRESETS.find(x => x.id === $('#preset').value); $('#presetdesc').textContent = p ? p.description + (p.needs_home ? ' (needs a home city)' : '') : ''; };
+  $('#preset').onchange = desc; desc();
+  $('#runpreset').onclick = async () => {
+    const q = new URLSearchParams({ preset: $('#preset').value, home: $('#home').value, radius_mi: $('#radius').value });
+    const d = await api('/api/kit/commute?' + q);
+    if (!d.ok) { $('#presetout').innerHTML = err(d); return; }
+    let h = `<p><b>${d.n_matched}</b> matching of ${d.n_in_modes} in modes` + (d.home ? ` · home ${esc(d.home.label)}${d.home.approx ? ' (approx)' : ''}` : '')
+      + (d.n_unresolved_location ? ` · <span class="warn">${d.n_unresolved_location} unplaced</span>` : '') + '</p>';
+    h += '<table><thead><tr><th>Company</th><th>Title</th><th>Location</th><th>Mode</th><th class="n">Mi</th><th class="n">~Min</th></tr></thead><tbody>';
+    h += d.rows.map(r => `<tr><td>${esc(r.company)}</td><td>${esc(r.title)}</td><td class="dim">${esc(r.location)}</td><td>${esc(r.mode)}</td><td class="n">${r.distance_mi ?? '—'}</td><td class="n">${r.est_drive_min ?? '—'}</td></tr>`).join('');
+    $('#presetout').innerHTML = h + `</tbody></table><p class="hint">${esc(d.note)}</p>`;
+  };
+};
+
+// ---------------------------------------------------------------------- gap
+const VIEWS_gap = async () => `<section><h2>Resume keyword gap vs job titles</h2>
+  <p class="hint">Paste resume text. It is processed in memory only — never stored, logged, or echoed. Compares against title words/phrases of matching postings (and the selected job's skills).</p>
+  <div class="row"><input id="role" type="text" placeholder="role filter, e.g. data engineer (blank = all)"><button id="rungap" type="button" class="satellite-btn">Analyze</button></div>
+  <textarea id="resume" placeholder="Paste resume text here…" spellcheck="false"></textarea><div id="gapout"></div></section>`;
+const AFTER_gap = () => {
+  $('#rungap').onclick = async () => {
+    const body = { resume_text: $('#resume').value, role: $('#role').value };
+    if (state.job) body.job_id = state.job.id;
+    const d = await post('/api/kit/keyword-gap', body);
+    if (!d.ok) { $('#gapout').innerHTML = err(d); return; }
+    const tt = d.title_terms;
+    const chips = (rows, cls) => rows.map(r => `<span class="chip ${cls}" title="${r.peers} postings">${esc(r.term)} <span class="dim">${r.share_pct}%</span></span>`).join('') || '<span class="dim">none</span>';
+    let h = `<div class="cards" style="margin:10px 0"><div class="card"><div class="k">Title-term coverage</div><div class="v">${tt.coverage_pct == null ? '—' : tt.coverage_pct + '%'}</div><div class="s">${d.n_peers} matching postings${tt.directional_only ? ' · directional' : ''}</div></div></div>`;
+    h += `<h2>Missing title terms</h2>${chips(tt.missing, 'bad')}<h2>Present</h2>${chips(tt.present, 'ok')}`;
+    h += '<h2>Skills common in matching postings</h2>' + d.peer_skills.rows.map(r => `<span class="chip ${r.in_resume ? 'ok' : 'bad'}">${esc(r.skill)} <span class="dim">${r.share_pct}%</span></span>`).join('');
+    if (d.job_skills) h += `<h2>Selected job skills (${esc(d.job_skills.job.title)})</h2><p>Coverage ${d.job_skills.coverage_pct ?? '—'}% — missing: ${d.job_skills.missing.map(s => `<span class="chip bad">${esc(s)}</span>`).join('') || 'none'}</p>`;
+    h += '<ul class="plain">' + d.tips.map(t => `<li>${esc(t)}</li>`).join('') + '</ul>';
+    $('#gapout').innerHTML = h;
+  };
+};
+
+// --------------------------------------------------------------------- prep
+const VIEWS_prep = async () => {
+  const q = state.job ? 'job_id=' + jid() : 'title=' + encodeURIComponent($('#jobq').value || 'Data Scientist');
+  const d = await api('/api/kit/interview-prep?' + q + '&per_topic=4');
+  if (!d.ok) return err(d);
+  let h = `<section><h2>Interview bank — ${esc(d.title)}</h2><p class="dim">${esc(d.family)} · ${esc(d.seniority)} · ${d.bank_total} questions in bank</p>`;
+  h += d.topics.map(t => `<span class="chip" title="${esc(t.why)}">${esc(t.label)}</span>`).join('');
+  let cur = '';
+  for (const q of d.questions) {
+    if (q.label !== cur) { cur = q.label; h += `<div class="grp">${esc(cur)}</div>`; }
+    h += `<div class="check"><div><b>${esc(q.question)}</b><br><span class="hint">${esc(q.hint)}</span></div></div>`;
+  }
+  h += '<h2 style="margin-top:12px">5-day plan</h2><ul class="plain">' + d.plan.map(p => `<li>${esc(p)}</li>`).join('') + '</ul></section>';
+  if (!state.job) h = '<div class="notebox">No job picked — using the text in the job box as the title.</div>' + h;
+  return h;
+};
+
+// -------------------------------------------------------------------- cover
+const VIEWS_cover = async () => {
+  if (!state.job) return needJob;
+  const d = await api('/api/kit/cover-letter?job_id=' + jid());
+  if (!d.ok) return err(d);
+  let h = `<section><h2>Cover-letter outline — ${esc(d.job.company)} · ${esc(d.job.title)}</h2>`;
+  if (d.jd_incomplete) h += '<div class="warnbox">Stored JD preview is short/incomplete — open the full posting for better keywords.</div>';
+  h += '<div>' + d.skills.map(s => `<span class="chip">${esc(s)}</span>`).join('') + '</div>';
+  h += '<div class="hint">top JD words: ' + d.keywords.map(k => esc(k.term) + ' ×' + k.count).join(', ') + '</div>';
+  h += `<pre class="md">${esc(d.markdown)}</pre><button id="copymd" type="button" class="satellite-btn">Copy outline</button>`;
+  window._md = d.markdown;
+  return h + '<p class="hint">Template + local keywords. Every [bracket] must be filled with facts you can verify.</p></section>';
+};
+const AFTER_cover = () => { const b = $('#copymd'); if (b) b.onclick = () => navigator.clipboard && navigator.clipboard.writeText(window._md || ''); };
+
+// -------------------------------------------------------------------- saved
+const VIEWS_saved = async () => {
+  const [l, c] = await Promise.all([api('/api/kit/saved-searches'), api('/api/kit/saved-searches/check')]);
+  let h = '<section><h2>New saved search</h2><div class="row">';
+  h += '<input id="ss_name" type="text" placeholder="name" style="max-width:200px"><input id="ss_q" type="text" placeholder="title/company words" style="max-width:240px">';
+  h += '<select id="ss_mode"><option value="">any mode</option><option>remote</option><option>hybrid</option><option>onsite</option></select>';
+  h += '<input id="ss_city" type="text" placeholder="city contains" style="max-width:160px"><input id="ss_sal" type="number" placeholder="min salary">';
+  h += '<button id="ss_add" type="button" class="satellite-btn">Save</button></div><div id="ss_err"></div>';
+  h += `<p class="hint">${esc(l.delivery || '')}</p></section><section><h2>Alerts (open jobs)</h2>`;
+  const rows = (c.searches || []);
+  h += rows.length ? rows.map(s => `<div class="alert-${s.n_new ? 'warn' : 'info'}"><b>${esc(s.name)}</b> — ${s.n_matches} matches, <b>${s.n_new}</b> new since ${esc(s.last_checked)}`
+    + ` <button type="button" class="satellite-btn" data-ack="${esc(s.id)}">Mark seen</button> <button type="button" class="satellite-btn" data-del="${esc(s.id)}">Delete</button>`
+    + (s.new_sample.length ? '<ul class="plain">' + s.new_sample.map(j => `<li>${esc(j.company)} — ${esc(j.title)} <span class="dim">${esc(j.location)}</span></li>`).join('') + '</ul>' : '')
+    + '</div>').join('') : '<div class="notebox">No saved searches yet.</div>';
+  return h + '</section>';
+};
+const AFTER_saved = () => {
+  $('#ss_add').onclick = async () => {
+    const d = await post('/api/kit/saved-searches', { name: $('#ss_name').value, filters: { q: $('#ss_q').value, mode: $('#ss_mode').value, city: $('#ss_city').value, min_salary: $('#ss_sal').value } });
+    if (!d.ok) { $('#ss_err').innerHTML = err(d); return; }
+    render();
+  };
+  document.querySelectorAll('[data-ack]').forEach(b => b.onclick = async () => { await post('/api/kit/saved-searches/ack', { id: b.dataset.ack }); render(); });
+  document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { await post('/api/kit/saved-searches/delete', { id: b.dataset.del }); render(); });
+};
+
+const VIEWS = { checklist: VIEWS_checklist, salary: VIEWS_salary, concentration: VIEWS_concentration, commute: VIEWS_commute, gap: VIEWS_gap, prep: VIEWS_prep, cover: VIEWS_cover, saved: VIEWS_saved };
+const AFTER = { checklist: AFTER_checklist, commute: AFTER_commute, gap: AFTER_gap, cover: AFTER_cover, saved: AFTER_saved };
+
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+$('#jobgo').onclick = findJobs;
+$('#jobq').addEventListener('keydown', e => { if (e.key === 'Enter') findJobs(); });
+(async () => {
+  const q = new URLSearchParams(location.search);
+  const h = (location.hash || '').slice(1);
+  if (VIEWS[h]) state.tab = h;
+  if (q.get('job_id')) {
+    const d = await api('/api/kit/jobs?q=' + encodeURIComponent(q.get('job_id')));
+    const hit = (d.jobs || []).find(j => String(j.id) === q.get('job_id'));
+    if (hit) { state.job = hit; $('#jobsel').textContent = hit.company + ' — ' + hit.title; }
+  }
+  const ov = await api('/api/kit/overview');
+  if (ov.generated_at) $('#meta').textContent = ov.generated_at + ' · ' + (ov.rows_in_scope ?? '') + ' jobs';
+  setTab(state.tab);
+})();
+</script>
+</body>
+</html>

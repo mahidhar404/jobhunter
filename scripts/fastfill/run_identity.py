@@ -339,6 +339,19 @@ def compile_run_resume_pdf(
     return pdf_path, compiled
 
 
+def _unfold_ligatures(text: str) -> str:
+    """Tectonic/PDF text extraction may emit ff/fi/fl ligatures."""
+    return (text or "").translate(
+        {
+            0xFB00: "ff",
+            0xFB01: "fi",
+            0xFB02: "fl",
+            0xFB03: "ffi",
+            0xFB04: "ffl",
+        }
+    )
+
+
 def _pdf_email_matches(resume_pdf: Path, email: str) -> str:
     """Return the email found in the PDF; raise if missing or mismatched."""
     try:
@@ -369,7 +382,9 @@ def _pdf_email_matches(resume_pdf: Path, email: str) -> str:
         raise RuntimeError(
             f"resume PDF has no extractable email (expected {email!r}): {resume_pdf}"
         )
-    if found.lower() != email.lower():
+    found_n = _unfold_ligatures(found).lower()
+    email_n = _unfold_ligatures(email).lower()
+    if found_n != email_n:
         raise RuntimeError(
             f"form email != resume PDF email: form={email!r} pdf={found!r}"
         )

@@ -3,6 +3,7 @@
 No fcntl. Writes stay on Handler methods. URL contracts:
 GET  /api/session
 GET  /api/stats
+GET  /api/open-employers
 GET  /api/status
 GET  /api/metrics/timeline
 POST /api/login
@@ -28,6 +29,7 @@ def try_handle_get(
     *,
     lock: Any,
     read_jobs: Callable[[], dict],
+    read_jobs_for_stats: Callable[[], dict] | None = None,
     aggregate_stats: Callable[[list], dict],
     guest_status: Callable[[], dict],
     owner_status: Callable[[], dict],
@@ -37,12 +39,22 @@ def try_handle_get(
     if parts == ["api", "session"]:
         handler._handle_session_info()
         return True
+    stats_read = read_jobs_for_stats or read_jobs
     if parts == ["api", "stats"]:
         if handler._reject_if_unauthenticated():
             return True
         with lock:
-            data = read_jobs()
+            data = stats_read()
         handler._send_json(aggregate_stats(data.get("jobs", [])))
+        return True
+    if parts == ["api", "open-employers"]:
+        if handler._reject_if_unauthenticated():
+            return True
+        from open_employer_concentration import compute_open_employer_concentration
+
+        with lock:
+            data = stats_read()
+        handler._send_json(compute_open_employer_concentration(data.get("jobs", [])))
         return True
     if parts == ["api", "status"]:
         if handler._reject_if_unauthenticated():
@@ -106,6 +118,8 @@ def try_handle_post(
     """Heartbeat / open-url / shutdown / restart after JSON parse."""
     payload = payload or {}
     if parts == ["api", "heartbeat"]:
+        if handler._reject_if_unauthenticated():
+            return True
         body, code = record_heartbeat(str(payload.get("client_id") or ""))
         handler._send_json(body, code)
         return True

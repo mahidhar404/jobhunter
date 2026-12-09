@@ -8,6 +8,26 @@ from __future__ import annotations
 import re
 
 
+_YEAR_MIN = 1950
+_YEAR_MAX = 2036
+
+
+def _normalize_workday_date_text(text: str | None) -> str:
+    """Normalize Workday date labels, including common UTF-8 mojibake dashes."""
+    raw = str(text or "")
+    # Seen in live reports: "Year â€” To (Actual or Expected)".
+    raw = raw.replace("â€”", "—").replace("â€“", "–").replace("âˆ’", "-")
+    return re.sub(r"\s+", " ", raw).strip()
+
+
+def is_plausible_year_digits(digits: str) -> bool:
+    """True for a real 4-digit year — never 22, 202, or garbled 2202."""
+    if len(digits) != 4 or not digits.isdigit():
+        return False
+    n = int(digits)
+    return _YEAR_MIN <= n <= _YEAR_MAX
+
+
 def date_spin_matches(got: str, want: str, *, kind: str) -> bool:
     """True when readback is a real committed value (not MM/YYYY placeholder)."""
     raw = (got or "").strip()
@@ -22,10 +42,17 @@ def date_spin_matches(got: str, want: str, *, kind: str) -> bool:
         return False
     if kind == "month":
         try:
-            return int(digits) == int(want_d)
+            n = int(digits)
+            return 1 <= n <= 12 and n == int(want_d)
         except ValueError:
             return False
-    return want_d in digits or digits == want_d
+    # Years: 4-digit equality only. ``want in digits`` treated 22 as 2022
+    # and 2202 as a committed Elanco garbled spin.
+    if not is_plausible_year_digits(digits):
+        return False
+    if len(want_d) != 4:
+        return False
+    return digits == want_d
 
 
 def committed_spin_parts(rb: dict) -> tuple[str, str]:
@@ -45,19 +72,24 @@ def committed_spin_parts(rb: dict) -> tuple[str, str]:
             y_raw = y_disp
     if not m_raw or not y_raw or len(y_raw) < 4:
         return "", ""
+    year = y_raw[:4]
+    if not is_plausible_year_digits(year):
+        return "", ""
     try:
-        return f"{int(m_raw):02d}", y_raw[:4]
+        month_n = int(m_raw)
     except ValueError:
         return "", ""
+    if not 1 <= month_n <= 12:
+        return "", ""
+    return f"{month_n:02d}", year
 
 
 def spin_part_matches(
     got_input: str, got_display: str, want: str, *, kind: str
 ) -> bool:
     """True when input or (placeholder input + committed display) matches want."""
+    # Committed INPUT digits win — Fiber often lags the *-display span (NXP thrash).
     if date_spin_matches(got_input, want, kind=kind):
-        if got_display and date_spin_matches(got_display, got_display, kind=kind):
-            return date_spin_matches(got_display, want, kind=kind)
         return True
     if not date_spin_matches(got_input, got_input, kind=kind) and date_spin_matches(
         got_display, want, kind=kind
@@ -136,6 +168,20 @@ _REQUIRED_DATE_AID_RE = re.compile(
     re.I,
 )
 
+WORKDAY_DATE_EMPTY_REASONS = frozenset(
+    {
+        "empty_required_date_spin",
+        "empty_required_date_display",
+        "empty_required_date_field",
+        "offscreen_skip",
+    }
+)
+
+
+def is_workday_date_empty_reason(reason: str | None) -> bool:
+    """True for live page-complete reasons that mean a real From/To is still empty."""
+    return str(reason or "").strip() in WORKDAY_DATE_EMPTY_REASONS
+
 
 def is_required_experience_date_leftover(row: dict | None) -> bool:
     """True for real Workday From/To leftovers — not Month/Year spin chrome.
@@ -145,12 +191,27 @@ def is_required_experience_date_leftover(row: dict | None) -> bool:
     """
     if not isinstance(row, dict):
         return False
-    aid = str(row.get("automation_id") or "")
-    blob = " ".join(
+    aid = _normalize_workday_date_text(str(row.get("automation_id") or ""))
+    selector = _normalize_workday_date_text(str(row.get("selector") or ""))
+    label = _normalize_workday_date_text(str(row.get("label") or ""))
+    blob = _normalize_workday_date_text(" ".join(
         str(row.get(k) or "")
         for k in ("automation_id", "id", "name", "label", "selector", "type")
-    )
+    ))
     if _REQUIRED_DATE_AID_RE.search(aid) or _REQUIRED_DATE_AID_RE.search(blob):
+        return True
+    selector_compact = re.sub(r"[^a-z0-9]+", "", selector.lower())
+    label_compact = re.sub(r"[^a-z0-9]+", "", label.lower())
+    is_date_spin_selector = (
+        "datesectionyearinput" in selector_compact
+        or "datesectionmonthinput" in selector_compact
+    )
+    # Qnity live: "Year — To (Actual or Expected)" came through untyped.
+    # Treat this as a real Workday date leftover so deterministic reclaim runs.
+    if is_date_spin_selector and (
+        re.search(r"\b(from|to)\b", label, re.I)
+        or "actualorexpected" in label_compact
+    ):
         return True
     t = str(row.get("type") or "").strip().upper()
     if t in ("EXPERIENCE_DATE", "EDUCATION_DATE"):
@@ -158,14 +219,71 @@ def is_required_experience_date_leftover(row: dict | None) -> bool:
     return False
 
 
+def date_field_scope(row_or_text: dict | str | None, extra: str = "") -> str:
+    """Section key for a Workday From/To: ``we-1``, ``we-2``, ``edu``, or ````.
+
+    Generac/KLA/NVIDIA: workExperience-1 dates must not cover education dates.
+    Generic ``formField-startDate`` / From* (empty scope) still pairs with any.
+    """
+    if isinstance(row_or_text, dict):
+        blob = " ".join(
+            str(row_or_text.get(k) or "")
+            for k in ("automation_id", "id", "name", "label", "selector", "type")
+        )
+        extra = f"{extra} {row_or_text.get('type') or ''}"
+    else:
+        blob = str(row_or_text or "")
+    s = f"{blob} {extra}".lower()
+    compact = re.sub(r"[^a-z0-9]+", "", s)
+    # Qnity-style education To labels can arrive untyped as:
+    # "Year — To (Actual or Expected)" + dateSectionYear-input selector.
+    # Treat these as education-scoped so WE endDate fills never mask them.
+    if "actualorexpected" in compact and (
+        "yearto" in compact or "datesectionyear" in compact
+    ):
+        return "edu"
+    m = re.search(r"workexperience[-_]?(\d+)", s)
+    if m:
+        return f"we-{m.group(1)}"
+    m = re.search(r"education[-_]?(\d+)", s)
+    if m:
+        return f"edu-{m.group(1)}"
+    if "education" in compact:
+        return "edu"
+    if "workexperience" in compact or "experiencedate" in compact:
+        return "we"
+    return ""
+
+
+def date_scopes_compatible(left: str, right: str) -> bool:
+    """True when two From/To widgets are the same experience/education section."""
+    a = (left or "").strip()
+    b = (right or "").strip()
+    if not a or not b:
+        return True
+    if a == b:
+        return True
+    fam_a, _, idx_a = a.partition("-")
+    fam_b, _, idx_b = b.partition("-")
+    if fam_a != fam_b:
+        return False
+    return (not idx_a) or (not idx_b) or idx_a == idx_b
+
+
 def date_leftover_already_committed(row: dict | None, report: dict | None) -> bool:
     """True when filled[] already has verified digits for this From/To leftover."""
     if not isinstance(row, dict) or not isinstance(report, dict):
         return False
-    want = str(row.get("automation_id") or row.get("id") or row.get("label") or "")
+    want = _normalize_workday_date_text(
+        str(row.get("automation_id") or row.get("id") or row.get("label") or "")
+    )
     want_l = want.lower()
     is_end = "enddate" in want_l or re.search(r"\bto\b", want_l)
     is_start = "startdate" in want_l or "from" in want_l
+    want_scope = date_field_scope(row)
+    # vizient_yearto_1793346178: intent 06/2023 finished month 06 / year YYYY.
+    # Earlier verified spins (12/2001, 12/2014) must not satisfy that To year.
+    want_m, want_y = _row_committed_month_year(row)
     for filled in report.get("filled") or []:
         if not isinstance(filled, dict):
             continue
@@ -175,14 +293,46 @@ def date_leftover_already_committed(row: dict | None, report: dict | None) -> bo
             or filled.get("skipped_already_correct")
         ):
             continue
+        if want_m and want_y:
+            got_m, got_y = _row_committed_month_year(filled)
+            if (got_m, got_y) != (want_m, want_y):
+                continue
         aid = str(filled.get("automation_id") or "").lower()
         if want_l and want_l == aid:
             return True
+        if not date_scopes_compatible(want_scope, date_field_scope(filled)):
+            continue
         if is_start and "startdate" in aid:
             return True
         if is_end and "enddate" in aid:
             return True
     return False
+
+
+def _row_committed_month_year(row: dict) -> tuple[str, str]:
+    """(MM, YYYY) from a spin row, or ('', '') for placeholders and mismatches.
+
+    ``year_display=YYYY`` with an empty year input is not a committed year.
+    """
+    rb = row.get("readback")
+    if isinstance(rb, dict):
+        return committed_spin_parts(rb)
+    month = str(row.get("month") or "")
+    year = str(row.get("year") or "")
+    if not (month and year):
+        text = rb if isinstance(rb, str) and rb.strip() else row.get("value")
+        month, year = spin_intent_parts(str(text or ""))
+    month_d = re.sub(r"\D", "", month)
+    year_d = re.sub(r"\D", "", year)
+    if len(year_d) != 4 or not is_plausible_year_digits(year_d):
+        return "", ""
+    try:
+        month_n = int(month_d)
+    except ValueError:
+        return "", ""
+    if not 1 <= month_n <= 12:
+        return "", ""
+    return f"{month_n:02d}", year_d
 
 
 def is_date_spin_theater_label(text: str | None) -> bool:
@@ -191,7 +341,7 @@ def is_date_spin_theater_label(text: str | None) -> bool:
     These are the visible spinbutton names Workday paints next to already-committed
     From/To digits. They must not inflate leftover_count or block ADVANCE.
     """
-    raw = re.sub(r"\s+", " ", str(text or "").strip())
+    raw = _normalize_workday_date_text(text)
     if not raw:
         return False
     compact = re.sub(r"[^a-z0-9]+", "", raw.lower())

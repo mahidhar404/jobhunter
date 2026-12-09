@@ -455,6 +455,17 @@ def finalize_verdict(result: dict) -> dict:
             if source == "stub" or shot:
                 complete = False
                 result["confidence"] = "ambiguous"
+    leftover_n = int(result.get("leftover_count") or 0)
+    leftover_rows = result.get("leftovers")
+    if leftover_n <= 0 and isinstance(leftover_rows, list):
+        leftover_n = len([u for u in leftover_rows if isinstance(u, dict)])
+    if complete and leftover_n > 0:
+        complete = False
+        result["confidence"] = "ambiguous"
+        result["notes"] = (
+            f"{(result.get('notes') or '').strip()} "
+            f"COMPLETE refused: leftover_count={leftover_n}."
+        ).strip()
     result["complete"] = bool(complete)
     if result.get("blocker"):
         result["verdict"] = "BLOCKED"

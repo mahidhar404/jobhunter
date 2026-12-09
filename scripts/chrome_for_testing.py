@@ -558,6 +558,24 @@ def launch_partyrock_interactive_windows(
     out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
     result["stdout_tail"] = out[-800:] if out else ""
     result["returncode"] = proc.returncode
+    # Session 0 uses schtasks /IT + -NoWait. The PS1 exits 0 (CDP_LAUNCHED)
+    # before Chrome binds :18800. wait_s=0 must not report that kick as
+    # "did not come up" — tailor_resume polls CDP itself.
+    if not wait_for_cdp:
+        kicked = (
+            proc.returncode == 0
+            or "CDP_LAUNCHED" in out
+            or "CDP_OK" in out
+        )
+        if kicked or cdp_port_open(OPENCLAW_CDP_PORT):
+            result["ok"] = True
+            result["started"] = True
+            result["via"] = "schtasks_nowait"
+            return result
+        result["error"] = (
+            f"PartyRock schtasks kick failed (rc={proc.returncode})"
+        )
+        return result
     # Poll tightly — do not stack the old PS1 Start-Sleep 8s + 45s wait.
     deadline = time.monotonic() + max(0.0, wait_s)
     while time.monotonic() < deadline:

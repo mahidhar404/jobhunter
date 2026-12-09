@@ -166,6 +166,7 @@ def aggregate_stats(
     applied_month = 0
     over_14d = 0
     over_30d = 0
+    over_90d = 0
     due: list[tuple[datetime, dict[str, Any]]] = []
     cities: list[str] = []
 
@@ -185,6 +186,8 @@ def aggregate_stats(
                     over_14d += 1
                 if age > timedelta(days=30):
                     over_30d += 1
+                if age > timedelta(days=90):
+                    over_90d += 1
 
         if bucket != "applied":
             continue
@@ -211,13 +214,37 @@ def aggregate_stats(
             cities.append(city)
 
     due.sort(key=lambda item: (item[0], str(item[1].get("id") or "")))
+    from open_employer_concentration import compute_open_employer_concentration
+
     return {
         "applied_week": applied_week,
         "applied_month": applied_month,
         "funnel": funnel,
-        "open_aging": {"over_14d": over_14d, "over_30d": over_30d},
+        "open_aging": {"over_14d": over_14d, "over_30d": over_30d, "over_90d": over_90d},
         "open_pulled_today": count_open_pulled_today(jobs, now=current),
+        "open_employers": compute_open_employer_concentration(jobs),
         "by_source": _ranked_counts(_source(job) for job in active_jobs),
         "by_city": _ranked_counts(cities),
         "follow_ups_due": [item for _, item in due],
     }
+
+
+def count_stale_90d_jobs(
+    jobs: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Active jobs whose posting date or created_at exceeds 90 days."""
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    current = current.astimezone(timezone.utc)
+    cutoff = current - timedelta(days=90)
+    count = 0
+    for job in jobs:
+        if queue_bucket(job.get("status")) == "deleted":
+            continue
+        dt = _as_utc(job.get("date_posted")) or _as_utc(job.get("created_at")) or _ingest_at(job)
+        if dt is not None and dt < cutoff:
+            count += 1
+    return count

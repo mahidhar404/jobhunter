@@ -1,33 +1,164 @@
 {
   "platforms": {
+    "applytojob": {
+      "selectors": {
+        "#resumator-address-value, input[name='resumator-address-value']": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "freshconsulting.applytojob.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "ADDRESS_LINE1",
+          "updated_at": "2026-10-29T04:09:48Z"
+        },
+        "#resumator-city-value, input[name='resumator-city-value']": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "freshconsulting.applytojob.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "ADDRESS_CITY",
+          "updated_at": "2026-10-29T04:09:48Z"
+        },
+        "#resumator-email-value, input[name='resumator-email-value'], input[type=email]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "freshconsulting.applytojob.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "EMAIL",
+          "updated_at": "2026-10-29T04:09:48Z"
+        },
+        "#resumator-firstname-value, input[name='resumator-firstname-value']": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "freshconsulting.applytojob.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "NAME_FIRST",
+          "updated_at": "2026-10-29T04:09:48Z"
+        },
+        "#resumator-lastname-value, input[name='resumator-lastname-value']": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "freshconsulting.applytojob.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "NAME_LAST",
+          "updated_at": "2026-10-29T04:09:48Z"
+        },
+        "#resumator-linkedin-value, input[name='resumator-linkedin-value']": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "freshconsulting.applytojob.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "LINKEDIN",
+          "updated_at": "2026-10-29T04:09:48Z"
+        },
+        "#resumator-phone-value, input[name='resumator-phone-value'], input[type=tel]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "freshconsulting.applytojob.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "PHONE",
+          "updated_at": "2026-10-29T04:09:48Z"
+        },
+        "#resumator-state-value, input[name='resumator-state-value']": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "freshconsulting.applytojob.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "ADDRESS_STATE",
+          "updated_at": "2026-10-29T04:09:48Z"
+        },
+        "ashby_zip_input": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "freshconsulting.applytojob.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "ADDRESS_ZIP",
+          "updated_at": "2026-10-29T04:09:48Z"
+        },
+        "input[name=\"resumator-firstname-value\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "freshconsulting.applytojob.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "NAME_FIRST",
+          "updated_at": "2026-10-29T04:09:48Z"
+        },
+        "input[name=\"resumator-resume-value\"]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "freshconsulting.applytojob.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RESUME_UPLOAD",
+          "updated_at": "2026-10-29T04:09:48Z"
+        },
+        "select[name=\"resumator-eeo_race-value\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "freshconsulting.applytojob.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RACE",
+          "updated_at": "2026-10-29T04:09:48Z"
+        }
+      },
+      "updated_at": "2026-10-29T04:09:48Z"
+    },
     "ashby": {
       "selectors": {
         ".ashby-application-form-field-entry:has(label:has-text('GitHub')) input[type=text], .ashby-application-form-field-entry:has(label:has-text('GitHub')) input:not([type=hidden]):not([": {
-          "attempts": 9,
+          "attempts": 30,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 9,
+          "success": 30,
           "success_rate": 1.0,
           "type": "GITHUB",
-          "updated_at": "2026-08-10T12:13:04Z"
+          "updated_at": "2026-10-29T04:16:52Z"
         },
         ".ashby-application-form-field-entry:has(label:has-text('GitHub, Portfolio URL, or Other Website')) input, textarea": {
-          "attempts": 5,
+          "attempts": 33,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 5,
+          "success": 33,
           "success_rate": 1.0,
           "type": "PORTFOLIO",
-          "updated_at": "2026-08-10T11:24:13Z"
+          "updated_at": "2026-10-29T04:27:21Z"
         },
-        ".ashby-application-form-field-entry:has(label:has-text('LinkedIn')) input[type=text], .ashby-application-form-field-entry:has(label:has-text('LinkedIn')) input[type=url], .ashby-ap": {
-          "attempts": 15,
+        ".ashby-application-form-field-entry:has(label:has-text('Home Address - City')) input, textarea": {
+          "attempts": 3,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 15,
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "ADDRESS_CITY",
+          "updated_at": "2026-10-28T16:41:55Z"
+        },
+        ".ashby-application-form-field-entry:has(label:has-text('In 2 - 4 sentences, please write a brief')) input, textarea": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "INTEREST",
+          "updated_at": "2026-10-28T16:13:14Z"
+        },
+        ".ashby-application-form-field-entry:has(label:has-text('LinkedIn')) input[type=text], .ashby-application-form-field-entry:has(label:has-text('LinkedIn')) input[type=url], .ashby-ap": {
+          "attempts": 76,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 76,
           "success_rate": 1.0,
           "type": "LINKEDIN",
-          "updated_at": "2026-08-11T09:19:33Z"
+          "updated_at": "2026-10-29T04:36:29Z"
         },
         ".ashby-application-form-field-entry:has(label:has-text('Portfolio')) input, textarea": {
           "attempts": 1,
@@ -39,58 +170,175 @@
           "updated_at": "2026-08-06T06:00:33Z"
         },
         ".ashby-application-form-field-entry:has(label:has-text('Portfolio')) input[type=text], .ashby-application-form-field-entry:has(label:has-text('Website')) input:not([type=hidden]):n": {
-          "attempts": 4,
+          "attempts": 26,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 4,
+          "success": 26,
           "success_rate": 1.0,
           "type": "PORTFOLIO",
-          "updated_at": "2026-08-10T12:13:04Z"
+          "updated_at": "2026-10-29T04:20:42Z"
         },
-        ".ashby-application-form-field-entry:has(label:has-text('What are your base salary expectations f')) input, textarea": {
-          "attempts": 4,
+        ".ashby-application-form-field-entry:has(label:has-text('Salary Expectations')) input, textarea": {
+          "attempts": 3,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 4,
+          "success": 3,
           "success_rate": 1.0,
           "type": "SALARY_EXPECTED",
-          "updated_at": "2026-08-10T11:24:13Z"
+          "updated_at": "2026-10-29T04:37:31Z"
         },
-        ".ashby-application-form-field-entry:has(label:has-text('What are your compensation expectations?')) input, textarea": {
+        ".ashby-application-form-field-entry:has(label:has-text('Salary Expectations?')) input, textarea": {
           "attempts": 2,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
           "success": 2,
           "success_rate": 1.0,
           "type": "SALARY_EXPECTED",
-          "updated_at": "2026-08-06T04:08:46Z"
+          "updated_at": "2026-10-29T04:20:42Z"
         },
-        ".ashby-application-form-field-entry:has(label:has-text('Why are you interested in this job at So')) input, textarea": {
-          "attempts": 6,
-          "fail": 0,
-          "host": "jobs.ashbyhq.com",
-          "success": 6,
-          "success_rate": 1.0,
-          "type": "INTEREST",
-          "updated_at": "2026-08-10T11:24:13Z"
-        },
-        "ashby_zip_input": {
+        ".ashby-application-form-field-entry:has(label:has-text('Website /Portfolio/Other Links')) input, textarea": {
           "attempts": 1,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
           "success": 1,
           "success_rate": 1.0,
-          "type": "ADDRESS_ZIP",
-          "updated_at": "2026-08-06T03:03:11Z"
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-29T04:36:29Z"
         },
-        "input[id='_systemfield_resume']": {
-          "attempts": 10,
+        ".ashby-application-form-field-entry:has(label:has-text('What are your base salary expectations f')) input, textarea": {
+          "attempts": 31,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 10,
+          "success": 31,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-29T04:36:29Z"
+        },
+        ".ashby-application-form-field-entry:has(label:has-text('What are your compensation expectations?')) input, textarea": {
+          "attempts": 6,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 6,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T23:01:09Z"
+        },
+        ".ashby-application-form-field-entry:has(label:has-text('What is your preferred work location?')) input, textarea": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "ADDRESS_CITY",
+          "updated_at": "2026-10-28T15:59:42Z"
+        },
+        ".ashby-application-form-field-entry:has(label:has-text('What salary range are you looking for in')) input, textarea": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-29T04:16:52Z"
+        },
+        ".ashby-application-form-field-entry:has(label:has-text('Why are you interested in Bedrock Roboti')) input, textarea": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "INTEREST",
+          "updated_at": "2026-10-29T03:56:22Z"
+        },
+        ".ashby-application-form-field-entry:has(label:has-text('Why are you interested in this job at So')) input, textarea": {
+          "attempts": 34,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 34,
+          "success_rate": 1.0,
+          "type": "INTEREST",
+          "updated_at": "2026-10-29T04:36:29Z"
+        },
+        ".ashby-application-form-field-entry:has(label:has-text('Why do you want to work at \u03c0?')) input, textarea": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "INTEREST",
+          "updated_at": "2026-10-28T16:15:09Z"
+        },
+        "ashby_zip_input": {
+          "attempts": 6,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 6,
+          "success_rate": 1.0,
+          "type": "ADDRESS_ZIP",
+          "updated_at": "2026-10-28T16:41:55Z"
+        },
+        "input[id='_systemfield_resume']": {
+          "attempts": 88,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 88,
           "success_rate": 1.0,
           "type": "RESUME_UPLOAD",
-          "updated_at": "2026-08-11T09:19:33Z"
+          "updated_at": "2026-10-29T04:37:31Z"
+        },
+        "input[name=\"06076e83-3ea6-4d59-90b6-54a376f4f19d\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "NOTICE_PERIOD",
+          "updated_at": "2026-10-28T16:06:22Z"
+        },
+        "input[name=\"0b396a24-95b7-4863-8551-51341add919b\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "ADDRESS_LINE1",
+          "updated_at": "2026-10-28T16:41:55Z"
+        },
+        "input[name=\"15723092-8ca9-4878-9d20-4932dcda8be1\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "ADDRESS_STATE",
+          "updated_at": "2026-10-28T16:41:55Z"
+        },
+        "input[name=\"184096a9-5750-4da5-ade0-bec5148fe278\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "NOTICE_PERIOD",
+          "updated_at": "2026-10-29T01:53:55Z"
+        },
+        "input[name=\"1da1e598-d48f-42ca-9ef5-661fbf82c1eb\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "PHONE",
+          "updated_at": "2026-10-28T16:06:46Z"
+        },
+        "input[name=\"1fa124a4-46ff-47a4-b31b-405041dfc52a\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "ADDRESS_LINE2",
+          "updated_at": "2026-10-28T16:41:55Z"
         },
         "input[name=\"2266f6f8-0c8a-49f4-95a3-702b96ca494a\"]:visible": {
           "attempts": 3,
@@ -123,6 +371,33 @@
           "type": "COVER_LETTER",
           "updated_at": "2026-08-06T06:00:33Z"
         },
+        "input[name=\"59610919-25cc-469e-8a78-da7ab8493766\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "ADDRESS_STATE",
+          "updated_at": "2026-10-29T04:14:30Z"
+        },
+        "input[name=\"5a3467b2-1e5c-4109-93a2-9003d24a8d48\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "CURRENT_TITLE",
+          "updated_at": "2026-10-28T16:18:09Z"
+        },
+        "input[name=\"5b8a33c9-4238-49e9-9ba6-7fde726cad5d\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "PRONOUNS",
+          "updated_at": "2026-10-28T23:01:09Z"
+        },
         "input[name=\"5f4ff0aa-b56c-4c55-8fd4-e77949dba7c7\"]:visible": {
           "attempts": 1,
           "fail": 0,
@@ -131,6 +406,24 @@
           "success_rate": 1.0,
           "type": "LINKEDIN",
           "updated_at": "2026-08-04T13:56:19Z"
+        },
+        "input[name=\"618cd4be-ceb0-48b3-abe3-83d9260f3bf1\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "PRONOUNS",
+          "updated_at": "2026-10-28T15:57:30Z"
+        },
+        "input[name=\"6247f344-f931-4e03-81a3-0f73795bdaeb\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "NOTICE_PERIOD",
+          "updated_at": "2026-10-28T16:04:38Z"
         },
         "input[name=\"687b3361-536e-425d-81dd-ff7fd90d0a42\"]:visible": {
           "attempts": 2,
@@ -143,14 +436,41 @@
           "type": "",
           "updated_at": "2026-08-06T06:00:33Z"
         },
-        "input[name=\"930c4d13-a0c2-4cb9-96bc-105bdae67586\"]:visible": {
-          "attempts": 1,
+        "input[name=\"70658431-745c-41e7-8ded-13557a59d1a1\"]:visible": {
+          "attempts": 2,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 1,
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-29T04:25:03Z"
+        },
+        "input[name=\"84483d95-3733-4940-bdce-5f351b7108fe\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "NAME_FIRST",
+          "updated_at": "2026-10-28T16:04:38Z"
+        },
+        "input[name=\"91335f34-ba06-4b6f-9c4f-54957c642925\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "NOTICE_PERIOD",
+          "updated_at": "2026-10-28T15:59:42Z"
+        },
+        "input[name=\"930c4d13-a0c2-4cb9-96bc-105bdae67586\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
           "success_rate": 1.0,
           "type": "CURRENT_COMPANY",
-          "updated_at": "2026-08-06T04:08:46Z"
+          "updated_at": "2026-10-28T23:01:09Z"
         },
         "input[name=\"Other\"]:visible": {
           "attempts": 1,
@@ -163,22 +483,94 @@
           "type": ""
         },
         "input[name=\"_systemfield_email\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "EMAIL",
+          "updated_at": "2026-10-28T16:06:46Z"
+        },
+        "input[name=\"_systemfield_name\"]:visible": {
+          "attempts": 95,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 95,
+          "success_rate": 1.0,
+          "type": "NAME_LAST",
+          "updated_at": "2026-10-29T04:37:31Z"
+        },
+        "input[name=\"a0b2d1e9-d4da-41d8-9af0-ff7ef6b41bc9\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-29T04:25:03Z"
+        },
+        "input[name=\"a173ff67-d65b-4735-b14e-cfc78c7c765f\"]:visible": {
           "attempts": 1,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
           "success": 1,
           "success_rate": 1.0,
-          "type": "EMAIL",
-          "updated_at": "2026-08-04T13:56:19Z"
+          "type": "CURRENT_TITLE",
+          "updated_at": "2026-10-29T04:18:09Z"
         },
-        "input[name=\"_systemfield_name\"]:visible": {
-          "attempts": 15,
+        "input[name=\"a388a217-9227-42bd-9a48-b81048559892\"]:visible": {
+          "attempts": 2,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 15,
+          "success": 2,
           "success_rate": 1.0,
-          "type": "NAME_LAST",
-          "updated_at": "2026-08-11T09:19:33Z"
+          "type": "NAME_FIRST",
+          "updated_at": "2026-10-28T16:11:36Z"
+        },
+        "input[name=\"a4b8539e-9475-41dc-a284-a949fbe28936\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "CURRENT_COMPANY",
+          "updated_at": "2026-10-29T04:18:09Z"
+        },
+        "input[name=\"b3e5b4f4-2340-4127-9448-54c1d20112a1\"]:visible": {
+          "attempts": 5,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 5,
+          "success_rate": 1.0,
+          "type": "NOTICE_PERIOD",
+          "updated_at": "2026-10-28T14:52:04Z"
+        },
+        "input[name=\"b859c1a5-9d3d-4a55-90d3-44a73e8a4507\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "LOCATION",
+          "updated_at": "2026-10-28T16:06:22Z"
+        },
+        "input[name=\"bda8d900-0cf3-45fd-92b5-b27939491378\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "CURRENT_COMPANY",
+          "updated_at": "2026-10-28T16:18:09Z"
+        },
+        "input[name=\"cd15335e-58cb-42e5-a2f4-47cf0488724f\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-29T04:20:42Z"
         },
         "input[name=\"communicationConsent\"][value=\"given\"]": {
           "attempts": 2,
@@ -199,6 +591,24 @@
           "success_rate": 0.0,
           "type": ""
         },
+        "input[name=\"d2788139-633a-4c16-b13f-66e83e726e02\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "LINKEDIN",
+          "updated_at": "2026-10-29T04:27:21Z"
+        },
+        "input[name=\"d3315ee6-7808-40ad-bb16-75f5e5d06c0e\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "NAME_FIRST",
+          "updated_at": "2026-10-29T01:53:55Z"
+        },
         "input[name=\"d437b29e-57a4-45ce-a828-e8fdc36153fe\"]:visible": {
           "attempts": 1,
           "fail": 0,
@@ -208,14 +618,113 @@
           "type": "PORTFOLIO",
           "updated_at": "2026-08-06T06:00:33Z"
         },
-        "input[name='_systemfield_name'], input[name='name'], input[autocomplete='name']": {
-          "attempts": 15,
+        "input[name=\"d7ad3a31-9b9e-4aaa-9db6-853327e20456\"]:visible": {
+          "attempts": 6,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 15,
+          "success": 6,
+          "success_rate": 1.0,
+          "type": "EMPLOYEE_REFERRAL",
+          "updated_at": "2026-10-29T01:45:44Z"
+        },
+        "input[name=\"def97f58-5ce9-4c43-91d7-5caf33b3fdf6\"]:visible": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "NAME_FIRST",
+          "updated_at": "2026-10-29T04:20:42Z"
+        },
+        "input[name=\"e514b286-a7df-4449-bdc4-873625410f21\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-28T22:57:54Z"
+        },
+        "input[name=\"e7efd8ea-b051-4e7a-8c18-3e8ff5b30749\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "VISA_STATUS",
+          "updated_at": "2026-10-28T14:52:04Z"
+        },
+        "input[name=\"ed26ea04-cc9c-4743-a932-d6a9faa76998\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "CURRENT_COMPANY",
+          "updated_at": "2026-10-28T16:04:28Z"
+        },
+        "input[name=\"fc3cb834-cc19-4813-a7a3-e986b1aa7c5f\"]:visible": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-29T01:40:53Z"
+        },
+        "input[name=\"ff5b2cb3-6277-4603-9690-7f7c9c42684a\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "VISA_STATUS",
+          "updated_at": "2026-10-28T15:59:42Z"
+        },
+        "input[name=\"question_10174608004\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "LINKEDIN",
+          "updated_at": "2026-10-28T16:43:46Z"
+        },
+        "input[name=\"question_10174609004\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-28T16:43:46Z"
+        },
+        "input[name=\"question_10174618004\"]:visible": {
+          "attempts": 5,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 5,
+          "success_rate": 1.0,
+          "type": "NOTICE_PERIOD",
+          "updated_at": "2026-10-28T16:43:46Z"
+        },
+        "input[name=\"question_25487276002\"]:visible": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "EMPLOYEE_REFERRAL",
+          "updated_at": "2026-10-28T23:32:19Z"
+        },
+        "input[name='_systemfield_name'], input[name='name'], input[autocomplete='name']": {
+          "attempts": 92,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 92,
           "success_rate": 1.0,
           "type": "NAME_FULL",
-          "updated_at": "2026-08-11T09:19:33Z"
+          "updated_at": "2026-10-29T04:37:31Z"
         },
         "input[type=\"file\"]": {
           "attempts": 3,
@@ -227,13 +736,13 @@
           "updated_at": "2026-08-10T09:48:15Z"
         },
         "input[type=email], input[name='email'], input[name='_systemfield_email'], input[autocomplete='email']": {
-          "attempts": 15,
+          "attempts": 92,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 15,
+          "success": 92,
           "success_rate": 1.0,
           "type": "EMAIL",
-          "updated_at": "2026-08-11T09:19:33Z"
+          "updated_at": "2026-10-29T04:37:31Z"
         },
         "input[type=file], input[id='_systemfield_resume']": {
           "attempts": 5,
@@ -245,31 +754,31 @@
           "updated_at": "2026-08-06T06:03:09Z"
         },
         "input[type=tel], input[name='phone'], input[name='_systemfield_phone'], input[autocomplete='tel']": {
-          "attempts": 4,
+          "attempts": 47,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 4,
+          "success": 47,
           "success_rate": 1.0,
           "type": "PHONE",
-          "updated_at": "2026-08-06T06:03:09Z"
+          "updated_at": "2026-10-29T04:36:29Z"
         },
         "label.ashby-application-form-question-title:has-text('Location') ~ div [role=combobox], .ashby-application-form-field-entry:has(label:has-text('Location')) [role=combobox], input[placeholder='Start typing...'][role=combobox]": {
-          "attempts": 9,
+          "attempts": 31,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 9,
+          "success": 31,
           "success_rate": 1.0,
           "type": "ADDRESS_CITY",
-          "updated_at": "2026-08-11T09:19:33Z"
+          "updated_at": "2026-10-28T22:57:54Z"
         },
         "label:has-text('Degree') input:visible": {
-          "attempts": 1,
+          "attempts": 2,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 1,
+          "success": 2,
           "success_rate": 1.0,
           "type": "DEGREE",
-          "updated_at": "2026-08-06T06:00:33Z"
+          "updated_at": "2026-10-28T16:04:28Z"
         },
         "label:has-text('Field of Study') input:visible": {
           "attempts": 1,
@@ -279,6 +788,15 @@
           "success_rate": 1.0,
           "type": "FIELD_OF_STUDY",
           "updated_at": "2026-08-06T06:00:33Z"
+        },
+        "textarea[name=\"162231ec-d206-4ead-ae05-bba5a41d1094\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "MARKETING_CONSENT",
+          "updated_at": "2026-10-28T15:59:42Z"
         },
         "textarea[name=\"1f409a8c-701e-42fb-951c-8d55ace4ec2c\"]:visible": {
           "attempts": 1,
@@ -301,6 +819,42 @@
           "type": "",
           "updated_at": "2026-08-04T13:56:19Z"
         },
+        "textarea[name=\"47e074f5-4d94-450c-a55b-548c5d30768a\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-29T04:36:29Z"
+        },
+        "textarea[name=\"4ff6e510-ed82-4812-97e9-f6df299f1191\"]:visible": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "INTEREST",
+          "updated_at": "2026-10-28T16:09:36Z"
+        },
+        "textarea[name=\"8dc278a1-e604-43eb-bd67-c9ffcfba1192\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "INTEREST",
+          "updated_at": "2026-10-28T16:02:00Z"
+        },
+        "textarea[name=\"96c61fb9-5d2c-49c3-a79e-23b62bd8895d\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "INTEREST",
+          "updated_at": "2026-10-28T16:13:14Z"
+        },
         "textarea[name=\"additionalInformation\"]:visible": {
           "attempts": 1,
           "demoted": true,
@@ -311,59 +865,249 @@
           "success_rate": 0.0,
           "type": ""
         },
-        "textarea[name=\"dd03a3b6-8049-40c6-8536-6d4ae5034764\"]:visible": {
-          "attempts": 3,
+        "textarea[name=\"b8dc4f8e-8cd1-439c-b292-ce629fc0a922\"]:visible": {
+          "attempts": 1,
           "fail": 0,
           "host": "jobs.ashbyhq.com",
-          "success": 3,
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "INTEREST",
+          "updated_at": "2026-10-28T16:15:09Z"
+        },
+        "textarea[name=\"bcb7f4a4-e995-44fd-9366-559c23c36a21\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "CURRENT_COMPANY",
+          "updated_at": "2026-10-28T16:06:22Z"
+        },
+        "textarea[name=\"dd03a3b6-8049-40c6-8536-6d4ae5034764\"]:visible": {
+          "attempts": 8,
+          "fail": 0,
+          "host": "jobs.ashbyhq.com",
+          "success": 8,
           "success_rate": 1.0,
           "type": "COVER_LETTER",
-          "updated_at": "2026-08-10T11:24:13Z"
+          "updated_at": "2026-10-29T04:02:09Z"
         }
       },
-      "updated_at": "2026-08-14T08:27:07Z"
+      "updated_at": "2026-10-29T04:37:31Z"
     },
     "bamboohr": {
-      "selectors": {},
-      "updated_at": "2026-08-06T04:18:06Z"
+      "selectors": {
+        "#email, input[name='email'], input[id='email'], input[type=email]": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "veriday.bamboohr.com",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "EMAIL",
+          "updated_at": "2026-10-28T23:12:33Z"
+        },
+        "#first_name, input[name='first_name'], input[name='firstName'], input[id='first_name']": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "veriday.bamboohr.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "NAME_FIRST",
+          "updated_at": "2026-10-28T23:12:33Z"
+        },
+        "#last_name, input[name='last_name'], input[name='lastName'], input[id='last_name']": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "veriday.bamboohr.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "NAME_LAST",
+          "updated_at": "2026-10-28T23:12:33Z"
+        },
+        "#phone, input[name='phone'], input[id='phone'], input[type=tel]": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "veriday.bamboohr.com",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "PHONE",
+          "updated_at": "2026-10-28T23:12:33Z"
+        },
+        "ashby_zip_input": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "contextlabs.bamboohr.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "ADDRESS_ZIP",
+          "updated_at": "2026-10-28T23:02:47Z"
+        },
+        "input[name*='city' i], input[id*='city' i]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "contextlabs.bamboohr.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "ADDRESS_CITY",
+          "updated_at": "2026-10-28T23:02:47Z"
+        },
+        "input[name=\"customQuestionAnswers.short_413\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "veriday.bamboohr.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T23:12:33Z"
+        },
+        "input[name=\"desiredPay\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "aicadium.bamboohr.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T16:09:37Z"
+        },
+        "input[name=\"educationInstitutionName\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "aicadium.bamboohr.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SCHOOL",
+          "updated_at": "2026-10-28T16:09:37Z"
+        },
+        "input[name=\"firstName\"]:visible": {
+          "attempts": 6,
+          "fail": 0,
+          "host": "veriday.bamboohr.com",
+          "success": 6,
+          "success_rate": 1.0,
+          "type": "NAME_FIRST",
+          "updated_at": "2026-10-28T23:12:33Z"
+        },
+        "input[name=\"lastName\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "aicadium.bamboohr.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "NAME_LAST",
+          "updated_at": "2026-10-28T16:09:37Z"
+        },
+        "input[name=\"websiteUrl\"]:visible": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "contextlabs.bamboohr.com",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-28T23:02:47Z"
+        },
+        "input[name='address'], input[id='address'], input[name*='street' i]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "contextlabs.bamboohr.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "ADDRESS_LINE1",
+          "updated_at": "2026-10-28T23:02:47Z"
+        },
+        "input[name='desiredPay']": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "veriday.bamboohr.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T23:12:33Z"
+        },
+        "input[name='linkedin'], input[id='linkedin'], input[name*='linkedin' i]": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "veriday.bamboohr.com",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "LINKEDIN",
+          "updated_at": "2026-10-28T23:12:33Z"
+        },
+        "input[name='websiteUrl'], input[name*='website' i]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "contextlabs.bamboohr.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-28T23:02:47Z"
+        },
+        "input[type=file]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "aicadium.bamboohr.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RESUME_UPLOAD",
+          "updated_at": "2026-10-28T16:09:37Z"
+        },
+        "input[type=file][accept*='pdf' i]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "veriday.bamboohr.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "RESUME_UPLOAD",
+          "updated_at": "2026-10-28T23:12:33Z"
+        }
+      },
+      "updated_at": "2026-10-28T23:12:33Z"
     },
     "greenhouse": {
       "selectors": {
         "#email": {
-          "attempts": 25,
+          "attempts": 170,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
-          "success": 25,
+          "success": 170,
           "success_rate": 1.0,
           "type": "EMAIL",
-          "updated_at": "2026-08-11T09:11:30Z"
+          "updated_at": "2026-10-28T17:07:25Z"
         },
         "#first_name": {
-          "attempts": 26,
+          "attempts": 171,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
-          "success": 26,
+          "success": 171,
           "success_rate": 1.0,
           "type": "NAME_FIRST",
-          "updated_at": "2026-08-11T09:11:30Z"
+          "updated_at": "2026-10-28T17:07:25Z"
         },
         "#last_name": {
-          "attempts": 24,
+          "attempts": 169,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
-          "success": 24,
+          "success": 169,
           "success_rate": 1.0,
           "type": "NAME_LAST",
-          "updated_at": "2026-08-11T09:11:30Z"
+          "updated_at": "2026-10-28T17:07:25Z"
         },
         "#phone": {
-          "attempts": 24,
+          "attempts": 169,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
-          "success": 24,
+          "success": 169,
           "success_rate": 1.0,
           "type": "PHONE",
-          "updated_at": "2026-08-11T09:11:30Z"
+          "updated_at": "2026-10-28T17:07:25Z"
+        },
+        "#question_11632823007:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:54:20Z"
         },
         "#question_12931561008:visible": {
           "attempts": 20,
@@ -373,6 +1117,24 @@
           "success_rate": 1.0,
           "type": "INTEREST",
           "updated_at": "2026-08-10T10:02:39Z"
+        },
+        "#question_16215298008:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:48:22Z"
+        },
+        "#question_16545443008:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "BACKGROUND_CHECK",
+          "updated_at": "2026-10-28T16:02:43Z"
         },
         "#question_17191504008:visible": {
           "attempts": 1,
@@ -401,6 +1163,15 @@
           "type": "SPONSORSHIP",
           "updated_at": "2026-08-03T09:15:34Z"
         },
+        "#question_18074952008:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "YEARS_EXPERIENCE",
+          "updated_at": "2026-10-28T15:08:08Z"
+        },
         "#question_18093477008:visible": {
           "attempts": 6,
           "fail": 0,
@@ -419,6 +1190,168 @@
           "type": "MARKETING_CONSENT",
           "updated_at": "2026-08-10T10:02:39Z"
         },
+        "#question_18297412008:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:06:09Z"
+        },
+        "#question_18612037008:visible": {
+          "attempts": 5,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 5,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:03:35Z"
+        },
+        "#question_19008211008:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "BACKGROUND_CHECK",
+          "updated_at": "2026-10-28T16:45:59Z"
+        },
+        "#question_19008224008:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "BACKGROUND_CHECK",
+          "updated_at": "2026-10-28T16:03:54Z"
+        },
+        "#question_19018749008:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:04:43Z"
+        },
+        "#question_19044241008:visible": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "INTEREST",
+          "updated_at": "2026-10-28T16:45:59Z"
+        },
+        "#question_19439230004:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:20:26Z"
+        },
+        "#question_30460705002:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "WORKED_HERE_BEFORE",
+          "updated_at": "2026-10-28T17:06:17Z"
+        },
+        "#question_31573495002:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:00:53Z"
+        },
+        "#question_32498248003:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "EMPLOYEE_REFERRAL",
+          "updated_at": "2026-10-28T16:08:06Z"
+        },
+        "#question_32746065003:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "EMPLOYEE_REFERRAL",
+          "updated_at": "2026-10-28T16:03:50Z"
+        },
+        "#question_32959396003:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-27T14:40:07Z"
+        },
+        "#question_32959397003:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "TALENT_HUB",
+          "updated_at": "2026-10-27T14:40:07Z"
+        },
+        "#question_32959399003:visible": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "EMPLOYEE_REFERRAL",
+          "updated_at": "2026-10-28T17:02:11Z"
+        },
+        "#question_35171324002:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:02:22Z"
+        },
+        "#question_36858163002:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-28T16:11:12Z"
+        },
+        "#question_37674381002:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "ACCOMMODATIONS",
+          "updated_at": "2026-10-28T15:46:02Z"
+        },
+        "#question_37677299002:visible": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:47:32Z"
+        },
         "#question_37714318002:visible": {
           "attempts": 1,
           "demoted": true,
@@ -428,6 +1361,42 @@
           "success": 0,
           "success_rate": 0.0,
           "type": ""
+        },
+        "#question_38463214002:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:02:21Z"
+        },
+        "#question_58794000:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "VISA_STATUS",
+          "updated_at": "2026-10-28T16:52:01Z"
+        },
+        "#question_61671419:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "VISA_STATUS",
+          "updated_at": "2026-10-28T16:07:02Z"
+        },
+        "#question_65340763:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "careers.airbnb.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:35:09Z"
         },
         "#question_6539879009:visible": {
           "attempts": 3,
@@ -495,6 +1464,15 @@
           "success_rate": 0.0,
           "type": ""
         },
+        "#question_68479147:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "NAME_FULL",
+          "updated_at": "2026-10-28T15:44:31Z"
+        },
         "#question_68580359:visible": {
           "attempts": 1,
           "demoted": true,
@@ -505,23 +1483,149 @@
           "success_rate": 0.0,
           "type": ""
         },
-        ".select__container:has(label.select__label:text-matches('Country', 'i')) .select__control, .select__container:has(label:has-text('Country')) .select__control, .select-shell:has(label:has-text('Country')) .select__control, .field:has(label:has-text('Country')) .select__control": {
-          "attempts": 7,
+        "#question_68952830:visible": {
+          "attempts": 1,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
-          "success": 7,
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "VISA_STATUS",
+          "updated_at": "2026-10-28T16:14:02Z"
+        },
+        "#question_70057858:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "careers.airbnb.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T15:57:28Z"
+        },
+        "#question_70221048:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "INTEREST",
+          "updated_at": "2026-10-28T16:57:34Z"
+        },
+        "#question_70221052:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "CURRENT_COMPANY",
+          "updated_at": "2026-10-28T16:57:34Z"
+        },
+        "#question_70221064:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "DISABILITY",
+          "updated_at": "2026-10-28T16:57:34Z"
+        },
+        "#question_7875516006:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "NAME_FULL",
+          "updated_at": "2026-10-28T16:09:00Z"
+        },
+        "#question_7936121009:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "ACCOMMODATIONS",
+          "updated_at": "2026-10-28T17:04:43Z"
+        },
+        "#question_8372046005:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:05:21Z"
+        },
+        "#question_8378670005:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:50:26Z"
+        },
+        "#question_8669620006:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "NAME_FULL",
+          "updated_at": "2026-10-28T16:52:57Z"
+        },
+        "#question_9101613005:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "WORKED_HERE_BEFORE",
+          "updated_at": "2026-10-28T17:05:26Z"
+        },
+        "#question_9128150005:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:09:03Z"
+        },
+        "#question_9197447005:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "YEARS_EXPERIENCE",
+          "updated_at": "2026-10-28T16:54:13Z"
+        },
+        ".select__container:has(label.select__label:text-matches('Country', 'i')) .select__control, .select__container:has(label:has-text('Country')) .select__control, .select-shell:has(label:has-text('Country')) .select__control, .field:has(label:has-text('Country')) .select__control": {
+          "attempts": 9,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 9,
           "success_rate": 1.0,
           "type": "ADDRESS_COUNTRY",
-          "updated_at": "2026-08-11T09:11:30Z"
+          "updated_at": "2026-10-27T14:40:07Z"
         },
         "Preferred First Name": {
-          "attempts": 23,
+          "attempts": 89,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
-          "success": 23,
+          "success": 89,
           "success_rate": 1.0,
           "type": "NAME_FIRST",
-          "updated_at": "2026-08-10T10:44:25Z"
+          "updated_at": "2026-10-28T17:05:26Z"
+        },
+        "ashby_zip_input": {
+          "attempts": 10,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 10,
+          "success_rate": 1.0,
+          "type": "ADDRESS_ZIP",
+          "updated_at": "2026-10-28T17:02:11Z"
         },
         "input#email": {
           "attempts": 1,
@@ -542,22 +1646,22 @@
           "updated_at": "2026-08-10T09:59:19Z"
         },
         "input[name=\"firstName\"]:visible": {
-          "attempts": 19,
+          "attempts": 22,
           "fail": 0,
           "host": "boards.greenhouse.io",
-          "success": 19,
+          "success": 22,
           "success_rate": 1.0,
           "type": "NAME_FIRST",
-          "updated_at": "2026-08-10T11:12:27Z"
+          "updated_at": "2026-10-28T15:50:01Z"
         },
         "input[name=\"lastName\"]:visible": {
-          "attempts": 5,
+          "attempts": 6,
           "fail": 0,
           "host": "boards.greenhouse.io",
-          "success": 5,
+          "success": 6,
           "success_rate": 1.0,
           "type": "NAME_LAST",
-          "updated_at": "2026-08-10T11:12:27Z"
+          "updated_at": "2026-10-28T15:50:01Z"
         },
         "input[name=\"name\"]:visible": {
           "attempts": 4,
@@ -569,13 +1673,13 @@
           "updated_at": "2026-08-11T06:08:03Z"
         },
         "input[name=\"password\"]:visible": {
-          "attempts": 12,
+          "attempts": 13,
           "fail": 0,
-          "host": "job-boards.greenhouse.io",
-          "success": 12,
+          "host": "boards.greenhouse.io",
+          "success": 13,
           "success_rate": 1.0,
           "type": "PASSWORD",
-          "updated_at": "2026-08-11T06:08:03Z"
+          "updated_at": "2026-10-28T15:50:01Z"
         },
         "input[name=\"question_37714323002[]\"][value=\"251275393002\"]": {
           "attempts": 1,
@@ -598,22 +1702,22 @@
           "type": ""
         },
         "input[type=email]": {
-          "attempts": 7,
+          "attempts": 8,
           "fail": 0,
-          "host": "job-boards.greenhouse.io",
-          "success": 7,
+          "host": "boards.greenhouse.io",
+          "success": 8,
           "success_rate": 1.0,
           "type": "EMAIL",
-          "updated_at": "2026-08-11T06:08:03Z"
+          "updated_at": "2026-10-28T15:50:01Z"
         },
         "input[type=file][id*='resume' i]": {
-          "attempts": 7,
+          "attempts": 152,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
-          "success": 7,
+          "success": 152,
           "success_rate": 1.0,
           "type": "RESUME_UPLOAD",
-          "updated_at": "2026-08-11T09:11:30Z"
+          "updated_at": "2026-10-28T17:07:25Z"
         },
         "input[type=file][id*='resume' i], input[type=file][name*='resume' i], input[type=file][accept*='pdf' i], input[type=file]": {
           "attempts": 17,
@@ -625,13 +1729,22 @@
           "updated_at": "2026-08-06T06:08:31Z"
         },
         "js:linkedin_label_input": {
-          "attempts": 21,
+          "attempts": 137,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
-          "success": 21,
+          "success": 137,
           "success_rate": 1.0,
           "type": "LINKEDIN",
-          "updated_at": "2026-08-11T09:11:30Z"
+          "updated_at": "2026-10-28T17:07:25Z"
+        },
+        "label:has-text('Address Line 2') input:visible": {
+          "attempts": 6,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 6,
+          "success_rate": 1.0,
+          "type": "ADDRESS_LINE2",
+          "updated_at": "2026-10-28T17:02:11Z"
         },
         "label:has-text('Affirmation*') input:visible": {
           "attempts": 3,
@@ -643,13 +1756,22 @@
           "updated_at": "2026-08-02T09:50:49Z"
         },
         "label:has-text('Are you Hispanic/Latino?') input:visible": {
-          "attempts": 17,
+          "attempts": 18,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
-          "success": 17,
+          "success": 18,
           "success_rate": 1.0,
           "type": "HISPANIC",
-          "updated_at": "2026-08-11T09:11:30Z"
+          "updated_at": "2026-10-27T14:38:30Z"
+        },
+        "label:has-text('Are you a veteran or active member of the United States Armed Forces?') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "VETERAN",
+          "updated_at": "2026-10-28T15:44:31Z"
         },
         "label:has-text('Are you able to commit to a daily commute to Irvine, CA?*') input:visible": {
           "attempts": 6,
@@ -660,14 +1782,59 @@
           "type": "COMMUTE",
           "updated_at": "2026-08-10T10:02:39Z"
         },
-        "label:has-text('Are you at least 18 years or older?*') input:visible": {
-          "attempts": 6,
+        "label:has-text('Are you at least 18 years of age?*') input:visible": {
+          "attempts": 3,
           "fail": 0,
-          "host": "job-boards.greenhouse.io",
-          "success": 6,
+          "host": "boards.greenhouse.io",
+          "success": 3,
           "success_rate": 1.0,
           "type": "AGE_18",
-          "updated_at": "2026-08-10T10:02:39Z"
+          "updated_at": "2026-10-28T16:52:57Z"
+        },
+        "label:has-text('Are you at least 18 years or older?*') input:visible": {
+          "attempts": 11,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 11,
+          "success_rate": 1.0,
+          "type": "AGE_18",
+          "updated_at": "2026-10-28T16:45:59Z"
+        },
+        "label:has-text('Are you currently located in SF/NYC or open to relocation, if not? *') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:05:24Z"
+        },
+        "label:has-text('Are you legally entitled to work in Canada?*') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "careers.airbnb.com",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T15:57:28Z"
+        },
+        "label:has-text('Are you open to relocation for this role? *') input:visible": {
+          "attempts": 5,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 5,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:48:22Z"
+        },
+        "label:has-text('Are you willing to relocate to Cape Town at your own cost?*') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "ADDRESS_CITY",
+          "updated_at": "2026-10-28T16:11:12Z"
         },
         "label:has-text('Attach') input:visible": {
           "attempts": 5,
@@ -678,23 +1845,50 @@
           "type": "RESUME_UPLOAD",
           "updated_at": "2026-08-10T10:02:39Z"
         },
+        "label:has-text('City/Region*') input:visible": {
+          "attempts": 9,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 9,
+          "success_rate": 1.0,
+          "type": "ADDRESS_CITY",
+          "updated_at": "2026-10-28T17:02:11Z"
+        },
+        "label:has-text('Company name*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "CURRENT_COMPANY",
+          "updated_at": "2026-10-28T15:46:02Z"
+        },
         "label:has-text('Country') input:visible": {
+          "attempts": 21,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 21,
+          "success_rate": 1.0,
+          "type": "ADDRESS_COUNTRY",
+          "updated_at": "2026-10-28T17:05:59Z"
+        },
+        "label:has-text('Country*') input:visible": {
+          "attempts": 112,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 112,
+          "success_rate": 1.0,
+          "type": "ADDRESS_COUNTRY",
+          "updated_at": "2026-10-28T17:07:25Z"
+        },
+        "label:has-text('Current Base Salary ***in numeric form****') input:visible": {
           "attempts": 1,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
           "success": 1,
           "success_rate": 1.0,
-          "type": "ADDRESS_COUNTRY",
-          "updated_at": "2026-08-06T04:08:26Z"
-        },
-        "label:has-text('Country*') input:visible": {
-          "attempts": 12,
-          "fail": 0,
-          "host": "job-boards.greenhouse.io",
-          "success": 12,
-          "success_rate": 1.0,
-          "type": "ADDRESS_COUNTRY",
-          "updated_at": "2026-08-06T06:08:31Z"
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T17:06:17Z"
         },
         "label:has-text('Degree') input:visible": {
           "attempts": 3,
@@ -715,13 +1909,13 @@
           "updated_at": "2026-08-11T09:11:30Z"
         },
         "label:has-text('Desired Salary*') input:visible": {
-          "attempts": 2,
+          "attempts": 6,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
-          "success": 2,
+          "success": 6,
           "success_rate": 1.0,
           "type": "SALARY_EXPECTED",
-          "updated_at": "2026-08-02T09:50:49Z"
+          "updated_at": "2026-10-28T16:37:25Z"
         },
         "label:has-text('Disability Status') input:visible": {
           "attempts": 17,
@@ -752,16 +1946,52 @@
           "type": "DISCIPLINE",
           "updated_at": "2026-08-06T04:08:26Z"
         },
+        "label:has-text('Do you currently have a relative employed with Verisign?*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "WORKED_HERE_BEFORE",
+          "updated_at": "2026-10-27T14:40:07Z"
+        },
+        "label:has-text('Do you currently live in Singapore?*') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "US_RESIDENCE",
+          "updated_at": "2026-10-28T16:38:00Z"
+        },
+        "label:has-text('Do you currently live in the Singapore?*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "US_RESIDENCE",
+          "updated_at": "2026-10-28T15:02:04Z"
+        },
         "label:has-text('Do you currently live in the United States?*') input:visible": {
-          "attempts": 11,
+          "attempts": 24,
           "demoted": true,
           "demoted_at": "2026-08-03T09:47:59Z",
           "fail": 1,
           "host": "job-boards.greenhouse.io",
-          "success": 10,
-          "success_rate": 0.909,
+          "success": 23,
+          "success_rate": 0.958,
           "type": "US_RESIDENCE",
-          "updated_at": "2026-08-10T10:44:25Z"
+          "updated_at": "2026-10-28T15:56:05Z"
+        },
+        "label:has-text('Do you currently live in the Washington DC area?*') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "US_RESIDENCE",
+          "updated_at": "2026-10-28T15:32:32Z"
         },
         "label:has-text('Do you have a TS/SCI with Polygraph Security Clearance?*') input:visible": {
           "attempts": 3,
@@ -793,6 +2023,15 @@
           "success_rate": 0.0,
           "type": ""
         },
+        "label:has-text('Do you live with a disability (as outlined by the ADA)?*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "DISABILITY",
+          "updated_at": "2026-10-28T15:46:07Z"
+        },
         "label:has-text('Do you require reasonable accommodations or adjustments?*') input:visible": {
           "attempts": 1,
           "fail": 0,
@@ -813,23 +2052,41 @@
           "type": "WORK_AUTH",
           "updated_at": "2026-08-02T09:50:49Z"
         },
-        "label:has-text('Gender') input:visible": {
-          "attempts": 16,
+        "label:has-text('First Name*') input:visible": {
+          "attempts": 14,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
-          "success": 16,
+          "success": 14,
+          "success_rate": 1.0,
+          "type": "NAME_FIRST",
+          "updated_at": "2026-10-28T16:42:49Z"
+        },
+        "label:has-text('Gender') input:visible": {
+          "attempts": 85,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 85,
           "success_rate": 1.0,
           "type": "GENDER",
-          "updated_at": "2026-08-10T10:44:25Z"
+          "updated_at": "2026-10-28T17:07:25Z"
         },
         "label:has-text('Gender*') input:visible": {
-          "attempts": 1,
+          "attempts": 5,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
+          "success": 5,
+          "success_rate": 1.0,
+          "type": "GENDER",
+          "updated_at": "2026-10-28T17:02:05Z"
+        },
+        "label:has-text('Gender:*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "careers.airbnb.com",
           "success": 1,
           "success_rate": 1.0,
           "type": "GENDER",
-          "updated_at": "2026-08-11T09:11:30Z"
+          "updated_at": "2026-10-28T16:35:09Z"
         },
         "label:has-text('Have you worked for this company or any related entities in the past?*') input:visible": {
           "attempts": 6,
@@ -869,6 +2126,87 @@
           "success_rate": 0.0,
           "type": ""
         },
+        "label:has-text('How do you currently describe your gender identity? *') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "GENDER",
+          "updated_at": "2026-10-28T16:14:00Z"
+        },
+        "label:has-text('How many years of SaaS Sales (AE) do you have? (not account management)*') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "boards.eu.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "YEARS_EXPERIENCE",
+          "updated_at": "2026-10-28T16:41:25Z"
+        },
+        "label:has-text('I acknowledge and agree to Zip\\'s candidate privacy statement. *') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "TERMS_CONSENT",
+          "updated_at": "2026-10-28T16:56:02Z"
+        },
+        "label:has-text('I currently reside in the United States.*') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "US_RESIDENCE",
+          "updated_at": "2026-10-28T16:13:25Z"
+        },
+        "label:has-text('If not currently in the Chicago area, are you willing to relocate?*') input:visible": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:37:25Z"
+        },
+        "label:has-text('If you are not local to Colorado, are you willing to relocate?*') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:44:26Z"
+        },
+        "label:has-text('If you are not local, are you willing to relocate on your own expense?*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T17:01:10Z"
+        },
+        "label:has-text('If your response is \\'Other\\' or \\'Employee Referral\\', please provide details:') input:visible": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "EMPLOYEE_REFERRAL",
+          "updated_at": "2026-10-28T16:49:32Z"
+        },
+        "label:has-text('Legal Name (if different than above)') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "NAME_FULL",
+          "updated_at": "2026-10-28T15:44:03Z"
+        },
         "label:has-text('Location (City)*') input:visible": {
           "attempts": 13,
           "fail": 0,
@@ -878,14 +2216,122 @@
           "type": "ADDRESS_CITY",
           "updated_at": "2026-08-11T09:11:30Z"
         },
+        "label:has-text('Location (City, State):*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "ADDRESS_STATE",
+          "updated_at": "2026-10-28T17:05:26Z"
+        },
+        "label:has-text('Notice Period *') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "NOTICE_PERIOD",
+          "updated_at": "2026-10-28T17:06:17Z"
+        },
+        "label:has-text('Other Website') input:visible": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "boards.greenhouse.io",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-28T16:15:31Z"
+        },
+        "label:has-text('Please identify your U.S. veteran status*') input:visible": {
+          "attempts": 6,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 6,
+          "success_rate": 1.0,
+          "type": "VETERAN",
+          "updated_at": "2026-10-28T17:02:11Z"
+        },
+        "label:has-text('Please identify your disability status*') input:visible": {
+          "attempts": 6,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 6,
+          "success_rate": 1.0,
+          "type": "DISABILITY",
+          "updated_at": "2026-10-28T17:02:11Z"
+        },
+        "label:has-text('Please identify your gender*') input:visible": {
+          "attempts": 6,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 6,
+          "success_rate": 1.0,
+          "type": "GENDER",
+          "updated_at": "2026-10-28T17:02:11Z"
+        },
+        "label:has-text('Please identify your race') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RACE",
+          "updated_at": "2026-10-27T14:38:30Z"
+        },
+        "label:has-text('Please identify your race/ethnicity*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RACE",
+          "updated_at": "2026-10-27T14:40:07Z"
+        },
+        "label:has-text('Please indicate your desired salary range for this position*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T17:04:50Z"
+        },
         "label:has-text('Preferred First Name') input:visible": {
+          "attempts": 10,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 10,
+          "success_rate": 1.0,
+          "type": "NAME_FIRST",
+          "updated_at": "2026-10-28T16:14:03Z"
+        },
+        "label:has-text('Preferred First Name*') input:visible": {
           "attempts": 2,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
           "success": 2,
           "success_rate": 1.0,
           "type": "NAME_FIRST",
-          "updated_at": "2026-08-02T09:50:49Z"
+          "updated_at": "2026-10-28T16:42:49Z"
+        },
+        "label:has-text('Preferred Name') input:visible": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "NAME_FIRST",
+          "updated_at": "2026-10-28T16:49:32Z"
+        },
+        "label:has-text('Resume') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "RESUME_UPLOAD",
+          "updated_at": "2026-10-28T16:00:50Z"
         },
         "label:has-text('Security Clearance Type*') input:visible": {
           "attempts": 3,
@@ -898,14 +2344,59 @@
           "type": "CLEARANCE_TYPE",
           "updated_at": "2026-08-02T09:50:49Z"
         },
-        "label:has-text('Veteran Status') input:visible": {
-          "attempts": 17,
+        "label:has-text('State of Residence*') input:visible": {
+          "attempts": 4,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
-          "success": 17,
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "ADDRESS_STATE",
+          "updated_at": "2026-10-28T16:37:25Z"
+        },
+        "label:has-text('State*') input:visible": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "boards.greenhouse.io",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "ADDRESS_STATE",
+          "updated_at": "2026-10-28T16:52:57Z"
+        },
+        "label:has-text('State/Province*') input:visible": {
+          "attempts": 9,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 9,
+          "success_rate": 1.0,
+          "type": "ADDRESS_STATE",
+          "updated_at": "2026-10-28T17:02:11Z"
+        },
+        "label:has-text('U.S. WORK AUTHORIZATION*') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:44:26Z"
+        },
+        "label:has-text('Veteran Status') input:visible": {
+          "attempts": 85,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 85,
           "success_rate": 1.0,
           "type": "VETERAN",
-          "updated_at": "2026-08-11T09:11:30Z"
+          "updated_at": "2026-10-28T17:07:25Z"
+        },
+        "label:has-text('Veteran Status*') input:visible": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "VETERAN",
+          "updated_at": "2026-10-28T17:02:05Z"
         },
         "label:has-text('Visa Requirement Status*') input:visible": {
           "attempts": 3,
@@ -918,32 +2409,203 @@
           "type": "VISA_STATUS",
           "updated_at": "2026-08-02T09:50:49Z"
         },
+        "label:has-text('Website (optional)') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-28T16:50:26Z"
+        },
+        "label:has-text('Website / Portfolio') input:visible": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-28T16:11:59Z"
+        },
         "label:has-text('Website') input:visible": {
+          "attempts": 85,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 85,
+          "success_rate": 1.0,
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-28T17:05:59Z"
+        },
+        "label:has-text('What are your salary expectations?') input:visible": {
           "attempts": 1,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
           "success": 1,
           "success_rate": 1.0,
-          "type": "PORTFOLIO",
-          "updated_at": "2026-08-06T04:08:26Z"
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T16:56:02Z"
+        },
+        "label:has-text('What are your salary expectations?*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.eu.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T17:03:11Z"
+        },
+        "label:has-text('What are your salary requirements?*') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T17:05:26Z"
+        },
+        "label:has-text('What is your availability or desired start date?*') input:visible": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "NOTICE_PERIOD",
+          "updated_at": "2026-10-28T16:11:59Z"
+        },
+        "label:has-text('What is your available start date?*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "NOTICE_PERIOD",
+          "updated_at": "2026-10-28T16:03:54Z"
+        },
+        "label:has-text('What is your contractual notice period?*') input:visible": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "NOTICE_PERIOD",
+          "updated_at": "2026-10-28T16:11:12Z"
+        },
+        "label:has-text('What is your current or more recent job title?*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "CURRENT_TITLE",
+          "updated_at": "2026-10-28T16:50:26Z"
+        },
+        "label:has-text('What is your desired base salary?*') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "boards.eu.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T16:41:25Z"
+        },
+        "label:has-text('What is your desired salary?*') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T16:20:26Z"
+        },
+        "label:has-text('What is your expected annual base salary in ZAR?*') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T16:11:12Z"
+        },
+        "label:has-text('What is your expected salary (or hourly rate)?*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T17:02:50Z"
+        },
+        "label:has-text('What is your full mailing address? *') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "ADDRESS_LINE1",
+          "updated_at": "2026-10-28T17:07:25Z"
+        },
+        "label:has-text('What is your minimum required yearly salary to consider this position?*') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T16:57:34Z"
+        },
+        "label:has-text('What is your notice period or earliest joining date?*') textarea:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "NOTICE_PERIOD",
+          "updated_at": "2026-10-28T17:02:50Z"
+        },
+        "label:has-text('What is your primary mailing address?*') input:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "ADDRESS_LINE1",
+          "updated_at": "2026-10-28T16:18:54Z"
+        },
+        "label:has-text('What is your veteran status?') input:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "VETERAN",
+          "updated_at": "2026-10-28T16:57:34Z"
         },
         "label:has-text('Where do you currently reside? *') input:visible": {
+          "attempts": 10,
+          "fail": 0,
+          "host": "job-boards.greenhouse.io",
+          "success": 10,
+          "success_rate": 1.0,
+          "type": "LOCATION",
+          "updated_at": "2026-10-28T16:02:43Z"
+        },
+        "label:has-text('Why do you want to join Figma?*') textarea:visible": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "boards.greenhouse.io",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "INTEREST",
+          "updated_at": "2026-10-28T16:15:31Z"
+        },
+        "label:has-text('Would you require relocation to Irvine, CA? *') input:visible": {
           "attempts": 8,
           "fail": 0,
           "host": "job-boards.greenhouse.io",
           "success": 8,
           "success_rate": 1.0,
-          "type": "LOCATION",
-          "updated_at": "2026-08-10T10:02:39Z"
-        },
-        "label:has-text('Would you require relocation to Irvine, CA? *') input:visible": {
-          "attempts": 6,
-          "fail": 0,
-          "host": "job-boards.greenhouse.io",
-          "success": 6,
-          "success_rate": 1.0,
           "type": "RELOCATION",
-          "updated_at": "2026-08-10T10:02:39Z"
+          "updated_at": "2026-10-28T16:02:43Z"
         },
         "verified_select": {
           "attempts": 3,
@@ -956,7 +2618,7 @@
           "type": ""
         }
       },
-      "updated_at": "2026-08-14T11:45:28Z"
+      "updated_at": "2026-10-28T17:07:25Z"
     },
     "icims": {
       "selectors": {
@@ -979,7 +2641,7 @@
           "updated_at": "2026-08-06T04:15:43Z"
         }
       },
-      "updated_at": "2026-08-06T04:15:43Z"
+      "updated_at": "2026-10-28T22:53:24Z"
     },
     "lever": {
       "selectors": {
@@ -995,76 +2657,85 @@
           "updated_at": "2026-08-11T18:58:27Z"
         },
         "[name='email']": {
-          "attempts": 18,
+          "attempts": 68,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 18,
+          "success": 68,
           "success_rate": 1.0,
           "type": "EMAIL",
-          "updated_at": "2026-08-11T19:12:40Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "[name='name']": {
-          "attempts": 18,
+          "attempts": 68,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 18,
+          "success": 68,
           "success_rate": 1.0,
           "type": "NAME_FULL",
-          "updated_at": "2026-08-11T19:12:40Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "[name='org']": {
-          "attempts": 18,
+          "attempts": 68,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 18,
+          "success": 68,
           "success_rate": 1.0,
           "type": "CURRENT_COMPANY",
-          "updated_at": "2026-08-11T19:12:40Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "[name='phone']": {
-          "attempts": 18,
+          "attempts": 68,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 18,
+          "success": 68,
           "success_rate": 1.0,
           "type": "PHONE",
-          "updated_at": "2026-08-11T19:12:40Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "[name='urls[GitHub]']": {
-          "attempts": 13,
+          "attempts": 56,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 13,
+          "success": 56,
           "success_rate": 1.0,
           "type": "GITHUB",
-          "updated_at": "2026-08-11T19:03:28Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "[name='urls[LinkedIn]']": {
-          "attempts": 18,
+          "attempts": 63,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 18,
+          "success": 63,
           "success_rate": 1.0,
           "type": "LINKEDIN",
-          "updated_at": "2026-08-11T19:12:40Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
-        "[name='urls[Portfolio]']": {
-          "attempts": 18,
+        "[name='urls[Other]']": {
+          "attempts": 29,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 18,
+          "success": 29,
           "success_rate": 1.0,
           "type": "PORTFOLIO",
-          "updated_at": "2026-08-11T19:12:40Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
-        "[name='urls[Twitter]'], [name='urls[Twitter URL]'], [name='urls[X]']": {
-          "attempts": 14,
+        "[name='urls[Portfolio]']": {
+          "attempts": 59,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 14,
+          "success": 59,
+          "success_rate": 1.0,
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-28T22:22:19Z"
+        },
+        "[name='urls[Twitter]'], [name='urls[Twitter URL]'], [name='urls[X]']": {
+          "attempts": 41,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 41,
           "success_rate": 1.0,
           "type": "TWITTER",
-          "updated_at": "2026-08-11T19:12:40Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "input[name=\"cards[004cdb5c-e061-45f7-920b-d2b79556b182][field5]\"][value=\"Yes\"]": {
           "attempts": 13,
@@ -1085,31 +2756,94 @@
           "updated_at": "2026-08-11T19:12:40Z"
         },
         "input[name=\"cards[07fdf1f1-9952-493d-a9b7-320969a56fed][field0]\"][value=\"No\"]": {
-          "attempts": 1,
+          "attempts": 3,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 1,
+          "success": 3,
           "success_rate": 1.0,
           "type": "SERVICE_MEMBER",
-          "updated_at": "2026-08-06T03:04:02Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "input[name=\"cards[115d9079-dcfa-4a25-aff3-f213bf88362e][field0]\"][value=\"Yes\"]": {
-          "attempts": 1,
+          "attempts": 7,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 1,
+          "success": 7,
           "success_rate": 1.0,
           "type": "WORK_AUTH",
-          "updated_at": "2026-08-06T03:04:02Z"
+          "updated_at": "2026-10-28T22:22:19Z"
+        },
+        "input[name=\"cards[115d9079-dcfa-4a25-aff3-f213bf88362e][field1]\"][value=\"No\"]": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "input[name=\"cards[1cfa6217-5347-4f38-9206-6fac2ed25cfa][field0]\"][value=\"Yes\"]": {
+          "attempts": 7,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 7,
+          "success_rate": 1.0,
+          "type": "US_RESIDENCE",
+          "updated_at": "2026-10-28T16:44:32Z"
+        },
+        "input[name=\"cards[225cae12-81e6-4b63-ae86-bfa4cc81cf6a][field0]\"][value=\"Yes\"]": {
           "attempts": 2,
           "fail": 0,
           "host": "jobs.lever.co",
           "success": 2,
           "success_rate": 1.0,
-          "type": "US_RESIDENCE",
-          "updated_at": "2026-08-10T09:42:32Z"
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:07:05Z"
+        },
+        "input[name=\"cards[225cae12-81e6-4b63-ae86-bfa4cc81cf6a][field1]\"][value=\"Yes\"]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "US_CITIZEN",
+          "updated_at": "2026-10-28T16:07:05Z"
+        },
+        "input[name=\"cards[225cae12-81e6-4b63-ae86-bfa4cc81cf6a][field2]\"][value=\"No\"]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-28T16:07:05Z"
+        },
+        "input[name=\"cards[2cedbfd4-4a58-4fc8-a71c-6e77070ea509][field2]\"][value=\"No\"]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "ACCOMMODATIONS",
+          "updated_at": "2026-10-28T16:08:42Z"
+        },
+        "input[name=\"cards[3491bc8d-9094-48b4-88b2-04c080d06fb1][field0]\"][value=\"Yes\"]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "AGE_18",
+          "updated_at": "2026-10-28T15:56:33Z"
+        },
+        "input[name=\"cards[3491bc8d-9094-48b4-88b2-04c080d06fb1][field1]\"][value=\"No\"]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-28T15:56:33Z"
         },
         "input[name=\"cards[6313411a-2152-49df-86d5-2dcb03916e62][field0]\"][value=\"Yes\"]": {
           "attempts": 5,
@@ -1119,6 +2853,24 @@
           "success_rate": 1.0,
           "type": "WORK_AUTH",
           "updated_at": "2026-08-11T19:03:28Z"
+        },
+        "input[name=\"cards[68343060-a6cb-4dc9-8995-5cc0090be8b4][field0]\"][value=\"Yes\"]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:09:39Z"
+        },
+        "input[name=\"cards[68343060-a6cb-4dc9-8995-5cc0090be8b4][field1]\"][value=\"No\"]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-28T16:10:16Z"
         },
         "input[name=\"cards[746d8b72-02eb-47ec-a4dc-6fed6204c1da][field0]\"][value=\"Yes\"]": {
           "attempts": 10,
@@ -1138,6 +2890,159 @@
           "type": "VISA_STATUS",
           "updated_at": "2026-08-10T11:58:01Z"
         },
+        "input[name=\"cards[8d6591b8-e616-49ba-8c4a-849a2cbf52a3][field0]\"][value=\"Yes\"]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:13:16Z"
+        },
+        "input[name=\"cards[8d6591b8-e616-49ba-8c4a-849a2cbf52a3][field1]\"][value=\"No, will not require any sponsorship now or in the future\"]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-28T16:13:16Z"
+        },
+        "input[name=\"cards[92a51f92-d683-4f7b-be57-e25376f60abe][field0]\"][value=\"No\"]": {
+          "attempts": 5,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 5,
+          "success_rate": 1.0,
+          "type": "WORKED_HERE_BEFORE",
+          "updated_at": "2026-10-28T16:42:46Z"
+        },
+        "input[name=\"cards[9dcafaa1-5f45-48b5-8ed5-f04ba71ca657][field3]\"][value=\"No\"]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-28T15:55:35Z"
+        },
+        "input[name=\"cards[9dcafaa1-5f45-48b5-8ed5-f04ba71ca657][field5]\"][value=\"No\"]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "WORKED_HERE_BEFORE",
+          "updated_at": "2026-10-28T15:55:35Z"
+        },
+        "input[name=\"cards[a3779f50-0228-420b-9dfd-680b23c36d1e][field0]\"][value=\"Yes\"]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:14:57Z"
+        },
+        "input[name=\"cards[a3779f50-0228-420b-9dfd-680b23c36d1e][field1]\"][value=\"No\"]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-28T16:14:57Z"
+        },
+        "input[name=\"cards[a90569ad-6b52-448e-9792-055f7c122285][field0]\"][value=\"LinkedIn Post\"]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "HOW_HEARD",
+          "updated_at": "2026-10-28T22:22:19Z"
+        },
+        "input[name=\"cards[b2ea6912-c967-4df5-810c-6f50f4f23d8f][field0]\"][value=\"Yes\"]": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:10:16Z"
+        },
+        "input[name=\"cards[b2ea6912-c967-4df5-810c-6f50f4f23d8f][field1]\"][value=\"No\"]": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-28T16:10:16Z"
+        },
+        "input[name=\"cards[b3c6e25b-eb2a-4647-a001-d3542b52e15a][field4]\"][value=\"No\"]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "EMPLOYEE_REFERRAL",
+          "updated_at": "2026-10-28T15:58:50Z"
+        },
+        "input[name=\"cards[de588010-860e-4966-b38c-fb7328954858][field0]\"][value=\"US Citizen\"]": {
+          "attempts": 7,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 7,
+          "success_rate": 1.0,
+          "type": "US_CITIZEN",
+          "updated_at": "2026-10-28T16:44:32Z"
+        },
+        "input[name=\"cards[e105b167-7126-4876-8de1-e9152feba1ea][field0]\"][value=\"No\"]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "WORKED_HERE_BEFORE",
+          "updated_at": "2026-10-28T16:09:39Z"
+        },
+        "input[name=\"cards[e5c30a55-9419-43a2-be14-435d105d6782][field0]\"][value=\"Yes\"]": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:03:15Z"
+        },
+        "input[name=\"cards[e5c30a55-9419-43a2-be14-435d105d6782][field1]\"][value=\"No\"]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "VISA_STATUS",
+          "updated_at": "2026-10-28T16:03:15Z"
+        },
+        "input[name=\"cards[f27077c2-d069-4885-b031-ee14b393fd41][field1]\"][value=\"Dallas, Texas\"]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T22:22:19Z"
+        },
+        "input[name=\"cards[f27077c2-d069-4885-b031-ee14b393fd41][field1]\"][value=\"San Diego, California\"]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T22:22:19Z"
+        },
         "input[name=\"cards\\[004cdb5c-e061-45f7-920b-d2b79556b182\\]\\[field0\\]\"]:visible": {
           "attempts": 1,
           "fail": 0,
@@ -1147,14 +3052,23 @@
           "type": "ADDRESS_CITY",
           "updated_at": "2026-08-11T19:12:40Z"
         },
-        "input[name=\"location\"]:visible": {
-          "attempts": 15,
+        "input[name=\"eeo[race]\"][value=\"Decline to self-identify\"]": {
+          "attempts": 4,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 15,
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "RACE",
+          "updated_at": "2026-10-28T22:22:19Z"
+        },
+        "input[name=\"location\"]:visible": {
+          "attempts": 63,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 63,
           "success_rate": 1.0,
           "type": "ADDRESS_CITY",
-          "updated_at": "2026-08-11T19:04:38Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "input[name=\"pronouns\"][value=\"He/him\"]": {
           "attempts": 7,
@@ -1166,6 +3080,51 @@
           "success_rate": 0.286,
           "type": "",
           "updated_at": "2026-08-11T18:58:27Z"
+        },
+        "input[name=\"surveysResponses[490d3d7e-3713-4794-9cea-334dab8ee12b][responses][field0]\"][value=\"I do not wish to answer\"]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RACE",
+          "updated_at": "2026-10-28T15:55:35Z"
+        },
+        "input[name=\"surveysResponses[490d3d7e-3713-4794-9cea-334dab8ee12b][responses][field1]\"][value=\"Male\"]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "GENDER",
+          "updated_at": "2026-10-28T15:55:35Z"
+        },
+        "input[name=\"surveysResponses[490d3d7e-3713-4794-9cea-334dab8ee12b][responses][field2]\"][value=\"I do not wish to answer\"]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "LGBTQIA",
+          "updated_at": "2026-10-28T15:55:35Z"
+        },
+        "input[name=\"surveysResponses[74b096fa-42c0-4b49-b6a5-cb54e1e92537][responses][field0]\"][value=\"Decline to answer\"]": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "AGE_RANGE",
+          "updated_at": "2026-10-28T16:10:16Z"
+        },
+        "input[name=\"surveysResponses[a8d8c4a3-2936-4bc6-ac18-e2e3ed2de236][responses][field0]\"][value=\"Prefer not to say\"]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "LGBTQIA",
+          "updated_at": "2026-10-28T16:06:45Z"
         },
         "input[name=\"surveysResponses[ce20ed16-4902-4abc-992b-6d42ed679aed][responses][field0]\"][value=\"I prefer not to disclose\"]": {
           "attempts": 2,
@@ -1213,23 +3172,41 @@
           "success_rate": 0.0,
           "type": ""
         },
-        "input[name=\"urls[Other]\"]:visible": {
-          "attempts": 19,
+        "input[name=\"urls[LinkedIn URL]\"]:visible": {
+          "attempts": 1,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 19,
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "LINKEDIN",
+          "updated_at": "2026-10-28T16:13:16Z"
+        },
+        "input[name=\"urls[Other (portfolio, GitHub etc)]\"]:visible": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 3,
           "success_rate": 1.0,
           "type": "PORTFOLIO",
-          "updated_at": "2026-08-11T19:12:40Z"
+          "updated_at": "2026-10-28T16:10:16Z"
+        },
+        "input[name=\"urls[Other]\"]:visible": {
+          "attempts": 56,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 56,
+          "success_rate": 1.0,
+          "type": "PORTFOLIO",
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "input[name=\"urls[Portfolio]\"]:visible": {
-          "attempts": 28,
+          "attempts": 81,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 28,
+          "success": 81,
           "success_rate": 1.0,
           "type": "PORTFOLIO",
-          "updated_at": "2026-08-11T19:12:40Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "input[type=\"radio\"][name=\"cards[6313411a-2152-49df-86d5-2dcb03916e62][field0]\"][value=\"Yes\"]": {
           "attempts": 1,
@@ -1250,31 +3227,40 @@
           "updated_at": "2026-08-10T09:42:32Z"
         },
         "input[type=file][id*='resume' i]": {
-          "attempts": 12,
+          "attempts": 62,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 12,
+          "success": 62,
           "success_rate": 1.0,
           "type": "RESUME_UPLOAD",
-          "updated_at": "2026-08-11T19:12:40Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "select#disabilitySelectElement": {
-          "attempts": 1,
+          "attempts": 5,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 1,
+          "success": 5,
           "success_rate": 1.0,
           "type": "DISABILITY",
-          "updated_at": "2026-08-06T03:04:02Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "select[name*='gender' i], select[id*='gender' i], select[name*='eeo'][name*='gender' i], select[name='eeo[gender]']": {
-          "attempts": 1,
+          "attempts": 3,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 1,
+          "success": 3,
           "success_rate": 1.0,
           "type": "GENDER",
-          "updated_at": "2026-08-11T19:10:59Z"
+          "updated_at": "2026-10-28T16:07:05Z"
+        },
+        "select[name*='veteran' i], select[id*='veteran' i], select[name='eeo[veteran]'], select[name='eeo[veteran_status]']": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "VETERAN",
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "select[name=\"cards[004cdb5c-e061-45f7-920b-d2b79556b182][field2]\"]:visible": {
           "attempts": 4,
@@ -1286,6 +3272,42 @@
           "success_rate": 0.0,
           "type": ""
         },
+        "select[name=\"cards[2b7206a6-78ea-4829-b3d6-d7f4e0a3fad8][field0]\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "US_RESIDENCE",
+          "updated_at": "2026-10-28T16:43:36Z"
+        },
+        "select[name=\"cards[2b7206a6-78ea-4829-b3d6-d7f4e0a3fad8][field4]\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "DEGREE",
+          "updated_at": "2026-10-28T16:43:36Z"
+        },
+        "select[name=\"cards[2cedbfd4-4a58-4fc8-a71c-6e77070ea509][field0]\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:08:42Z"
+        },
+        "select[name=\"cards[2cedbfd4-4a58-4fc8-a71c-6e77070ea509][field1]\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-28T16:08:42Z"
+        },
         "select[name=\"cards[6313411a-2152-49df-86d5-2dcb03916e62][field1]\"]:visible": {
           "attempts": 5,
           "fail": 0,
@@ -1294,6 +3316,51 @@
           "success_rate": 1.0,
           "type": "WORK_AUTH",
           "updated_at": "2026-08-11T19:03:28Z"
+        },
+        "select[name=\"cards[6e0ebe6d-f419-446c-92cf-9344bb0c9255][field0]\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T15:59:46Z"
+        },
+        "select[name=\"cards[6e0ebe6d-f419-446c-92cf-9344bb0c9255][field1]\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-28T15:59:46Z"
+        },
+        "select[name=\"cards[c7220d88-6808-4b17-ad1d-fd72a01ad465][field0]\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "MARKETING_CONSENT",
+          "updated_at": "2026-10-28T16:05:22Z"
+        },
+        "select[name=\"cards[ded439b4-712a-4cd3-8f14-a8f652c8e2bc][field0]\"]:visible": {
+          "attempts": 2,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 2,
+          "success_rate": 1.0,
+          "type": "TERMS_CONSENT",
+          "updated_at": "2026-10-28T16:05:22Z"
+        },
+        "select[name=\"cards[f27077c2-d069-4885-b031-ee14b393fd41][field0]\"]:visible": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "select[name=\"eeo[race]\"]:visible": {
           "attempts": 1,
@@ -1323,13 +3390,13 @@
           "updated_at": "2026-08-06T04:17:50Z"
         },
         "select[name='eeo[veteran]']": {
-          "attempts": 1,
+          "attempts": 15,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 1,
+          "success": 15,
           "success_rate": 1.0,
           "type": "VETERAN",
-          "updated_at": "2026-08-06T04:17:50Z"
+          "updated_at": "2026-10-28T22:21:11Z"
         },
         "textarea[name=\"cards[004cdb5c-e061-45f7-920b-d2b79556b182][field7]\"]:visible": {
           "attempts": 3,
@@ -1352,40 +3419,139 @@
           "updated_at": "2026-08-11T18:58:27Z"
         },
         "textarea[name=\"cards[07fdf1f1-9952-493d-a9b7-320969a56fed][field3]\"]:visible": {
-          "attempts": 1,
+          "attempts": 7,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 1,
+          "success": 7,
           "success_rate": 1.0,
           "type": "NOTICE_PERIOD",
-          "updated_at": "2026-08-06T03:04:02Z"
+          "updated_at": "2026-10-28T22:22:19Z"
+        },
+        "textarea[name=\"cards[07fdf1f1-9952-493d-a9b7-320969a56fed][field4]\"]:visible": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "NOTICE_PERIOD",
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "textarea[name=\"cards[07fdf1f1-9952-493d-a9b7-320969a56fed][field5]\"]:visible": {
-          "attempts": 1,
+          "attempts": 3,
           "fail": 0,
           "host": "jobs.lever.co",
-          "success": 1,
+          "success": 3,
           "success_rate": 1.0,
           "type": "APPLYING_FOR",
-          "updated_at": "2026-08-06T03:04:02Z"
+          "updated_at": "2026-10-28T22:22:19Z"
         },
         "textarea[name=\"cards[115d9079-dcfa-4a25-aff3-f213bf88362e][field2]\"]:visible": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "SPONSORSHIP",
+          "updated_at": "2026-10-28T22:22:19Z"
+        },
+        "textarea[name=\"cards[2b43ff87-e6c2-4c4f-9db0-3f8bdf3953b0][field6]\"]:visible": {
           "attempts": 1,
           "fail": 0,
           "host": "jobs.lever.co",
           "success": 1,
           "success_rate": 1.0,
-          "type": "SPONSORSHIP",
-          "updated_at": "2026-08-06T03:04:02Z"
+          "type": "SCHOOL",
+          "updated_at": "2026-10-28T15:58:50Z"
         },
-        "textarea[name=\"cards[72b05921-859d-4fa5-ae5c-98395af0b6db][field1]\"]:visible": {
+        "textarea[name=\"cards[415e4314-19c5-45c4-8523-12565bb87917][field0]\"]:visible": {
           "attempts": 2,
           "fail": 0,
           "host": "jobs.lever.co",
           "success": 2,
           "success_rate": 1.0,
+          "type": "DEGREE",
+          "updated_at": "2026-10-28T16:05:22Z"
+        },
+        "textarea[name=\"cards[72b05921-859d-4fa5-ae5c-98395af0b6db][field1]\"]:visible": {
+          "attempts": 9,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 9,
+          "success_rate": 1.0,
           "type": "INTEREST",
-          "updated_at": "2026-08-10T09:42:32Z"
+          "updated_at": "2026-10-28T15:55:06Z"
+        },
+        "textarea[name=\"cards[82228eb2-7f1c-43d3-be25-e710b8f6747c][field1]\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T16:13:41Z"
+        },
+        "textarea[name=\"cards[82228eb2-7f1c-43d3-be25-e710b8f6747c][field3]\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:13:41Z"
+        },
+        "textarea[name=\"cards[82228eb2-7f1c-43d3-be25-e710b8f6747c][field4]\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:13:41Z"
+        },
+        "textarea[name=\"cards[876e0209-80dc-47bb-bb17-41955082a386][field1]\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SCHOOL",
+          "updated_at": "2026-10-28T15:56:33Z"
+        },
+        "textarea[name=\"cards[bf24cedf-0413-405e-9b8c-fcc7f198cc6c][field1]\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-28T16:14:32Z"
+        },
+        "textarea[name=\"cards[bf24cedf-0413-405e-9b8c-fcc7f198cc6c][field3]\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-28T16:14:32Z"
+        },
+        "textarea[name=\"cards[bf24cedf-0413-405e-9b8c-fcc7f198cc6c][field4]\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "WORK_AUTH",
+          "updated_at": "2026-10-28T16:14:32Z"
+        },
+        "textarea[name=\"cards[d0c3af94-69a1-48dd-85ab-8015f27fb2ae][field0]\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "jobs.lever.co",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "PASSWORD",
+          "updated_at": "2026-10-28T16:10:16Z"
         },
         "textarea[name=\"cards\\[004cdb5c-e061-45f7-920b-d2b79556b182\\]\\[field10\\]\"]:visible": {
           "attempts": 2,
@@ -1406,7 +3572,7 @@
           "updated_at": "2026-08-11T19:10:59Z"
         }
       },
-      "updated_at": "2026-08-19T13:23:57Z"
+      "updated_at": "2026-10-28T22:23:03Z"
     },
     "recruitee": {
       "selectors": {
@@ -1455,7 +3621,7 @@
     },
     "smartrecruiters": {
       "selectors": {},
-      "updated_at": "2026-08-11T09:33:12Z"
+      "updated_at": "2026-10-28T22:57:44Z"
     },
     "unknown": {
       "selectors": {
@@ -1500,54 +3666,63 @@
           "type": ""
         }
       },
-      "updated_at": "2026-08-18T11:38:47Z"
+      "updated_at": "2026-10-28T15:51:29Z"
     },
     "workable": {
       "selectors": {
         "#address, input[name='address'], input[id='address']": {
-          "attempts": 1,
+          "attempts": 5,
           "fail": 0,
           "host": "apply.workable.com",
-          "success": 1,
+          "success": 5,
           "success_rate": 1.0,
           "type": "ADDRESS_LINE1",
-          "updated_at": "2026-08-06T04:17:19Z"
+          "updated_at": "2026-10-28T23:12:02Z"
+        },
+        "#city, input[name='city'], input[id='city']": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "apply.workable.com",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "ADDRESS_CITY",
+          "updated_at": "2026-10-28T23:12:02Z"
         },
         "#email, input[name='email'], input[id='email'], input[type=email]": {
-          "attempts": 1,
+          "attempts": 5,
           "fail": 0,
           "host": "apply.workable.com",
-          "success": 1,
+          "success": 5,
           "success_rate": 1.0,
           "type": "EMAIL",
-          "updated_at": "2026-08-06T04:17:19Z"
+          "updated_at": "2026-10-28T23:12:02Z"
         },
         "#firstname, input[name='firstname'], input[id='firstname']": {
-          "attempts": 1,
+          "attempts": 5,
           "fail": 0,
           "host": "apply.workable.com",
-          "success": 1,
+          "success": 5,
           "success_rate": 1.0,
           "type": "NAME_FIRST",
-          "updated_at": "2026-08-06T04:17:19Z"
+          "updated_at": "2026-10-28T23:12:02Z"
         },
         "#lastname, input[name='lastname'], input[id='lastname']": {
-          "attempts": 1,
+          "attempts": 5,
           "fail": 0,
           "host": "apply.workable.com",
-          "success": 1,
+          "success": 5,
           "success_rate": 1.0,
           "type": "NAME_LAST",
-          "updated_at": "2026-08-06T04:17:19Z"
+          "updated_at": "2026-10-28T23:12:02Z"
         },
         "#phone, input[name='phone'], input[type=tel]": {
-          "attempts": 1,
+          "attempts": 5,
           "fail": 0,
           "host": "apply.workable.com",
-          "success": 1,
+          "success": 5,
           "success_rate": 1.0,
           "type": "PHONE",
-          "updated_at": "2026-08-06T04:17:19Z"
+          "updated_at": "2026-10-28T23:12:02Z"
         },
         "input[name=\"CA_32910\"]:visible": {
           "attempts": 1,
@@ -1569,6 +3744,15 @@
           "success_rate": 0.0,
           "type": ""
         },
+        "input[name=\"CA_5998\"]:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "apply.workable.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "LINKEDIN",
+          "updated_at": "2026-10-28T23:00:42Z"
+        },
         "input[name=\"city\"]:visible": {
           "attempts": 1,
           "fail": 0,
@@ -1579,31 +3763,31 @@
           "updated_at": "2026-08-06T04:17:19Z"
         },
         "input[name=\"country\"]:visible": {
-          "attempts": 1,
+          "attempts": 5,
           "fail": 0,
           "host": "apply.workable.com",
-          "success": 1,
+          "success": 5,
           "success_rate": 1.0,
           "type": "ADDRESS_COUNTRY",
-          "updated_at": "2026-08-06T04:17:19Z"
+          "updated_at": "2026-10-28T23:12:02Z"
         },
         "input[name=\"firstname\"]:visible": {
-          "attempts": 1,
+          "attempts": 6,
           "fail": 0,
           "host": "apply.workable.com",
-          "success": 1,
+          "success": 6,
           "success_rate": 1.0,
           "type": "NAME_FIRST",
-          "updated_at": "2026-08-06T04:17:19Z"
+          "updated_at": "2026-10-28T23:12:02Z"
         },
         "input[name=\"postcode\"]:visible": {
-          "attempts": 1,
+          "attempts": 5,
           "fail": 0,
           "host": "apply.workable.com",
-          "success": 1,
+          "success": 5,
           "success_rate": 1.0,
           "type": "ADDRESS_ZIP",
-          "updated_at": "2026-08-06T04:17:19Z"
+          "updated_at": "2026-10-28T23:12:02Z"
         },
         "input[type=file]": {
           "attempts": 1,
@@ -1613,74 +3797,110 @@
           "success_rate": 1.0,
           "type": "RESUME_UPLOAD",
           "updated_at": "2026-08-06T04:17:19Z"
+        },
+        "input[type=file][accept*='pdf' i]": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "apply.workable.com",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "RESUME_UPLOAD",
+          "updated_at": "2026-10-28T23:12:02Z"
         }
       },
-      "updated_at": "2026-08-07T07:44:40Z"
+      "updated_at": "2026-10-28T23:12:02Z"
     },
     "workday": {
       "selectors": {
         "#emailAddress": {
-          "attempts": 51,
+          "attempts": 94,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 51,
+          "host": "aero.wd5.myworkdayjobs.com",
+          "success": 94,
           "success_rate": 1.0,
           "type": "contact_email",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-29T08:30:44Z"
+        },
+        "#f9c5c535730a100202658f431e160000-54b377f94c6610020a10323a3c630004": {
+          "attempts": 6,
+          "fail": 0,
+          "host": "aero.wd5.myworkdayjobs.com",
+          "success": 6,
+          "success_rate": 1.0,
+          "type": "RELOCATION",
+          "updated_at": "2026-10-29T15:43:04Z"
+        },
+        "#primaryQuestionnaire--54b377f94c6610020a10336f3dea0004:visible": {
+          "attempts": 3,
+          "fail": 0,
+          "host": "aero.wd5.myworkdayjobs.com",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-29T15:43:04Z"
+        },
+        "#primaryQuestionnaire--d1b9c797a2bd1001887845fa474a0001:visible": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "generac.wd5.myworkdayjobs.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "SALARY_EXPECTED",
+          "updated_at": "2026-10-29T18:10:37Z"
         },
         "[data-automation-id=\"createAccountCheckbox\"]": {
-          "attempts": 29,
+          "attempts": 94,
           "fail": 0,
-          "host": "nxp.wd3.myworkdayjobs.com",
-          "success": 29,
+          "host": "ace.wd5.myworkdayjobs.com",
+          "success": 94,
           "success_rate": 1.0,
           "type": "createAccountCheckbox",
-          "updated_at": "2026-08-13T13:34:51Z"
+          "updated_at": "2026-10-30T04:39:27Z"
         },
         "[data-automation-id=\"email\"]": {
-          "attempts": 56,
+          "attempts": 222,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 56,
+          "host": "gartner.wd5.myworkdayjobs.com",
+          "success": 222,
           "success_rate": 1.0,
           "type": "email",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:41:58Z"
         },
         "[data-automation-id=\"formField-candidateIsPreviousWorker\"]": {
-          "attempts": 7,
+          "attempts": 11,
           "fail": 0,
-          "host": "moog.wd5.myworkdayjobs.com",
-          "success": 7,
+          "host": "kla.wd1.myworkdayjobs.com",
+          "success": 11,
           "success_rate": 1.0,
           "type": "worked_here_before",
-          "updated_at": "2026-08-11T19:52:16Z"
+          "updated_at": "2026-10-28T23:35:30Z"
         },
         "[data-automation-id=\"formField-country\"] button": {
-          "attempts": 62,
+          "attempts": 126,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 62,
+          "host": "homedepot.wd5.myworkdayjobs.com",
+          "success": 126,
           "success_rate": 1.0,
           "type": "addressSection_country",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T02:53:34Z"
         },
         "[data-automation-id=\"formField-countryRegion\"] button": {
-          "attempts": 47,
+          "attempts": 180,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 47,
+          "host": "vizient.wd1.myworkdayjobs.com",
+          "success": 180,
           "success_rate": 1.0,
           "type": "addressSection_countryRegion",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:46:25Z"
         },
         "[data-automation-id=\"formField-degree\"]": {
-          "attempts": 14,
+          "attempts": 28,
           "fail": 0,
-          "host": "nxp.wd3.myworkdayjobs.com",
-          "success": 14,
+          "host": "aero.wd5.myworkdayjobs.com",
+          "success": 28,
           "success_rate": 1.0,
           "type": "education/formField-degree",
-          "updated_at": "2026-08-13T13:34:51Z"
+          "updated_at": "2026-10-29T08:30:44Z"
         },
         "[data-automation-id=\"formField-fieldOfStudy\"]": {
           "attempts": 14,
@@ -1691,32 +3911,41 @@
           "type": "education/formField-fieldOfStudy",
           "updated_at": "2026-08-13T09:39:58Z"
         },
-        "[data-automation-id=\"formField-phoneNumber\"] input[type=\"text\"]": {
-          "attempts": 63,
+        "[data-automation-id=\"formField-legalName--firstName\"] input": {
+          "attempts": 3,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 63,
+          "host": "homedepot.wd5.myworkdayjobs.com",
+          "success": 3,
+          "success_rate": 1.0,
+          "type": "legalNameSection_firstName",
+          "updated_at": "2026-10-30T02:15:10Z"
+        },
+        "[data-automation-id=\"formField-phoneNumber\"] input[type=\"text\"]": {
+          "attempts": 139,
+          "fail": 0,
+          "host": "vizient.wd1.myworkdayjobs.com",
+          "success": 139,
           "success_rate": 1.0,
           "type": "phone-number",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:46:25Z"
         },
         "[data-automation-id=\"formField-phoneType\"] button": {
-          "attempts": 60,
+          "attempts": 145,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 60,
+          "host": "vizient.wd1.myworkdayjobs.com",
+          "success": 145,
           "success_rate": 1.0,
           "type": "phone-device-type",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:46:25Z"
         },
         "[data-automation-id=\"password\"]": {
-          "attempts": 57,
+          "attempts": 223,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 57,
+          "host": "gartner.wd5.myworkdayjobs.com",
+          "success": 223,
           "success_rate": 1.0,
           "type": "password",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:41:58Z"
         },
         "[data-automation-id=\"phone-sms-opt-in\"]": {
           "attempts": 8,
@@ -1728,13 +3957,22 @@
           "updated_at": "2026-08-11T19:52:16Z"
         },
         "[data-automation-id=\"verifyPassword\"]": {
-          "attempts": 37,
+          "attempts": 191,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 37,
+          "host": "gartner.wd5.myworkdayjobs.com",
+          "success": 191,
           "success_rate": 1.0,
           "type": "verifyPassword",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:41:58Z"
+        },
+        "[data-automation-id='file-upload-input-ref']": {
+          "attempts": 26,
+          "fail": 0,
+          "host": "vizient.wd1.myworkdayjobs.com",
+          "success": 26,
+          "success_rate": 1.0,
+          "type": "file-upload-input-ref",
+          "updated_at": "2026-10-30T07:46:25Z"
         },
         "ashby_zip_input": {
           "attempts": 29,
@@ -1746,13 +3984,13 @@
           "updated_at": "2026-08-13T08:45:06Z"
         },
         "candidateIsPreviousWorker[value=false]": {
-          "attempts": 25,
+          "attempts": 151,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 25,
+          "host": "vizient.wd1.myworkdayjobs.com",
+          "success": 151,
           "success_rate": 1.0,
           "type": "worked_here_before",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:46:25Z"
         },
         "input[data-automation-id=\"dateSectionYear-input\"]:visible": {
           "attempts": 7,
@@ -1772,6 +4010,15 @@
           "type": "EMAIL",
           "updated_at": "2026-08-11T10:49:21Z"
         },
+        "input[data-automation-id=\"file-upload-input-ref\"]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "aero.wd5.myworkdayjobs.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RESUME_UPLOAD",
+          "updated_at": "2026-10-29T16:14:40Z"
+        },
         "input[data-automation-id=\"password\"]:visible": {
           "attempts": 1,
           "fail": 0,
@@ -1781,41 +4028,50 @@
           "type": "PASSWORD",
           "updated_at": "2026-08-11T10:49:21Z"
         },
-        "input[name=\"addressLine1\"]": {
-          "attempts": 63,
+        "input[name=\"acceptTermsAndAgreements\"][value=\"on\"]": {
+          "attempts": 29,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 63,
+          "host": "crowe.wd12.myworkdayjobs.com",
+          "success": 29,
+          "success_rate": 1.0,
+          "type": "TERMS_CONSENT",
+          "updated_at": "2026-10-30T00:17:27Z"
+        },
+        "input[name=\"addressLine1\"]": {
+          "attempts": 207,
+          "fail": 0,
+          "host": "vizient.wd1.myworkdayjobs.com",
+          "success": 207,
           "success_rate": 1.0,
           "type": "addressSection_addressLine1",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:46:25Z"
         },
         "input[name=\"addressLine1\"]:visible": {
-          "attempts": 47,
+          "attempts": 97,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 47,
+          "host": "gartner.wd5.myworkdayjobs.com",
+          "success": 97,
           "success_rate": 1.0,
           "type": "ADDRESS_LINE1",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:41:58Z"
         },
         "input[name=\"addressLine2\"]": {
-          "attempts": 2,
+          "attempts": 48,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 2,
+          "host": "netflix.wd108.myworkdayjobs.com",
+          "success": 48,
           "success_rate": 1.0,
           "type": "addressSection_addressLine2",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T03:49:41Z"
         },
         "input[name=\"addressLine2\"]:visible": {
-          "attempts": 6,
+          "attempts": 32,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 6,
+          "host": "aritzia.wd3.myworkdayjobs.com",
+          "success": 32,
           "success_rate": 1.0,
           "type": "ADDRESS_LINE2",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T02:57:49Z"
         },
         "input[name=\"candidateIsPreviousWorker\"][value=\"false\"]": {
           "attempts": 19,
@@ -1836,31 +4092,31 @@
           "updated_at": "2026-08-11T18:51:34Z"
         },
         "input[name=\"city\"]": {
-          "attempts": 63,
+          "attempts": 207,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 63,
+          "host": "vizient.wd1.myworkdayjobs.com",
+          "success": 207,
           "success_rate": 1.0,
           "type": "addressSection_city",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:46:25Z"
         },
         "input[name=\"city\"]:visible": {
-          "attempts": 47,
+          "attempts": 97,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 47,
+          "host": "gartner.wd5.myworkdayjobs.com",
+          "success": 97,
           "success_rate": 1.0,
           "type": "ADDRESS_CITY",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:41:58Z"
         },
         "input[name=\"companyName\"]:visible": {
-          "attempts": 8,
+          "attempts": 58,
           "fail": 0,
-          "host": "nxp.wd3.myworkdayjobs.com",
-          "success": 8,
+          "host": "ace.wd5.myworkdayjobs.com",
+          "success": 58,
           "success_rate": 1.0,
           "type": "CURRENT_COMPANY",
-          "updated_at": "2026-08-13T13:34:51Z"
+          "updated_at": "2026-10-30T04:39:27Z"
         },
         "input[name=\"currentlyWorkHere\"][value=\"on\"]": {
           "attempts": 1,
@@ -1873,22 +4129,22 @@
           "type": ""
         },
         "input[name=\"emailAddress\"]": {
-          "attempts": 9,
+          "attempts": 41,
           "fail": 0,
-          "host": "genpt.wd1.myworkdayjobs.com",
-          "success": 9,
+          "host": "danaher.wd1.myworkdayjobs.com",
+          "success": 41,
           "success_rate": 1.0,
           "type": "contact_email",
-          "updated_at": "2026-08-11T19:45:28Z"
+          "updated_at": "2026-10-29T22:28:31Z"
         },
         "input[name=\"emailAddress\"]:visible": {
-          "attempts": 9,
+          "attempts": 19,
           "fail": 0,
-          "host": "genpt.wd1.myworkdayjobs.com",
-          "success": 9,
+          "host": "danaher.wd1.myworkdayjobs.com",
+          "success": 19,
           "success_rate": 1.0,
           "type": "EMAIL",
-          "updated_at": "2026-08-11T19:45:28Z"
+          "updated_at": "2026-10-29T22:09:47Z"
         },
         "input[name=\"extension\"]:visible": {
           "attempts": 5,
@@ -1900,134 +4156,180 @@
           "updated_at": "2026-08-06T05:27:02Z"
         },
         "input[name=\"jobTitle\"]:visible": {
-          "attempts": 8,
-          "fail": 0,
-          "host": "nxp.wd3.myworkdayjobs.com",
-          "success": 8,
-          "success_rate": 1.0,
-          "type": "CURRENT_TITLE",
-          "updated_at": "2026-08-13T13:34:51Z"
-        },
-        "input[name=\"legalName--firstName\"]": {
-          "attempts": 57,
-          "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 57,
-          "success_rate": 1.0,
-          "type": "legalNameSection_firstName",
-          "updated_at": "2026-09-21T12:45:31Z"
-        },
-        "input[name=\"legalName--firstName\"]:visible": {
-          "attempts": 64,
-          "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 64,
-          "success_rate": 1.0,
-          "type": "NAME_FIRST",
-          "updated_at": "2026-09-21T12:45:31Z"
-        },
-        "input[name=\"legalName--lastName\"]": {
           "attempts": 58,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
+          "host": "ace.wd5.myworkdayjobs.com",
           "success": 58,
           "success_rate": 1.0,
+          "type": "CURRENT_TITLE",
+          "updated_at": "2026-10-30T04:39:27Z"
+        },
+        "input[name=\"legalName--firstName\"]": {
+          "attempts": 199,
+          "fail": 0,
+          "host": "vizient.wd1.myworkdayjobs.com",
+          "success": 199,
+          "success_rate": 1.0,
+          "type": "legalNameSection_firstName",
+          "updated_at": "2026-10-30T07:46:25Z"
+        },
+        "input[name=\"legalName--firstName\"]:visible": {
+          "attempts": 114,
+          "fail": 0,
+          "host": "gartner.wd5.myworkdayjobs.com",
+          "success": 114,
+          "success_rate": 1.0,
+          "type": "NAME_FIRST",
+          "updated_at": "2026-10-30T07:41:58Z"
+        },
+        "input[name=\"legalName--lastName\"]": {
+          "attempts": 203,
+          "fail": 0,
+          "host": "vizient.wd1.myworkdayjobs.com",
+          "success": 203,
+          "success_rate": 1.0,
           "type": "legalNameSection_lastName",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:46:25Z"
         },
         "input[name=\"legalName--lastName\"]:visible": {
-          "attempts": 47,
+          "attempts": 97,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 47,
+          "host": "gartner.wd5.myworkdayjobs.com",
+          "success": 97,
           "success_rate": 1.0,
           "type": "NAME_LAST",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:41:58Z"
         },
         "input[name=\"linkedInAccount\"]:visible": {
-          "attempts": 8,
+          "attempts": 30,
           "fail": 0,
-          "host": "nxp.wd3.myworkdayjobs.com",
-          "success": 8,
+          "host": "vizient.wd1.myworkdayjobs.com",
+          "success": 30,
           "success_rate": 1.0,
           "type": "LINKEDIN",
-          "updated_at": "2026-08-13T13:34:51Z"
+          "updated_at": "2026-10-30T07:46:25Z"
         },
         "input[name=\"phoneNumber\"]:visible": {
-          "attempts": 47,
+          "attempts": 97,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 47,
+          "host": "gartner.wd5.myworkdayjobs.com",
+          "success": 97,
           "success_rate": 1.0,
           "type": "PHONE",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:41:58Z"
         },
         "input[name=\"postalCode\"]": {
-          "attempts": 63,
+          "attempts": 207,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 63,
+          "host": "vizient.wd1.myworkdayjobs.com",
+          "success": 207,
           "success_rate": 1.0,
           "type": "addressSection_postalCode",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T07:46:25Z"
         },
         "input[name=\"postalCode\"]:visible": {
-          "attempts": 17,
+          "attempts": 65,
           "fail": 0,
-          "host": "quantiphi.wd1.myworkdayjobs.com",
-          "success": 17,
+          "host": "gartner.wd5.myworkdayjobs.com",
+          "success": 65,
           "success_rate": 1.0,
           "type": "ADDRESS_ZIP",
-          "updated_at": "2026-08-06T05:00:21Z"
+          "updated_at": "2026-10-30T07:41:58Z"
+        },
+        "input[name=\"referredBy\"]:visible": {
+          "attempts": 4,
+          "fail": 0,
+          "host": "ingrammicro.wd5.myworkdayjobs.com",
+          "success": 4,
+          "success_rate": 1.0,
+          "type": "EMAIL",
+          "updated_at": "2026-10-29T23:24:28Z"
         },
         "input[name=\"regionSubdivision1\"]": {
-          "attempts": 18,
+          "attempts": 38,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 18,
+          "host": "ace.wd5.myworkdayjobs.com",
+          "success": 38,
           "success_rate": 1.0,
           "type": "addressSection_regionSubdivision1",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-30T04:39:27Z"
         },
         "input[name=\"regionSubdivision1\"]:visible": {
-          "attempts": 17,
+          "attempts": 18,
           "fail": 0,
-          "host": "nationalindemnity.wd5.myworkdayjobs.com",
-          "success": 17,
+          "host": "oneok.wd1.myworkdayjobs.com",
+          "success": 18,
           "success_rate": 1.0,
           "type": "ADDRESS_COUNTY",
-          "updated_at": "2026-09-21T12:45:31Z"
+          "updated_at": "2026-10-28T14:47:26Z"
         },
         "input[name=\"schoolName\"]:visible": {
-          "attempts": 8,
+          "attempts": 49,
           "fail": 0,
-          "host": "nxp.wd3.myworkdayjobs.com",
-          "success": 8,
+          "host": "ace.wd5.myworkdayjobs.com",
+          "success": 49,
           "success_rate": 1.0,
           "type": "SCHOOL",
-          "updated_at": "2026-08-13T13:34:51Z"
+          "updated_at": "2026-10-30T04:39:27Z"
+        },
+        "input[name=\"twitterAccount\"]:visible": {
+          "attempts": 6,
+          "fail": 0,
+          "host": "vizient.wd1.myworkdayjobs.com",
+          "success": 6,
+          "success_rate": 1.0,
+          "type": "TWITTER",
+          "updated_at": "2026-10-30T07:46:25Z"
+        },
+        "input[type=file]": {
+          "attempts": 1,
+          "fail": 0,
+          "host": "generac.wd5.myworkdayjobs.com",
+          "success": 1,
+          "success_rate": 1.0,
+          "type": "RESUME_UPLOAD",
+          "updated_at": "2026-10-29T18:20:56Z"
+        },
+        "input[value=\"false\"]": {
+          "attempts": 54,
+          "fail": 0,
+          "host": "gartner.wd5.myworkdayjobs.com",
+          "success": 54,
+          "success_rate": 1.0,
+          "type": "previous_employee",
+          "updated_at": "2026-10-30T07:41:58Z"
         },
         "label:has-text('Role Description') textarea:visible": {
-          "attempts": 1,
+          "attempts": 42,
           "demoted": true,
           "demoted_at": "2026-08-13T10:56:26Z",
           "fail": 1,
-          "host": "",
-          "success": 0,
-          "success_rate": 0.0,
-          "type": ""
+          "host": "ace.wd5.myworkdayjobs.com",
+          "success": 41,
+          "success_rate": 0.976,
+          "type": "EXPERIENCE_DESCRIPTION",
+          "updated_at": "2026-10-30T04:39:27Z"
+        },
+        "label:has-text('Role Description*') textarea:visible": {
+          "attempts": 9,
+          "fail": 0,
+          "host": "guidehouse.wd1.myworkdayjobs.com",
+          "success": 9,
+          "success_rate": 1.0,
+          "type": "EXPERIENCE_DESCRIPTION",
+          "updated_at": "2026-10-30T02:28:13Z"
         },
         "workday_upload_ui": {
-          "attempts": 8,
+          "attempts": 81,
           "fail": 0,
-          "host": "nxp.wd3.myworkdayjobs.com",
-          "success": 8,
+          "host": "ace.wd5.myworkdayjobs.com",
+          "success": 81,
           "success_rate": 1.0,
-          "type": "RESUME_UPLOAD",
-          "updated_at": "2026-08-13T13:34:51Z"
+          "type": "file-upload-input-ref",
+          "updated_at": "2026-10-30T04:39:27Z"
         }
       },
-      "updated_at": "2026-09-21T12:45:31Z"
+      "updated_at": "2026-10-30T07:46:25Z"
     }
   },
   "version": 1

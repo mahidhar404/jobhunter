@@ -53,11 +53,28 @@ from partyrock_tabs import (
     write_tab_meta,
 )
 
+# Historical Ultron copy. Best Resume v1 (2026-11-19, Exelixis) changed the
+# widget to "Paste the full job description here." Exact "complete" missed
+# the box, so paste/Play/extraction never started.
 JD_PLACEHOLDER = "Paste the complete job description here"
+JD_PLACEHOLDER_NEEDLE = "job description here"
+JD_PLACEHOLDER_RE = re.compile(
+    r"paste\s+the\s+(?:complete|full)\s+job\s+description\s+here\.?",
+    re.I,
+)
 CDP_URL = "http://127.0.0.1:18800"
 POLL_INTERVAL_S = 4
 STABLE_POLLS_REQUIRED = 3
 EARLY_CHECK_DELAY_S = 15
+# Best Resume v1 sometimes finishes Play with a FIT review in Press and no
+# resume widget. Reload and re-Play this many times before calling it a
+# product miss (the app returned only FIT for this JD).
+FIT_PLAY_ATTEMPTS = 3
+_FIT_REVIEW_RE = re.compile(
+    r"\bFIT\s*:\s*(?:LOW|MEDIUM|HIGH|MID)\b|no\s+RESUME\s+section",
+    re.I,
+)
+WIDGET_ERROR_RETRIES = 2
 DESKTOP_VIEWPORT = {"width": 1280, "height": 900}
 CDP_WAIT_S = 20.0
 UI_READY_POLL_S = 0.1
@@ -97,17 +114,23 @@ def ensure_desktop_viewport(page) -> None:
 
 
 def dismiss_partyrock_overlays(page) -> None:
-    """Clear AWS cookie/error banners and Whiskers/Catbot so Play App is reachable.
+    """Clear visible AWS cookie/error banners and an open Whiskers chat.
 
-    Observed live: Play App uses ``aria-label`` with empty visible text; a
-    hidden ``Dismiss`` error-modal button is NOT the cookie control; Whiskers
-    ("Hello. I'm Whiskers.") covers the app and makes Pause never appear.
+    Hidden zero-size ``Dismiss error message modal`` / cookie buttons are
+    always in the DOM and are not a blocker. Only elements with a real box
+    get a click. An open Whiskers panel ("Hello. I'm Whiskers.") covers Play
+    and Pause never appears.
     """
     try:
         page.evaluate(
             """() => {
+              const visible = (el) => {
+                const r = el.getBoundingClientRect();
+                return r.width >= 8 && r.height >= 8;
+              };
               const clicked = [];
-              for (const b of document.querySelectorAll('button')) {
+              for (const b of document.querySelectorAll('button, [role="button"]')) {
+                if (!visible(b)) continue;
                 const id = b.getAttribute('data-id') || '';
                 const aria = (b.getAttribute('aria-label') || '').trim();
                 const text = (b.innerText || '').trim();
@@ -134,7 +157,14 @@ def dismiss_partyrock_overlays(page) -> None:
     except Exception:
         pass
     try:
-        if page.locator("text=Hello. I'm Whiskers").count() > 0:
+        whiskers = page.locator("text=Hello. I'm Whiskers")
+        open_chat = False
+        if whiskers.count() > 0:
+            try:
+                open_chat = bool(whiskers.first.is_visible())
+            except Exception:
+                open_chat = False
+        if open_chat:
             page.keyboard.press("Escape")
             page.wait_for_timeout(300)
             close_chat = page.locator(
@@ -143,7 +173,11 @@ def dismiss_partyrock_overlays(page) -> None:
                 "button[aria-label='Close Whiskers']"
             )
             if close_chat.count() > 0:
-                close_chat.first.click(timeout=2000)
+                try:
+                    if close_chat.first.is_visible():
+                        close_chat.first.click(timeout=2000)
+                except Exception:
+                    pass
             page.wait_for_timeout(300)
     except Exception:
         pass
@@ -274,19 +308,497 @@ def pause_app_started(page) -> bool:
     return page.locator("button[aria-label='Pause']").count() > 0
 
 
-def find_jd_box(page):
-    """Locate the JD textarea; expand collapsed mobile widget cards if needed."""
-    box = page.get_by_placeholder(JD_PLACEHOLDER)
-    if box.count() > 0:
-        return box
+_RUN_SNAPSHOT_JS = """() => {
+  const boxOf = (el) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      aria: (el.getAttribute('aria-label') || '').trim().slice(0, 40),
+      text: (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 24),
+      w: Math.round(r.width),
+      h: Math.round(r.height),
+    };
+  };
+  const visibleBox = (b) => !!(b && b.w >= 8 && b.h >= 8);
+  const buttons = [...document.querySelectorAll('button, [role="button"]')];
+  const named = buttons.map(boxOf);
+  const play = named.find((b) => {
+    const name = (b && (b.aria || b.text)) || '';
+    return visibleBox(b) && /play(\\s*app)?/i.test(name) && !/pause/i.test(name);
+  }) || null;
+  const pause = named.some((b) => {
+    const name = (b && (b.aria || b.text)) || '';
+    return visibleBox(b) && /pause/i.test(name);
+  });
+  let overlay = null;
+  for (const el of document.querySelectorAll('button, [role="button"]')) {
+    const aria = el.getAttribute('aria-label') || '';
+    const r = el.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8) continue;
+    if (/^Close (chat|Catbot|Whiskers)/i.test(aria)) { overlay = 'whiskers'; break; }
+  }
+  if (!overlay) {
+    for (const el of document.querySelectorAll('div, section, aside, p')) {
+      const t = (el.innerText || '').trim();
+      if (!/^hello\\.\\s*i['’]m whiskers/i.test(t.slice(0, 48))) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width >= 40 && r.height >= 40) { overlay = 'whiskers'; break; }
+    }
+  }
+  if (!overlay) {
+    for (const el of document.querySelectorAll('[role="dialog"], [role="alertdialog"]')) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 40 || r.height < 40) continue;
+      const t = (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 160);
+      if (!t || /accept all cookies/i.test(t)) continue;
+      overlay = t;
+      break;
+    }
+  }
+  if (!overlay) {
+    for (const el of document.querySelectorAll('button')) {
+      const aria = el.getAttribute('aria-label') || '';
+      if (aria !== 'Accept all cookies') continue;
+      const r = el.getBoundingClientRect();
+      if (r.width >= 8 && r.height >= 8) { overlay = 'cookie'; break; }
+    }
+  }
+  const cardTitle = (card) => {
+    const el = card.querySelector('[data-testid="card-title"]')
+      || card.querySelector('h1,h2,h3,h4,h5');
+    return ((el && (el.innerText || el.textContent)) || '').trim();
+  };
+  let pressHead = '';
+  let pressChars = 0;
+  let pressNotReady = false;
+  let pressHasDoc = false;
+  let thinking = '';
+  const widgets = [];
+  const fitRe = /\\bFIT\\s*:\\s*(?:LOW|MEDIUM|HIGH|MID)\\b/i;
+  for (const card of document.querySelectorAll('[data-testid="widget-card"], .mantine-Card-root')) {
+    const title = cardTitle(card);
+    const content = card.querySelector('[data-testid="widget-content"]');
+    const md = card.querySelector('[data-testid="markdown"]');
+    const text = ((md && md.innerText) || (content && content.innerText) || card.innerText || '').trim();
+    let kind = 'other';
+    if (/^template$/i.test(title) || /latex template/i.test(title)) kind = 'template';
+    else if (fitRe.test(text) && !text.includes('\\\\begin{document}')) kind = 'fit';
+    else if (text.includes('documentclass') && text.includes('\\\\end{document}')) kind = 'latex';
+    if (title) widgets.push({title: title.slice(0, 32), kind, chars: text.length});
+    if (/^press$/i.test(title)) {
+      pressNotReady = !!(content && content.querySelector('[data-testid="widget-not-ready"]'));
+      pressChars = text.length;
+      pressHead = text.replace(/\\s+/g, ' ').slice(0, 220);
+      pressHasDoc = text.includes('documentclass') && text.includes('\\\\end{document}')
+        && text.includes('\\\\begin{document}');
+    }
+    if (/craftsman/i.test(title)) {
+      const t = text.replace(/\\s+/g, ' ');
+      if (/thinking/i.test(t)) thinking = /complete/i.test(t) ? 'complete' : 'running';
+    }
+  }
+  const signin = /sign in to join the party/i.test(document.body.innerText || '');
+  const widgetErrors = [];
+  const pushErr = (title, text) => {
+    const t = (text || '').trim().replace(/\\s+/g, ' ').slice(0, 160);
+    if (!t || widgetErrors.length >= 4) return;
+    if (widgetErrors.some((e) => e.text === t)) return;
+    if (/accept all cookies/i.test(t)) return;
+    widgetErrors.push({title: (title || 'widget').slice(0, 40), text: t});
+  };
+  const errRe = /something went wrong|couldn.?t (run|generate)|failed to (run|generate|load)|widget (error|failed)|an error occurred|try again/i;
+  for (const card of document.querySelectorAll('[data-testid="widget-card"], .mantine-Card-root')) {
+    const title = cardTitle(card);
+    const flagged = (card.getAttribute('data-state') || '') + ' ' + (card.getAttribute('data-status') || '');
+    if (/error|failed/i.test(flagged)) pushErr(title, flagged.trim());
+    for (const el of card.querySelectorAll(
+      '[data-testid*="error" i], [role="alert"], [class*="Alert"], [class*="error-chip"], [aria-label*="error" i], [aria-label*="failed" i]'
+    )) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8) continue;
+      const label = (el.getAttribute('aria-label') || '').trim();
+      const text = (el.innerText || '').trim().replace(/\\s+/g, ' ');
+      pushErr(title, text || label);
+    }
+    for (const el of card.querySelectorAll('p, span, div')) {
+      const text = (el.innerText || '').trim().replace(/\\s+/g, ' ');
+      if (text.length < 8 || text.length > 220 || !errRe.test(text)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8) continue;
+      pushErr(title, text);
+      break;
+    }
+  }
+  return {
+    play, pause, overlay, pressHead, pressChars, pressNotReady, pressHasDoc,
+    thinking, signin, widgetErrors, widgets,
+  };
+}"""
+
+
+def snapshot_partyrock_run(page) -> dict:
+    """Play/Pause, visible overlay, and a short Press preview. No JD body."""
     try:
-        card = page.locator('[data-testid="widget-card"]').first
-        if card.count() > 0:
-            card.click(timeout=3000)
-            page.wait_for_timeout(500)
+        raw = page.evaluate(_RUN_SNAPSHOT_JS)
     except Exception:
-        pass
-    return page.get_by_placeholder(JD_PLACEHOLDER)
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def play_attempt_state(before: dict | None, after: dict | None) -> str:
+    """Classify a post-click sample against the pre-click baseline.
+
+    ``running`` — visible Pause, or Craftsman still thinking.
+    ``widget_error`` — a visible widget banner/chip failed and Play is idle.
+    A FIT note in Press is not a widget error.
+    ``finished`` — Press text changed (run returned to Play). A fast Best
+    Resume run can finish before a single 15s Pause sample.
+    ``blocked`` — visible Whiskers / cookie / dialog.
+    ``idle`` — Play never flipped and Press is unchanged (including a stale
+    FIT rejection left from the previous attempt).
+    """
+    before = before or {}
+    after = after or {}
+    if after.get("signin"):
+        return "signin"
+    if after.get("pause") or after.get("thinking") == "running":
+        return "running"
+    if after.get("widgetErrors"):
+        return "widget_error"
+    if after.get("overlay"):
+        return "blocked"
+    before_head = str(before.get("pressHead") or "")
+    after_head = str(after.get("pressHead") or "")
+    after_chars = int(after.get("pressChars") or 0)
+    changed = (
+        bool(after_head)
+        and after_head != before_head
+        and after_chars >= 40
+        and not after.get("pressNotReady")
+    )
+    if changed:
+        return "finished"
+    return "idle"
+
+
+def output_is_fit_review(text: str | None) -> bool:
+    """True for a Best-Resume FIT/match note, not a filled LaTeX resume.
+
+    Press on Best-Resume-v1 can finish with ``FIT: LOW`` / "no RESUME section"
+    while Template still holds the skeleton. That note is not the resume.
+    A real resume that merely mentions FIT inside a section is left alone.
+    """
+    raw = text or ""
+    if not _FIT_REVIEW_RE.search(raw):
+        return False
+    if (
+        "\\documentclass" in raw
+        and "\\begin{document}" in raw
+        and "\\end{document}" in raw
+        and "\\section" in raw
+    ):
+        return False
+    return True
+
+
+def is_latex_resume(text: str | None) -> bool:
+    """True when text is a scored LaTeX resume, not a FIT review or template."""
+    if not text or output_is_fit_review(text):
+        return False
+    return _score_latex_candidate(text) > 0
+
+
+def press_output_is_resume(snap: dict | None) -> bool:
+    """True when the Press card holds a LaTeX document, not a fit note."""
+    snap = snap or {}
+    head = str(snap.get("pressHead") or "")
+    if output_is_fit_review(head):
+        return False
+    if snap.get("pressHasDoc"):
+        return True
+    return "documentclass" in head and "\\end{document}" in head
+
+
+_WAITING_UPSTREAM_RE = re.compile(r"waiting on|thinking", re.I)
+
+
+def press_waiting_upstream(snap: dict | None) -> bool:
+    """True when Press is waiting on Reviewer/Craftsman, not a finished result.
+
+    Best-Resume-v1 keeps the header control as aria-label Pause and puts
+    "Waiting on Reviewer to generate first…" in Press while those widgets
+    stream. That is a running generate (Exelixis 2026-11-20, ~7 min).
+    """
+    snap = snap or {}
+    return bool(_WAITING_UPSTREAM_RE.search(str(snap.get("pressHead") or "")))
+
+
+def poll_non_latex_is_terminal(snap: dict | None) -> bool:
+    """True when Press finished with something other than a resume.
+
+    Pause, ``thinking=running``, or a waiting-on-Reviewer head keep the poll
+    open. A FIT note with Play idle is terminal and must not sit out the
+    full timeout. Widget errors are a separate recovery path.
+    """
+    snap = snap or {}
+    if snap.get("pause") or snap.get("thinking") == "running":
+        return False
+    if press_waiting_upstream(snap):
+        return False
+    if (
+        snap.get("pressNotReady")
+        or snap.get("overlay")
+        or snap.get("signin")
+        or snap.get("widgetErrors")
+    ):
+        return False
+    if int(snap.get("pressChars") or 0) < 40:
+        return False
+    return not press_output_is_resume(snap)
+
+
+def empty_latex_poll_label(snap: dict | None) -> str:
+    """Log label when Press has no LaTeX yet. Running is not 'not started'."""
+    snap = snap or {}
+    if (
+        snap.get("pause")
+        or snap.get("thinking") == "running"
+        or press_waiting_upstream(snap)
+    ):
+        return "Play running, LaTeX not in Press yet"
+    return "no LaTeX in Press yet"
+
+
+def format_widget_errors(snap: dict | None) -> str:
+    """Short widget-error text for logs. Empty when none are visible."""
+    snap = snap or {}
+    parts: list[str] = []
+    for row in snap.get("widgetErrors") or []:
+        if isinstance(row, dict):
+            title = str(row.get("title") or "widget")
+            text = str(row.get("text") or "").replace("\n", " ")[:140]
+            if text:
+                parts.append(f"{title}: {text}")
+        elif row:
+            parts.append(str(row).replace("\n", " ")[:140])
+        if len(parts) >= 3:
+            break
+    return " | ".join(parts)
+
+
+def format_run_snap(snap: dict | None) -> str:
+    """One log line. Press preview only — never the JD or Constants."""
+    snap = snap or {}
+    play = snap.get("play") or {}
+    if not isinstance(play, dict):
+        play = {}
+    label = play.get("aria") or play.get("text") or "missing"
+    head = str(snap.get("pressHead") or "").replace("\n", " ")[:180]
+    errs = format_widget_errors(snap)
+    err_bit = f" widget_error={errs!r}" if errs else ""
+    widget_bits = []
+    for row in snap.get("widgets") or []:
+        if not isinstance(row, dict):
+            continue
+        widget_bits.append(f"{row.get('title')}:{row.get('kind')}")
+        if len(widget_bits) >= 8:
+            break
+    widget_bit = f" widgets={','.join(widget_bits)}" if widget_bits else ""
+    fit_bit = " fit=yes" if output_is_fit_review(head) else ""
+    return (
+        f"overlay={snap.get('overlay') or 'none'} "
+        f"pause={bool(snap.get('pause'))} "
+        f"play={label} {play.get('w')}x{play.get('h')} "
+        f"thinking={snap.get('thinking') or '-'} "
+        f"press_chars={snap.get('pressChars')} "
+        f"press={head!r}{fit_bit}{widget_bit}{err_bit}"
+    )
+
+
+def click_play_app(page, button) -> bool:
+    """Click the visible Play control. Fall back to a DOM click on the largest one."""
+    dismiss_partyrock_overlays(page)
+    try:
+        if button is not None and _locator_count(button) > 0:
+            try:
+                button.scroll_into_view_if_needed(timeout=2000)
+            except Exception:
+                pass
+            button.click(timeout=5000)
+            return True
+    except Exception as e:
+        log(f"warn: Play locator click failed ({type(e).__name__}); trying DOM click")
+    try:
+        return bool(
+            page.evaluate(
+                """() => {
+                  let best = null;
+                  let bestArea = 0;
+                  for (const el of document.querySelectorAll('button, [role="button"]')) {
+                    const aria = (el.getAttribute('aria-label') || '').trim();
+                    const text = (el.innerText || '').trim();
+                    const name = aria || text;
+                    if (!name || /pause/i.test(name)) continue;
+                    if (!/play(\\s*app)?/i.test(name)) continue;
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 8 || r.height < 8) continue;
+                    const area = r.width * r.height;
+                    if (area > bestArea) { best = el; bestArea = area; }
+                  }
+                  if (!best) return false;
+                  best.click();
+                  return true;
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+def confirm_play_started(
+    page,
+    baseline: dict | None,
+    *,
+    retry_click,
+    polls_per_attempt: int | None = None,
+    poll_ms: int = 1000,
+) -> dict:
+    """Poll until Play is running or Press changed. One overlay-dismiss retry.
+
+    A single sample at 15s misses a Best Resume run that already returned
+    from Pause to Play (Press filled, Craftsman "Thinking complete").
+    """
+    polls = EARLY_CHECK_DELAY_S if polls_per_attempt is None else int(polls_per_attempt)
+    last = baseline or {}
+    for attempt in range(2):
+        for _ in range(max(1, polls)):
+            try:
+                page.wait_for_timeout(poll_ms)
+            except Exception:
+                time.sleep(max(poll_ms, 0) / 1000.0)
+            last = snapshot_partyrock_run(page)
+            state = play_attempt_state(baseline, last)
+            if state == "signin":
+                return {"ok": False, "state": "signin", "snap": last}
+            if state == "widget_error":
+                return {"ok": False, "state": "widget_error", "snap": last}
+            if state == "blocked":
+                dismiss_partyrock_overlays(page)
+                continue
+            if state in ("running", "finished"):
+                return {"ok": True, "state": state, "snap": last}
+        if attempt == 0:
+            log(
+                "Play stayed idle — dismissing overlays and retrying click once…"
+            )
+            dismiss_partyrock_overlays(page)
+            ensure_desktop_viewport(page)
+            try:
+                clicked = bool(retry_click())
+            except Exception:
+                clicked = False
+            if not clicked:
+                break
+    return {"ok": False, "state": "idle", "snap": last}
+
+
+def _failure_screenshot(page, path: Path) -> None:
+    """Best-effort shot. Do not spend 30s on font loading after the run failed."""
+    try:
+        page.screenshot(path=str(path), timeout=8000)
+    except Exception as e:
+        log(f"warn: failure screenshot skipped: {type(e).__name__}")
+
+
+def jd_placeholder_matches(text: str) -> bool:
+    """True for current and previous PartyRock JD-box copy."""
+    return bool(JD_PLACEHOLDER_RE.search(text or ""))
+
+
+def _mark_jd_input_field(page) -> bool:
+    """Tag the JD Input widget's editable control when placeholder copy drifts.
+
+    get_by_placeholder("job description here") covers "complete" and "full".
+    This marks a textarea / textbox inside the card titled JD Input so a
+    later wording change still reaches paste and LaTeX extraction.
+    """
+    try:
+        return bool(
+            page.evaluate(
+                """() => {
+                  const re = /job\\s+description/i;
+                  const titleOf = (card) => {
+                    const el = card.querySelector('[data-testid="card-title"]')
+                      || card.querySelector('h1,h2,h3,h4,h5');
+                    return ((el && (el.innerText || el.textContent)) || '').trim();
+                  };
+                  const mark = (el) => {
+                    if (!el) return false;
+                    el.setAttribute('data-jh-jd-box', '1');
+                    return true;
+                  };
+                  const fields = document.querySelectorAll(
+                    'textarea, input, [contenteditable="true"], [contenteditable=""], [role="textbox"]'
+                  );
+                  for (const el of fields) {
+                    const ph = el.getAttribute('placeholder')
+                      || el.getAttribute('aria-placeholder')
+                      || el.getAttribute('data-placeholder')
+                      || '';
+                    const aria = el.getAttribute('aria-label') || '';
+                    if (re.test(ph) || re.test(aria)) return mark(el);
+                  }
+                  for (const card of document.querySelectorAll('[data-testid="widget-card"], .mantine-Card-root')) {
+                    if (!/^JD Input\\b/i.test(titleOf(card))) continue;
+                    const field = card.querySelector(
+                      'textarea, input:not([type="hidden"]), [contenteditable="true"], [contenteditable=""], [role="textbox"]'
+                    );
+                    if (field) return mark(field);
+                  }
+                  return false;
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+def _placeholder_hints(page) -> str:
+    """UI placeholder strings only — for the missing-box error, not JD text."""
+    try:
+        vals = page.evaluate(
+            """() => {
+              const out = [];
+              for (const el of document.querySelectorAll('textarea, input, [role="textbox"]')) {
+                const p = el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || '';
+                if (p) out.push(p.slice(0, 80));
+              }
+              return out.slice(0, 6);
+            }"""
+        )
+    except Exception:
+        return ""
+    if not isinstance(vals, list):
+        return ""
+    return "; ".join(str(v) for v in vals if v)
+
+
+def find_jd_box(page):
+    """Locate the JD field across placeholder copy changes.
+
+    2026-11-19 Best Resume v1 shows "Paste the full job description here."
+    Older Ultron used "Paste the complete job description here". Either
+    must paste. If the phrase drifts again, use the JD Input card's
+    textbox so generate does not exit before extraction.
+    """
+    box = page.get_by_placeholder(JD_PLACEHOLDER_NEEDLE)
+    if _locator_count(box) > 0:
+        return box
+    if _mark_jd_input_field(page):
+        marked = page.locator("[data-jh-jd-box='1']")
+        if _locator_count(marked) > 0:
+            return marked
+    return page.get_by_placeholder(JD_PLACEHOLDER_NEEDLE)
 
 
 def strip_line_numbers(text: str) -> str:
@@ -356,7 +868,11 @@ def strip_spurious_company_line_breaks(text: str) -> str:
     lines = (text or "").split("\n")
     out: list[str] = []
     role_date_re = re.compile(r"\\hfill\s*\\textit\{")
-    trail_break_re = re.compile(r"\\\\\s*$")
+    # PartyRock emits \[ -10pt] (one backslash) or \\[-10pt] after the
+    # company line. One backslash is the \[ display-math command, so
+    # tectonic halts with "Missing $ inserted" (Exelixis 2026-11-19).
+    # Drop either form. A plain \\ on the role/date line is kept below.
+    trail_break_re = re.compile(r"\\{1,2}(?:\[[^\]]*\])?\s*$")
     for i, line in enumerate(lines):
         next_nonempty = ""
         for j in range(i + 1, len(lines)):
@@ -519,7 +1035,7 @@ def partyrock_page_blocker(page) -> str | None:
     # Logged-out marketing home / Join CTA (no Flow UI).
     if (
         "join partyrock" in lowered
-        and "paste the complete job description here" not in lowered
+        and not jd_placeholder_matches(lowered)
         and ("for educators" in lowered or "ai fluency" in lowered)
     ):
         return (
@@ -566,6 +1082,11 @@ def paste_jd_and_resolve_play(page, partyrock_input: str):
     jd_box = wait_for_partyrock_ui(page)
     if _locator_count(jd_box) == 0:
         return jd_box, None
+    # Clear first so a repeat Generate of the same JD still dirties Press.
+    try:
+        jd_box.fill("")
+    except Exception:
+        pass
     jd_box.fill(partyrock_input)
     dismiss_partyrock_overlays(page)
     ensure_desktop_viewport(page)
@@ -598,7 +1119,12 @@ def _paste_or_exit(page, partyrock_input: str, out_path: Path):
         if blocker:
             log(f"error: {blocker}")
         else:
-            log("error: could not find the job description textbox on the page")
+            hints = _placeholder_hints(page)
+            extra = f" (placeholders seen: {hints})" if hints else ""
+            log(
+                "error: could not find the job description textbox on the page"
+                + extra
+            )
         try:
             page.screenshot(path=str(out_path.with_suffix(".no_jd_box.png")))
         except Exception:
@@ -670,7 +1196,12 @@ def _score_latex_candidate(text: str) -> int:
     tectonic ``Missing \\begin{document}`` on the ``BEGIN FIXED TEMPLATE``
     prose line.
     """
-    text = _normalize_scraped_latex(text or "")
+    raw = text or ""
+    # Check the raw blob first. Normalize drops a leading "FIT: LOW" line
+    # and would otherwise score the quoted skeleton as a resume.
+    if output_is_fit_review(raw):
+        return -1
+    text = _normalize_scraped_latex(raw)
     if not text or "documentclass" not in text or "\\end{document}" not in text:
         return -1
     if "\\begin{document}" not in text:
@@ -807,9 +1338,22 @@ def find_latex_code(page) -> str | None:
                   card.querySelector('h1,h2,h3,h4,h5');
                 return ((el && (el.innerText || el.textContent)) || '').trim().toLowerCase();
               };
+              const isFitNote = (t) =>
+                /\\bFIT\\s*:\\s*(?:LOW|MEDIUM|HIGH|MID)\\b/i.test(t || '')
+                && !String(t || '').includes('\\\\begin{document}');
               const isFinalCard = (card) => {
                 const title = cardTitle(card);
-                return title === 'press' || title.includes('final latex');
+                if (!title) return false;
+                if (
+                  title === 'template'
+                  || title.includes('latex template')
+                  || title === 'constants'
+                  || title === 'reviewer'
+                  || title === 'craftsman'
+                  || title.includes('ats score')
+                ) return false;
+                if (title === 'press' || title.includes('final latex')) return true;
+                return title.includes('resume') && !title.includes('review');
               };
               const shouldSkipCard = (card) => {
                 const title = cardTitle(card);
@@ -828,7 +1372,9 @@ def find_latex_code(page) -> str | None:
 
               const looksLikeDoc = (t) =>
                 !!t &&
+                !isFitNote(t) &&
                 t.includes('documentclass') &&
+                t.includes('\\\\begin{document}') &&
                 t.includes('\\\\end{document}');
 
               // Best Resume v1 cards have data-testid=widget-card and do not
@@ -960,9 +1506,10 @@ def find_latex_code(page) -> str | None:
         press_locked, press_texts, legacy = _split_partyrock_js_hits(js_hits)
         if press_locked:
             # Drop page-wide <code>/<pre> hits. Those can be the Template.
-            candidates = press_texts
+            # Also drop a FIT/match note that landed in Press or Reviewer.
+            candidates = [t for t in press_texts if not output_is_fit_review(t)]
         else:
-            candidates.extend(legacy)
+            candidates.extend(t for t in legacy if not output_is_fit_review(t))
     except Exception:
         pass
 
@@ -1185,37 +1732,138 @@ def main() -> None:
                         f"PartyRock UI ready on fresh tab in "
                         f"{time.monotonic() - ui_wait_start:.2f}s"
                     )
-                if play_button is None or _locator_count(play_button) == 0:
-                    log("error: could not find the 'Play App' button")
-                    sys.exit(1)
-                play_button.click(timeout=5000)
-                log(
-                    f"{PASTE_PLAY_MARKER} pasted JD and clicked Play App "
-                    f"(click_to_play={time.monotonic() - run_start:.2f}s)"
-                )
-                log(
-                    "submitted JD — Play running, waiting "
-                    "for PartyRock to generate the resume..."
-                )
-                poll_start = time.monotonic()
+                widget_budget = WIDGET_ERROR_RETRIES
+                fit_budget = FIT_PLAY_ATTEMPTS - 1
+                latex_text = None
 
-                # Fail fast instead of silently polling the full timeout: a real
-                # run flips the button to "Pause" and the JD box's placeholder
-                # disappears within a few seconds. If neither happens shortly
-                # after clicking, the click didn't actually start anything -
-                # observed live: this state is indistinguishable from a normal
-                # in-progress run by find_latex_code() alone, since both show
-                # zero LaTeX output early on, so it has to be checked separately.
-                # Retry once after clearing Whiskers/cookie overlays — Play App
-                # often has empty visible text (aria-label only) and overlays
-                # swallow the first click.
-                started = False
-                for attempt in range(2):
-                    page.wait_for_timeout(EARLY_CHECK_DELAY_S * 1000)
-                    signin_wall = (
-                        page.locator("text=Sign in to join the party").count() > 0
+                def _retry_play_click() -> bool:
+                    btn = play_app_control(page)
+                    if btn is None or _locator_count(btn) == 0:
+                        return False
+                    return click_play_app(page, btn)
+
+                def _recover_widget_error(snap: dict) -> bool:
+                    """Dismiss, reload or open a fresh tab, re-paste, leave Play ready."""
+                    nonlocal page, target_id, play_button, widget_budget
+                    detail = format_widget_errors(snap) or format_run_snap(snap)
+                    if widget_budget <= 0:
+                        log(f"error: PartyRock widget error after retries. {detail}")
+                        _failure_screenshot(
+                            page, out_path.with_suffix(".widget_error.png")
+                        )
+                        return False
+                    widget_budget -= 1
+                    fresh_tab = widget_budget == 0
+                    log(
+                        "widget error — "
+                        + (
+                            "opening a fresh PartyRock tab"
+                            if fresh_tab
+                            else "reloading PartyRock app"
+                        )
+                        + f", re-pasting JD, re-clicking Play. {detail}"
                     )
-                    if signin_wall:
+                    dismiss_partyrock_overlays(page)
+                    if fresh_tab:
+                        page, fresh = open_fresh_partyrock_tab(
+                            job_id=job_id,
+                            job_dir=job_dir,
+                            url=url,
+                            cdp_http=cdp_http,
+                            browser=browser,
+                            old_target_id=target_id,
+                        )
+                        if page is None:
+                            log(
+                                "error: could not attach to fresh CDP target "
+                                f"{(fresh or {}).get('id')}"
+                            )
+                            return False
+                        target_id = str(fresh["id"])
+                    else:
+                        _load_partyrock_page(page, url, needs_navigate=True)
+                    _jd, play_button = _paste_or_exit(
+                        page, partyrock_input, out_path
+                    )
+                    return True
+
+                def _retry_fit_review(snap: dict) -> bool:
+                    """Reload and re-Play when Press finished as a FIT note.
+
+                    Returns False when the app has only returned FIT and the
+                    retry budget is spent (caller exits). Returns True after
+                    a reload so the outer loop clicks Play again.
+                    """
+                    nonlocal play_button, fit_budget
+                    head = str((snap or {}).get("pressHead") or "")
+                    if not output_is_fit_review(head):
+                        return False
+                    if fit_budget <= 0:
+                        log(
+                            "error: PartyRock app returned only a FIT review for "
+                            f"this JD, not a LaTeX resume, after {FIT_PLAY_ATTEMPTS} "
+                            f"plays. {format_run_snap(snap)}"
+                        )
+                        _failure_screenshot(
+                            page, out_path.with_suffix(".fit_review.png")
+                        )
+                        return False
+                    fit_budget -= 1
+                    log(
+                        "Press returned a FIT review, not resume LaTeX — "
+                        "reloading Best-Resume-v1 and re-playing. "
+                        f"{format_run_snap(snap)}"
+                    )
+                    dismiss_partyrock_overlays(page)
+                    _load_partyrock_page(page, url, needs_navigate=True)
+                    _jd, play_button = _paste_or_exit(
+                        page, partyrock_input, out_path
+                    )
+                    return True
+
+                while True:
+                    if play_button is None or _locator_count(play_button) == 0:
+                        log("error: could not find the 'Play App' button")
+                        sys.exit(1)
+                    dismiss_partyrock_overlays(page)
+                    baseline = snapshot_partyrock_run(page)
+                    if baseline.get("widgetErrors"):
+                        if not _recover_widget_error(baseline):
+                            sys.exit(1)
+                        continue
+
+                    if not click_play_app(page, play_button):
+                        log("error: could not click the Play control")
+                        _failure_screenshot(
+                            page, out_path.with_suffix(".not_started.png")
+                        )
+                        sys.exit(1)
+                    log(
+                        f"{PASTE_PLAY_MARKER} pasted JD and clicked Play App "
+                        f"(click_to_play={time.monotonic() - run_start:.2f}s)"
+                    )
+                    log(
+                        "submitted JD — Play running, waiting "
+                        "for PartyRock to generate the resume..."
+                    )
+                    poll_start = time.monotonic()
+
+                    # Sample every second. A Best Resume run can finish and
+                    # flip back to Play before a single 15s Pause check.
+                    # Stale Press text does not count. Visible Whiskers/cookie
+                    # dialogs are dismissed once. A widget error banner is not
+                    # the same as "no Pause" — reload and re-click, bounded.
+                    outcome = confirm_play_started(
+                        page, baseline, retry_click=_retry_play_click
+                    )
+                    snap = outcome.get("snap") or {}
+                    if outcome.get("state") == "widget_error" or (
+                        snap.get("widgetErrors") and not outcome.get("ok")
+                    ):
+                        if not _recover_widget_error(snap):
+                            sys.exit(1)
+                        continue
+                    if outcome.get("state") == "signin" or snap.get("signin"):
                         log(
                             "error: PartyRock showed a sign-in wall — OpenClaw CfT "
                             "session expired/logged out. Re-auth with "
@@ -1223,58 +1871,112 @@ def main() -> None:
                             "~/.openclaw/browser/openclaw/user-data :18800), then retry. "
                             "Do not use a generic IDE/browser tool — cookies won't match."
                         )
-                        page.screenshot(
-                            path=str(out_path.with_suffix(".signin_wall.png"))
+                        _failure_screenshot(
+                            page, out_path.with_suffix(".signin_wall.png")
                         )
                         sys.exit(1)
-                    if pause_app_started(page):
-                        started = True
-                        break
-                    if attempt == 0:
+                    if not outcome.get("ok"):
                         log(
-                            "Play App did not start — dismissing overlays and "
-                            "retrying click once…"
+                            "error: clicked Play but it never entered running and "
+                            "Press did not change. "
+                            f"{format_run_snap(snap)}"
                         )
-                        dismiss_partyrock_overlays(page)
-                        ensure_desktop_viewport(page)
-                        play_button = play_app_control(page)
-                        if play_button is None or _locator_count(play_button) == 0:
-                            break
-                        play_button.click(timeout=5000)
-                if not started:
-                    log(
-                        f"error: clicked 'Play App' but it never started running "
-                        f"(no Pause control after {EARLY_CHECK_DELAY_S}s×2) - "
-                        "not a normal wait, something rejected the run silently "
-                        "(Whiskers overlay / cookie banner / UI change)"
-                    )
-                    page.screenshot(path=str(out_path.with_suffix(".not_started.png")))
-                    sys.exit(1)
+                        _failure_screenshot(
+                            page, out_path.with_suffix(".not_started.png")
+                        )
+                        sys.exit(1)
+                    if outcome.get("state") == "finished" and not press_output_is_resume(snap):
+                        if output_is_fit_review(str(snap.get("pressHead") or "")):
+                            if not _retry_fit_review(snap):
+                                sys.exit(1)
+                            continue
+                        log(
+                            "error: PartyRock finished but Press is not a LaTeX resume. "
+                            f"{format_run_snap(snap)}"
+                        )
+                        _failure_screenshot(
+                            page, out_path.with_suffix(".not_started.png")
+                        )
+                        sys.exit(1)
 
-                deadline = time.time() + args.timeout
-                prev_len = -1
-                stable_count = 0
-                latex_text = None
-                poll_num = 0
-                while time.time() < deadline:
-                    time.sleep(POLL_INTERVAL_S)
-                    poll_num += 1
-                    latex_text = find_latex_code(page)
-                    length = len(latex_text) if latex_text else 0
-                    if length and length == prev_len:
-                        stable_count += 1
+                    deadline = time.time() + args.timeout
+                    prev_len = -1
+                    stable_count = 0
+                    non_latex_stable = 0
+                    latex_text = None
+                    poll_num = 0
+                    saw_widget = None
+                    saw_fit = None
+                    while time.time() < deadline:
+                        time.sleep(POLL_INTERVAL_S)
+                        poll_num += 1
+                        snap = snapshot_partyrock_run(page)
+                        if (
+                            snap.get("widgetErrors")
+                            and not snap.get("pause")
+                            and snap.get("thinking") != "running"
+                        ):
+                            saw_widget = snap
+                            break
+                        # Fit note in Press with Play idle is terminal. A widget
+                        # error is handled above and is not this path.
+                        # Waiting-on-Reviewer / Pause stay in the long poll.
+                        if poll_non_latex_is_terminal(snap):
+                            non_latex_stable += 1
+                        else:
+                            non_latex_stable = 0
+                        if non_latex_stable >= 2:
+                            if output_is_fit_review(str(snap.get("pressHead") or "")):
+                                saw_fit = snap
+                                break
+                            log(
+                                "error: PartyRock finished but Press is not a LaTeX resume. "
+                                f"{format_run_snap(snap)}"
+                            )
+                            _failure_screenshot(
+                                page, out_path.with_suffix(".not_started.png")
+                            )
+                            sys.exit(1)
+                        latex_text = find_latex_code(page)
+                        length = len(latex_text) if latex_text else 0
+                        if length and length == prev_len:
+                            stable_count += 1
+                        else:
+                            stable_count = 0
+                        prev_len = length
+                        if poll_num % 3 == 0 or stable_count:
+                            if length:
+                                state = f"{length} chars, stable_count={stable_count}"
+                            else:
+                                state = empty_latex_poll_label(snap)
+                            log(
+                                f"poll {poll_num} "
+                                f"({time.monotonic() - poll_start:.0f}s elapsed): {state}"
+                            )
+                        if (
+                            stable_count >= STABLE_POLLS_REQUIRED
+                            and latex_text
+                            and "\\end{document}" in latex_text
+                        ):
+                            break
                     else:
-                        stable_count = 0
-                    prev_len = length
-                    if poll_num % 3 == 0 or stable_count:
-                        state = "not started yet" if not length else f"{length} chars, stable_count={stable_count}"
-                        log(f"poll {poll_num} ({time.monotonic() - poll_start:.0f}s elapsed): {state}")
-                    if stable_count >= STABLE_POLLS_REQUIRED and latex_text and "\\end{document}" in latex_text:
-                        break
-                else:
-                    log(f"error: timed out after {args.timeout}s waiting for PartyRock to finish")
-                    page.screenshot(path=str(out_path.with_suffix(".timeout.png")))
-                    sys.exit(1)
+                        log(
+                            f"error: timed out after {args.timeout}s "
+                            "waiting for PartyRock to finish"
+                        )
+                        _failure_screenshot(
+                            page, out_path.with_suffix(".timeout.png")
+                        )
+                        sys.exit(1)
+                    if saw_widget:
+                        if not _recover_widget_error(saw_widget):
+                            sys.exit(1)
+                        continue
+                    if saw_fit:
+                        if not _retry_fit_review(saw_fit):
+                            sys.exit(1)
+                        continue
+                    break
 
                 if not latex_text or "\\end{document}" not in latex_text:
                     log("error: PartyRock finished but the output doesn't look like complete LaTeX")

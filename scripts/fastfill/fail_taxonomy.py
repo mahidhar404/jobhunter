@@ -132,10 +132,14 @@ def classify_attempt(
         }
 
     wrong = report.get("wrong_value_fields") or []
-    if wrong or any(str(r).startswith("wrong_value") for r in reasons):
+    dishonest = _dishonest_fill_reason(report)
+    if wrong or dishonest or any(str(r).startswith("wrong_value") for r in reasons):
+        extra = [f"wrong_value_n:{len(wrong)}"]
+        if dishonest:
+            extra.append(f"filled_rows_not_honest:{dishonest}")
         return {
             "code": "FAIL_WRONG_VALUE",
-            "reasons": reasons + [f"wrong_value_n:{len(wrong)}"],
+            "reasons": reasons + extra,
             "fixable": True,
             "signature": _sig("FAIL_WRONG_VALUE", report, wrong),
         }
@@ -174,6 +178,38 @@ def classify_attempt(
         "fixable": True,
         "signature": _sig(code if code in FIX_PRIORITY else "FAIL_BLANK", report),
     }
+
+
+_DISHONEST_ROW_REASONS = frozenset(
+    {
+        "fos_chip_no_intent",
+        "fos_chip_wrong_value",
+        "how_heard_chip_wrong",
+        "how_heard_person_link_trap",
+    }
+)
+
+
+def _dishonest_fill_reason(report: dict) -> str | None:
+    """FoS / How-Heard claim that must not be booked as SUCCESS."""
+    try:
+        from field_done import first_dishonest_row
+
+        offender = first_dishonest_row(report)
+    except Exception:
+        offender = None
+    if isinstance(offender, dict):
+        reason = str(offender.get("reason") or "").strip()
+        if reason:
+            return reason
+    for bag in ("missed", "filled"):
+        for row in report.get(bag) or []:
+            if not isinstance(row, dict):
+                continue
+            reason = str(row.get("reason") or "").strip()
+            if reason in _DISHONEST_ROW_REASONS:
+                return reason
+    return None
 
 
 def _sig(code: str, report: dict, extra: list | None = None) -> str:

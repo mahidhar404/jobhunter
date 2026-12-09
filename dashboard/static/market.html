@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Market intel - job map, trends, brief</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/satellite.css">
+<style>
+  main { display:grid; gap:16px; max-width:1300px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; }
+  .card, section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+  .card .k { color:var(--mute); font-size:12px; } .card .v { font-size:24px; font-weight:650; } .card .s { color:var(--mute); font-size:12px; }
+  section h2 { font-size:12px; margin:0 0 8px; color:var(--mute); text-transform:uppercase; letter-spacing:.05em; }
+  .grid2 { display:grid; grid-template-columns:2fr 1fr; gap:16px; } @media (max-width:900px){ .grid2 { grid-template-columns:1fr; } }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--mute); font-weight:500; } td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; }
+  .up { color:var(--ok); } .down { color:var(--bad); } .warn { color:var(--warn); }
+  .tag { display:inline-block; font-size:11px; padding:3px 8px; border-radius:var(--radius-sm); background:var(--surface-tag); border:1px solid var(--border); color:var(--blue); margin:0 6px 6px 0; font-variant-numeric:tabular-nums; cursor:default; }
+  .tag.btn { cursor:pointer; } .tag.btn:hover { border-color:var(--blue-mid); }
+  .tag.on { background:var(--blue-dim); border-color:var(--blue); color:var(--text); }
+  .tag b { color:var(--text); margin-left:4px; font-weight:600; }
+  .filter-row { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:flex-start; margin-bottom:4px; }
+  .filter-label { font-size:11px; color:var(--mute); text-transform:uppercase; letter-spacing:.04em; min-width:4.5rem; padding-top:4px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; flex:1 1 200px; }
+  .item { padding:6px 0; border-bottom:1px solid var(--line); } .item:last-child { border-bottom:0; }
+  .item.warnitem { border-left:3px solid var(--warn); padding-left:8px; }
+  svg text { fill:var(--fg); font-size:11px; }
+  #tip { position:fixed; pointer-events:none; background:var(--tip-bg); border:1px solid var(--line); border-radius:var(--radius-md); padding:6px 9px; font-size:12px; color:var(--text); display:none; max-width:260px; z-index:9; }
+  .legend span { display:inline-flex; align-items:center; gap:4px; margin-right:12px; font-size:12px; color:var(--mute); }
+  .legend i { width:10px; height:10px; border-radius:50%; display:inline-block; }
+</style>
+</head>
+<body>
+<a class="satellite-skip-link" href="#satellite-main">Skip to main content</a>
+<header class="satellite-header">
+  <a class="satellite-brand" href="/" title="OmniDex dashboard"><span class="mark">OmniDex</span></a>
+  <h1 class="satellite-title">Market intel</h1>
+  <span class="mute" id="gen"></span>
+  <span class="sp"></span>
+
+  <nav class="satellite-nav" aria-label="OmniDex satellite navigation">
+    <a href="/">Dashboard</a>
+    <a href="/market" aria-current="page">Intel</a>
+    <a href="/market/explore">Explorer</a>
+    <a href="/hive">Hive</a>
+    <a href="/cover-letter">Cover letter</a>
+    <a href="/applicant/funnel">Funnel</a>
+    <a href="/applicant/checklist">Checklist</a>
+    <a href="/applicant/prep">Prep</a>
+    <a href="/applicant/gap">Gap</a>
+    <a href="/applicant/signals">Signals</a>
+    <a href="/applicant/dashboard">Hub</a>
+    <a href="/tools/glossary">Glossary</a>
+  </nav>
+  <button id="export-csv" type="button" class="satellite-btn" title="Download LLM-free snapshot CSV (local jobs store only)">Export CSV</button>
+  <button id="refresh" type="button" class="satellite-btn">Refresh</button>
+</header>
+<main id="satellite-main" tabindex="-1" aria-live="polite" aria-busy="true">
+  <div class="cards satellite-skeleton-cards" id="cards"></div>
+  <section class="card" id="intel-filters" aria-label="Metro map filters">
+    <h2>Metro filters (LLM-free, client-side)</h2>
+    <div class="filter-row"><span class="filter-label">Metro</span><div id="metro-chips" class="chips"></div></div>
+    <div class="note mute">Remote and ATS facets live on <a href="/market/explore">Market Explorer</a> (regex + URL host rollups).</div>
+  </section>
+  <div class="grid2">
+    <section><h2>Open roles by metro (bubble = open, colour = new roles WoW)</h2>
+      <svg id="map" viewBox="0 0 960 560" width="100%" role="img" aria-label="US map of open roles by metro"></svg>
+      <div class="legend" id="legend"></div></section>
+    <section><h2>Brief (computed from our own data)</h2><div id="brief"></div>
+      <h2 style="margin-top:14px">Suggested adjustments (advisory)</h2><div id="adjust"></div></section>
+  </div>
+  <div class="grid2">
+    <section><h2>Role families</h2><div id="fams"></div></section>
+    <section><h2>Surfaced per day (30d)</h2><svg id="daily" viewBox="0 0 400 120" width="100%"></svg>
+      <h2 style="margin-top:14px">Rising title terms</h2><div id="terms"></div></section>
+  </div>
+  <div class="grid2">
+    <section><h2>Top metros</h2><div id="metros"></div></section>
+    <section><h2>Newly active / top hiring</h2><div id="cos"></div></section>
+  </div>
+  <div class="grid2">
+    <section><h2>Source yield</h2><div id="src"></div></section>
+    <section><h2>Seniority &amp; freshness</h2><div id="sen"></div><h2 style="margin-top:14px">Caveats</h2><div id="cav" class="mute"></div></section>
+  </div>
+</main>
+<div id="tip"></div>
+<script src="/satellite_nav.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const skel = () => (window.SatelliteNav ? SatelliteNav.cardsSkeletonHTML(6) : '');
+const emptyState = (msg, detail) => (window.SatelliteNav ? SatelliteNav.emptyStateHTML(msg, detail) : `<span class="mute">${msg}</span>`);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = (n) => n == null ? '-' : Number(n).toLocaleString();
+const money = (n) => n == null ? '-' : '$' + Math.round(n / 1000) + 'k';
+const pct = (n) => n == null ? '-' : (n > 0 ? '+' : '') + n + '%';
+const cls = (n) => n == null ? 'mute' : n > 5 ? 'up' : n < -5 ? 'down' : 'mute';
+let INTEL_RAW = null, METRO_KEY = '';
+function metroFiltered(bubbles) {
+  if (!METRO_KEY) return bubbles;
+  return bubbles.filter((b) => b.key === METRO_KEY);
+}
+function renderMetroChips(bubbles) {
+  const metros = bubbles.filter((b) => b.kind === 'metro').slice(0, 14);
+  $('metro-chips').innerHTML = metros.map((b) =>
+    `<button type="button" class="tag btn ${METRO_KEY === b.key ? 'on' : ''}" data-key="${esc(b.key)}" aria-pressed="${METRO_KEY === b.key ? 'true' : 'false'}">${esc(b.name)}<b>${fmt(b.open)}</b></button>`).join('') ||
+    emptyState('No metros on the map yet.', 'Try Refresh or open Market Explorer for full geo filters.');
+  const onMetro = (el) => {
+    METRO_KEY = METRO_KEY === el.dataset.key ? '' : el.dataset.key;
+    if (INTEL_RAW) render(INTEL_RAW);
+  };
+  if (window.SatelliteNav) SatelliteNav.wirePressables($('metro-chips'), '.tag.btn', onMetro);
+  else document.querySelectorAll('#metro-chips .tag.btn').forEach((el) => { el.onclick = () => onMetro(el); });
+}
+const cssVar = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+const MAP_LAND = () => cssVar('--surface-map', '#111111');
+const MAP_STROKE = () => cssVar('--border-hi', '#333333');
+const CHART_BLUE = () => cssVar('--blue', '#3b9eff');
+
+// Coarse lower-48 outline (lat, lng) - stylised backdrop, not a survey.
+const OUTLINE = [[48.99,-123.0],[48.4,-124.7],[46.2,-124.0],[42.0,-124.4],[40.4,-124.4],[37.8,-122.5],[36.6,-121.9],[34.5,-120.5],
+ [34.0,-118.5],[32.5,-117.1],[32.7,-114.7],[31.3,-111.1],[31.8,-108.2],[31.8,-106.5],[29.8,-104.4],[29.4,-100.9],[26.0,-97.2],
+ [27.8,-97.4],[29.3,-94.8],[29.5,-92.0],[29.0,-89.4],[30.2,-88.0],[30.0,-85.0],[29.0,-83.0],[27.0,-82.2],[25.2,-81.1],[25.8,-80.1],
+ [28.4,-80.6],[30.3,-81.4],[32.0,-80.9],[33.9,-77.9],[35.2,-75.5],[36.9,-76.0],[38.0,-75.2],[39.4,-74.4],[40.5,-74.0],[41.07,-71.86],
+ [41.5,-70.0],[42.0,-70.6],[43.0,-70.7],[44.4,-68.2],[44.8,-66.95],[47.4,-69.0],[45.0,-71.5],[45.0,-74.7],[43.6,-79.0],[42.8,-79.0],
+ [41.7,-83.5],[42.3,-82.9],[43.6,-82.5],[45.8,-84.7],[46.5,-84.4],[46.8,-90.0],[47.9,-89.6],[48.6,-93.0],[49.4,-95.15],[49.0,-123.0]];
+// Albers equal-area conic (std parallels 29.5/45.5, origin 37.5N 96W).
+function albers(lat, lng) {
+  const r = Math.PI / 180, p1 = 29.5 * r, p2 = 45.5 * r, p0 = 37.5 * r, l0 = -96 * r;
+  const n = (Math.sin(p1) + Math.sin(p2)) / 2, C = Math.cos(p1) ** 2 + 2 * n * Math.sin(p1);
+  const rho = (p) => Math.sqrt(C - 2 * n * Math.sin(p)) / n, th = n * (lng * r - l0);
+  const x = rho(lat * r) * Math.sin(th), y = rho(p0) - rho(lat * r) * Math.cos(th);
+  return [480 + x * 1150, 290 - y * 1150];
+}
+function drawMap(bubbles) {
+  const svg = $('map'); let h = '';
+  h += '<polygon fill="' + MAP_LAND() + '" stroke="' + MAP_STROKE() + '" points="' + OUTLINE.map((p) => albers(p[0], p[1]).map((v) => v.toFixed(1)).join(',')).join(' ') + '"/>';
+  const max = Math.max(1, ...bubbles.map((b) => b.open));
+  bubbles.slice().sort((a, b) => b.open - a.open).forEach((b, i) => {
+    if (b.lat > 50 || b.lat < 24 || b.lng < -126 || b.lng > -66) return;
+    const [x, y] = albers(b.lat, b.lng), r = 4 + 30 * Math.sqrt(b.open / max);
+    const d = b.delta_7d_pct, col = b.burst ? cssVar('--mute', '#7a828c') : d == null ? CHART_BLUE() : d > 10 ? cssVar('--ok', '#3dbf8a') : d < -10 ? cssVar('--bad', '#e05555') : cssVar('--warn', '#e8913a');
+    h += `<circle data-i="${i}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}" fill="${col}" fill-opacity=".38" stroke="${col}" ${b.burst ? 'stroke-dasharray="3 2"' : ''}/>`;
+    if (b.kind === 'metro' && b.open >= max * 0.12) h += `<text x="${(x + r + 3).toFixed(1)}" y="${(y + 4).toFixed(1)}">${esc(b.name)}</text>`;
+  });
+  svg.innerHTML = h;
+  const tip = $('tip'), sorted = bubbles.slice().sort((a, b) => b.open - a.open);
+  svg.onmousemove = (e) => {
+    const t = e.target.closest('circle'); if (!t) { tip.style.display = 'none'; return; }
+    const b = sorted[+t.dataset.i];
+    tip.style.display = 'block'; tip.style.left = e.clientX + 14 + 'px'; tip.style.top = e.clientY + 14 + 'px';
+    tip.innerHTML = `<b>${esc(b.name)}</b><br>${fmt(b.open)} open | ${fmt(b.new_7d)} new 7d (${pct(b.delta_7d_pct)})<br>` +
+      `top: ${esc(b.top_family)} (${b.top_family_n})<br>pay mid ${money(b.median_salary_mid)} (n=${b.salary_n})<br>` +
+      `${esc((b.top_companies || []).join(', '))}${b.burst ? '<br><i>burst: one employer/ingest dominates</i>' : ''}`;
+  };
+  svg.onmouseleave = () => { tip.style.display = 'none'; };
+  $('legend').innerHTML = '<span><i style="background:' + cssVar('--ok') + '"></i>new roles up</span><span><i style="background:' + cssVar('--warn') + '"></i>flat</span>' +
+    '<span><i style="background:' + cssVar('--bad') + '"></i>down</span><span><i style="background:' + cssVar('--mute') + '"></i>burst (dashed)</span>';
+}
+function table(cols, rows) {
+  return '<table><tr>' + cols.map((c) => `<th class="${c.n ? 'n' : ''}">${esc(c.h)}</th>`).join('') + '</tr>' +
+    rows.map((r) => '<tr>' + cols.map((c) => `<td class="${c.n ? 'n' : ''} ${c.cls ? c.cls(r) : ''}">${c.f(r)}</td>`).join('') + '</tr>').join('') + '</table>';
+}
+function render(d) {
+  INTEL_RAW = d;
+  $('gen').textContent = d.generated_at + ' | ' + d.scan_ms + 'ms';
+  const c = d.coverage, hy = d.hyper;
+  const bubbles = metroFiltered(d.bubbles);
+  renderMetroChips(d.bubbles);
+  const cards = [
+    ['Open roles', fmt(c.open_total), `${fmt(hy.totals.applied)} applied | ${fmt(hy.totals.deleted)} deleted`],
+    ['On the map', c.mapped_pct + '%', `${fmt(c.remote)} remote | ${fmt(c.us_wide)} US-wide | ${fmt(c.international)} non-US | ${fmt(c.unknown)} unknown`],
+    ['Remote share', (hy.remote_share_pct ?? '-') + '%', 'of open roles'],
+    ['Median pay (mid)', money(hy.salary.median_mid), `${hy.salary.coverage_pct}% disclose | p25 ${money(hy.salary.p25_mid)} / p75 ${money(hy.salary.p75_mid)}`],
+    ['Fresh (<=7d posted)', (hy.freshness.pct_posted_7d ?? '-') + '%', `median age ${hy.freshness.median_age_days ?? '-'}d (n=${fmt(hy.freshness.open_with_posted_date)})`],
+  ];
+  $('cards').innerHTML = cards.map((x) => `<div class="card"><div class="k">${esc(x[0])}</div><div class="v">${esc(x[1])}</div><div class="s">${esc(x[2])}</div></div>`).join('');
+  drawMap(bubbles);
+  $('brief').innerHTML = d.news.internal_brief.map((b) => `<div class="item"><span class="tag">${esc(b.tag)}</span>${esc(b.text)}</div>`).join('') +
+    `<div class="item mute">External news: off. ${esc(d.news.external.reason)}</div>`;
+  $('adjust').innerHTML = d.adjust.length ? d.adjust.map((a) =>
+    `<div class="item ${a.severity === 'warn' ? 'warnitem' : ''}"><b>${esc(a.title)}</b> <span class="mute">[${esc(a.confidence)}]</span><br><span class="mute">${esc(a.evidence)}</span><br>${esc(a.action)}</div>`).join('') : '<div class="mute">Nothing notable.</div>';
+  $('fams').innerHTML = table([
+    { h: 'Family', f: (r) => esc(r.family) }, { h: 'Open', n: 1, f: (r) => fmt(r.open) },
+    { h: 'New 7d', n: 1, f: (r) => fmt(r.new_7d) }, { h: 'WoW', n: 1, f: (r) => pct(r.delta_7d_pct), cls: (r) => cls(r.delta_7d_pct) },
+    { h: 'Pay mid', n: 1, f: (r) => money(r.median_salary_mid) }, { h: 'You delete', n: 1, f: (r) => (r.delete_rate_pct ?? '-') + '%' },
+  ], d.families);
+  const days = d.trends.daily, mx = Math.max(1, ...days.map((x) => x.surfaced)), w = 400 / Math.max(1, days.length);
+  $('daily').innerHTML = days.map((x, i) => `<rect x="${(i * w + 1).toFixed(1)}" y="${(110 - 100 * x.surfaced / mx).toFixed(1)}" width="${(w - 2).toFixed(1)}" height="${(100 * x.surfaced / mx).toFixed(1)}" fill="${CHART_BLUE()}"><title>${esc(x.day)}: ${x.surfaced}</title></rect>`).join('');
+  $('terms').innerHTML = d.trends.rising_terms.length ? d.trends.rising_terms.map((t) => `<span class="tag">${esc(t.term)} x${t.lift}</span>`).join('') : '<span class="mute">none above threshold</span>';
+  $('metros').innerHTML = table([
+    { h: 'Metro / state', f: (r) => esc(r.name) + (r.burst ? ' <span class="warn">burst</span>' : '') }, { h: 'Open', n: 1, f: (r) => fmt(r.open) },
+    { h: 'New 7d', n: 1, f: (r) => fmt(r.new_7d) }, { h: 'WoW', n: 1, f: (r) => pct(r.delta_7d_pct), cls: (r) => cls(r.delta_7d_pct) },
+    { h: 'Pay mid', n: 1, f: (r) => money(r.median_salary_mid) }, { h: 'Top family', f: (r) => esc(r.top_family) },
+  ], bubbles.slice(0, 15));
+  $('cos').innerHTML = '<div class="mute">Newly active (0 last week)</div>' + table([{ h: 'Company', f: (r) => esc(r.company) }, { h: 'New 7d', n: 1, f: (r) => r.new_7d }], d.trends.newly_active_companies) +
+    '<div class="mute" style="margin-top:8px">Top hiring</div>' + table([{ h: 'Company', f: (r) => esc(r.company) }, { h: 'New 7d', n: 1, f: (r) => r.new_7d }, { h: 'WoW', n: 1, f: (r) => pct(r.delta_7d_pct), cls: (r) => cls(r.delta_7d_pct) }], d.trends.top_hiring);
+  $('src').innerHTML = table([{ h: 'Source', f: (r) => esc(r.source) }, { h: 'Ingested', n: 1, f: (r) => fmt(r.total) }, { h: 'Open', n: 1, f: (r) => fmt(r.open) }, { h: 'Open yield', n: 1, f: (r) => (r.open_yield_pct ?? '-') + '%' }], hy.sources);
+  $('sen').innerHTML = table([{ h: 'Level', f: (r) => esc(r.level) }, { h: 'Open', n: 1, f: (r) => fmt(r.open) }, { h: '%', n: 1, f: (r) => r.pct + '%' }], hy.seniority);
+  $('cav').innerHTML = d.caveats.map((x) => `<div>- ${esc(x)}</div>`).join('');
+  $('satellite-main').setAttribute('aria-busy', 'false');
+}
+async function load(force) {
+  const main = $('satellite-main');
+  main.setAttribute('aria-busy', 'true');
+  $('cards').className = 'cards satellite-skeleton-cards';
+  $('cards').innerHTML = skel();
+  try {
+    const r = await fetch('/api/market/intel' + (force ? '?refresh=1' : ''), { credentials: 'same-origin' });
+    if (r.status === 401) { location.href = '/login'; return; }
+    if (r.status === 403) {
+      $('cards').className = 'cards';
+      $('cards').innerHTML = emptyState('Owner only.', 'Market intel is not available to guest sessions.');
+      main.setAttribute('aria-busy', 'false');
+      return;
+    }
+    const d = await r.json();
+    if (!d.ok) {
+      $('cards').className = 'cards';
+      $('cards').innerHTML = emptyState('Could not load market intel.', esc(d.error || r.status));
+      main.setAttribute('aria-busy', 'false');
+      return;
+    }
+    $('cards').className = 'cards';
+    render(d);
+  } catch (e) {
+    $('cards').className = 'cards';
+    $('cards').innerHTML = emptyState('Could not load market intel.', esc(e.message));
+    main.setAttribute('aria-busy', 'false');
+  }
+}
+$('export-csv').onclick = () => { window.location.href = '/api/market/export.csv?kind=intel'; };
+$('refresh').onclick = () => load(true);
+$('cards').innerHTML = skel();
+load(false);
+</script>
+</body>
+</html>

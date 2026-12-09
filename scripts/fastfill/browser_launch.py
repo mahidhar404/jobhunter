@@ -40,6 +40,24 @@ def resolve_fill_profile_dir(
     return FILL_PROFILES_ROOT / f"{job_bit}_{token}"
 
 
+def _windows_chrome_installed() -> bool:
+    """True when a per-user or system Google Chrome install exists."""
+    if sys.platform != "win32":
+        return False
+    roots = [
+        os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+        os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+        os.environ.get("LOCALAPPDATA", ""),
+    ]
+    for root in roots:
+        if not root:
+            continue
+        exe = Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe"
+        if exe.is_file():
+            return True
+    return False
+
+
 def resolve_fill_browser_channel(*, headless: bool) -> str | None:
     """Return Playwright channel name or None for bundled Chromium."""
     if not headless:
@@ -50,6 +68,9 @@ def resolve_fill_browser_channel(*, headless: bool) -> str | None:
             return "chrome"
         # Linux headed: prefer system chrome when installed
         if Path("/usr/bin/google-chrome").exists() or Path("/usr/bin/google-chrome-stable").exists():
+            return "chrome"
+        # Windows headed: bundled Chromium is often absent; use installed Chrome.
+        if _windows_chrome_installed():
             return "chrome"
         return None
     # Headless batch: bundled unless explicitly forced to chrome

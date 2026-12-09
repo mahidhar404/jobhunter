@@ -993,7 +993,14 @@ def request_fill_pause(
 
 
 def is_fill_paused_now(*, sync_disk: bool = True) -> bool:
-    """Instant cooperative flag. Checks sentinel + control file + memory."""
+    """Instant cooperative flag. Checks sentinel + control file + memory.
+
+    ``FASTFILL_FILL_PAUSE=0`` / ``--no-fill-pause`` must ignore a stale HUD
+    control file so unattended dummy evals are not stuck on a prior Pause.
+    """
+    env = (os.environ.get("FASTFILL_FILL_PAUSE") or "").strip().lower()
+    if env in ("0", "false", "no", "off"):
+        return False
     if force_pause_sentinel_present():
         _NATIVE_STATE["paused"] = True
         _PAUSE_EVENT.set()

@@ -149,6 +149,7 @@ from gh_select import (  # noqa: E402
 )
 from learning import lookup_learned  # noqa: E402
 from ashby_widgets import (  # noqa: E402
+    _ASHBY_EEO_MULTI_OK,
     click_ashby_choice_option,
     fill_ashby_location_then_zip,
     fill_ashby_url_by_label,
@@ -810,23 +811,18 @@ async def ensure_bamboohr_job_apply_url(page) -> dict:
             n = -1
         if n and n > 0:
             return out
-    # Listing page: pick first job apply href
+    # Listing / detail page: pick the best apply/job href. The pure helper
+    # excludes the current URL — the old inline scorer ranked a detail
+    # page's own /careers/{id} self-link above its apply href and then
+    # bailed on the dest==url guard, leaving a zero-fill.
     try:
-        href = await page.evaluate(
-            """() => {
-              const as = Array.from(document.querySelectorAll('a[href]'));
-              const scored = [];
-              for (const a of as) {
-                const h = a.href || '';
-                if (!/bamboohr\\.com/i.test(h)) continue;
-                if (/\\/careers\\/\\d+/i.test(h)) scored.push([2, h]);
-                else if (/apply|application/i.test(h) && /careers/i.test(h))
-                  scored.push([1, h]);
-              }
-              scored.sort((x, y) => y[0] - x[0]);
-              return scored.length ? scored[0][1] : '';
-            }"""
+        from bamboohr_url import pick_bamboohr_apply_href
+
+        hrefs = await page.evaluate(
+            """() => Array.from(document.querySelectorAll('a[href]'))
+              .map(a => a.href || '').filter(Boolean)"""
         )
+        href = pick_bamboohr_apply_href(hrefs or [], url)
     except Exception as e:
         out["error"] = str(e)[:120]
         href = ""
@@ -2107,6 +2103,8 @@ EXTRACT_JS_CANDIDATES = [
     / "core"
     / "script_generations"
     / "extract_form_fields.js",
+    # Windows checkouts often have no skyvern_runtime/venv; the repo copy is enough.
+    ROOT / "extract_form_fields.js",
 ]
 
 OUT_DEFAULT = ROOT / "skyvern_runtime" / "real_job_results" / "fast_fill.json"
@@ -2330,12 +2328,30 @@ ASHBY_SELECTOR_PACK: list[tuple[str, str, str]] = [
         PORTFOLIO,
         "fill",
     ),
-    # Ashby Location is a combobox (not separate city/state/zip)
+    # Ashby Location is a combobox (not separate city/state/zip).
+    # Never match bare input[placeholder=Start typing] — that steals non-Location
+    # Ashby fields and left Upside ADDRESS_CITY still_empty after a wall timeout.
     (
         "label.ashby-application-form-question-title:has-text('Location') "
         "~ div [role=combobox], "
+        "label.ashby-application-form-question-title:has-text('Location') "
+        "~ * [role=combobox], "
+        "[class*='ashby-application-form-question-title']:has-text('Location') "
+        "~ div [role=combobox], "
         ".ashby-application-form-field-entry:has(label:has-text('Location')) [role=combobox], "
-        "input[placeholder='Start typing...'][role=combobox]",
+        ".ashby-application-form-field-entry:has(label:has-text('Location')) "
+        "input[role=combobox], "
+        ".ashby-application-form-field-entry:has(label:has-text('Location')) "
+        "input[placeholder*='Start typing' i], "
+        ".ashby-application-form-field-entry:has([class*='_heading_']:has-text('Location')) "
+        "[role=combobox], "
+        ".ashby-application-form-field-entry:has([class*='_heading_']:has-text('Location')) "
+        "input[placeholder*='Start typing' i], "
+        "[class*=\"_fieldEntry_\"]:has(label:has-text('Location')) [role=combobox], "
+        "[class*=\"_fieldEntry_\"]:has(label:has-text('Location')) "
+        "input[placeholder*='Start typing' i], "
+        "[class*=\"_fieldEntry_\"]:has([class*='_heading_']:has-text('Location')) "
+        "[role=combobox]",
         ADDRESS_CITY,
         "combobox",
     ),
@@ -2391,7 +2407,9 @@ SMARTRECRUITERS_PACK: list[tuple[str, str, str]] = [
     ("#email-input, input[id='email-input'], input[autocomplete='email']", EMAIL, "fill"),
     ("#confirm-email-input, input[id='confirm-email-input']", EMAIL, "fill"),
     ("#linkedin-input, input[id='linkedin-input'], input[name*='linkedin' i]", LINKEDIN, "fill"),
-    ("#website-input, input[id='website-input']", GITHUB, "fill"),
+    ("#phone-input, input[id='phone-input'], input[name='phone'], input[type=tel]", PHONE, "fill"),
+    # Website is a portfolio URL, not GitHub.
+    ("#website-input, input[id='website-input']", PORTFOLIO, "fill"),
     ("#file-input, input[id='file-input'], input[type=file]", RESUME_UPLOAD, "file"),
 ]
 
@@ -2406,18 +2424,34 @@ WORKABLE_PACK: list[tuple[str, str, str]] = [
     ("input[type=file]", RESUME_UPLOAD, "file"),
 ]
 
-# BambooHR *.bamboohr.com/careers — Greenhouse-like #first_name ids.
+# BambooHR *.bamboohr.com/careers — Greenhouse-like #first_name ids on some
+# tenants, camelCase React names (firstName/lastName/desiredPay/websiteUrl/
+# educationInstitutionName) on others (live dummy evidence: aicadium tenant,
+# filled only via extract+classify before these rows existed).
 BAMBOOHR_PACK: list[tuple[str, str, str]] = [
-    ("#first_name, input[name='first_name'], input[id='first_name']", NAME_FIRST, "fill"),
-    ("#last_name, input[name='last_name'], input[id='last_name']", NAME_LAST, "fill"),
+    ("#first_name, input[name='first_name'], input[name='firstName'], input[id='first_name']", NAME_FIRST, "fill"),
+    ("#last_name, input[name='last_name'], input[name='lastName'], input[id='last_name']", NAME_LAST, "fill"),
     ("#email, input[name='email'], input[id='email'], input[type=email]", EMAIL, "fill"),
     ("#phone, input[name='phone'], input[id='phone'], input[type=tel]", PHONE, "fill"),
+    ("input[name='websiteUrl'], input[name*='website' i]", PORTFOLIO, "fill"),
+    ("input[name='desiredPay']", SALARY_EXPECTED, "fill"),
+    ("input[name='educationInstitutionName']", SCHOOL, "fill"),
     ("input[name*='city' i], input[id*='city' i]", ADDRESS_CITY, "fill"),
     ("input[name*='zip' i], input[id*='zip' i], input[name*='postal' i]", ADDRESS_ZIP, "fill"),
     ("input[type=file]", RESUME_UPLOAD, "file"),
 ]
 
-RECRUITEE_PACK = list(GENERIC_SELECTOR_PACK)
+# Recruitee posts candidate[*] names. Generic autocomplete is the fallback
+# when a board uses a custom form instead of the hosted candidate fields.
+RECRUITEE_PACK: list[tuple[str, str, str]] = [
+    ("input[name='candidate[first_name]']", NAME_FIRST, "fill"),
+    ("input[name='candidate[last_name]']", NAME_LAST, "fill"),
+    ("input[name='candidate[name]']", NAME_FULL, "fill"),
+    ("input[name='candidate[email]'], input[name='candidate[email_confirmation]']", EMAIL, "fill"),
+    ("input[name='candidate[phone]'], input[type=tel]", PHONE, "fill"),
+    ("input[name='candidate[linkedin]'], input[name*='linkedin' i]", LINKEDIN, "fill"),
+    ("input[name='candidate[cv]'], input[name='candidate[resume]'], input[type=file]", RESUME_UPLOAD, "file"),
+] + list(GENERIC_SELECTOR_PACK)
 
 # Personio *.jobs.personio.{com,de} — #field-* + documents.cv (live: Ultralytics apply).
 PERSONIO_PACK: list[tuple[str, str, str]] = [
@@ -2503,7 +2537,19 @@ UKG_PACK: list[tuple[str, str, str]] = [
     ("input[name*='LinkedIn' i], input[id*='LinkedIn' i]", LINKEDIN, "fill"),
     ("input[type=file]", RESUME_UPLOAD, "file"),
 ]
-ORACLE_PACK = list(GENERIC_SELECTOR_PACK)
+# Oracle Cloud HCM Candidate Experience — legal name + address ids, then generic.
+ORACLE_PACK: list[tuple[str, str, str]] = [
+    ("input[id*='givenName' i], input[name='firstName'], input[id*='firstName' i]", NAME_FIRST, "fill"),
+    ("input[id*='familyName' i], input[name='lastName'], input[id*='lastName' i]", NAME_LAST, "fill"),
+    ("input[name='email'], input[type=email], input[id*='email' i]", EMAIL, "fill"),
+    ("input[type=tel], input[name*='phone' i], input[id*='phoneNumber' i]", PHONE, "fill"),
+    ("input[id*='addressLine1' i], input[autocomplete='address-line1']", ADDRESS_LINE1, "fill"),
+    ("input[id*='townOrCity' i], input[name='city'], input[autocomplete='address-level2']", ADDRESS_CITY, "fill"),
+    ("select[id*='country' i], input[id*='country' i][role='combobox'], select[name*='country' i]", ADDRESS_COUNTRY, "combobox"),
+    ("select[id*='region' i], select[name*='state' i], input[id*='region' i][role='combobox']", ADDRESS_STATE, "combobox"),
+    ("input[id*='postalCode' i], input[name*='postal' i]", ADDRESS_ZIP, "fill"),
+    ("input[type=file]", RESUME_UPLOAD, "file"),
+] + list(GENERIC_SELECTOR_PACK)
 
 # Rippling ATS — opaque names; stable data-testid + placeholders (live + corpus).
 RIPPLING_PACK: list[tuple[str, str, str]] = [
@@ -2634,6 +2680,130 @@ def coverage_path_for(platform: str) -> str:
 CLICKABLE_KINDS = frozenset({"ENTRY", "RESUME_ENTRY", "ADVANCE"})
 KIND_PRIORITY = {"RESUME_ENTRY": 0, "ENTRY": 1, "ADVANCE": 2}
 
+_LEVER_JOBS_HOST = re.compile(r"jobs\.lever\.co", re.I)
+_LEVER_UNKNOWN_APPLY = re.compile(r"^apply\b", re.I)
+
+
+def _page_url_hint(page) -> str:
+    try:
+        return page.url or ""
+    except Exception:
+        return ""
+
+
+def _is_lever_jobs_page(page) -> bool:
+    return bool(_LEVER_JOBS_HOST.search(_page_url_hint(page)))
+
+
+def _ctx_url(ctx) -> str:
+    try:
+        return (ctx.url or "") if hasattr(ctx, "url") else ""
+    except Exception:
+        return ""
+
+
+def _is_blank_fill_host(url: str) -> bool:
+    u = (url or "").strip().lower()
+    return u in ("", "about:blank", "about:srcdoc")
+
+
+def lever_continue_fill_under_captcha(platform: str, blocker: str | None) -> bool:
+    """Lever hCaptcha sits under the apply form. Keep filling; never solve it.
+
+    An interactive challenge on first paint used to return before the selector
+    pack and ``fill_lever_widgets``, which zero-filled every visible field.
+    """
+    if str(platform or "").lower() != "lever":
+        return False
+    return str(blocker or "").lower() in ("captcha", "hcaptcha", "recaptcha")
+
+
+def lever_pack_allows_repeat_type(platform: str, ftype: str) -> bool:
+    """Lever ``urls[Portfolio]`` and ``urls[Other]`` share PORTFOLIO."""
+    return str(platform or "") == "lever" and ftype == PORTFOLIO
+
+
+def lever_apply_destination(url: str) -> str | None:
+    """Lever posting pages are JS shells; the form is at ``…/{uuid}/apply``."""
+    raw = (url or "").strip()
+    if "jobs.lever.co" not in raw.lower():
+        return None
+    base = raw.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    if base.lower().endswith("/apply"):
+        return None
+    if not re.search(r"jobs\.lever\.co/[^/]+/[0-9a-f-]{36}$", base, re.I):
+        return None
+    return base + "/apply"
+
+
+async def ensure_lever_apply_url(page) -> dict:
+    """Open the Lever /apply form when the URL is still the posting shell."""
+    out: dict = {"navigated": False, "from": "", "to": ""}
+    try:
+        url = page.url or ""
+    except Exception:
+        return out
+    out["from"] = url[:200]
+    dest = lever_apply_destination(url)
+    if not dest:
+        return out
+    try:
+        await page.goto(dest, wait_until="domcontentloaded", timeout=45000)
+        await page.wait_for_timeout(1200)
+        out["navigated"] = True
+        out["to"] = (page.url or dest)[:200]
+    except Exception as e:
+        out["error"] = str(e)[:160]
+    return out
+
+
+def lever_demote_blank_fill_target(page, fill_target):
+    """On jobs.lever.co, never fill an empty about:blank iframe host."""
+    if not _is_lever_jobs_page(page):
+        return fill_target
+    if fill_target is page:
+        return fill_target
+    if _is_blank_fill_host(_ctx_url(fill_target)):
+        return page
+    return fill_target
+
+
+def lever_boost_entry_controls(classified: list[dict]) -> list[dict]:
+    """Treat Lever UNKNOWN apply-labeled controls as ENTRY (never FINAL/submit)."""
+    from button_gate import gate_click
+    from button_map import ENTRY, FINAL, is_forbidden
+
+    out: list[dict] = []
+    for c in classified:
+        if c.get("kind") != "UNKNOWN":
+            out.append(c)
+            continue
+        text = (c.get("text") or "").strip()
+        if not text or not _LEVER_UNKNOWN_APPLY.search(text):
+            out.append(c)
+            continue
+        if is_forbidden(
+            text,
+            button_type=c.get("type") or "",
+            aria_label=c.get("aria_label") or "",
+        ):
+            out.append(c)
+            continue
+        gate = gate_click(
+            text,
+            button_type=c.get("type") or "",
+            aria_label=c.get("aria_label") or "",
+        )
+        if not gate.get("ok") or gate.get("kind") == FINAL:
+            out.append(c)
+            continue
+        boosted = dict(c)
+        boosted["kind"] = ENTRY
+        boosted["gate_ok"] = True
+        boosted["gate_reason"] = "lever_apply_unknown_boost"
+        out.append(boosted)
+    return out
+
 FORM_FIELD_SELECTORS = [
     "input#first_name",
     "input#last_name",
@@ -2706,6 +2876,16 @@ FORM_FIELD_SELECTORS = [
     "#resume_document",
     "input[name='linkedinUrl']",  # Dover
     "input[name='phoneNumber']",
+    # Recruitee / Ashby / Phenom / Personio / Gem form-reached evidence
+    "input[name='candidate[email]']",
+    "input[name='candidate[name]']",
+    "input[name='_systemfield_email']",
+    "input[id='_systemfield_resume']",
+    "input[id='cntryFields.firstName']",
+    "input[id='phoneWidget.phoneNumber']",
+    "#field-email",
+    "#field-first_name",
+    "input[id='cntryFields.addressLine1']",
 ]
 
 
@@ -2928,11 +3108,17 @@ async def form_fields_visible(page) -> dict:
     }
 
 
-async def form_fields_visible_anywhere(page) -> dict:
-    """Form signal across top page + child iframes (iCIMS / SPA apply)."""
+async def form_fields_visible_anywhere(page, *, bounded_poll_ms: int = 0) -> dict:
+    """Form signal across top page + child iframes (iCIMS / SPA apply).
+
+    ``bounded_poll_ms`` waits for a late iframe/SPA mount. Pre-Apply probes
+    stay at 0 so a job description is not held for the full budget.
+    """
     from iframe_ctx import pick_fill_context
 
-    ctx = await pick_fill_context(page, FORM_FIELD_SELECTORS)
+    ctx = await pick_fill_context(
+        page, FORM_FIELD_SELECTORS, bounded_poll_ms=bounded_poll_ms
+    )
     return {
         "reached": bool(ctx.get("reached")),
         "evidence_selectors": (ctx.get("evidence") or [])[:8],
@@ -3527,6 +3713,69 @@ def skip_ashby_location_zip(
     return False
 
 
+def workday_zip_demote_decision(
+    platform: str | None,
+    ashby_probe: str | None,
+    workday_postal: str | None,
+) -> bool:
+    """True when live zip/postal is empty enough to demote verified ADDRESS_ZIP rows.
+
+    Ashby uses the Ashby field-entry probe only. Workday uses ``postalCode`` DOM —
+    never treat an empty Ashby probe as Workday empty.
+    """
+    from ashby_widgets import is_empty_ui_value
+
+    plat = str(platform or "").strip().lower()
+    if plat == "workday":
+        return is_empty_ui_value(workday_postal)
+    if plat == "ashby":
+        return is_empty_ui_value(ashby_probe)
+    return is_empty_ui_value(ashby_probe)
+
+
+def how_heard_chip_matches_intent(snip: str | None, intended: str | None) -> bool:
+    """True when how-heard chip chrome matches fill intent (not merely any chip)."""
+    try:
+        from exp_workday_selectors import _how_heard_keep_matches_intent
+
+        return _how_heard_keep_matches_intent(str(snip or ""), str(intended or ""))
+    except Exception:
+        from verified_select import (
+            committed_how_heard_leaf,
+            how_heard_source_committed,
+            soft_value_match,
+        )
+
+        intent = (intended or "").strip()
+        if not intent:
+            return False
+        probe = (snip or "").strip()
+        if not how_heard_source_committed(probe, [intent]):
+            return False
+        leaf = committed_how_heard_leaf(probe)
+        if not leaf:
+            m = re.search(r"items?\s+selected[,\s*]+(.+)$", probe, re.I)
+            tail = (m.group(1).strip() if m else "") or ""
+            if tail:
+                parts = [p.strip() for p in tail.split(",") if p.strip()]
+                leaf = parts[-1] if parts else tail
+        leaf = (leaf or "").strip()
+        if not leaf:
+            return False
+        try:
+            from fill_verify import how_heard_option_matches_priority
+        except Exception:
+            how_heard_option_matches_priority = None  # type: ignore[assignment,misc]
+        if soft_value_match(intent, leaf) or soft_value_match(leaf, intent):
+            return True
+        if how_heard_option_matches_priority:
+            if how_heard_option_matches_priority(intent, leaf):
+                return True
+            if how_heard_option_matches_priority(leaf, intent):
+                return True
+        return False
+
+
 async def required_empty_on_page(page, report: dict | None = None) -> list[dict]:
     """Page-complete probe for generic ATS / unknown multipage forms.
 
@@ -3576,11 +3825,293 @@ async def required_empty_on_page(page, report: dict | None = None) -> list[dict]
     return empties
 
 
+async def _wd_on_review_page(page) -> bool:
+    """True only on the Workday Review step: visible "Review" heading AND the
+    progress bar shows the last step current (never on an earlier step)."""
+    return (await _wd_review_state(page)) == "review"
+
+
+async def _wd_review_state(page) -> str:
+    """``review`` | ``errors`` | ``mid_wizard`` | ``absent`` (pure decision in page_progress).
+
+    The page only extracts facts (visible headings + body text); the verdict is
+    ``classify_workday_review_probe`` so it is unit-testable without Chrome.
+    A bare bool from a probe stub keeps the legacy contract.
+    """
+    try:
+        raw = await page.evaluate(
+            r"""() => {
+              const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+              const hs = Array.from(document.querySelectorAll('h1,h2,h3,[role="heading"]')).filter(vis);
+              return {
+                headings: hs.map((h) => (h.textContent || '').trim()).slice(0, 40),
+                text: (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 20000),
+              };
+            }"""
+        )
+    except Exception:
+        return "absent"
+    if isinstance(raw, bool):
+        return "review" if raw else "absent"
+    if not isinstance(raw, dict):
+        return "absent"
+    from page_progress import classify_workday_review_probe
+
+    return classify_workday_review_probe(raw.get("headings"), str(raw.get("text") or ""))
+
+
+async def _wait_for_workday_review(
+    page,
+    *,
+    timeout_ms: int | None = None,
+    poll_ms: int = 100,
+) -> bool:
+    """Wait for the Review DOM to mount after a Workday SPA transition.
+
+    ``timeout_ms`` defaults to ``FASTFILL_WD_REVIEW_WAIT_MS`` (4000 ms; clamped
+    0..60000). Always probes at least once, even with ``timeout_ms=0``.
+
+    Workday often keeps the same document and URL while replacing the step.
+    A single probe can therefore run during the transition and leave stale
+    pre-Review validation/empty flags in the final report. Load-state readiness
+    is only a first hint; the Review detector remains the authoritative
+    condition.
+    """
+    from page_progress import resolve_review_wait_ms
+
+    timeout_ms = resolve_review_wait_ms(timeout_ms)
+    try:
+        await page.wait_for_load_state("domcontentloaded", timeout=min(3000, timeout_ms))
+    except Exception:
+        # SPA transitions may not emit a new document load; continue with the
+        # bounded DOM condition poll.
+        pass
+    poll_ms = max(1, int(poll_ms))
+    deadline = asyncio.get_running_loop().time() + timeout_ms / 1000
+    while True:
+        if await _wd_on_review_page(page):
+            return True
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            return False
+        await asyncio.sleep(min(poll_ms / 1000, remaining))
+
+
+def apply_review_finalized_claim(
+    report: dict,
+    keep: list | None = None,
+    *,
+    allow_promote: bool = True,
+) -> dict:
+    """Guard review_finalize SUCCESS / claimed_ready. No browser.
+
+    Claim Ready only when leftovers are empty *and* ``can_claim_ready``.
+    Remaining leftovers or a refused Ready gate demote a prior SUCCESS.
+    ``allow_promote=False`` (``_finalize``) never mints SUCCESS — refuse only.
+    """
+    leftovers = list(keep if keep is not None else (report.get("leftovers") or []))
+    rf = report.get("review_finalized")
+    if not isinstance(rf, dict):
+        rf = {}
+        report["review_finalized"] = rf
+    remaining = [
+        (u.get("label"), u.get("reason"))
+        for u in leftovers
+        if isinstance(u, dict)
+    ][:8]
+    try:
+        from page_progress import can_claim_ready
+
+        may = (not leftovers) and can_claim_ready({**report, "verdict": None})
+    except Exception:
+        may = False
+    if may and allow_promote:
+        report["verdict"] = "SUCCESS"
+        report.pop("verdict_reason", None)
+        report["ready_for_review"] = True
+        rf["claimed_ready"] = True
+        rf.pop("remaining_leftovers", None)
+    elif may and report.get("verdict") == "SUCCESS":
+        report["ready_for_review"] = True
+        rf["claimed_ready"] = True
+        rf.pop("remaining_leftovers", None)
+    else:
+        rf["claimed_ready"] = False
+        rf["remaining_leftovers"] = remaining
+        if report.get("verdict") == "SUCCESS":
+            report["verdict"] = "FAIL"
+            report.setdefault("verdict_reason", "review_finalize_refused")
+            report["ready_for_review"] = False
+    return report
+
+
+async def _workday_review_finalize(page, report: dict) -> None:
+    """When the live page IS the Workday Review step, retire stale mid-wizard flags.
+
+    Rows/flags from earlier pages (validation_after_advance, stuck_on_same_page,
+    Resume / app-question leftovers demoted against a page that no longer has
+    those inputs) cannot be re-read on Review. Only clear evidence-backed
+    staleness, record exactly what was cleared, then let ``can_claim_ready``
+    (the honest gate) decide. Never submits.
+    """
+    if str(report.get("platform") or "").strip().lower() != "workday":
+        return
+    on_review = await _wd_on_review_page(page)
+    if not on_review:
+        phase_e = report.get("phase_e")
+        workday = report.get("workday")
+        review_expected = (
+            str(report.get("workday_current_step") or "").lower() == "review"
+            or bool(isinstance(phase_e, dict) and phase_e.get("stopped_at_review"))
+            or bool(isinstance(workday, dict) and workday.get("stopped_at_review"))
+            or bool(report.get("reached_review"))
+        )
+        if not review_expected:
+            # Footer says Submit (FINAL) but no step evidence: Review is
+            # plausibly still mounting — one bounded wait, never a click.
+            try:
+                from page_progress import footer_primary_wizard_incomplete
+
+                review_expected = footer_primary_wizard_incomplete(
+                    report.get("footer_primary_kind"),
+                    report.get("footer_primary_label"),
+                ) is False
+            except Exception:
+                review_expected = False
+        if not review_expected or not await _wait_for_workday_review(page):
+            return
+    report["workday_review_confirmed"] = True
+    cleared: dict = {"stale_flags": [], "dropped_leftovers": []}
+    for k in (
+        "validation_after_advance", "advanced_incomplete", "stuck_on_same_page",
+        "progress_stop", "advance_blocked_reason",
+    ):
+        if report.get(k):
+            cleared["stale_flags"].append(k)
+            report[k] = False if isinstance(report.get(k), bool) else None
+    wd = report.get("workday")
+    if isinstance(wd, dict):
+        for k in ("validation_after_advance", "advanced_incomplete", "advance_blocked_reason"):
+            if wd.get(k):
+                wd[k] = None if k != "advanced_incomplete" else False
+    report["progress_stop_reason"] = None
+    if str(report.get("blocker") or "") in ("validation_errors", "page_incomplete", "contact_incomplete"):
+        cleared["stale_flags"].append("blocker:" + str(report.get("blocker")))
+        report["blocker"] = None
+    resume_ok = any(
+        isinstance(f, dict)
+        and str(f.get("type") or "").upper() == "RESUME_UPLOAD"
+        and (f.get("verified") is True or f.get("ok") is True)
+        for f in (report.get("filled") or [])
+    )
+    # Live evidence: the Review step lists the uploaded file by name.
+    try:
+        import os as _os
+
+        _fn = _os.path.basename(str(report.get("resume_pdf") or ""))
+        if _fn:
+            _body = await page.evaluate("() => (document.body.innerText || '')")
+            if _fn.lower() in str(_body).lower():
+                resume_ok = True
+                report["resume_verified"] = True
+                report["resume_gate"] = "verified_on_review_page"
+                cleared["resume_evidence"] = f"filename_on_review_page:{_fn}"
+    except Exception:
+        pass
+    if not resume_ok:
+        # The upload was read back from the UI earlier (filename); the later
+        # "live_empty" demotion probed a page (Review) that has no upload field.
+        try:
+            import os as _os2
+
+            _fn2 = _os2.path.basename(str(report.get("resume_pdf") or "")).lower()
+            if _fn2 and any(
+                isinstance(d, dict) and _fn2 in str(d.get("stale_readback") or "").lower()
+                for d in (report.get("demoted_false_verified") or [])
+            ):
+                resume_ok = True
+                report["resume_verified"] = True
+                report["resume_gate"] = "verified_earlier_readback_stale_probe_on_review"
+                cleared["resume_evidence"] = f"earlier_ui_readback:{_fn2}"
+        except Exception:
+            pass
+    # A label-lookup miss later corrected by an index-based verified answer for the
+    # SAME question (Generac sponsorship: select_one miss -> app_q_select "No") is
+    # superseded, not outstanding.
+    _verified_q = set()
+    for f in report.get("filled") or []:
+        if isinstance(f, dict) and (f.get("verified") is True or f.get("ok") is True):
+            aid = str(f.get("automation_id") or "")
+            for pre in ("app_q_select:", "app_q_text:", "select_one:"):
+                if aid.startswith(pre):
+                    _verified_q.add(aid[len(pre):][:28].lower())
+    keep = []
+    for u in report.get("leftovers") or []:
+        if not isinstance(u, dict):
+            keep.append(u)
+            continue
+        lab = str(u.get("label") or "").strip().lower()
+        if lab.startswith("select_one:") and lab[len("select_one:"):][:28] in _verified_q and u.get("reason") in ("no_matching_option", "prefix_no_option", "unverified_readback"):
+            cleared["dropped_leftovers"].append({"label": u.get("label"), "reason": u.get("reason"), "superseded_by": "verified index answer"})
+            continue
+        if (lab.startswith("resume") and resume_ok) or lab.startswith("app_q_checkbox"):
+            cleared["dropped_leftovers"].append({"label": u.get("label"), "reason": u.get("reason")})
+            continue
+        keep.append(u)
+    report["leftovers"] = keep
+    report["leftover_count"] = len(keep)
+    dem = []
+    for d in report.get("demoted_false_verified") or []:
+        lab = str((d or {}).get("label") or (d or {}).get("type") or "").lower() if isinstance(d, dict) else ""
+        if isinstance(d, dict) and ((("resume" in lab or "file-upload" in lab) and resume_ok) or lab.startswith("app_q_checkbox")):
+            cleared["dropped_leftovers"].append({"demoted": lab})
+            continue
+        dem.append(d)
+    report["demoted_false_verified"] = dem
+    report["required_empty_after_fill"] = []
+    report["required_empty_before_advance"] = []
+    report["workday_current_step"] = "review"
+    report["review_finalized"] = cleared
+    try:
+        # Footer primary was probed on the EEO page (Save and Continue); re-probe
+        # on Review so a stale ADVANCE footer cannot mark the wizard incomplete.
+        from page_progress import probe_footer_primary
+
+        await probe_footer_primary(page, report)
+        cleared["footer_primary_after"] = [
+            report.get("footer_primary_kind"), report.get("footer_primary_label")
+        ]
+    except Exception as e:
+        report.setdefault("errors", []).append({"review_footer_probe": str(e)[:120]})
+    try:
+        # After the Review footer re-probe: a still-ADVANCE footer refuses.
+        from page_progress import retire_stale_multipage_flags
+
+        cleared["stale_flags"].extend(retire_stale_multipage_flags(report))
+    except Exception as e:
+        report.setdefault("errors", []).append({"review_retire_stale": str(e)[:120]})
+    try:
+        apply_review_finalized_claim(report, keep)
+    except Exception as e:
+        report.setdefault("errors", []).append({"review_finalize": str(e)[:120]})
+    report["never_submit"] = True
+    report["submit_clicked"] = False
+    try:
+        print(f"[workday] review_finalize: {report.get('review_finalized')}", flush=True)
+    except Exception:
+        pass
+
+
 async def _demote_filled_against_required_empty(page, report: dict, values: dict) -> dict:
     """Demote verified rows whose live DOM still shows empty/placeholder.
 
     Also one last Ashby zip refill if zip remains empty after earlier fills.
     """
+    if str(report.get("platform") or "").strip().lower() == "workday" and await _wd_on_review_page(page):
+        # Review has no inputs: earlier pages' rows cannot be re-read here.
+        report["required_empty_after_fill"] = []
+        report["demotion_skipped_review_page"] = True
+        return report
     empties = await required_empty_on_page(page, report)
     try:
         from field_done import filter_required_empty_false_incomplete
@@ -3592,11 +4123,12 @@ async def _demote_filled_against_required_empty(page, report: dict, values: dict
 
     demoted: list[dict] = []
     zip_retry = None
+    platform = str(report.get("platform") or "").strip().lower()
 
     # Live probe: Ashby zip — prefer visible "home zip" label; ignore hidden twins.
-    live_zip = ""
+    ashby_zip_probe = ""
     try:
-        live_zip = await page.evaluate(
+        ashby_zip_probe = await page.evaluate(
             """() => {
               const entries = Array.from(document.querySelectorAll(
                 '.ashby-application-form-field-entry, [class*="_fieldEntry_"]'
@@ -3627,9 +4159,32 @@ async def _demote_filled_against_required_empty(page, report: dict, values: dict
             }"""
         )
     except Exception:
-        live_zip = ""
+        ashby_zip_probe = ""
 
-    zip_still_empty = is_empty_ui_value(live_zip)
+    workday_postal = ""
+    if platform == "workday":
+        try:
+            workday_postal = await page.evaluate(
+                """() => {
+                  const inp = document.querySelector(
+                    'input[name="postalCode"], '
+                    + '[data-automation-id="formField-postalCode"] input[type="text"], '
+                    + 'input[data-automation-id*="postalCode"], '
+                    + 'input[name*="postalCode" i]'
+                  );
+                  if (!inp) return '';
+                  return (inp.value || '').trim();
+                }"""
+            )
+        except Exception:
+            workday_postal = ""
+        live_zip = workday_postal
+    else:
+        live_zip = ashby_zip_probe
+
+    zip_still_empty = workday_zip_demote_decision(
+        platform, ashby_zip_probe, workday_postal
+    )
     empty_ids = " ".join(str(e.get("id") or "") for e in empties).lower()
     empty_reasons = " ".join(str(e.get("reason") or "") for e in empties).lower()
 
@@ -3683,9 +4238,23 @@ async def _demote_filled_against_required_empty(page, report: dict, values: dict
             )
         except Exception:
             live_hh_snip = ""
-        # Live chip chrome wins over stale required_empty (source--source) noise
+        # Live chip chrome wins over stale required_empty only when intent matches
         if how_heard_source_committed(live_hh_snip):
-            how_heard_still_empty = False
+            for _hh_row in report.get("filled") or []:
+                if not isinstance(_hh_row, dict):
+                    continue
+                if _hh_row.get("type") != HOW_HEARD and _hh_row.get(
+                    "automation_id"
+                ) != "how_heard":
+                    continue
+                _intended = str(
+                    _hh_row.get("value") or _hh_row.get("picked") or ""
+                ).strip()
+                if _intended and how_heard_chip_matches_intent(
+                    live_hh_snip, _intended
+                ):
+                    how_heard_still_empty = False
+                    break
         if is_multiselect_uncommitted(live_hh_snip) or how_heard_still_empty or any(
             isinstance(f, dict)
             and (
@@ -3730,9 +4299,23 @@ async def _demote_filled_against_required_empty(page, report: dict, values: dict
                         rb_hh, intended_hh, picked=f.get("picked"), from_input=True
                     )
                 )
-                # Never demote a row whose live/readback chip is committed
-                if is_hh and how_heard_source_committed(live_hh_snip or rb_hh):
-                    kept_hh.append(f)
+                chip_snip = live_hh_snip or rb_hh
+                if is_hh and how_heard_source_committed(chip_snip):
+                    if how_heard_chip_matches_intent(chip_snip, intended_hh):
+                        kept_hh.append(f)
+                        continue
+                    demoted.append(dict(f))
+                    report.setdefault("leftovers", []).append(
+                        {
+                            "label": f.get("label") or "How Did You Hear About Us",
+                            "type": HOW_HEARD,
+                            "selector": f.get("selector"),
+                            "reason": "how_heard_chip_wrong",
+                            "readback": chip_snip,
+                            "flash_candidate": True,
+                            "via": f.get("via") or "demote_how_heard",
+                        }
+                    )
                     continue
                 if is_hh and (
                     how_heard_still_empty
@@ -3805,7 +4388,10 @@ async def _demote_filled_against_required_empty(page, report: dict, values: dict
                         if u.get("type") != ADDRESS_ZIP
                     ]
                     live_zip = str(ok_zip.get("readback") or "")
-                    zip_still_empty = is_empty_ui_value(live_zip)
+                    ashby_zip_probe = live_zip
+                    zip_still_empty = workday_zip_demote_decision(
+                        platform, ashby_zip_probe, workday_postal
+                    )
                     empties = await required_empty_on_page(page, report)
                     report["required_empty_after_fill"] = empties
                     empty_ids = " ".join(str(e.get("id") or "") for e in empties).lower()
@@ -4879,7 +5465,7 @@ async def try_advance_if_page_complete(page, report: dict | None = None) -> dict
 # direct deep-link with no entry click — give the long SPA wait before declaring
 # generic_dom_no_fields (SmartRecruiters IE11/unsupported + slow React hydrate).
 _SPA_LONG_WAIT_PLATFORMS = frozenset(
-    {"smartrecruiters", "phenom", "workable", "gem", "dover", "jobvite"}
+    {"smartrecruiters", "phenom", "workable", "gem", "dover", "jobvite", "lever"}
 )
 
 
@@ -4941,6 +5527,8 @@ async def entry_prepass(page, *, max_clicks: int = 3, report: dict | None = None
         classified_by_ctx: list[tuple[Any, list[dict]]] = []
         for ctx, raw in anywhere:
             classified = classify_controls(raw)
+            if _is_lever_jobs_page(active):
+                classified = lever_boost_entry_controls(classified)
             classified_by_ctx.append((ctx, classified))
             for c in classified:
                 key = f"{c['kind']}|{c['text'].lower()}"
@@ -5033,7 +5621,11 @@ async def entry_prepass(page, *, max_clicks: int = 3, report: dict | None = None
         )
         if not ok:
             break
-        form = await form_fields_visible_anywhere(active)
+        from iframe_ctx import BOUNDED_DISCOVERY_BUDGET_MS
+
+        form = await form_fields_visible_anywhere(
+            active, bounded_poll_ms=BOUNDED_DISCOVERY_BUDGET_MS
+        )
         if form["reached"]:
             report["form"] = _form_public(form)
             report["time_to_form_seconds"] = round(time.time() - t0, 2)
@@ -5084,6 +5676,16 @@ async def entry_prepass(page, *, max_clicks: int = 3, report: dict | None = None
         form = await form_fields_visible_anywhere(active)
         report["form"] = _form_public(form)
         report["fill_target"] = form.get("fill_target")
+    if report.get("fill_target") is not None:
+        report["fill_target"] = lever_demote_blank_fill_target(
+            active, report["fill_target"]
+        )
+        if report["fill_target"] is active and report.get("form") is not None:
+            form_pub = dict(report["form"])
+            if _is_blank_fill_host(str(form_pub.get("fill_url") or "")):
+                form_pub["fill_kind"] = "page"
+                form_pub["fill_url"] = _page_url_hint(active)[:200]
+            report["form"] = form_pub
     report["final_clicks"] = 0  # gated_click_control never clicks FINAL
     report["page"] = active
     return report
@@ -5648,6 +6250,30 @@ async def _fill_selector(
     out: dict[str, Any] = {"selector": sel, "type": ftype, "mode": mode}
     if aid:
         out["automation_id"] = aid
+    # Prior thrash/stuck already had its one recovery. Do not click again.
+    try:
+        from action_supervisor import advance_skip_for
+
+        hit = advance_skip_for(
+            report,
+            field=aid or ftype or sel,
+            field_type=ftype,
+            selector=sel,
+            automation_id=aid,
+        )
+        if hit:
+            out.update(
+                {
+                    "ok": False,
+                    "verified": False,
+                    "skipped_locked": True,
+                    "supervisor_skip": True,
+                    "reason": str(hit.get("reason") or "supervisor_advance_skip")[:160],
+                }
+            )
+            return out
+    except Exception:
+        pass
     # Field lock: skip re-touch of commit-verified fields (no DOM probe)
     try:
         from field_lock import gate_field_action, get_field_locks, resolve_lock_report
@@ -7483,7 +8109,16 @@ async def apply_selector_pack(
     )
 
     filled: list[dict] = []
-    pack = SELECTOR_PACKS.get(platform) or []
+    pack = list(SELECTOR_PACKS.get(platform) or [])
+    try:
+        from ats_pack_overlays import extra_selector_rows
+
+        extras = extra_selector_rows(platform)
+        if extras:
+            # ATS-specific rows win over the generic clone for the same type.
+            pack = list(extras) + pack
+    except Exception:
+        pass
     seen_types: set[str] = set()
     resume_done = False
 
@@ -7497,7 +8132,8 @@ async def apply_selector_pack(
         if ftype == RESUME_UPLOAD and resume_done:
             return False
         if ftype in seen_types and ftype != RESUME_UPLOAD and not confirm_email:
-            return False
+            if not lever_pack_allows_repeat_type(platform, ftype):
+                return False
         return True
 
     async def _commit_pack_result(
@@ -7551,6 +8187,276 @@ async def apply_selector_pack(
 
     async def _fill_one(sel: str, ftype: str, mode: str, val: str) -> None:
         _pack_t0 = time.monotonic()
+        # Ashby Location: type-city-then-click Places list (pack locator preferred;
+        # fall back to _resolve_ashby_location_combo when pack sel misses Upside).
+        if (
+            platform == "ashby"
+            and ftype == ADDRESS_CITY
+            and mode == "combobox"
+            and not skip_ashby_location_zip(platform, report)
+        ):
+            from ashby_widgets import _resolve_ashby_location_combo
+            from verified_select import (
+                fill_location_autocomplete,
+                location_option_aliases,
+            )
+
+            city = str(local_values.get(ADDRESS_CITY) or val or "Chicago")
+            state = str(local_values.get(ADDRESS_STATE) or "IL")
+            st_full = "Illinois" if state.upper() == "IL" else state
+            country = str(local_values.get(ADDRESS_COUNTRY) or "United States")
+            aliases = location_option_aliases(
+                city, state=state, state_full=st_full, country=country
+            )
+            loc = None
+            try:
+                preferred = page.locator(sel).first
+                loc = await _resolve_ashby_location_combo(page, preferred=preferred)
+            except Exception:
+                loc = None
+            if loc is None:
+                try:
+                    loc = page.locator(sel).first
+                    if not await loc.count():
+                        loc = None
+                except Exception:
+                    loc = None
+            try:
+                if loc is None:
+                    from ashby_widgets import _ashby_location_field_present
+
+                    loc_q = False
+                    try:
+                        loc_q = bool(await _ashby_location_field_present(page))
+                    except Exception:
+                        loc_q = False
+                    if loc_q:
+                        detail = {
+                            "ok": False,
+                            "verified": False,
+                            "error": "location_combobox_not_found",
+                            "reason": "location_combobox_not_found",
+                            "mode": "location_autocomplete",
+                        }
+                    else:
+                        # Upside: job-meta Location only — no applicant Places field.
+                        detail = {
+                            "ok": True,
+                            "verified": False,
+                            "committed": False,
+                            "reason": "location_field_absent_on_form",
+                            "not_applicable": True,
+                            "mode": "location_autocomplete",
+                        }
+                else:
+                    detail = await asyncio.wait_for(
+                        fill_location_autocomplete(
+                            page,
+                            loc,
+                            city=city,
+                            state=state,
+                            state_full=st_full,
+                            country=country,
+                            aliases=aliases,
+                            commit_probe=None,  # zip settle below; Upside has no zip
+                            timeout_ms=5500,
+                        ),
+                        timeout=16.0,
+                    )
+            except FillPausedAbort:
+                await wait_while_paused(page, report)
+                return
+            except asyncio.TimeoutError:
+                detail = {
+                    "ok": False,
+                    "verified": False,
+                    "error": "location_autocomplete_wall_timeout",
+                    "mode": "location_autocomplete",
+                }
+            except Exception as e:
+                detail = {
+                    "ok": False,
+                    "verified": False,
+                    "error": str(e)[:160],
+                    "mode": "location_autocomplete",
+                }
+            absent = bool(
+                detail.get("not_applicable")
+                or detail.get("reason") == "location_field_absent_on_form"
+            )
+            committed = bool(
+                (detail.get("ok") or detail.get("committed")) and not absent
+            )
+            result = {
+                "selector": sel,
+                "type": ftype,
+                "mode": "location_autocomplete",
+                "ok": bool(detail.get("ok") or detail.get("committed") or absent),
+                "verified": committed,
+                "value": city,
+                "readback": str(
+                    detail.get("readback") or detail.get("picked") or ""
+                )[:120],
+                "widget": detail,
+                "not_applicable": absent,
+                "reason": (
+                    "location_field_absent_on_form"
+                    if absent
+                    else (
+                        None
+                        if committed
+                        else (
+                            detail.get("error")
+                            or detail.get("reason")
+                            or "location_uncommitted"
+                        )
+                    )
+                ),
+                "via": "ashby_selector_pack",
+            }
+            if absent:
+                # Do not WRONG-audit absent Location (Upside job-meta H2).
+                _record_fill_attempt(
+                    report,
+                    {**result, "type": ftype},
+                    success=True,
+                    via_override="ashby_selector_pack",
+                )
+                if report is not None:
+                    report["ashby_location_absent"] = True
+                    seen_types.add(ftype)
+            else:
+                # Always audit Location when present — silent miss hid still_empty.
+                result = await _supervise_selector_result(
+                    page, report, result, intent=city, locator=loc
+                )
+                committed = bool(result.get("ok") and result.get("verified"))
+                if committed:
+                    await _commit_pack_result(sel, ftype, mode, result)
+                else:
+                    _record_fill_attempt(
+                        report,
+                        {**result, "type": ftype},
+                        success=False,
+                        via_override="ashby_selector_pack",
+                    )
+                    if report is not None:
+                        report.setdefault("leftovers", []).append(
+                            {
+                                "label": "Location",
+                                "type": ADDRESS_CITY,
+                                "selector": sel,
+                                "reason": result.get("reason")
+                                or "location_uncommitted",
+                                "readback": result.get("readback") or "",
+                                "verified_value": None,
+                                "flash_candidate": True,
+                                "via": "ashby_selector_pack",
+                            }
+                        )
+            try:
+                zip_rows = await fill_ashby_location_then_zip(
+                    page, local_values, preferred_combo=loc
+                )
+            except Exception as e:
+                report.setdefault("errors", []).append(
+                    {"ashby_location_zip_pack_settle": str(e)[:160]}
+                )
+                zip_rows = []
+            for zr in zip_rows or []:
+                if not isinstance(zr, dict):
+                    continue
+                zt = zr.get("type")
+                row = {
+                    "via": "ashby_location_zip_pack_settle",
+                    "layer": "0.5",
+                    **zr,
+                }
+                ok = bool(zr.get("ok") and zr.get("verified"))
+                _record_fill_attempt(
+                    report, {**row, "type": zt}, success=ok, via_override=row["via"]
+                )
+                if ok and zt:
+                    filled[:] = [
+                        f
+                        for f in filled
+                        if not (
+                            isinstance(f, dict)
+                            and f.get("type") == zt
+                            and not f.get("verified")
+                        )
+                    ]
+                    filled.append({**row, "ok": True, "verified": True})
+                    seen_types.add(str(zt))
+                    if report is not None and zt == ADDRESS_CITY:
+                        report["leftovers"] = [
+                            u
+                            for u in (report.get("leftovers") or [])
+                            if not (
+                                isinstance(u, dict) and u.get("type") == ADDRESS_CITY
+                            )
+                        ]
+                elif (
+                    report is not None
+                    and zt == ADDRESS_CITY
+                    and (
+                        zr.get("not_applicable")
+                        or zr.get("reason") == "location_field_absent_on_form"
+                    )
+                ):
+                    report["ashby_location_absent"] = True
+                    report["leftovers"] = [
+                        u
+                        for u in (report.get("leftovers") or [])
+                        if not (isinstance(u, dict) and u.get("type") == ADDRESS_CITY)
+                    ]
+                    seen_types.add(str(zt))
+                elif (
+                    report is not None
+                    and zt == ADDRESS_CITY
+                    and not ok
+                    and not zr.get("skipped_already_correct")
+                ):
+                    # Settle found city still empty — keep honest leftover.
+                    if not any(
+                        isinstance(u, dict) and u.get("type") == ADDRESS_CITY
+                        for u in (report.get("leftovers") or [])
+                    ):
+                        report.setdefault("leftovers", []).append(
+                            {
+                                "label": zr.get("label") or "Location",
+                                "type": ADDRESS_CITY,
+                                "selector": sel,
+                                "reason": zr.get("reason") or "location_uncommitted",
+                                "readback": zr.get("readback") or "",
+                                "flash_candidate": True,
+                                "via": "ashby_location_zip_pack_settle",
+                            }
+                        )
+                elif (
+                    report is not None
+                    and zt == ADDRESS_ZIP
+                    and zr.get("reason") == "zip_field_absent_on_form"
+                ):
+                    report["ashby_zip_absent"] = True
+            report["ashby_location_zip_pack_settle"] = [
+                {
+                    k: r.get(k)
+                    for k in (
+                        "ok",
+                        "verified",
+                        "type",
+                        "reason",
+                        "readback",
+                        "picked",
+                        "option_clicked",
+                    )
+                    if isinstance(r, dict) and k in r
+                }
+                for r in (zip_rows or [])
+            ]
+            return
+
         try:
             result = await _fill_selector(
                 page, sel, ftype, str(val), mode=mode, report=report
@@ -7699,9 +8605,11 @@ async def apply_selector_pack_anywhere(
     page, platform: str, values: dict, report: dict | None = None
 ) -> tuple[list[dict], Any]:
     """Try selector pack on best iframe/page context; fall back to main page."""
-    from iframe_ctx import pick_fill_context
+    from iframe_ctx import BOUNDED_DISCOVERY_BUDGET_MS, pick_fill_context
 
-    ctx = await pick_fill_context(page, FORM_FIELD_SELECTORS)
+    ctx = await pick_fill_context(
+        page, FORM_FIELD_SELECTORS, bounded_poll_ms=BOUNDED_DISCOVERY_BUDGET_MS
+    )
     target = ctx.get("frame") or page
     filled = await apply_selector_pack(target, platform, values, report=report)
     # If iframe pack missed everything, also try top page (some hybrid hosts)
@@ -9174,14 +10082,37 @@ def fill_hold_or_captcha_active() -> bool:
             return True
     except Exception:
         pass
-    import subprocess
-
-    for pattern in (
+    patterns = (
         "fast_fill.py",
         "run_fill_visible.sh",
         "hybrid_fill.py",
         "real_job_test.py",
-    ):
+    )
+    me = os.getpid()
+    # Windows has no pgrep. A miss here made parallel fills look idle and
+    # kill each other's Chrome, then crash on signal.SIGKILL (CHR Windows).
+    if sys.platform == "win32":
+        try:
+            from jobhunter.platform.process import process_snapshot
+
+            rows = process_snapshot(fresh=True)
+        except Exception:
+            # Fail SAFE: an unreadable process list must never look "idle"
+            # (LEAD_ORCH 2026-10-29: racing launches killed peer Chrome).
+            return True
+        if not rows:
+            # CIM timeout / single-flight waiter returns [] - this process is
+            # itself a fast_fill, so an empty list means the scan failed.
+            return True
+        for pid, cmd in rows:
+            if pid == me or not cmd:
+                continue
+            if any(pat in cmd for pat in patterns):
+                return True
+        return False
+    import subprocess
+
+    for pattern in patterns:
         try:
             out = subprocess.check_output(
                 ["pgrep", "-lf", pattern],
@@ -9191,7 +10122,6 @@ def fill_hold_or_captcha_active() -> bool:
         except (subprocess.CalledProcessError, FileNotFoundError, OSError):
             continue
         for line in out.splitlines():
-            # Ignore this process itself when checking (we are fast_fill).
             parts = line.strip().split(None, 1)
             if not parts:
                 continue
@@ -9199,7 +10129,7 @@ def fill_hold_or_captcha_active() -> bool:
                 pid = int(parts[0])
             except ValueError:
                 continue
-            if pid == os.getpid():
+            if pid == me:
                 continue
             return True
     return False
@@ -9243,9 +10173,12 @@ def kill_excess_chrome_mains(*, keep: int = 0) -> list[int]:
         alive = still
         if alive:
             _time.sleep(0.15)
+    # Windows Python has SIGTERM but not SIGKILL. SIGTERM already
+    # TerminateProcess's, so reuse it instead of raising AttributeError.
+    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
     for pid in alive:
         try:
-            os.kill(pid, signal.SIGKILL)
+            os.kill(pid, sigkill)
         except OSError:
             continue
     return killed
@@ -9260,6 +10193,14 @@ def kill_orphan_chrome_mains() -> list[int]:
     cleared so a fresh headed launch can proceed.
     """
     if fill_hold_or_captcha_active():
+        return []
+    # Windows: orphan-kill is opt-in. Racing swarm launchers (or a stale
+    # process snapshot) SIGTERM'd live peer fills (Unity/Jefferson/GM EXIT -1
+    # ~53s, no report). Orphans are still refused by the headed cap; clear
+    # them manually or set FASTFILL_KILL_ORPHAN_CHROME=1.
+    if sys.platform == "win32" and (
+        os.environ.get("FASTFILL_KILL_ORPHAN_CHROME") or ""
+    ).strip() not in ("1", "true", "yes"):
         return []
     mains = count_chrome_for_testing_mains()
     if not mains:
@@ -10571,8 +11512,19 @@ def _merge_workday_into_report(report: dict, wd: dict, values: dict) -> None:
         report["workday"]["workday_entry_path"] = wd.get("workday_entry_path")
     if wd.get("blocker"):
         report["blocker"] = wd["blocker"]
-    if wd.get("verdict"):
-        report["verdict"] = wd["verdict"]
+    # Nested Workday SUCCESS must not promote a parent that already failed.
+    prior_verdict = report.get("verdict")
+    incoming = wd.get("verdict")
+    if incoming:
+        if incoming == "SUCCESS" and prior_verdict not in (None, "", "SUCCESS"):
+            if isinstance(report.get("workday"), dict):
+                report["workday"]["verdict"] = prior_verdict
+                report["workday"]["verdict_reason"] = (
+                    report.get("verdict_reason") or "nested_success_without_top_level"
+                )
+            report["verdict"] = prior_verdict
+        else:
+            report["verdict"] = incoming
     if wd.get("advanced_incomplete"):
         report["advanced_incomplete"] = True
     if wd.get("validation_after_advance"):
@@ -10584,10 +11536,28 @@ def _merge_workday_into_report(report: dict, wd: dict, values: dict) -> None:
             report["workday"]["verdict"] = "FAIL"
     if wd.get("advance_blocked_reason"):
         report["advance_blocked_reason"] = wd["advance_blocked_reason"]
+    # filled_rows_not_honest offender lives on the inner Workday report; this
+    # merge is an allow-list, so carry it explicitly (O15: report.json had None).
+    try:
+        from fill_contract import merge_dishonest_state
+
+        merge_dishonest_state(report, wd, flight=True)
+        if isinstance(report.get("workday"), dict):
+            for _k in ("advance_blocked_detail", "advance_blocked_rows"):
+                if report.get(_k) is not None:
+                    report["workday"][_k] = report[_k]
+    except Exception:
+        pass
     if wd.get("required_empty_before_advance") is not None:
         report["required_empty_before_advance"] = wd["required_empty_before_advance"]
     if wd.get("ready_for_review"):
-        report["ready_for_review"] = True
+        # A demoted parent stays not-ready. Nested ready_for_review is not a booking.
+        if report.get("verdict") == "SUCCESS":
+            report["ready_for_review"] = True
+        else:
+            report["ready_for_review"] = False
+            if isinstance(report.get("workday"), dict):
+                report["workday"]["ready_for_review"] = False
     if isinstance(wd.get("vision_judge_live"), dict):
         report["vision_judge_live"] = wd["vision_judge_live"]
     if wd.get("vision_incomplete"):
@@ -10756,6 +11726,13 @@ def _merge_workday_into_report(report: dict, wd: dict, values: dict) -> None:
         ),
         "workday_metrics": wd.get("metrics"),
     }
+    # Nested workday SUCCESS is never a standalone PASS — keep it aligned.
+    try:
+        from page_progress import sync_nested_workday_verdict
+
+        sync_nested_workday_verdict(report)
+    except Exception:
+        pass
 
 
 def _wipe_fill_profile_dir(profile_dir: Path, report: dict | None = None) -> None:
@@ -11106,40 +12083,74 @@ async def run_fast_fill_async(
                     )
             return refuse_headed_if_chrome_busy()
 
-        try:
-            if is_headed:
-                with _headed_chrome_launch_lock():
-                    cap_hit = _headed_prelaunch_gate()
-                    if cap_hit:
-                        report["blocker"] = cap_hit["blocker"]
-                        report["headed_cap"] = cap_hit.get("headed_cap")
-                        report["chromium_fail_fast"] = True
-                        report["errors"].append(
-                            {
-                                "headed_cap": (cap_hit.get("headed_cap") or {}).get(
-                                    "message"
-                                )
-                            }
-                        )
-                        report["elapsed_seconds"] = round(time.time() - t0, 2)
-                        cap_msg = (cap_hit.get("headed_cap") or {}).get("message") or ""
-                        print(
-                            "\n"
-                            "╔══════════════════════════════════════════════════════════════════╗\n"
-                            "║  HEADED CAP — refused to launch another fill Chrome              ║\n"
-                            "║  Existing fill/hold window kept (no kill-all). Wait for slot, OR:║\n"
-                            "║    export FASTFILL_FORCE_HEADED=1     (bypass cap — sparingly)  ║\n"
-                            "╚══════════════════════════════════════════════════════════════════╝\n"
-                            f"[chromium] headed_cap REFUSED: {cap_msg}",
-                            flush=True,
-                        )
-                        _wipe_fill_profile_dir(profile_dir, report)
-                        return _finalize(report, close_step_log=True)
+        context = None
+        launch_err: Exception | None = None
+        for launch_attempt in (1, 2):
+            try:
+                if is_headed:
+                    with _headed_chrome_launch_lock():
+                        cap_hit = _headed_prelaunch_gate()
+                        if cap_hit:
+                            report["blocker"] = cap_hit["blocker"]
+                            report["headed_cap"] = cap_hit.get("headed_cap")
+                            report["chromium_fail_fast"] = True
+                            report["errors"].append(
+                                {
+                                    "headed_cap": (cap_hit.get("headed_cap") or {}).get(
+                                        "message"
+                                    )
+                                }
+                            )
+                            report["elapsed_seconds"] = round(time.time() - t0, 2)
+                            cap_msg = (cap_hit.get("headed_cap") or {}).get("message") or ""
+                            print(
+                                "\n"
+                                "╔══════════════════════════════════════════════════════════════════╗\n"
+                                "║  HEADED CAP — refused to launch another fill Chrome              ║\n"
+                                "║  Existing fill/hold window kept (no kill-all). Wait for slot, OR:║\n"
+                                "║    export FASTFILL_FORCE_HEADED=1     (bypass cap — sparingly)  ║\n"
+                                "╚══════════════════════════════════════════════════════════════════╝\n"
+                                f"[chromium] headed_cap REFUSED: {cap_msg}",
+                                flush=True,
+                            )
+                            _wipe_fill_profile_dir(profile_dir, report)
+                            return _finalize(report, close_step_log=True)
+                        context = await p.chromium.launch_persistent_context(**ctx_kwargs)
+                else:
                     context = await p.chromium.launch_persistent_context(**ctx_kwargs)
-            else:
+                launch_err = None
+                break
+            except Exception as e:
+                launch_err = e
+                # Windows msvcrt/asyncio sometimes surfaces a stale OSError on the
+                # first headed launch. One retry is enough; do not loop.
+                if launch_attempt == 1 and "exception set" in str(e):
+                    print(
+                        "[chromium] launch hit a Windows OSError; retrying once",
+                        flush=True,
+                    )
+                    await asyncio.sleep(0.5)
+                    continue
+                break
+        if (
+            context is None
+            and launch_err is not None
+            and "exception set" in str(launch_err)
+        ):
+            # The headed lock uses msvcrt on a text-mode file. That can leave a
+            # stale Windows error that fails the first launches. One unlocked retry.
+            try:
+                print(
+                    "[chromium] retrying launch outside the headed lock",
+                    flush=True,
+                )
+                await asyncio.sleep(0.4)
                 context = await p.chromium.launch_persistent_context(**ctx_kwargs)
-        except Exception as e:
-            msg = str(e)
+                launch_err = None
+            except Exception as e:
+                launch_err = e
+        if launch_err is not None or context is None:
+            msg = str(launch_err or "launch returned no context")
             report["errors"].append({"chromium_launch": msg[:400]})
             report["blocker"] = "chromium_missing"
             report["chromium_fail_fast"] = True
@@ -11240,6 +12251,28 @@ async def run_fast_fill_async(
                 pass
             await page.goto(url, wait_until="domcontentloaded", timeout=90000)
             await asyncio.sleep(2.0 if platform == "workday" else 1.5)
+            if platform == "lever":
+                try:
+                    lev = await ensure_lever_apply_url(page)
+                    if lev.get("navigated") or lev.get("error"):
+                        report["lever_apply_url"] = lev
+                except Exception as e:
+                    report.setdefault("errors", []).append(
+                        {"lever_apply_url": str(e)[:120]}
+                    )
+            if platform == "bamboohr":
+                # /careers listing has 0 inputs and job rows are anchors
+                # (entry_prepass only clicks buttons) — route to a job /
+                # apply URL first, otherwise this is a guaranteed zero-fill.
+                # ensure_bamboohr_job_apply_url existed but was never called.
+                try:
+                    bam = await ensure_bamboohr_job_apply_url(page)
+                    if bam.get("navigated") or bam.get("error"):
+                        report["bamboohr_job_apply_url"] = bam
+                except Exception as e:
+                    report.setdefault("errors", []).append(
+                        {"bamboohr_job_apply_url": str(e)[:120]}
+                    )
             if do_fill_pause:
                 try:
                     await ensure_fill_pause_ready(page, report)
@@ -11344,42 +12377,54 @@ async def run_fast_fill_async(
                         # Timed out / wait disabled — keep blocker. Headed: hold
                         # browser open for review (never kill mid-CAPTCHA wait;
                         # wait already finished). Do not auto-solve.
+                        # Lever: the challenge is below the form. Record it and
+                        # keep filling visible fields (never solve, never submit).
                         report["blocker"] = blocker
                         report["elapsed_seconds"] = round(time.time() - t0, 2)
-                        report["leftovers"].append(
-                            {
-                                "reason": f"blocker:{blocker}",
-                                "flash_candidate": False,
-                                "label": "page_blocked",
-                            }
-                        )
-                        if screenshot:
-                            await _maybe_shot(page, screenshot, report)
-                        if hold_is_active(hold_sec) and is_headed:
-                            try:
-                                await drain_pause_before_close(page, report)
-                            except Exception:
-                                pass
-                            cap_hold = (
-                                HOLD_INDEFINITE
-                                if hold_sec < 0
-                                else min(hold_sec, 600)
+                        if lever_continue_fill_under_captcha(platform, blocker):
+                            report["lever_captcha_continue_fill"] = True
+                            report["leftovers"].append(
+                                {
+                                    "reason": f"blocker:{blocker}",
+                                    "flash_candidate": False,
+                                    "label": "captcha_below_form",
+                                }
                             )
-                            report["headed_hold_ms"] = (
-                                None if cap_hold < 0 else cap_hold * 1000
+                        else:
+                            report["leftovers"].append(
+                                {
+                                    "reason": f"blocker:{blocker}",
+                                    "flash_candidate": False,
+                                    "label": "page_blocked",
+                                }
                             )
-                            print(
-                                "[captcha] blocker unresolved — holding browser "
-                                "for review (never solved auto)…",
-                                flush=True,
+                            if screenshot:
+                                await _maybe_shot(page, screenshot, report)
+                            if hold_is_active(hold_sec) and is_headed:
+                                try:
+                                    await drain_pause_before_close(page, report)
+                                except Exception:
+                                    pass
+                                cap_hold = (
+                                    HOLD_INDEFINITE
+                                    if hold_sec < 0
+                                    else min(hold_sec, 600)
+                                )
+                                report["headed_hold_ms"] = (
+                                    None if cap_hold < 0 else cap_hold * 1000
+                                )
+                                print(
+                                    "[captcha] blocker unresolved — holding browser "
+                                    "for review (never solved auto)…",
+                                    flush=True,
+                                )
+                                await _hold_for_review(
+                                    seconds=cap_hold, report=report, browser=browser
+                                )
+                            await _close_fill_context(
+                                context, profile_dir=profile_dir, report=report
                             )
-                            await _hold_for_review(
-                                seconds=cap_hold, report=report, browser=browser
-                            )
-                        await _close_fill_context(
-                            context, profile_dir=profile_dir, report=report
-                        )
-                        return _finalize(report, close_step_log=True)
+                            return _finalize(report, close_step_log=True)
                 else:
                     report["blocker"] = blocker
                     report["elapsed_seconds"] = round(time.time() - t0, 2)
@@ -11608,7 +12653,14 @@ async def run_fast_fill_async(
                 pass
 
             # Prefer iframe/SPA fill target discovered during entry prepass
-            fill_ctx = prepass.get("fill_target") or page
+            fill_ctx = lever_demote_blank_fill_target(
+                page, prepass.get("fill_target") or page
+            )
+            if fill_ctx is page and _is_lever_jobs_page(page):
+                ep_fill = report["entry_prepass"].get("fill_url") or ""
+                if _is_blank_fill_host(ep_fill):
+                    report["entry_prepass"]["fill_kind"] = "page"
+                    report["entry_prepass"]["fill_url"] = (_page_url_hint(page))[:200]
             # White-label hosts (RockCo) start as unknown but Apply lands on icims.com
             fill_url_hint = (
                 report["entry_prepass"].get("fill_url")
@@ -12161,13 +13213,29 @@ async def run_fast_fill_async(
                         if f.get("ok") and f.get("verified"):
                             ftype = f.get("type")
                             if ftype:
-                                report["filled"] = [
-                                    r
-                                    for r in report["filled"]
-                                    if not (
-                                        isinstance(r, dict) and r.get("type") == ftype
-                                    )
-                                ]
+                                # Valon dual Gender/Race: keep sibling fills;
+                                # only replace the same label within the type.
+                                flab = (f.get("label") or "")[:80].lower()
+                                if ftype in _ASHBY_EEO_MULTI_OK:
+                                    report["filled"] = [
+                                        r
+                                        for r in report["filled"]
+                                        if not (
+                                            isinstance(r, dict)
+                                            and r.get("type") == ftype
+                                            and (r.get("label") or "")[:80].lower()
+                                            == flab
+                                        )
+                                    ]
+                                else:
+                                    report["filled"] = [
+                                        r
+                                        for r in report["filled"]
+                                        if not (
+                                            isinstance(r, dict)
+                                            and r.get("type") == ftype
+                                        )
+                                    ]
                             report["filled"].append(f)
                             if ftype:
                                 already.add(ftype)
@@ -12180,26 +13248,51 @@ async def run_fast_fill_async(
                     report["ashby_widgets_filled"] = len(
                         [f for f in ashby_filled if f.get("ok") and f.get("verified")]
                     )
-                    # Drop leftovers whose type we just filled via widgets
-                    filled_types_now = {
-                        f.get("type")
-                        for f in report["filled"]
-                        if f.get("type") and is_verified_fill_row(f)
+                    # Drop leftovers whose type we just filled via widgets.
+                    # MULTI_OK (Valon EEOC Gender vs identity): require label match.
+                    verified_widget = [
+                        f
+                        for f in ashby_filled
+                        if f.get("ok") and f.get("verified") and f.get("type")
+                    ]
+                    filled_types_now = {f.get("type") for f in verified_widget}
+                    multi_ok_labels = {
+                        (
+                            f.get("type"),
+                            (f.get("label") or "")[:80].lower(),
+                        )
+                        for f in verified_widget
+                        if f.get("type") in _ASHBY_EEO_MULTI_OK
                     }
+
+                    def _ashby_leftover_cleared(u: dict) -> bool:
+                        ut = u.get("type")
+                        if ut in _ASHBY_EEO_MULTI_OK:
+                            ul = (u.get("label") or "")[:80].lower()
+                            if (ut, ul) in multi_ok_labels:
+                                return True
+                            return any(
+                                f.get("type") == ut
+                                and ul
+                                and ul
+                                == (f.get("label") or "")[:80].lower()
+                                for f in verified_widget
+                            )
+                        if ut in filled_types_now:
+                            return True
+                        if u.get("reason") == "unclassified" and any(
+                            f.get("label")
+                            and (u.get("label") or "")[:40].lower()
+                            in (f.get("label") or "").lower()
+                            for f in verified_widget
+                        ):
+                            return True
+                        return False
+
                     report["leftovers"] = [
                         u
                         for u in report["leftovers"]
-                        if u.get("type") not in filled_types_now
-                        and not (
-                            u.get("reason") == "unclassified"
-                            and any(
-                                f.get("label")
-                                and (u.get("label") or "")[:40].lower()
-                                in (f.get("label") or "").lower()
-                                for f in ashby_filled
-                                if f.get("ok") and f.get("verified")
-                            )
-                        )
+                        if not _ashby_leftover_cleared(u)
                     ]
                 except Exception as e:
                     report.setdefault("errors", []).append(
@@ -12242,16 +13335,56 @@ async def run_fast_fill_async(
                             ]
                             already.discard(ADDRESS_ZIP)
                         for f in zip_rows or []:
+                            ft = f.get("type")
                             if f.get("ok") and f.get("verified"):
                                 report["filled"].append(f)
-                                already.add(ADDRESS_ZIP)
+                                if ft:
+                                    already.add(str(ft))
+                                report["leftovers"] = [
+                                    u
+                                    for u in report["leftovers"]
+                                    if u.get("type") != ft
+                                ]
+                            elif f.get("reason") == "zip_field_absent_on_form" or (
+                                ft == ADDRESS_ZIP and f.get("not_applicable")
+                            ):
+                                # Upside/typesafe: no zip question — not a leftover.
+                                report["ashby_zip_absent"] = True
                                 report["leftovers"] = [
                                     u
                                     for u in report["leftovers"]
                                     if u.get("type") != ADDRESS_ZIP
                                 ]
-                            elif f.get("reason") == "zip_field_absent_on_form":
-                                report["ashby_zip_absent"] = True
+                            elif f.get("reason") == "location_field_absent_on_form" or (
+                                ft == ADDRESS_CITY and f.get("not_applicable")
+                            ):
+                                # Upside: job-meta Location only — not a leftover.
+                                report["ashby_location_absent"] = True
+                                report["leftovers"] = [
+                                    u
+                                    for u in report["leftovers"]
+                                    if u.get("type") != ADDRESS_CITY
+                                ]
+                            elif ft == ADDRESS_CITY:
+                                # Location miss must surface — never silent skip.
+                                if not any(
+                                    isinstance(u, dict)
+                                    and u.get("type") == ADDRESS_CITY
+                                    for u in (report.get("leftovers") or [])
+                                ):
+                                    report.setdefault("leftovers", []).append(
+                                        {
+                                            "label": f.get("label") or "Location",
+                                            "type": ADDRESS_CITY,
+                                            "selector": f.get("selector"),
+                                            "reason": f.get("reason")
+                                            or "location_uncommitted",
+                                            "readback": f.get("readback") or "",
+                                            "error": f.get("error"),
+                                            "flash_candidate": True,
+                                            "via": "ashby_location_zip",
+                                        }
+                                    )
                             else:
                                 report.setdefault("leftovers", []).append(
                                     {
@@ -12272,23 +13405,87 @@ async def run_fast_fill_async(
                             {"ashby_location_zip": str(e)[:160]}
                         )
 
-            # Lever WORK_AUTH / SPONSORSHIP radios + EEO Decline selects.
-            # Run even when captcha blocks extract — Utility Global left these
-            # unchecked while contact pack still filled (W03 pixel FAIL_BLANK).
+            # Lever WORK_AUTH / SPONSORSHIP radios + EEO selects + urls[Other].
+            # Always scan. A captcha-blocked extract plus an empty pack used to
+            # skip widgets entirely (zero-fill). hCaptcha is not solved.
             if platform == "lever":
-                formish = bool(report.get("filled")) or int(
+                try:
+                    lever_filled = await fill_lever_widgets(
+                        fill_ctx, values, report=report
+                    )
+                    if not lever_filled and fill_ctx is not page:
+                        lever_filled = await fill_lever_widgets(
+                            page, values, report=report
+                        )
+                    for f in lever_filled or []:
+                        if f.get("ok") and f.get("verified"):
+                            ftype = f.get("type")
+                            # urls[Portfolio] and urls[Other] are both PORTFOLIO.
+                            # Dropping every prior row hid the first URL fill.
+                            if ftype and ftype != PORTFOLIO:
+                                report["filled"] = [
+                                    r
+                                    for r in report["filled"]
+                                    if not (
+                                        isinstance(r, dict) and r.get("type") == ftype
+                                    )
+                                ]
+                            if ftype:
+                                already.add(ftype)
+                            report["filled"].append(
+                                {**f, "ok": True, "verified": True}
+                            )
+                        elif f.get("flash_candidate") or f.get("ok") is False:
+                            report.setdefault("leftovers", []).append(
+                                {
+                                    "label": (f.get("label") or f.get("type") or "")[
+                                        :100
+                                    ],
+                                    "type": f.get("type"),
+                                    "name": (f.get("name") or "")[:80],
+                                    "reason": f.get("reason")
+                                    or "lever_widget_failed",
+                                    "flash_candidate": True,
+                                }
+                            )
+                    report["lever_widgets_filled"] = len(
+                        [
+                            f
+                            for f in (lever_filled or [])
+                            if f.get("ok") and f.get("verified")
+                        ]
+                    )
+                    filled_types_now = {
+                        f.get("type")
+                        for f in report["filled"]
+                        if f.get("type") and is_verified_fill_row(f)
+                    }
+                    report["leftovers"] = [
+                        u
+                        for u in report["leftovers"]
+                        if u.get("type") not in filled_types_now
+                    ]
+                except Exception as e:
+                    report.setdefault("errors", []).append(
+                        {"lever_widgets": str(e)[:160]}
+                    )
+
+            # Every other ATS + unknown career pages: radios, yes/no, EEO selects,
+            # terms consent. Greenhouse / Ashby / Lever / Workday keep their packs.
+            if platform not in ("workday", "ashby", "lever", "greenhouse") and not report.get(
+                "blocker"
+            ):
+                formish_mid = bool(report.get("filled")) or int(
                     report.get("extracted_count") or 0
                 ) > 0
-                if formish:
+                if formish_mid:
                     try:
-                        lever_filled = await fill_lever_widgets(
-                            fill_ctx, values, report=report
+                        from ats_mid_questions import fill_mid_ats_questions
+
+                        mid_filled = await fill_mid_ats_questions(
+                            fill_ctx, values, platform=platform, report=report
                         )
-                        if not lever_filled and fill_ctx is not page:
-                            lever_filled = await fill_lever_widgets(
-                                page, values, report=report
-                            )
-                        for f in lever_filled or []:
+                        for f in mid_filled or []:
                             if f.get("ok") and f.get("verified"):
                                 ftype = f.get("type")
                                 if ftype:
@@ -12296,7 +13493,8 @@ async def run_fast_fill_async(
                                         r
                                         for r in report["filled"]
                                         if not (
-                                            isinstance(r, dict) and r.get("type") == ftype
+                                            isinstance(r, dict)
+                                            and r.get("type") == ftype
                                         )
                                     ]
                                     already.add(ftype)
@@ -12310,15 +13508,14 @@ async def run_fast_fill_async(
                                             :100
                                         ],
                                         "type": f.get("type"),
-                                        "reason": f.get("reason")
-                                        or "lever_widget_failed",
+                                        "reason": f.get("reason") or "mid_ats_unanswered",
                                         "flash_candidate": True,
                                     }
                                 )
-                        report["lever_widgets_filled"] = len(
+                        report["mid_ats_filled"] = len(
                             [
                                 f
-                                for f in (lever_filled or [])
+                                for f in (mid_filled or [])
                                 if f.get("ok") and f.get("verified")
                             ]
                         )
@@ -12334,7 +13531,7 @@ async def run_fast_fill_async(
                         ]
                     except Exception as e:
                         report.setdefault("errors", []).append(
-                            {"lever_widgets": str(e)[:160]}
+                            {"mid_ats_questions": str(e)[:160]}
                         )
 
             # Honest signal when generic path ran but no fields appeared (JD-only page,
@@ -12795,6 +13992,13 @@ async def run_fast_fill_async(
                 report.setdefault("errors", []).append(
                     {"workday_continue_before_hold": str(e)[:160]}
                 )
+            try:
+                await _workday_review_finalize(page, report)
+                apply_progress_verdict_gates(report)
+            except Exception as e:
+                report.setdefault("errors", []).append(
+                    {"workday_review_finalize": str(e)[:160]}
+                )
 
         # SLO clock: fill work done (incl. refill); hold/CAPTCHA review excluded.
         report["fill_elapsed_seconds"] = round(time.time() - t0, 2)
@@ -13127,10 +14331,29 @@ def _identity_keys_overlap(a: set[str], b: set[str], *, min_len: int = 8) -> boo
 
 
 def _finalize(report: dict, *, close_step_log: bool = False) -> dict:
-    # Safety invariants — every report JSON must carry these.
-    report["never_submit"] = True
-    report["submit_clicked"] = False
+    # Safety invariants — never wipe a real submit into a clean report.
+    # A True click or an explicit never_submit=False stays as evidence and
+    # fails the assert below (EXIT path is FAIL, not a rewritten PASS).
+    if report.get("submit_clicked") is True or report.get("never_submit") is False:
+        report["verdict"] = "FAIL"
+        report["verdict_reason"] = "never_submit_violated"
+        report["safety_violation"] = "submit"
+        report["submit_clicked"] = True
+        report["never_submit"] = False
+    else:
+        report["never_submit"] = True
+        report.setdefault("submit_clicked", False)
     report.setdefault("dummy", True)
+    # Dishonest-row diagnostics must survive to report.json (and run_end below).
+    try:
+        from fill_contract import merge_dishonest_state, reassert_dishonest_metrics
+
+        wd_nested = report.get("workday")
+        if isinstance(wd_nested, dict):
+            merge_dishonest_state(report, wd_nested)
+        reassert_dishonest_metrics(report)
+    except Exception:
+        pass
     # Never leave non-JSON FieldAttemptLog in serializable snapshots
     if "_attempt_log" in report and not isinstance(
         report.get("field_attempt_log"), dict
@@ -13180,6 +14403,13 @@ def _finalize(report: dict, *, close_step_log: bool = False) -> dict:
                     f"filled={len(report.get('filled') or [])} "
                     f"leftovers={len(report.get('leftovers') or [])} "
                     f"advance_blocked={report.get('advance_blocked_reason')}"
+                    + (
+                        " dishonest_row="
+                        f"{(report.get('advance_blocked_detail') or {}).get('label')}"
+                        f":{(report.get('advance_blocked_detail') or {}).get('reason')}"
+                        if isinstance(report.get("advance_blocked_detail"), dict)
+                        else ""
+                    )
                 ),
                 advance_decision=(
                     "STOP"
@@ -13343,6 +14573,14 @@ def _finalize(report: dict, *, close_step_log: bool = False) -> dict:
             left.setdefault("essay", True)
     apply_progress_verdict_gates(report)
     finalize_ready_flag(report)
+    if isinstance(report.get("review_finalized"), dict):
+        apply_review_finalized_claim(report, allow_promote=False)
+    try:
+        from page_progress import sync_nested_workday_verdict
+
+        sync_nested_workday_verdict(report)
+    except Exception:
+        pass
     apply_resume_success_gate(report)
     try:
         from field_lock import fold_lock_metrics
@@ -13678,6 +14916,21 @@ def discover_demo_urls(n_per: int = 1) -> dict[str, str]:
     return found
 
 
+def resolve_cli_profile_mode(*, real_profile: bool, test_mode_flag: bool | None) -> bool:
+    """Return True when this CLI invocation must stay on the dummy profile.
+
+    Default and ``--test-mode`` are dummy-only. ``--real-profile`` is the only
+    opt-in that may read profile.json. Passing both flags is refused so a
+    mixed command cannot silently load real PII.
+    """
+    if real_profile and test_mode_flag:
+        raise ValueError(
+            "refusing both --real-profile and --test-mode "
+            "(dummy-only is the default; pass only one)"
+        )
+    return not bool(real_profile)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("url", nargs="?", help="Application URL")
@@ -13858,20 +15111,19 @@ def main() -> int:
         ),
     )
     args = ap.parse_args()
-    if args.real_profile:
-        test_mode = False
+    try:
+        test_mode = resolve_cli_profile_mode(
+            real_profile=bool(args.real_profile),
+            test_mode_flag=args.test_mode,
+        )
+    except ValueError as exc:
+        ap.error(str(exc))
+    if not test_mode:
         os.environ["FASTFILL_ALLOW_REAL"] = "1"
         os.environ["FASTFILL_REAL_PROFILE"] = "1"
         os.environ["TEST_MODE"] = "0"
-    elif args.test_mode:
-        test_mode = True
-        os.environ.pop("FASTFILL_ALLOW_REAL", None)
-        os.environ["FASTFILL_REAL_PROFILE"] = "0"
-        os.environ["TEST_MODE"] = "1"
     else:
-        # Default = test/dummy — force env clear so stale FASTFILL_ALLOW_REAL
-        # from a prior shell cannot leak into the run.
-        test_mode = True
+        # Dummy default and --test-mode: clear a stale real-profile env.
         os.environ.pop("FASTFILL_ALLOW_REAL", None)
         os.environ["FASTFILL_REAL_PROFILE"] = "0"
         os.environ["TEST_MODE"] = "1"

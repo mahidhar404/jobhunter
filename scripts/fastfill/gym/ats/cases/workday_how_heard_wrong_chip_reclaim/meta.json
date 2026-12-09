@@ -1,0 +1,6 @@
+{
+  "platform": "workday",
+  "case_id": "workday_how_heard_wrong_chip_reclaim",
+  "description": "Prefilled AGH Job Fairs chip vs dummy Internet job board intent; delete + checkbox commit LinkedIn.",
+  "tags": ["how_heard", "wrong_chip", "bbh-shaped"]
+}

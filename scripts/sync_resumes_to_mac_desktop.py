@@ -47,6 +47,7 @@ Env overrides:
   JH_MAC_HOST   default job@bots-macbook-air.tail393012.ts.net
   JH_MAC_SSH_KEY default %USERPROFILE%\\.ssh\\jobhunter_mac
   JH_MAC_RESUMES_DIR default /Users/job/Desktop/Resumes
+  JH_MAC_SYNC_ALL_ROOT default 1 — every real resume at Desktop root (not archive/)
 """
 from __future__ import annotations
 
@@ -97,6 +98,23 @@ ROOT_APPLIED_STATUSES = frozenset({"applied"})
 ROOT_DESKTOP_STATUSES = (
     ROOT_PROGRESS_STATUSES | ROOT_STUCK_STATUSES | ROOT_APPLIED_STATUSES
 )
+
+_SKIP_JOB_DIR_NAMES = frozenset({"by_company"})
+
+
+def sync_all_at_root() -> bool:
+    """When true, Finder ``~/Desktop/Resumes`` shows every synced resume at root.
+
+    Set ``JH_MAC_SYNC_ALL_ROOT=0`` to restore status-bucket root vs ``archive/``.
+    """
+    raw = os.environ.get("JH_MAC_SYNC_ALL_ROOT", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _is_job_resume_dir(name: str) -> bool:
+    if name in _SKIP_JOB_DIR_NAMES or name.startswith("by_company."):
+        return False
+    return bool(name)
 
 
 def _ssh_base(host: str, key: Path) -> list[str]:
@@ -255,15 +273,26 @@ def iter_job_dirs(resumes_dir: Path, job_id: str | None) -> list[Path]:
     if job_id:
         d = resumes_dir / job_id
         return [d] if d.is_dir() else []
-    out: list[Path] = []
+    # Glob only dirs with resume artifacts — not ~80k empty slug folders.
+    by_name: dict[str, Path] = {}
     try:
-        for child in resumes_dir.iterdir():
-            if child.is_dir() and child.name not in ("by_company",):
-                out.append(child)
+        for pattern in ("*/resume.pdf", "*/resume.tex"):
+            for artifact in resumes_dir.glob(pattern):
+                parent = artifact.parent
+                if parent.is_dir() and _is_job_resume_dir(parent.name):
+                    by_name[parent.name] = parent
     except OSError as e:
-        print(f"error: cannot list {resumes_dir}: {e}", file=sys.stderr)
+        print(f"error: cannot glob {resumes_dir}: {e}", file=sys.stderr)
         return []
-    return sorted(out, key=lambda p: p.name.lower())
+    return sorted(by_name.values(), key=lambda p: p.name.lower())
+
+
+def collect_by_company_pdfs(resumes_dir: Path) -> list[Path]:
+    """Windows ``resumes/by_company/*.pdf`` for Mac ``Resumes/by_company/`` mirror."""
+    bc = resumes_dir / "by_company"
+    if not bc.is_dir():
+        return []
+    return sorted(p for p in bc.glob("*.pdf") if p.is_file())
 
 
 def _load_job_meta(job_id: str) -> dict | None:
@@ -838,8 +867,9 @@ def ensure_remote_dirs(
     latex = f"{remote_dir.rstrip('/')}/latex"
     archive = f"{remote_dir.rstrip('/')}/archive"
     archive_latex = f"{remote_dir.rstrip('/')}/archive/latex"
+    by_company = f"{remote_dir.rstrip('/')}/by_company"
     cmd = _ssh_base(host, key) + [
-        f"mkdir -p '{remote_dir}' '{latex}' '{archive}' '{archive_latex}'"
+        f"mkdir -p '{remote_dir}' '{latex}' '{archive}' '{archive_latex}' '{by_company}'"
     ]
     if dry_run:
         print(f"dry-run: {' '.join(cmd)}")
@@ -1801,12 +1831,13 @@ def sync_via_staging(
     applied_pdf |= set(allow_info.get("allow_pdf") or ())
     applied_tex |= set(allow_info.get("allow_tex") or ())
     applied_ids = set(allow_info.get("applied_ids") or ())
+    all_root = sync_all_at_root()
 
     for job_id, pdf, tex, naming in pairs:
         stem = naming["stem"]
         pdf_name = naming["pdf_name"]
         tex_name = naming["tex_name"]
-        is_applied = bool(naming.get("applied")) or job_id in applied_ids
+        is_applied = all_root or bool(naming.get("applied")) or job_id in applied_ids
         keep_pdf.add(pdf_name)
         keep_tex.add(tex_name)
         if is_applied:
@@ -1851,6 +1882,24 @@ def sync_via_staging(
                 to_stage.append((tex_rel, tex, state_key))
             else:
                 skipped += 1
+
+    for bc_pdf in collect_by_company_pdfs(RESUMES_DIR):
+        state_key = f"by_company/{bc_pdf.name}"
+        if force or needs_upload(state, state_key, bc_pdf):
+            to_stage.append((f"by_company/{bc_pdf.name}", bc_pdf, state_key))
+
+    root_allow_pdf = keep_pdf if all_root else applied_pdf
+    root_allow_tex = keep_tex if all_root else applied_tex
+    legacy_keep_pdf = (
+        _applied_new_format_names(root_allow_pdf) | keep_pdf
+        if all_root
+        else _applied_new_format_names(applied_pdf) | applied_keep_pdf
+    )
+    legacy_keep_tex = (
+        _applied_new_format_names(root_allow_tex, ext=".tex") | keep_tex
+        if all_root
+        else _applied_new_format_names(applied_tex, ext=".tex") | applied_keep_tex
+    )
 
     # Always mkdir first, then copy. Never listdir-sweep before SCP —
     # iCloud Desktop listings hang OpenSSH and leave Finder on a stale PDF.
@@ -1909,8 +1958,8 @@ def sync_via_staging(
                     host,
                     key,
                     remote_dir,
-                    allow_pdf=applied_pdf,
-                    allow_tex=applied_tex,
+                    allow_pdf=root_allow_pdf,
+                    allow_tex=root_allow_tex,
                     dry_run=False,
                 )
             except RuntimeError as e:
@@ -1920,8 +1969,8 @@ def sync_via_staging(
                     host,
                     key,
                     remote_dir,
-                    allow_pdf=applied_pdf,
-                    allow_tex=applied_tex,
+                    allow_pdf=root_allow_pdf,
+                    allow_tex=root_allow_tex,
                     dry_run=False,
                 )
             except RuntimeError as e:
@@ -1933,10 +1982,8 @@ def sync_via_staging(
                     host,
                     key,
                     remote_dir,
-                    keep_pdf=_applied_new_format_names(applied_pdf)
-                    | applied_keep_pdf,
-                    keep_tex=_applied_new_format_names(applied_tex, ext=".tex")
-                    | applied_keep_tex,
+                    keep_pdf=legacy_keep_pdf,
+                    keep_tex=legacy_keep_tex,
                     delete_pdf=delete_pdf,
                     delete_tex=delete_tex,
                     sweep_orphans=True,
@@ -1966,6 +2013,7 @@ def sync_via_staging(
         stage = Path(td) / "Resumes"
         (stage / "latex").mkdir(parents=True)
         (stage / "archive" / "latex").mkdir(parents=True)
+        (stage / "by_company").mkdir(parents=True)
         for remote_rel, local, _ in to_stage:
             dest = stage / remote_rel
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -2066,6 +2114,13 @@ def sync_via_staging(
             list(archive_latex_dir.glob("*.tex")) if archive_latex_dir.is_dir() else []
         )
         _scp_batch(arch_tex, "archive/latex")
+        by_co_dir = stage / "by_company"
+        by_co_files = (
+            [p for p in by_co_dir.iterdir() if p.is_file() and p.suffix.lower() == ".pdf"]
+            if by_co_dir.is_dir()
+            else []
+        )
+        _scp_batch(by_co_files, "by_company")
 
         if errors == 0:
             for _, local, state_key in to_stage:
@@ -2091,8 +2146,8 @@ def sync_via_staging(
                     host,
                     key,
                     remote_dir,
-                    allow_pdf=applied_pdf,
-                    allow_tex=applied_tex,
+                    allow_pdf=root_allow_pdf,
+                    allow_tex=root_allow_tex,
                     dry_run=False,
                 )
             except RuntimeError as e:
@@ -2102,8 +2157,8 @@ def sync_via_staging(
                     host,
                     key,
                     remote_dir,
-                    allow_pdf=applied_pdf,
-                    allow_tex=applied_tex,
+                    allow_pdf=root_allow_pdf,
+                    allow_tex=root_allow_tex,
                     dry_run=False,
                 )
             except RuntimeError as e:
@@ -2113,10 +2168,8 @@ def sync_via_staging(
                     host,
                     key,
                     remote_dir,
-                    keep_pdf=_applied_new_format_names(applied_pdf)
-                    | applied_keep_pdf,
-                    keep_tex=_applied_new_format_names(applied_tex, ext=".tex")
-                    | applied_keep_tex,
+                    keep_pdf=legacy_keep_pdf,
+                    keep_tex=legacy_keep_tex,
                     delete_pdf=delete_pdf,
                     delete_tex=delete_tex,
                     sweep_orphans=True,
@@ -2391,7 +2444,7 @@ def plan_job_fast_sync(
             "job_id": job_id,
         }
     jid, pdf, tex, naming = pairs[0]
-    applied = bool(naming.get("applied"))
+    applied = sync_all_at_root() or bool(naming.get("applied"))
     pdf_rel = naming["pdf_name"] if applied else f"archive/{naming['pdf_name']}"
     tex_rel = (
         f"latex/{naming['tex_name']}" if applied else f"archive/latex/{naming['tex_name']}"

@@ -123,7 +123,7 @@ def write_captcha_waiting_marker(
     }
     try:
         json_path.parent.mkdir(parents=True, exist_ok=True)
-        json_path.write_text(json.dumps(payload, indent=2) + "\n")
+        json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         md_path.write_text(
             "# CAPTCHA waiting — human gate\n\n"
             f"**{CAPTCHA_WAIT_MESSAGE}**\n\n"
@@ -141,7 +141,8 @@ def write_captcha_waiting_marker(
             "- Overlay shows **Continue** during CAPTCHA wait (never auto-solves).\n"
             f"- Or touch `.fill_continue` (also accepted during CAPTCHA wait).\n"
             f"- pid={os.getpid()} blocker={blocker}\n"
-            f"- url={(page_url or '')[:200]}\n"
+            f"- url={(page_url or '')[:200]}\n",
+            encoding="utf-8",
         )
     except Exception as e:
         payload["marker_error"] = str(e)[:120]
@@ -451,6 +452,16 @@ async def wait_for_human_captcha(
     # 2nd (overlay / Enter / sentinel) force-resumes (user intent).
     continue_while_visible = 0
     last_overlay_continue_count = 0
+    last_overlay_paused = True
+    try:
+        from fill_pause import read_fill_pause_state
+
+        st0 = await read_fill_pause_state(page, assume_paused_on_error=True)
+        last_overlay_continue_count = int(st0.get("continueCount") or 0)
+        last_overlay_paused = bool(st0.get("paused", True))
+    except Exception:
+        last_overlay_continue_count = 0
+        last_overlay_paused = True
 
     def _finish(
         via: str,
@@ -576,8 +587,8 @@ async def wait_for_human_captcha(
                 await asyncio.sleep(0.75)
                 continue
 
-            # Overlay Continue: prefer continueCount (survives gate re-arm race
-            # that resets paused=true) plus !paused while gated.
+            # Overlay Continue: prefer explicit continueCount increments.
+            # Also accept paused=false when the overlay is installed/gated.
             try:
                 from fill_pause import read_fill_pause_state
 
@@ -586,8 +597,16 @@ async def wait_for_human_captcha(
                     cc = int(st.get("continueCount") or 0)
                 except (TypeError, ValueError):
                     cc = 0
+                paused_now = bool(st.get("paused", True))
                 overlay_hit = bool(st.get("captcha_gated")) and (
-                    (not st.get("paused")) or (cc > last_overlay_continue_count)
+                    (
+                        cc > last_overlay_continue_count
+                        or (
+                            bool(st.get("installed"))
+                            and last_overlay_paused
+                            and (not paused_now)
+                        )
+                    )
                 )
                 if overlay_hit:
                     if cc > last_overlay_continue_count:
@@ -597,6 +616,7 @@ async def wait_for_human_captcha(
                         return finished
                     await asyncio.sleep(0.75)
                     continue
+                last_overlay_paused = paused_now
             except Exception:
                 pass
 

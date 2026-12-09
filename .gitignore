@@ -205,3 +205,14 @@ locks/
 skyvern_runtime/poll_opt_*/
 skyvern_runtime/poll_grok_*/
 skyvern_runtime/continuous_poll_discovery_merge/
+
+# Pi scratch that has held secret dumps. Never commit.
+tmp/orangepi_secrets*
+tmp/orangepi_*_cred.txt
+
+# Market Explorer owner presets (local JSON). README stays tracked.
+local/owner/*
+!local/owner/README.md
+
+# Dummy jobs.db for scripts/run_local_dashboard.sh (never prod).
+data/local-dev/

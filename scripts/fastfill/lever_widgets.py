@@ -26,6 +26,7 @@ from field_map import (
     DISABILITY,
     GENDER,
     HISPANIC,
+    HOW_HEARD,
     LGBTQIA,
     PORTFOLIO,
     PRONOUNS,
@@ -73,6 +74,14 @@ _LEVER_QUESTION_TYPES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"disabilit", re.I), DISABILITY),
     (
         re.compile(
+            r"how[\s_-]*did[\s_-]*you[\s_-]*(?:first[\s_-]*)?hear|"
+            r"how[\s_-]*you[\s_-]*heard|source[\s_-]*of[\s_-]*application",
+            re.I,
+        ),
+        HOW_HEARD,
+    ),
+    (
+        re.compile(
             r"worked[\s_-]*with|ever[\s_-]*worked|worked[\s_-]*for[\s_-]*this|"
             r"previously[\s_-]*employed|subsidiaries",
             re.I,
@@ -85,163 +94,274 @@ _LEVER_QUESTION_TYPES: list[tuple[re.Pattern[str], str]] = [
 _EEO_TYPES = frozenset({GENDER, HISPANIC, RACE, VETERAN, DISABILITY, LGBTQIA, PRONOUNS})
 
 # Discover Lever question blocks + radios/selects (page-evaluate, no Playwright refs).
-_LEVER_SCAN_JS = """() => {
-  const skipOpt = /^(yes|no|female|male|non-binary|select\\.\\.\\.)$/i;
-  const questionLabelFor = (el) => {
-    let block = el.closest('.application-question, fieldset, li, .section, div');
-    for (let i = 0; i < 8 && block; i++) {
-      const lines = (block.innerText || '').split('\\n')
-        .map((l) => l.trim())
-        .filter((l) => l.length > 15 && !skipOpt.test(l));
-      if (lines.length) return lines[0].slice(0, 200);
-      block = block.parentElement;
+# Each section declares ``label`` locally and catches errors so one bad node
+# cannot abort the whole scan (ReferenceError: label is not defined).
+_LEVER_SCAN_JS = r"""() => {
+  const skipOpt = /^(yes|no|female|male|non-binary|select\.\.\.)$/i;
+  const optionOnlyLine = /^(yes|no|female|male|non-binary|nonbinary|select\.\.\.)$/i;
+  const out = [];
+  // First line of a radio <label> is often the option ("Yes") plus a longer
+  // note. Never treat that option token as the question (eval leftover label
+  // "Yes" / unanswered_radio_group).
+  const substantiveQuestionLine = (text) => {
+    const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      if (line.length <= 12) continue;
+      if (skipOpt.test(line) || optionOnlyLine.test(line)) continue;
+      return line.slice(0, 200);
     }
     return '';
   };
-  const out = [];
-  const blocks = Array.from(document.querySelectorAll(
-    '.application-question, [class*="application-question"], ' +
-    'li.application-question, fieldset, .custom-question, ' +
-    '[data-qa*="question"], form .question'
-  ));
-  // Also walk labels that sit above radio groups (Lever cards)
-  const radioNames = new Set();
-  for (const inp of document.querySelectorAll('input[type=radio][name]')) {
-    radioNames.add(inp.getAttribute('name') || '');
-  }
-  for (const name of radioNames) {
-    if (!name) continue;
-    const radios = Array.from(
-      document.querySelectorAll(`input[type=radio][name="${CSS.escape(name)}"]`)
-    );
-    if (!radios.length) continue;
-    let label = questionLabelFor(radios[0]);
-    const first = radios[0];
-    if (!label || label.length < 12 || skipOpt.test(label)) {
-      const block = first.closest(
-        '.application-question, fieldset, li, [class*="question"], div'
-      );
-      if (block) {
-        const lab = block.querySelector('label, legend, .application-label, h4, p');
-        const t = ((lab && (lab.innerText || lab.textContent)) || '').trim();
-        if (t && t.length > 12 && !skipOpt.test(t)) label = t.split('\\n')[0].trim();
-      }
-    }
-    const options = radios.map((r) => {
-      let olab = '';
-      const id = r.id;
-      if (id) {
-        const l = document.querySelector(`label[for="${CSS.escape(id)}"]`);
-        if (l) olab = (l.innerText || l.textContent || '').trim();
-      }
-      if (!olab) {
-        const wrap = r.closest('label');
-        if (wrap) olab = (wrap.innerText || wrap.textContent || '').trim();
-      }
-      if (!olab) olab = r.value || '';
-      return { value: r.value || '', label: olab.slice(0, 120), checked: !!r.checked };
-    });
-    out.push({
-      kind: 'radio',
-      name,
-      label: label.slice(0, 200),
-      options,
-      anyChecked: options.some((o) => o.checked),
-    });
-  }
-  for (const sel of document.querySelectorAll('select')) {
-    const name = sel.getAttribute('name') || sel.id || '';
+  const questionLabelFor = (el) => {
     let label = '';
-    if (sel.id) {
-      const l = document.querySelector(`label[for="${CSS.escape(sel.id)}"]`);
-      if (l) label = (l.innerText || l.textContent || '').trim();
-    }
-    if (!label) {
-      const block = sel.closest(
-        '.application-question, fieldset, li, [class*="question"], div'
-      );
-      if (block) {
-        const lab = block.querySelector('label, legend, .application-label');
-        label = ((lab && (lab.innerText || lab.textContent)) || '').trim();
+    try {
+      let block = el && el.closest
+        ? el.closest('.application-question, fieldset, li, .section, div')
+        : null;
+      for (let i = 0; i < 8 && block; i++) {
+        const picked = substantiveQuestionLine(block.innerText || block.textContent || '');
+        if (picked) {
+          label = picked;
+          break;
+        }
+        block = block.parentElement;
       }
+    } catch (err) {
+      label = '';
     }
-    if (!label) label = name;
-    const options = Array.from(sel.options || []).map((o) => ({
-      value: o.value || '',
-      label: (o.textContent || '').trim().slice(0, 120),
-      selected: !!o.selected,
-    }));
-    const shown = (sel.options[sel.selectedIndex] &&
-      (sel.options[sel.selectedIndex].textContent || '').trim()) || '';
-    out.push({
-      kind: 'select',
-      name,
-      id: sel.id || '',
-      label: label.slice(0, 200),
-      options,
-      shown: shown.slice(0, 80),
-      placeholderish: !shown || /^select/i.test(shown) || shown === '—' || shown === '-',
+    return String(label || '');
+  };
+  try {
+    const radioNames = new Set();
+    document.querySelectorAll('input[type=radio][name]').forEach((inp) => {
+      radioNames.add(inp.getAttribute('name') || '');
     });
+    radioNames.forEach((name) => {
+      if (!name) return;
+      let label = '';
+      try {
+        const esc = CSS.escape(name);
+        const radios = Array.from(
+          document.querySelectorAll('input[type=radio][name="' + esc + '"]')
+        );
+        if (!radios.length) return;
+        const first = radios[0];
+        const qRoot = first.closest('.application-question, fieldset');
+        if (qRoot) {
+          const appLab = qRoot.querySelector('.application-label, legend');
+          label = substantiveQuestionLine(
+            (appLab && (appLab.innerText || appLab.textContent)) || ''
+          );
+        }
+        if (!label || label.length < 12 || skipOpt.test(label) || optionOnlyLine.test(label)) {
+          label = questionLabelFor(first);
+        }
+        if (!label || label.length < 12 || skipOpt.test(label) || optionOnlyLine.test(label)) {
+          const block = first.closest(
+            '.application-question, fieldset, [class*="question"]'
+          );
+          if (block) {
+            const picked = substantiveQuestionLine(block.innerText || block.textContent || '');
+            if (picked) label = picked;
+          }
+        }
+        if (skipOpt.test(label) || optionOnlyLine.test(label)) label = '';
+        const options = radios.map((r) => {
+          let olab = '';
+          try {
+            const id = r.id;
+            if (id) {
+              const l = document.querySelector(
+                'label[for="' + CSS.escape(id) + '"]'
+              );
+              if (l) olab = (l.innerText || l.textContent || '').trim();
+            }
+            if (!olab) {
+              const wrap = r.closest('label');
+              if (wrap) olab = (wrap.innerText || wrap.textContent || '').trim();
+            }
+            if (!olab) olab = r.value || '';
+          } catch (e) {
+            olab = r.value || '';
+          }
+          return {
+            value: r.value || '',
+            label: String(olab || '').slice(0, 120),
+            checked: !!r.checked,
+          };
+        });
+        out.push({
+          kind: 'radio',
+          name,
+          label: String(label || '').slice(0, 200),
+          options,
+          anyChecked: options.some((o) => o.checked),
+        });
+      } catch (err) {
+        /* skip bad radio group */
+      }
+    });
+  } catch (err) {
+    /* radio section */
   }
-  // Extra URL text inputs (company-specific "Utility Global" link etc.)
-  for (const inp of document.querySelectorAll(
-    'input[type=url], input[type=text][name*="url" i], ' +
-    'input[type=text][name*="website" i], input[type=text][placeholder*="http" i]'
-  )) {
-    const name = inp.getAttribute('name') || inp.id || '';
-    if (/email|phone|org|linkedin|github|twitter|portfolio|full.?name|^name$/i.test(name))
-      continue;
-    let label = '';
-    if (inp.id) {
-      const l = document.querySelector(`label[for="${CSS.escape(inp.id)}"]`);
-      if (l) label = (l.innerText || l.textContent || '').trim();
-    }
-    if (!label) {
-      const block = inp.closest('.application-question, fieldset, li, div');
-      if (block) {
-        const lab = block.querySelector('label, legend');
-        label = ((lab && (lab.innerText || lab.textContent)) || '').trim();
+  try {
+    document.querySelectorAll('select').forEach((sel) => {
+      let label = '';
+      try {
+        const name = sel.getAttribute('name') || sel.id || '';
+        if (sel.id) {
+          const l = document.querySelector(
+            'label[for="' + CSS.escape(sel.id) + '"]'
+          );
+          if (l) label = (l.innerText || l.textContent || '').trim();
+        }
+        if (!label) {
+          const block = sel.closest(
+            '.application-question, fieldset, li, [class*="question"], div'
+          );
+          if (block) {
+            const lab = block.querySelector('label, legend, .application-label');
+            label = ((lab && (lab.innerText || lab.textContent)) || '').trim();
+          }
+        }
+        if (!label) label = name;
+        const options = Array.from(sel.options || []).map((o) => ({
+          value: o.value || '',
+          label: (o.textContent || '').trim().slice(0, 120),
+          selected: !!o.selected,
+        }));
+        const shown = (sel.selectedIndex >= 0 && sel.options[sel.selectedIndex])
+          ? (sel.options[sel.selectedIndex].textContent || '').trim()
+          : '';
+        out.push({
+          kind: 'select',
+          name,
+          id: sel.id || '',
+          label: String(label || '').slice(0, 200),
+          options,
+          shown: shown.slice(0, 80),
+          placeholderish: !shown || /^select/i.test(shown) || shown === '—' || shown === '-',
+        });
+      } catch (err) {
+        /* skip bad select */
       }
-    }
-    const val = (inp.value || '').trim();
-    out.push({
-      kind: 'url',
-      name,
-      id: inp.id || '',
-      label: label.slice(0, 200),
-      value: val.slice(0, 200),
-      empty: !val,
     });
+  } catch (err) {
+    /* select section */
   }
-  // Card textareas + free-text (Home City, worked-here, etc.)
-  for (const inp of document.querySelectorAll(
-    'textarea[name*="cards"], input.card-field-input[type=text][name*="cards"], ' +
-    'input[type=text][name*="cards"][required]'
-  )) {
-    const name = inp.getAttribute('name') || '';
-    if (/eeo|pronoun|resume|cover|baseTemplate/i.test(name)) continue;
-    let label = '';
-    const directField = inp.closest('.application-field');
-    if (directField) {
-      const prev = directField.previousElementSibling;
-      if (prev && /application-label|question-label/i.test(prev.className || '')) {
-        label = (prev.innerText || prev.textContent || '').trim();
+  try {
+    document.querySelectorAll('.select__container').forEach((container) => {
+      let label = '';
+      try {
+        let lab = container.querySelector('label.select__label');
+        if (!lab) {
+          const parent = container.parentElement;
+          if (parent) lab = parent.querySelector('label.select__label');
+        }
+        if (!lab) {
+          const prev = container.previousElementSibling;
+          if (prev && prev.tagName === 'LABEL') lab = prev;
+        }
+        label = lab ? String(lab.innerText || lab.textContent || '').trim() : '';
+        const chips = Array.from(
+          container.querySelectorAll('.select__multi-value__label')
+        ).map((n) => String(n.textContent || '').trim()).filter(Boolean);
+        const single = container.querySelector('.select__single-value');
+        const shown = chips.length
+          ? chips.join(', ')
+          : (single ? String(single.textContent || '').trim() : '');
+        const placeholderish = !shown || /^select/i.test(shown);
+        out.push({
+          kind: 'gh_select',
+          name: '',
+          id: '',
+          label: label.slice(0, 200),
+          shown: shown.slice(0, 120),
+          placeholderish,
+          multi: chips.length > 0,
+        });
+      } catch (err) {
+        /* skip bad gh_select */
       }
-    }
-    if (!label) label = questionLabelFor(inp);
-    const val = (inp.value || '').trim();
-    const esc = CSS.escape(name);
-    out.push({
-      kind: inp.tagName === 'TEXTAREA' ? 'textarea' : 'text',
-      name,
-      id: inp.id || '',
-      label: label.slice(0, 200),
-      value: val.slice(0, 200),
-      empty: !val,
-      selector: inp.tagName === 'TEXTAREA'
-        ? `textarea[name="${esc}"]:visible`
-        : `input[name="${esc}"]:visible`,
     });
+  } catch (err) {
+    /* gh_select section */
+  }
+  try {
+    document.querySelectorAll(
+      'input[type=url], input[type=text][name*="url" i], ' +
+      'input[type=text][name*="website" i], input[type=text][placeholder*="http" i]'
+    ).forEach((inp) => {
+      let label = '';
+      try {
+        const name = inp.getAttribute('name') || inp.id || '';
+        if (/email|phone|org|linkedin|github|twitter|portfolio|full.?name|^name$/i.test(name))
+          return;
+        if (inp.id) {
+          const l = document.querySelector(
+            'label[for="' + CSS.escape(inp.id) + '"]'
+          );
+          if (l) label = (l.innerText || l.textContent || '').trim();
+        }
+        if (!label) {
+          const block = inp.closest('.application-question, fieldset, li, div');
+          if (block) {
+            const lab = block.querySelector('label, legend');
+            label = ((lab && (lab.innerText || lab.textContent)) || '').trim();
+          }
+        }
+        const val = (inp.value || '').trim();
+        out.push({
+          kind: 'url',
+          name,
+          id: inp.id || '',
+          label: String(label || '').slice(0, 200),
+          value: val.slice(0, 200),
+          empty: !val,
+        });
+      } catch (err) {
+        /* skip bad url field */
+      }
+    });
+  } catch (err) {
+    /* url section */
+  }
+  try {
+    document.querySelectorAll(
+      'textarea[name*="cards"], input.card-field-input[type=text][name*="cards"], ' +
+      'input[type=text][name*="cards"][required]'
+    ).forEach((inp) => {
+      let label = '';
+      try {
+        const name = inp.getAttribute('name') || '';
+        if (/eeo|pronoun|resume|cover|baseTemplate/i.test(name)) return;
+        const directField = inp.closest('.application-field');
+        if (directField) {
+          const prev = directField.previousElementSibling;
+          if (prev && /application-label|question-label/i.test(prev.className || '')) {
+            label = (prev.innerText || prev.textContent || '').trim();
+          }
+        }
+        if (!label) label = questionLabelFor(inp);
+        const val = (inp.value || '').trim();
+        const esc = CSS.escape(name);
+        out.push({
+          kind: inp.tagName === 'TEXTAREA' ? 'textarea' : 'text',
+          name,
+          id: inp.id || '',
+          label: String(label || '').slice(0, 200),
+          value: val.slice(0, 200),
+          empty: !val,
+          selector: inp.tagName === 'TEXTAREA'
+            ? 'textarea[name="' + esc + '"]:visible'
+            : 'input[name="' + esc + '"]:visible',
+        });
+      } catch (err) {
+        /* skip bad card text */
+      }
+    });
+  } catch (err) {
+    /* card text section */
   }
   return out;
 }"""
@@ -269,6 +389,8 @@ def classify_lever_question(label: str, *, name: str = "") -> str | None:
             return VETERAN
         if "disabilit" in low:
             return DISABILITY
+        if re.search(r"lgbtq|sexual[\s_-]*orientation", low):
+            return LGBTQIA
     fake = {
         "label": label,
         "name": name,
@@ -282,6 +404,7 @@ def classify_lever_question(label: str, *, name: str = "") -> str | None:
     if ftype in (
         WORK_AUTH,
         SPONSORSHIP,
+        HOW_HEARD,
         GENDER,
         HISPANIC,
         RACE,
@@ -474,6 +597,104 @@ def pick_eeo_radio_option(
     return best
 
 
+async def _lever_radio_checked(page, name: str, opt_value: str) -> bool:
+    if not name or not opt_value:
+        return False
+    try:
+        sel = (
+            f"input[type=radio][name={_css_attr(name)}]"
+            f"[value={_css_attr(opt_value)}]"
+        )
+        return bool(await page.locator(sel).first.is_checked())
+    except Exception:
+        return False
+
+
+async def _click_lever_radio_input(page, name: str, opt_value: str) -> bool:
+    if not name or not opt_value:
+        return False
+    sel = (
+        f"input[type=radio][name={_css_attr(name)}]"
+        f"[value={_css_attr(opt_value)}]"
+    )
+    loc = page.locator(sel).first
+    try:
+        await loc.scroll_into_view_if_needed(timeout=2000)
+    except Exception:
+        pass
+    try:
+        await loc.check(timeout=2500, force=True)
+        return True
+    except Exception:
+        try:
+            await loc.click(timeout=2500, force=True)
+            return True
+        except Exception:
+            return False
+
+
+async def _click_lever_radio_label(
+    page, name: str, opt_value: str, opt_label: str
+) -> bool:
+    if not name or not opt_value:
+        return False
+    sel = (
+        f"input[type=radio][name={_css_attr(name)}]"
+        f"[value={_css_attr(opt_value)}]"
+    )
+    loc = page.locator(sel).first
+    try:
+        inp_id = await loc.get_attribute("id")
+        if inp_id:
+            lab = page.locator(f"label[for={_css_attr(inp_id)}]").first
+            if await lab.count() > 0:
+                await lab.click(timeout=2500, force=True)
+                return True
+    except Exception:
+        pass
+    try:
+        wrap = loc.locator("xpath=ancestor::label[1]")
+        if await wrap.count() > 0:
+            await wrap.first.click(timeout=2500, force=True)
+            return True
+    except Exception:
+        pass
+    text = (opt_label or "").strip()
+    if text and len(text) <= 48:
+        try:
+            lab = page.locator("label").filter(
+                has_text=re.compile(re.escape(text[:40]), re.I)
+            )
+            if await lab.count() > 0:
+                await lab.first.click(timeout=2500, force=True)
+                return True
+        except Exception:
+            pass
+    return False
+
+
+async def _click_and_verify_lever_radio(
+    page,
+    name: str,
+    opt_value: str,
+    opt_label: str,
+    *,
+    label_first: bool = False,
+) -> tuple[bool, str]:
+    """Click radio input or label; verify checked. One strategy order per call."""
+    order = ("label", "input") if label_first else ("input", "label")
+    last = "miss"
+    for mode in order:
+        if mode == "input":
+            await _click_lever_radio_input(page, name, opt_value)
+        else:
+            await _click_lever_radio_label(page, name, opt_value, opt_label)
+        last = mode
+        if await _lever_radio_checked(page, name, opt_value):
+            return True, mode
+    return False, last
+
+
 async def fill_lever_widgets(
     page, values: dict[str, Any], *, report: dict | None = None
 ) -> list[dict]:
@@ -507,7 +728,10 @@ async def fill_lever_widgets(
         name = str(row.get("name") or "")
         ftype = classify_lever_question(label, name=name)
         if not ftype:
-            # Unclassified unanswered radios → Flash leftover (do not silent-skip)
+            # Unclassified unanswered radios → Flash leftover (do not silent-skip).
+            # URL / card text still fall through: company links such as
+            # urls[Other] ("Utility Global") do not classify, and the early
+            # continue was leaving them blank (vision FAIL_BLANK).
             if kind == "radio" and not row.get("anyChecked"):
                 results.append(
                     {
@@ -521,8 +745,87 @@ async def fill_lever_widgets(
                         "flash_candidate": True,
                     }
                 )
-            continue
+                continue
+            if kind not in ("url", "text", "textarea"):
+                continue
         if ftype in filled_types and ftype != PORTFOLIO:
+            continue
+
+        if kind == "gh_select" and ftype == HOW_HEARD:
+            shown = str(row.get("shown") or "").strip()
+            if not row.get("placeholderish") and shown:
+                try:
+                    from fill_verify import how_heard_candidates
+
+                    for cand in how_heard_candidates(values):
+                        if cand and cand.lower() in shown.lower():
+                            filled_types.add(HOW_HEARD)
+                            results.append(
+                                {
+                                    "ok": True,
+                                    "verified": True,
+                                    "type": HOW_HEARD,
+                                    "label": label[:80],
+                                    "via": "lever_widgets",
+                                    "reason": "already_correct",
+                                    "value": shown[:120],
+                                    "readback": shown[:120],
+                                    "mode": "gh_select",
+                                }
+                            )
+                            break
+                except Exception:
+                    pass
+                if HOW_HEARD in filled_types:
+                    continue
+            try:
+                from fill_verify import how_heard_candidates
+                from gh_select import fill_gh_select
+
+                hh_val = str(values.get(HOW_HEARD) or "LinkedIn")
+                cands = how_heard_candidates(values)
+                res = await fill_gh_select(
+                    page,
+                    label,
+                    hh_val,
+                    field_type=HOW_HEARD,
+                    aliases=cands,
+                    report=report,
+                )
+            except Exception as e:
+                results.append(
+                    {
+                        "ok": False,
+                        "type": HOW_HEARD,
+                        "label": label[:80],
+                        "via": "lever_widgets",
+                        "reason": f"how_heard_failed:{e}"[:100],
+                        "flash_candidate": True,
+                        "mode": "gh_select",
+                    }
+                )
+                continue
+            ok = bool(res.get("ok") and res.get("verified"))
+            results.append(
+                {
+                    "ok": ok,
+                    "verified": ok,
+                    "type": HOW_HEARD,
+                    "label": label[:80],
+                    "via": "lever_widgets",
+                    "value": str(res.get("value") or hh_val)[:120],
+                    "readback": str(
+                        res.get("readback") or res.get("shown") or res.get("picked") or ""
+                    )[:120],
+                    "picked": str(res.get("picked") or "")[:120],
+                    "mode": "gh_select",
+                    "reason": res.get("error") or ("committed" if ok else "multiselect_uncommitted"),
+                    "flash_candidate": not ok,
+                    "aliases_tried": res.get("aliases_tried"),
+                }
+            )
+            if ok:
+                filled_types.add(HOW_HEARD)
             continue
 
         if kind == "radio" and ftype in (WORK_AUTH, SPONSORSHIP):
@@ -559,78 +862,13 @@ async def fill_lever_widgets(
                 continue
             opt_label = str(pick.get("label") or pick.get("value") or "")
             opt_value = str(pick.get("value") or "")
-            clicked = False
-            # Prefer name+value (Lever has many Yes/No groups — label click is ambiguous)
-            if name and opt_value:
-                try:
-                    sel = f'input[type=radio][name={_css_attr(name)}][value={_css_attr(opt_value)}]'
-                    loc = page.locator(sel).first
-                    await loc.check(timeout=2500, force=True)
-                    clicked = True
-                except Exception:
-                    try:
-                        await page.locator(sel).first.click(timeout=2500, force=True)
-                        clicked = True
-                    except Exception:
-                        clicked = False
-            if not clicked and opt_label and len(opt_label) > 3:
-                try:
-                    loc = page.get_by_label(re.compile(re.escape(opt_label[:40]), re.I))
-                    if await loc.count() > 0:
-                        await loc.first.click(timeout=2500, force=True)
-                        clicked = True
-                except Exception:
-                    clicked = False
-            if not clicked and name and opt_value:
-                try:
-                    sel = f'input[type=radio][name={_css_attr(name)}][value={_css_attr(opt_value)}]'
-                    loc = page.locator(sel).first
-                    await loc.check(timeout=2500, force=True)
-                    clicked = True
-                except Exception as e:
-                    results.append(
-                        {
-                            "ok": False,
-                            "type": ftype,
-                            "label": label[:80],
-                            "via": "lever_widgets",
-                            "reason": f"radio_click_failed:{e}"[:100],
-                            "flash_candidate": True,
-                        }
-                    )
-                    continue
-            if not clicked:
-                results.append(
-                    {
-                        "ok": False,
-                        "type": ftype,
-                        "label": label[:80],
-                        "via": "lever_widgets",
-                        "reason": "radio_not_clicked",
-                        "flash_candidate": True,
-                    }
+            verified, mode = await _click_and_verify_lever_radio(
+                page, name, opt_value, opt_label, label_first=False
+            )
+            if not verified:
+                verified, mode = await _click_and_verify_lever_radio(
+                    page, name, opt_value, opt_label, label_first=True
                 )
-                continue
-            # Verify checked
-            verified = False
-            try:
-                if name and opt_value:
-                    sel = f'input[type=radio][name={_css_attr(name)}][value={_css_attr(opt_value)}]'
-                    verified = bool(await page.locator(sel).first.is_checked())
-                if not verified and name:
-                    verified = bool(
-                        await page.evaluate(
-                            """(n) => {
-                              const el = document.querySelector(
-                                `input[type=radio][name="${CSS.escape(n)}"]:checked`
-                              );
-                              return !!el;
-                            }""",
-                            name,
-                        )
-                    )
-            except Exception:
-                verified = clicked
             results.append(
                 {
                     "ok": verified,
@@ -642,7 +880,9 @@ async def fill_lever_widgets(
                     "readback": opt_label[:80],
                     "picked": opt_label[:80],
                     "mode": "radio",
+                    "click_mode": mode,
                     "flash_candidate": not verified,
+                    "reason": "radio_verified" if verified else "radio_unchecked_left",
                 }
             )
             if verified:
@@ -650,6 +890,19 @@ async def fill_lever_widgets(
             continue
 
         if kind == "radio" and ftype in _EEO_TYPES:
+            if ftype == LGBTQIA and not str(values.get(LGBTQIA) or "").strip():
+                results.append(
+                    {
+                        "ok": False,
+                        "verified": False,
+                        "type": LGBTQIA,
+                        "label": label[:80],
+                        "via": "lever_widgets",
+                        "reason": "lgbtqia_no_value",
+                        "flash_candidate": True,
+                    }
+                )
+                continue
             desired_eeo = str(values.get(ftype) or "")
             if row.get("anyChecked"):
                 want = pick_eeo_radio_option(
@@ -697,44 +950,13 @@ async def fill_lever_widgets(
                 continue
             opt_label = str(pick.get("label") or pick.get("value") or "")
             opt_value = str(pick.get("value") or "")
-            clicked = False
-            try:
-                if opt_label:
-                    loc = page.get_by_label(re.compile(re.escape(opt_label[:40]), re.I))
-                    if await loc.count() > 0:
-                        await loc.first.click(timeout=2500, force=True)
-                        clicked = True
-            except Exception:
-                clicked = False
-            if not clicked and name and opt_value:
-                try:
-                    sel = f'input[type=radio][name={_css_attr(name)}][value={_css_attr(opt_value)}]'
-                    loc = page.locator(sel).first
-                    await loc.check(timeout=2500, force=True)
-                    clicked = True
-                except Exception:
-                    try:
-                        await page.locator(sel).first.click(timeout=2500, force=True)
-                        clicked = True
-                    except Exception as e:
-                        results.append(
-                            {
-                                "ok": False,
-                                "type": ftype,
-                                "label": label[:80],
-                                "via": "lever_widgets",
-                                "reason": f"eeo_radio_click_failed:{e}"[:100],
-                                "flash_candidate": True,
-                            }
-                        )
-                        continue
-            verified = False
-            try:
-                if name and opt_value:
-                    sel = f'input[type=radio][name={_css_attr(name)}][value={_css_attr(opt_value)}]'
-                    verified = bool(await page.locator(sel).first.is_checked())
-            except Exception:
-                verified = clicked
+            verified, mode = await _click_and_verify_lever_radio(
+                page, name, opt_value, opt_label, label_first=False
+            )
+            if not verified:
+                verified, mode = await _click_and_verify_lever_radio(
+                    page, name, opt_value, opt_label, label_first=True
+                )
             results.append(
                 {
                     "ok": verified,
@@ -746,7 +968,9 @@ async def fill_lever_widgets(
                     "readback": opt_label[:80],
                     "picked": opt_label[:80],
                     "mode": "radio",
+                    "click_mode": mode,
                     "flash_candidate": not verified,
+                    "reason": "eeo_radio_verified" if verified else "radio_unchecked_left",
                 }
             )
             if verified:
@@ -1162,6 +1386,9 @@ def self_test() -> None:
     assert (
         classify_lever_question("Do you identify as part of the LGBTQIA+ community?")
         == LGBTQIA
+    )
+    assert (
+        classify_lever_question("How did you hear about this position?") == HOW_HEARD
     )
     assert classify_lever_question("Pronouns", name="pronouns") == PRONOUNS
     pron = pick_eeo_radio_option(

@@ -9,7 +9,7 @@
 #
 # Profile: C:\Users\yoges\AppData\Local\JobHunter\ChromePartyRock
 # Chrome:  C:\Program Files\Google\Chrome\Application\chrome.exe
-# URL:     https://partyrock.aws/  (or Testing/Real app via --test/--real)
+# URL:     Best-Resume-v1 via partyrock_config.py (--test/--real select json key; same URL in prod)
 # CDP:     :18800 (shared with tailor_resume.py)
 #
 # GPU: HKCU GpuPreference=1 (power saving / AMD iGPU). Do not pass --disable-gpu when

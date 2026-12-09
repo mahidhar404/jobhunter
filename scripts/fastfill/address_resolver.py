@@ -114,13 +114,13 @@ def _header_text(text: str) -> str:
 def extract_resume_city_state(text: str) -> tuple[str, str] | None:
     """Extract ``City, ST`` under the resume name; Remote uses bank policy."""
     header = _header_text(text)
-    matches = list(CITY_STATE_RE.finditer(header))
-    if not matches:
-        return None
-    city, state = matches[0].group(1).strip(), matches[0].group(2).upper()
-    if state == "US":
-        return None
-    return city, state
+    for match in CITY_STATE_RE.finditer(header):
+        city, state = match.group(1).strip(), match.group(2).upper()
+        if state == "US":
+            continue
+        if state in STATE_ZIP_SAMPLES:
+            return city, state
+    return None
 
 
 def _load_bank(path: Path) -> dict:
@@ -196,6 +196,8 @@ def resolve_apartment_address(
     state = str(state or "").strip().upper()
     if not city or not re.fullmatch(r"[A-Z]{2}", state):
         raise ValueError(f"need a US city and two-letter state, got {city!r}, {state!r}")
+    if state not in STATE_ZIP_SAMPLES:
+        raise ValueError(f"unknown US state code: {state!r}")
     path = Path(bank_path)
     with _locked_bank(path):
         data = _load_bank(path)

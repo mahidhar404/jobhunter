@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Single source of truth for PartyRock tailor app URLs.
 
-Dashboard Test Mode ON  → test URL (Best-Resume-v1)
-Dashboard Test Mode OFF → real URL (Best-Resume-v1)
+Dashboard Test Mode ON/OFF → same Best-Resume-v1 URL (partyrock.json test+real keys).
+Test Mode only changes fill identity (dummy vs profile.json), not the PartyRock app link.
 
 Used by tailor_resume.py, open_partyrock.sh, and dashboard/server.py.
+
+Fixture index (UI + LaTeX template prompts): scripts/fixtures/README.md
 """
 from __future__ import annotations
 
@@ -17,10 +19,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "partyrock.json"
 
+# Canonical live PartyRock app (dashboard Test Mode ON/OFF, tailor, open_partyrock).
+CANONICAL_PARTYROCK_URL = (
+    "https://partyrock.aws/u/yo68749/RJGhan0kz/Best-Resume-v1"
+)
+
 # Fallbacks if partyrock.json is missing (keep in sync with that file).
 _DEFAULTS = {
-    "test": "https://partyrock.aws/u/yo68749/RJGhan0kz/Best-Resume-v1",
-    "real": "https://partyrock.aws/u/yo68749/RJGhan0kz/Best-Resume-v1",
+    "test": CANONICAL_PARTYROCK_URL,
+    "real": CANONICAL_PARTYROCK_URL,
 }
 
 
@@ -38,8 +45,10 @@ def load_partyrock_urls() -> dict[str, str]:
 
 
 def partyrock_url(*, test_mode: bool = False) -> str:
-    """Production default is Best Resume v1 (real). Test key only when asked."""
+    """Resolve PartyRock app URL. Prod: test and real keys are identical (Best-Resume-v1)."""
     urls = load_partyrock_urls()
+    if urls["test"] == urls["real"]:
+        return urls["real"]
     return urls["test"] if test_mode else urls["real"]
 
 
@@ -100,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
         "--test-mode",
         action="store_true",
         default=None,
-        help="Use Testing app URL",
+        help="Select partyrock.json test key (same Best-Resume-v1 URL as --real in prod)",
     )
     parser.add_argument(
         "--real",

@@ -292,8 +292,16 @@ ON CONFLICT(id) DO UPDATE SET
     payload_json=excluded.payload_json
 """
 
+def _initial_db_path() -> Path:
+    """Honor JOBHUNTER_JOBS_DB so a local dashboard never opens prod jobs.db."""
+    raw = (os.environ.get("JOBHUNTER_JOBS_DB") or "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return DEFAULT_DB_PATH
+
+
 # Module-level path override (tests / dashboard can re-point).
-_db_path: Path = DEFAULT_DB_PATH
+_db_path: Path = _initial_db_path()
 _write_lock = threading.RLock()
 
 

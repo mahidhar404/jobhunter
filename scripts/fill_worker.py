@@ -73,13 +73,14 @@ def _run_fill_job(payload: dict, *, worker_token: str) -> None:
         apply_url,
         "--job-id",
         job_id,
-        "--report",
+        "--out",
         str(ROOT / "logs" / f"fastfill_report_{job_id}.json"),
     ]
     if test_mode:
         cmd.append("--test-mode")
     if headed:
         cmd.append("--headed")
+        cmd.append("--force-live")
 
     env = os.environ.copy()
     env.setdefault("TEST_MODE", "1" if test_mode else "0")

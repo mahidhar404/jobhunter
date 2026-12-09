@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Applicant dashboard — OmniDex</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/satellite.css">
+<style>
+  html, body { min-height: 100%; font-size: 13px; }
+  .adb-sub { color: var(--text-dim); font-size: 11px; max-width: 560px; margin: 2px 0 0; }
+  #meta { font-size: 11px; color: var(--text-mute); font-family: var(--mono); margin-left: auto; }
+  main { max-width: 1280px; display: grid; gap: 14px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; }
+  .card .k { color: var(--text-dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .card .v { font-size: 22px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  section { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 11px 13px; }
+  section h2 { font-size: 11px; margin: 0 0 8px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--text-dim); font-weight: 500; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .ok { color: var(--green); } .warn { color: var(--orange); } .bad { color: var(--red); } .mute { color: var(--text-mute); }
+  .notebox { border-left: 3px solid var(--blue); background: var(--blue-dim); padding: 8px 12px; border-radius: 4px; margin: 4px 0; font-size: 12px; }
+  .alert-warn { border-left: 3px solid var(--orange); padding: 6px 10px; margin: 4px 0; background: #e8913a14; border-radius: 4px; font-size: 12px; }
+  .alert-info { border-left: 3px solid var(--blue); padding: 6px 10px; margin: 4px 0; background: var(--blue-dim); border-radius: 4px; font-size: 12px; }
+  a.job-link { color: var(--blue); text-decoration: none; }
+  a.job-link:hover { text-decoration: underline; }
+  .preset-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+  select { background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 10px; color: var(--text); font: inherit; min-width: 200px; }
+</style>
+</head>
+<body>
+<a class="satellite-skip-link" href="#satellite-main">Skip to main content</a>
+<header class="satellite-header">
+  <a class="satellite-brand" href="/" title="OmniDex dashboard"><span class="mark">OmniDex</span></a>
+  <div>
+    <h1 class="satellite-title">Applicant dashboard</h1>
+    <p class="adb-sub">Checklist pipeline, ATS difficulty, open-queue aging — LLM-free reads from jobs.db. Filter presets sync to Cases via localStorage.</p>
+  </div>
+  <span class="sp"></span>
+  <nav class="satellite-nav" aria-label="OmniDex satellite navigation">
+    <a href="/">Dashboard</a>
+    <a href="/market">Intel</a>
+    <a href="/market/explore">Explorer</a>
+    <a href="/hive">Hive</a>
+    <a href="/cover-letter">Cover letter</a>
+    <a href="/applicant/funnel">Funnel</a>
+    <a href="/applicant/checklist">Checklist</a>
+    <a href="/applicant/prep">Prep</a>
+    <a href="/applicant/gap">Gap</a>
+    <a href="/applicant/signals">Signals</a>
+    <a href="/applicant/dashboard" aria-current="page">Hub</a>
+    <a href="/tools/glossary">Glossary</a>
+  </nav>
+</header>
+<div class="satellite-toolbar">
+  <label>scope
+    <select id="scope">
+      <option value="pipeline" selected>Pipeline</option>
+      <option value="open">Open</option>
+      <option value="ready">Ready</option>
+      <option value="all">All non-deleted</option>
+    </select>
+  </label>
+  <button id="refresh" type="button" class="satellite-btn">Refresh</button>
+  <span id="meta"></span>
+</div>
+<main id="satellite-main" tabindex="-1" aria-live="polite"><div class="notebox">Loading…</div></main>
+<script src="/ops_filter_presets.js"></script>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function load(force) {
+  const scope = $('#scope').value;
+  const q = new URLSearchParams({ scope });
+  if (force) q.set('refresh', '1');
+  const r = await fetch('/api/applicant/dashboard?' + q, { credentials: 'same-origin' });
+  if (r.status === 401) { location.href = '/login'; return; }
+  const d = await r.json();
+  if (!d.ok) {
+    $('#satellite-main').innerHTML = '<div class="notebox bad">' + esc(d.error || 'unavailable') + '</div>';
+    return;
+  }
+  $('#meta').textContent = d.generated_at || '';
+  render(d);
+}
+
+function render(d) {
+  const ck = d.checklist || {};
+  const s = ck.summary || {};
+  const ag = d.aging || {};
+  const ats = d.ats || {};
+  let html = '<div class="cards">';
+  const cards = [
+    ['Pipeline jobs', s.total],
+    ['Checklist complete', s.complete],
+    ['Awaiting fill', s.awaiting_fill],
+    ['Open (aging)', ag.n_open],
+    ['ATS scored', ats.n_pipeline],
+  ];
+  for (const [k, v] of cards) html += '<div class="card"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v ?? '—') + '</div></div>';
+  html += '</div>';
+
+  html += '<section><h2>Aging alerts</h2>';
+  if (!(ag.alerts || []).length) html += '<p class="mute">No open jobs past aging thresholds (or missing created_at).</p>';
+  for (const a of (ag.alerts || [])) {
+    html += '<div class="' + (a.level === 'warn' ? 'alert-warn' : 'alert-info') + '">' + esc(a.message) + '</div>';
+    if (a.sample && a.sample.length) {
+      html += '<table><thead><tr><th>Company</th><th>Title</th><th class="n">Days</th></tr></thead><tbody>';
+      for (const row of a.sample) {
+        html += '<tr><td>' + esc(row.company) + '</td><td><a class="job-link" href="/?highlight=' +
+          encodeURIComponent(row.id || '') + '">' + esc(row.title) + '</a></td><td class="n">' + esc(row.age_days) + '</td></tr>';
+      }
+      html += '</tbody></table>';
+    }
+  }
+  html += '<p class="mute">' + esc(ag.note || '') + '</p></section>';
+
+  html += '<section><h2>ATS difficulty (pipeline)</h2><p class="mute">' + esc(ats.note || '') + '</p>';
+  html += '<table><thead><tr><th>ATS</th><th class="n">Jobs</th><th class="n">Ease</th><th>Tier</th></tr></thead><tbody>';
+  for (const row of (ats.by_ats || []).slice(0, 10)) {
+    html += '<tr><td>' + esc(row.ats) + '</td><td class="n">' + esc(row.count) + '</td><td class="n">' +
+      esc(row.ease_score ?? '—') + '</td><td>' + esc(row.tier) + '</td></tr>';
+  }
+  html += '</tbody></table><h2 style="margin-top:12px">Hardest applies</h2><table><thead><tr><th>Company</th><th>Title</th><th>ATS</th><th class="n">Ease</th></tr></thead><tbody>';
+  for (const row of (ats.hardest_jobs || []).slice(0, 8)) {
+    html += '<tr><td>' + esc(row.company) + '</td><td><a class="job-link" href="/?highlight=' +
+      encodeURIComponent(row.id || '') + '">' + esc(row.title) + '</a></td><td>' + esc(row.ats) +
+      '</td><td class="n">' + esc(row.ease_score) + '</td></tr>';
+  }
+  html += '</tbody></table></section>';
+
+  html += '<section><h2>Checklist pipeline <a class="job-link" href="/applicant/checklist">full view →</a></h2><table><thead><tr><th>Company</th><th>Title</th><th>Blocking</th></tr></thead><tbody>';
+  for (const row of (ck.jobs || []).slice(0, 10)) {
+    html += '<tr><td>' + esc(row.company) + '</td><td><a class="job-link" href="/?highlight=' +
+      encodeURIComponent(row.id || '') + '">' + esc(row.title) + '</a></td><td class="mute">' +
+      esc(row.blocking_step || '—') + '</td></tr>';
+  }
+  if (!(ck.jobs || []).length) html += '<tr><td colspan="3" class="mute">No jobs in scope.</td></tr>';
+  html += '</tbody></table></section>';
+
+  html += '<section aria-label="Cases filter presets"><h2>Cases filter presets (localStorage)</h2>';
+  html += '<p class="mute">Apply on this device, then open <a class="job-link" href="/">Cases</a> — same browser profile shares presets.</p>';
+  html += '<div class="preset-row"><select id="hub-preset-select" aria-label="Saved preset"></select>';
+  html += '<button type="button" id="hub-preset-apply" class="satellite-btn">Apply to Cases</button>';
+  html += '<a class="satellite-btn" href="/" style="text-decoration:none;display:inline-block">Open Cases</a></div>';
+  html += '<div class="notebox" id="hub-preset-note"></div></section>';
+
+  $('#satellite-main').innerHTML = html;
+  bindHubPresets();
+}
+
+function bindHubPresets() {
+  const sel = $('#hub-preset-select');
+  const note = $('#hub-preset-note');
+  if (!sel || !window.OpsFilterPresets) return;
+  const store = OpsFilterPresets.readLocal();
+  sel.innerHTML = (store.presets || []).map(p =>
+    '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>'
+  ).join('') || '<option value="">(load presets from Cases first)</option>';
+  $('#hub-preset-apply').onclick = () => {
+    const p = (store.presets || []).find(x => x.id === sel.value);
+    if (!p) { note.textContent = 'Select a preset.'; return; }
+    store.active_id = p.id;
+    OpsFilterPresets.writeLocal(store);
+    note.textContent = 'Preset “' + p.name + '” marked active. Open Cases — use Filters → Apply preset, or save filters there first.';
+  };
+  fetch('/api/applicant/filter-presets', { credentials: 'same-origin' }).then(r => r.json()).then(body => {
+    if (body && body.presets) {
+      OpsFilterPresets.writeLocal(body);
+      bindHubPresets();
+    }
+  }).catch(() => {});
+}
+
+$('#scope').addEventListener('change', () => load(false));
+$('#refresh').addEventListener('click', () => load(true));
+load(false);
+</script>
+<script src="/satellite_nav.js" defer></script>
+</body>
+</html>

@@ -3,8 +3,6 @@
 Auto-generated from UNFILLABLE_AFTER_2 / chronic selector fails.
 Avoid strategies below on matching label patterns.
 
-- **combobox** (greenhouse): avoid `leftover_miss_scan` — UNFILLABLE_AFTER_2: l01_miss_scan:empty_required_select (seen=1, updated=2026-08-11T09:09:45Z)
-- **how did you hear about this role?*** (greenhouse): avoid `retry_same_selector` — UNFILLABLE_AFTER_2 (seen=1, updated=2026-08-11T09:11:30Z)
 - **capco job candidate privacy notice acknowledgement*** (greenhouse): avoid `retry_same_selector` — UNFILLABLE_AFTER_2 (seen=1, updated=2026-08-11T09:11:30Z)
 - **please identify your race or ethnicity*** (greenhouse): avoid `retry_same_selector` — UNFILLABLE_AFTER_2 (seen=1, updated=2026-08-11T09:11:30Z)
 - **do you now or will you in the future, require sponsorship for employment, visa s** (greenhouse): avoid `retry_same_selector` — UNFILLABLE_AFTER_2 (seen=1, updated=2026-08-11T09:11:30Z)
@@ -84,3 +82,5 @@ Avoid strategies below on matching label patterns.
 - **email** (unknown): avoid `iframe_login` — UNFILLABLE_AFTER_2: unverified_readback (seen=1, updated=2026-08-18T11:38:47Z)
 - **password** (unknown): avoid `iframe_login` — UNFILLABLE_AFTER_2: unverified_readback (seen=1, updated=2026-08-18T11:38:47Z)
 - **twitter url** (lever): avoid `refill_pass_1` — UNFILLABLE_AFTER_2: no_value (seen=1, updated=2026-08-19T13:23:57Z)
+- **yes - i consent to receiving text messages** (ashby): avoid `low_success_selector` — unverified_readback (seen=6, updated=2026-10-28T16:41:55Z)
+- **check yes or no to indicate your agreement to receive text m** (ashby): avoid `low_success_selector` — unverified_readback (seen=8, updated=2026-10-29T04:18:09Z)

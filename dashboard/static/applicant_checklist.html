@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Application checklist — OmniDex</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/satellite.css">
+<style>
+  html, body { min-height: 100%; font-size: 13px; }
+  .acl-sub { color: var(--text-dim); font-size: 11px; max-width: 520px; margin: 2px 0 0; }
+  #meta { font-size: 11px; color: var(--text-mute); font-family: var(--mono); margin-left: auto; }
+  main { max-width: 1320px; display: grid; gap: 14px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 10px; }
+  .card, section {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 11px 13px;
+  }
+  .card .k { color: var(--text-dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .card .v { font-size: 22px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  section h2 {
+    font-size: 11px; margin: 0 0 8px; color: var(--text-dim);
+    text-transform: uppercase; letter-spacing: 0.06em;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--text-dim); font-weight: 500; }
+  td.n, th.n { text-align: center; font-variant-numeric: tabular-nums; width: 72px; }
+  .ok { color: var(--green); } .warn { color: var(--orange); } .bad { color: var(--red); } .mute { color: var(--text-mute); }
+  .step { font-size: 10px; display: block; line-height: 1.35; max-width: 140px; }
+  .notebox {
+    border-left: 3px solid var(--blue); background: var(--blue-dim); padding: 8px 12px;
+    border-radius: 4px; margin: 4px 0; font-size: 12px;
+  }
+  a.job-link { color: var(--blue); text-decoration: none; }
+  a.job-link:hover { text-decoration: underline; }
+  .satellite-toolbar label { color: var(--text-dim); font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
+  .satellite-toolbar select { max-width: 200px; }
+</style>
+</head>
+<body>
+<a class="satellite-skip-link" href="#satellite-main">Skip to main content</a>
+<header class="satellite-header">
+  <a class="satellite-brand" href="/" title="OmniDex dashboard"><span class="mark">OmniDex</span></a>
+  <div>
+    <h1 class="satellite-title">Application checklist</h1>
+    <p class="acl-sub" id="basis">Per-job pipeline: discovered → ready → filled (leftovers). LLM-free reads from jobs.db only.</p>
+  </div>
+  <span class="sp"></span>
+  <nav class="satellite-nav" aria-label="OmniDex satellite navigation">
+    <a href="/">Dashboard</a>
+    <a href="/market">Intel</a>
+    <a href="/market/explore">Explorer</a>
+    <a href="/hive">Hive</a>
+    <a href="/cover-letter">Cover letter</a>
+    <a href="/applicant/funnel">Funnel</a>
+    <a href="/applicant/checklist" aria-current="page">Checklist</a>
+    <a href="/applicant/prep">Prep</a>
+    <a href="/applicant/gap">Gap</a>
+    <a href="/applicant/signals">Signals</a>
+    <a href="/applicant/dashboard">Hub</a>
+    <a href="/tools/glossary">Glossary</a>
+  </nav>
+</header>
+<div class="satellite-toolbar">
+  <label>scope
+    <select id="scope">
+      <option value="pipeline" selected>Pipeline (open + progress + ready + stuck)</option>
+      <option value="open">Open only</option>
+      <option value="progress">In progress</option>
+      <option value="ready">Ready for review</option>
+      <option value="all">All non-deleted</option>
+    </select>
+  </label>
+  <button id="refresh" type="button" class="satellite-btn">Refresh</button>
+  <span id="meta"></span>
+</div>
+<main id="satellite-main" tabindex="-1"><div class="notebox">Loading checklist…</div></main>
+<script src="/satellite_nav.js"></script>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function stepClass(state) {
+  if (state === 'done') return 'ok';
+  if (state === 'leftovers') return 'warn';
+  if (state === 'blocked') return 'bad';
+  if (state === 'pending') return 'mute';
+  return 'mute';
+}
+
+function stepLabel(step) {
+  const st = step.state;
+  const sym = st === 'done' ? '✓' : st === 'leftovers' ? '!' : st === 'blocked' ? '✕' : '○';
+  return `<span class="${stepClass(st)}" title="${esc(step.detail)}">${sym} ${esc(st)}</span>`;
+}
+
+async function load(force) {
+  const scope = $('#scope').value;
+  const q = new URLSearchParams({ scope, limit: '400' });
+  if (force) q.set('refresh', '1');
+  const r = await fetch('/api/applicant/checklist?' + q, { credentials: 'same-origin' });
+  if (r.status === 401) { location.href = '/login'; return; }
+  const d = await r.json();
+  if (!d.ok) {
+    $('#satellite-main').innerHTML = '<div class="notebox bad">' + esc(d.error || 'unavailable') + '</div>';
+    return;
+  }
+  if (d.basis) $('#basis').textContent = d.basis;
+  $('#meta').textContent = (d.generated_at || '') + (d.truncated ? ' · truncated' : '');
+  render(d);
+}
+
+function render(d) {
+  const s = d.summary || {};
+  const cards = [
+    ['In scope', s.total],
+    ['Complete', s.complete],
+    ['Blocked (discovered)', s.blocked_discovered],
+    ['Awaiting resume', s.pending_ready],
+    ['Awaiting fill', s.awaiting_fill],
+    ['With leftovers', s.with_leftovers],
+  ];
+  let html = '<div class="cards">';
+  for (const [k, v] of cards) {
+    html += `<div class="card"><div class="k">${esc(k)}</div><div class="v">${esc(v ?? '—')}</div></div>`;
+  }
+  html += '</div><section><h2>Jobs</h2><table><thead><tr>';
+  html += '<th>Company</th><th>Title</th><th>Status</th><th class="n">Discovered</th><th class="n">Ready</th><th class="n">Filled</th><th>Leftovers</th></tr></thead><tbody>';
+  for (const row of (d.jobs || [])) {
+    const st = row.steps || {};
+    const left = st.filled && st.filled.leftover_count;
+    html += '<tr>';
+    html += `<td>${esc(row.company)}</td>`;
+    html += `<td><a class="job-link" href="/?highlight=${encodeURIComponent(row.id || '')}">${esc(row.title)}</a></td>`;
+    html += `<td class="mute">${esc(row.status)}</td>`;
+    html += `<td class="n"><span class="step">${stepLabel(st.discovered || {})}</span></td>`;
+    html += `<td class="n"><span class="step">${stepLabel(st.ready || {})}</span></td>`;
+    html += `<td class="n"><span class="step">${stepLabel(st.filled || {})}</span></td>`;
+    html += `<td class="n">${left == null ? '—' : esc(left)}</td>`;
+    html += '</tr>';
+  }
+  if (!(d.jobs || []).length) html += '<tr><td colspan="7" class="mute">No jobs in this scope.</td></tr>';
+  html += '</tbody></table></section>';
+  $('#satellite-main').innerHTML = html;
+}
+
+$('#scope').addEventListener('change', () => load(false));
+$('#refresh').addEventListener('click', () => load(true));
+load(false);
+</script>
+</body>
+</html>

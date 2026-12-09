@@ -11,7 +11,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -188,6 +188,39 @@ def release_running(task_id: int, payload: dict[str, Any]) -> bool:
     return _json_release(int(task_id), payload)
 
 
+_STALE_RUNNING_ERROR = "stale_running_reclaim"
+
+
+def _parse_queue_ts(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def reclaim_stale_running(
+    *,
+    max_age_minutes: float = 20.0,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Mark orphan ``running`` rows as ``error`` (does not re-pend).
+
+    Uses ``started_at``, else ``updated_at``. Rows with no parseable timestamp
+    are treated as stale. Default **20 minutes** suits enrich/resolve browser
+    phases; tune via ``JOBHUNTER_STALE_RUNNING_MINUTES`` in the worker loop.
+    """
+    if _use_sqlite():
+        return _sqlite_reclaim_stale_running(
+            max_age_minutes=max_age_minutes, dry_run=dry_run
+        )
+    return _json_reclaim_stale_running(max_age_minutes=max_age_minutes, dry_run=dry_run)
+
+
 def active_job_ids(kinds: list[str] | None = None) -> set[str]:
     """Job ids with pending or running tasks (optional kind filter)."""
     if _use_sqlite():
@@ -357,6 +390,60 @@ def _sqlite_release(task_id: int, payload: dict) -> bool:
         )
         conn.execute("COMMIT")
         return int(cur.rowcount or 0) > 0
+
+
+def _stale_running_result_json() -> str:
+    return json.dumps(
+        {
+            "http_status": 500,
+            "body": {"ok": False, "reason": _STALE_RUNNING_ERROR},
+        },
+        separators=(",", ":"),
+    )
+
+
+def _sqlite_reclaim_stale_running(
+    *, max_age_minutes: float, dry_run: bool
+) -> dict[str, Any]:
+    import jobs_db
+
+    ensure_schema()
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=max(0.0, max_age_minutes))
+    before = dict(queue_stats())
+    now = _now()
+    result_payload = _stale_running_result_json()
+    ids: list[int] = []
+    with jobs_db.connect(jobs_db.get_db_path()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for row in conn.execute(
+            "SELECT id, started_at, updated_at FROM work_queue WHERE status='running'"
+        ):
+            ts = _parse_queue_ts(row["started_at"]) or _parse_queue_ts(row["updated_at"])
+            if ts is None or ts <= cutoff:
+                ids.append(int(row["id"]))
+        marked = 0
+        if dry_run:
+            conn.execute("ROLLBACK")
+            marked = len(ids)
+        else:
+            if ids:
+                placeholders = ",".join("?" * len(ids))
+                cur = conn.execute(
+                    "UPDATE work_queue SET status='error', error=?, "
+                    "finished_at=?, updated_at=?, result_json=? "
+                    f"WHERE status='running' AND id IN ({placeholders})",
+                    (_STALE_RUNNING_ERROR, now, now, result_payload, *ids),
+                )
+                marked = int(cur.rowcount or 0)
+            conn.execute("COMMIT")
+    after = dict(queue_stats())
+    return {
+        "dry_run": dry_run,
+        "max_age_minutes": max_age_minutes,
+        "marked": marked,
+        "before": before,
+        "after": after,
+    }
 
 
 def _sqlite_complete(
@@ -570,6 +657,46 @@ def _json_release(task_id: int, payload: dict) -> bool:
         return False
 
     return bool(_with_json(_do))
+
+
+def _json_reclaim_stale_running(*, max_age_minutes: float, dry_run: bool) -> dict[str, Any]:
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=max(0.0, max_age_minutes))
+    before = dict(queue_stats())
+    result_payload = json.loads(_stale_running_result_json())
+
+    def _do() -> int:
+        data = _load_json_unlocked()
+        now = _now()
+        marked = 0
+        for task in data.get("tasks") or []:
+            if task.get("status") != "running":
+                continue
+            ts = _parse_queue_ts(task.get("started_at")) or _parse_queue_ts(
+                task.get("updated_at")
+            )
+            if ts is not None and ts > cutoff:
+                continue
+            marked += 1
+            if dry_run:
+                continue
+            task["status"] = "error"
+            task["error"] = _STALE_RUNNING_ERROR
+            task["finished_at"] = now
+            task["updated_at"] = now
+            task["result"] = result_payload
+        if not dry_run and marked:
+            _save_json_unlocked(data)
+        return marked
+
+    marked = int(_with_json(_do))
+    after = dict(queue_stats())
+    return {
+        "dry_run": dry_run,
+        "max_age_minutes": max_age_minutes,
+        "marked": marked,
+        "before": before,
+        "after": after,
+    }
 
 
 def _json_complete(task_id: int, *, ok: bool, result: dict, error: str | None) -> None:

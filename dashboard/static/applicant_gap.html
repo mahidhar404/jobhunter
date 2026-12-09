@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Resume keyword gap — OmniDex</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/satellite.css">
+<style>
+  main { max-width: 920px; display: grid; gap: 14px; }
+  section { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px 14px; }
+  section h2 { font-size: 11px; margin: 0 0 8px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; }
+  ul { margin: 0; padding-left: 1.2rem; }
+  li { margin: 6px 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  input[type=text] { flex: 1 1 240px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 10px; color: var(--text); }
+  .chip { display: inline-block; font-size: 11px; padding: 3px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-tag); margin: 0 6px 6px 0; }
+  .notebox { border-left: 3px solid var(--blue); background: var(--blue-dim); padding: 8px 12px; border-radius: var(--radius-sm); font-size: 12px; }
+</style>
+</head>
+<body>
+<a class="satellite-skip-link" href="#satellite-main">Skip to main content</a>
+<header class="satellite-header">
+  <a class="satellite-brand" href="/" title="OmniDex dashboard"><span class="mark">OmniDex</span></a>
+  <h1 class="satellite-title">Resume keyword gap</h1>
+  <span class="sp"></span>
+
+  <nav class="satellite-nav" aria-label="OmniDex satellite navigation">
+    <a href="/">Dashboard</a>
+    <a href="/market">Intel</a>
+    <a href="/market/explore">Explorer</a>
+    <a href="/hive">Hive</a>
+    <a href="/cover-letter">Cover letter</a>
+    <a href="/applicant/funnel">Funnel</a>
+    <a href="/applicant/checklist">Checklist</a>
+    <a href="/applicant/prep">Prep</a>
+    <a href="/applicant/gap" aria-current="page">Gap</a>
+    <a href="/applicant/signals">Signals</a>
+    <a href="/applicant/dashboard">Hub</a>
+    <a href="/tools/glossary">Glossary</a>
+  </nav>
+</header>
+<main id="satellite-main" tabindex="-1" aria-live="polite"><div class="notebox">Loading…</div></main>
+<script src="/satellite_nav.js"></script>
+<script>
+async function load() {
+  const q = new URLSearchParams(location.search);
+  const title = q.get('title') || 'Senior Machine Learning Engineer';
+  const r = await fetch('/api/applicant/gap?title=' + encodeURIComponent(title));
+  const d = await r.json();
+  const root = document.getElementById('satellite-main');
+  const chips = (arr) => arr.map(x => '<span class="chip">' + x + '</span>').join('') || '<span class="mute">—</span>';
+  root.innerHTML = '<section><h2>Keyword gap (fixture skills)</h2>'
+    + '<div class="row"><input id="t" type="text" value="' + title.replace(/"/g,'&quot;') + '">'
+    + '<button type="button" class="satellite-btn" id="go">Analyze</button></div>'
+    + '<p class="notebox">' + d.note + '</p>'
+    + '<h2>Matched</h2>' + chips(d.matched)
+    + '<h2>Missing in fixture</h2>' + chips(d.missing_in_fixture)
+    + '<h2>Title tokens not in fixture</h2>' + chips(d.title_tokens_not_in_fixture)
+    + '</section>';
+  document.getElementById('go').onclick = () => {
+    location.search = '?title=' + encodeURIComponent(document.getElementById('t').value || '');
+  };
+}
+load();
+</script>
+</body>
+</html>

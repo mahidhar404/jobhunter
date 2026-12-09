@@ -117,6 +117,10 @@ DEGREE = "DEGREE"
 DISCIPLINE = "DISCIPLINE"
 MAJOR = "MAJOR"
 FIELD_OF_STUDY = "FIELD_OF_STUDY"
+# Workday language-matrix proficiency comboboxes (Read / Speak / Write rows).
+LANGUAGE_READ = "LANGUAGE_READ"
+LANGUAGE_SPEAK = "LANGUAGE_SPEAK"
+LANGUAGE_WRITE = "LANGUAGE_WRITE"
 # Education date years on Greenhouse multi-row education widgets
 EDUCATION_START_YEAR = "EDUCATION_START_YEAR"
 EDUCATION_END_YEAR = "EDUCATION_END_YEAR"
@@ -285,6 +289,8 @@ PATTERNS = {
                    r"i\s+agree|i\s+consent|"
                    r"read\s+and\s+(accept|agree|consent)|acknowledge\s+and\s+agree|"
                    r"data\s+processing\s+consent|"
+                   r"confirm\s+consent|"
+                   r"accepttermsandagreements?|"
                    r"confirm\s+you\s+wish\s+to\s+(move\s+forward|proceed|continue)|"
                    r"check\s+the\s+box\s+to\s+confirm|"
                    r"background[\s_-]*check[\s_-]*and|"
@@ -451,10 +457,11 @@ PATTERNS = {
     HISPANIC: r"hispanic|latino|latinx",
     # Before GENDER — "LGBTQIA+ community" must not fall through unclassified.
     LGBTQIA: r"lgbtq|lgbtqia|lgbtq\+|sexual[\s_-]*orientation|"
-             r"identify[\s_-]*as[\s_-]*part[\s_-]*of[\s_-]*the[\s_-]*lgbt",
+             r"identify[\s_-]*as[\s_-]*part[\s_-]*of[\s_-]*the[\s_-]*lgbt|"
+             r"\btransgender\b|identify[\s_-]*as[\s_-]*transgender",
     # Before GENDER — pronouns are optional on many Lever forms but still fill decline.
     PRONOUNS: r"\bpronouns?\b",
-    GENDER: r"gender|\bsex\b",
+    GENDER: r"gender[\s_-]*identity|\bgender\b|\bsex\b",
     VETERAN: r"veteran|military|protected[\s_-]*veteran",
     DISABILITY: r"disabilit|disabled",
 
@@ -482,6 +489,20 @@ PATTERNS = {
     DISCIPLINE: r"\bdiscipline\b",
     MAJOR: r"\bmajor\b|area[\s_-]*of[\s_-]*study",
     FIELD_OF_STUDY: r"field[\s_-]*of[\s_-]*study|study[\s_-]*field|concentration",
+    # Workday language proficiency rows can surface as short labels
+    # (Read/Speak/Write) with context in name/id only.
+    LANGUAGE_READ: r"read[\s_-]*proficien(?:cy|t)|readproficiency|"
+                   r"(?:language|proficien(?:cy|t)).{0,40}\bread\b|"
+                   r"\bread\b.{0,40}(?:language|proficien(?:cy|t))|"
+                   r"languageability.{0,24}\bread\b",
+    LANGUAGE_SPEAK: r"speak(?:ing)?[\s_-]*proficien(?:cy|t)|speakproficiency|"
+                    r"(?:language|proficien(?:cy|t)).{0,40}\bspeak(?:ing)?\b|"
+                    r"\bspeak(?:ing)?\b.{0,40}(?:language|proficien(?:cy|t))|"
+                    r"languageability.{0,24}\bspeak(?:ing)?\b",
+    LANGUAGE_WRITE: r"writ(?:e|ing)[\s_-]*proficien(?:cy|t)|writeproficiency|"
+                    r"(?:language|proficien(?:cy|t)).{0,40}\bwrit(?:e|ing)\b|"
+                    r"\bwrit(?:e|ing)\b.{0,40}(?:language|proficien(?:cy|t))|"
+                    r"languageability.{0,24}\bwrit(?:e|ing)\b",
     # GH education row years — BEFORE NOTICE_PERIOD (which used to steal
     # "Start date year" via bare start[\s_-]*date).
     EDUCATION_START_YEAR: r"start[\s_-]*date[\s_-]*year|start[\s_-]*year|"
@@ -514,7 +535,8 @@ PATTERNS = {
 
     # -- standard screening --------------------------------------------------
     # Age-band radios (Lever surveys) before the yes/no "18 or older" checkbox.
-    AGE_RANGE: r"age[\s_-]*range|what[\s_-]*is[\s_-]*your[\s_-]*age(?![\s_-]*18)",
+    # Valon: "What is your current age?" — allow a qualifier before age.
+    AGE_RANGE: r"age[\s_-]*range|what[\s_-]*is[\s_-]*your[\s_-]*(?:current[\s_-]*)?age(?![\s_-]*18)",
     AGE_18: r"18[\s_-]*(years|or[\s_-]*older)|at[\s_-]*least[\s_-]*18|age[\s_-]*18|over[\s_-]*18",
     # Tax Relief GH: "willing to undergo a background check…" → Yes (before FELONY).
     BACKGROUND_CHECK: r"undergo\s+a\s+background\s+check|willing\s+to\s+.*background\s+check|"
@@ -935,6 +957,9 @@ _SEMANTIC_EXEMPLARS: dict[str, tuple[str, ...]] = {
     "SCHOOL": ("school", "university attended", "institution name", "college"),
     "DEGREE": ("degree", "degree level", "highest degree earned"),
     "DISCIPLINE": ("discipline", "field of study", "major", "area of study"),
+    "LANGUAGE_READ": ("language read proficiency", "read proficiency"),
+    "LANGUAGE_SPEAK": ("language speak proficiency", "speaking proficiency"),
+    "LANGUAGE_WRITE": ("language write proficiency", "writing proficiency"),
     "SALARY_EXPECTED": (
         "expected salary",
         "salary expectation",
@@ -1101,6 +1126,12 @@ _DUMMY_UNIQUE = {
         # Fictional current role — fills Lever/GH "Current company" / title
         "current_company": "Example Corp",
         "current_title": "Applied AI/ML Analyst",
+    },
+    # Workday language matrix rows (Read / Speak / Write proficiency).
+    "languages": {
+        "read_proficiency": "Fluent",
+        "speak_proficiency": "Fluent",
+        "write_proficiency": "Fluent",
     },
     "address": {"country": "United States"},
     # Throwaway credential for test-account creation only. Deliberately literal
@@ -1509,22 +1540,31 @@ def assert_real_resume_path(path: Path | str) -> Path:
 
 
 def assert_dummy_resume_path(path: Path | str) -> Path:
-    """Refuse tailored / real trusted resume.pdf — dummy fixture or run PDF only."""
+    """Refuse tailored / real trusted resume.pdf — dummy fixture or run PDF only.
+
+    The filename itself must be a dummy resume. A parent directory named
+    ``dummy_resume`` must not launder ``resumes/<job>/…`` or a real PDF.
+    """
     p = Path(path)
     s = str(p).replace("\\", "/").lower()
     name = p.name.lower()
     if name in ("credentials.json", "profile.json") or "credentials.json" in s or s.endswith("/profile.json"):
         raise RuntimeError(f"refuse non-resume path as upload: {p}")
+    if "/resumes/" in s:
+        raise RuntimeError(f"refuse job-scoped resume in dummy mode: {p}")
     if "tailored" in s:
         raise RuntimeError(f"refuse tailored resume path: {p}")
     # Real agent uploads land as trusted_uploads/resume.pdf (no "dummy" marker).
-    if name == "resume.pdf" and "dummy" not in s:
+    if name == "resume.pdf":
         raise RuntimeError(f"refuse real trusted resume.pdf: {p}")
+    try:
+        same_fixture = p.resolve() == DUMMY_PDF.resolve()
+    except OSError:
+        same_fixture = False
     ok = (
         "dummy_resume" in name
-        or "dummy_resume" in s
         or name.startswith("dummy_resume_run_")
-        or p.resolve() == DUMMY_PDF.resolve()
+        or same_fixture
     )
     if not ok:
         raise RuntimeError(
@@ -1647,6 +1687,22 @@ def build_unique_values(profile: dict, address_text: str = "") -> dict:
         or degrees[0].get("discipline")
         or (_DET["FIELD_OF_STUDY"] if is_dummy_like else "")
     )
+    languages = profile.get("languages", {}) or {}
+    lang_read = str(
+        languages.get("read_proficiency")
+        or languages.get("read")
+        or ("Fluent" if is_dummy_like else "")
+    ).strip()
+    lang_speak = str(
+        languages.get("speak_proficiency")
+        or languages.get("speak")
+        or ("Fluent" if is_dummy_like else "")
+    ).strip()
+    lang_write = str(
+        languages.get("write_proficiency")
+        or languages.get("write")
+        or ("Fluent" if is_dummy_like else "")
+    ).strip()
 
     title = profile.get("experience", {}).get("current_title", "") or ""
     return {
@@ -1683,6 +1739,9 @@ def build_unique_values(profile: dict, address_text: str = "") -> dict:
         DISCIPLINE: discipline,
         MAJOR: major,
         FIELD_OF_STUDY: fos,
+        LANGUAGE_READ: lang_read,
+        LANGUAGE_SPEAK: lang_speak,
+        LANGUAGE_WRITE: lang_write,
         EDUCATION_END_YEAR: _end_year,
         EDUCATION_START_YEAR: _start_year,
         PASSWORD: profile.get("account", {}).get("password", ""),

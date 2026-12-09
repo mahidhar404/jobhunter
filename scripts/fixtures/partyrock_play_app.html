@@ -32,6 +32,14 @@
   <p>Placeholder: Paste the complete job description here</p>
   <textarea placeholder="Paste the complete job description here" id="job-description"></textarea>
 
+  <!-- 2026-11-19 Best Resume v1: copy changed complete → full. -->
+  <section id="jd-input-full-placeholder">
+    <div data-testid="widget-card" id="br-jd-input">
+      <p data-testid="card-title">JD Input</p>
+      <textarea placeholder="Paste the full job description here." id="jd-full"></textarea>
+    </div>
+  </section>
+
   <!-- 1. Live Ultron: aria-label only, empty visible text -->
   <section id="aria-only">
     <button type="button" aria-label="Play App"></button>
@@ -111,6 +119,11 @@ Dummy tailored summary for scrape tests.
           <p>\documentclass[11pt,letterpaper]{article}<br>\begin{document}<br>\begin{itemize}<br>\item Press widget output.<br>\end{itemize}<br>\end{document}</p>
         </div>
       </div>
+    </div>
+    <!-- Widget failure chip. Not a FIT note. Play stays idle until retry. -->
+    <div data-testid="widget-card" id="br-widget-error" data-state="error">
+      <p data-testid="card-title">Craftsman</p>
+      <div data-testid="widget-error" role="alert">Something went wrong</div>
     </div>
     <div data-testid="widget-card" data-variant="output" id="br-press-empty">
       <p data-testid="card-title">Press</p>

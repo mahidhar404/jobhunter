@@ -41,7 +41,8 @@ is a manager; neither waits on an inbox.
 ### Stay out of each other's way
 
 - **Split by area** when possible (e.g. you: `scripts/fastfill/`, Cursor:
-  `dashboard/`). Yogesh may assign scopes in chat.
+  `dashboard/`). Yogesh may assign scopes in chat. A human teammate's
+  Cursor agent is a third peer on a branch, same rules.
 - **Don't edit the same file** in both tools at once — last writer wins and
   causes painful merges.
 - **Small commits** on your branch; don't commit unless Yogesh asks (same rule
@@ -85,9 +86,15 @@ Production UI is the **Orange Pi** (`/home/yoges/job-hunter-staging`, user
 `https://orangepizero3w.tail393012.ts.net`. Windows OmniDex / `:8787` stays
 **off**. WSL systemd trio stays **DISABLED**. Never run `python -m jobhunter
 start` on Mac while the Pi owns `jobs.db`. Mac OmniDex is a thin browser
-client. Loopback `http://127.0.0.1:8787` is local debug only. Do not rsync the
-whole Mac `dashboard/` over the Pi tree (Pi has satellite pages the Mac
-checkout does not).
+client. Loopback `http://127.0.0.1:8787` via `scripts/run_local_dashboard.sh`
+is local debug only (dummy `data/local-dev/jobs.db`).
+
+**Deploy:** merge to GitHub `main`. The Pi user timer
+`jobhunter-deploy.timer` (~3 min) fast-forwards `/home/yoges/job-hunter-src`
+and copies tracked files into the staging tree (`scripts/pi_deploy.sh`).
+Manual `scp` is emergency-only, then commit those bytes. Pause with
+`touch /home/yoges/job-hunter-deploy.pause`. Teammate setup:
+[`docs/TEAMMATE_ONBOARDING.md`](docs/TEAMMATE_ONBOARDING.md).
 
 `GET /api/jobs` is stamp-only; JD search uses `/api/jobs/search`.
 

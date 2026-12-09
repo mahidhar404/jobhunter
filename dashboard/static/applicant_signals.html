@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Applicant signals — OmniDex</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/satellite.css">
+<style>
+  html, body { min-height: 100%; font-size: 13px; }
+  main { max-width: 1320px; display: grid; gap: 14px; }
+  section { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px 14px; }
+  section h2 { font-size: 11px; margin: 0 0 8px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 10px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 13px; }
+  .card .k { color: var(--text-dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .card .v { font-size: 24px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .card .s { color: var(--text-mute); font-size: 11px; margin-top: 2px; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tabs button { background: var(--surface-tag); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 12px; cursor: pointer; color: var(--text-dim); }
+  .tabs button[aria-selected="true"] { color: var(--text); border-color: var(--blue); background: var(--blue-dim); }
+  .tabs button:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+  .bar-tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; color: var(--text-dim); font-size: 12px; }
+  select, input[type=number] { background: var(--surface-inset); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px 8px; color: var(--text); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--text-dim); font-weight: 500; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .notebox { border-left: 3px solid var(--blue); background: var(--blue-dim); padding: 8px 12px; border-radius: var(--radius-sm); font-size: 12px; margin: 6px 0; }
+  .warnbox { border-left: 3px solid var(--warn); background: #e8913a1a; padding: 8px 12px; border-radius: var(--radius-sm); font-size: 12px; margin: 6px 0; }
+  .chip { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-tag); margin: 0 4px 3px 0; }
+  .pill { display: inline-block; min-width: 34px; text-align: center; font-weight: 650; font-variant-numeric: tabular-nums; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--border); }
+  .pill.high { color: var(--bad); border-color: var(--bad); background: var(--red-dim); }
+  .pill.medium { color: var(--warn); border-color: var(--warn); background: #e8913a1a; }
+  .pill.low { color: var(--ok); border-color: #3dbf8a66; background: var(--green-dim); }
+  .stack { display: flex; height: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); background: var(--surface-inset); }
+  .stack i { display: block; height: 100%; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 960px) { .two { grid-template-columns: 1fr; } }
+  .scroll-x { overflow-x: auto; }
+  svg text { fill: var(--text-dim); font: 10px var(--sans); }
+  .kbd { font-family: var(--mono); font-size: 11px; color: var(--text-mute); }
+  details.cl { border: 1px solid var(--border); border-radius: var(--radius-sm); margin: 6px 0; background: var(--surface-inset); }
+  details.cl > summary { cursor: pointer; padding: 7px 10px; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  details.cl > summary::-webkit-details-marker { display: none; }
+  details.cl[open] > summary { border-bottom: 1px solid var(--border); }
+  details.cl .body { padding: 4px 10px 8px; }
+  details.guard { border-color: var(--warn); }
+  .keep { color: var(--ok); font-weight: 600; }
+  .mute { color: var(--mute); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<a class="satellite-skip-link" href="#satellite-main">Skip to main content</a>
+<header class="satellite-header">
+  <a class="satellite-brand" href="/" title="OmniDex dashboard"><span class="mark">OmniDex</span></a>
+  <h1 class="satellite-title">Applicant signals</h1>
+  <span class="sp"></span>
+  <nav class="satellite-nav" aria-label="OmniDex satellite navigation">
+    <a href="/">Dashboard</a>
+    <a href="/market">Intel</a>
+    <a href="/market/explore">Explorer</a>
+    <a href="/hive">Hive</a>
+    <a href="/cover-letter">Cover letter</a>
+    <a href="/applicant/funnel">Funnel</a>
+    <a href="/applicant/checklist">Checklist</a>
+    <a href="/applicant/prep">Prep</a>
+    <a href="/applicant/gap">Gap</a>
+    <a href="/applicant/signals" aria-current="page">Signals</a>
+    <a href="/applicant/dashboard">Hub</a>
+    <a href="/tools/glossary">Glossary</a>
+  </nav>
+</header>
+<main id="satellite-main" tabindex="-1" aria-live="polite">
+  <div class="notebox">Three local, LLM-free checks over your own job pool: <b>ghost-job radar</b> (repost age + listing age),
+    <b>skills demand calendar</b>, and the <b>duplicate listing detector</b>. Heuristics only — every score shows its reasons.</div>
+  <div class="cards" id="cards"></div>
+  <div class="tabs" role="tablist" aria-label="Signals">
+    <button role="tab" id="t-ghost" aria-selected="true" aria-controls="p-ghost">Ghost-job radar</button>
+    <button role="tab" id="t-cal" aria-selected="false" aria-controls="p-cal">Skills demand calendar</button>
+    <button role="tab" id="t-dup" aria-selected="false" aria-controls="p-dup">Duplicate listings</button>
+  </div>
+  <div id="p-ghost" role="tabpanel" aria-labelledby="t-ghost"></div>
+  <div id="p-cal" role="tabpanel" aria-labelledby="t-cal" hidden></div>
+  <div id="p-dup" role="tabpanel" aria-labelledby="t-dup" hidden></div>
+</main>
+<script src="/satellite_nav.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const safeUrl = (u) => (/^https?:\/\//i.test(u || "") ? u : "");
+const num = (v) => (v == null ? "—" : Number(v).toLocaleString());
+const pct = (v) => (v == null ? "—" : v + "%");
+const TIER_COLOR = { high: "var(--bad)", medium: "var(--warn)", low: "var(--ok)" };
+const state = { ghost: { scope: "open", min: 0 }, cal: { basis: "posted", skill: "", weeks: 26 }, dup: { focus: "open", kind: "all" } };
+const loaded = {};
+
+async function api(path, params) {
+  const q = new URLSearchParams(params || {}).toString();
+  const r = await fetch("/api/applicant/signals" + path + (q ? "?" + q : ""), { credentials: "same-origin" });
+  if (r.status === 403) throw new Error("Owner session required for per-listing signals.");
+  if (!r.ok) throw new Error("Request failed (" + r.status + ")");
+  return r.json();
+}
+const fail = (el, e) => { el.innerHTML = '<div class="warnbox">' + esc(e.message || e) + "</div>"; };
+const card = (k, v, s) => '<div class="card"><div class="k">' + esc(k) + '</div><div class="v">' + v + '</div><div class="s">' + esc(s || "") + "</div></div>";
+
+// ----------------------------------------------------------------- summary
+async function loadSummary() {
+  try {
+    const d = (await api("/summary")).summary;
+    $("cards").innerHTML =
+      card("High-risk ghosts", num(d.ghost.high_risk), "of " + num(d.ghost.n_scored) + " open · " + pct(d.ghost.posted_coverage_pct) + " dated") +
+      card("Repost clusters", num(d.ghost.repost_clusters), "same role re-posted after a gap") +
+      card("Duplicate clusters", num(d.duplicates.clusters), num(d.duplicates.extra_listings) + " redundant listings · " + pct(d.duplicates.duplicate_rate_pct) + " of pool") +
+      card("Apply-twice guard", num(d.duplicates.apply_guard_open_listings), "open listings duplicating a job you worked") +
+      card("Busiest posting day", esc(d.calendar.busiest_weekday || "—"), num(d.calendar.n_in_window) + " postings in window");
+  } catch (e) { $("cards").innerHTML = ""; }
+}
+
+// ------------------------------------------------------------------- ghost
+function reasonChips(rs) {
+  return rs.map((r) => '<span class="chip" title="' + esc(r.detail) + '">' + esc(r.label) + " +" + r.points + "</span>").join("");
+}
+async function loadGhost() {
+  const el = $("p-ghost");
+  el.innerHTML = '<div class="notebox">Scoring…</div>';
+  try {
+    const g = (await api("/ghost", { scope: state.ghost.scope, min_score: state.ghost.min, limit: 60 })).ghost;
+    const tot = g.n_scored || 1;
+    const stack = g.tiers.map((t) => '<i style="width:' + (100 * t.count / tot) + '%;background:' + TIER_COLOR[t.tier] + '" title="' + esc(t.tier + ": " + t.count) + '"></i>').join("");
+    const tiers = g.tiers.map((t) => '<span class="chip"><span class="pill ' + t.tier + '">' + esc(t.tier) + "</span> " + num(t.count) + " · " + pct(t.pct) + "</span>").join(" ");
+    const sig = g.signal_counts.map((s) => "<tr><td>" + esc(s.label) + '</td><td class="n">' + num(s.count) + '</td><td class="n">' + pct(s.pct) + "</td></tr>").join("");
+    const jobs = g.top_jobs.map((j) =>
+      '<tr><td><span class="pill ' + j.tier + '">' + j.score + "</span></td><td>" + esc(j.company) + "</td><td>" +
+      (safeUrl(j.url) ? '<a href="' + esc(safeUrl(j.url)) + '" target="_blank" rel="noopener noreferrer">' + esc(j.title) + "</a>" : esc(j.title)) +
+      '</td><td class="n">' + (j.age_days == null ? "—" : j.age_days + "d") + "</td><td>" + esc(j.source) + "</td><td>" + reasonChips(j.reasons) + "</td></tr>").join("");
+    const rep = g.repost_clusters.map((r) =>
+      "<tr><td>" + esc(r.company) + "</td><td>" + esc(r.title) + '</td><td class="n">' + r.generations + '×</td><td class="n">' + num(r.span_days) +
+      'd</td><td class="kbd">' + esc(r.first_posted) + " → " + esc(r.last_posted) + '</td><td class="n">' + r.n_listings + "</td></tr>").join("");
+    const co = g.worst_companies.map((c) => "<tr><td>" + esc(c.company) + '</td><td class="n">' + c.n + '</td><td class="n">' + c.avg_score + '</td><td class="n">' + c.high + "</td></tr>").join("");
+    el.innerHTML =
+      '<section><h2>Ghost-job radar</h2><div class="bar-tools">' +
+      '<label>Scope <select id="g-scope"><option value="open">Open queue</option><option value="active">All active</option></select></label>' +
+      '<label>Min score <select id="g-min"><option value="0">any</option><option value="25">25+</option><option value="45">45+</option></select></label>' +
+      "<span>" + tiers + "</span></div>" +
+      '<div class="stack" role="img" aria-label="Risk tier mix">' + stack + "</div>" +
+      '<p class="notebox">' + esc(g.note) + " Tiers: high ≥ " + g.thresholds.tiers.high + ", medium ≥ " + g.thresholds.tiers.medium + ". Posting-date coverage " + pct(g.posted_coverage_pct) + ".</p></section>" +
+      '<section><h2>Highest-risk listings (' + num(g.n_matching) + " match)</h2><div class=\"scroll-x\"><table><thead><tr><th>Score</th><th>Company</th><th>Title</th><th class=\"n\">Age</th><th>Source</th><th>Why</th></tr></thead><tbody>" + (jobs || '<tr><td colspan="6" class="mute">No listings match.</td></tr>') + "</tbody></table></div></section>" +
+      '<div class="two"><section><h2>Repost clusters (' + num(g.n_repost_clusters) + ')</h2><div class="scroll-x"><table><thead><tr><th>Company</th><th>Title</th><th class="n">Waves</th><th class="n">Span</th><th>Posted</th><th class="n">Listings</th></tr></thead><tbody>' + (rep || '<tr><td colspan="6" class="mute">None.</td></tr>') + "</tbody></table></div></section>" +
+      '<div><section><h2>Signal frequency</h2><table><tbody>' + sig + '</tbody></table></section><section style="margin-top:14px"><h2>Companies by average risk (n ≥ 3)</h2><table><thead><tr><th>Company</th><th class="n">Listings</th><th class="n">Avg</th><th class="n">High</th></tr></thead><tbody>' + co + "</tbody></table></section></div></div>";
+    $("g-scope").value = state.ghost.scope; $("g-min").value = String(state.ghost.min);
+    $("g-scope").onchange = (e) => { state.ghost.scope = e.target.value; loadGhost(); };
+    $("g-min").onchange = (e) => { state.ghost.min = +e.target.value; loadGhost(); };
+  } catch (e) { fail(el, e); }
+}
+
+// ---------------------------------------------------------------- calendar
+const NS = "http://www.w3.org/2000/svg";
+function ramp(v, max) {
+  if (!v) return "var(--surface-inset)";
+  const a = [0.28, 0.5, 0.75, 1][Math.min(3, Math.ceil(4 * v / max) - 1)];
+  return "rgba(59,158,255," + a + ")";
+}
+function calendarSvg(c, series) {
+  const cell = 13, gap = 3, left = 28, top = 16, cols = c.n_weeks;
+  const start = new Date(c.start + "T00:00:00Z"), max = Math.max(1, ...series);
+  let out = "", lastMonth = -1;
+  for (let w = 0; w < cols; w++) {
+    const d = new Date(start.getTime() + w * 7 * 864e5), m = d.getUTCMonth();
+    if (m !== lastMonth) { out += '<text x="' + (left + w * (cell + gap)) + '" y="10">' + d.toLocaleString("en", { month: "short", timeZone: "UTC" }) + "</text>"; lastMonth = m; }
+  }
+  c.weekdays.forEach((n, i) => { if (i % 2 === 0) out += '<text x="0" y="' + (top + ((i + 1) % 7) * (cell + gap) + 10) + '">' + n + "</text>"; });
+  series.forEach((v, i) => {
+    const w = Math.floor(i / 7), r = i % 7, d = new Date(start.getTime() + i * 864e5);
+    out += '<rect x="' + (left + w * (cell + gap)) + '" y="' + (top + r * (cell + gap)) + '" width="' + cell + '" height="' + cell + '" rx="2" fill="' + ramp(v, max) + '" stroke="#ffffff10"><title>' + esc(d.toISOString().slice(0, 10) + ": " + v + " postings") + "</title></rect>";
+  });
+  const w = left + cols * (cell + gap), h = top + 7 * (cell + gap);
+  return '<svg role="img" aria-label="Posting calendar" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + " " + h + '">' + out + "</svg>";
+}
+function shareMatrix(c) {
+  const cell = 15, gap = 2, left = 150, top = 14, rows = c.skills.length;
+  let out = "", lastMonth = -1;
+  c.week_labels.forEach((iso, w) => {
+    const m = +iso.slice(5, 7);
+    if (m !== lastMonth) { out += '<text x="' + (left + w * (cell + gap)) + '" y="10">' + ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][m - 1] + "</text>"; lastMonth = m; }
+  });
+  c.skills.forEach((s, r) => {
+    const mx = Math.max(0.1, ...s.weekly_share.map((x) => x || 0));
+    out += '<text x="0" y="' + (top + r * (cell + gap) + 11) + '">' + esc(s.name.slice(0, 22)) + "</text>";
+    s.weekly_share.forEach((v, w) => {
+      const x = left + w * (cell + gap), y = top + r * (cell + gap);
+      if (v == null) out += '<rect x="' + x + '" y="' + y + '" width="' + cell + '" height="' + cell + '" rx="2" fill="none" stroke="#ffffff14" stroke-dasharray="2 2"><title>' + esc(s.name + " · week of " + c.week_labels[w] + ": too few postings") + "</title></rect>";
+      else out += '<rect x="' + x + '" y="' + y + '" width="' + cell + '" height="' + cell + '" rx="2" fill="' + ramp(v, mx) + '" stroke="#ffffff10"><title>' + esc(s.name + " · week of " + c.week_labels[w] + ": " + v + "% of postings") + "</title></rect>";
+    });
+  });
+  const w = left + c.n_weeks * (cell + gap), h = top + rows * (cell + gap);
+  return '<svg role="img" aria-label="Skill share by week" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + " " + h + '">' + out + "</svg>";
+}
+async function loadCal() {
+  const el = $("p-cal");
+  el.innerHTML = '<div class="notebox">Loading calendar…</div>';
+  try {
+    const p = { basis: state.cal.basis, weeks: state.cal.weeks, top: 14 };
+    if (state.cal.skill) p.skill = state.cal.skill;
+    const c = (await api("/skill-calendar", p)).skill_calendar;
+    const sel = state.cal.skill && c.skills.find((s) => s.name === state.cal.skill);
+    const series = sel ? sel.series : c.overall.series;
+    const label = sel ? sel.name : "All postings";
+    const opts = '<option value="">All postings</option>' + c.skill_options.map((o) => '<option value="' + esc(o.name) + '">' + esc(o.name) + " (" + o.count + ")</option>").join("");
+    const wdMax = Math.max(1, ...(sel ? sel.weekday : c.overall.weekday));
+    const wd = (sel ? sel.weekday : c.overall.weekday).map((v, i) => '<span class="chip" style="background:' + ramp(v, wdMax) + ';color:#fff">' + c.weekdays[i] + " " + v + "</span>").join("");
+    const rows = c.skills.map((s) => {
+      const m = s.momentum;
+      const delta = m.delta_pts == null ? '<span class="mute">n/a</span>' : '<span class="' + (m.delta_pts >= 0 ? "up" : "down") + '">' + (m.delta_pts > 0 ? "+" : "") + m.delta_pts + " pts</span>";
+      return "<tr><td>" + esc(s.name) + '</td><td class="n">' + num(s.total) + '</td><td class="n">' + pct(s.share_pct) + "</td><td>" + esc(s.best_weekday || "—") + '</td><td class="n">' + delta + '</td><td class="kbd">' + esc(s.peak.date) + " (" + s.peak.count + ")</td></tr>";
+    }).join("");
+    el.innerHTML =
+      "<section><h2>Skills demand calendar — " + esc(label) + '</h2><div class="bar-tools">' +
+      '<label>Skill <select id="c-skill">' + opts + "</select></label>" +
+      '<label>Date basis <select id="c-basis"><option value="posted">Posting date</option><option value="ingested">Discovery date</option></select></label>' +
+      '<label>Weeks <select id="c-weeks"><option>13</option><option>26</option><option>52</option></select></label>' +
+      "<span>" + num(c.n_in_window) + " of " + num(c.n_in_scope) + " postings in window · dated " + pct(c.dated_coverage_pct) + "</span></div>" +
+      '<div class="scroll-x">' + calendarSvg(c, series) + '</div><div style="margin-top:8px">' + wd + "</div>" +
+      '<p class="notebox">' + esc(c.note) + "</p></section>" +
+      '<section><h2>Weekly demand share by skill (volume-normalised)</h2><div class="scroll-x">' + shareMatrix(c) + "</div></section>" +
+      '<section><h2>Skill leaderboard</h2><div class="scroll-x"><table><thead><tr><th>Skill</th><th class="n">Postings</th><th class="n">Share</th><th>Best day</th><th class="n">Share Δ (28d)</th><th>Peak day</th></tr></thead><tbody>' + rows + "</tbody></table></div></section>";
+    $("c-skill").value = state.cal.skill; $("c-basis").value = state.cal.basis; $("c-weeks").value = String(state.cal.weeks);
+    $("c-skill").onchange = (e) => { state.cal.skill = e.target.value; loadCal(); };
+    $("c-basis").onchange = (e) => { state.cal.basis = e.target.value; loadCal(); };
+    $("c-weeks").onchange = (e) => { state.cal.weeks = +e.target.value; loadCal(); };
+  } catch (e) { fail(el, e); }
+}
+
+// -------------------------------------------------------------- duplicates
+function memberRows(ms, keep) {
+  return ms.map((m) =>
+    "<tr><td>" + (m.id === keep ? '<span class="keep">keep</span>' : "") + "</td><td>" + esc(m.source) + '</td><td><span class="chip">' + esc(m.status) + "</span></td><td>" +
+    (safeUrl(m.url) ? '<a href="' + esc(safeUrl(m.url)) + '" target="_blank" rel="noopener noreferrer">' + esc(m.title) + "</a>" : esc(m.title)) +
+    "</td><td>" + esc(m.location || "—") + '</td><td class="kbd">' + esc(m.posted || "—") + "</td><td>" + (m.direct ? "employer link" : "aggregator") + "</td></tr>").join("");
+}
+async function loadDup() {
+  const el = $("p-dup");
+  el.innerHTML = '<div class="notebox">Clustering…</div>';
+  try {
+    const d = (await api("/duplicates", { focus: state.dup.focus, limit: 150 })).duplicates;
+    const kind = state.dup.kind;
+    const list = d.clusters.filter((c) => kind === "all" || (kind === "guard" ? c.apply_guard : c.kind === kind));
+    const cl = list.map((c) =>
+      '<details class="cl' + (c.apply_guard ? " guard" : "") + '"><summary>' +
+      (c.apply_guard ? '<span class="pill medium">apply-twice</span>' : "") +
+      '<span class="chip">' + (c.kind === "duplicate" ? "duplicate" : "location variants") + "</span><b>" + esc(c.company) + "</b><span>" + esc(c.title) + "</span>" +
+      '<span class="mute">' + c.size + " listings · " + Object.entries(c.sources).map(([k, v]) => esc(k) + "×" + v).join(", ") + "</span></summary><div class=\"body\">" +
+      (c.apply_guard ? '<div class="warnbox">You already applied / are preparing a sibling of this role — ' + c.apply_guard_ids.length + " open duplicate(s) can likely be skipped.</div>" : "") +
+      '<p class="mute">Evidence: ' + c.reasons.map(esc).join(", ") + (c.locations.length ? " · places: " + c.locations.map(esc).join("; ") : "") + '</p><div class="scroll-x"><table><thead><tr><th></th><th>Source</th><th>Status</th><th>Title</th><th>Location</th><th>Posted</th><th>Link</th></tr></thead><tbody>' +
+      memberRows(c.members, c.keep_id) + "</tbody></table></div>" + (c.members_truncated ? '<p class="mute">+' + c.members_truncated + " more not shown</p>" : "") + "</div></details>").join("");
+    const ov = d.source_overlap.map((o) => "<tr><td>" + esc(o.pair) + '</td><td class="n">' + o.clusters + "</td></tr>").join("");
+    const tc = d.top_companies.map((o) => "<tr><td>" + esc(o.company) + '</td><td class="n">' + o.extra_listings + "</td></tr>").join("");
+    el.innerHTML =
+      '<section><h2>Duplicate listing detector</h2><div class="bar-tools">' +
+      '<label>Focus <select id="d-focus"><option value="open">Clusters with an open listing</option><option value="all">Everything</option></select></label>' +
+      '<label>Show <select id="d-kind"><option value="all">All clusters</option><option value="guard">Apply-twice guard</option><option value="duplicate">Duplicates</option><option value="location_variants">Location variants</option></select></label>' +
+      "<span>" + num(d.n_duplicate_clusters) + " duplicate · " + num(d.n_location_variant_clusters) + " variant clusters · " + num(d.extra_listings) + " redundant listings (" + pct(d.duplicate_rate_pct) + " of " + num(d.n_scanned) + ")</span></div>" +
+      '<p class="notebox">' + esc(d.note) + "</p></section>" +
+      '<div class="two"><section><h2>Where sources overlap</h2><table><tbody>' + ov + "</tbody></table></section><section><h2>Most redundant companies</h2><table><tbody>" + tc + "</tbody></table></section></div>" +
+      "<section><h2>Clusters (" + list.length + ' shown)</h2><div id="d-list">' + (cl || '<p class="mute">No clusters for this filter.</p>') + "</div></section>";
+    $("d-focus").value = state.dup.focus; $("d-kind").value = state.dup.kind;
+    $("d-focus").onchange = (e) => { state.dup.focus = e.target.value; loadDup(); };
+    $("d-kind").onchange = (e) => { state.dup.kind = e.target.value; loadDup(); };
+  } catch (e) { fail(el, e); }
+}
+
+// -------------------------------------------------------------------- tabs
+const TABS = { ghost: loadGhost, cal: loadCal, dup: loadDup };
+function show(name) {
+  for (const k of Object.keys(TABS)) {
+    $("t-" + k).setAttribute("aria-selected", String(k === name));
+    $("p-" + k).hidden = k !== name;
+  }
+  if (!loaded[name]) { loaded[name] = true; TABS[name](); }
+  history.replaceState(null, "", "#" + name);
+}
+Object.keys(TABS).forEach((k) => { $("t-" + k).onclick = () => show(k); });
+loadSummary();
+show(Object.keys(TABS).includes(location.hash.slice(1)) ? location.hash.slice(1) : "ghost");
+</script>
+</body>
+</html>

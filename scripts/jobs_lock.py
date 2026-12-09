@@ -347,7 +347,7 @@ def locked_jobs_for_read():
     a half-written file.
     """
     if use_jobs_db():
-        yield _jobs_db().load_all_as_dict()
+        yield _jobs_db().load_all_as_dict(readonly=True)
         return
 
     lock_path = _jobs_lock_path()

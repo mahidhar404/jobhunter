@@ -4,10 +4,11 @@
 
 | Field | Value |
 |-------|--------|
-| **As of** | Monday Nov 23, 2026 — **Orange Pi is production**. Windows OmniDex stays off. |
+| **As of** | Wednesday Dec 9, 2026 — **Orange Pi is production**. `main` auto-deploys. Windows OmniDex stays off. |
 | **Mac edit / client** | `/Users/job/Projects/job-hunter` (Cursor workspace; historically also `~/.openclaw/workspace/job-hunter`). Thin browser client only — do **not** `python -m jobhunter start` on Mac. |
 | **Pi prod tree** | `/home/yoges/job-hunter-staging` on `orangepizero3w` · SSH `ssh -i ~/.ssh/jobhunter_pi yoges@100.126.51.72` (Host `orangepi`) |
 | **Prod unit** | user systemd `jobhunter-prod.service` — web + poll + worker. Web listens **:8788**. Tailscale Serve → that port. |
+| **Deploy** | Merge to GitHub `main`. Pi timer `jobhunter-deploy.timer` (~3 min) fast-forwards `/home/yoges/job-hunter-src` and copies tracked files into the staging tree. Manual `scp` is emergency-only, then commit. Pause file: `/home/yoges/job-hunter-deploy.pause`. |
 | **UI** | `https://orangepizero3w.tail393012.ts.net` |
 | **Job store** | Pi `data/jobs.db` only. One writer. Do not start Windows `:8787` or a Mac dashboard against this DB. |
 | **Windows** | Historical. `spiderman` Serve / `:8787` stays **off**. Do not turn it back on. |
@@ -27,11 +28,11 @@ Orange Pi is the only writer. Mac is the Cursor edit tree and a thin browser cli
 | Serve | `https://orangepizero3w.tail393012.ts.net` → `127.0.0.1:8788` |
 | Health / poll | **Live only** — SSH to Pi (`Host orangepi`) and inspect unit + `/api/build`; do not copy stale soak PIDs or ages into this hub. |
 | Prod without Beta | Always on: browse, search, filters, tabs, poll basics, core actions (resume, mark applied, cancel, delete, copy). |
-| Beta menu (`omnidex-beta`) | Hover **OmniDex**. Master **Beta** plus Experimental: live flow demo, autofill, experimental widgets. Badge text is exactly `beta` (no “Pi”). `localStorage` key `omnidex-beta`. **Pi** loads `dashboard/static/omnidex-beta.js` (do not replace that file or Pi `index.html` / `app.js` with the Mac copies — Pi has satellite pages and `data-beta-feature` gates). **Mac** keeps the same toggles in `app.js`; its `omnidex-beta.js` is a stub and is not script-tagged. |
+| Beta menu (`omnidex-beta`) | Hover **OmniDex**. Master **Beta** plus Experimental: live flow demo, autofill, experimental widgets. Badge text is exactly `beta` (no “Pi”). `localStorage` key `omnidex-beta`. `dashboard/static/omnidex-beta.js` in git is the prod script (satellite pages included). |
 | JD search | `GET /api/jobs/search` streams title/company/preview from `jobs.db` and stops at the timeout. It does not `load_all_as_dict` the full store. |
 | PartyRock / LinkedIn | **Human gates** — not on the Pi. No CDP `:18800` / `:18801` on Pi (`JOBHUNTER_DOCTOR_SKIP_CDP=1`). Desktop Chrome sign-in required before tailor (PartyRock, Windows `ChromePartyRock` `:18800` — never wipe profile) or LinkedIn apply-URL resolve (`:18801`, not Easy Apply submit). Never submit; never CAPTCHA. |
 
-Do not rsync the whole Mac `dashboard/` onto the Pi. The Pi tree has satellite pages (market, applicant lab, hive) that the Mac checkout does not.
+Satellite pages (market, applicant lab, hive, tools) are in git under `dashboard/`. Deploy copies tracked files only. Do not rsync the whole Mac `dashboard/` by hand.
 
 Sections below this line through the Sep 2026 soak are **historical Windows-era** notes. Do not start that stack.
 
@@ -138,12 +139,13 @@ Full device / browser matrix: [`ARCHITECTURE.md`](ARCHITECTURE.md). Ops specific
 | Agent / seat | Owns | Does **not** own | Notes |
 |--------------|------|------------------|-------|
 | **Mac Cursor** (`/Users/job/Projects/job-hunter`) | **Edit tree + thin OmniDex client** — doc/code edits; git; headed fill client on Mac; browse prod at `https://orangepizero3w.tail393012.ts.net` | Starting prod (`python -m jobhunter start` on Mac); owning Pi `jobs.db`; Windows `:8787` | Never dual-write against Pi `data/jobs.db` |
-| **Orange Pi** (`orangepi` SSH) | **Production** — `jobhunter-prod.service`, poll, worker, sole `data/jobs.db` writer | PartyRock / LinkedIn Chrome (human desktop gates) | Deploy/rsync **surgical** slices only — not whole Mac `dashboard/` |
+| **Orange Pi** (`orangepi` SSH) | **Production** — `jobhunter-prod.service`, poll, worker, sole `data/jobs.db` writer | PartyRock / LinkedIn Chrome (human desktop gates) | Auto-deploy from `main` (tracked files). Emergency `scp` only, then commit |
 | **B1 Grokbot** | **PartyRock / OmniDex product** (UI, tailor UX, resume widgets) when scoped | Pi poll start/stop; Windows revival | PartyRock still needs signed-in **Windows** `ChromePartyRock` |
 | **Windows (`spiderman`)** | **Off** — historical soak/recover notes in §0 / §4 only | Prod dashboard, `jobs.db`, NativeStart | Do not enable `JobHunterNativeStart` or `https://spiderman.tail393012.ts.net` |
 | **Claude Code** (peer) | Same repo peer as Cursor; branch `claude/<topic>`; see [`CLAUDE.md`](CLAUDE.md) | Not a manager of Cursor | Split areas; don’t edit same file simultaneously; note in `memory/YYYY-MM-DD.md` |
+| **Human teammate** | Own checkout and Cursor agent; branch + PR into `main` | Prod SSH key, real PII, direct pushes to `main` | [`docs/TEAMMATE_ONBOARDING.md`](docs/TEAMMATE_ONBOARDING.md) |
 
-**Yogesh rule:** land code/docs on Mac git; deploy to Pi when asked. Windows stack stays off.
+**Yogesh rule:** land code on a branch and merge to `main`. The Pi timer deploys. A teammate uses the same flow ([`docs/TEAMMATE_ONBOARDING.md`](docs/TEAMMATE_ONBOARDING.md)). Windows stack stays off. Manual `scp` only in an emergency, then commit those bytes.
 
 ---
 
@@ -294,7 +296,7 @@ ssh -o BatchMode=yes -o ConnectTimeout=12 -i ~/.ssh/jobhunter_pi yoges@100.126.5
 |-----------|--------|
 | UI down / unit failed | SSH Pi — inspect `jobhunter-prod.service`; see live logs — do not invent health numbers in docs |
 | Docs / Mac-only code edit | **Do nothing** to Pi poll |
-| Deploy | Surgical rsync — **not** whole Mac `dashboard/` |
+| Deploy | Automatic from `main` (`scripts/pi_deploy.sh`, timer ~3 min). Emergency: pause file, then a single-file copy, then commit the same bytes. |
 
 ### Historical Windows recover (do not start for prod)
 

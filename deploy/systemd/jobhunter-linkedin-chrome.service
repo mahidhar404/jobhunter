@@ -1,0 +1,15 @@
+[Unit]
+Description=Headed Chromium for LinkedIn resolve (profile + CDP 127.0.0.1:18801), shown on Xvfb :99
+Requires=jobhunter-xvfb99.service
+After=jobhunter-xvfb99.service
+# Do not start until the VNC password file exists (Yogesh sets it himself).
+# The password itself is never stored in this unit.
+ConditionPathExists=%h/.vnc/passwd
+
+[Service]
+Type=simple
+WorkingDirectory=/home/yoges/job-hunter-staging
+Environment=DISPLAY=:99
+ExecStart=/usr/bin/chromium --user-data-dir=/home/yoges/job-hunter-staging/linkedin_resolve_profile --remote-debugging-port=18801 --remote-debugging-address=127.0.0.1 --password-store=basic --no-first-run --no-default-browser-check --disable-sync --disable-infobars --disable-gpu --window-size=1280,800 --window-position=0,0 https://www.linkedin.com/login
+Restart=on-failure
+RestartSec=5

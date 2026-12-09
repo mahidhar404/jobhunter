@@ -1,0 +1,10 @@
+[Unit]
+Description=Pull origin/main and deploy job-hunter onto the Orange Pi staging tree
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/yoges/bin/pi_deploy.sh
+Nice=10
+TimeoutStartSec=15min

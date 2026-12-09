@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en" style="color-scheme:dark;background:#000000">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Cover letter outline - OmniDex</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&text=OmniDex&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/satellite.css">
+<style>
+  main { display: grid; gap: 14px; max-width: 1080px; }
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+  }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  label { display: grid; gap: 6px; color: var(--text-dim); font-size: 12px; }
+  input {
+    background: var(--bg-elev);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+  }
+  input:focus-visible {
+    outline: none;
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 1px var(--focus-ring);
+  }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip {
+    display: inline-block;
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface-tag);
+    color: var(--blue);
+  }
+  .note { color: var(--mute); font-size: 12px; }
+  pre {
+    margin: 10px 0 0;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: #060606;
+    color: var(--text);
+    white-space: pre-wrap;
+    line-height: 1.45;
+    font-family: var(--mono);
+    min-height: 340px;
+  }
+</style>
+</head>
+<body>
+<a class="satellite-skip-link" href="#satellite-main">Skip to main content</a>
+<header class="satellite-header">
+  <a class="satellite-brand" href="/" title="OmniDex dashboard"><span class="mark">OmniDex</span></a>
+  <h1 class="satellite-title">Cover letter outline</h1>
+  <span class="mute" id="meta">LLM-free template from title keywords</span>
+  <span class="sp"></span>
+  <nav class="satellite-nav" aria-label="OmniDex satellite navigation">
+    <a href="/">Dashboard</a>
+    <a href="/market">Intel</a>
+    <a href="/market/explore">Explorer</a>
+    <a href="/hive">Hive</a>
+    <a href="/cover-letter" aria-current="page">Cover letter</a>
+    <a href="/applicant/funnel">Funnel</a>
+    <a href="/applicant/checklist">Checklist</a>
+    <a href="/applicant/prep">Prep</a>
+    <a href="/applicant/gap">Gap</a>
+    <a href="/applicant/signals">Signals</a>
+    <a href="/applicant/dashboard">Hub</a>
+    <a href="/tools/glossary">Glossary</a>
+  </nav>
+</header>
+
+<main id="satellite-main" tabindex="-1">
+  <section class="panel">
+    <div class="grid">
+      <label>JD title
+        <input id="title" type="text" placeholder="e.g., Senior Machine Learning Engineer" maxlength="180">
+      </label>
+      <label>Company (optional)
+        <input id="company" type="text" placeholder="e.g., Acme AI" maxlength="120">
+      </label>
+    </div>
+    <div class="actions">
+      <button id="generate" type="button" class="satellite-btn">Generate outline</button>
+      <button id="export" type="button" class="satellite-btn" disabled>Export txt</button>
+    </div>
+    <div class="note">Deterministic only: no generative LLM. Bullets are dummy placeholders to replace manually.</div>
+    <div id="keywords" class="chips" aria-live="polite"></div>
+  </section>
+
+  <section class="panel">
+    <h2 class="mute" style="margin:0">Outline preview</h2>
+    <pre id="outline">Enter a JD title, then click "Generate outline".</pre>
+  </section>
+</main>
+
+<script src="/satellite_nav.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+
+function query() {
+  const p = new URLSearchParams();
+  const title = $("title").value.trim();
+  const company = $("company").value.trim();
+  if (title) p.set("title", title);
+  if (company) p.set("company", company);
+  return p;
+}
+
+function renderKeywords(words) {
+  $("keywords").innerHTML = (words || []).map((w) => `<span class="chip">${esc(w)}</span>`).join("") || '<span class="note">No keywords yet.</span>';
+}
+
+async function generateOutline() {
+  const p = query();
+  if (!p.get("title")) {
+    $("outline").textContent = "Title is required.";
+    $("title").focus();
+    return;
+  }
+  try {
+    const r = await fetch("/api/cover-letter/outline?" + p.toString(), { credentials: "same-origin" });
+    if (r.status === 401) { location.href = "/login"; return; }
+    const d = await r.json();
+    if (!d.ok) {
+      $("outline").textContent = "Error: " + (d.error || r.status);
+      return;
+    }
+    renderKeywords(d.keywords);
+    $("outline").textContent = d.outline_text || "";
+    $("export").disabled = false;
+  } catch (e) {
+    $("outline").textContent = "Error: " + (e.message || "failed to fetch outline");
+  }
+}
+
+$("generate").onclick = generateOutline;
+$("export").onclick = () => {
+  const p = query();
+  if (!p.get("title")) return;
+  window.location.href = "/api/cover-letter/outline.txt?" + p.toString();
+};
+</script>
+</body>
+</html>

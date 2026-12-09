@@ -11,6 +11,13 @@ read it every session before doing anything. It contains hard rules
 (never submit an application, never solve a CAPTCHA, never guess EEO
 answers) that override any other instinct.
 
+A human teammate may have their own Cursor agent in another checkout.
+They are a peer: branch, pull request, no shared dirty files, attempt-graph
+claims. Prod deploy is git: merge to `main`, and the Orange Pi timer
+(`scripts/pi_deploy.sh`, about every 3 minutes) copies tracked files.
+Manual `scp` is an emergency, followed by a commit. Setup for that agent:
+[`docs/TEAMMATE_ONBOARDING.md`](docs/TEAMMATE_ONBOARDING.md).
+
 ## Attempt graph (mandatory)
 
 Every explore, debug, or behavior change has one attempt graph. A task with no graph, or a graph that does not record the work just finished, is incomplete and MUST NOT be reported as done.

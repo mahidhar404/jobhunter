@@ -376,6 +376,22 @@
       "street": "2805 Cedar Street",
       "unit": "Apt 16A",
       "generated": true
+    },
+    {
+      "city": "MSK",
+      "state": "MW",
+      "zip": "10001",
+      "street": "7486 Cedar Street",
+      "unit": "Apt 16B",
+      "generated": true
+    },
+    {
+      "city": "Foster City",
+      "state": "CA",
+      "zip": "91911",
+      "street": "7756 Oak Lane",
+      "unit": "Apt 7E",
+      "generated": true
     }
   ]
 }

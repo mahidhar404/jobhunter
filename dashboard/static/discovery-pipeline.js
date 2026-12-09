@@ -1027,8 +1027,13 @@
     opts = opts || {};
     if (!state || !dayTotals || typeof dayTotals !== "object") return;
 
+    const useStoredAdds = dayTotals.counts_are === "jobs_stored_et_day"
+      && dayTotals.jobs_added_by_source
+      && typeof dayTotals.jobs_added_by_source === "object";
     let bySource = {};
-    if (dayTotals.by_source && typeof dayTotals.by_source === "object") {
+    if (useStoredAdds) {
+      bySource = dayTotals.jobs_added_by_source;
+    } else if (dayTotals.by_source && typeof dayTotals.by_source === "object") {
       bySource = dayTotals.by_source;
     } else if (dayTotals.sources && typeof dayTotals.sources === "object") {
       for (const [sid, row] of Object.entries(dayTotals.sources)) {
@@ -1069,7 +1074,7 @@
       byNode[entry[1]][id] = n;
     }
 
-    const laneBoards = dayTotals.lane_boards || {};
+    const laneBoards = useStoredAdds ? {} : (dayTotals.lane_boards || {});
     const scoutN =
       laneBoards.scout != null
         ? Number(laneBoards.scout) || 0
@@ -1082,13 +1087,16 @@
       laneBoards.ats != null
         ? Number(laneBoards.ats) || 0
         : sumBySource(byNode.ats) + atsExtra;
-    const boardsTotal = Number(dayTotals.boards_total) || scoutN + feedsN + atsN;
+    const boardsTotal = useStoredAdds
+      ? (Number(dayTotals.jobs_added_today) || scoutN + feedsN + atsN)
+      : (Number(dayTotals.boards_total) || scoutN + feedsN + atsN);
     const relevantNew = Number(dayTotals.relevant_new) || 0;
     const pulled =
       opts.openPulledToday != null && !Number.isNaN(Number(opts.openPulledToday))
         ? Math.max(0, Number(opts.openPulledToday))
         : Number(dayTotals.open_pulled_today) || 0;
     const jobsNew = Math.max(
+      Number(dayTotals.jobs_added_today) || 0,
       Number(dayTotals.jobs_new) || 0,
       relevantNew,
       pulled
@@ -1197,9 +1205,9 @@
       </div>
       <div class="dp-body">
         <div class="dp-stage-wrap" data-dp="wrap">
-          <canvas class="dp-canvas beta-widget-chrome" data-dp="canvas" aria-hidden="true"></canvas>
-          <svg class="dp-edges beta-widget-chrome" data-dp="edges" aria-hidden="true"></svg>
-          <div class="dp-topo beta-widget-chrome" data-dp="topo" role="img" aria-label="Discovery architecture topology">
+          <canvas class="dp-canvas" data-dp="canvas" aria-hidden="true"></canvas>
+          <svg class="dp-edges" data-dp="edges" aria-hidden="true"></svg>
+          <div class="dp-topo" data-dp="topo" role="img" aria-label="Discovery architecture topology">
             <div class="dp-lane-col">
               <div class="dp-col-label">Sources (parallel)</div>
               <div class="dp-lane-body">

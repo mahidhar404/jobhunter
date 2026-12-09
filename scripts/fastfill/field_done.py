@@ -32,13 +32,73 @@ class DoneVerdict:
     readback: Any = None
 
 
+_WD_AID_TO_FTYPE: dict[str, str] = {
+    "countryphonecode": PHONE_COUNTRY_CODE,
+    "phonenumber--countryphonecode": PHONE_COUNTRY_CODE,
+    "phone-country-code": PHONE_COUNTRY_CODE,
+    "phone-country": PHONE_COUNTRY_CODE,
+    "phonecountry": PHONE_COUNTRY_CODE,
+    "phonecountrycode": PHONE_COUNTRY_CODE,
+    "phone-device-type": "PHONE_DEVICE",
+    "phonetype": "PHONE_DEVICE",
+    "phonenumber--phonetype": "PHONE_DEVICE",
+    "formfield-phonetype": "PHONE_DEVICE",
+    "phone-number": "PHONE",
+    "phonenumber": "PHONE",
+    "phonenumber--phonenumber": "PHONE",
+    "formfield-phonenumber": "PHONE",
+    "contact_email": "EMAIL",
+    "emailaddress": "EMAIL",
+    "formfield-emailaddress": "EMAIL",
+    "addresssection_country": "ADDRESS_COUNTRY",
+    "country--country": "ADDRESS_COUNTRY",
+    "formfield-country": "ADDRESS_COUNTRY",
+    "addresssection_countryregion": "ADDRESS_STATE",
+    "formfield-countryregion": "ADDRESS_STATE",
+    "addresssection_addressline1": "ADDRESS_LINE1",
+    "addresssection_addressline2": "ADDRESS_LINE2",
+    "addresssection_city": "ADDRESS_CITY",
+    "addresssection_postalcode": "ADDRESS_ZIP",
+    "legalnamesection_firstname": NAME_FIRST,
+    "legalnamesection_lastname": NAME_LAST,
+}
+
+
 def _field_type(field_meta: dict) -> str:
-    return str(
+    raw = str(
         field_meta.get("type")
         or field_meta.get("field_type")
         or field_meta.get("automation_id")
         or ""
-    ).upper()
+    ).strip()
+    low = raw.lower()
+    if low in _WD_AID_TO_FTYPE:
+        return _WD_AID_TO_FTYPE[low]
+    aid_l = str(field_meta.get("automation_id") or "").strip().lower()
+    if (not raw or raw.upper() == "UNTYPED") and aid_l in _WD_AID_TO_FTYPE:
+        return _WD_AID_TO_FTYPE[aid_l]
+    if _looks_like_fos_type(low) or _looks_like_fos_type(aid_l):
+        return FIELD_OF_STUDY
+    return raw.upper()
+
+
+def _looks_like_fos_type(text: str) -> bool:
+    """Workday education aids (``education/fieldOfStudy``) are Field of Study.
+
+    Promoting ``automation_id`` into ``type`` must not drop the FoS checker,
+    or a resume chip verifies itself via generic text match (ACE 4885).
+    """
+    compact = re.sub(r"[^a-z0-9]", "", (text or "").lower())
+    if not compact:
+        return False
+    if "fieldofstudy" in compact:
+        return True
+    return compact in {
+        "discipline",
+        "major",
+        "formfielddiscipline",
+        "formfieldmajor",
+    }
 
 
 def _is_degree_field(ftype: str) -> bool:
@@ -126,6 +186,13 @@ def _how_heard_leaf_exact(
         or multiselect_has_chip(rb)
     ):
         return False
+    try:
+        from fill_verify import is_how_heard_concrete_trap
+
+        if is_how_heard_concrete_trap(rb):
+            return False
+    except Exception:
+        pass
     primary: list[str] = []
     if intent:
         primary.append(str(intent))
@@ -161,6 +228,15 @@ def _intent_aliases(intent: str | None, field_meta: dict) -> list[str]:
             out.extend(str(x).strip() for x in v if x)
         elif v:
             out.append(str(v).strip())
+    # Valon/Ashby EEO: Male↔Man, Decline↔I prefer not to answer
+    ftype = _field_type(field_meta) or str(field_meta.get("ftype") or "").upper()
+    if ftype and intent and ftype not in ("HOW_HEARD", "how_heard"):
+        try:
+            from gh_select import aliases_for
+
+            out.extend(aliases_for(ftype, str(intent).strip()) or [])
+        except Exception:
+            pass
     seen: set[str] = set()
     uniq: list[str] = []
     for x in out:
@@ -256,13 +332,11 @@ def field_is_done_from_readback(
         pass
 
     if ftype in (PHONE_COUNTRY_CODE, "PHONE_COUNTRY_CODE", "phone_country_code"):
-        if is_committed_us_phone_country_readback(rb):
+        if not is_committed_us_phone_country_readback(rb):
+            return DoneVerdict(False, "phone_country_not_us", rb)
+        if re.search(r"\(\s*\+\s*1\s*\)", rb):
             return DoneVerdict(True, "phone_country_chip", rb)
-        val = (intent or (cands[0] if cands else "United States (+1)")).strip()
-        if val and (
-            value_matches_readback(val, rb, mode="combobox")
-            or is_committed_us_phone_country_readback(rb)
-        ):
+        if multiselect_has_chip(rb) or workday_wrap_text_has_chip(rb) or "×" in rb:
             return DoneVerdict(True, "phone_country_chip", rb)
         return DoneVerdict(False, "phone_country_not_us", rb)
 
@@ -305,13 +379,32 @@ def field_is_done_from_readback(
             or is_placeholder_select_value(chip)
         ):
             return DoneVerdict(False, "fos_uncommitted", rb)
+        from verified_select import fos_chip_fails_intent, fos_intent_is_cs_data
+
+        # Explicit intent only. gh_select FoS aliases always include Computer
+        # Science, and that must not reject an invented Biology leaf.
+        cs_intent = (
+            str(intent).strip()
+            if intent and fos_intent_is_cs_data(str(intent))
+            else ""
+        )
+        if cs_intent and fos_chip_fails_intent(cs_intent, chip):
+            # Row value often echoes the chip (Aerospace). That alias must not
+            # count as a match once a CS/Data policy intent is in scope.
+            cands = [
+                c
+                for c in cands
+                if c and not fos_chip_fails_intent(cs_intent, str(c))
+            ]
         # Typed filter "computer" / "computer science" is not a chip (BBH).
         # Science-Computer hyphen taxonomy and × / N-selected chrome still count.
         cl = chip.strip().lower()
+        has_suggested_marker = bool(re.search(r"\bsuggested\b", s, re.I))
         has_chrome = (
             multiselect_has_chip(s)
             or workday_wrap_text_has_chip(s)
             or "×" in s
+            or has_suggested_marker
         )
         if cl in {"computer", "computer science"} and not has_chrome:
             return DoneVerdict(False, "fos_uncommitted_filter", rb)
@@ -326,7 +419,11 @@ def field_is_done_from_readback(
             if any(_fos_intent_matches_candidate(c, chip) for c in cands):
                 return DoneVerdict(True, "fos_chip_match", chip)
             return DoneVerdict(False, "fos_chip_wrong_value", chip)
-        return DoneVerdict(True, "fos_chip_match", chip)
+        # Resume autofill chips (Accounting ×) are not a dummy commit
+        # when no Computer Science intent was supplied.
+        if (intent or "").strip() and _fos_intent_matches_candidate(intent, chip):
+            return DoneVerdict(True, "fos_chip_match", chip)
+        return DoneVerdict(False, "fos_chip_no_intent", chip)
 
     if ftype in (HOW_HEARD, "how_heard"):
         from verified_select import (
@@ -335,8 +432,41 @@ def field_is_done_from_readback(
             looks_like_phone_country_or_address_chip,
         )
 
+        try:
+            from fill_verify import is_how_heard_concrete_trap
+
+            if is_how_heard_concrete_trap(rb):
+                return DoneVerdict(False, "how_heard_person_link_trap", rb)
+            from verified_select import committed_how_heard_leaf as _hh_leaf
+
+            leaf0 = (_hh_leaf(rb) or "").strip()
+            if leaf0 and is_how_heard_concrete_trap(leaf0):
+                return DoneVerdict(False, "how_heard_person_link_trap", rb)
+        except Exception:
+            pass
+
         if how_heard_source_committed(rb, cands):
-            return DoneVerdict(True, "how_heard_chip", rb)
+            if not cands:
+                return DoneVerdict(True, "how_heard_chip", rb)
+            from verified_select import committed_how_heard_leaf
+
+            leaf = (committed_how_heard_leaf(rb) or "").strip()
+            if not leaf:
+                m = re.search(
+                    r"(?i)\b[1-9]\d*\s+items?\s+selected[,:]?\s*(.+)$",
+                    " ".join(rb.split()),
+                )
+                if m:
+                    leaf = m.group(1).strip(" ×x,").strip()
+            if leaf:
+                if any(
+                    soft_value_match(str(c), leaf) for c in cands if c and str(c).strip()
+                ):
+                    return DoneVerdict(True, "how_heard_chip", rb)
+                return DoneVerdict(False, "how_heard_chip_wrong", rb)
+            if multiselect_has_chip(rb):
+                return DoneVerdict(True, "how_heard_chip", rb)
+            return DoneVerdict(False, "how_heard_chip_wrong", rb)
         # Greenhouse native selects commit the leaf label without Workday
         # "N items selected" chrome. Workday typed filter text must not.
         via = str(field_meta.get("via") or "").lower()
@@ -370,10 +500,19 @@ def field_is_done_from_readback(
         return DoneVerdict(False, "how_heard_uncommitted", rb)
 
     if _is_degree_field(ftype):
+        from fill_verify import visible_degree_readback
         from verified_select import degree_display_matches_intent, looks_like_workday_internal_id
 
         if looks_like_workday_internal_id(rb):
             return DoneVerdict(False, "degree_hash_readback", rb)
+        shown = visible_degree_readback(button_text=rb, wrapper_text=rb)
+        if looks_like_workday_internal_id(shown):
+            return DoneVerdict(False, "degree_hash_readback", rb)
+        if not shown:
+            if any(looks_like_workday_internal_id(p.strip("(),;")) for p in rb.split()):
+                return DoneVerdict(False, "degree_hash_readback", rb)
+            return DoneVerdict(False, "empty_readback", rb)
+        rb = shown
         # Intent + aliases_tried only — a wrong ``picked`` (gh_select A.A. vs
         # Master's) must not count as done.
         want = (intent or "").strip()
@@ -438,14 +577,81 @@ def field_is_done_from_readback(
             False, "empty_readback", rb
         )
 
+    if ftype in ("ADDRESS_COUNTRY", "ADDRESSSECTION_COUNTRY"):
+        from verified_select import is_us_country_name
+
+        if is_placeholder_select_value(rb) or is_multiselect_uncommitted(rb):
+            return DoneVerdict(False, "placeholder_or_uncommitted", rb)
+        want_c = str(intent or (cands[0] if cands else "") or "").strip()
+        if not want_c or is_us_country_name(want_c):
+            if is_us_country_name(rb) or value_matches_readback(want_c or "United States", rb):
+                return DoneVerdict(True, "country_match", rb)
+            return DoneVerdict(False, "country_not_us", rb)
+
+    if ftype in ("PHONE_DEVICE", "PHONE_DEVICE_TYPE", "PHONE-DEVICE-TYPE"):
+        from verified_select import looks_like_phone_country_or_address_chip
+
+        if is_placeholder_select_value(rb) or is_multiselect_uncommitted(rb):
+            return DoneVerdict(False, "placeholder_or_uncommitted", rb)
+        if looks_like_phone_country_or_address_chip(rb) or re.search(
+            r"\(\s*\+\d{1,4}\s*\)|\+\s*\d{1,4}\b", rb
+        ):
+            return DoneVerdict(False, "dial_code_not_device", rb)
+        try:
+            from exp_workday_selectors import (
+                _is_phone_device_readback,
+                _phone_device_matches_intent,
+            )
+
+            want_dev = str(intent or (cands[0] if cands else "Mobile") or "Mobile")
+            if _phone_device_matches_intent(want_dev, rb):
+                return DoneVerdict(True, "phone_device_match", rb)
+            picked_dev = str(
+                field_meta.get("picked") or field_meta.get("option_text") or ""
+            )
+            if (
+                picked_dev
+                and _is_phone_device_readback(rb)
+                and _phone_device_matches_intent(picked_dev, rb)
+            ):
+                return DoneVerdict(True, "phone_device_match", rb)
+            return DoneVerdict(False, "text_mismatch", rb)
+        except Exception:
+            pass
+
     mode = str(field_meta.get("mode") or "")
-    if mode in ("radio", "yesno") or field_meta.get("kind") == "radio_group":
+    # Ashby/Valon EEO radios often audit without mode=radio — still alias-match.
+    _eeo_choice = ftype in {
+        "GENDER",
+        "RACE",
+        "VETERAN",
+        "DISABILITY",
+        "HISPANIC",
+        "LGBTQIA",
+        "AGE_RANGE",
+        "PRONOUNS",
+    }
+    if (
+        mode in ("radio", "yesno", "checkbox")
+        or field_meta.get("kind") == "radio_group"
+        or _eeo_choice
+    ):
         picked = str(field_meta.get("picked") or field_meta.get("value") or intent or "")
         if field_meta.get("aria_checked") is True or rb.lower() in ("true", "checked"):
             return DoneVerdict(True, "aria_checked", rb)
-        if picked and (soft_value_match(picked, rb) or picked.lower() in rb.lower()):
-            return DoneVerdict(True, "radio_picked", rb)
-        return DoneVerdict(False, "radio_unanswered", rb)
+        # Match picked OR intent aliases (Male→Man, Decline→prefer not).
+        # Never raw ``male in female`` substring — soft_value_match guards polarity.
+        match_pool = [picked, *cands] if picked else list(cands)
+        for m in match_pool:
+            if not m:
+                continue
+            if soft_value_match(m, rb) or value_matches_readback(m, rb, mode="fill"):
+                return DoneVerdict(True, "radio_picked", rb)
+        if rb and _eeo_choice:
+            return DoneVerdict(False, "radio_unanswered", rb)
+        if mode in ("radio", "yesno", "checkbox") or field_meta.get("kind") == "radio_group":
+            return DoneVerdict(False, "radio_unanswered", rb)
+        # Non-radio meta fell through — continue to text path with full cands.
 
     if is_placeholder_select_value(rb) or is_multiselect_uncommitted(rb):
         return DoneVerdict(False, "placeholder_or_uncommitted", rb)
@@ -459,21 +665,25 @@ def field_is_done_from_readback(
             return DoneVerdict(True, "template_readback", rb)
         return DoneVerdict(False, "text_mismatch", rb)
 
-    if intent:
-        # Match intended dummy (and aliases_tried) — a wrong ``picked`` must not
-        # count as done (gh_select A.A. vs Master's).
-        intent_cands: list[str] = [str(intent).strip()]
+    if intent or cands:
+        # Use full alias pool (Male→Man, Decline→I prefer not to answer) —
+        # not bare intent alone (that caused Valon GENDER wrong_autofill).
+        intent_cands: list[str] = list(cands) if cands else [str(intent or "").strip()]
         aliases = field_meta.get("aliases_tried")
         if isinstance(aliases, list):
             intent_cands.extend(str(a).strip() for a in aliases if a)
-        if any(value_matches_readback(c, rb, mode="fill") for c in intent_cands if c):
-            return DoneVerdict(True, "text_match", rb)
-        if multiselect_has_chip(rb):
-            return DoneVerdict(False, "chip_wrong_value", rb)
-        return DoneVerdict(False, "text_mismatch", rb)
-
-    if cands:
-        if any(value_matches_readback(c, rb, mode="fill") for c in cands):
+        seen_ic: set[str] = set()
+        uniq_ic: list[str] = []
+        for x in intent_cands:
+            k = (x or "").strip().lower()
+            if k and k not in seen_ic:
+                seen_ic.add(k)
+                uniq_ic.append(x.strip())
+        if any(
+            value_matches_readback(c, rb, mode="fill") or soft_value_match(c, rb)
+            for c in uniq_ic
+            if c
+        ):
             return DoneVerdict(True, "text_match", rb)
         if multiselect_has_chip(rb):
             return DoneVerdict(False, "chip_wrong_value", rb)
@@ -800,12 +1010,25 @@ async def field_is_done(
         except Exception as e:
             return DoneVerdict(False, f"date_spin_probe_error:{e}", None)
 
-    # Native text / select fallback
-    sel = field_meta.get("selector") or (f'#{aid}' if aid else "")
-    rb = ""
-    if sel:
+    # Native text / select fallback (with Workday contact selector expansion)
+    sel = field_meta.get("selector") or ""
+    sels: list[str] = [sel] if sel else []
+    if not sels and aid:
         try:
-            loc = page.locator(sel).first
+            from exp_workday_selectors import WD_CONTACT_SELECTORS
+
+            if aid in WD_CONTACT_SELECTORS:
+                sels.extend(WD_CONTACT_SELECTORS[aid])
+        except Exception:
+            pass
+        sels.append(f'[data-automation-id="{aid}"]')
+        sels.append(f"#{aid}")
+    rb = ""
+    for cand_sel in sels:
+        if not cand_sel:
+            continue
+        try:
+            loc = page.locator(cand_sel).first
             if await loc.count():
                 try:
                     rb = str(await loc.input_value(timeout=1500) or "").strip()
@@ -816,8 +1039,10 @@ async def field_is_done(
                         rb = str(await loc.inner_text(timeout=1500) or "").strip()
                     except Exception:
                         rb = ""
+                if rb:
+                    break
         except Exception:
-            pass
+            continue
     return field_is_done_from_readback(rb, field_meta, intent)
 
 
@@ -957,16 +1182,65 @@ def how_heard_skip_offpage_demote(
     return False
 
 
-def filled_rows_honest(report: dict) -> bool:
-    """True when every *claimed* fill in filled[] passes field_is_done_from_row.
+def _row_identity(row: dict) -> str:
+    """Stable key for "same question" (automation id, else label)."""
+    aid = str(row.get("automation_id") or "").strip().lower()
+    if aid:
+        return "aid:" + aid
+    lab = str(row.get("label") or "").strip().lower()
+    return ("lab:" + lab) if lab else ""
 
-    Unverified ``not_in_dom`` / probe rows from earlier packs must not poison
-    a later page's advance gate. Rows that claim verified/ok still must match.
-    A How-Heard row must not poison after ``how_heard_chip_override`` — settle
-    already CONTINUE'd on that chip.
+
+def _row_superseded_by_later_honest(
+    rows: list, idx: int, report: dict | None = None
+) -> bool:
+    """True when a later filled row for the same question passes the contract.
+
+    A wrong earlier claim (value=No, readback=Yes) is replaced by the corrected
+    re-fill; the stale row must not block advance. Never supersedes with an
+    unverified or still-dishonest row.
+    """
+    cur = rows[idx]
+    key = _row_identity(cur) if isinstance(cur, dict) else ""
+    if not key:
+        return False
+    for later in rows[idx + 1 :]:
+        if not isinstance(later, dict) or _row_identity(later) != key:
+            continue
+        if later.get("verified") is not True and later.get("ok") is not True:
+            continue
+        if field_is_done_from_row(later, _fos_policy_intent_for_row(report, later)).ok:
+            return True
+    return False
+
+
+def _fos_policy_intent_for_row(report: dict | None, row: dict) -> str | None:
+    """CS/Data FoS policy for this row, or None so other fields keep row intent."""
+    if not isinstance(row, dict):
+        return None
+    blob = " ".join(
+        str(row.get(k) or "")
+        for k in ("type", "field_type", "automation_id", "label")
+    )
+    if not _looks_like_fos_type(blob) and "FIELD_OF_STUDY" not in blob.upper():
+        return None
+    try:
+        from verified_select import fos_cs_data_policy_intent
+
+        return fos_cs_data_policy_intent(report)
+    except Exception:
+        return None
+
+
+def first_dishonest_row(report: dict) -> dict | None:
+    """First claimed fill row that fails ``field_is_done_from_row``, or None.
+
+    Returns a small JSON-safe detail dict (label/type/value/readback + the
+    DoneVerdict reason) so ``filled_rows_not_honest`` can name the offender.
     """
     skip_hh = _how_heard_override(report)
-    for row in report.get("filled") or []:
+    rows_all = list(report.get("filled") or [])
+    for idx, row in enumerate(rows_all):
         if not isinstance(row, dict):
             continue
         reason = str(row.get("reason") or "")
@@ -974,11 +1248,42 @@ def filled_rows_honest(report: dict) -> bool:
             continue
         if row.get("verified") is not True and row.get("ok") is not True:
             continue
+        verdict = field_is_done_from_row(row, _fos_policy_intent_for_row(report, row))
         if skip_hh and _row_is_how_heard(row):
-            continue
-        if not field_is_done_from_row(row).ok:
-            return False
-    return True
+            # Settle CONTINUE may store a bare filter token (LinkedIn) that is
+            # not a chip. That must not poison later pages. A committed chip
+            # that disagrees with intent, or a person-link trap, still fails.
+            if verdict.ok or verdict.reason in {
+                "how_heard_uncommitted",
+                "placeholder_or_uncommitted",
+            }:
+                continue
+        if not verdict.ok:
+            if _row_superseded_by_later_honest(rows_all, idx, report):
+                continue
+            rb = verdict.readback if verdict.readback is not None else row.get("readback")
+            return {
+                "index": idx,
+                "label": str(row.get("label") or "")[:120],
+                "type": str(row.get("type") or "")[:60],
+                "selector": str(row.get("selector") or "")[:120] or None,
+                "value": str(row.get("value") if row.get("value") is not None else "")[:80],
+                "readback": str(rb if rb is not None else "")[:120],
+                "reason": str(verdict.reason or "not_done")[:80],
+                "row_reason": reason[:80] or None,
+            }
+    return None
+
+
+def filled_rows_honest(report: dict) -> bool:
+    """True when every *claimed* fill in filled[] passes field_is_done_from_row.
+
+    Unverified ``not_in_dom`` / probe rows from earlier packs must not poison
+    a later page's advance gate. Rows that claim verified/ok still must match.
+    ``how_heard_chip_override`` skips an uncommitted How-Heard filter token.
+    A committed chip that disagrees with intent still fails.
+    """
+    return first_dishonest_row(report) is None
 
 
 async def filter_gaps_false_incomplete(page, gaps: list[dict] | None) -> list[dict]:
@@ -1116,16 +1421,31 @@ def _skip_locked_covers_empty(report: dict | None, empty_row: dict) -> bool:
         except Exception:
             continue
     if reason in _DATE_EMPTY_REASONS or _empty_is_date_field(empty_row):
+        from workday_date_readback import date_field_scope, date_scopes_compatible
+
+        empty_scope = date_field_scope(empty_row)
         is_end = "end" in eid or (label.strip().startswith("to") and "today" not in label)
         is_start = "start" in eid or "from" in label
-        aids: list[str] = []
+        cands: list[tuple[str, str]] = []
         if is_start:
-            aids.append("workExperience-1/startDate")
+            cands.extend(
+                (
+                    ("workExperience-1/startDate", "EXPERIENCE_DATE"),
+                    ("education/startDate", "EDUCATION_DATE"),
+                )
+            )
         if is_end:
-            aids.append("workExperience-1/endDate")
-        for aid in aids:
+            cands.extend(
+                (
+                    ("workExperience-1/endDate", "EXPERIENCE_DATE"),
+                    ("education/endDate", "EDUCATION_DATE"),
+                )
+            )
+        for aid, ftype in cands:
+            if not date_scopes_compatible(empty_scope, date_field_scope(aid)):
+                continue
             try:
-                if sess.is_locked(field_type="EXPERIENCE_DATE", automation_id=aid):
+                if sess.is_locked(field_type=ftype, automation_id=aid):
                     return True
             except Exception:
                 continue
@@ -1200,6 +1520,10 @@ def _row_covers_empty(row: dict, empty_row: dict) -> bool:
 
     if date_empty or ("date" in reason and reason in _DATE_EMPTY_REASONS):
         if row.get("mode") == "date_spin" or "date" in ftype or skip_done:
+            from workday_date_readback import date_field_scope, date_scopes_compatible
+
+            if not date_scopes_compatible(date_field_scope(empty_row), date_field_scope(row)):
+                return False
             aid_c = aid.replace("-", "").replace("_", "").replace("/", "")
             blob = (
                 f"{eid} {label}".lower()
@@ -1220,8 +1544,50 @@ def _row_covers_empty(row: dict, empty_row: dict) -> bool:
                 if "enddate" in aid_c and "to" in label:
                     return True
 
-    if "email" in eid or "email" in label:
-        if ftype == "EMAIL" or "email" in aid:
+    if (
+        ("email" in eid or "email" in label)
+        and "referred" not in eid
+        and "referred" not in label
+        and "their name" not in label
+    ):
+        if ftype in ("EMAIL", "CONTACT_EMAIL") or "email" in aid:
+            return True
+
+    if (
+        ("phonenumber" in eid.replace("-", "").replace("_", "") or ("phone" in label and "number" in label))
+        and "country" not in eid
+        and "country" not in label
+    ):
+        if ftype in ("PHONE", "PHONE-NUMBER", "PHONE_NUMBER") or aid in (
+            "phone-number",
+            "phonenumber",
+            "phonenumber--phonenumber",
+        ):
+            return True
+
+    if (
+        ("phonetype" in eid.replace("-", "").replace("_", "") or "phonedevicetype" in eid.replace("-", "").replace("_", "") or ("phone" in label and ("device" in label or "type" in label)))
+        and "country" not in eid
+        and "country" not in label
+    ):
+        if ftype in ("PHONE_DEVICE", "PHONE-DEVICE-TYPE", "PHONE_DEVICE_TYPE") or aid in (
+            "phone-device-type",
+            "phonetype",
+            "formfield-phonetype",
+        ):
+            return True
+
+    if (
+        ("addresssectioncountry" in eid.replace("-", "").replace("_", "") or eid in ("country", "country--country", "formfield-country"))
+        and "region" not in eid
+        and "phone" not in eid
+        and "phone" not in label
+    ):
+        if ftype in ("ADDRESS_COUNTRY", "ADDRESSSECTION_COUNTRY") or aid in (
+            "addresssection_country",
+            "country--country",
+            "formfield-country",
+        ):
             return True
 
     if ftype in (FIELD_OF_STUDY, "FIELD_OF_STUDY", "DISCIPLINE", "MAJOR"):
@@ -1535,6 +1901,76 @@ async def _live_probe_empty_row(page, empty_row: dict, report: dict | None) -> b
                 await field_is_done(
                     page,
                     {"type": PHONE_COUNTRY_CODE},
+                    intent,
+                )
+            ).ok:
+                return True
+        except Exception:
+            pass
+    if (
+        ("email" in compact_e or "email" in label)
+        and "referred" not in compact_e
+        and "referred" not in label
+        and "their name" not in label
+    ):
+        intent = _intent_from_report(report, "EMAIL")
+        try:
+            if (
+                await field_is_done(
+                    page,
+                    {"type": "EMAIL", "automation_id": "contact_email"},
+                    intent,
+                )
+            ).ok:
+                return True
+        except Exception:
+            pass
+    if (
+        ("phonenumber" in compact_e or ("phone" in label and "number" in label))
+        and "country" not in compact_e
+        and "country" not in label
+    ):
+        intent = _intent_from_report(report, "PHONE")
+        try:
+            if (
+                await field_is_done(
+                    page,
+                    {"type": "PHONE", "automation_id": "phone-number"},
+                    intent,
+                )
+            ).ok:
+                return True
+        except Exception:
+            pass
+    if (
+        ("phonetype" in compact_e or "phonedevicetype" in compact_e or ("phone" in label and ("device" in label or "type" in label)))
+        and "country" not in compact_e
+        and "country" not in label
+    ):
+        intent = _intent_from_report(report, "PHONE_DEVICE") or "Mobile"
+        try:
+            if (
+                await field_is_done(
+                    page,
+                    {"type": "PHONE_DEVICE", "automation_id": "phone-device-type"},
+                    intent,
+                )
+            ).ok:
+                return True
+        except Exception:
+            pass
+    if (
+        ("addresssectioncountry" in compact_e or compact_e in ("country", "countrycountry", "formfieldcountry"))
+        and "region" not in compact_e
+        and "phone" not in compact_e
+        and "phone" not in label
+    ):
+        intent = _intent_from_report(report, "ADDRESS_COUNTRY") or "United States"
+        try:
+            if (
+                await field_is_done(
+                    page,
+                    {"type": "ADDRESS_COUNTRY", "automation_id": "addressSection_country"},
                     intent,
                 )
             ).ok:

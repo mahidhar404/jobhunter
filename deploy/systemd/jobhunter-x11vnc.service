@@ -1,0 +1,12 @@
+[Unit]
+Description=x11vnc for Xvfb :99 (loopback only; use SSH tunnel; password file required)
+Requires=jobhunter-xvfb99.service
+After=jobhunter-xvfb99.service
+ConditionPathExists=%h/.vnc/passwd
+ConditionPathExists=/usr/bin/x11vnc
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/x11vnc -display :99 -rfbauth %h/.vnc/passwd -rfbport 5900 -localhost -forever -shared -noxdamage
+Restart=on-failure
+RestartSec=3

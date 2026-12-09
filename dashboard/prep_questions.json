@@ -1,0 +1,646 @@
+{
+  "version": "1.0.0",
+  "tracks": {
+    "data_scientist": {
+      "id": "data_scientist",
+      "name": "Data Scientist",
+      "short_name": "DS",
+      "description": "Statistical modeling, hypothesis testing, experiment design (A/B testing), causal inference, feature engineering, and stakeholder communication.",
+      "title_patterns": [
+        "\\bdata\\s+scien(?:tist|ce)\\b",
+        "\\bapplied\\s+scien(?:tist|ce)\\b",
+        "\\bdecision\\s+scien(?:tist|ce)\\b",
+        "\\bstatistician\\b",
+        "\\bquantitative\\s+research(?:er)?\\b",
+        "\\bquantitative\\s+analyst\\b"
+      ],
+      "categories": [
+        "Statistics & Experimentation",
+        "Machine Learning & Modeling",
+        "Feature Engineering & Data Prep",
+        "Metrics & Product Analytics",
+        "Behavioral & Stakeholder Management"
+      ],
+      "questions": [
+        {
+          "id": "ds-stat-01",
+          "category": "Statistics & Experimentation",
+          "difficulty": "Core",
+          "question": "How do you determine the required sample size and duration for an A/B test? What factors affect statistical power?",
+          "key_points": [
+            "Minimum Detectable Effect (MDE)",
+            "Significance level alpha (Type I error, typically 0.05)",
+            "Power (1 - beta, typically 0.80 or 0.90)",
+            "Baseline conversion rate and variance of metric",
+            "Day-of-week seasonality (run in full-week multiples)",
+            "Variance reduction techniques (CUPED)"
+          ],
+          "sample_outline": [
+            "1. Define the primary metric (continuous vs proportion) and baseline mean/variance.",
+            "2. State alpha (false positive rate) and desired power (false negative protection).",
+            "3. Calculate required sample size per variant using power formula or normal approximation.",
+            "4. Convert sample size to calendar duration based on daily traffic; mandate full-week cycles to handle seasonality.",
+            "5. Mention variance reduction (CUPED) or stratified sampling if traffic is constrained."
+          ],
+          "pitfalls": [
+            "Stopping the test early as soon as p < 0.05 (peeking problem / false discoveries).",
+            "Ignoring day-of-week / seasonal cyclicality by running a 4-day test.",
+            "Confusing statistical significance with practical / economic significance."
+          ]
+        },
+        {
+          "id": "ds-stat-02",
+          "category": "Statistics & Experimentation",
+          "difficulty": "Medium",
+          "question": "How do you detect and handle network effects or interference (spillover) between control and treatment groups?",
+          "key_points": [
+            "Stable Unit Treatment Value Assumption (SUTVA) violation",
+            "Cluster-based randomization (by region, marketplace, or graph community)",
+            "Synthetic controls or switchback / alternating time-slice experiments",
+            "Two-sided marketplace interference (supply cannibalization)"
+          ],
+          "sample_outline": [
+            "1. Explain SUTVA and how treatment units can affect control units (e.g., Uber drivers, social network feeds).",
+            "2. Identify the unit of interference (geographical proximity, social graph, shared marketplace budget).",
+            "3. Propose alternative randomization designs: cluster randomization by city/market, ego-network clustering, or switchback (interleaving treatment in time windows).",
+            "4. Analyze the trade-off: reduced effective sample size and higher variance in cluster designs versus unbiased effect estimation."
+          ],
+          "pitfalls": [
+            "Assuming standard user-level Bernoulli randomization is valid in social or marketplace settings.",
+            "Ignoring carryover effects across switchback time windows."
+          ]
+        },
+        {
+          "id": "ds-stat-03",
+          "category": "Statistics & Experimentation",
+          "difficulty": "Advanced",
+          "question": "When randomized A/B testing is infeasible or unethical, what quasi-experimental or causal inference methods would you employ?",
+          "key_points": [
+            "Difference-in-Differences (DiD) and parallel trends assumption",
+            "Propensity Score Matching (PSM) and inverse probability weighting",
+            "Regression Discontinuity Design (RDD)",
+            "Instrumental Variables (IV) and two-stage least squares (2SLS)",
+            "Synthetic Control Method"
+          ],
+          "sample_outline": [
+            "1. Categorize the observational scenario and identify unobserved confounders.",
+            "2. Walk through Difference-in-Differences: verify parallel trends prior to intervention.",
+            "3. Discuss Propensity Score Matching to balance covariates between treated and untreated cohorts.",
+            "4. Explain Regression Discontinuity if a strict eligibility cutoff exists (e.g. credit score threshold).",
+            "5. Emphasize sensitivity analysis and refutation tests (placebo tests, testing on non-affected control outcomes)."
+          ],
+          "pitfalls": [
+            "Asserting causality from observational regressions without testing underlying identifying assumptions.",
+            "Ignoring selection bias and survivor bias in cohort comparisons."
+          ]
+        },
+        {
+          "id": "ds-ml-01",
+          "category": "Machine Learning & Modeling",
+          "difficulty": "Core",
+          "question": "How do you address severe class imbalance (e.g. 99.5% negative, 0.5% positive in fraud or churn)?",
+          "key_points": [
+            "Metric choice: PR-AUC (Precision-Recall), F-beta, Cost-sensitive loss over ROC-AUC and Accuracy",
+            "Resampling: SMOTE, ADASYN, random undersampling of majority class",
+            "Algorithmic: Class weights, Focal Loss, threshold calibration / tuning",
+            "Validation: Stratified k-fold cross-validation keeping class ratios intact"
+          ],
+          "sample_outline": [
+            "1. Reject accuracy immediately; highlight why ROC-AUC can be misleadingly optimistic with vast true negatives.",
+            "2. Recommend Precision-Recall AUC or business-weighted expected cost matrix.",
+            "3. Address data-level fixes (undersampling with ensembling, oversampling) vs model-level fixes (class-weighted loss, focal loss).",
+            "4. Detail probability calibration (Platt scaling / isotonic regression) and decision threshold optimization for business ROI.",
+            "5. Strict cross-validation protocol: never apply oversampling before splitting folds."
+          ],
+          "pitfalls": [
+            "Reporting 99.5% accuracy as success.",
+            "Applying SMOTE to the entire dataset before train/test split (data leakage).",
+            "Using default 0.5 probability classification threshold without calibration."
+          ]
+        },
+        {
+          "id": "ds-ml-02",
+          "category": "Machine Learning & Modeling",
+          "difficulty": "Medium",
+          "question": "Compare L1 (Lasso) and L2 (Ridge) regularization. Why does L1 produce sparse feature weights while L2 shrinks weights proportionally?",
+          "key_points": [
+            "L1 penalty: sum of absolute weights (|w|); diamond-shaped constraint region in weight space",
+            "L2 penalty: sum of squared weights (w^2); circular / spherical constraint region",
+            "Gradient behavior: L1 has constant gradient (+1 / -1) pushing weights to exact zero; L2 gradient is proportional to w",
+            "ElasticNet as hybrid when features are highly correlated",
+            "Multicollinearity: Ridge stabilizes correlated features; Lasso arbitrarily picks one"
+          ],
+          "sample_outline": [
+            "1. Write out the loss function modifications: Loss + lambda * ||w||_1 vs Loss + lambda * ||w||_2^2.",
+            "2. Geometric explanation: tangent points between loss contours and constraint boundaries (corners on axis for L1).",
+            "3. Gradient/Optimization view: subgradient for L1 at zero vs asymptotic decay for L2.",
+            "4. Feature selection implications: Lasso for automated sparsity/selection; Ridge when all features contribute.",
+            "5. ElasticNet recommendation when features show strong collinearity."
+          ],
+          "pitfalls": [
+            "Failing to standardize features prior to applying L1 or L2 regularization.",
+            "Stating that Ridge produces sparse models."
+          ]
+        },
+        {
+          "id": "ds-ml-03",
+          "category": "Machine Learning & Modeling",
+          "difficulty": "Advanced",
+          "question": "How do you diagnose and explain complex model predictions to business stakeholders? Walk through SHAP vs LIME and their trade-offs.",
+          "key_points": [
+            "Local vs Global interpretability",
+            "SHAP (Shapley Additive exPlanations): Game theory foundations, efficiency, symmetry, additivity",
+            "TreeSHAP for fast exact computation on tree ensembles",
+            "LIME (Local Interpretable Model-agnostic Explanations): Local surrogate linear models with perturbation",
+            "Correlation pitfalls and feature dependence assumptions"
+          ],
+          "sample_outline": [
+            "1. Differentiate global model behavior (feature importances, partial dependence) from local decision attribution.",
+            "2. Explain SHAP's theoretical basis in Shapley values from cooperative game theory (fair contribution allocation).",
+            "3. Contrast with LIME's perturbation and local linear fitting approach.",
+            "4. Note trade-offs: computational cost, handling collinear features, fidelity to actual black-box model.",
+            "5. Translate technical attributions into business narratives (e.g. waterfall charts showing base rate + feature impacts)."
+          ],
+          "pitfalls": [
+            "Confusing Gini impurity decrease in random forests with causal feature importance (bias toward high-cardinality features).",
+            "Treating feature attribution as causal explanation of what would happen if a feature were changed."
+          ]
+        },
+        {
+          "id": "ds-feat-01",
+          "category": "Feature Engineering & Data Prep",
+          "difficulty": "Core",
+          "question": "How do you handle high-cardinality categorical features (e.g. zip codes, merchant IDs) without causing dimensionality explosion or data leakage?",
+          "key_points": [
+            "One-hot encoding limitations (sparse curse of dimensionality)",
+            "Target encoding (mean target per category) with additive smoothing / empirical Bayes shrinkage",
+            "Out-of-fold target encoding to prevent train set leakage",
+            "Frequency / Count encoding",
+            "Entity embeddings learned via neural networks or CatBoost ordered target encoding"
+          ],
+          "sample_outline": [
+            "1. Outline why one-hot encoding fails for cardinality > 100.",
+            "2. Detail Target Encoding formula: smoothed mean = (n * mean_cat + m * global_mean) / (n + m).",
+            "3. Explain out-of-fold computation: calculate means on K-1 folds and apply to K-th fold.",
+            "4. Mention CatBoost's ordered target statistics or low-dimensional entity embeddings.",
+            "5. Discuss rare category grouping (bucketing tail categories into 'Other')."
+          ],
+          "pitfalls": [
+            "Computing target encoding on the entire training set before cross-validation.",
+            "Not regularizing categories with very small sample sizes (overfitting to 1-2 examples)."
+          ]
+        },
+        {
+          "id": "ds-prod-01",
+          "category": "Metrics & Product Analytics",
+          "difficulty": "Medium",
+          "question": "The primary business metric (e.g. 90-day retention or LTV) is too slow for fast experimentation. How do you construct and validate proxy / surrogate metrics?",
+          "key_points": [
+            "Surrogate index / proxy metrics (short-term signals predictive of long-term outcome)",
+            "Athey-Chetty surrogate framework: condition of statistical surrogacy (treatment is conditionally independent of outcome given surrogate)",
+            "Correlation is not causation: proxies must be sensitive to treatment and causal to long-term value",
+            "Guardrail metrics to prevent proxy gaming (e.g. clickbait increasing CTR while cratering satisfaction)"
+          ],
+          "sample_outline": [
+            "1. Clarify the business trade-off: speed of iteration vs measurement fidelity of North Star metric.",
+            "2. Formulate candidate early actions (e.g. day-7 active days, feature adoption count).",
+            "3. Test whether the candidate surrogate satisfies the Prentice criteria or causal mediation analysis.",
+            "4. Set up an experiment holdout / long-term validation group to periodically verify surrogate accuracy.",
+            "5. Establish paired guardrail metrics (e.g. unsubscribe rate, latency, customer complaints)."
+          ],
+          "pitfalls": [
+            "Picking an easily gameable vanity metric (page views) that disconnects from true customer retention.",
+            "Failing to audit surrogates over time as user behavior and product interfaces evolve."
+          ]
+        },
+        {
+          "id": "ds-beh-01",
+          "category": "Behavioral & Stakeholder Management",
+          "difficulty": "Core",
+          "question": "Tell me about a time when an A/B test or data analysis delivered results contrary to an executive's strong intuition. How did you navigate the conversation?",
+          "key_points": [
+            "STAR format (Situation, Task, Action, Result)",
+            "Pre-registered hypothesis and agreed-upon success metrics before launch",
+            "Rigorously verifying data pipelines, sample ratio mismatches (SRM), and novelty bias first",
+            "Framing findings as business risk mitigation and collaborative learning, not 'you were wrong'",
+            "Follow-up exploratory deep-dive to explain why the user behavior diverged"
+          ],
+          "sample_outline": [
+            "1. Situation: High-stakes feature or redesign backed by leadership; expected +10% lift.",
+            "2. Task: Analyze 4-week experiment results which showed -3% conversion and neutral engagement.",
+            "3. Action: Double-checked tracking, confirmed no SRM (Sample Ratio Mismatch), segmented users to uncover root cause (e.g. confusion among power users), and prepared a constructive narrative with actionable recommendations.",
+            "4. Result: Stakeholder appreciated the objective data; we iterated on onboarding and turned the feature into an eventual win.",
+            "5. Key takeaway: Establishing metric alignment before testing prevents moving goalposts."
+          ],
+          "pitfalls": [
+            "Being combative or overly academic in communication.",
+            "Failing to thoroughly verify the data pipeline for bugs before presenting surprising negative results."
+          ]
+        }
+      ]
+    },
+    "ml_engineer": {
+      "id": "ml_engineer",
+      "name": "Machine Learning Engineer",
+      "short_name": "ML Eng",
+      "description": "Production ML systems, deep learning architectures, training pipelines, model serving, low-latency inference, feature stores, and MLOps.",
+      "title_patterns": [
+        "\\bmachine\\s+learning(?:\\s+eng(?:ineer)?)?\\b",
+        "\\bml\\s+eng(?:ineer)?\\b",
+        "\\bmlops\\b",
+        "\\bai\\s+eng(?:ineer)?\\b",
+        "\\bdeep\\s+learning\\b",
+        "\\bcomputer\\s+vision\\s+eng(?:ineer)?\\b",
+        "\\bnlp\\s+eng(?:ineer)?\\b",
+        "\\bllm\\s+eng(?:ineer)?\\b",
+        "\\bapplied\\s+ml\\b",
+        "\\bml\\s+infrastructure\\b",
+        "\\bml\\s+platform\\b"
+      ],
+      "categories": [
+        "ML System Design & Architecture",
+        "Deep Learning & Model Training",
+        "Model Serving & Inference Optimization",
+        "MLOps, Data & Feature Pipelines",
+        "Debugging, Skew & Failure Modes"
+      ],
+      "questions": [
+        {
+          "id": "mle-sys-01",
+          "category": "ML System Design & Architecture",
+          "difficulty": "Core",
+          "question": "Design an end-to-end real-time recommendation system (e.g. personalized video feed or e-commerce ranking). Walk through the multi-stage funnel.",
+          "key_points": [
+            "Two-stage / multi-stage architecture: Candidate Generation (Retrieval), Scoring (Ranking), Re-ranking & Diversity",
+            "Retrieval: Two-tower neural embeddings, Approximate Nearest Neighbors (HNSW, ScaNN, Faiss), filtering millions to hundreds",
+            "Ranking: High-capacity GBDT or Deep & Cross Network (DCN) predicting p(Click), p(Purchase) with hundreds of features",
+            "Re-ranking: Business logic, deduplication, freshness, exploration (epsilon-greedy / bandits), diversity",
+            "Low-latency budget: e.g. <50ms p99 SLA breakdown across stages"
+          ],
+          "sample_outline": [
+            "1. Clarify requirements: Catalog size (10M items), active users (50M DAU), latency SLA (50ms p99).",
+            "2. Stage 1 (Retrieval): Two-tower user/item embeddings in Milvus/Faiss retrieving top 500 items in ~10ms.",
+            "3. Stage 2 (Ranking): Real-time scoring using rich real-time context and user historical features via Triton/TorchScript in ~25ms.",
+            "4. Stage 3 (Re-ranking): Diversity, frequency capping, sponsored item insertion in ~5ms.",
+            "5. Feedback loop: Asynchronous logging of impressions and interactions via Kafka to training storage."
+          ],
+          "pitfalls": [
+            "Attempting to run a heavy transformer or deep model directly over millions of items in real time.",
+            "Omitting the cold-start strategy for new users or fresh content."
+          ]
+        },
+        {
+          "id": "mle-sys-02",
+          "category": "ML System Design & Architecture",
+          "difficulty": "Advanced",
+          "question": "How do you design a scalable Vector Search (RAG or embedding retrieval) system for billions of vectors with high recall and sub-10ms queries?",
+          "key_points": [
+            "Vector indexing algorithms: HNSW (graph-based, high recall), IVF-PQ (inverted file with product quantization, memory efficient)",
+            "Memory footprint calculations (e.g. 1B vectors * 768 dims * 4 bytes = ~3TB RAM without quantization)",
+            "Hybrid search: Dense embedding retrieval + Sparse lexical retrieval (BM25) with Reciprocal Rank Fusion (RRF)",
+            "Sharding and replication across cluster nodes",
+            "Re-indexing strategies and real-time vector updates"
+          ],
+          "sample_outline": [
+            "1. Estimate scale and RAM requirements: Dimension size, vector count, index overhead.",
+            "2. Index selection: Compare HNSW (higher memory, fastest query) vs IVF-PQ (compact compressed vectors for multi-billion scale).",
+            "3. Query pipeline: Query encoder -> ANN search across shards -> Scatter-gather top K -> Re-ranking with Cross-Encoder.",
+            "4. Operational resilience: Read replicas, pre-warmed cache, handling live index mutations without search downtime.",
+            "5. Quality metrics: Recall@k compared to brute-force exact cosine search, NDCG, query latency distribution."
+          ],
+          "pitfalls": [
+            "Underestimating RAM requirements for graph indexes on large scale.",
+            "Relying solely on dense search when exact keyword or SKU code matching is critical."
+          ]
+        },
+        {
+          "id": "mle-opt-01",
+          "category": "Model Serving & Inference Optimization",
+          "difficulty": "Medium",
+          "question": "What techniques do you apply to optimize large model inference latency and throughput on GPU/CPU in production?",
+          "key_points": [
+            "Quantization: INT8 (PTQ vs QAT), FP8, AWQ, GPTQ",
+            "Serving engines: vLLM, TensorRT-LLM, Triton Inference Server",
+            "KV-cache optimization: PagedAttention, multi-query attention (MQA), grouped-query attention (GQA)",
+            "Dynamic batching and continuous / iteration-level batching",
+            "Model compression: Knowledge distillation, structured pruning, speculative decoding"
+          ],
+          "sample_outline": [
+            "1. Profile bottlenecks: Compute-bound (prefill/FLOPs) vs memory-bandwidth bound (decode/weights access).",
+            "2. Weight & activation quantization: Trade-offs between INT8/FP8 throughput and perplexity degradation.",
+            "3. KV-cache management: How PagedAttention eliminates memory fragmentation and enables massive concurrent streams.",
+            "4. Dynamic request batching: Grouping concurrent inference requests to maximize tensor core utilization.",
+            "5. Architectural optimizations: Speculative decoding using a draft model to speed up generation."
+          ],
+          "pitfalls": [
+            "Quantizing sensitive layers without evaluating validation accuracy or perplexity regression.",
+            "Treating model latency as static without factoring in batch size and concurrency concurrency load."
+          ]
+        },
+        {
+          "id": "mle-train-01",
+          "category": "Deep Learning & Model Training",
+          "difficulty": "Advanced",
+          "question": "Explain distributed model training strategies. When would you use DDP vs Tensor Parallelism vs Pipeline Parallelism vs FSDP / DeepSpeed ZeRO?",
+          "key_points": [
+            "Data Parallelism (DDP): Full model on each GPU, gradients all-reduced (works when model fits on 1 GPU)",
+            "Fully Sharded Data Parallel (FSDP / ZeRO): Shards optimizer states (ZeRO-1), gradients (ZeRO-2), and parameters (ZeRO-3)",
+            "Tensor Parallelism (Megatron-LM): Splits individual linear layers across GPUs in a node (requires high NVLink bandwidth)",
+            "Pipeline Parallelism: Partitions layers across sequential nodes/GPUs with micro-batch pipelining (1F1B schedule)",
+            "Communication overhead: AllReduce, AllGather, ReduceScatter bottlenecks"
+          ],
+          "sample_outline": [
+            "1. Assess model size vs single-GPU VRAM (e.g. 70B model requires ~140GB in FP16 just for weights).",
+            "2. Hierarchy of parallelism: If model fits in VRAM, use DDP for highest throughput.",
+            "3. If model doesn't fit: Apply FSDP/ZeRO-3 for memory sharding with minimal code changes.",
+            "4. If ultra-low intra-node latency is available (NVLink): Combine Tensor Parallelism intra-node with Pipeline Parallelism inter-node (3D parallelism).",
+            "5. Address activation checkpointing (gradient checkpointing) and mixed precision (BF16/FP16) to conserve memory."
+          ],
+          "pitfalls": [
+            "Using Tensor Parallelism across slow network nodes without high-bandwidth NVLink.",
+            "Ignoring bubble overhead in pipeline parallelism."
+          ]
+        },
+        {
+          "id": "mle-ops-01",
+          "category": "MLOps, Data & Feature Pipelines",
+          "difficulty": "Core",
+          "question": "What is Train/Serve Skew? How do you prevent and detect it across offline training datasets and online production inference?",
+          "key_points": [
+            "Definition: Discrepancy between model performance in offline evaluation vs live production serving",
+            "Root causes: Feature calculation logic discrepancy between Python/Spark training and Java/C++ production; data leakage; temporal lookahead bias",
+            "Feature Stores (e.g. Feast, Tecton) providing point-in-time correct joins for training and low-latency KV lookup for serving",
+            "Logging the exact inputs seen by the model at prediction time instead of recomputing them offline",
+            "Distribution monitoring: Population Stability Index (PSI), Jensen-Shannon divergence"
+          ],
+          "sample_outline": [
+            "1. Clearly define train/serve skew and its manifestation (high validation score, cratering production lift).",
+            "2. Identify the #1 culprit: Divergent feature code paths (e.g. pandas transformations in research vs SQL/Go in serving).",
+            "3. Solution: Unified feature definitions with a Feature Store ensuring identical transformation logic.",
+            "4. Eliminate temporal leakage: Implement strict 'as-of' point-in-time joins during training data generation.",
+            "5. Monitoring & alerting: Log online prediction payloads to Parquet; compare statistical distributions against training baselines using PSI."
+          ],
+          "pitfalls": [
+            "Assuming offline backfilled features will be available with identical latency and fresh timestamps in real time.",
+            "Using future information in windowed aggregations during offline dataset construction."
+          ]
+        },
+        {
+          "id": "mle-ops-02",
+          "category": "Debugging, Skew & Failure Modes",
+          "difficulty": "Medium",
+          "question": "A critical production model's business performance drops sharply 48 hours after deployment. How do you methodically triage and isolate the root cause?",
+          "key_points": [
+            "Verify pipeline health: Missing or null upstream inputs, schema changes, upstream service timeouts",
+            "Input data drift vs Concept drift: Did incoming traffic demographics shift or did user behavior change?",
+            "Model infrastructure: Deployment configuration, quantization artifacts, incorrect preprocessing flags",
+            "Immediate rollback protocol (blue-green or canary fallback to previous stable checkpoint)",
+            "Post-incident prevention: Automated shadow testing and input schema validation gates"
+          ],
+          "sample_outline": [
+            "1. Triage & Mitigate: Immediately rollback traffic to the previous known-good model version or heuristic baseline.",
+            "2. Inspect input features: Run distribution diffs on incoming features (null rates, min/max bounds, categorical frequencies).",
+            "3. Inspect environment: Verify software dependencies, tokenizer versions, and model weights checksum.",
+            "4. Inspect ground truth delay: Check whether the drop is real or an artifact of delayed conversion attribution.",
+            "5. Post-mortem & Guardrails: Add automated data contract validation and canary deployment stages with automated rollback triggers."
+          ],
+          "pitfalls": [
+            "Attempting to retrain immediately without first diagnosing whether bad data or broken preprocessing is the cause.",
+            "Failing to implement an instant rollback mechanism."
+          ]
+        }
+      ]
+    },
+    "data_engineer": {
+      "id": "data_engineer",
+      "name": "Data Engineer",
+      "short_name": "DE",
+      "description": "Distributed data processing, streaming and batch ETL pipelines, data lakehouse architectures, schema evolution, fault tolerance, and data platform reliability.",
+      "title_patterns": [
+        "\\bdata\\s+eng(?:ineer(?:ing)?)?\\b",
+        "\\bde\\b",
+        "\\banalytics\\s+engineer(?:ing)?\\b",
+        "\\betl\\s*(?:developer|engineer)?\\b",
+        "\\bbig\\s+data\\b",
+        "\\bdata\\s+platform\\b",
+        "\\bdata\\s+infra(?:structure)?\\b",
+        "\\bdatabase\\s+engineer\\b",
+        "\\bdata\\s+pipeline\\b"
+      ],
+      "categories": [
+        "Batch & Streaming Pipelines",
+        "Data Modeling & Storage Architectures",
+        "Distributed Computing & Scalability",
+        "Data Quality, Idempotency & Backfills",
+        "Platform Operations & Reliability"
+      ],
+      "questions": [
+        {
+          "id": "de-pipe-01",
+          "category": "Batch & Streaming Pipelines",
+          "difficulty": "Core",
+          "question": "How do you achieve exactly-once processing semantics in a real-time streaming pipeline (e.g. Kafka to Spark/Flink to database sink)?",
+          "key_points": [
+            "Source requirements: Replayability (Kafka offsets)",
+            "Engine requirements: Checkpointing, state snapshots, distributed snapshotting (Chandy-Lamport in Flink)",
+            "Sink requirements: Idempotent writes (UPSERT / primary key dedup) OR Two-Phase Commit (2PC / XA transactions)",
+            "End-to-end guarantee = At-least-once source + stateful engine + idempotent/transactional sink",
+            "Trade-offs of 2PC (latency, coordinator failure modes) vs Idempotent writes"
+          ],
+          "sample_outline": [
+            "1. Clarify what exactly-once actually means: Exactly-once processing vs effectively-once delivery side effects.",
+            "2. Source requirement: Kafka log replay via deterministic offset tracking.",
+            "3. Processing state: Periodic checkpointing of operator state into durable object storage.",
+            "4. Sink delivery: Recommend idempotent writes with deterministic deduplication keys (natural composite keys or message IDs) as the most resilient pattern.",
+            "5. Alternative: Walk through Two-Phase Commit (e.g. Flink KafkaProducer) and explain failure recovery."
+          ],
+          "pitfalls": [
+            "Claiming that Kafka alone guarantees end-to-end exactly-once without accounting for external sink side-effects.",
+            "Assuming auto-commit offsets in Kafka can guarantee no data loss."
+          ]
+        },
+        {
+          "id": "de-pipe-02",
+          "category": "Batch & Streaming Pipelines",
+          "difficulty": "Medium",
+          "question": "How do you handle late-arriving and out-of-order data in a streaming pipeline? Explain watermarks, event time vs processing time, and allowed lateness.",
+          "key_points": [
+            "Event Time (when event occurred on device) vs Ingestion Time vs Processing Time (when system processes it)",
+            "Watermarks: Monotonically increasing timestamps asserting 'no events older than T - delta are expected'",
+            "Windowing: Tumbling, Sliding, Session windows",
+            "Handling late data beyond watermark: Drop, side-output to dead-letter queue (DLQ), or update historical window with retraction/upsert"
+          ],
+          "sample_outline": [
+            "1. Distinguish Event Time from Processing Time with a mobile device network disconnect example.",
+            "2. Define Watermarks as the threshold mechanism to close windows.",
+            "3. Explain trade-off: Aggressive watermark = low latency but higher late data loss; loose watermark = high latency and larger state buffer.",
+            "4. Describe handling data arriving after watermark: route to a Side Output / Dead Letter Queue for batch correction or downstream upsert.",
+            "5. Contrast streaming window closing with overnight lambda/kappa batch reconciliation."
+          ],
+          "pitfalls": [
+            "Relying on system processing time for business analytics windows.",
+            "Holding unbounded state in memory while waiting indefinitely for delayed events."
+          ]
+        },
+        {
+          "id": "de-mod-01",
+          "category": "Data Modeling & Storage Architectures",
+          "difficulty": "Core",
+          "question": "Compare traditional dimensional modeling (Star vs Snowflake schema) with modern Cloud Lakehouse table formats (Apache Iceberg, Delta Lake).",
+          "key_points": [
+            "Dimensional modeling: Fact tables (additive metrics) and Dimension tables (descriptive attributes, SCD Type 1/2)",
+            "Star (denormalized, faster OLAP queries, fewer joins) vs Snowflake (normalized dimensions, saves space, more joins)",
+            "Modern Lakehouse formats (Iceberg/Delta/Hudi): ACID transactions on object storage (S3/GCS), Parquet columnar storage, snapshot isolation",
+            "Features: Time travel, schema evolution without rewriting data, hidden partitioning, file-level min/max pruning"
+          ],
+          "sample_outline": [
+            "1. Review traditional Kimball dimensional design: Facts vs Dimensions, SCD handling.",
+            "2. Contrast with relational database constraints vs modern cloud columnar storage where compute and storage are decoupled.",
+            "3. Deep-dive into modern table formats (Apache Iceberg / Delta Lake): Metadata layer (manifest files, snapshot trees) over immutable Parquet files.",
+            "4. Highlight operational benefits: ACID concurrency, zero-copy branching, safe schema evolution (adding/renaming columns without corruption).",
+            "5. Synthesize: Lakehouse provides the ACID reliability of a warehouse with the low cost and open formats of a data lake."
+          ],
+          "pitfalls": [
+            "Treating object storage (raw S3) like a database without atomic table format guarantees (file-listing consistency bugs).",
+            "Over-normalizing dimensional models in modern cloud data warehouses that favor wide denormalized tables."
+          ]
+        },
+        {
+          "id": "de-dist-01",
+          "category": "Distributed Computing & Scalability",
+          "difficulty": "Medium",
+          "question": "You have a Spark job experiencing severe executor OutOfMemory (OOM) errors and long tail tasks (stragglers). How do you diagnose and resolve data skew?",
+          "key_points": [
+            "Identifying skew in Spark UI: Task execution time skew, uneven shuffle read size per task",
+            "Root cause: Non-uniform distribution of join or groupBy keys (e.g. nulls, dominant category)",
+            "Mitigation 1: Key salting (appending random prefix/suffix 1..N to skewed key, replicating opposite side)",
+            "Mitigation 2: Adaptive Query Execution (AQE) skew join optimization in Spark 3+",
+            "Mitigation 3: Broadcast hash join if one table is small enough (<10MB default, tunable)",
+            "Mitigation 4: Filtering or isolating null keys prior to shuffle"
+          ],
+          "sample_outline": [
+            "1. Triage with Spark UI: Inspect Stage Details, compare Max vs Median task durations and Shuffle Read sizes.",
+            "2. Identify skewed key candidates (e.g. null values or default user ID '0').",
+            "3. If joining with small dimension: Enable broadcast join (`broadcast(df)`) to eliminate the shuffle entirely.",
+            "4. If joining two large tables: Implement key salting — append random integer to skewed key in table A, duplicate matching keys in table B, and join on salted key.",
+            "5. Enable Spark AQE (`spark.sql.adaptive.skewJoin.enabled=true`) for automated runtime partition splitting."
+          ],
+          "pitfalls": [
+            "Blindly increasing executor memory (`spark.executor.memory`) without fixing data distribution.",
+            "Attempting to broadcast a table that exceeds available driver/executor memory."
+          ]
+        },
+        {
+          "id": "de-qual-01",
+          "category": "Data Quality, Idempotency & Backfills",
+          "difficulty": "Core",
+          "question": "How do you design an ETL backfill process for 2 years of historical data across complex downstream DAG dependencies without impacting production?",
+          "key_points": [
+            "Idempotency: Re-running a task for date T produces the exact same state without duplicates",
+            "Atomic partition overwrites (`INSERT OVERWRITE` or Delta Lake replaceWhere)",
+            "Decoupling backfill compute from live daily ingestion pipelines",
+            "Managing rate limits and database connection limits on source and target systems",
+            "Dry-run and data validation before swapping production pointers"
+          ],
+          "sample_outline": [
+            "1. Ensure pipeline tasks are strictly idempotent using date-partitioned targets (`ds` parameter in Airflow).",
+            "2. Provision dedicated compute resources / cluster pool to prevent starving production workloads.",
+            "3. Partition the backfill into chunked micro-batches (e.g. day-by-day or week-by-week) rather than one gigantic 2-year job.",
+            "4. Execute in reverse or chronological order depending on state dependencies (stateless vs rolling stateful).",
+            "5. Run automated reconciliation checks (row counts, checksums, null distributions) before marking the backfill complete."
+          ],
+          "pitfalls": [
+            "Using `APPEND` instead of partition-level atomic overwrite, creating duplicate records on retry.",
+            "Running backfill jobs simultaneously on the same cluster as high-priority production SLA tasks."
+          ]
+        },
+        {
+          "id": "de-qual-02",
+          "category": "Data Quality, Idempotency & Backfills",
+          "difficulty": "Medium",
+          "question": "What frameworks and strategies do you implement for continuous automated data quality testing and alerting in the pipeline?",
+          "key_points": [
+            "Data contracts: Enforcing schema validation at ingestion",
+            "In-pipeline assertions: dbt tests, Great Expectations, Soda Core",
+            "Test categories: Schema tests (nullability, data types, uniqueness), statistical distribution tests (z-score on volume), business logic tests",
+            "Circuit breakers: Halting downstream promotion on critical test failure",
+            "Anomaly detection on pipeline metadata (row count variance, ingestion delay)"
+          ],
+          "sample_outline": [
+            "1. Define the testing pyramid: Unit tests on transformation code -> Schema validation at ingest -> Semantic data assertions on Gold tables.",
+            "2. Tooling integration: dbt test / Great Expectations suites integrated directly into DAG stages.",
+            "3. Classification of failures: Warning alerts (soft anomaly) vs Pipeline Circuit Breakers (hard failure, stop downstream DAGs).",
+            "4. Quarantine patterns: Route malformed or corrupt rows to an error quarantine table rather than dropping silently.",
+            "5. Alert routing and SLAs: PagerDuty for critical ingestion failure vs Slack digests for non-blocking anomalies."
+          ],
+          "pitfalls": [
+            "Alert fatigue: Flooding engineering channels with noisy non-actionable warnings.",
+            "Allowing silent data corruption to propagate downstream into executive dashboards or production ML models."
+          ]
+        }
+      ]
+    },
+    "general": {
+      "id": "general",
+      "name": "General Tech / Data Specialist",
+      "short_name": "General",
+      "description": "Core software engineering fundamentals, systems architecture, problem solving, and behavioral STAR project delivery.",
+      "title_patterns": [],
+      "categories": [
+        "Core Technical & Problem Solving",
+        "System Architecture & Scaling",
+        "Project Delivery & Trade-offs",
+        "Behavioral & STAR Delivery"
+      ],
+      "questions": [
+        {
+          "id": "gen-sys-01",
+          "category": "System Architecture & Scaling",
+          "difficulty": "Core",
+          "question": "How do you approach designing a system to scale from 1,000 to 1,000,000 daily active users? What bottlenecks appear first?",
+          "key_points": [
+            "Database scaling: Connection pooling, read replicas, indexing, caching (Redis)",
+            "Stateless application servers behind load balancers (horizontal scaling)",
+            "Asynchronous processing: Decoupling heavy workloads with message queues (Kafka, SQS)",
+            "Storage & CDN: Offloading static and media assets to S3 and Cloudflare/CloudFront",
+            "Observability: Distributed tracing, metrics (Prometheus/Grafana), centralized logging"
+          ],
+          "sample_outline": [
+            "1. Phase 1 (Single box / basic): Monolith + single database; optimize queries and add indexes.",
+            "2. Phase 2 (Bottleneck: DB reads): Introduce Redis caching and read replicas for read-heavy traffic.",
+            "3. Phase 3 (Bottleneck: synchronous tasks): Move email, notifications, and heavy compute to async message queues.",
+            "4. Phase 4 (Bottleneck: DB writes): Database sharding or migration to specialized distributed stores.",
+            "5. Continuous instrumentation: SLA monitoring, auto-scaling groups, and rate limiting."
+          ],
+          "pitfalls": [
+            "Premature microservice decomposition before understanding system domain boundaries and bottlenecks.",
+            "Failing to implement cache invalidation policies and connection pool limits."
+          ]
+        },
+        {
+          "id": "gen-star-01",
+          "category": "Behavioral & STAR Delivery",
+          "difficulty": "Core",
+          "question": "Tell me about a complex technical project where you had to make a difficult architectural trade-off under a tight deadline.",
+          "key_points": [
+            "STAR structure: Situation, Task, Action, Result",
+            "Clarity on technical constraints and alternatives evaluated",
+            "Business impact quantified (latency reduction, cost saved, uptime improved)",
+            "Managing stakeholder expectations and documenting technical debt for future remediation"
+          ],
+          "sample_outline": [
+            "1. Situation: High-traffic product launch with an aggressive deadline and ambiguous requirements.",
+            "2. Task: Architect a resilient ingestion or modeling solution within 4 weeks.",
+            "3. Action: Evaluated build vs buy; chose a simpler proven architecture over a shiny experimental framework to de-risk delivery; clearly documented debt.",
+            "4. Result: Launched on time with zero downtime; handled 2x anticipated peak traffic with sub-100ms response times.",
+            "5. Reflection: What was learned and how technical debt was systematically addressed post-launch."
+          ],
+          "pitfalls": [
+            "Speaking in vague generalities without specific technical ownership ('we decided' vs 'I evaluated and built').",
+            "Failing to mention the business outcome or quantifying the results."
+          ]
+        }
+      ]
+    }
+  }
+}

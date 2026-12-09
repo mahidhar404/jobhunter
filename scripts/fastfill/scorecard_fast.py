@@ -66,6 +66,11 @@ def assert_honest_advance(report: dict, *, path: Path | None = None) -> None:
     if report.get("validation_after_advance") and report.get("verdict") == "SUCCESS":
         raise AssertionError(f"SUCCESS with validation_after_advance{where}")
     wd = report.get("workday") if isinstance(report.get("workday"), dict) else {}
+    if wd.get("verdict") == "SUCCESS" and report.get("verdict") != "SUCCESS":
+        raise AssertionError(f"nested workday SUCCESS without top-level SUCCESS{where}")
+    wd_metrics = wd.get("metrics") if isinstance(wd.get("metrics"), dict) else {}
+    if wd_metrics.get("verdict") == "SUCCESS" and report.get("verdict") != "SUCCESS":
+        raise AssertionError(f"nested workday.metrics SUCCESS without top-level SUCCESS{where}")
     if wd.get("advanced_incomplete") is True and (
         report.get("verdict") == "SUCCESS" or wd.get("verdict") == "SUCCESS"
     ):
@@ -75,6 +80,8 @@ def assert_honest_advance(report: dict, *, path: Path | None = None) -> None:
     ):
         raise AssertionError(f"SUCCESS with workday.validation_after_advance{where}")
     metrics = report.get("metrics") if isinstance(report.get("metrics"), dict) else {}
+    if metrics.get("verdict") == "SUCCESS" and report.get("verdict") != "SUCCESS":
+        raise AssertionError(f"nested metrics SUCCESS without top-level SUCCESS{where}")
     if (
         metrics.get("advanced_incomplete") is True
         and metrics.get("verdict") == "SUCCESS"
@@ -92,6 +99,11 @@ def assert_honest_advance(report: dict, *, path: Path | None = None) -> None:
     for row in report.get("rows") or []:
         if not isinstance(row, dict):
             continue
+        row_wd = row.get("workday") if isinstance(row.get("workday"), dict) else {}
+        if row.get("verdict") != "SUCCESS" and row_wd.get("verdict") == "SUCCESS":
+            raise AssertionError(
+                f"eval row nested workday SUCCESS{where}: {row.get('platform')}"
+            )
         if row.get("verdict") != "SUCCESS":
             continue
         if row.get("advanced_incomplete") is True:
@@ -102,6 +114,30 @@ def assert_honest_advance(report: dict, *, path: Path | None = None) -> None:
             raise AssertionError(
                 f"eval row SUCCESS with validation_after_advance{where}: {row.get('platform')}"
             )
+        _reject_success_dishonest_fill(row, where=where)
+    _reject_success_dishonest_fill(report, where=where)
+    wd_blob = report.get("workday") if isinstance(report.get("workday"), dict) else None
+    if wd_blob is not None:
+        _reject_success_dishonest_fill(wd_blob, where=where)
+
+
+def _reject_success_dishonest_fill(blob: dict, *, where: str) -> None:
+    """SUCCESS cannot book a verified FoS / How-Heard / other row that fails read-back."""
+    if blob.get("verdict") != "SUCCESS":
+        return
+    try:
+        from field_done import first_dishonest_row
+
+        offender = first_dishonest_row(blob)
+    except Exception:
+        return
+    if not offender:
+        return
+    raise AssertionError(
+        "SUCCESS with dishonest fill "
+        f"{offender.get('type') or offender.get('label')} "
+        f"{offender.get('reason')}{where}"
+    )
 
 
 def assert_honest_filled(report: dict, *, path: Path | None = None) -> None:
